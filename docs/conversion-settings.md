@@ -36,6 +36,10 @@ Whether every page of an HTML target carries the book's contents as a menu at it
 
 For a target with format html, epub3, pdf, or docx: whether the colophon that generate: colophon in the book's contents places is written in this target. off leaves it out of the target, its contents page, and its menu. A target with format latex, markdown, asciidoc, or source never writes one, since its files read back as the book.
 
+**`audience`**—`list`; default `[]`; *target only*
+
+For a target with format html, epub3, pdf, or docx: who this target is an edition for, as a page's audience in the book's contents names its readers: learners, instructors, or mentors, or a list of them. The target leaves out each page whose audience names none of them, and a group whose pages are all left out, from its pages, its contents page, its menu and pager, and its EPUB's navigation or PDF's bookmarks; a page for everyone, with no audience, it keeps. The book is numbered first, so every page keeps its number in each edition, and the run says which numbers an edition skips. A link to a page left out stays as written and is warned of. An EPUB's identifier, and the name of its file or a PDF's where the target names none, is the book's with the audience after it (org.example.econ.instructors), and an edition carries no ISBN, the book's being for the edition with every page. Left empty, the target keeps every page. A cartridge takes the audience of the html target whose pages it holds. An audience on a target in another format stops the run: latex, markdown, asciidoc, and source write the book's sources again, and a deck has no pages to leave out. So does a value that isn't one, before anything is built.
+
 **`compatibility_mode`**—one of `keep`, `15`; default `keep`
 
 For a target with format source: whether a remediated Word file keeps the compatibility mode its author's file has, or is set to 15, which guides for Word say its Accessibility Checker needs. Kept by default, since the file is the author's.

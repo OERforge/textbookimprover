@@ -1043,6 +1043,159 @@ def case_page_audience(work):
     ]
 
 
+def case_audience_editions(work):
+    """Editions for an audience: a target's audience leaving out the pages
+    the book's contents give to other readers, from an html target's
+    pages, contents page, menu, and pager, a Word target's files, an
+    EPUB's, and a PDF's, and a cartridge made from the html target's
+    pages; a group of them left out with its pages; each page kept
+    keeping its number, a PDF's too, which LaTeX numbers; the pages an
+    earlier build of the target wrote gone; the run saying which pages
+    each edition leaves out and which numbers it skips, and warning of a
+    link to one, not of one in a passage the target leaves out; an
+    EPUB's identifier and file the book's with the audience after it,
+    with no ISBN; and an audience that isn't one, or on a target that
+    writes the book's sources again, a stop before anything is built."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(targets):
+        write("conversion.yaml", "targets:\n" + targets)
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+    pdf_too = shutil.which("lualatex") is not None
+    if not pdf_too:
+        print("  skip  lualatex not installed; a PDF edition isn't checked")
+    write("project.yaml", "project:\n  identifier: org.example.ed\n  title: Editions\n"
+          "  numbering: true\n  isbn: {epub: 978-0-306-40615-7}\n  contents:\n"
+          "    - generate: toc\n    - one\n"
+          "    - title: Two\n      items: [two, {page: key2, audience: instructors}, three]\n"
+          "    - {page: answers, audience: instructors}\n    - four\n"
+          "    - {page: mine, audience: learners}\n"
+          "    - title: Solutions\n      role: appendix\n      audience: instructors\n"
+          "      items: [sol]\n    - {page: extra, role: appendix}\n")
+    write("packaging.yaml", "targets:\n  cartridge:\n    format: common-cartridge\n"
+          "    includes: [learners]\n")
+    write("src/book/one.md", "# One\n\nSee [the answers](answers.md).\n\n"
+          "::: {targets=\"!learners !printed !word\"}\nThe [key](key2.md).\n:::\n")
+    write("src/book/two.md", "# Two\n\nIntro.\n")
+    for page in ("key2", "three", "answers", "four", "mine", "sol", "extra"):
+        write(f"src/book/{page}.md", f"# {page.title()}\n\nText.\n")
+    earlier, earlier_said = build("  learners:\n    format: html\n    menu: on\n")
+    had = os.path.isfile(os.path.join(work, "output", "learners", "answers.html"))
+    done, said = build(
+        "  learners:\n    format: html\n    menu: on\n    audience: learners\n"
+        "  word:\n    format: docx\n    audience: learners\n"
+        "  teach:\n    format: epub3\n    audience: instructors\n"
+        + ("  printed:\n    format: pdf\n    audience: learners\n" if pdf_too else ""))
+    out = os.path.join(work, "output")
+
+    def listed(folder, suffix):
+        place = os.path.join(out, folder)
+        return sorted(f[:-len(suffix)] for f in os.listdir(place) if f.endswith(suffix)) \
+            if os.path.isdir(place) else []
+
+    def page(stem):
+        path = os.path.join(out, "learners", stem + ".html")
+        return open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+    titles = {stem: (re.search(r"<title>(.*?)</title>", page(stem), re.S) or [None, ""])[1]
+              for stem in ("three", "four", "mine", "extra")}
+    kept = ["extra", "four", "mine", "one", "three", "toc", "two"]
+    gone = ("answers.html", "key2.html", "sol.html")
+    epub = os.path.join(out, "teach", "org.example.ed.instructors.epub")
+    opf, nav = "", ""
+    if os.path.isfile(epub):
+        with zipfile.ZipFile(epub) as z:
+            opf = z.read("EPUB/content.opf").decode("utf-8")
+            nav = z.read("EPUB/nav.xhtml").decode("utf-8")
+    text = ""
+    pdf = os.path.join(out, "printed", "org.example.ed.learners.pdf")
+    if os.path.isfile(pdf):
+        import pdftext
+        text = " ".join(" ".join(pdftext.marked_text(pdf).values()).split())
+    manifest = os.path.join(out, "packages", "cartridge", "imsmanifest.xml")
+    ns = {"cp": "http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1"}
+    resources, items = [], []
+    if os.path.isfile(manifest):
+        root = ET.parse(manifest).getroot()
+        resources = sorted(r.get("identifier") for r in root.iterfind(".//cp:resource", ns))
+        items = [t.text for t in root.iterfind(".//cp:organization//cp:title", ns)]
+    stopped, stopped_said = build("  bad:\n    format: html\n    audience: instructor\n"
+                                  "  copy:\n    format: markdown\n    audience: learners\n")
+    return [
+        ("an html edition leaves out the pages for others, a group of them too, and the "
+         "pages an earlier build wrote",
+         lambda: earlier.returncode == 0 and had and done.returncode == 0
+         and listed("learners", ".html") == kept
+         or fail(repr((had, listed("learners", ".html"))) + said[-2000:])),
+        ("each page it keeps keeps its number",
+         lambda: titles == {"three": "2.2 Three", "four": "4 Four", "mine": "5 Mine",
+                            "extra": "B Extra"} or fail(repr(titles))),
+        ("its contents page, menu, and pager name no page it leaves out, and a page's own "
+         "link to one stays as written",
+         lambda: not any(g in written for stem in kept for written in
+                         re.findall(r"<nav\b.*?</nav>", page(stem), re.S)
+                         + [page("toc").split("<main", 1)[-1]] for g in gone)
+         and 'rel="prev" href="three.html"' in page("four")
+         and 'href="answers.html"' in page("one")
+         or fail(page("toc")[-1500:])),
+        ("a Word edition leaves them out",
+         lambda: listed("word", ".docx") == [k for k in kept if k != "toc"]
+         or fail(repr(listed("word", ".docx")))),
+        ("the run says what each edition leaves out and the numbers it skips, and warns of "
+         "a link to one, not of one in a passage the target leaves out",
+         lambda: said.count("NOTE: learners: an edition for learners, so it leaves out 3 "
+                            "page(s) the contents give to other readers: 2.1 Key2, 3 Answers, "
+                            "and A Solutions.") == 1
+         and said.count("NOTE: learners: its numbering skips 2.1, 3, and A, so every other "
+                        "page keeps the number it has in the book.") == 1
+         and said.count("WARNING: learners: one links to answers (Answers), which this "
+                        "edition for learners leaves out, so the link leads to no page of it. "
+                        "A passage around the link, ::: {targets=\"!learners\"}") == 1
+         and said.count("WARNING: word: one links to answers") == 1
+         and "links to key2" not in said
+         and said.count("NOTE: teach: an edition for instructors, so it leaves out 1 page(s) "
+                        "the contents give to other readers: 5 Mine.") == 1
+         and "not on disk" not in said
+         or fail(said[-3000:])),
+        ("an EPUB edition: its identifier and file the book's with the audience after it, "
+         "no ISBN, and the page for learners left out",
+         lambda: "<dc:identifier id=\"epub-id-1\">org.example.ed.instructors</dc:identifier>"
+         in opf and "978" not in opf and "Mine<" not in nav and ">3 Answers<" in nav
+         and ">B Extra<" in nav
+         and "so it carries no ISBN: project.isbn.epub names the book's EPUB" in said
+         or fail(opf[:1500] + nav[-1500:])),
+        ("a PDF edition keeps each page's number, LaTeX's counters set where it skips one",
+         lambda: not pdf_too or ("2.2 Three" in text and "4 Four" in text and "B Extra" in text
+                                 and "Answers" not in text and "3 Four" not in text)
+         or fail(text[:1500])),
+        ("a cartridge of the edition's pages leaves the same out, each page's number kept",
+         lambda: resources == ["res-" + k for k in kept]
+         and "2.2 Three" in items and "4 Four" in items and "B Extra" in items
+         and "3 page(s) the contents give to readers other than learners are left out, as the "
+         "html target learners leaves them out." in said
+         or fail(repr((resources, items)))),
+        ("an audience that isn't one, or on a target writing the book's sources, a stop",
+         lambda: stopped.returncode != 0
+         and "target bad: audience 'instructor' isn't one of learners, instructors, mentors"
+         in stopped_said
+         and "target copy: audience makes an edition for learners, which a markdown target "
+         "can't be" in stopped_said and "Nothing was built." in stopped_said
+         or fail(stopped_said[-1500:])),
+    ]
+
+
 def case_identified_cartridge(work):
     """The book's subtitle, DOI, address, series, rights, and keywords in
     the cartridge's manifest: the title with the subtitle after a colon,
@@ -14605,6 +14758,7 @@ CASES = [
     ("contents that name none of a book part's pages, a stop", case_contents_name_no_page),
     ("the identity check against the project's manifest", case_identity_check),
     ("pages for an audience in a cartridge", case_page_audience),
+    ("editions for an audience", case_audience_editions),
     ("the book's facts in the PDF's XMP", case_xmp_pdf),
     ("a target built again only when what it's built from changed", case_stamps),
     ("a part reads only its own sources", case_reads),

@@ -3170,6 +3170,110 @@ def check_opening_page():
     ]
 
 
+def check_edition():
+    """lib/bookcontents.py and lib/bookassembly.py: an edition for an
+    audience cut from a numbered tree, each page whose audience names none
+    of its readers left out and a group whose pages all are standing for
+    them, a page for everyone or for one of its readers kept, each kept
+    page keeping its number; an instructors' edition leaving out a page
+    for learners alone; no audience the tree as it is; a target's
+    audience read, and one that isn't one refused; the links a page makes
+    to pages left out, a passage the target leaves out passed over; what
+    the run says it leaves out and which numbers it skips; the count a
+    number stands for; and an edition's identifier."""
+    import bookassembly
+
+    def tree():
+        made = bookcontents.walk_contents(
+            [{"generate": "toc"}, "one",
+             {"title": "Two", "items": ["two", {"page": "key2", "audience": "instructors"},
+                                        "three"]},
+             {"page": "answers", "audience": "instructors"}, "four",
+             {"page": "mine", "audience": "learners"},
+             {"page": "both", "audience": ["learners", "instructors"]},
+             {"title": "Solutions", "role": "appendix", "audience": "instructors",
+              "items": ["sol"]},
+             {"page": "extra", "role": "appendix"}],
+            {"one", "two", "key2", "three", "answers", "four", "mine", "both", "sol",
+             "extra"}, set(), [])
+        titles = {"one": "One", "two": "Two", "key2": "Key", "three": "Three",
+                  "answers": "Answers", "four": "Four", "mine": "Mine", "both": "Both",
+                  "sol": "Sol", "extra": "Extra"}
+        bookcontents.number_tree(made, titles)
+        return made, titles
+    book, titles = tree()
+    learners, left = bookcontents.edition_of(book, ("learners",))
+    instructors, left_i = bookcontents.edition_of(tree()[0], ("instructors",))
+    whole, none = bookcontents.edition_of(book, None)
+
+    def numbers(nodes):
+        out = {}
+        for entry in nodes:
+            out[entry[1] if entry[0] == "page" else entry[1]] = entry.number
+            if entry[0] == "group":
+                out.update(numbers(entry[2]))
+        return out
+    refused = []
+    for value in ("instructor", ["learners", "teachers"], 3):
+        try:
+            bookcontents.edition_audience(value)
+        except ValueError as exc:
+            refused.append(str(exc))
+    doc = [{"t": "Para", "c": [
+        {"t": "Link", "c": [["", [], []], [], ["answers.html#part", ""]]},
+        {"t": "Link", "c": [["", [], []], [], ["one.html", ""]]},
+        {"t": "Span", "c": [["", [], [["targets", "!learners"]]], [
+            {"t": "Link", "c": [["", [], []], [], ["key2.html", ""]]}]]},
+        {"t": "Span", "c": [["", [], [["targets", "learners"]]], [
+            {"t": "Link", "c": [["", [], []], [], ["sol.html", ""]]}]]},
+        {"t": "Link", "c": [["", [], []], [], ["answers.html", ""]]}]}]
+    stems = {"answers", "key2", "sol"}
+    said = bookcontents.edition_notes(left, titles, "site", ("learners",))
+    return [
+        ("a learners' edition: pages for instructors left out, a group of them as the group, "
+         "pages for everyone, for learners, and for both kept",
+         lambda: list(bookcontents.flatten_pages(learners))
+         == ["toc", "one", "two", "three", "four", "mine", "both", "extra"]
+         and [e[1] for e in left] == ["key2", "answers", "Solutions"]
+         or fail(repr((list(bookcontents.flatten_pages(learners)), left)))),
+        ("each kept page keeps its number, the numbers left out skipped",
+         lambda: numbers(learners) == {"toc": None, "one": "1", "Two": "2", "two": "2",
+                                       "three": "2.2", "four": "4", "mine": "5", "both": "6",
+                                       "extra": "B"} or fail(repr(numbers(learners)))),
+        ("an instructors' edition leaves out the page for learners alone",
+         lambda: [e[1] for e in left_i] == ["mine"]
+         and "both" in bookcontents.flatten_pages(instructors) or fail(repr(left_i))),
+        ("no audience, the tree as it is",
+         lambda: whole is book and none == []),
+        ("a target's audience read, empty for every reader, and one that isn't one refused",
+         lambda: bookcontents.edition_audience(["instructors", "learners"])
+         == ("learners", "instructors") and bookcontents.edition_audience([]) is None
+         and bookcontents.edition_audience(None) is None and len(refused) == 3
+         or fail(repr(refused))),
+        ("the links to pages left out, in order, once each, a passage the target leaves out "
+         "passed over",
+         lambda: bookcontents.links_to(doc, stems, "learners") == ["answers", "sol"]
+         and bookcontents.links_to(doc, stems, "site") == ["answers", "key2"]
+         or fail(repr((bookcontents.links_to(doc, stems, "learners"),
+                       bookcontents.links_to(doc, stems, "site"))))),
+        ("what an edition says it leaves out, and the numbers it skips",
+         lambda: said == [
+             "site: an edition for learners, so it leaves out 3 page(s) the contents give to "
+             "other readers: 2.1 Key, 3 Answers, and A Solutions.",
+             "site: its numbering skips 2.1, 3, and A, so every other page keeps the number "
+             "it has in the book."] or fail(repr(said))),
+        ("the count a number stands for, a letter's too",
+         lambda: [bookcontents.number_value(n) for n in ("3", "3.4", "B", "AA", "A.2")]
+         == [3, 4, 2, 27, 2]),
+        ("an edition's identifier, the audience after the book's",
+         lambda: bookassembly.edition_identifier("org.example.econ", ("instructors",))
+         == "org.example.econ.instructors"
+         and bookassembly.edition_identifier("org.example.econ", ("learners", "instructors"))
+         == "org.example.econ.learners-instructors"
+         and bookassembly.edition_identifier("org.example.econ", None) == "org.example.econ"),
+    ]
+
+
 def check_colophon():
     """lib/colophon.py: the credits from the project's settings, each in
     its place and words (the version after the title, the people by their roles, ORCID and ROR links, a
@@ -9257,9 +9361,10 @@ def check_formula_titles():
 
 
 def check_passage_targets():
-    """A passage's targets attribute, read by convert.py's passage_wants
-    for the note on pictures' descriptions as target-blocks.lua reads it
-    to keep the passage or leave it out: each of a dozen attributes for
+    """A passage's targets attribute, read by lib/bookcontents.py's passage_wants
+    for the note on pictures' descriptions and an edition's links to pages
+    it leaves out, as target-blocks.lua reads it to keep the passage or
+    leave it out: each of a dozen attributes for
     each of four targets, the Lua's kept by Pandoc."""
     if not shutil.which("pandoc"):
         return [("a passage's targets are read alike", lambda: print("  skip  no pandoc to run "
@@ -9283,7 +9388,7 @@ def check_passage_targets():
                                 env=dict(os.environ, TARGET_NAME=name))
         words = result.stdout.split()
         by_lua[name] = [f"p{n}" in words for n in range(len(specs))]
-        by_python[name] = [convert.passage_wants(spec, name) for spec in specs]
+        by_python[name] = [bookcontents.passage_wants(spec, name) for spec in specs]
     return [
         ("Python and the Lua filter keep a passage for the same targets, every way",
          lambda: by_lua == by_python and any(not kept for row in by_lua.values() for kept in row)
@@ -15231,6 +15336,7 @@ GROUPS = [
      check_projectarchive),
     ("lib/bookcontents.py, a page's or group's audience", check_audience),
     ("lib/bookcontents.py, a numbered group's opening page", check_opening_page),
+    ("lib/bookcontents.py, an edition for an audience", check_edition),
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
     ("what a file is by its first bytes, and whether its name says so", check_filekinds),
     ("a key the book alone sets, in a section a target sets too", check_book_level_keys),

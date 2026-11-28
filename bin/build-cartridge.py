@@ -76,6 +76,7 @@ from bookcontents import (  # noqa: E402
     natural_key, chapter_of, within_chapter_key, unrecognized_roles,
     guess_contents, walk_contents, flatten_pages, contents_from_tree, is_generated,
     leave_out, generated_entries, audience_problems, page_audiences, hidden_from_learners,
+    edition_audience, edition_of, audience_words, declared_pages,
     expand_split_sources, page_title, page_provenance, page_role,
     typed_by_title, TITLE_RE, META_RE,
     stem_title, slugify, clean_title, number_tree, numbered_title, opener_types,
@@ -1382,6 +1383,16 @@ def main():
         sys.exit("No html target for the package's pages: its includes names none, "
                  "and the part has none. A package is made from an html target's "
                  "pages.")
+    # The audience of the html target whose pages these are: a cartridge of
+    # a site for learners is an edition for them, and leaves out the pages
+    # the site does.
+    edition, edition_problem = None, None
+    if found:
+        try:
+            edition = edition_audience(oerconfig.declared_targets(
+                P(base).config_file()).get(found[0], {}).get("audience"))
+        except ValueError as exc:
+            edition_problem = f"target {found[0]}: {exc}"
     if found:
         if not projectpaths.run_part():
             # The pages' part is the package's: its contents, and its
@@ -1601,6 +1612,16 @@ def main():
     # An audience that isn't one stops the build: a page meant for
     # instructors alone would otherwise go to learners.
     fatal.extend(audience_problems(config.get("contents")))
+    if edition_problem:
+        fatal.append(edition_problem)
+    # An edition's html target left out the pages its audience doesn't name
+    # (edition_of), which contents still lists: they're counted as pages,
+    # so each keeps its number, and cut once the book is numbered.
+    if edition and config.get("contents"):
+        every = walk_contents(
+            expand_split_sources(config["contents"], stems, TITLES, PARTS, ROLES),
+            available | declared_pages(config["contents"]), set(), [])
+        available |= set(flatten_pages(edition_of(every, edition)[1]))
     if config.get("contents"):
         tree = walk_contents(
             expand_split_sources(config["contents"], stems, TITLES, PARTS,
@@ -1771,6 +1792,17 @@ def main():
                 print(f"  {stem}.html", file=sys.stderr)
             print("  Use --include-all-html to append them.", file=sys.stderr)
 
+    # The edition's tree, numbered first so each page keeps its number.
+    cut = bool(edition)
+    if cut:
+        opener_types(tree, TITLES)
+        if config.get("numbering"):
+            number_tree(tree, TITLES)
+        tree, left = edition_of(tree, edition)
+        if left:
+            print(f"{len(list(flatten_pages(left)))} page(s) the contents give to "
+                  f"readers other than {audience_words(edition)} are left out, as "
+                  f"the html target {found[0]} leaves them out.", file=sys.stderr)
     # A colophon the HTML target leaves out (its colophon: off) isn't in
     # the package either.
     if stems and any(is_generated(entry) == "colophon" and not os.path.exists(
@@ -1889,7 +1921,7 @@ def main():
         return 0 if args.init else 1
 
     opener_types(tree, TITLES)
-    if config.get("numbering"):
+    if config.get("numbering") and not cut:
         number_tree(tree, TITLES)
     xml = build_manifest(config, tree, page_files, common_files)
 

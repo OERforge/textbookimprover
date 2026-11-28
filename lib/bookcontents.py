@@ -842,6 +842,165 @@ def leave_out(tree, kind):
     return out
 
 
+def edition_audience(value):
+    """A target's audience, which makes it an edition for those readers, as
+    audience_of gives one; None, for every reader, where it has none (the
+    setting's default is the empty list). Raises ValueError as
+    audience_of does."""
+    if value is None or value == "" or value == []:
+        return None
+    return audience_of(value)
+
+
+def joined(names):
+    """Names as a phrase: "a", "a and b", "a, b, and c"."""
+    names = [str(n) for n in names or ()]
+    if len(names) < 3:
+        return " and ".join(names)
+    return ", ".join(names[:-1]) + ", and " + names[-1]
+
+
+def audience_words(audience):
+    """An audience as a phrase: "instructors", "learners and instructors",
+    "learners, instructors, and mentors"."""
+    return joined(audience)
+
+
+def kept_in(audience, edition):
+    """Whether an edition for edition keeps an entry for audience: one for
+    everyone, or for a reader the edition is for."""
+    return not audience or not edition or bool(set(audience) & set(edition))
+
+
+def edition_of(tree, edition):
+    """The tree an edition for an audience holds, and the entries it leaves
+    out, as (tree, left): each page whose audience shares no reader with
+    the edition's, and a group with them once none of its entries is
+    left, the group then standing in left for its pages. Entries keep
+    what they carry, their numbers too, so an edition is cut from a
+    tree already numbered and each page keeps its number in every
+    edition. No audience, the tree as it is."""
+    if not edition:
+        return tree, []
+    left = []
+
+    def walk(nodes):
+        out = []
+        for entry in nodes:
+            if entry[0] != "group":
+                if kept_in(getattr(entry, "audience", None), edition):
+                    out.append(entry)
+                else:
+                    left.append(entry)
+                continue
+            mark = len(left)
+            children = walk(entry[2])
+            if not children and (entry[2] or not kept_in(
+                    getattr(entry, "audience", None), edition)):
+                del left[mark:]
+                left.append(entry)
+                continue
+            kept = Entry((entry[0], entry[1], children))
+            kept.__dict__.update(entry.__dict__)
+            out.append(kept)
+        return out
+    return walk(tree), left
+
+
+def number_value(number):
+    """The count a number's last part stands for: "3" 3, "3.4" 4, "B" 2,
+    "AA" 27; what a LaTeX counter holds once it has counted it."""
+    last = str(number).rsplit(".", 1)[-1]
+    if last.isdigit():
+        return int(last)
+    value = 0
+    for char in last.upper():
+        value = value * 26 + ord(char) - 64
+    return value
+
+
+def passage_wants(spec, target):
+    """Whether a passage whose targets attribute is spec is kept for the
+    target named, as target-blocks.lua's wanted() decides: a name keeps,
+    "!name" leaves out, and a list of exclusions alone keeps the rest."""
+    keep, plain = False, False
+    for word in spec.split():
+        if word.startswith("!"):
+            if word[1:] == target:
+                return False
+        else:
+            plain = True
+            if word == target:
+                keep = True
+    return keep if plain else True
+
+
+def links_to(node, stems, target):
+    """The pages of stems a page links to, as its Pandoc JSON has them
+    (<stem>.html or <stem>.html#id), in the order its links first name
+    them: a passage the target leaves out (its targets attribute) is
+    passed over, as target-blocks.lua drops it."""
+    found = []
+
+    def walk(item):
+        if isinstance(item, dict):
+            kind = item.get("t")
+            if kind in ("Div", "Span"):
+                attr = item.get("c", [[None, [], []]])[0]
+                spec = next((v for k, v in (attr[2] if isinstance(attr, list) and len(attr) > 2
+                                            else []) if k == "targets"), None)
+                if spec is not None and not passage_wants(str(spec), target):
+                    return
+            if kind == "Link":
+                url = str(item["c"][2][0])
+                stem = url.split("#", 1)[0]
+                if stem.endswith(".html") and stem[:-5] in stems and stem[:-5] not in found:
+                    found.append(stem[:-5])
+            for value in item.values():
+                walk(value)
+        elif isinstance(item, list):
+            for value in item:
+                walk(value)
+    walk(node)
+    return found
+
+
+def edition_notes(left, titles, name, edition):
+    """What an edition for edition, the target named, says it leaves out
+    (left, edition_of's): one line naming the pages, and where any had a
+    number, that its numbering skips them, every other page keeping its
+    own."""
+    if not left:
+        return []
+    titles = titles or {}
+
+    def shown(entry):
+        title = entry[1] if entry[0] == "group" else (entry[2] or titles.get(entry[1]) or entry[1])
+        return numbered_title(entry, title)
+    named = [shown(e) for e in left]
+    listed = joined(named[:5] + ([f"{len(named) - 5} more"] if len(named) > 5 else []))
+    pages = len(list(flatten_pages(left)))
+    out = [f"{name}: an edition for {audience_words(edition)}, so it leaves out "
+           f"{pages} page(s) the contents give to other readers: {listed}."]
+    numbers = [e.number for e in left if getattr(e, "number", None)]
+    if numbers:
+        out.append(f"{name}: its numbering skips {joined(numbers)}, so every "
+                   "other page keeps the number it has in the book.")
+    return out
+
+
+def edition_link_note(name, edition, page, target_page, titles=None):
+    """The warning for a link from a page an edition keeps to one it
+    leaves out: the link stays as written, and leads to no page of this
+    edition."""
+    titles = titles or {}
+    return (f"{name}: {page} links to {target_page} "
+            f"({titles.get(target_page) or target_page}), which this edition for "
+            f"{audience_words(edition)} leaves out, so the link leads to no page of "
+            f"it. A passage around the link, ::: {{targets=\"!{name}\"}}, leaves "
+            "it out of this target and keeps it in the rest.")
+
+
 def letter(n):
     """1 -> A, 26 -> Z, 27 -> AA."""
     out = ""

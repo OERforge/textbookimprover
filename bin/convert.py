@@ -114,7 +114,9 @@ try:
     from bookcontents import (guess_contents, walk_contents, number_tree,
                               is_generated, toc_blocks, stem_title, declared_titles,
                               expand_split_sources, contents_from_tree, opener_types,
-                              flatten_pages, leave_out)
+                              flatten_pages, leave_out, edition_audience, edition_of,
+                              edition_notes, edition_link_note, links_to, passage_wants,
+                              audience_words)
     from names import safe_path, safe_stem, is_safe, output_path, by_url
     import sidecars
     from sidecars import math_keep_rows
@@ -5432,22 +5434,6 @@ def warn_title_numbers(found):
             "titles them with the number.")
 
 
-def passage_wants(spec, target):
-    """Whether a passage whose targets attribute is spec is kept for the
-    target named, as target-blocks.lua's wanted() decides: a name keeps,
-    "!name" leaves out, and a list of exclusions alone keeps the rest."""
-    keep, plain = False, False
-    for word in spec.split():
-        if word.startswith("!"):
-            if word[1:] == target:
-                return False
-        else:
-            plain = True
-            if word == target:
-                keep = True
-    return keep if plain else True
-
-
 def say_title_formulas(found, alt_targets=()):
     """The formulas in headings the filters couldn't write as text, said
     once (title-formulas.lua, TITLE_FORMULAS, one formula of a page's a
@@ -7277,13 +7263,17 @@ def colophon_documents(target, pages, work, project):
     return out
 
 
-def render_markdown(target, pages, base, work, project, env, losses=None):
+def render_markdown(target, pages, base, work, project, env, losses=None, left=()):
     """Markdown or AsciiDoc files as source: what the author decided, in
     Pandoc's own flavor of each, and nothing the filter derived. Or Word
     files, from the same intermediates, finished by docxtarget. One file
     per page, or with merge: groups, one per top-level entry of the book's
-    contents, each page a section under it."""
+    contents, each page a section under it. left: the pages a Word
+    edition for an audience leaves out (edition_cut), which the book's
+    tree is still read over, so the rest keep their numbers."""
     env = dict(env, TARGET_NAME=target.name)
+    every = pages
+    pages = [p for p in pages if os.path.basename(p)[:-len(INTERMEDIATE)] not in left]
     os.makedirs(target.output_dir, exist_ok=True)
     jobs = [(os.path.basename(p)[:-len(INTERMEDIATE)], p) for p in pages]
     # media.lowercase: the copy's references to its files lowercased, the
@@ -7303,8 +7293,8 @@ def render_markdown(target, pages, base, work, project, env, losses=None):
                 docs.append(json.load(fh))
         keep = docxtarget.keep_bookmarks(docxtarget.linked_ids(docs))
     if str(target["merge"]) == "groups":
-        tree, titles, _ = book_tree(project, pages,
-                                    numbering_for(target, project))
+        tree, titles, _ = book_tree(project, every, numbering_for(target, project),
+                                    edition_audience(target["audience"]))
         plan = merge_plan(tree, titles, pages)
         where = {stem: holder for holder, _, members in plan
                  for stem, _, _ in members}
@@ -7772,12 +7762,13 @@ def numbering_for(target, project):
     return bool(project.get("numbering"))
 
 
-def book_tree(project, pages, numbered=None):
+def book_tree(project, pages, numbered=None, audience=None):
     """The book's structure over this run's pages: project.contents when
     declared, else the guess from names and provenance; numbered when
-    the project says so. Returns (tree, titles, api), api being the
-    Pandoc API version the intermediates carry, for a document the run
-    writes itself."""
+    the project says so; and for an edition, the pages its audience
+    leaves out taken from it once it's numbered (edition_of). Returns
+    (tree, titles, api), api being the Pandoc API version the
+    intermediates carry, for a document the run writes itself."""
     tree, titles, api, problems, expanded = unsaid_tree(project, pages)
     if expanded:
         write_contents_sample(project, tree)
@@ -7786,7 +7777,66 @@ def book_tree(project, pages, numbered=None):
     opener_types(tree, titles)
     if project.get("numbering") if numbered is None else numbered:
         number_tree(tree, titles)
-    return tree, titles, api
+    return edition_of(tree, audience)[0], titles, api
+
+
+# The formats a target can be an edition for an audience in (its
+# audience): the rest write the book's sources again, or decks.
+EDITION_FORMATS = ("html", "epub3", "pdf", "docx")
+
+
+def edition_problems(targets, slides):
+    """Stop a run with a target whose audience isn't one, or that can't be
+    an edition, before anything is built: a target meant for learners
+    that kept the answer keys would be published as one that didn't."""
+    wrong = []
+    for target in targets:
+        try:
+            audience = edition_audience(target["audience"])
+        except ValueError as exc:
+            wrong.append(f"target {target.name}: {exc}")
+            continue
+        if audience and (slides or target.format not in EDITION_FORMATS):
+            wrong.append(
+                f"target {target.name}: audience makes an edition for "
+                f"{audience_words(audience)}, which a {target.format} target "
+                + ("of slides can't be, a deck having no pages to leave out"
+                   if slides else "can't be, its files being the book's sources "
+                   "again, which would read back without the pages it left out"))
+    if wrong:
+        die("; ".join(wrong[:3]) + (f"; and {len(wrong) - 3} more" if len(wrong) > 3 else "")
+            + ". A target's audience makes it an edition for those readers, one of "
+            "learners, instructors, or mentors, or a list of them, for a target with "
+            "format " + ", ".join(EDITION_FORMATS[:-1]) + f", or {EDITION_FORMATS[-1]}. "
+            "Nothing was built.")
+
+
+def edition_cut(target, project, pages):
+    """The pages an edition leaves out, as stems, for a target with an
+    audience (edition_of), said once for the target: which pages, which
+    numbers its numbering skips, and each link from a page it keeps to
+    one of them, which stays as written. An empty set for a target
+    without one."""
+    audience = edition_audience(target["audience"])
+    if not audience:
+        return set()
+    tree, titles = unsaid_tree(project, pages)[:2]
+    opener_types(tree, titles)
+    if numbering_for(target, project):
+        number_tree(tree, titles)
+    kept, left = edition_of(tree, audience)
+    stems = set(flatten_pages(left))
+    for note in edition_notes(left, titles, target.name, audience):
+        say(f"NOTE: {note}")
+    by_stem = {os.path.basename(p)[:-len(INTERMEDIATE)]: p for p in pages}
+    for stem in flatten_pages(kept):
+        if stem not in by_stem:
+            continue
+        with open(by_stem[stem], encoding="utf-8") as fh:
+            doc = json.load(fh)
+        for linked in links_to(doc.get("blocks", []), stems, target.name):
+            say("WARNING: " + edition_link_note(target.name, audience, stem, linked, titles))
+    return stems
 
 
 def contents_name_a_page(base, project, pages):
@@ -8843,6 +8893,7 @@ def main():
     # so, or when it says nothing and the folder holds decks alone.
     slides = KIND_DECLARED == "slides" or (KIND_DECLARED is None and bool(decks or others)
                                            and not book_here)
+    edition_problems(targets, slides)
     if decks and not slides:
         say(f"NOTE: {len(decks)} PowerPoint deck(s) here are left out ("
             + ", ".join(decks[:4]) + (", ..." if len(decks) > 4 else "")
@@ -9280,6 +9331,10 @@ def main():
         for target in targets:
             if target.current:
                 continue
+            # An edition for an audience leaves out the pages its audience
+            # doesn't name (edition_cut), from every file it writes.
+            left = edition_cut(target, project, pages_by_dir[target.pages_dir]) \
+                if target.format in ("html", "docx") else set()
             if target.format == "source":
                 written[target.name] = remediate_sources(
                     target, base, docs, paths, env, html_stems,
@@ -9290,11 +9345,11 @@ def main():
                     target, [p for p in pages_by_dir[target.pages_dir]
                              if os.path.basename(p)[:-len(INTERMEDIATE)]
                              not in hand_stems], base, work, project, renv,
-                    losses)
+                    losses, left)
             if target.format == "html":
                 rendered = [p for p in pages_by_dir[target.pages_dir]
                             if os.path.basename(p)[:-len(INTERMEDIATE)]
-                            not in hand_stems]
+                            not in hand_stems | left]
                 # Its pages' stylesheet: page.css, then the book's own
                 # (html.css), where it has one.
                 tenv = dict(renv, HEADER_INCLUDES_FILE=page_header(
@@ -9303,10 +9358,11 @@ def main():
                     target, rendered, base, fragments[target.name], language,
                     tenv, project)
                 written[target.name] += copy_hand_pages(
-                    base, hand, target.output_dir, target.variants)
+                    base, [s for s in hand if s not in left], target.output_dir,
+                    target.variants)
                 tree, titles, api = book_tree(
                     project, pages_by_dir[target.pages_dir],
-                    numbering_for(target, project))
+                    numbering_for(target, project), edition_audience(target["audience"]))
                 if str(target["colophon"]) == "off":
                     tree = leave_out(tree, "colophon")
                 if numbering_for(target, project):

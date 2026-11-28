@@ -42,7 +42,8 @@ import projectpaths
 from bookcontents import (
     guess_contents, walk_contents, flatten_pages, natural_key, stem_title,
     expand_split_sources, is_generated, numbered_title, toc_blocks, opener_types,
-    entry_language,
+    entry_language, edition_audience, edition_of, edition_notes, edition_link_note,
+    links_to,
 )
 
 LIB = os.path.dirname(os.path.abspath(__file__))
@@ -645,3 +646,40 @@ def plan_book(pages_dir, resolved, output):
                                                         "False") \
         else bool(project["numbering"])
     return tree, titles, placed, numbered
+
+
+def edition_identifier(identifier, audience):
+    """An edition's identifier: the book's, with its audience after it
+    (org.example.econ.instructors, org.example.econ.learners-instructors),
+    since only renditions of the same content may share one; the book's
+    for a target without one."""
+    return f"{identifier}.{'-'.join(audience)}" if audience and identifier else identifier
+
+
+def cut_edition(pages_dir, tree, titles, resolved, name, placed):
+    """For a target with an audience, the edition of the book it is
+    (edition_of), cut from the tree once it's numbered, so each page keeps
+    its number: (tree, placed, audience), placed without the pages left
+    out. Says which those are, which numbers the edition skips, and each
+    link from a page it keeps to one of them, which stays as written. A
+    target without one gets the tree and placed back, and None. A fourth
+    item, the numbers the edition skips, where the tree was numbered."""
+    try:
+        audience = edition_audience(resolved["audience"])
+    except ValueError as exc:
+        sys.exit(f"Target {name}: {exc}. A target's audience is learners, instructors, "
+                 "or mentors, or a list of them. Nothing was built.")
+    if not audience:
+        return tree, placed, None, []
+    kept, left = edition_of(tree, audience)
+    stems = set(flatten_pages(left))
+    for note in edition_notes(left, titles, name, audience):
+        print(f"NOTE: {note}", file=sys.stderr)
+    for stem in flatten_pages(kept):
+        if not os.path.exists(os.path.join(pages_dir, stem + INTERMEDIATE)):
+            continue
+        for linked in links_to(load_page(pages_dir, stem).get("blocks", []), stems, name):
+            print("WARNING: " + edition_link_note(name, audience, stem, linked, titles),
+                  file=sys.stderr)
+    return (kept, [s for s in placed if s not in stems], audience,
+            [e.number for e in left if getattr(e, "number", None)])

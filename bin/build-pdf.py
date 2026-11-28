@@ -68,10 +68,11 @@ except ImportError:
              "lib/ directory beside bin/.")
 from bookassembly import (  # noqa: E402
     INTERMEDIATE, Assembly, load_documents, targets_of, plan_book, load_page,
-    page_id, page_title, stringify, wants_title_page,
+    page_id, page_title, stringify, wants_title_page, cut_edition, edition_identifier,
 )
 from bookcontents import (flatten_pages, is_generated, generates, leave_out,  # noqa: E402
-                          role_of)
+                          role_of, number_tree, number_value, audience_words,
+                          edition_audience)
 import colophon  # noqa: E402
 import highlighting  # noqa: E402
 import languages  # noqa: E402
@@ -796,7 +797,7 @@ class PdfAssembly(Assembly):
 
     def __init__(self, *args, title_page=None, book_title="",
                  divisions=True, toc_depth=2, mark_files=False, contents=True,
-                 book_language=None, **kwargs):
+                 book_language=None, chapters=True, **kwargs):
         super().__init__(*args, **kwargs)
         # The book's language, the PDF's: a page in another is a div in its
         # own (in_language), which pdf-target.lua tags.
@@ -821,6 +822,9 @@ class PdfAssembly(Assembly):
         self.mark_files = mark_files
         self.file_names = set()
         self.colophon_placed = False
+        # The counters of a top-level entry's heading and of a page's under
+        # it, for an edition that skips numbers (before_entry).
+        self.counters = ("chapter", "section") if chapters else ("section", "subsection")
 
     def add_page(self, stem, title_override, depth, heading=True,
                  number=None):
@@ -869,6 +873,14 @@ class PdfAssembly(Assembly):
         self._division(entry, depth)
         if depth == 1 and self.mark_files and not is_generated(entry):
             self.blocks.append(raw_latex(FILE_MARK % self.file_name(entry)))
+        # An edition that skips numbers (keep_counts): the heading's
+        # counter set to one less than its number, so LaTeX gives it the
+        # number it has in the book, after the division command, since
+        # \appendix sets the chapter's to none.
+        count = getattr(entry, "latex_count", None)
+        if count and depth <= len(self.counters):
+            self.blocks.append(raw_latex("\\setcounter{%s}{%d}" % (self.counters[depth - 1],
+                                                                    count - 1)))
 
     def file_name(self, entry):
         """A top-level entry's file, without .tex: a page's own stem, a
@@ -989,7 +1001,7 @@ def xmp_text(value, language):
     return escaped
 
 
-def xmp_setup(project, own=None):
+def xmp_setup(project, own=None, isbn=True):
     """The book's facts as LaTeX's own XMP code takes them, through
     hyperref's keys (pdfmanagement.ltx): the title as dc:title and each
     author a dc:creator, in place of Pandoc's template's pdftitle and
@@ -1032,7 +1044,9 @@ def xmp_setup(project, own=None):
     key("pdfsubtitle", meta_plain(own["subtitle"]) if "subtitle" in own
         else project.get("subtitle"))
     key("pdfpublisher", people.name(project.get("publisher")), listed=True)
-    isbn = (project.get("isbn") or {}).get("pdf")
+    # An edition for an audience carries none (isbn false): the book's
+    # names its PDF with every page.
+    isbn = (project.get("isbn") or {}).get("pdf") if isbn else None
     # A URN's ISBN is its 13 digits, the setting's hyphens being for a
     # reader (the colophon).
     key("pdfidentifier", "urn:isbn:" + identifiers.isbn(isbn) if isbn else "")
@@ -1062,7 +1076,7 @@ def xmp_setup(project, own=None):
             % ",".join(keys))
 
 
-def book_metadata(project, resolved, base, numbered):
+def book_metadata(project, resolved, base, numbered, audience=None):
     """project.yaml's facts, then this target's settings, then whatever
     the metadata file says, which wins."""
     meta = {"title": meta_string(project["title"]),
@@ -1236,7 +1250,7 @@ def book_metadata(project, resolved, base, numbered):
     # The footer setting at the foot of every page, its words alone
     # (pagefooter: LaTeX's tagging marks the foot an artifact).
     ours += pagefooter.latex_preamble(resolved["footer"], base)
-    ours += xmp_setup(project, own)
+    ours += xmp_setup(project, own, isbn=not audience)
     # The template loads amssymb before unicode-math, which leaves the
     # names unicode-math lacks drawn as control characters.
     ours += "\\ifdefined\\directlua\n" + latexbuild.UM_ALIASES + "\\fi\n"
@@ -1557,14 +1571,31 @@ def remove_empty_paragraphs(path):
         print(f"Empty paragraph elements removed: {count}.", file=sys.stderr)
 
 
-def output_name(resolved, project, target):
-    """<identifier>.pdf unless the target names a file. The extension is
-    added to a filename given without one, and always to an identifier,
-    which may end in anything (org.example.pdf is a fine identifier)."""
+def keep_counts(tree, counted, depth=1):
+    """The numbers number_tree gave a tree taken off its entries, which the
+    PDF doesn't write into a title, LaTeX numbering its headings; where
+    an edition skips some (counted), each kept as the count its heading's
+    counter is set to (PdfAssembly.before_entry): a top-level entry's,
+    and a page's under it, numbered N.k. A group's opening page has the
+    group's number and its heading."""
+    for entry in tree:
+        number = entry.number
+        entry.latex_count = number_value(number) if counted and number \
+            and str(number).count(".") == depth - 1 else None
+        entry.number = None
+        if entry[0] == "group":
+            keep_counts(entry[2], counted, depth + 1)
+
+
+def output_name(resolved, project, target, audience=None):
+    """<identifier>.pdf unless the target names a file, an edition's
+    identifier for one (edition_identifier). The extension is added to a
+    filename given without one, and always to an identifier, which may
+    end in anything (org.example.pdf is a fine identifier)."""
     name = str(resolved["filename"] or "").strip()
     if name:
         return name if name.lower().endswith(".pdf") else name + ".pdf"
-    return (project["identifier"] or target) + ".pdf"
+    return (edition_identifier(project["identifier"], audience) or target) + ".pdf"
 
 
 def pdf_targets(schema, project_schema, documents, requested, allow_unknown):
@@ -2218,13 +2249,33 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     tree, titles, placed, numbered = plan_book(pages_dir, resolved, "PDF")
     if str(resolved["colophon"]) == "off":
         tree = leave_out(tree, "colophon")
+    # An edition for an audience, cut once the book is numbered, so that
+    # each page keeps its number: LaTeX numbers the chapters and sections
+    # itself, so where the edition skips a number, each counter is set
+    # before its heading (counted).
+    try:
+        wanted = edition_audience(resolved["audience"])
+    except ValueError:
+        wanted = None                   # cut_edition says why, and stops
+    if as_latex and wanted:
+        sys.exit(f"Target {name}: a latex target writes the book's sources again, "
+                 "and can't be an edition for an audience. Nothing was built.")
+    if numbered:
+        number_tree(tree, titles)
+    tree, placed, audience, skipped = cut_edition(pages_dir, tree, titles, resolved,
+                                                  name, placed)
+    keep_counts(tree, bool(numbered and skipped))
+    if audience and str((project.get("isbn") or {}).get("pdf") or "").strip():
+        print("NOTE: this PDF is an edition for " + audience_words(audience)
+              + ", so it carries no ISBN: project.isbn.pdf names the book's PDF, "
+              "with every page.", file=sys.stderr)
     real = [s for s in placed if os.path.exists(
         os.path.join(pages_dir, s + INTERMEDIATE))]
 
     setting = str(resolved["pdf.metadata"] or "").strip()
     title_page = safe_stem(os.path.splitext(os.path.basename(setting))[0]) \
         if setting else None
-    meta = book_metadata(project, resolved, base, numbered)
+    meta = book_metadata(project, resolved, base, numbered, audience)
     claimed = meta.get("pdfstandard")
     claimed = [meta_plain(c) for c in claimed["c"]] if claimed and claimed.get("t") == "MetaList" \
         else ([meta_plain(claimed)] if claimed else [])
@@ -2240,6 +2291,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         notes_title=" ".join(str(resolved["notes.title"] or "").split()) or "Notes",
         book_title=meta_plain(meta.get("title")),
         divisions=document_class(meta) in FRONTMATTER_CLASSES,
+        chapters=document_class(meta) in CHAPTER_CLASSES,
         toc_depth=toc_depth, mark_files=as_latex, contents=contents,
         book_language=meta_plain(meta.get("lang")))
     if generates(tree, "colophon") and not as_latex:
@@ -2308,7 +2360,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
 
     out_dir = P(base).target_dir(name, resolved["output_dir"])
     os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, output_name(resolved, project, name))
+    out_path = os.path.join(out_dir, output_name(resolved, project, name, audience))
     if as_latex:
         return write_latex(base, name, resolved, project, document, out_dir)
     if not latex_only:
