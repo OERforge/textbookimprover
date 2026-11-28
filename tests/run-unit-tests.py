@@ -2873,13 +2873,17 @@ def check_projectarchive():
     file's text hash without its byte-order mark and with LF line ends,
     across the reads it's made in, and a files part's as stored only; the
     manifest written quoted and read back; a manifest refused for an
-    alias, its size, a link, a path out of the folder or not printable
-    or not NFC, one listed twice, a hash that isn't one, a role there
-    isn't, and a digest not its list's; the check's states and messages,
+    alias, its size, its depth, a link, a path out of the folder or not
+    printable or not NFC, one listed twice, a hash that isn't one, a role
+    there isn't, and a digest not its list's; the format's version and
+    the TextbookImprover that wrote it recorded, a later version refused
+    as newer and named, another form refused, and a field it doesn't know
+    passed over; the check's states and messages,
     a recorded name made printable; and what a run tells the programs it
     starts read only in its form."""
     import unicodedata
     import projectarchive
+    import tiversion
 
     def write(root, name, data):
         path = os.path.join(root, *name.split("/"))
@@ -2955,6 +2959,24 @@ def check_projectarchive():
     damaged_digest = refused(lambda m: None, text=written.replace(
         a["digests"]["inputs"], "sha256:" + "0" * 64))
     alias = refused(lambda m: None, text="format: &f textbookimprover-archive/1\nbook: *f\n")
+    newer = refused(lambda m: m.update(format="textbookimprover-archive/2",
+                                       written_by="0.14\x1b[2J"))
+    newer_bare = refused(lambda m: (m.update(format="textbookimprover-archive/12"),
+                                    m.pop("written_by", None)))
+    other_forms = [refused(lambda m, f=f: m.update(format=f)) for f in (
+        "textbookimprover-archive/0", "textbookimprover-archive/01",
+        "textbookimprover-archive/1.0", "textbookimprover-archive/", 1)]
+    extra = refused(lambda m: m.update(lineage=[], something_later={"x": "1"}))
+    written_by_list = refused(lambda m: m.update(written_by=["0.11"]))
+    try:
+        root = os.path.join(work, "newer")
+        os.makedirs(root, exist_ok=True)
+        projectarchive.write(root, dict(json.loads(json.dumps(a)),
+                                        format="textbookimprover-archive/3"))
+        projectarchive.read(root)
+        newer_kind = None
+    except projectarchive.Problem as problem:
+        newer_kind = type(problem).__name__
     nested = refused(lambda m: None, text="[" * 50000 + "]" * 50000)
 
     def changed(edit):
@@ -3024,6 +3046,24 @@ def check_projectarchive():
          and "role isn't" in refused(lambda m: m["files"][0].update(role="output"))
          and "no sha256" in refused(lambda m: m["files"][0].pop("sha256"))
          or fail(refused(lambda m: m["files"][0].update(role="output")))),
+        ("the manifest names the format's version and the TextbookImprover that wrote it",
+         lambda: a["format"] == "textbookimprover-archive/1"
+         and a["written_by"] == tiversion.VERSION
+         and f'"written_by": "{tiversion.VERSION}"' in written or fail(written[:400])),
+        ("a later version of the format refused as newer, naming the version that wrote it, "
+         "made printable, or a later one where it names none",
+         lambda: newer_kind == "Newer"
+         and newer == ("it's in version 2 of the format, which TextbookImprover 0.14\\x1b[2J "
+                       f"wrote, and this one ({tiversion.VERSION}) reads version 1")
+         and newer_bare.startswith("it's in version 12 of the format, which a later "
+                                   "TextbookImprover wrote")
+         or fail(repr((newer_kind, newer, newer_bare)))),
+        ("a format not of the form, a version 0 or written otherwise, refused; a field "
+         "it doesn't know passed over; a written_by that isn't text refused",
+         lambda: all("format isn't textbookimprover-archive/ and a version" in f
+                     for f in other_forms) and extra == "read"
+         and "written_by isn't text" in written_by_list
+         or fail(repr((other_forms, extra, written_by_list)))),
         ("a digest that isn't its own list's refused, and the format and book checked",
          lambda: "isn't that of its own list" in damaged_digest
          and "format isn't" in refused(lambda m: m.update(format="other/1"))

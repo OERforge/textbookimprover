@@ -61,6 +61,12 @@ def main():
                  "project.identifier in project.yaml. No manifest was written.")
     try:
         kept = projectarchive.read(root)
+    except projectarchive.Newer as exc:
+        kept = None
+        if not args.force:
+            sys.exit(f"{projectarchive.NAME} was written by a later TextbookImprover: {exc}. "
+                     "Upgrade TextbookImprover, or --force to write this one's over it. No "
+                     "manifest was written.")
     except projectarchive.Problem as exc:
         kept = None
         if not args.force:

@@ -55,6 +55,16 @@ lists and compares the lists. Its digests must be those of its own list
 of files, and its paths printable. What it records is said in a
 message only made printable and cut short (shown).
 
+THE FORMAT'S VERSION
+
+A manifest says which format it's in, textbookimprover-archive/N, and
+which TextbookImprover wrote it (written_by). A field added that an
+older reader can pass over leaves N as it is, and a reader passes over a
+field it doesn't know; a change to what a field means, or to how a
+digest is made, raises it. A reader takes a manifest of its own N or
+lower and refuses a higher one (Newer), naming the version that wrote
+it, since a digest made another way would read as every file changed.
+
 Copyright 2026 Robert Szarka
 
 This program is free software: you can redistribute it and/or modify
@@ -81,8 +91,13 @@ import unicodedata
 import inputs
 import oerconfig
 import projectpaths
+import tiversion
 
-FORMAT = "textbookimprover-archive/1"
+# The format, and the version of it this TextbookImprover reads and writes.
+FORMAT_NAME = "textbookimprover-archive"
+FORMAT_VERSION = 1
+FORMAT = f"{FORMAT_NAME}/{FORMAT_VERSION}"
+FORMAT_FORM = re.compile(re.escape(FORMAT_NAME) + r"/([1-9][0-9]{0,5})")
 NAME = "ti-archive.yaml"
 # A manifest larger than this isn't read: a book of tens of thousands of
 # files makes one of a few megabytes.
@@ -109,6 +124,19 @@ NAMED = 3
 
 class Problem(Exception):
     """A manifest that can't be read as one: the message says why."""
+
+
+class Newer(Problem):
+    """A manifest in a later version of the format than this
+    TextbookImprover reads: version, the format's version it gives, and
+    written_by, the TextbookImprover it names, made printable, or ""."""
+
+    def __init__(self, version, written_by):
+        self.version, self.written_by = version, written_by
+        super().__init__(
+            f"it's in version {version} of the format, which "
+            + (f"TextbookImprover {written_by}" if written_by else "a later TextbookImprover")
+            + f" wrote, and this one ({tiversion.VERSION}) reads version {FORMAT_VERSION}")
 
 
 def nfc(path):
@@ -247,7 +275,8 @@ def manifest(root):
     """The manifest the project at root has now."""
     files = files_of(root)
     return collections.OrderedDict([
-        ("format", FORMAT), ("book", "."), ("project", identity(root)),
+        ("format", FORMAT), ("written_by", tiversion.VERSION), ("book", "."),
+        ("project", identity(root)),
         ("digests", digests(files)), ("files", files)])
 
 
@@ -343,8 +372,15 @@ def read(root):
         raise Problem("it's nested deeper than a manifest is")
     if not isinstance(made, dict):
         raise Problem("it isn't a mapping")
-    if made.get("format") != FORMAT:
-        raise Problem(f"its format isn't {FORMAT}")
+    form = made.get("format")
+    found = FORMAT_FORM.fullmatch(form) if isinstance(form, str) else None
+    if not found:
+        raise Problem(f"its format isn't {FORMAT_NAME}/ and a version")
+    if int(found.group(1)) > FORMAT_VERSION:
+        written = made.get("written_by")
+        raise Newer(int(found.group(1)), shown(written, 40) if isinstance(written, str) else "")
+    if not isinstance(made.get("written_by", ""), str):
+        raise Problem("its written_by isn't text")
     if made.get("book") != ".":
         raise Problem("its book isn't ., the folder it's in")
     project = made.get("project")
