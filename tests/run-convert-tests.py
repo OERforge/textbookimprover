@@ -947,6 +947,102 @@ def case_build_record_latex(work):
     ]
 
 
+def case_page_audience(work):
+    """Pages for an audience in a cartridge: a page or group's audience in
+    contents giving its resource roles where they restrict, Instructor
+    before Mentor, none for a page whose audience has learners in it, a
+    group's audience its pages', a page's own replacing it; the manifest
+    valid against Common Cartridge 1.1; a warning for a page for mentors
+    alone, for each link from a page learners can see to one hidden from
+    them, once for the contents page, the menu, and the pager, and one
+    saying what Brightspace does with such links; no such warning where
+    nothing is hidden; and an audience that isn't one stopping the run
+    before anything is built."""
+    import importlib.util
+    import xml.etree.ElementTree as ET
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    manifest = os.path.join(work, "output", "packages", "cartridge", "imsmanifest.xml")
+
+    def build(contents):
+        write("project.yaml", "project:\n  identifier: org.example.audience\n  title: For\n"
+              "  contents:\n" + contents)
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n    menu: on\n")
+    write("packaging.yaml", "targets:\n  cartridge:\n    format: common-cartridge\n")
+    write("src/book/one.md", "# One\n\nSee [the key](key.md).\n")
+    for page in ("two", "key", "guide", "open", "mentor"):
+        write(f"src/book/{page}.md", f"# {page.title()}\n\nText.\n")
+    hidden, said = build("    - generate: toc\n    - one\n    - two\n"
+                         "    - {page: key, audience: instructors}\n"
+                         "    - title: Guides\n      audience: [mentors, instructors]\n"
+                         "      items: [guide, {page: open, audience: [learners, instructors]}]\n"
+                         "    - {page: mentor, audience: mentors}\n")
+    ns = {"cp": "http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1",
+          "lom": "http://ltsc.ieee.org/xsd/imsccv1p1/LOM/resource"}
+    roles = {}
+    if os.path.isfile(manifest):
+        for resource in ET.parse(manifest).getroot().iterfind(".//cp:resource", ns):
+            roles[resource.get("identifier")] = [
+                v.text for v in resource.iterfind(".//lom:intendedEndUserRole/lom:value", ns)]
+        spec = importlib.util.spec_from_file_location(
+            "validator", os.path.join(BIN, "validate-manifest.py"))
+        validator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(validator)
+        valid = validator.validate_with_schema(manifest)
+    else:
+        valid = (False, ["no manifest"])
+    everyone, everyone_said = build("    - one\n    - {page: two, audience: learners}\n"
+                                    "    - key\n    - guide\n    - open\n    - mentor\n")
+    everyone_roles = open(manifest, encoding="utf-8").read().count("intendedEndUserRole") \
+        if os.path.isfile(manifest) else -1
+    slip, slip_said = build("    - one\n    - {page: key, audience: instructor}\n")
+    return [
+        ("roles where they restrict: Instructor, Instructor then Mentor for a group's, "
+         "none where learners are in it, Mentor alone, none for everyone",
+         lambda: roles.get("res-key") == ["Instructor"]
+         and roles.get("res-guide") == ["Instructor", "Mentor"]
+         and roles.get("res-open") == [] and roles.get("res-mentor") == ["Mentor"]
+         and roles.get("res-one") == [] and roles.get("res-toc") == []
+         or fail(repr(roles) + said[-1500:])),
+        ("the manifest with roles valid against Common Cartridge 1.1",
+         lambda: valid[0] or fail(repr(valid))),
+        ("a warning for a page for mentors alone, a page's link, the contents page, the "
+         "menu, and the pager, each once, and what Brightspace does",
+         lambda: hidden.returncode == 0
+         and said.count("mentor is for mentors alone, which Canvas shows to learners") == 1
+         and said.count("one links to key, which is hidden from learners.") == 1
+         and "two links to" not in said and "open links to" not in said
+         and said.count("the contents page, toc, links to 3 page(s) hidden from learners "
+                        "(guide, key, mentor).") == 1
+         and said.count("every page's menu links to the 3 page(s) hidden from learners.") == 1
+         and said.count("the pager links to a page hidden from learners from two (to key), "
+                        "open (to guide), open (to mentor).") == 1
+         and said.count("In Brightspace with its default settings, a learner who follows a "
+                        "link to a page hidden from learners can open it") == 1
+         or fail(said[-2500:])),
+        ("nothing hidden, no roles and no warning of hidden pages",
+         lambda: everyone.returncode == 0 and everyone_roles == 0
+         and "hidden from learners" not in everyone_said
+         or fail(everyone_said[-1500:] + repr(everyone_roles))),
+        ("an audience that isn't one a stop before anything is built",
+         lambda: slip.returncode != 0
+         and "contents: key: audience 'instructor' isn't one of learners, instructors, "
+         "mentors" in slip_said and "Nothing was built." in slip_said
+         or fail(slip_said[-1500:])),
+    ]
+
+
 def case_identified_cartridge(work):
     """The book's subtitle, DOI, address, series, rights, and keywords in
     the cartridge's manifest: the title with the subtitle after a colon,
@@ -14508,6 +14604,7 @@ CASES = [
     ("every file a run reads, in the inventory of inputs", case_inputs_traced),
     ("contents that name none of a book part's pages, a stop", case_contents_name_no_page),
     ("the identity check against the project's manifest", case_identity_check),
+    ("pages for an audience in a cartridge", case_page_audience),
     ("the book's facts in the PDF's XMP", case_xmp_pdf),
     ("a target built again only when what it's built from changed", case_stamps),
     ("a part reads only its own sources", case_reads),

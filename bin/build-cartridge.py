@@ -75,7 +75,7 @@ except ImportError:
 from bookcontents import (  # noqa: E402
     natural_key, chapter_of, within_chapter_key, unrecognized_roles,
     guess_contents, walk_contents, flatten_pages, contents_from_tree, is_generated,
-    leave_out, generated_entries,
+    leave_out, generated_entries, audience_problems, page_audiences, hidden_from_learners,
     expand_split_sources, page_title, page_provenance, page_role,
     typed_by_title, TITLE_RE, META_RE,
     stem_title, slugify, clean_title, number_tree, numbered_title, opener_types,
@@ -1074,10 +1074,13 @@ def build_manifest(config, tree, page_files, common_files):
                              + href_of(under_prefix(prefix, ref)) + '"/>')
         resources.append("    </resource>")
 
+    audiences = page_audiences(tree)
     for stem in flatten_pages(tree):
         page = href_of(under_prefix(prefix, stem + ".html"))
         resources.append(f'    <resource identifier="res-{ncname(stem)}" '
                          f'type="webcontent" href="{page}">')
+        if roles_of(audiences.get(stem)):
+            resources.append(resource_roles(audiences.get(stem)))
         resources.append(f'      <file href="{page}"/>')
         for ref in page_files[stem]:
             resources.append('      <file href="'
@@ -1098,6 +1101,113 @@ def build_manifest(config, tree, page_files, common_files):
 # --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
+
+# The roles a page's audience gives its resource, in the order Canvas and
+# Moodle read them, the first alone (Instructor before Mentor).
+AUDIENCE_ROLES = (("instructors", "Instructor"), ("mentors", "Mentor"))
+
+
+def roles_of(audience):
+    """The roles a page's resource carries: none for everyone, or for an
+    audience with learners in it (an LMS shows a course's pages to its
+    instructors in any case, and Brightspace hides a page from learners
+    whose roles name another), else Instructor and Mentor as it names
+    them."""
+    if not hidden_from_learners(audience):
+        return []
+    return [role for name, role in AUDIENCE_ROLES if name in audience]
+
+
+def resource_roles(audience):
+    """The metadata element giving a resource its roles (CC 1.1's resource
+    profile of LOM: one educational, an intendedEndUserRole for each), or
+    "" for a resource every user can view."""
+    roles = roles_of(audience)
+    if not roles:
+        return ""
+    lines = ["      <metadata>", "        <lom:lom>", "          <lom:educational>"]
+    for role in roles:
+        lines += ["            <lom:intendedEndUserRole>",
+                  "              <lom:source>IMSGLC_CC_Rolesv1p1</lom:source>",
+                  f"              <lom:value>{role}</lom:value>",
+                  "            </lom:intendedEndUserRole>"]
+    lines += ["          </lom:educational>", "        </lom:lom>", "      </metadata>"]
+    return CRLF.join(lines)
+
+
+NAV_RE = re.compile(r'<nav class="book-(menu|pager)"[^>]*>.*?</nav>', re.S)
+
+
+def audience_notes(tree, pages_dir):
+    """Warnings for a cartridge with pages hidden from learners: a page for
+    mentors alone, which Canvas shows learners; and each link from a page
+    learners can see to one they can't, which Brightspace, with its default
+    settings, opens for them; the links are left as they are. The
+    contents page's links, the menu's, and the pager's are
+    said once each, since they reach every page or the next one."""
+    audiences = page_audiences(tree)
+    hidden = {stem for stem, audience in audiences.items() if hidden_from_learners(audience)}
+    out = [f"{stem} is for mentors alone, which Canvas shows to learners: give it "
+           "instructors too to hide it there." for stem, audience in audiences.items()
+           if audience == ("mentors",)]
+    if not hidden:
+        return out
+    contents_pages = {entry[1] for entry in generated_entries(tree)
+                      if is_generated(entry) == "toc"}
+    menu, pager, linked, listed = set(), [], [], False
+    for stem in flatten_pages(tree):
+        if stem in hidden:
+            continue
+        path = os.path.join(pages_dir, stem + ".html")
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            markup = handle.read()
+        for found in NAV_RE.finditer(markup):
+            reached = {ref[:-5] for ref in references_in(found.group(0))} & hidden
+            if found.group(1) == "menu":
+                menu |= reached
+            else:
+                pager += [(stem, other) for other in sorted(reached)]
+        body = NAV_RE.sub("", markup)
+        reached = sorted({ref[:-5] for ref in references_in(body)} & hidden)
+        if stem in contents_pages:
+            if reached:
+                listed = True
+                out.append(f"the contents page, {stem}, links to {len(reached)} page(s) "
+                           "hidden from learners (" + ", ".join(reached[:3])
+                           + (", …" if len(reached) > 3 else "") + ").")
+            continue
+        linked += [(stem, other) for other in reached]
+    for stem, other in linked:
+        out.append(f"{stem} links to {other}, which is hidden from learners.")
+    if menu:
+        out.append(f"every page's menu links to the {len(menu)} page(s) hidden from "
+                   "learners.")
+    if pager:
+        out.append("the pager links to a page hidden from learners from "
+                   + ", ".join(f"{a} (to {b})" for a, b in pager[:3])
+                   + (", …" if len(pager) > 3 else "") + ".")
+    if linked or menu or pager or listed:
+        out.append("In Brightspace with its default settings, a learner who follows a "
+                   "link to a page hidden from learners can open it: a cartridge keeps "
+                   "such pages out of learners' way, not out of their reach "
+                   "(docs/brightspace.md).")
+    return out
+
+
+def references_in(markup):
+    """The pages (NAME.html) markup links to, by their names on disk."""
+    found = set()
+    for raw in SRC_RE.findall(markup):
+        ref = html_module.unescape(raw).strip()
+        if not ref or ref.lower().startswith(EXTERNAL):
+            continue
+        ref = unquote(ref.split("#", 1)[0].split("?", 1)[0])
+        if ref.endswith(".html") and "/" not in ref:
+            found.add(ref)
+    return found
+
 
 def package_stamp_path(base, package):
     """Where a package's stamp is kept (lib/stamps.py)."""
@@ -1488,6 +1598,9 @@ def main():
     placement = {"pages": len(stems)}
 
     guessed_contents = False
+    # An audience that isn't one stops the build: a page meant for
+    # instructors alone would otherwise go to learners.
+    fatal.extend(audience_problems(config.get("contents")))
     if config.get("contents"):
         tree = walk_contents(
             expand_split_sources(config["contents"], stems, TITLES, PARTS,
@@ -1667,6 +1780,8 @@ def main():
     # Under --init with no pages to read, contents can only fail to match.
     for problem in problems if stems or not args.init else []:
         print(f"WARNING: {problem}", file=sys.stderr)
+    for note in audience_notes(tree, pages_dir) if stems else []:
+        print(f"WARNING: {note}", file=sys.stderr)
 
     # ---- referenced files ------------------------------------------------
     common_files = [str(f) for f in (config.get("common_files") or [])]

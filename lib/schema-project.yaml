@@ -575,7 +575,11 @@ keys:
       toc unless "name" says otherwise and titled Contents unless "title"
       does; "generate: colophon" is one too, the book's credits and how
       the copy was made, back matter, named colophon and titled Colophon
-      unless they say otherwise.
+      unless they say otherwise. An entry may also carry an audience,
+      learners, instructors, or mentors, or a list of them, which a
+      group's pages take: a cartridge gives a page whose audience leaves
+      learners out the roles that hide it from them in an LMS; the other
+      targets keep every page. Any other value stops the run.
       Left empty, tools that need an order guess one and say so.
 
   parts:

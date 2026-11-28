@@ -3091,6 +3091,60 @@ def check_projectarchive():
     ]
 
 
+def check_audience():
+    """lib/bookcontents.py: an audience in contents, one name or a list,
+    kept in AUDIENCES' order; a group's handed to its pages, a page's own
+    replacing it; a page for everyone None; only an audience that names
+    others and not learners hidden from them; contents_from_tree writing
+    an entry's own audience and not one it was handed; a split source's
+    audience its group's; and audience_problems naming a value that isn't
+    one, nested too."""
+    problems = []
+    tree = bookcontents.walk_contents(
+        [{"title": "Keys", "audience": ["mentors", "instructors"],
+          "items": ["a", {"page": "b", "audience": ["instructors", "learners"]}]},
+         "c", {"page": "d", "audience": "mentors"}, {"generate": "toc", "audience": "learners"}],
+        {"a", "b", "c", "d"}, set(), problems)
+    audiences = bookcontents.page_audiences(tree)
+    written = bookcontents.contents_from_tree(tree)
+    split = bookcontents.expand_split_sources(
+        [{"page": "ch", "audience": "instructors"}], ["ch--one", "ch--two"],
+        {}, {"ch--one": ("ch", 1, [], "", "", ""), "ch--two": ("ch", 2, [], "", "", "")})
+    wrong = bookcontents.audience_problems(
+        [{"page": "x", "audience": "instructor"},
+         {"title": "G", "items": [{"page": "y", "audience": []}, {"page": "z", "audience": 3}]},
+         {"page": "w", "audience": ["learners", "teachers"]}, {"page": "v", "audience": "mentors"}])
+    return [
+        ("a group's audience its pages', a page's own replacing it, in a fixed order",
+         lambda: not problems and audiences == {
+             "a": ("instructors", "mentors"), "b": ("learners", "instructors"), "c": None,
+             "d": ("mentors",), "toc": ("learners",)} or fail(repr((problems, audiences)))),
+        ("hidden from learners only where the audience names others and not them",
+         lambda: [bookcontents.hidden_from_learners(audiences[k]) for k in "abcd"]
+         + [bookcontents.hidden_from_learners(audiences["toc"])]
+         == [True, False, False, True, False] or fail(repr(audiences))),
+        ("contents written back with each entry's own audience only",
+         lambda: written == [
+             {"title": "Keys", "items": ["a", {"page": "b",
+                                               "audience": ["learners", "instructors"]}],
+              "audience": ["instructors", "mentors"]},
+             "c", {"page": "d", "audience": "mentors"},
+             {"generate": "toc", "audience": "learners"}] or fail(repr(written))),
+        ("a split source's audience its group's",
+         lambda: isinstance(split, list) and split and split[0].get("audience") == "instructors"
+         or fail(repr(split))),
+        ("each audience that isn't one named, nested too",
+         lambda: wrong == [
+             "contents: x: audience 'instructor' isn't one of learners, instructors, mentors",
+             "contents: y: audience [] isn't one of learners, instructors, mentors or a list "
+             "of them",
+             "contents: z: audience 3 isn't one of learners, instructors, mentors or a list "
+             "of them",
+             "contents: w: audience 'teachers' isn't one of learners, instructors, mentors"]
+         or fail(repr(wrong))),
+    ]
+
+
 def check_colophon():
     """lib/colophon.py: the credits from the project's settings, each in
     its place and words (the version after the title, the people by their roles, ORCID and ROR links, a
@@ -15150,6 +15204,7 @@ GROUPS = [
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
     ("lib/projectarchive.py, a project's manifest and the identity check",
      check_projectarchive),
+    ("lib/bookcontents.py, a page's or group's audience", check_audience),
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
     ("what a file is by its first bytes, and whether its name says so", check_filekinds),
     ("a key the book alone sets, in a section a target sets too", check_book_level_keys),

@@ -8827,6 +8827,14 @@ def main():
                                     decks_only=bool(decks or others) and not book_here,
                                     pptx_decks=bool(decks or (others and not markdown_here)),
                                     markdown_decks=bool(markdown_here))
+    # An audience that isn't one stops the run before anything is built:
+    # a page meant for instructors alone would otherwise go to learners.
+    from bookcontents import audience_problems
+    wrong = audience_problems(project.get("contents"))
+    if wrong:
+        die("; ".join(wrong[:3]) + (f"; and {len(wrong) - 3} more" if len(wrong) > 3 else "")
+            + ". An audience names who a page or group is for: learners, instructors, or "
+            "mentors, or a list of them. Nothing was built.")
     global STRIP
     if not args.check_only:
         STRIP = (project.get("strip_metadata") or "private", project.get("keep_metadata") or [])

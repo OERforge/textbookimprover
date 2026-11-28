@@ -138,12 +138,14 @@ def group_pieces(tree, pieces, titles, roles=None):
     headings above them."""
     out = []
     for node in tree:
-        explicit = explicit_type = None
+        explicit = explicit_type = explicit_audience = None
         if isinstance(node, dict) and "items" not in node:
             # A page entry with a role or a type. If it is a split source,
             # its pieces still belong under it.
             if node.get("page") in pieces:
-                explicit, explicit_type, node = node.get("role"), node.get("type"), node["page"]
+                explicit, explicit_type, explicit_audience = (
+                    node.get("role"), node.get("type"), node.get("audience"))
+                node = node["page"]
             else:
                 out.append(node)
                 continue
@@ -178,6 +180,9 @@ def group_pieces(tree, pieces, titles, roles=None):
             # page and its pieces, as the glossary they make up.
             if explicit_type:
                 group["type"] = explicit_type
+            # And who it's for: every piece of it.
+            if explicit_audience is not None:
+                group["audience"] = explicit_audience
             out.append(group)
         else:
             out.append(node)
@@ -589,6 +594,9 @@ def _guessed_order(stems, back_matter=None, titles=None, parts=None,
 
 
 ROLES = ("front", "main", "appendix", "back")
+# Who a page or group is for, where it isn't everyone, as the cartridge's
+# roles name them; a group's is its pages', a page's own replacing it.
+AUDIENCES = ("learners", "instructors", "mentors")
 # What a page or group can say it is (type in contents, or its heading's
 # epub:type or class), as EPUB's structural semantics name it: the part of
 # the book a top-level entry with no role of its own is in, and the
@@ -618,12 +626,17 @@ class Entry(tuple):
     number once numbering has run, and what generates it. Unpacking as
     kind, a, b still works everywhere."""
 
-    def __new__(cls, record, role=None, generate=None, kind=None):
+    def __new__(cls, record, role=None, generate=None, kind=None, audience=None,
+                own_audience=None):
         self = tuple.__new__(cls, record)
         self.role = role
         self.generate = generate
         self.type = kind
         self.number = None
+        # Who it's for, as a tuple in AUDIENCES' order, or None for
+        # everyone; own_audience is what its own entry says.
+        self.audience = audience
+        self.own_audience = own_audience
         return self
 
 
@@ -648,8 +661,59 @@ def _say_too_deep(problems):
         "some LMSs flatten this")
 
 
+def audience_of(value):
+    """An entry's audience as a tuple in AUDIENCES' order, from one name or
+    a list of them; None for none given. Raises ValueError, saying why,
+    for a value that isn't one (audience_problems)."""
+    if value is None:
+        return None
+    names = [value] if isinstance(value, str) else value
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+        raise ValueError(f"audience {value!r} isn't one of " + ", ".join(AUDIENCES)
+                         + " or a list of them")
+    wrong = [n for n in names if n not in AUDIENCES]
+    if wrong:
+        raise ValueError(f"audience {wrong[0]!r} isn't one of " + ", ".join(AUDIENCES))
+    return tuple(a for a in AUDIENCES if a in names)
+
+
+def audience_problems(nodes, where="contents"):
+    """What's wrong with each audience in a contents list, a message for
+    each: a run stops on any, since a page meant for instructors alone
+    that a typing slip left for everyone would be shown to learners."""
+    out = []
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        name = node.get("page") or node.get("title") or node.get("generate") or "an entry"
+        try:
+            audience_of(node.get("audience"))
+        except ValueError as error:
+            out.append(f"{where}: {name}: {error}")
+        if isinstance(node.get("items"), list):
+            out += audience_problems(node["items"], where)
+    return out
+
+
+def hidden_from_learners(audience):
+    """Whether an audience leaves learners out: one that names others and
+    not them."""
+    return bool(audience) and "learners" not in audience
+
+
+def page_audiences(tree):
+    """{stem: audience} for every page of a tree, None for everyone."""
+    out = {}
+    for entry in tree:
+        if entry[0] == "group":
+            out.update(page_audiences(entry[2]))
+        else:
+            out[entry[1]] = getattr(entry, "audience", None)
+    return out
+
+
 def walk_contents(nodes, available, used, problems, depth=0,
-                  suffix=".html", inherited=None):
+                  suffix=".html", inherited=None, inherited_audience=None):
     """Normalize the configured tree into (kind, ...) records.
 
     available is the set of page stems that exist; suffix is only used to
@@ -671,6 +735,11 @@ def walk_contents(nodes, available, used, problems, depth=0,
                             + ", ".join(ROLES))
             role = None
         role = role or inherited          # a page under a front group is front
+        try:
+            own_audience = audience_of(node.get("audience"))
+        except ValueError:
+            own_audience = None           # audience_problems says so, and the run stops
+        audience = own_audience if own_audience is not None else inherited_audience
         kind = node.get("type")
         if kind is not None and (not isinstance(kind, str) or kind not in PAGE_TYPES):
             problems.append(f"type {kind!r} is not one of " + ", ".join(sorted(PAGE_TYPES)))
@@ -691,15 +760,17 @@ def walk_contents(nodes, available, used, problems, depth=0,
             used.add(name)
             out.append(Entry(("page", name,
                               node.get("title") or GENERATED[kind][1]),
-                             role=role, generate=kind, kind=GENERATED[kind][2]))
+                             role=role, generate=kind, kind=GENERATED[kind][2],
+                             audience=audience, own_audience=own_audience))
             continue
         if "items" in node:
             children = walk_contents(node["items"], available, used,
-                                     problems, depth + 1, suffix, role)
+                                     problems, depth + 1, suffix, role, audience)
             if depth >= 2:
                 problems.append(_TooDeep(node.get("title", "")))
             out.append(Entry(("group", node.get("title", ""), children),
-                             role=role, kind=kind))
+                             role=role, kind=kind, audience=audience,
+                             own_audience=own_audience))
             continue
 
         stem = str(node.get("page", "")).strip()
@@ -716,7 +787,8 @@ def walk_contents(nodes, available, used, problems, depth=0,
             problems.append(f"page listed more than once: {stem}{suffix}")
             continue
         used.add(stem)
-        out.append(Entry(("page", stem, node.get("title")), role=role, kind=kind))
+        out.append(Entry(("page", stem, node.get("title")), role=role, kind=kind,
+                         audience=audience, own_audience=own_audience))
     if depth == 0:
         _say_too_deep(problems)
     return out
@@ -965,6 +1037,11 @@ def contents_from_tree(tree):
             if not isinstance(node, dict):
                 node = {"page": node}
             node["type"] = entry.type
+        own = getattr(entry, "own_audience", None)
+        if own:
+            if not isinstance(node, dict):
+                node = {"page": node}
+            node["audience"] = own[0] if len(own) == 1 else list(own)
         out.append(node)
     return out
 
