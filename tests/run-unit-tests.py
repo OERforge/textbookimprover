@@ -3145,6 +3145,31 @@ def check_audience():
     ]
 
 
+def check_opening_page():
+    """lib/bookcontents.py's number_tree: a group's opening page found by
+    its title, or by its title with the group's number before it, as the
+    packager reads a numbered page's <title>, and given the group's
+    number, the pages after it N.1 and N.2, each title shown once."""
+    def numbers(titles):
+        tree = bookcontents.walk_contents(
+            ["one", {"title": "Two", "items": ["two", "key", "three"]}],
+            {"one", "two", "key", "three"}, set(), [])
+        bookcontents.number_tree(tree, titles)
+        group = tree[1]
+        return ([group.number] + [child.number for child in group[2]],
+                [bookcontents.numbered_title(child, titles[child[1]]) for child in group[2]])
+    plain = numbers({"two": "Two", "key": "Key", "three": "Three"})
+    read = numbers({"two": "2 Two", "key": "2.1 Key", "three": "2.2 Three"})
+    return [
+        ("the opening page by its title",
+         lambda: plain == (["2", "2", "2.1", "2.2"], ["2 Two", "2.1 Key", "2.2 Three"])
+         or fail(repr(plain))),
+        ("and by its title with the group's number, as a numbered page's <title> has it",
+         lambda: read == (["2", "2", "2.1", "2.2"], ["2 Two", "2.1 Key", "2.2 Three"])
+         or fail(repr(read))),
+    ]
+
+
 def check_colophon():
     """lib/colophon.py: the credits from the project's settings, each in
     its place and words (the version after the title, the people by their roles, ORCID and ROR links, a
@@ -15205,6 +15230,7 @@ GROUPS = [
     ("lib/projectarchive.py, a project's manifest and the identity check",
      check_projectarchive),
     ("lib/bookcontents.py, a page's or group's audience", check_audience),
+    ("lib/bookcontents.py, a numbered group's opening page", check_opening_page),
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
     ("what a file is by its first bytes, and whether its name says so", check_filekinds),
     ("a key the book alone sets, in a section a target sets too", check_book_level_keys),

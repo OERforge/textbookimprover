@@ -877,8 +877,10 @@ def number_tree(tree, titles=None):
     Top-level groups and pages with the main role count 1, 2, 3 and
     appendices A, B; front and back matter and generated pages get none.
     Inside a numbered group its pages count N.1, N.2, except the group's
-    own opening page (titled as the group is), which takes the group's
-    number. Numbers are set on the entries; nothing else changes."""
+    own opening page (titled as the group is, or as the group is with its
+    number before it, as the packager reads a numbered page's <title>),
+    which takes the group's number. Numbers are set on the entries;
+    nothing else changes."""
     titles = titles or {}
     main = appendix = 0
     for entry in tree:
@@ -898,7 +900,7 @@ def number_tree(tree, titles=None):
                 if child[0] != "page" or is_generated(child):
                     continue
                 own = (child[2] or titles.get(child[1]))
-                if count == 0 and own and own == entry[1]:
+                if count == 0 and own and own in (entry[1], f"{entry.number} {entry[1]}"):
                     child.number = entry.number      # the opening page
                     continue
                 count += 1
