@@ -1851,16 +1851,25 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
             stages[node.path] = node.stage
     walk(schema.root)
     names = {t.name for t in targets}
+    reserved = sorted(names & set(AUDIENCE_NAMES))
+    if reserved:
+        die(f"A target is named {reserved[0]}, a reader's name, which a variant file's name "
+            f"(<page>.{reserved[0]}.docx) would then mean twice: rename the target. "
+            "Nothing was converted.")
     for target in targets:
         values = {path: target[path] for path, stage in stages.items()
                   if stage == "filter"}
         # A variant source for this target -- <stem>.<target>.md -- makes
         # its intermediates its own, so it goes into the fingerprint.
-        target.variants = variant_sources(base, target.name)
+        target.variants = variant_sources(base, target)
         values["variants"] = sorted(target.variants.values())
         target.fingerprint = json.dumps(values, sort_keys=True, default=str)
+    # A variant for an audience is never a page of its own, whether or not
+    # an edition takes it.
     all_variants = {os.path.basename(p) for t in targets
-                    for p in t.variants.values()}
+                    for p in t.variants.values()} | {
+        os.path.basename(p) for files in audience_variants(base).values()
+        for p in files.values()}
     for target in targets:
         target.variant_files = all_variants
     globals()["VARIANT_FILES"] = all_variants
@@ -2103,26 +2112,114 @@ LATEXMKRC = False
 EMBEDDED_FIGURES = {}
 
 
-def variant_sources(base, target_name):
+def variant_sources(base, target):
     """{stem: path} of the files that replace a source for one target:
-    <stem>.<target>.md, .docx, or .html. The page keeps the stem, so
-    contents, links, and sidecars don't know which file produced it."""
+    <stem>.<target>.md, .docx, .html, or .adoc, and for a target whose
+    edition's audience names instructors or mentors, <stem>.instructors.<ext>
+    or <stem>.mentors.<ext>, or for one whose names learners,
+    <stem>.learners.<ext>, where the target has none of its own. The page
+    keeps the stem, so contents, links, and sidecars don't know which file
+    produced it. An edition whose audience matches two of a page's
+    variants stops the run."""
+    name = target.name if hasattr(target, "name") else str(target)
     found, clashes = {}, []
-    where = [P(base).sources()] + ([P(base).source(PASSTHROUGH)] if PASSTHROUGH
-                      else [])
-    for directory in where:
-        for ext in SOURCE_EXTENSIONS:
-            for path in sorted(glob.glob(os.path.join(
-                    directory, f"*.{target_name}{ext}"))):
-                stem = os.path.basename(path)[:-len(f".{target_name}{ext}")]
-                if safe_stem(stem) in found:
-                    clashes.append((found[safe_stem(stem)], path))
-                found[safe_stem(stem)] = path
+    for stem, path in _named_variants(base, name):
+        if stem in found:
+            clashes.append((found[stem], path))
+        found[stem] = path
     for one, other in clashes:
         die(f"{os.path.relpath(one, P(base).sources())} and {os.path.relpath(other, P(base).sources())} "
-            f"are both target {target_name}'s variant of the same page. "
+            f"are both target {name}'s variant of the same page. "
             "Keep one. Nothing was converted.")
+    readers = variant_audience(target)
+    if not readers:
+        return found
+    by_audience = audience_variants(base)
+    for stem in sorted({s for files in by_audience.values() for s in files}):
+        if stem in found:
+            continue                    # the target's own variant is more specific
+        matches = [by_audience[a][stem] for a in AUDIENCE_VARIANTS
+                   if a in readers and stem in by_audience[a]]
+        if len(matches) > 1:
+            die(f"{' and '.join(os.path.relpath(m, P(base).sources()) for m in matches)} "
+                f"are both variants of {stem} for target {name}, whose edition is for "
+                f"{' and '.join(readers)}. Keep one, or give the target an edition for one of "
+                "those readers. Nothing was converted.")
+        if matches:
+            found[stem] = matches[0]
+        elif "learners" in readers and stem in by_audience["learners"]:
+            found[stem] = by_audience["learners"][stem]
     return found
+
+
+# The readers a variant file can be for, <stem>.<audience>.<ext>, in the
+# order a page's are taken: one for instructors or mentors before the
+# learners' (an instructor's version holds the learners' text and more).
+AUDIENCE_VARIANTS = ("instructors", "mentors")
+AUDIENCE_NAMES = ("learners",) + AUDIENCE_VARIANTS
+
+
+def _variant_dirs(base):
+    return [P(base).sources()] + ([P(base).source(PASSTHROUGH)] if PASSTHROUGH else [])
+
+
+def _named_variants(base, name):
+    """(stem, path) for each <stem>.<name>.<ext> among the sources."""
+    for directory in _variant_dirs(base):
+        for ext in SOURCE_EXTENSIONS:
+            for path in sorted(glob.glob(os.path.join(directory, f"*.{name}{ext}"))):
+                yield safe_stem(os.path.basename(path)[:-len(f".{name}{ext}")]), path
+
+
+def audience_variants(base):
+    """{audience: {stem: path}} of the variant files for an audience,
+    <stem>.learners.<ext>, <stem>.instructors.<ext>, <stem>.mentors.<ext>.
+    Two for one audience and one page (ch03.instructors.md and
+    ch03.instructors.docx) stop the run."""
+    out = {}
+    for audience in AUDIENCE_NAMES:
+        found = {}
+        for stem, path in _named_variants(base, audience):
+            if stem in found:
+                die(f"{os.path.relpath(found[stem], P(base).sources())} and "
+                    f"{os.path.relpath(path, P(base).sources())} are both the {audience}' "
+                    "variant of the same page. Keep one. Nothing was converted.")
+            found[stem] = path
+        out[audience] = found
+    return out
+
+
+def variant_audience(target):
+    """The readers of the edition a target builds, for its variant files:
+    None for a target that builds none, or whose edition isn't one (the
+    run stops on that before anything is built, edition_problems)."""
+    if getattr(target, "edition", None) is not None:
+        return target.edition.audience
+    if not hasattr(target, "resolved"):
+        return None
+    try:
+        edition = editions.for_target(target.resolved.project, target["edition"],
+                                      target.format, bool(DECK_RUN))
+    except (ValueError, KeyError):
+        return None
+    return edition.audience if edition is not None else None
+
+
+def audience_variant_problems(base):
+    """Stop a run with a variant file for an audience that stands in for no
+    page, before anything is converted: ch03.instructors.docx beside no
+    ch03 would be a page in no edition but the instructors'."""
+    wrong = []
+    for audience, files in audience_variants(base).items():
+        for stem, path in files.items():
+            if not any(os.path.isfile(os.path.join(d, stem + ext))
+                       for d in _variant_dirs(base) for ext in SOURCE_EXTENSIONS):
+                wrong.append(os.path.relpath(path, P(base).sources()))
+    if wrong:
+        die(f"{', '.join(wrong[:3])}{' and more' if len(wrong) > 3 else ''}: a variant for an "
+            "audience stands in for a page of the same name, which isn't there. For a page in "
+            "some editions alone, name it as a page and give it its audience in contents. "
+            "Nothing was converted.")
 
 
 def in_passthrough(base, path):
@@ -8977,8 +9074,12 @@ def main():
             die(f"Pandoc {version} is too old; 3.9 or later is required." + why)
     global PASSTHROUGH
     PASSTHROUGH = str(project.get("passthrough", "_pt") or "").strip("/")
+    audience_variant_problems(base)
+    globals()["VARIANT_FILES"] = VARIANT_FILES | {
+        os.path.basename(p) for files in audience_variants(base).values()
+        for p in files.values()}
     for target in targets:
-        target.variants = variant_sources(base, target.name)
+        target.variants = variant_sources(base, target)
         for setting in OWN_FILES:
             own_file(target, setting, base)
     language = project["language"]

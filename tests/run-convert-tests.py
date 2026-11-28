@@ -1103,7 +1103,7 @@ def case_audience_editions(work):
                    "      title: Instructor's Edition\n"
                    "      isbn: {epub: 978-1-56619-909-4}\n")
     write("packaging.yaml", "targets:\n  cartridge:\n    format: common-cartridge\n"
-          "    includes: [learners]\n")
+          "    includes: [site]\n")
     one = ("# One\n\nSee [the answers](answers.md).\n\n"
            "::: {audience=\"instructors\"}\nThe [key](key2.md) is yours.\n:::\n\n"
            "A [teaching tip]{audience=\"instructors\"} here.\n")
@@ -1112,11 +1112,11 @@ def case_audience_editions(work):
     for page in ("key2", "three", "answers", "four", "mine", "sol", "extra"):
         write(f"src/book/{page}.md", f"# {page.title()}\n\nText.\n")
     project("    default: {audience: [learners, instructors]}\n")
-    earlier, earlier_said = build("  learners:\n    format: html\n    menu: on\n")
-    had = os.path.isfile(os.path.join(work, "output", "learners", "answers.html"))
+    earlier, earlier_said = build("  site:\n    format: html\n    menu: on\n")
+    had = os.path.isfile(os.path.join(work, "output", "site", "answers.html"))
     project("    default: {title: Student Edition}\n" + instructors)
     done, said = build(
-        "  learners:\n    format: html\n    menu: on\n"
+        "  site:\n    format: html\n    menu: on\n"
         "  word:\n    format: docx\n"
         "  teach:\n    format: epub3\n    edition: instructors\n"
         "  student:\n    format: epub3\n"
@@ -1130,7 +1130,7 @@ def case_audience_editions(work):
             if os.path.isdir(place) else []
 
     def page(stem):
-        path = os.path.join(out, "learners", stem + ".html")
+        path = os.path.join(out, "site", stem + ".html")
         return open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
     titles = {stem: (re.search(r"<title>(.*?)</title>", page(stem), re.S) or [None, ""])[1]
               for stem in ("three", "four", "mine", "extra")}
@@ -1170,13 +1170,13 @@ def case_audience_editions(work):
     project(instructors)
     write("src/book/one.md", one.replace('audience=\"instructors\"}\nThe',
                                          'audience=\"instructor\"}\nThe'))
-    slip, slip_said = build("  learners:\n    format: html\n")
+    slip, slip_said = build("  site:\n    format: html\n")
     return [
         ("the default edition leaves out the pages for others, a group of them too, and the "
          "pages an earlier build wrote",
          lambda: earlier.returncode == 0 and had and done.returncode == 0
-         and listed("learners", ".html") == kept
-         or fail(repr((had, listed("learners", ".html"))) + said[-2000:])),
+         and listed("site", ".html") == kept
+         or fail(repr((had, listed("site", ".html"))) + said[-2000:])),
         ("each page it keeps keeps its number",
          lambda: titles == {"three": "2.2 Three", "four": "4 Four", "mine": "5 Mine",
                             "extra": "B Extra"} or fail(repr(titles))),
@@ -1193,12 +1193,12 @@ def case_audience_editions(work):
          or fail(repr(listed("word", ".docx")))),
         ("the run says what each edition leaves out and the numbers it skips, and warns of "
          "a link to one, not of one in a passage for another audience",
-         lambda: said.count("NOTE: learners: the default edition, for learners, leaves out 3 "
+         lambda: said.count("NOTE: site: the default edition, for learners, leaves out 3 "
                             "page(s) the contents give to other readers: 2.1 Key2, 3 Answers, "
                             "and A Solutions.") == 1
-         and said.count("NOTE: learners: its numbering skips 2.1, 3, and A, so every other "
+         and said.count("NOTE: site: its numbering skips 2.1, 3, and A, so every other "
                         "page keeps the number it has in the book.") == 1
-         and said.count("WARNING: learners: one links to answers (Answers), which the default "
+         and said.count("WARNING: site: one links to answers (Answers), which the default "
                         "edition, for learners, leaves out, so the link leads to no page of it. "
                         "A passage for that page's readers around the link, ::: "
                         "{audience=\"instructors\"}, leaves it out of every edition that "
@@ -1234,7 +1234,7 @@ def case_audience_editions(work):
          lambda: resources == ["res-" + k for k in kept] and identifier == "org.example.ed"
          and "2.2 Three" in items and "4 Four" in items and "B Extra" in items
          and "3 page(s) the contents give to readers other than learners are left out, as the "
-         "html target learners leaves them out of the default edition, for learners." in said
+         "html target site leaves them out of the default edition, for learners." in said
          or fail(repr((identifier, resources, items)))),
         ("an edition the project doesn't give, one on a Markdown target, and the default "
          "edition given an ISBN, a stop before anything is built",
@@ -1251,6 +1251,98 @@ def case_audience_editions(work):
          and "one: a passage's audience 'instructor' isn't one of learners, instructors, "
          "mentors" in slip_said and "Nothing was built." in slip_said
          or fail(slip_said[-1500:])),
+    ]
+
+
+def case_audience_variants(work):
+    """Variant files for an audience: <page>.instructors.<ext> standing in
+    for a page in each edition whose audience names instructors,
+    <page>.learners.<ext> in each that names learners and has no variant
+    for instructors or mentors, the page itself in the rest, and a
+    target's own variant before either; no variant a page of its own, nor
+    in a Markdown target's copy; and a target named for a reader, an
+    edition two of a page's variants match, and a variant for an audience
+    standing in for no page, each a stop before anything is converted."""
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(targets, editions=""):
+        write("project.yaml", "project:\n  identifier: org.example.var\n  title: Variants\n"
+              "  editions:\n    instructors: {audience: instructors}\n"
+              "    both: {audience: [learners, instructors]}\n" + editions
+              + "  contents: [one, two, three]\n")
+        write("conversion.yaml", "targets:\n" + targets)
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+    for name, text in (("one", "One for everyone"), ("one.instructors", "One for instructors"),
+                       ("two", "Two for everyone"), ("two.learners", "Two for learners"),
+                       ("three", "Three for everyone"), ("three.teach", "Three for teach"),
+                       ("three.instructors", "Three for instructors")):
+        write(f"src/book/{name}.md", f"# {name.split('.')[0].title()}\n\n{text}.\n")
+    done, said = build("  site: {format: html}\n  teach: {format: html, edition: instructors}\n"
+                       "  both: {format: html, edition: both}\n  copy: {format: markdown}\n")
+    out = os.path.join(work, "output")
+
+    def text(target, stem):
+        path = os.path.join(out, target, stem + ".html")
+        found = re.search(r"<p>([^<]*) for ([a-z]+)\.</p>", open(path, encoding="utf-8").read()) \
+            if os.path.isfile(path) else None
+        return found.group(2) if found else None
+    got = {t: [text(t, stem) for stem in ("one", "two", "three")] for t in ("site", "teach", "both")}
+
+    def listed(folder):
+        place = os.path.join(out, folder)
+        return sorted(os.listdir(place)) if os.path.isdir(place) else []
+    copied = open(os.path.join(out, "copy", "one.md"), encoding="utf-8").read() \
+        if os.path.isfile(os.path.join(out, "copy", "one.md")) else ""
+    # A target's own variant is a page in a run without the target, as it
+    # was before audiences; this build is about the audiences' variants.
+    os.remove(os.path.join(work, "src", "book", "three.teach.md"))
+    lone, lone_said = build("  solo: {format: html}\n")
+    lone_pages = [f for f in listed("solo") if f.endswith(".html")]
+    named, named_said = build("  instructors: {format: html}\n")
+    write("src/book/one.mentors.md", "# One\n\nOne for mentors.\n")
+    twice, twice_said = build("  guide: {format: html, edition: guides}\n",
+                              "    guides: {audience: [instructors, mentors]}\n")
+    os.remove(os.path.join(work, "src", "book", "one.mentors.md"))
+    write("src/book/four.instructors.md", "# Four\n\nFour for instructors.\n")
+    alone, alone_said = build("  site: {format: html}\n")
+    return [
+        ("each edition takes the variant for its readers, a target its own before it",
+         lambda: done.returncode == 0
+         and got == {"site": ["everyone", "learners", "everyone"],
+                     "teach": ["instructors", "everyone", "teach"],
+                     "both": ["instructors", "learners", "instructors"]}
+         or fail(repr(got) + said[-1500:])),
+        ("no variant is a page of its own, one no edition takes either, nor in a Markdown "
+         "target's copy",
+         lambda: lone.returncode == 0 and lone_pages == ["one.html", "three.html", "two.html"]
+         and not [f for f in listed("copy") if f.count(".") > 1]
+         and "One for everyone" in copied
+         or fail(repr((lone_pages, listed("copy"))) + lone_said[-1200:])),
+        ("a target named for a reader, a stop",
+         lambda: named.returncode != 0
+         and "A target is named instructors, a reader's name" in named_said
+         or fail(named_said[-1000:])),
+        ("an edition two of a page's variants match, a stop",
+         lambda: twice.returncode != 0
+         and "one.instructors.md and one.mentors.md are both variants of "
+         "one for target guide, whose edition is for instructors and mentors" in twice_said
+         or fail(twice_said[-1000:])),
+        ("a variant for an audience that stands in for no page, a stop",
+         lambda: alone.returncode != 0
+         and "four.instructors.md: a variant for an audience stands in for a page of "
+         "the same name, which isn't there" in alone_said
+         or fail(alone_said[-1000:])),
     ]
 
 
@@ -14817,6 +14909,7 @@ CASES = [
     ("the identity check against the project's manifest", case_identity_check),
     ("pages for an audience in a cartridge", case_page_audience),
     ("editions for an audience", case_audience_editions),
+    ("variant files for an audience", case_audience_variants),
     ("the book's facts in the PDF's XMP", case_xmp_pdf),
     ("a target built again only when what it's built from changed", case_stamps),
     ("a part reads only its own sources", case_reads),
