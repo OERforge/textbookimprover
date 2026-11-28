@@ -1487,9 +1487,10 @@ def identity_check(base, parts, draft=False):
     try:
         kept = projectarchive.read(base)
     except projectarchive.Newer as exc:
-        die(f"{projectarchive.NAME} at the project's top was written by a later "
-            f"TextbookImprover than this one: {exc}. Upgrade TextbookImprover to build "
-            "this project; this one would take every file for changed. Nothing was built.")
+        die(f"{projectarchive.NAME} at the project's top is in a later version of its "
+            f"format than this TextbookImprover reads: {exc}. Upgrade TextbookImprover to "
+            "build this project; this one would take every file for changed. Nothing was "
+            "built.")
     except projectarchive.Problem as exc:
         die(f"{projectarchive.NAME} at the project's top can't be read as its manifest: "
             f"{exc}. TextbookImprover writes it when a project is packed, and it's what a "

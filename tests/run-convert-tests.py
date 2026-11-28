@@ -2036,7 +2036,7 @@ def case_identity_check(work):
     raised version builds as a revision, a new identifier as an
     adaptation, each with a note; the default identifier stops, and
     builds with --draft; a manifest in a later version of the format
-    stops the run, with --draft too, naming what wrote it; a manifest
+    stops the run, with --draft too, naming the program that wrote it; a manifest
     that's a link, has an alias, or whose digest isn't its list's stops
     the run, saying why; and
     write-manifest.py refuses the default identifier, other inputs under
@@ -2125,7 +2125,7 @@ def case_identity_check(work):
         kept = fh.read()
     write("ti-archive.yaml", kept.replace('"textbookimprover-archive/1"',
                                           '"textbookimprover-archive/2"', 1)
-          .replace('"written_by": "', '"written_by": "9.', 1))
+          .replace('"written_by": "TextbookImprover ', '"written_by": "Another Packer 9.0, after ', 1))
     newer = run()
     newer_draft = run("--draft")
     newer_kept = manifest()
@@ -2190,13 +2190,14 @@ def case_identity_check(work):
          and data_changes == ["path,change", "src/data/table.csv,changed"]
          or fail(data_stopped[1][-1500:] + repr(data_changes))),
         ("a manifest in a later version of the format a stop, with --draft too, naming the "
-         "TextbookImprover that wrote it",
-         lambda: all(done.returncode != 0 and "was written by a later TextbookImprover than "
-                     "this one: it's in version 2 of the format, which TextbookImprover 9."
-                     in said and "Upgrade TextbookImprover" in said
+         "program that wrote it",
+         lambda: all(done.returncode != 0 and "is in a later version of its format than this "
+                     "TextbookImprover reads: it's in version 2 of the format, which Another "
+                     "Packer 9.0, after 0." in said
+                     and "Upgrade TextbookImprover" in said
                      and "Nothing was built." in said for done, said in (newer, newer_draft))
          and newer_kept[0].returncode != 0
-         and "was written by a later TextbookImprover" in newer_kept[1]
+         and "is in a later version of its format" in newer_kept[1]
          or fail(newer[1][-800:] + newer_kept[1])),
         ("a manifest whose digest isn't its list's, with an alias, or a link a stop",
          lambda: all(done.returncode != 0 and "can't be read as its manifest" in said

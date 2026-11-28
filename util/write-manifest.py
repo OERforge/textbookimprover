@@ -64,7 +64,7 @@ def main():
     except projectarchive.Newer as exc:
         kept = None
         if not args.force:
-            sys.exit(f"{projectarchive.NAME} was written by a later TextbookImprover: {exc}. "
+            sys.exit(f"{projectarchive.NAME} is in a later version of its format: {exc}. "
                      "Upgrade TextbookImprover, or --force to write this one's over it. No "
                      "manifest was written.")
     except projectarchive.Problem as exc:

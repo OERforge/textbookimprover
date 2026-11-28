@@ -2876,8 +2876,8 @@ def check_projectarchive():
     alias, its size, its depth, a link, a path out of the folder or not
     printable or not NFC, one listed twice, a hash that isn't one, a role
     there isn't, and a digest not its list's; the format's version and
-    the TextbookImprover that wrote it recorded, a later version refused
-    as newer and named, another form refused, and a field it doesn't know
+    the program that wrote it recorded, another's read, a later version
+    refused as newer and the program named, another form refused, and a field it doesn't know
     passed over; the check's states and messages,
     a recorded name made printable; and what a run tells the programs it
     starts read only in its form."""
@@ -2960,7 +2960,10 @@ def check_projectarchive():
         a["digests"]["inputs"], "sha256:" + "0" * 64))
     alias = refused(lambda m: None, text="format: &f textbookimprover-archive/1\nbook: *f\n")
     newer = refused(lambda m: m.update(format="textbookimprover-archive/2",
-                                       written_by="0.14\x1b[2J"))
+                                       written_by="Another Packer 2.0\x1b[2J"))
+    newer_long = refused(lambda m: m.update(format="textbookimprover-archive/2",
+                                            written_by="Packer " + "x" * 200))
+    other_writer = refused(lambda m: m.update(written_by="Another Packer 1.4"))
     newer_bare = refused(lambda m: (m.update(format="textbookimprover-archive/12"),
                                     m.pop("written_by", None)))
     other_forms = [refused(lambda m, f=f: m.update(format=f)) for f in (
@@ -3046,18 +3049,21 @@ def check_projectarchive():
          and "role isn't" in refused(lambda m: m["files"][0].update(role="output"))
          and "no sha256" in refused(lambda m: m["files"][0].pop("sha256"))
          or fail(refused(lambda m: m["files"][0].update(role="output")))),
-        ("the manifest names the format's version and the TextbookImprover that wrote it",
+        ("the manifest names the format's version and the program that wrote it, by name "
+         "and version, and one another program wrote reads",
          lambda: a["format"] == "textbookimprover-archive/1"
-         and a["written_by"] == tiversion.VERSION
-         and f'"written_by": "{tiversion.VERSION}"' in written or fail(written[:400])),
-        ("a later version of the format refused as newer, naming the version that wrote it, "
-         "made printable, or a later one where it names none",
+         and a["written_by"] == "TextbookImprover " + tiversion.VERSION
+         and f'"written_by": "TextbookImprover {tiversion.VERSION}"' in written
+         and other_writer == "read" or fail(written[:400] + other_writer)),
+        ("a later version of the format refused as newer, naming the program that wrote it, "
+         "made printable and cut short, or none where it names none",
          lambda: newer_kind == "Newer"
-         and newer == ("it's in version 2 of the format, which TextbookImprover 0.14\\x1b[2J "
-                       f"wrote, and this one ({tiversion.VERSION}) reads version 1")
-         and newer_bare.startswith("it's in version 12 of the format, which a later "
-                                   "TextbookImprover wrote")
-         or fail(repr((newer_kind, newer, newer_bare)))),
+         and newer == ("it's in version 2 of the format, which Another Packer 2.0\\x1b[2J "
+                       f"wrote, and TextbookImprover {tiversion.VERSION} reads version 1")
+         and newer_bare == ("it's in version 12 of the format, and TextbookImprover "
+                            f"{tiversion.VERSION} reads version 1")
+         and "which Packer " + "x" * 72 + "… wrote," in newer_long
+         or fail(repr((newer_kind, newer, newer_bare, newer_long)))),
         ("a format not of the form, a version 0 or written otherwise, refused; a field "
          "it doesn't know passed over; a written_by that isn't text refused",
          lambda: all("format isn't textbookimprover-archive/ and a version" in f
