@@ -2119,8 +2119,9 @@ def variant_sources(base, target):
     or <stem>.mentors.<ext>, or for one whose names learners,
     <stem>.learners.<ext>, where the target has none of its own. The page
     keeps the stem, so contents, links, and sidecars don't know which file
-    produced it. An edition whose audience matches two of a page's
-    variants stops the run."""
+    produced it. An edition whose audience matches more than one of a
+    page's variants takes the one for instructors, then the one for
+    mentors, then the learners'."""
     name = target.name if hasattr(target, "name") else str(target)
     found, clashes = {}, []
     for stem, path in _named_variants(base, name):
@@ -2138,25 +2139,18 @@ def variant_sources(base, target):
     for stem in sorted({s for files in by_audience.values() for s in files}):
         if stem in found:
             continue                    # the target's own variant is more specific
-        matches = [by_audience[a][stem] for a in AUDIENCE_VARIANTS
-                   if a in readers and stem in by_audience[a]]
-        if len(matches) > 1:
-            die(f"{' and '.join(os.path.relpath(m, P(base).sources()) for m in matches)} "
-                f"are both variants of {stem} for target {name}, whose edition is for "
-                f"{' and '.join(readers)}. Keep one, or give the target an edition for one of "
-                "those readers. Nothing was converted.")
-        if matches:
-            found[stem] = matches[0]
-        elif "learners" in readers and stem in by_audience["learners"]:
-            found[stem] = by_audience["learners"][stem]
+        for audience in AUDIENCE_ORDER:
+            if audience in readers and stem in by_audience[audience]:
+                found[stem] = by_audience[audience][stem]
+                break
     return found
 
 
 # The readers a variant file can be for, <stem>.<audience>.<ext>, in the
-# order a page's are taken: one for instructors or mentors before the
-# learners' (an instructor's version holds the learners' text and more).
-AUDIENCE_VARIANTS = ("instructors", "mentors")
-AUDIENCE_NAMES = ("learners",) + AUDIENCE_VARIANTS
+# order an edition for several takes them: an instructor's version holds
+# a mentor's and more, and a mentor's a learner's.
+AUDIENCE_ORDER = ("instructors", "mentors", "learners")
+AUDIENCE_NAMES = ("learners", "instructors", "mentors")
 
 
 def _variant_dirs(base):
@@ -2187,6 +2181,60 @@ def audience_variants(base):
             found[stem] = path
         out[audience] = found
     return out
+
+
+def variant_media(name):
+    """The folder a Word variant's pictures are extracted into, named by
+    the variant's file: ch03.instructors.docx's in ch03.instructors/media,
+    beside the page's own in ch03/media."""
+    return os.path.splitext(os.path.basename(name))[0]
+
+
+def variant_alt_rows(base, target, alt_file, work):
+    """The image-alt sidecar a target's filter reads, with a row for each
+    picture a Word variant of its holds that has none of its own and is
+    the same picture, byte for byte, as one of the page's own that has
+    one: the page's row, under the variant's name for it. A name the two
+    files share can be another picture, so it's the bytes that match.
+    alt_file itself where nothing is added: a copy in work otherwise."""
+    variants = {stem: path for stem, path in target.variants.items()
+                if path.endswith(".docx")}
+    if not variants or not alt_file or not os.path.isfile(alt_file):
+        return alt_file
+    with sidecars.opened(alt_file) as fh:
+        rows = list(sidecars.dict_rows(fh))
+    if not rows:
+        return alt_file
+    by_image = {(r.get("Image") or "").strip(): r for r in rows}
+    run_dir = P(base).run_dir()
+
+    def digests(folder):
+        out = {}
+        for path in sorted(glob.glob(os.path.join(run_dir, folder, "media", "*"))):
+            if os.path.isfile(path) and not os.path.islink(path):
+                with open(path, "rb") as fh:
+                    out.setdefault(hashlib.sha256(fh.read()).hexdigest(),
+                                   f"{folder}/media/{os.path.basename(path)}")
+        return out
+    added = []
+    for stem, path in sorted(variants.items()):
+        own = digests(stem)
+        mine = variant_media(path)
+        for digest, image in digests(mine).items():
+            if image in by_image or digest not in own:
+                continue
+            row = by_image.get(own[digest])
+            if row and (row.get("Alt") or "").strip():
+                added.append(dict(row, Image=image))
+    if not added:
+        return alt_file
+    handle, copy = projectpaths.mkstemp(prefix="image-alt-", suffix=".csv", dir=work)
+    fields = list(rows[0].keys())
+    with os.fdopen(handle, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows + added)
+    return copy
 
 
 def variant_audience(target):
@@ -4015,8 +4063,14 @@ def read_variants(base, target, work, env):
         if name.endswith(".docx"):
             repaired = os.path.join(out_dir, name)
             docxrepair.repaired_copy(path, repaired, WORD_HEADINGS, WORD_DELETIONS)
+            # Its pictures in a folder of the variant's own (ch03.instructors/
+            # media), not the page's: Pandoc names a Word file's pictures by
+            # its relationship ids, which another Word file reuses for other
+            # pictures, so in the page's folder one file's pictures took the
+            # other's place, and their rows in image-alt.csv were one.
             run([*pandocrun.PANDOC, "-f", "docx", "-t", "json", repaired, "-o", out,
-                 "--lua-filter=" + MEDIA_FILTER, "--extract-media=" + stem],
+                 "--lua-filter=" + MEDIA_FILTER,
+                 "--extract-media=" + variant_media(name)],
                 env=env, cwd=P(base).run_dir())
             docxrepair.apply_screentips(repaired, P(base).media(out)
                                         if not os.path.isabs(out) else out)
@@ -9391,6 +9445,7 @@ def main():
             fenv["TITLE_TARGETS"] = " ".join(t.name for t in targets
                                              if t.pages_dir == target.pages_dir)
             raw = read_variants(base, target, work, env)
+            fenv["IMAGE_ALT"] = variant_alt_rows(base, target, fenv["IMAGE_ALT"], work)
             variant_languages(base, target, raw, project)
             variant_stems = [s for s in raw if s not in stems]
             pages = filter_pages(base, stems + variant_stems, target, fenv,

@@ -1257,12 +1257,16 @@ def case_audience_editions(work):
 def case_audience_variants(work):
     """Variant files for an audience: <page>.instructors.<ext> standing in
     for a page in each edition whose audience names instructors,
-    <page>.learners.<ext> in each that names learners and has no variant
-    for instructors or mentors, the page itself in the rest, and a
-    target's own variant before either; no variant a page of its own, nor
-    in a Markdown target's copy; and a target named for a reader, an
-    edition two of a page's variants match, and a variant for an audience
-    standing in for no page, each a stop before anything is converted."""
+    <page>.mentors.<ext> in each that names mentors and not instructors,
+    <page>.learners.<ext> in each that names learners alone of the three,
+    the page itself in the rest, and a target's own variant before any;
+    no variant a page of its own, nor in a Markdown target's copy; a Word
+    variant's pictures its own, though they're named as the page's are,
+    and one with no alt text of its own taking the page's for the same
+    picture, matched by its bytes; and a target named for a reader and a
+    variant for an audience standing in for no page, each a stop before
+    anything is converted."""
+    import zlib
 
     def fail(message):
         raise AssertionError(message)
@@ -1277,7 +1281,7 @@ def case_audience_variants(work):
         write("project.yaml", "project:\n  identifier: org.example.var\n  title: Variants\n"
               "  editions:\n    instructors: {audience: instructors}\n"
               "    both: {audience: [learners, instructors]}\n" + editions
-              + "  contents: [one, two, three]\n")
+              + "  contents: [one, two, three, pic]\n")
         write("conversion.yaml", "targets:\n" + targets)
         done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
                                "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
@@ -1288,6 +1292,37 @@ def case_audience_variants(work):
                        ("three", "Three for everyone"), ("three.teach", "Three for teach"),
                        ("three.instructors", "Three for instructors")):
         write(f"src/book/{name}.md", f"# {name.split('.')[0].title()}\n\n{text}.\n")
+
+    def png(path, rgb):
+        raw = b"".join(b"\x00" + bytes(rgb) * 8 for _ in range(8))
+
+        def chunk(kind, data):
+            return (len(data).to_bytes(4, "big") + kind + data
+                    + (zlib.crc32(kind + data) & 0xffffffff).to_bytes(4, "big"))
+        with open(path, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", bytes.fromhex("0000000800000008"
+                                                                        "0802000000"))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    def color(path):
+        if not os.path.isfile(path):
+            return None
+        data = open(path, "rb").read()
+        at = data.index(b"IDAT")
+        return zlib.decompress(data[at + 4:at + 4 + int.from_bytes(data[at - 4:at], "big")])[1:4]
+    made = os.path.join(work, "made")
+    os.makedirs(made, exist_ok=True)
+    png(os.path.join(made, "red.png"), (255, 0, 0))
+    png(os.path.join(made, "blue.png"), (0, 0, 255))
+    # The page's red picture and the variant's blue one both rId10, its red
+    # one rId13, as Pandoc's Word writer numbers them (measured, 3.14).
+    for name, text in (("pic", "# Pic\n\n![](red.png)\n\nPic for everyone.\n"),
+                       ("pic.instructors",
+                        "# Pic\n\n![](blue.png)\n\n![](red.png)\n\nPic for instructors.\n")):
+        write(f"made/{name}.md", text)
+        subprocess.run(["pandoc", f"{name}.md", "-o",
+                        os.path.join(work, "src", "book", f"{name}.docx")], cwd=made, check=True)
+    write("sidecars/book/image-alt.csv", "Image,Alt\npic/media/rId10.png,A red square\n")
     done, said = build("  site: {format: html}\n  teach: {format: html, edition: instructors}\n"
                        "  both: {format: html, edition: both}\n  copy: {format: markdown}\n")
     out = os.path.join(work, "output")
@@ -1298,6 +1333,20 @@ def case_audience_variants(work):
             if os.path.isfile(path) else None
         return found.group(2) if found else None
     got = {t: [text(t, stem) for stem in ("one", "two", "three")] for t in ("site", "teach", "both")}
+
+    def pictures(target):
+        path = os.path.join(out, target, "pic.html")
+        page = open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+        found = []
+        for tag in re.findall(r"<img\b[^>]*>", page):
+            src = re.search(r'\bsrc="([^"]+)"', tag).group(1)
+            alt = re.search(r'\balt="([^"]*)"', tag)
+            found.append((src, alt.group(1) if alt else None,
+                          color(os.path.join(out, target, src))))
+        return found
+    site_pictures, teach_pictures = pictures("site"), pictures("teach")
+    missing = os.path.join(out, "reports", "book", "image-alt-missing.csv")
+    missing = open(missing, encoding="utf-8-sig").read() if os.path.isfile(missing) else ""
 
     def listed(folder):
         place = os.path.join(out, folder)
@@ -1311,8 +1360,11 @@ def case_audience_variants(work):
     lone_pages = [f for f in listed("solo") if f.endswith(".html")]
     named, named_said = build("  instructors: {format: html}\n")
     write("src/book/one.mentors.md", "# One\n\nOne for mentors.\n")
-    twice, twice_said = build("  guide: {format: html, edition: guides}\n",
-                              "    guides: {audience: [instructors, mentors]}\n")
+    twice, twice_said = build("  guide: {format: html, edition: guides}\n"
+                              "  watch: {format: html, edition: watch}\n",
+                              "    guides: {audience: [instructors, mentors]}\n"
+                              "    watch: {audience: [learners, mentors]}\n")
+    ranked = {t: [text(t, stem) for stem in ("one", "two")] for t in ("guide", "watch")}
     os.remove(os.path.join(work, "src", "book", "one.mentors.md"))
     write("src/book/four.instructors.md", "# Four\n\nFour for instructors.\n")
     alone, alone_said = build("  site: {format: html}\n")
@@ -1323,9 +1375,25 @@ def case_audience_variants(work):
                      "teach": ["instructors", "everyone", "teach"],
                      "both": ["instructors", "learners", "instructors"]}
          or fail(repr(got) + said[-1500:])),
+        ("an edition for several readers takes the instructors' variant, then the mentors', "
+         "then the learners'",
+         lambda: twice.returncode == 0
+         and ranked == {"guide": ["instructors", "everyone"], "watch": ["mentors", "learners"]}
+         or fail(repr(ranked) + twice_said[-1000:])),
+        ("a Word variant's pictures its own, and one with no alt text taking the page's for "
+         "the same picture, matched by its bytes and not its name",
+         lambda: site_pictures == [("pic/media/rId10.png", "A red square", b"\xff\x00\x00")]
+         and teach_pictures == [("pic.instructors/media/rId10.png", None, b"\x00\x00\xff"),
+                                ("pic.instructors/media/rId13.png", "A red square",
+                                 b"\xff\x00\x00")]
+         and "pic.instructors/media/rId10.png" in missing
+         and "pic.instructors/media/rId13.png" not in missing
+         and "\npic/media/rId10.png" not in missing
+         or fail(repr((site_pictures, teach_pictures, missing)))),
         ("no variant is a page of its own, one no edition takes either, nor in a Markdown "
          "target's copy",
-         lambda: lone.returncode == 0 and lone_pages == ["one.html", "three.html", "two.html"]
+         lambda: lone.returncode == 0
+         and lone_pages == ["one.html", "pic.html", "three.html", "two.html"]
          and not [f for f in listed("copy") if f.count(".") > 1]
          and "One for everyone" in copied
          or fail(repr((lone_pages, listed("copy"))) + lone_said[-1200:])),
@@ -1333,11 +1401,6 @@ def case_audience_variants(work):
          lambda: named.returncode != 0
          and "A target is named instructors, a reader's name" in named_said
          or fail(named_said[-1000:])),
-        ("an edition two of a page's variants match, a stop",
-         lambda: twice.returncode != 0
-         and "one.instructors.md and one.mentors.md are both variants of "
-         "one for target guide, whose edition is for instructors and mentors" in twice_said
-         or fail(twice_said[-1000:])),
         ("a variant for an audience that stands in for no page, a stop",
          lambda: alone.returncode != 0
          and "four.instructors.md: a variant for an audience stands in for a page of "
