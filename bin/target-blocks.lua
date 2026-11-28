@@ -1,11 +1,23 @@
 -- target-blocks.lua -- a passage for some editions, and the title block
 -- switch. Runs at render time, once per target, with TARGET_NAME set to
--- the target's name and TITLE_BLOCK to "on" or "off".
+-- the target's name and TITLE_BLOCK to "on" or "off", and
+-- TARGET_AUDIENCE to the readers of the edition the target builds
+-- (lib/editions.py), unset for a target that builds none.
 --
 -- A Div or Span with a targets attribute names the targets it is for:
 --   ::: {targets="epub print"}   kept for epub and print, dropped elsewhere
 --   ::: {targets="!epub"}        kept for every target but epub
 -- A kept passage is unwrapped; the attribute never reaches the output.
+--
+-- A Div or Span with an audience attribute names the readers it is for,
+-- as a page's audience in the book's contents does:
+--   ::: {audience="instructors"}
+-- An edition keeps it where its audience shares a reader with the
+-- edition's, unwrapped, and drops it elsewhere. A target that builds no
+-- edition keeps it: unwrapped, or for a Markdown or AsciiDoc target,
+-- whose files are sources again, as it is, attribute and all, so that it
+-- reads back to the passage. convert.py has stopped the run where an
+-- audience isn't learners, instructors, or mentors.
 --
 -- A Markdown or AsciiDoc target's file ends with the footer setting, in
 -- a div of class oer-footer (FOOTER_JSON, which convert.py sets).
@@ -66,6 +78,15 @@ local function lost(kind, detail)
 end
 
 local TARGET = os.getenv('TARGET_NAME') or ''
+-- The edition's readers, or nil for a target that builds no edition.
+local AUDIENCE = nil
+do
+  local given = os.getenv('TARGET_AUDIENCE')
+  if given and given ~= '' then
+    AUDIENCE = {}
+    for word in given:gmatch('[^%s,]+') do AUDIENCE[word] = true end
+  end
+end
 local TITLE_BLOCK = (os.getenv('TITLE_BLOCK') or 'on') ~= 'off'
 local TITLE_WRITER = os.getenv('TITLE_WRITER') or ''
 -- convert.py's LANGUAGE_KEY, and the writers whose files are sources again.
@@ -576,15 +597,33 @@ local function display_styles(doc)
   return doc
 end
 
+-- Whether the edition keeps a passage for readers (an audience
+-- attribute): one with no edition keeps every passage.
+local function for_readers(spec)
+  if AUDIENCE == nil then return true end
+  for word in spec:gmatch('[^%s,]+') do
+    if AUDIENCE[word] then return true end
+  end
+  return false
+end
+
 local function resolve(el)
   local spec = el.attributes['targets']
-  if spec == nil then
+  local readers = el.attributes['audience']
+  if spec == nil and readers == nil then
     if el.classes:includes('embed') then
       return embed(el, el.t == 'Div')
     end
     return nil
   end
-  if not wanted(spec) then return {} end
+  if spec ~= nil and not wanted(spec) then return {} end
+  if readers ~= nil and not for_readers(readers) then return {} end
+  if readers ~= nil and AUDIENCE == nil and SOURCE_WRITERS[FORMAT] then
+    -- A source again keeps the passage as the author wrote it, less a
+    -- targets attribute this target has answered.
+    el.attributes['targets'] = nil
+    return el
+  end
   return el.content
 end
 

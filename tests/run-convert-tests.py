@@ -948,7 +948,8 @@ def case_build_record_latex(work):
 
 
 def case_page_audience(work):
-    """Pages for an audience in a cartridge: a page or group's audience in
+    """Pages for an audience in a cartridge, made from a site that's an
+    edition for every reader: a page or group's audience in
     contents giving its resource roles where they restrict, Instructor
     before Mentor, none for a page whose audience has learners in it, a
     group's audience its pages', a page's own replacing it; the manifest
@@ -973,12 +974,14 @@ def case_page_audience(work):
 
     def build(contents):
         write("project.yaml", "project:\n  identifier: org.example.audience\n  title: For\n"
+              "  editions:\n    course: {audience: [learners, instructors, mentors]}\n"
               "  contents:\n" + contents)
         done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
                                "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL)
         return done, done.stdout + done.stderr
-    write("conversion.yaml", "targets:\n  html:\n    format: html\n    menu: on\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n    menu: on\n"
+          "    edition: course\n")
     write("packaging.yaml", "targets:\n  cartridge:\n    format: common-cartridge\n")
     write("src/book/one.md", "# One\n\nSee [the key](key.md).\n")
     for page in ("two", "key", "guide", "open", "mentor"):
@@ -990,8 +993,9 @@ def case_page_audience(work):
                          "    - {page: mentor, audience: mentors}\n")
     ns = {"cp": "http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1",
           "lom": "http://ltsc.ieee.org/xsd/imsccv1p1/LOM/resource"}
-    roles = {}
+    roles, known_as = {}, None
     if os.path.isfile(manifest):
+        known_as = ET.parse(manifest).getroot().get("identifier")
         for resource in ET.parse(manifest).getroot().iterfind(".//cp:resource", ns):
             roles[resource.get("identifier")] = [
                 v.text for v in resource.iterfind(".//lom:intendedEndUserRole/lom:value", ns)]
@@ -1015,8 +1019,10 @@ def case_page_audience(work):
          and roles.get("res-open") == [] and roles.get("res-mentor") == ["Mentor"]
          and roles.get("res-one") == [] and roles.get("res-toc") == []
          or fail(repr(roles) + said[-1500:])),
-        ("the manifest with roles valid against Common Cartridge 1.1",
-         lambda: valid[0] or fail(repr(valid))),
+        ("the manifest with roles valid against Common Cartridge 1.1, known by the edition's "
+         "identifier",
+         lambda: valid[0] and known_as == "org.example.audience.course"
+         or fail(repr((valid, known_as)))),
         ("a warning for a page for mentors alone, a page's link, the contents page, the "
          "menu, and the pager, each once, and what Brightspace does",
          lambda: hidden.returncode == 0
@@ -1044,18 +1050,23 @@ def case_page_audience(work):
 
 
 def case_audience_editions(work):
-    """Editions for an audience: a target's audience leaving out the pages
-    the book's contents give to other readers, from an html target's
-    pages, contents page, menu, and pager, a Word target's files, an
-    EPUB's, and a PDF's, and a cartridge made from the html target's
-    pages; a group of them left out with its pages; each page kept
-    keeping its number, a PDF's too, which LaTeX numbers; the pages an
-    earlier build of the target wrote gone; the run saying which pages
-    each edition leaves out and which numbers it skips, and warning of a
-    link to one, not of one in a passage the target leaves out; an
-    EPUB's identifier and file the book's with the audience after it,
-    with no ISBN; and an audience that isn't one, or on a target that
-    writes the book's sources again, a stop before anything is built."""
+    """Editions of a book (project.editions): the default edition, for
+    learners, leaving out the pages the book's contents give to other
+    readers from an html target's pages, contents page, menu, and pager,
+    a Word target's files, an EPUB's, and a PDF's, and from a cartridge
+    made from the html target's pages; a group of them left out with its
+    pages; each page kept keeping its number, a PDF's too, which LaTeX
+    numbers; the pages an earlier build of the target wrote gone; the run
+    saying which pages each edition leaves out and which numbers it skips,
+    and warning of a link to one, not of one in a passage for another
+    audience; a passage and a phrase for instructors left out of the
+    default edition, kept in the instructors', and kept as written in a
+    Markdown target; the instructors' EPUB with its identifier, file, and
+    ISBN, the default edition's with the book's, both with the book's
+    DOI; and an edition the project doesn't give, one on a target that
+    writes the book's sources again, the default edition given an ISBN,
+    and a passage's audience that isn't one, each a stop before anything
+    is built."""
     import xml.etree.ElementTree as ET
     import zipfile
 
@@ -1068,6 +1079,17 @@ def case_audience_editions(work):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
 
+    def project(editions):
+        write("project.yaml", "project:\n  identifier: org.example.ed\n  title: Editions\n"
+              "  numbering: true\n  doi: 10.5555/ed\n  isbn: {epub: 978-0-306-40615-7}\n"
+              "  editions:\n" + editions + "  contents:\n"
+              "    - generate: toc\n    - one\n"
+              "    - title: Two\n      items: [two, {page: key2, audience: instructors}, three]\n"
+              "    - {page: answers, audience: instructors}\n    - four\n"
+              "    - {page: mine, audience: learners}\n"
+              "    - title: Solutions\n      role: appendix\n      audience: instructors\n"
+              "      items: [sol]\n    - {page: extra, role: appendix}\n")
+
     def build(targets):
         write("conversion.yaml", "targets:\n" + targets)
         done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
@@ -1077,28 +1099,29 @@ def case_audience_editions(work):
     pdf_too = shutil.which("lualatex") is not None
     if not pdf_too:
         print("  skip  lualatex not installed; a PDF edition isn't checked")
-    write("project.yaml", "project:\n  identifier: org.example.ed\n  title: Editions\n"
-          "  numbering: true\n  isbn: {epub: 978-0-306-40615-7}\n  contents:\n"
-          "    - generate: toc\n    - one\n"
-          "    - title: Two\n      items: [two, {page: key2, audience: instructors}, three]\n"
-          "    - {page: answers, audience: instructors}\n    - four\n"
-          "    - {page: mine, audience: learners}\n"
-          "    - title: Solutions\n      role: appendix\n      audience: instructors\n"
-          "      items: [sol]\n    - {page: extra, role: appendix}\n")
+    instructors = ("    instructors:\n      audience: instructors\n"
+                   "      title: Instructor's Edition\n"
+                   "      isbn: {epub: 978-1-56619-909-4}\n")
     write("packaging.yaml", "targets:\n  cartridge:\n    format: common-cartridge\n"
           "    includes: [learners]\n")
-    write("src/book/one.md", "# One\n\nSee [the answers](answers.md).\n\n"
-          "::: {targets=\"!learners !printed !word\"}\nThe [key](key2.md).\n:::\n")
+    one = ("# One\n\nSee [the answers](answers.md).\n\n"
+           "::: {audience=\"instructors\"}\nThe [key](key2.md) is yours.\n:::\n\n"
+           "A [teaching tip]{audience=\"instructors\"} here.\n")
+    write("src/book/one.md", one)
     write("src/book/two.md", "# Two\n\nIntro.\n")
     for page in ("key2", "three", "answers", "four", "mine", "sol", "extra"):
         write(f"src/book/{page}.md", f"# {page.title()}\n\nText.\n")
+    project("    default: {audience: [learners, instructors]}\n")
     earlier, earlier_said = build("  learners:\n    format: html\n    menu: on\n")
     had = os.path.isfile(os.path.join(work, "output", "learners", "answers.html"))
+    project("    default: {title: Student Edition}\n" + instructors)
     done, said = build(
-        "  learners:\n    format: html\n    menu: on\n    audience: learners\n"
-        "  word:\n    format: docx\n    audience: learners\n"
-        "  teach:\n    format: epub3\n    audience: instructors\n"
-        + ("  printed:\n    format: pdf\n    audience: learners\n" if pdf_too else ""))
+        "  learners:\n    format: html\n    menu: on\n"
+        "  word:\n    format: docx\n"
+        "  teach:\n    format: epub3\n    edition: instructors\n"
+        "  student:\n    format: epub3\n"
+        "  copy:\n    format: markdown\n"
+        + ("  printed:\n    format: pdf\n" if pdf_too else ""))
     out = os.path.join(work, "output")
 
     def listed(folder, suffix):
@@ -1113,28 +1136,43 @@ def case_audience_editions(work):
               for stem in ("three", "four", "mine", "extra")}
     kept = ["extra", "four", "mine", "one", "three", "toc", "two"]
     gone = ("answers.html", "key2.html", "sol.html")
-    epub = os.path.join(out, "teach", "org.example.ed.instructors.epub")
-    opf, nav = "", ""
-    if os.path.isfile(epub):
-        with zipfile.ZipFile(epub) as z:
-            opf = z.read("EPUB/content.opf").decode("utf-8")
-            nav = z.read("EPUB/nav.xhtml").decode("utf-8")
+
+    def epub(folder, name):
+        path = os.path.join(out, folder, name)
+        if not os.path.isfile(path):
+            return "", "", ""
+        with zipfile.ZipFile(path) as z:
+            text = " ".join(z.read(n).decode("utf-8") for n in z.namelist()
+                            if n.startswith("EPUB/text/"))
+            return (z.read("EPUB/content.opf").decode("utf-8"),
+                    z.read("EPUB/nav.xhtml").decode("utf-8"), text)
+    teach_opf, teach_nav, teach_text = epub("teach", "org.example.ed.instructors.epub")
+    student_opf = epub("student", "org.example.ed.epub")[0]
+    copied = ""
+    if os.path.isfile(os.path.join(out, "copy", "one.md")):
+        copied = open(os.path.join(out, "copy", "one.md"), encoding="utf-8").read()
     text = ""
-    pdf = os.path.join(out, "printed", "org.example.ed.learners.pdf")
+    pdf = os.path.join(out, "printed", "org.example.ed.pdf")
     if os.path.isfile(pdf):
         import pdftext
         text = " ".join(" ".join(pdftext.marked_text(pdf).values()).split())
     manifest = os.path.join(out, "packages", "cartridge", "imsmanifest.xml")
     ns = {"cp": "http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1"}
-    resources, items = [], []
+    resources, items, identifier = [], [], None
     if os.path.isfile(manifest):
         root = ET.parse(manifest).getroot()
+        identifier = root.get("identifier")
         resources = sorted(r.get("identifier") for r in root.iterfind(".//cp:resource", ns))
         items = [t.text for t in root.iterfind(".//cp:organization//cp:title", ns)]
-    stopped, stopped_said = build("  bad:\n    format: html\n    audience: instructor\n"
-                                  "  copy:\n    format: markdown\n    audience: learners\n")
+    project("    default: {isbn: {epub: 978-1-56619-909-4}}\n" + instructors)
+    stopped, stopped_said = build("  bad:\n    format: html\n    edition: teachers\n"
+                                  "  copy:\n    format: markdown\n    edition: instructors\n")
+    project(instructors)
+    write("src/book/one.md", one.replace('audience=\"instructors\"}\nThe',
+                                         'audience=\"instructor\"}\nThe'))
+    slip, slip_said = build("  learners:\n    format: html\n")
     return [
-        ("an html edition leaves out the pages for others, a group of them too, and the "
+        ("the default edition leaves out the pages for others, a group of them too, and the "
          "pages an earlier build wrote",
          lambda: earlier.returncode == 0 and had and done.returncode == 0
          and listed("learners", ".html") == kept
@@ -1150,49 +1188,69 @@ def case_audience_editions(work):
          and 'rel="prev" href="three.html"' in page("four")
          and 'href="answers.html"' in page("one")
          or fail(page("toc")[-1500:])),
-        ("a Word edition leaves them out",
+        ("a Word target leaves them out",
          lambda: listed("word", ".docx") == [k for k in kept if k != "toc"]
          or fail(repr(listed("word", ".docx")))),
         ("the run says what each edition leaves out and the numbers it skips, and warns of "
-         "a link to one, not of one in a passage the target leaves out",
-         lambda: said.count("NOTE: learners: an edition for learners, so it leaves out 3 "
+         "a link to one, not of one in a passage for another audience",
+         lambda: said.count("NOTE: learners: the default edition, for learners, leaves out 3 "
                             "page(s) the contents give to other readers: 2.1 Key2, 3 Answers, "
                             "and A Solutions.") == 1
          and said.count("NOTE: learners: its numbering skips 2.1, 3, and A, so every other "
                         "page keeps the number it has in the book.") == 1
-         and said.count("WARNING: learners: one links to answers (Answers), which this "
-                        "edition for learners leaves out, so the link leads to no page of it. "
-                        "A passage around the link, ::: {targets=\"!learners\"}") == 1
+         and said.count("WARNING: learners: one links to answers (Answers), which the default "
+                        "edition, for learners, leaves out, so the link leads to no page of it. "
+                        "A passage for that page's readers around the link, ::: "
+                        "{audience=\"instructors\"}, leaves it out of every edition that "
+                        "leaves the page out.") == 1
          and said.count("WARNING: word: one links to answers") == 1
          and "links to key2" not in said
-         and said.count("NOTE: teach: an edition for instructors, so it leaves out 1 page(s) "
-                        "the contents give to other readers: 5 Mine.") == 1
+         and said.count("NOTE: teach: the edition instructors, for instructors, leaves out 1 "
+                        "page(s) the contents give to other readers: 5 Mine.") == 1
          and "not on disk" not in said
          or fail(said[-3000:])),
-        ("an EPUB edition: its identifier and file the book's with the audience after it, "
-         "no ISBN, and the page for learners left out",
+        ("a passage and a phrase for instructors: out of the default edition, in the "
+         "instructors', and as written in a Markdown target",
+         lambda: "is yours" not in page("one") and "teaching tip" not in page("one")
+         and "is yours" in teach_text and "teaching tip" in teach_text
+         and '::: {audience="instructors"}' in copied
+         and '[teaching tip]{audience="instructors"}' in copied
+         or fail(page("one")[-800:] + copied)),
+        ("the instructors' EPUB: its identifier, file, and ISBN, the book's DOI, and the page "
+         "for learners left out; the default edition's EPUB the book's",
          lambda: "<dc:identifier id=\"epub-id-1\">org.example.ed.instructors</dc:identifier>"
-         in opf and "978" not in opf and "Mine<" not in nav and ">3 Answers<" in nav
-         and ">B Extra<" in nav
-         and "so it carries no ISBN: project.isbn.epub names the book's EPUB" in said
-         or fail(opf[:1500] + nav[-1500:])),
-        ("a PDF edition keeps each page's number, LaTeX's counters set where it skips one",
+         in teach_opf and "9781566199094" in teach_opf and "9780306406157" not in teach_opf
+         and "10.5555/ed" in teach_opf
+         and "Mine<" not in teach_nav and ">3 Answers<" in teach_nav and ">B Extra<" in teach_nav
+         and "<dc:identifier id=\"epub-id-1\">org.example.ed</dc:identifier>" in student_opf
+         and "9780306406157" in student_opf and "10.5555/ed" in student_opf
+         or fail(teach_opf[:1500] + student_opf[:800])),
+        ("a PDF keeps each page's number, LaTeX's counters set where its edition skips one",
          lambda: not pdf_too or ("2.2 Three" in text and "4 Four" in text and "B Extra" in text
                                  and "Answers" not in text and "3 Four" not in text)
          or fail(text[:1500])),
-        ("a cartridge of the edition's pages leaves the same out, each page's number kept",
-         lambda: resources == ["res-" + k for k in kept]
+        ("a cartridge of the default edition's pages leaves the same out, each page's number "
+         "kept, under the book's identifier",
+         lambda: resources == ["res-" + k for k in kept] and identifier == "org.example.ed"
          and "2.2 Three" in items and "4 Four" in items and "B Extra" in items
          and "3 page(s) the contents give to readers other than learners are left out, as the "
-         "html target learners leaves them out." in said
-         or fail(repr((resources, items)))),
-        ("an audience that isn't one, or on a target writing the book's sources, a stop",
+         "html target learners leaves them out of the default edition, for learners." in said
+         or fail(repr((identifier, resources, items)))),
+        ("an edition the project doesn't give, one on a Markdown target, and the default "
+         "edition given an ISBN, a stop before anything is built",
          lambda: stopped.returncode != 0
-         and "target bad: audience 'instructor' isn't one of learners, instructors, mentors"
-         in stopped_said
-         and "target copy: audience makes an edition for learners, which a markdown target "
-         "can't be" in stopped_said and "Nothing was built." in stopped_said
+         and "project.editions.default.isbn isn't a setting of an edition's; the default "
+         "edition's identifier, ISBNs, and DOI are the project's own" in stopped_said
+         and "target bad: there's no edition named 'teachers' in project.editions; it names "
+         "instructors" in stopped_said
+         and "target copy names the edition 'instructors', which a markdown target can't "
+         "build" in stopped_said and "Nothing was built." in stopped_said
          or fail(stopped_said[-1500:])),
+        ("a passage's audience that isn't one, a stop before anything is built",
+         lambda: slip.returncode != 0
+         and "one: a passage's audience 'instructor' isn't one of learners, instructors, "
+         "mentors" in slip_said and "Nothing was built." in slip_said
+         or fail(slip_said[-1500:])),
     ]
 
 

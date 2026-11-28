@@ -842,14 +842,45 @@ def leave_out(tree, kind):
     return out
 
 
-def edition_audience(value):
-    """A target's audience, which makes it an edition for those readers, as
-    audience_of gives one; None, for every reader, where it has none (the
-    setting's default is the empty list). Raises ValueError as
-    audience_of does."""
-    if value is None or value == "" or value == []:
-        return None
-    return audience_of(value)
+def passage_audience(spec):
+    """A passage's audience attribute (::: {audience="instructors"}), its
+    readers separated by spaces or commas, as audience_of gives them.
+    Raises ValueError as audience_of does, the attribute named."""
+    words = [w for w in re.split(r"[\s,]+", str(spec)) if w]
+    try:
+        return audience_of(words or str(spec))
+    except ValueError as exc:
+        raise ValueError(f"a passage's {exc}") from None
+
+
+def _attribute(item, key):
+    attr = item.get("c", [[None, [], []]])[0]
+    pairs = attr[2] if isinstance(attr, list) and len(attr) > 2 else []
+    return next((v for k, v in pairs if k == key), None)
+
+
+def passage_problems(node):
+    """Each passage audience in a page's Pandoc JSON that isn't one, as
+    passage_audience says, once each."""
+    found = []
+
+    def walk(item):
+        if isinstance(item, dict):
+            if item.get("t") in ("Div", "Span"):
+                spec = _attribute(item, "audience")
+                if spec is not None:
+                    try:
+                        passage_audience(spec)
+                    except ValueError as exc:
+                        if str(exc) not in found:
+                            found.append(str(exc))
+            for value in item.values():
+                walk(value)
+        elif isinstance(item, list):
+            for value in item:
+                walk(value)
+    walk(node)
+    return found
 
 
 def joined(names):
@@ -935,22 +966,28 @@ def passage_wants(spec, target):
     return keep if plain else True
 
 
-def links_to(node, stems, target):
+def links_to(node, stems, target, edition=None):
     """The pages of stems a page links to, as its Pandoc JSON has them
     (<stem>.html or <stem>.html#id), in the order its links first name
-    them: a passage the target leaves out (its targets attribute) is
-    passed over, as target-blocks.lua drops it."""
+    them: a passage the target leaves out (its targets attribute), or the
+    edition for edition does (its audience attribute), is passed over, as
+    target-blocks.lua drops it."""
     found = []
 
     def walk(item):
         if isinstance(item, dict):
             kind = item.get("t")
             if kind in ("Div", "Span"):
-                attr = item.get("c", [[None, [], []]])[0]
-                spec = next((v for k, v in (attr[2] if isinstance(attr, list) and len(attr) > 2
-                                            else []) if k == "targets"), None)
+                spec = _attribute(item, "targets")
                 if spec is not None and not passage_wants(str(spec), target):
                     return
+                readers = _attribute(item, "audience")
+                if readers is not None and edition:
+                    try:
+                        if not kept_in(passage_audience(readers), edition):
+                            return
+                    except ValueError:
+                        pass
             if kind == "Link":
                 url = str(item["c"][2][0])
                 stem = url.split("#", 1)[0]
@@ -965,11 +1002,11 @@ def links_to(node, stems, target):
     return found
 
 
-def edition_notes(left, titles, name, edition):
-    """What an edition for edition, the target named, says it leaves out
-    (left, edition_of's): one line naming the pages, and where any had a
-    number, that its numbering skips them, every other page keeping its
-    own."""
+def edition_notes(left, titles, name, described):
+    """What the target named says it leaves out of the edition it builds
+    (described, as editions.described names it; left, edition_of's): one
+    line naming the pages, and where any had a number, that its numbering
+    skips them, every other page keeping its own."""
     if not left:
         return []
     titles = titles or {}
@@ -980,8 +1017,8 @@ def edition_notes(left, titles, name, edition):
     named = [shown(e) for e in left]
     listed = joined(named[:5] + ([f"{len(named) - 5} more"] if len(named) > 5 else []))
     pages = len(list(flatten_pages(left)))
-    out = [f"{name}: an edition for {audience_words(edition)}, so it leaves out "
-           f"{pages} page(s) the contents give to other readers: {listed}."]
+    out = [f"{name}: {described}, leaves out {pages} page(s) the contents give to "
+           f"other readers: {listed}."]
     numbers = [e.number for e in left if getattr(e, "number", None)]
     if numbers:
         out.append(f"{name}: its numbering skips {joined(numbers)}, so every "
@@ -989,16 +1026,19 @@ def edition_notes(left, titles, name, edition):
     return out
 
 
-def edition_link_note(name, edition, page, target_page, titles=None):
+def edition_link_note(name, described, page, target_page, titles=None, readers=None):
     """The warning for a link from a page an edition keeps to one it
     leaves out: the link stays as written, and leads to no page of this
-    edition."""
+    edition. A passage for the linked page's readers (readers, its
+    audience) would leave it out of every edition that leaves the page
+    out."""
     titles = titles or {}
+    passage = " ".join(readers) if readers else "instructors"
     return (f"{name}: {page} links to {target_page} "
-            f"({titles.get(target_page) or target_page}), which this edition for "
-            f"{audience_words(edition)} leaves out, so the link leads to no page of "
-            f"it. A passage around the link, ::: {{targets=\"!{name}\"}}, leaves "
-            "it out of this target and keeps it in the rest.")
+            f"({titles.get(target_page) or target_page}), which {described}, leaves out, "
+            "so the link leads to no page of it. A passage for that page's readers "
+            f"around the link, ::: {{audience=\"{passage}\"}}, leaves it out of every "
+            "edition that leaves the page out.")
 
 
 def letter(n):

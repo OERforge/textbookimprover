@@ -56,6 +56,10 @@ A paperback's ISBN, where the book is printed as one.
 
 A hardcover's ISBN, where the book is printed as one.
 
+**`editions`**—`opaque`; default `{}`
+
+The book's editions, by name: a name is a lowercase letter, then lowercase letters, digits, and -, at most 40. Each has an audience, the readers whose pages and passages it keeps, as a page's audience in contents names them (learners, instructors, or mentors, or a list); a title (Instructor's Edition) for its verso and title page; and its own identifier, isbn (by format, as the book's are), and doi. The edition named default is the book as published, which every target that names no edition builds: its audience is learners unless it gives another, and its identifier, ISBNs, and DOI are the project's own (identifier, isbn, doi), so it takes only audience and title. Another edition needs an audience; it has no ISBN unless it gives one, since an ISBN names one product, and one of the book's own is refused; it has the book's DOI unless it gives one, since a DOI is for citing and an edition is cited as the book is unless it says otherwise; and its identifier is the book's with its name after it (org.example.econ.instructors) unless it gives one, since only renditions of the same content may share an EPUB's identifier and an LMS matches a cartridge's re-import on its identifier. A target names the edition it builds (its edition). An edition that isn't one stops the run before anything is built.
+
 ## series
 
 A series the book is part of, and its place in it. An EPUB records them as the collection it belongs to, a series, and its position; a cartridge's manifest as what it's part of.

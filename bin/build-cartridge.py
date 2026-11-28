@@ -76,7 +76,7 @@ from bookcontents import (  # noqa: E402
     natural_key, chapter_of, within_chapter_key, unrecognized_roles,
     guess_contents, walk_contents, flatten_pages, contents_from_tree, is_generated,
     leave_out, generated_entries, audience_problems, page_audiences, hidden_from_learners,
-    edition_audience, edition_of, audience_words, declared_pages,
+    edition_of, audience_words, declared_pages,
     expand_split_sources, page_title, page_provenance, page_role,
     typed_by_title, TITLE_RE, META_RE,
     stem_title, slugify, clean_title, number_tree, numbered_title, opener_types,
@@ -89,6 +89,7 @@ import licenses  # noqa: E402
 import people  # noqa: E402
 import projectpaths  # noqa: E402
 import stamps  # noqa: E402
+import editions  # noqa: E402
 import texreads  # noqa: E402
 
 P = projectpaths.of
@@ -548,6 +549,28 @@ def version_note(project, settings):
         return (f"packaging.yaml's version, {packaged}, isn't used: the cartridge takes the "
                 f"book's, project.version, {own}. Take it out of packaging.yaml.")
     return None
+
+
+def cartridge_edition(resolved, name, found):
+    """The edition a cartridge is (lib/editions.py), the one the html
+    target whose pages it holds builds, as (edition, problem): None where
+    the pages aren't a target's; a problem where the target names one the
+    project doesn't give, or the project's editions aren't right, for the
+    build to stop on. resolved's project becomes the edition's view of the
+    book, so the manifest, the file's name, and the DOI are the edition's,
+    and an LMS that holds the default edition's cartridge doesn't take
+    another edition's for a re-import of it."""
+    if not found:
+        return None, None
+    wrong = editions.problems(resolved.project)
+    if wrong:
+        return None, "; ".join(wrong[:3])
+    try:
+        edition = editions.for_target(resolved.project, name, "html")
+    except ValueError as exc:
+        return None, f"target {found[0]}: {exc}"
+    resolved.project = editions.view(resolved.project, edition)
+    return edition, None
 
 
 def legacy_view(resolved, target):
@@ -1383,16 +1406,13 @@ def main():
         sys.exit("No html target for the package's pages: its includes names none, "
                  "and the part has none. A package is made from an html target's "
                  "pages.")
-    # The audience of the html target whose pages these are: a cartridge of
-    # a site for learners is an edition for them, and leaves out the pages
-    # the site does.
-    edition, edition_problem = None, None
+    # The edition the html target whose pages these are builds: a
+    # cartridge of a site for learners is that edition, leaves out the
+    # pages the site does, and carries its identifier (cartridge_edition).
+    edition_name, edition, edition_problem = None, None, None
     if found:
-        try:
-            edition = edition_audience(oerconfig.declared_targets(
-                P(base).config_file()).get(found[0], {}).get("audience"))
-        except ValueError as exc:
-            edition_problem = f"target {found[0]}: {exc}"
+        block = oerconfig.declared_targets(P(base).config_file()).get(found[0], {})
+        edition_name = block.get("edition") if isinstance(block, dict) else None
     if found:
         if not projectpaths.run_part():
             # The pages' part is the package's: its contents, and its
@@ -1473,6 +1493,7 @@ def main():
                      version_note(resolved.project, resolved.settings)):
             if note:
                 print(f"WARNING: {note}", file=sys.stderr)
+        edition, edition_problem = cartridge_edition(resolved, edition_name, found)
         config = legacy_view(resolved, target)
 
         # Two packages of the same format both derive the same
@@ -1536,6 +1557,7 @@ def main():
         # Nothing to resolve, but the code below still needs the schema's
         # own defaults so that a sample can be written from them.
         resolved = oerconfig.resolve(schema, project_schema, [])
+        edition, edition_problem = cartridge_edition(resolved, edition_name, found)
         if not config:
             config = legacy_view(resolved, None)
 
@@ -1621,7 +1643,7 @@ def main():
         every = walk_contents(
             expand_split_sources(config["contents"], stems, TITLES, PARTS, ROLES),
             available | declared_pages(config["contents"]), set(), [])
-        available |= set(flatten_pages(edition_of(every, edition)[1]))
+        available |= set(flatten_pages(edition_of(every, edition.audience)[1]))
     if config.get("contents"):
         tree = walk_contents(
             expand_split_sources(config["contents"], stems, TITLES, PARTS,
@@ -1798,11 +1820,12 @@ def main():
         opener_types(tree, TITLES)
         if config.get("numbering"):
             number_tree(tree, TITLES)
-        tree, left = edition_of(tree, edition)
+        tree, left = edition_of(tree, edition.audience)
         if left:
             print(f"{len(list(flatten_pages(left)))} page(s) the contents give to "
-                  f"readers other than {audience_words(edition)} are left out, as "
-                  f"the html target {found[0]} leaves them out.", file=sys.stderr)
+                  f"readers other than {audience_words(edition.audience)} are left out, "
+                  f"as the html target {found[0]} leaves them out of "
+                  f"{editions.described(edition)}.", file=sys.stderr)
     # A colophon the HTML target leaves out (its colophon: off) isn't in
     # the package either.
     if stems and any(is_generated(entry) == "colophon" and not os.path.exists(

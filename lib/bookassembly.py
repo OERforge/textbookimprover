@@ -42,9 +42,10 @@ import projectpaths
 from bookcontents import (
     guess_contents, walk_contents, flatten_pages, natural_key, stem_title,
     expand_split_sources, is_generated, numbered_title, toc_blocks, opener_types,
-    entry_language, edition_audience, edition_of, edition_notes, edition_link_note,
-    links_to,
+    entry_language, edition_of, edition_notes, edition_link_note, links_to,
+    page_audiences,
 )
+import editions
 
 LIB = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(os.path.dirname(LIB), "bin")
@@ -648,38 +649,36 @@ def plan_book(pages_dir, resolved, output):
     return tree, titles, placed, numbered
 
 
-def edition_identifier(identifier, audience):
-    """An edition's identifier: the book's, with its audience after it
-    (org.example.econ.instructors, org.example.econ.learners-instructors),
-    since only renditions of the same content may share one; the book's
-    for a target without one."""
-    return f"{identifier}.{'-'.join(audience)}" if audience and identifier else identifier
-
-
 def cut_edition(pages_dir, tree, titles, resolved, name, placed):
-    """For a target with an audience, the edition of the book it is
-    (edition_of), cut from the tree once it's numbered, so each page keeps
-    its number: (tree, placed, audience), placed without the pages left
-    out. Says which those are, which numbers the edition skips, and each
-    link from a page it keeps to one of them, which stays as written. A
-    target without one gets the tree and placed back, and None. A fourth
-    item, the numbers the edition skips, where the tree was numbered."""
+    """The edition of the book a target builds (lib/editions.py: the one
+    it names, or the default), cut from the tree once it's numbered, so
+    each page keeps its number: (tree, placed, edition, skipped), placed
+    without the pages left out and skipped the numbers they had. Says
+    which those are, which numbers the edition skips, and each link from
+    a page it keeps to one of them, which stays as written. A target that
+    builds no edition (a latex target, whose files are the book's sources
+    again) gets the tree and placed back, None, and no numbers; one that
+    names an edition the project doesn't, or a latex target that names
+    one, stops."""
     try:
-        audience = edition_audience(resolved["audience"])
+        edition = editions.for_target(resolved.project, resolved["edition"],
+                                      str(resolved["format"]))
     except ValueError as exc:
-        sys.exit(f"Target {name}: {exc}. A target's audience is learners, instructors, "
-                 "or mentors, or a list of them. Nothing was built.")
-    if not audience:
+        sys.exit(f"Target {name}: {exc}. Nothing was built.")
+    if edition is None:
         return tree, placed, None, []
-    kept, left = edition_of(tree, audience)
+    readers = page_audiences(tree)
+    kept, left = edition_of(tree, edition.audience)
     stems = set(flatten_pages(left))
-    for note in edition_notes(left, titles, name, audience):
+    described = editions.described(edition)
+    for note in edition_notes(left, titles, name, described):
         print(f"NOTE: {note}", file=sys.stderr)
     for stem in flatten_pages(kept):
         if not os.path.exists(os.path.join(pages_dir, stem + INTERMEDIATE)):
             continue
-        for linked in links_to(load_page(pages_dir, stem).get("blocks", []), stems, name):
-            print("WARNING: " + edition_link_note(name, audience, stem, linked, titles),
-                  file=sys.stderr)
-    return (kept, [s for s in placed if s not in stems], audience,
+        for linked in links_to(load_page(pages_dir, stem).get("blocks", []), stems, name,
+                               edition.audience):
+            print("WARNING: " + edition_link_note(name, described, stem, linked, titles,
+                                                  readers.get(linked)), file=sys.stderr)
+    return (kept, [s for s in placed if s not in stems], edition,
             [e.number for e in left if getattr(e, "number", None)])

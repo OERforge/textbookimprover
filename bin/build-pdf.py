@@ -68,12 +68,12 @@ except ImportError:
              "lib/ directory beside bin/.")
 from bookassembly import (  # noqa: E402
     INTERMEDIATE, Assembly, load_documents, targets_of, plan_book, load_page,
-    page_id, page_title, stringify, wants_title_page, cut_edition, edition_identifier,
+    page_id, page_title, stringify, wants_title_page, cut_edition,
 )
 from bookcontents import (flatten_pages, is_generated, generates, leave_out,  # noqa: E402
-                          role_of, number_tree, number_value, audience_words,
-                          edition_audience)
+                          role_of, number_tree, number_value)
 import colophon  # noqa: E402
+import editions  # noqa: E402
 import highlighting  # noqa: E402
 import languages  # noqa: E402
 import latexbuild  # noqa: E402
@@ -1001,7 +1001,7 @@ def xmp_text(value, language):
     return escaped
 
 
-def xmp_setup(project, own=None, isbn=True):
+def xmp_setup(project, own=None):
     """The book's facts as LaTeX's own XMP code takes them, through
     hyperref's keys (pdfmanagement.ltx): the title as dc:title and each
     author a dc:creator, in place of Pandoc's template's pdftitle and
@@ -1044,9 +1044,8 @@ def xmp_setup(project, own=None, isbn=True):
     key("pdfsubtitle", meta_plain(own["subtitle"]) if "subtitle" in own
         else project.get("subtitle"))
     key("pdfpublisher", people.name(project.get("publisher")), listed=True)
-    # An edition for an audience carries none (isbn false): the book's
-    # names its PDF with every page.
-    isbn = (project.get("isbn") or {}).get("pdf") if isbn else None
+    # An edition's own, project being its view of the book (editions.view).
+    isbn = (project.get("isbn") or {}).get("pdf")
     # A URN's ISBN is its 13 digits, the setting's hyphens being for a
     # reader (the colophon).
     key("pdfidentifier", "urn:isbn:" + identifiers.isbn(isbn) if isbn else "")
@@ -1076,7 +1075,7 @@ def xmp_setup(project, own=None, isbn=True):
             % ",".join(keys))
 
 
-def book_metadata(project, resolved, base, numbered, audience=None):
+def book_metadata(project, resolved, base, numbered):
     """project.yaml's facts, then this target's settings, then whatever
     the metadata file says, which wins."""
     meta = {"title": meta_string(project["title"]),
@@ -1250,7 +1249,7 @@ def book_metadata(project, resolved, base, numbered, audience=None):
     # The footer setting at the foot of every page, its words alone
     # (pagefooter: LaTeX's tagging marks the foot an artifact).
     ours += pagefooter.latex_preamble(resolved["footer"], base)
-    ours += xmp_setup(project, own, isbn=not audience)
+    ours += xmp_setup(project, own)
     # The template loads amssymb before unicode-math, which leaves the
     # names unicode-math lacks drawn as control characters.
     ours += "\\ifdefined\\directlua\n" + latexbuild.UM_ALIASES + "\\fi\n"
@@ -1587,15 +1586,15 @@ def keep_counts(tree, counted, depth=1):
             keep_counts(entry[2], counted, depth + 1)
 
 
-def output_name(resolved, project, target, audience=None):
-    """<identifier>.pdf unless the target names a file, an edition's
-    identifier for one (edition_identifier). The extension is added to a
+def output_name(resolved, project, target):
+    """<identifier>.pdf unless the target names a file: the identifier of
+    the edition project describes (editions.view). The extension is added to a
     filename given without one, and always to an identifier, which may
     end in anything (org.example.pdf is a fine identifier)."""
     name = str(resolved["filename"] or "").strip()
     if name:
         return name if name.lower().endswith(".pdf") else name + ".pdf"
-    return (edition_identifier(project["identifier"], audience) or target) + ".pdf"
+    return (project["identifier"] or target) + ".pdf"
 
 
 def pdf_targets(schema, project_schema, documents, requested, allow_unknown):
@@ -2249,33 +2248,28 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     tree, titles, placed, numbered = plan_book(pages_dir, resolved, "PDF")
     if str(resolved["colophon"]) == "off":
         tree = leave_out(tree, "colophon")
-    # An edition for an audience, cut once the book is numbered, so that
-    # each page keeps its number: LaTeX numbers the chapters and sections
-    # itself, so where the edition skips a number, each counter is set
-    # before its heading (counted).
-    try:
-        wanted = edition_audience(resolved["audience"])
-    except ValueError:
-        wanted = None                   # cut_edition says why, and stops
-    if as_latex and wanted:
-        sys.exit(f"Target {name}: a latex target writes the book's sources again, "
-                 "and can't be an edition for an audience. Nothing was built.")
+    # The edition the target builds (a latex target builds none), cut once
+    # the book is numbered, so that each page keeps its number: LaTeX
+    # numbers the chapters and sections itself, so where the edition skips
+    # a number, each counter is set before its heading (counted). Then the
+    # book as that edition's files describe it.
     if numbered:
         number_tree(tree, titles)
-    tree, placed, audience, skipped = cut_edition(pages_dir, tree, titles, resolved,
-                                                  name, placed)
+    tree, placed, edition, skipped = cut_edition(pages_dir, tree, titles, resolved,
+                                                 name, placed)
     keep_counts(tree, bool(numbered and skipped))
-    if audience and str((project.get("isbn") or {}).get("pdf") or "").strip():
-        print("NOTE: this PDF is an edition for " + audience_words(audience)
-              + ", so it carries no ISBN: project.isbn.pdf names the book's PDF, "
-              "with every page.", file=sys.stderr)
+    project = editions.view(project, edition)
+    note = editions.isbn_note(edition, resolved.project, "pdf", "PDF")
+    if note:
+        print(f"NOTE: {note}", file=sys.stderr)
+    audience = " ".join(edition.audience or ()) if edition else ""
     real = [s for s in placed if os.path.exists(
         os.path.join(pages_dir, s + INTERMEDIATE))]
 
     setting = str(resolved["pdf.metadata"] or "").strip()
     title_page = safe_stem(os.path.splitext(os.path.basename(setting))[0]) \
         if setting else None
-    meta = book_metadata(project, resolved, base, numbered, audience)
+    meta = book_metadata(project, resolved, base, numbered)
     claimed = meta.get("pdfstandard")
     claimed = [meta_plain(c) for c in claimed["c"]] if claimed and claimed.get("t") == "MetaList" \
         else ([meta_plain(claimed)] if claimed else [])
@@ -2360,7 +2354,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
 
     out_dir = P(base).target_dir(name, resolved["output_dir"])
     os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, output_name(resolved, project, name, audience))
+    out_path = os.path.join(out_dir, output_name(resolved, project, name))
     if as_latex:
         return write_latex(base, name, resolved, project, document, out_dir)
     if not latex_only:
@@ -2374,7 +2368,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         filters = ["--lua-filter", os.path.join(HERE, "target-blocks.lua"),
                    "--lua-filter", os.path.join(HERE, "footnote-code.lua"),
                    "--lua-filter", os.path.join(HERE, "pdf-target.lua")] + highlighting.ARGS
-        environment = dict(os.environ, TARGET_NAME=name,
+        environment = dict(os.environ, TARGET_NAME=name, TARGET_AUDIENCE=audience,
                            TITLE_BLOCK=str(resolved["title_block"]),
                            **label_prefixes(resolved))
         # Pandoc's template, or the book's own (pdf.template), with the font
@@ -2547,7 +2541,7 @@ def write_latex(base, name, resolved, project, document, out_dir):
                    "--lua-filter", os.path.join(HERE, "footnote-code.lua"),
                    "--lua-filter", os.path.join(HERE, "pdf-target.lua"),
                    "--lua-filter", os.path.join(HERE, "latex-target.lua")] + highlighting.ARGS
-        environment = dict(os.environ, TARGET_NAME=name,
+        environment = dict(os.environ, TARGET_NAME=name, TARGET_AUDIENCE="",
                            TITLE_BLOCK=str(resolved["title_block"]),
                            **label_prefixes(resolved))
         # Measured as the PDF target measures its page, where TeX is here,

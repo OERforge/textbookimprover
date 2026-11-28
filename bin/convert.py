@@ -114,9 +114,10 @@ try:
     from bookcontents import (guess_contents, walk_contents, number_tree,
                               is_generated, toc_blocks, stem_title, declared_titles,
                               expand_split_sources, contents_from_tree, opener_types,
-                              flatten_pages, leave_out, edition_audience, edition_of,
+                              flatten_pages, leave_out, passage_problems, edition_of,
                               edition_notes, edition_link_note, links_to, passage_wants,
-                              audience_words)
+                              page_audiences)
+    import editions
     from names import safe_path, safe_stem, is_safe, output_path, by_url
     import sidecars
     from sidecars import math_keep_rows
@@ -6659,7 +6660,7 @@ def deck_pdfs(target, stems, names, base, language):
     filters = [TARGET_FILTER, FOOTNOTE_CODE_FILTER, DECK_PDF_FILTER, PDF_TARGET_FILTER]
     # The captions settings' words, which tell pdf-target.lua a caption
     # that carries its own label, as for a book's PDF.
-    env = dict(os.environ, TARGET_NAME=target.name, TITLE_BLOCK=str(target["title_block"]),
+    env = dict(os.environ, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target), TITLE_BLOCK=str(target["title_block"]),
                DOWNSAMPLED=DOWNSAMPLED.get(target.name, ""),
                **latexbuild.label_prefixes(target.resolved))
     # A deck's tables are counted in characters, and its LaTeX says
@@ -6910,7 +6911,7 @@ def deck_pptxs(target, stems, names, base, language, work):
     references = {shape: pptxtarget.reference_doc(shape, os.path.join(
         work, f"reference-{target.name}-{shape.replace(':', 'x')}-{slide_size}.pptx"),
         slide_size) for shape in sorted({job[3] for job in jobs if job[3]})}
-    env = dict(os.environ, TARGET_NAME=target.name, TITLE_BLOCK=str(target["title_block"]),
+    env = dict(os.environ, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target), TITLE_BLOCK=str(target["title_block"]),
                DOWNSAMPLED=DOWNSAMPLED.get(target.name, ""))
     os.makedirs(target.output_dir, exist_ok=True)
 
@@ -7173,7 +7174,7 @@ def deck_presentations(target, stems, base, language):
             level = decklib.slide_level(doc.get("blocks", []))
         shape, why = decklib.aspect_ratio(doc.get("meta") or {}, ratio)
         jobs.append((stem, intermediate, level, shape, why))
-    env = dict(os.environ, TARGET_NAME=target.name, TITLE_BLOCK=str(target["title_block"]),
+    env = dict(os.environ, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target), TITLE_BLOCK=str(target["title_block"]),
                MEDIA_SAFE="1", MEDIA_LOWERCASE="1" if target["media.lowercase"] else "")
     os.makedirs(target.output_dir, exist_ok=True)
     notes = str(target["slides.notes"])
@@ -7271,7 +7272,7 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
     contents, each page a section under it. left: the pages a Word
     edition for an audience leaves out (edition_cut), which the book's
     tree is still read over, so the rest keep their numbers."""
-    env = dict(env, TARGET_NAME=target.name)
+    env = dict(env, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target))
     every = pages
     pages = [p for p in pages if os.path.basename(p)[:-len(INTERMEDIATE)] not in left]
     os.makedirs(target.output_dir, exist_ok=True)
@@ -7294,7 +7295,7 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
         keep = docxtarget.keep_bookmarks(docxtarget.linked_ids(docs))
     if str(target["merge"]) == "groups":
         tree, titles, _ = book_tree(project, every, numbering_for(target, project),
-                                    edition_audience(target["audience"]))
+                                    target_audience(target))
         plan = merge_plan(tree, titles, pages)
         where = {stem: holder for holder, _, members in plan
                  for stem, _, _ in members}
@@ -7514,7 +7515,7 @@ def number_page_headings(target, tree, titles, texts=None):
 
 
 def render_html(target, pages, base, fragments, language, env, project=None):
-    env = dict(env, TARGET_NAME=target.name,
+    env = dict(env, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target),
                TITLE_BLOCK=str(target["title_block"]), TITLE_WRITER="html",
                MEDIA_SAFE="1", MEDIA_LOWERCASE="1" if target["media.lowercase"] else "")
     """--lua-filter figures-and-tables ran already; what remains is the
@@ -7780,53 +7781,79 @@ def book_tree(project, pages, numbered=None, audience=None):
     return edition_of(tree, audience)[0], titles, api
 
 
-# The formats a target can be an edition for an audience in (its
-# audience): the rest write the book's sources again, or decks.
-EDITION_FORMATS = ("html", "epub3", "pdf", "docx")
-
-
-def edition_problems(targets, slides):
-    """Stop a run with a target whose audience isn't one, or that can't be
-    an edition, before anything is built: a target meant for learners
-    that kept the answer keys would be published as one that didn't."""
-    wrong = []
+def edition_problems(targets, slides, project):
+    """Stop a run whose project.editions has an edition that isn't one,
+    or with a target that names an edition the project doesn't give or
+    one it can't build, before anything is built: a target meant for
+    learners that kept the answer keys would be published as one that
+    didn't. Each target is given the edition it builds (target.edition,
+    lib/editions.py), None for one that builds none."""
+    wrong = editions.problems(project)
     for target in targets:
         try:
-            audience = edition_audience(target["audience"])
+            target.edition = editions.for_target(project, target["edition"], target.format,
+                                                 slides)
         except ValueError as exc:
-            wrong.append(f"target {target.name}: {exc}")
-            continue
-        if audience and (slides or target.format not in EDITION_FORMATS):
-            wrong.append(
-                f"target {target.name}: audience makes an edition for "
-                f"{audience_words(audience)}, which a {target.format} target "
-                + ("of slides can't be, a deck having no pages to leave out"
-                   if slides else "can't be, its files being the book's sources "
-                   "again, which would read back without the pages it left out"))
+            target.edition = None
+            wrong.append(f"target {target.name} {exc}" if str(exc).startswith("names ")
+                         else f"target {target.name}: {exc}")
     if wrong:
         die("; ".join(wrong[:3]) + (f"; and {len(wrong) - 3} more" if len(wrong) > 3 else "")
-            + ". A target's audience makes it an edition for those readers, one of "
-            "learners, instructors, or mentors, or a list of them, for a target with "
-            "format " + ", ".join(EDITION_FORMATS[:-1]) + f", or {EDITION_FORMATS[-1]}. "
-            "Nothing was built.")
+            + ". An edition is named in project.editions, with the readers it's for "
+            "(learners, instructors, or mentors, or a list of them), and built by a target "
+            "with format " + ", ".join(editions.FORMATS[:-1])
+            + f", or {editions.FORMATS[-1]} that names it. Nothing was built.")
+
+
+def target_audience(target):
+    """The readers of the edition a target builds, or None for one that
+    builds none (edition_problems)."""
+    edition = getattr(target, "edition", None)
+    return edition.audience if edition is not None else None
+
+
+def audience_env(target):
+    """TARGET_AUDIENCE for target-blocks.lua: the edition's readers, or
+    empty for a target that builds no edition."""
+    return " ".join(target_audience(target) or ())
+
+
+def passage_check(pages_by_dir):
+    """Stop a run with a passage whose audience isn't one (::: {audience=
+    "instructor"}), before any target is built: a typo would leave an
+    answer in front of learners or out of every edition."""
+    wrong = []
+    for pages in pages_by_dir.values():
+        for path in pages:
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            for problem in passage_problems(doc.get("blocks", [])):
+                line = f"{os.path.basename(path)[:-len(INTERMEDIATE)]}: {problem}"
+                if line not in wrong:
+                    wrong.append(line)
+    if wrong:
+        die("; ".join(wrong[:3]) + (f"; and {len(wrong) - 3} more" if len(wrong) > 3 else "")
+            + ". A passage's audience names who it's for: learners, instructors, or mentors, "
+            "or a list of them. Nothing was built.")
 
 
 def edition_cut(target, project, pages):
-    """The pages an edition leaves out, as stems, for a target with an
-    audience (edition_of), said once for the target: which pages, which
-    numbers its numbering skips, and each link from a page it keeps to
-    one of them, which stays as written. An empty set for a target
-    without one."""
-    audience = edition_audience(target["audience"])
-    if not audience:
+    """The pages the edition a target builds leaves out (edition_of), as
+    stems, said once for the target: which pages, which numbers its
+    numbering skips, and each link from a page it keeps to one of them,
+    which stays as written. An empty set for a target that builds none."""
+    edition = getattr(target, "edition", None)
+    if edition is None:
         return set()
     tree, titles = unsaid_tree(project, pages)[:2]
     opener_types(tree, titles)
     if numbering_for(target, project):
         number_tree(tree, titles)
-    kept, left = edition_of(tree, audience)
+    readers = page_audiences(tree)
+    kept, left = edition_of(tree, edition.audience)
     stems = set(flatten_pages(left))
-    for note in edition_notes(left, titles, target.name, audience):
+    described = editions.described(edition)
+    for note in edition_notes(left, titles, target.name, described):
         say(f"NOTE: {note}")
     by_stem = {os.path.basename(p)[:-len(INTERMEDIATE)]: p for p in pages}
     for stem in flatten_pages(kept):
@@ -7834,8 +7861,9 @@ def edition_cut(target, project, pages):
             continue
         with open(by_stem[stem], encoding="utf-8") as fh:
             doc = json.load(fh)
-        for linked in links_to(doc.get("blocks", []), stems, target.name):
-            say("WARNING: " + edition_link_note(target.name, audience, stem, linked, titles))
+        for linked in links_to(doc.get("blocks", []), stems, target.name, edition.audience):
+            say("WARNING: " + edition_link_note(target.name, described, stem, linked, titles,
+                                                readers.get(linked)))
     return stems
 
 
@@ -8893,7 +8921,7 @@ def main():
     # so, or when it says nothing and the folder holds decks alone.
     slides = KIND_DECLARED == "slides" or (KIND_DECLARED is None and bool(decks or others)
                                            and not book_here)
-    edition_problems(targets, slides)
+    edition_problems(targets, slides, project)
     if decks and not slides:
         say(f"NOTE: {len(decks)} PowerPoint deck(s) here are left out ("
             + ", ".join(decks[:4]) + (", ..." if len(decks) > 4 else "")
@@ -9328,11 +9356,16 @@ def main():
         written = {}
         losses = []
         renv = dict(env, HEADER_INCLUDES_FILE=css_header)
+        passage_check(pages_by_dir)
+        book_project = project
         for target in targets:
             if target.current:
                 continue
-            # An edition for an audience leaves out the pages its audience
-            # doesn't name (edition_cut), from every file it writes.
+            # The edition the target builds leaves out the pages its
+            # audience doesn't name (edition_cut), from every file it
+            # writes, and its files carry the edition's identifier, ISBNs,
+            # and DOI (editions.view).
+            project = editions.view(book_project, getattr(target, "edition", None))
             left = edition_cut(target, project, pages_by_dir[target.pages_dir]) \
                 if target.format in ("html", "docx") else set()
             if target.format == "source":
@@ -9362,7 +9395,7 @@ def main():
                     target.variants)
                 tree, titles, api = book_tree(
                     project, pages_by_dir[target.pages_dir],
-                    numbering_for(target, project), edition_audience(target["audience"]))
+                    numbering_for(target, project), target_audience(target))
                 if str(target["colophon"]) == "off":
                     tree = leave_out(tree, "colophon")
                 if numbering_for(target, project):
@@ -9385,6 +9418,7 @@ def main():
                         mark_book_parts(path, language)
             if target.name in written:
                 written[target.name] = target.put_in_place(written[target.name])
+        project = book_project
 
         # ---- 5. reports, once per book ----------------------------------------
         # A PowerPoint deck's are its checks', about the deck itself, written

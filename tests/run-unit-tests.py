@@ -3171,17 +3171,17 @@ def check_opening_page():
 
 
 def check_edition():
-    """lib/bookcontents.py and lib/bookassembly.py: an edition for an
-    audience cut from a numbered tree, each page whose audience names none
-    of its readers left out and a group whose pages all are standing for
-    them, a page for everyone or for one of its readers kept, each kept
-    page keeping its number; an instructors' edition leaving out a page
-    for learners alone; no audience the tree as it is; a target's
-    audience read, and one that isn't one refused; the links a page makes
-    to pages left out, a passage the target leaves out passed over; what
-    the run says it leaves out and which numbers it skips; the count a
-    number stands for; and an edition's identifier."""
-    import bookassembly
+    """lib/bookcontents.py: an edition for an audience cut from a numbered
+    tree, each page whose audience names none of its readers left out and
+    a group whose pages all are standing for them, a page for everyone or
+    for one of its readers kept, each kept page keeping its number; an
+    instructors' edition leaving out a page for learners alone; no
+    audience the tree as it is; a passage's audience read, and one that
+    isn't one refused; the links a page makes to pages left out, a
+    passage the target leaves out, or the edition does, passed over; what
+    the run says it leaves out and which numbers it skips, and the
+    passage the link warning suggests; and the count a number stands
+    for."""
 
     def tree():
         made = bookcontents.walk_contents(
@@ -3214,11 +3214,16 @@ def check_edition():
                 out.update(numbers(entry[2]))
         return out
     refused = []
-    for value in ("instructor", ["learners", "teachers"], 3):
+    for value in ("instructor", "learners teachers", ""):
         try:
-            bookcontents.edition_audience(value)
+            bookcontents.passage_audience(value)
         except ValueError as exc:
             refused.append(str(exc))
+    bad_passages = bookcontents.passage_problems([
+        {"t": "Div", "c": [["", [], [["audience", "instructor"]]], [
+            {"t": "Para", "c": [{"t": "Span", "c": [["", [], [["audience", "instructor"]]],
+                                                    []]}]}]]},
+        {"t": "Div", "c": [["", [], [["audience", "mentors, learners"]]], []]}])
     doc = [{"t": "Para", "c": [
         {"t": "Link", "c": [["", [], []], [], ["answers.html#part", ""]]},
         {"t": "Link", "c": [["", [], []], [], ["one.html", ""]]},
@@ -3226,9 +3231,13 @@ def check_edition():
             {"t": "Link", "c": [["", [], []], [], ["key2.html", ""]]}]]},
         {"t": "Span", "c": [["", [], [["targets", "learners"]]], [
             {"t": "Link", "c": [["", [], []], [], ["sol.html", ""]]}]]},
+        {"t": "Span", "c": [["", [], [["audience", "instructors"]]], [
+            {"t": "Link", "c": [["", [], []], [], ["extra.html", ""]]}]]},
         {"t": "Link", "c": [["", [], []], [], ["answers.html", ""]]}]}]
-    stems = {"answers", "key2", "sol"}
-    said = bookcontents.edition_notes(left, titles, "site", ("learners",))
+    stems = {"answers", "key2", "sol", "extra"}
+    said = bookcontents.edition_notes(left, titles, "site", "the default edition, for learners")
+    warned = bookcontents.edition_link_note("site", "the default edition, for learners", "one",
+                                            "answers", titles, ("instructors",))
     return [
         ("a learners' edition: pages for instructors left out, a group of them as the group, "
          "pages for everyone, for learners, and for both kept",
@@ -3245,32 +3254,151 @@ def check_edition():
          and "both" in bookcontents.flatten_pages(instructors) or fail(repr(left_i))),
         ("no audience, the tree as it is",
          lambda: whole is book and none == []),
-        ("a target's audience read, empty for every reader, and one that isn't one refused",
-         lambda: bookcontents.edition_audience(["instructors", "learners"])
-         == ("learners", "instructors") and bookcontents.edition_audience([]) is None
-         and bookcontents.edition_audience(None) is None and len(refused) == 3
-         or fail(repr(refused))),
+        ("a passage's audience read, by spaces or commas, and one that isn't one refused, "
+         "each once",
+         lambda: bookcontents.passage_audience("instructors learners")
+         == ("learners", "instructors")
+         and bookcontents.passage_audience("mentors,instructors") == ("instructors", "mentors")
+         and len(refused) == 3 and refused[0].startswith("a passage's audience 'instructor'")
+         and bad_passages == ["a passage's audience 'instructor' isn't one of learners, "
+                              "instructors, mentors"]
+         or fail(repr((refused, bad_passages)))),
         ("the links to pages left out, in order, once each, a passage the target leaves out "
-         "passed over",
-         lambda: bookcontents.links_to(doc, stems, "learners") == ["answers", "sol"]
-         and bookcontents.links_to(doc, stems, "site") == ["answers", "key2"]
-         or fail(repr((bookcontents.links_to(doc, stems, "learners"),
-                       bookcontents.links_to(doc, stems, "site"))))),
-        ("what an edition says it leaves out, and the numbers it skips",
+         "passed over, and one for readers the edition hasn't",
+         lambda: bookcontents.links_to(doc, stems, "learners", ("learners",)) == ["answers", "sol"]
+         and bookcontents.links_to(doc, stems, "site", ("instructors",))
+         == ["answers", "key2", "extra"]
+         and bookcontents.links_to(doc, stems, "site") == ["answers", "key2", "extra"]
+         or fail(repr((bookcontents.links_to(doc, stems, "learners", ("learners",)),
+                       bookcontents.links_to(doc, stems, "site", ("instructors",)))))),
+        ("what an edition says it leaves out and the numbers it skips, and the passage a "
+         "link's warning suggests",
          lambda: said == [
-             "site: an edition for learners, so it leaves out 3 page(s) the contents give to "
-             "other readers: 2.1 Key, 3 Answers, and A Solutions.",
+             "site: the default edition, for learners, leaves out 3 page(s) the contents give "
+             "to other readers: 2.1 Key, 3 Answers, and A Solutions.",
              "site: its numbering skips 2.1, 3, and A, so every other page keeps the number "
-             "it has in the book."] or fail(repr(said))),
+             "it has in the book."]
+         and warned == "site: one links to answers (Answers), which the default edition, for "
+         "learners, leaves out, so the link leads to no page of it. A passage for that page's "
+         "readers around the link, ::: {audience=\"instructors\"}, leaves it out of every "
+         "edition that leaves the page out."
+         or fail(repr((said, warned)))),
         ("the count a number stands for, a letter's too",
          lambda: [bookcontents.number_value(n) for n in ("3", "3.4", "B", "AA", "A.2")]
          == [3, 4, 2, 27, 2]),
-        ("an edition's identifier, the audience after the book's",
-         lambda: bookassembly.edition_identifier("org.example.econ", ("instructors",))
-         == "org.example.econ.instructors"
-         and bookassembly.edition_identifier("org.example.econ", ("learners", "instructors"))
-         == "org.example.econ.learners-instructors"
-         and bookassembly.edition_identifier("org.example.econ", None) == "org.example.econ"),
+    ]
+
+
+def check_editions():
+    """lib/editions.py: the default edition with no editions given, for
+    learners, known by the book's identifier, ISBNs, and DOI; another
+    edition's identifier the book's with its name after it, no ISBN unless
+    it gives one, the book's DOI unless it gives one; its own identifier,
+    ISBN, and DOI taken, checked; the edition a target builds, none for a
+    target that writes the book's sources again or a deck, and one named
+    there or not given refused; each wrong setting said; the project as
+    an edition's files describe it; and the note for an edition with no
+    ISBN where the book has one."""
+    import editions
+    book = {"identifier": "org.example.econ", "doi": "10.5555/econ",
+            "isbn": {"epub": "978-0-306-40615-7"}}
+
+    def with_editions(value):
+        return dict(book, editions=value)
+    plain = editions.edition_from(book, None)
+    named = with_editions({"default": {"title": "Student Edition"},
+                           "instructors": {"audience": "instructors",
+                                           "title": "Instructor's Edition"},
+                           "own": {"audience": ["mentors", "instructors"],
+                                   "identifier": "org.example.econ-mentors",
+                                   "isbn": {"pdf": "9781566199094"},
+                                   "doi": "https://doi.org/10.5555/econ-own"}})
+    default = editions.edition_from(named, "")
+    teach = editions.edition_from(named, "instructors")
+    own = editions.edition_from(named, "own")
+    refused = []
+    for project, name, fmt in ((named, "teachers", "html"), (named, "instructors", "markdown"),
+                               (named, "instructors", "latex"), (named, "", "pptx")):
+        try:
+            editions.for_target(project, name, fmt)
+        except ValueError as exc:
+            refused.append(str(exc))
+    wrong = editions.problems(with_editions({
+        "default": {"isbn": {"epub": "9781566199094"}},
+        "Teach": {"audience": "instructors"},
+        "noaudience": {},
+        "typo": {"audience": "instructor"},
+        "badisbn": {"audience": "instructors", "isbn": {"epub": "9781566199095"}},
+        "sameisbn": {"audience": "instructors", "isbn": {"pdf": "978-0-306-40615-7"}},
+        "shape": {"audience": "instructors", "isbn": "9781566199094"},
+        "extra": {"audience": "instructors", "color": "red"},
+        "twin1": {"audience": "instructors", "identifier": "org.example.twin"},
+        "twin2": {"audience": "mentors", "identifier": "org.example.twin"},
+        "ownbook": {"audience": "mentors", "identifier": "org.example.econ"}}))
+    seen = editions.view(named, teach)
+    return [
+        ("no editions: the default, for learners, known by the book's identifiers",
+         lambda: plain.default and plain.audience == ("learners",) and plain.title == ""
+         and plain.identifier == "org.example.econ" and plain.doi == "10.5555/econ"
+         and plain.isbn == {"epub": "978-0-306-40615-7"}
+         and editions.view(book, plain) is book
+         or fail(repr(vars(plain)))),
+        ("the default edition's title; another's identifier the book's with its name, no "
+         "ISBN, the book's DOI",
+         lambda: default.title == "Student Edition" and default.audience == ("learners",)
+         and teach.identifier == "org.example.econ.instructors" and teach.isbn == {}
+         and teach.doi == "10.5555/econ" and teach.audience == ("instructors",)
+         and teach.title == "Instructor's Edition"
+         or fail(repr((vars(default), vars(teach))))),
+        ("an edition's own identifier, ISBN, and DOI, checked and kept bare",
+         lambda: own.identifier == "org.example.econ-mentors"
+         and own.isbn == {"pdf": "9781566199094"} and own.doi == "10.5555/econ-own"
+         and own.audience == ("instructors", "mentors")
+         or fail(repr(vars(own)))),
+        ("the edition a target builds, none for sources or a deck, one named there or not "
+         "given refused",
+         lambda: editions.for_target(named, "", "epub3").default
+         and editions.for_target(named, "instructors", "pdf").name == "instructors"
+         and editions.for_target(named, "", "markdown") is None
+         and editions.for_target(named, "", "html", slides=True) is None
+         and len(refused) == 3
+         and refused[0] == "there's no edition named 'teachers' in project.editions; it "
+         "names instructors, own"
+         and refused[1].startswith("names the edition 'instructors', which a markdown target "
+                                   "can't build")
+         or fail(repr(refused))),
+        ("each wrong setting said, once",
+         lambda: len(wrong) == 10
+         and wrong[0].startswith("project.editions.default.isbn isn't a setting of an "
+                                 "edition's; the default edition's identifier, ISBNs, and DOI "
+                                 "are the project's own")
+         and any("named 'Teach'" in w for w in wrong)
+         and any(w.startswith("project.editions.noaudience has no audience") for w in wrong)
+         and any(w.startswith("project.editions.typo.audience 'instructor' isn't one")
+                 for w in wrong)
+         and any(w.startswith("project.editions.badisbn.isbn.epub:") for w in wrong)
+         and any(w.startswith("project.editions.sameisbn.isbn.pdf is one of the book's own")
+                 for w in wrong)
+         and any(w.startswith("project.editions.shape.isbn is a block") for w in wrong)
+         and any(w.startswith("project.editions.extra.color isn't a setting") for w in wrong)
+         and any("both known by the identifier org.example.twin" in w for w in wrong)
+         and any(w.startswith("project.editions.ownbook.identifier is 'org.example.econ'")
+                 for w in wrong)
+         or fail("\n".join(wrong))),
+        ("the project as an edition's files describe it, the book's own untouched",
+         lambda: seen["identifier"] == "org.example.econ.instructors" and seen["isbn"] == {}
+         and seen["doi"] == "10.5555/econ" and named["identifier"] == "org.example.econ"
+         and named["isbn"] == {"epub": "978-0-306-40615-7"}
+         or fail(repr(seen))),
+        ("a note for an edition with no ISBN where the book has one, none otherwise",
+         lambda: editions.isbn_note(teach, named, "epub", "EPUB")
+         == "the edition instructors has no ISBN for its EPUB, so this EPUB carries none: "
+         "project.isbn.epub is the default edition's. Give it its own in "
+         "project.editions.instructors.isbn.epub."
+         and editions.isbn_note(teach, named, "pdf", "PDF") is None
+         and editions.isbn_note(default, named, "epub", "EPUB") is None
+         and editions.isbn_note(own, named, "pdf", "PDF") is None
+         or fail(repr(editions.isbn_note(teach, named, "epub", "EPUB")))),
     ]
 
 
@@ -15337,6 +15465,7 @@ GROUPS = [
     ("lib/bookcontents.py, a page's or group's audience", check_audience),
     ("lib/bookcontents.py, a numbered group's opening page", check_opening_page),
     ("lib/bookcontents.py, an edition for an audience", check_edition),
+    ("lib/editions.py, a book's editions", check_editions),
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
     ("what a file is by its first bytes, and whether its name says so", check_filekinds),
     ("a key the book alone sets, in a section a target sets too", check_book_level_keys),

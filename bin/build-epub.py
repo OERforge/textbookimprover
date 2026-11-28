@@ -63,8 +63,9 @@ except ImportError:
     sys.exit("Cannot find the configuration library. It should be in a "
              "lib/ directory beside bin/.")
 from bookcontents import (number_tree, is_generated, generates, leave_out,  # noqa: E402
-                          PAGE_TYPES, audience_words)
+                          PAGE_TYPES)
 import colophon  # noqa: E402
+import editions  # noqa: E402
 import headercells  # noqa: E402
 import highlighting  # noqa: E402
 import languages  # noqa: E402
@@ -79,7 +80,7 @@ import projectpaths  # noqa: E402
 from bookassembly import (  # noqa: E402
     INTERMEDIATE, page_id, load_page, inlines, header, Assembly, meta_text,
     load_documents, targets_of, plan_book, wants_title_page, formula_texts,
-    cut_edition, edition_identifier,
+    cut_edition,
     # not used here, but the EPUB tests reach them through this module
     count_images, page_title, prefix_ids, shift_headers,  # noqa: F401
 )
@@ -168,11 +169,13 @@ def derived_summary(found):
     return " ".join(parts)
 
 
-def book_metadata(project, resolved, found, paths, audience=None):
+def book_metadata(project, resolved, found, paths, edition=None):
     # The book's own identifier rather than a fresh UUID per build, so a
     # reading system recognizes a rebuilt edition as the same book; an
-    # edition for an audience holds other content, and has its own.
-    identifier = edition_identifier(project["identifier"], audience)
+    # edition of other pages has its own, which project, the edition's
+    # view of the book (editions.view), carries, as it does its ISBNs and
+    # DOI.
+    identifier = project["identifier"]
     meta = {
         "title": meta_string(project["title"]),
         "lang": meta_string(project["language"]),
@@ -189,14 +192,7 @@ def book_metadata(project, resolved, found, paths, audience=None):
     # The book's other identifiers after its own, which stays the
     # package's unique one: its DOI and the EPUB's ISBN, typed by their
     # ONIX codes (Pandoc's schemeToOnix: DOI 06, ISBN-13 15).
-    # An edition for an audience is another product than the book's
-    # EPUB, which its ISBN names, and carries none.
     isbn = (project.get("isbn") or {}).get("epub")
-    if audience and str(isbn or "").strip():
-        print("NOTE: this EPUB is an edition for " + audience_words(audience)
-              + ", so it carries no ISBN: project.isbn.epub names the book's EPUB, "
-              "with every page.", file=sys.stderr)
-        isbn = None
     others = [(scheme, value) for scheme, value in (
         ("DOI", project.get("doi")), ("ISBN-13", isbn))
         if str(value or "").strip()]
@@ -1229,11 +1225,11 @@ def stylesheet(work, own=None):
     return path
 
 
-def output_name(resolved, project, target, audience=None):
-    """<identifier>.epub unless the target names a file, an edition's
-    identifier for one (edition_identifier)."""
+def output_name(resolved, project, target):
+    """<identifier>.epub unless the target names a file: the identifier of
+    the edition project describes (editions.view)."""
     name = str(resolved["filename"] or "").strip() \
-        or edition_identifier(project["identifier"], audience) or target
+        or project["identifier"] or target
     if not name.lower().endswith(".epub"):
         name += ".epub"
     return name
@@ -1264,8 +1260,13 @@ def build(paths, name, resolved, keep, intermediates=None):
         tree = leave_out(tree, "colophon")
     if numbered:
         number_tree(tree, titles)
-    # An edition for an audience, cut once the book is numbered.
-    tree, placed, audience, _ = cut_edition(pages_dir, tree, titles, resolved, name, placed)
+    # The edition the target builds, cut once the book is numbered, and
+    # the book as that edition's files describe it.
+    tree, placed, edition, _ = cut_edition(pages_dir, tree, titles, resolved, name, placed)
+    project = editions.view(project, edition)
+    note = editions.isbn_note(edition, resolved.project, "epub", "EPUB")
+    if note:
+        print(f"NOTE: {note}", file=sys.stderr)
     real = [s for s in placed if os.path.exists(paths.page(s, own=intermediates))]
 
     assembly = EpubAssembly(pages_dir, placed, tree, titles,
@@ -1292,13 +1293,13 @@ def build(paths, name, resolved, keep, intermediates=None):
     document = {
         "pandoc-api-version": load_page(pages_dir,
                                         real[0])["pandoc-api-version"],
-        "meta": book_metadata(project, resolved, assembly.found, paths, audience),
+        "meta": book_metadata(project, resolved, assembly.found, paths, edition),
         "blocks": assembly.blocks,
     }
 
     out_dir = paths.target_dir(name, resolved["output_dir"])
     os.makedirs(out_dir, exist_ok=True)
-    out_path = paths.target_file(name, output_name(resolved, project, name, audience),
+    out_path = paths.target_file(name, output_name(resolved, project, name),
                                  resolved["output_dir"])
     toc_depth = int(resolved["epub.toc_depth"])
     own = own_css(paths, resolved)
@@ -1328,6 +1329,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         if footer:
             command += ["-V", "oer-footer=" + footer]
         environment = dict(os.environ, TARGET_NAME=name,
+                           TARGET_AUDIENCE=" ".join(edition.audience or ()) if edition else "",
                            TITLE_BLOCK=str(resolved["title_block"]))
         # images.downsample and images.compress: smaller copies, which
         # Pandoc finds before the originals, the run's own or made here.

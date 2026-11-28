@@ -59,6 +59,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 | `lib/pagefooter.py` | The `footer` setting for every format but an HTML page: an EPUB's documents, a PDF's page style, a Word file's footer, and the end of a Markdown or AsciiDoc file. |
 | `lib/findings.py` | One format for everything a check finds: the CSV, the Markdown report, the input hashes, the cache. |
 | `lib/sourcecheck.py` | What a Word or Markdown source says about itself, from Pandoc's unfiltered reading. |
+| `lib/editions.py` | A book's editions (`project.editions`): each one's audience, title, identifier, ISBNs, and DOI, the default edition's the book's own; the edition a target builds, none for one that writes the book's sources again; and the project as an edition's files describe it. |
 | `lib/identifiers.py` | A book's DOI, ISBNs, address, and contact, each checked where it's set (an ISBN's check digit, of 13 digits or 10) and kept in the form a record takes, and a period, in words or an ISO 8601 interval checked. |
 | `lib/isbnranges.py` | Where an ISBN's hyphens go, by the International ISBN Agency's range message, fetched into a cache outside the project and read with no entity declared in it, and the check of the hyphens a setting writes. |
 | `lib/education.py` | What a book's settings say of its use in teaching: a subject, a typical age, and a time required checked, and the classifications and educational category a cartridge's manifest gives them. |
