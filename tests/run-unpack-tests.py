@@ -330,6 +330,80 @@ An indented code block:
 }
 
 
+def case_jekyll_links(work):
+    """A link in a Jekyll site's folder, to a file or a folder elsewhere
+    or to a page of the site's own, is never read: a site cloned with git
+    keeps its links, and one could name any file of the machine's."""
+    outside = os.path.join(work, "elsewhere")
+    os.makedirs(os.path.join(outside, "folder"))
+    for name in ("secret.md", os.path.join("folder", "inner.md")):
+        with open(os.path.join(outside, name), "w", encoding="utf-8") as fh:
+            fh.write("---\ntitle: Not the site's\nnav_order: 5\n---\n\nNOT-THE-SITES\n")
+    with open(os.path.join(outside, "notes.txt"), "w", encoding="utf-8") as fh:
+        fh.write("NOT-THE-SITES\n")
+    with open(os.path.join(outside, "config.yml"), "w", encoding="utf-8") as fh:
+        fh.write("title: NOT-THE-SITES\n")
+    src = os.path.join(work, "site")
+    for name, text in {"_config.yml": "title: Linked\n",
+                       "index.md": "---\ntitle: Home\nnav_order: 0\n---\nHome.\n",
+                       "assets/kept.txt": "kept\n"}.items():
+        os.makedirs(os.path.dirname(os.path.join(src, name)), exist_ok=True)
+        with open(os.path.join(src, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    os.symlink(os.path.join(outside, "secret.md"), os.path.join(src, "secret.md"))
+    os.symlink(os.path.join(outside, "notes.txt"), os.path.join(src, "assets", "notes.txt"))
+    os.symlink(os.path.join(outside, "folder"), os.path.join(src, "linked"))
+    os.symlink("index.md", os.path.join(src, "again.md"))
+    out = os.path.join(work, "book")
+    result = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"),
+                             src, "-o", out], capture_output=True, text=True)
+    report = read(out, "unpack-report.csv") if result.returncode == 0 else ""
+
+    def held(folder):
+        found = []
+        for here, _dirs, names in os.walk(folder):
+            for name in names:
+                path = os.path.join(here, name)
+                if os.path.islink(path):
+                    found.append(path + " (a link)")
+                    continue
+                with open(path, "rb") as fh:
+                    if b"NOT-THE-SITES" in fh.read():
+                        found.append(path)
+        return found
+
+    def said(text):
+        print("        " + text)
+        return False
+
+    # The site's own settings file a link: nothing is unpacked.
+    other = os.path.join(work, "site-2")
+    os.makedirs(other)
+    with open(os.path.join(other, "index.md"), "w", encoding="utf-8") as fh:
+        fh.write("---\ntitle: Home\n---\nHome.\n")
+    os.symlink(os.path.join(outside, "config.yml"), os.path.join(other, "_config.yml"))
+    out_2 = os.path.join(work, "book-2")
+    stopped = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"),
+                              other, "-o", out_2], capture_output=True, text=True)
+    return [
+        ("the run succeeds", lambda: result.returncode == 0 or said(result.stderr[-800:])),
+        ("nothing a link leads to is among the book's files, and no link is",
+         lambda: held(out) == [] or said(repr(held(out)))),
+        ("the site's own page and file are unpacked",
+         lambda: (sorted(n for n in os.listdir(out) if n.endswith(".md")) == ["index.md"]
+                  and read(out, "assets", "kept.txt") == "kept\n")
+         or said(repr(os.listdir(out)))),
+        ("each link is named in the report, a folder's and one to the site's own page too",
+         lambda: all(f"{name},link," in report for name in
+                     ("secret.md", "assets/notes.txt", "linked", "again.md"))
+         and report.count(",link,") == 4 or said(report)),
+        ("a _config.yml that is a link stops the run, with nothing written",
+         lambda: (stopped.returncode != 0 and "is a link" in stopped.stderr
+                  and "Traceback" not in stopped.stderr and not os.path.exists(out_2))
+         or said(f"{stopped.returncode} {stopped.stderr[-400:]}")),
+    ]
+
+
 def case_jekyll(work):
     """A Jekyll site's Markdown, flattened into a book's sources."""
     src = os.path.join(work, "site")
@@ -392,6 +466,7 @@ CASES = [
     ("a declared page that was split", case_split_source),
     ("converting what was unpacked", case_convert),
     ("a Jekyll site's Markdown", case_jekyll),
+    ("a Jekyll site with links in its folder", case_jekyll_links),
 ]
 
 
