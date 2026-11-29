@@ -496,6 +496,77 @@ def case_jekyll_front_matter(work):
          lambda: report.count("front-matter-unread") == 2 or fail(report)),
     ]
 
+def case_jekyll_links(work):
+    """A link in a Jekyll site's folder, to a file or a folder elsewhere
+    or to a page of the site's own, is never read: a site cloned with git
+    keeps its links, and one could name any file of the machine's."""
+    outside = os.path.join(work, "elsewhere")
+    os.makedirs(os.path.join(outside, "folder"))
+    for name in ("secret.md", os.path.join("folder", "inner.md")):
+        with open(os.path.join(outside, name), "w", encoding="utf-8") as fh:
+            fh.write("---\ntitle: Not the site's\nnav_order: 5\n---\n\nNOT-THE-SITES\n")
+    with open(os.path.join(outside, "notes.txt"), "w", encoding="utf-8") as fh:
+        fh.write("NOT-THE-SITES\n")
+    with open(os.path.join(outside, "config.yml"), "w", encoding="utf-8") as fh:
+        fh.write("title: NOT-THE-SITES\n")
+    src = os.path.join(work, "site")
+    for name, text in {"_config.yml": "title: Linked\n",
+                       "index.md": "---\ntitle: Home\nnav_order: 0\n---\nHome.\n",
+                       "assets/kept.txt": "kept\n"}.items():
+        os.makedirs(os.path.dirname(os.path.join(src, name)), exist_ok=True)
+        with open(os.path.join(src, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    os.symlink(os.path.join(outside, "secret.md"), os.path.join(src, "secret.md"))
+    os.symlink(os.path.join(outside, "notes.txt"), os.path.join(src, "assets", "notes.txt"))
+    os.symlink(os.path.join(outside, "folder"), os.path.join(src, "linked"))
+    os.symlink("index.md", os.path.join(src, "again.md"))
+    out = os.path.join(work, "book")
+    result = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"),
+                             src, "-o", out, "--part", "book"], capture_output=True, text=True)
+    report = read(P(out).report("unpack-report.csv")) if result.returncode == 0 else ""
+
+    def held(folder):
+        found = []
+        for here, _dirs, names in os.walk(folder):
+            for name in names:
+                path = os.path.join(here, name)
+                if os.path.islink(path):
+                    found.append(path + " (a link)")
+                    continue
+                with open(path, "rb") as fh:
+                    if b"NOT-THE-SITES" in fh.read():
+                        found.append(path)
+        return found
+
+    # The site's own settings file a link: nothing is unpacked.
+    other = os.path.join(work, "site-2")
+    os.makedirs(other)
+    with open(os.path.join(other, "index.md"), "w", encoding="utf-8") as fh:
+        fh.write("---\ntitle: Home\n---\nHome.\n")
+    os.symlink(os.path.join(outside, "config.yml"), os.path.join(other, "_config.yml"))
+    out_2 = os.path.join(work, "book-2")
+    stopped = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"),
+                              other, "-o", out_2, "--part", "book"],
+                             capture_output=True, text=True)
+    return [
+        ("the run succeeds", lambda: result.returncode == 0 or fail(result.stderr[-800:])),
+        ("nothing a link leads to is among the project's files, and no link is",
+         lambda: held(out) == [] or fail(repr(held(out)))),
+        ("the site's own page and file are unpacked",
+         lambda: (sorted(n for n in os.listdir(P(out).sources()) if n.endswith(".md"))
+                  == ["index.md"]
+                  and read(P(out).source("assets/kept.txt")) == "kept\n")
+         or fail(repr(os.listdir(P(out).sources())))),
+        ("each link is named in the report, a folder's and one to the site's own page too",
+         lambda: all(f"{name},link," in report for name in
+                     ("secret.md", "assets/notes.txt", "linked", "again.md"))
+         and report.count(",link,") == 4 or fail(report)),
+        ("a _config.yml that is a link stops the run, with nothing written",
+         lambda: (stopped.returncode != 0 and "is a link" in stopped.stderr
+                  and "Traceback" not in stopped.stderr and not os.path.exists(out_2))
+         or fail(f"{stopped.returncode} {stopped.stderr[-400:]}")),
+    ]
+
 SMALL_CARTRIDGE = """<?xml version="1.0" encoding="UTF-8"?>
 <manifest identifier="m" xmlns="http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1">
 <metadata><schema>IMS Common Cartridge</schema><schemaversion>1.1.0</schemaversion>
@@ -828,6 +899,7 @@ CASES = [
     ("converting what was unpacked", case_convert),
     ("a Jekyll site's Markdown", case_jekyll),
     ("a Jekyll site's front matter that can't be read", case_jekyll_front_matter),
+    ("a Jekyll site with links in its folder", case_jekyll_links),
     ("an unpacker writing a part of a project", case_part),
     ("a run unpacking a part's upstream file", case_from),
 ]

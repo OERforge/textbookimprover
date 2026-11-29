@@ -240,6 +240,10 @@ def main():
     src, out = os.path.abspath(args.source), args.output
     if not os.path.isdir(src):
         sys.exit(f"{args.source} isn't a folder: a Jekyll site's sources are one.")
+    if os.path.islink(os.path.join(src, "_config.yml")):
+        sys.exit(f"{args.source}'s _config.yml is a link, which could lead to "
+                 "a file that isn't the site's. Put the file itself there. "
+                 "Nothing was unpacked.")
     placed = Placed(out, args.part, src, "jekyll", from_run=args.from_run)
     config = {}
     if os.path.isfile(os.path.join(src, "_config.yml")):
@@ -255,10 +259,23 @@ def main():
     for directory, dirs, files in os.walk(src):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS
                          and not d.startswith("."))
+        # A link is never read, a page's or a folder's: it could lead to a
+        # file of the machine's that isn't the site's, and the copy kept in
+        # upstream/ has none, so a later unpacking wouldn't have it either.
+        for name in sorted(files) + dirs:
+            if os.path.islink(os.path.join(directory, name)):
+                notes.append((os.path.relpath(os.path.join(directory, name), src)
+                              .replace(os.sep, "/"), "link",
+                              "a link, which could lead outside the site; "
+                              "left out"))
+        dirs[:] = [d for d in dirs
+                   if not os.path.islink(os.path.join(directory, d))]
         for name in sorted(files):
             if not name.endswith((".md", ".markdown")) or name in SKIP_FILES:
                 continue
             path = os.path.join(directory, name)
+            if os.path.islink(path):
+                continue
             relative = os.path.relpath(path, src).replace(os.sep, "/")
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
@@ -304,12 +321,15 @@ def main():
     # that isn't a page or the site's own machinery.
     for directory, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS
-                   and not d.startswith(".")]
+                   and not d.startswith(".")
+                   and not os.path.islink(os.path.join(directory, d))]
         for name in files:
             if name.endswith((".md", ".markdown", ".yml", ".yaml", ".gemspec",
                               ".lock")) or name in ("Gemfile", "CNAME"):
                 continue
             path = os.path.join(directory, name)
+            if os.path.islink(path):
+                continue    # reported above, with the pages
             # A Jekyll page written in HTML (404.html) is the site's, not
             # the book's: it begins with front matter.
             if name.endswith((".html", ".htm")):
@@ -318,7 +338,7 @@ def main():
                         continue
             dest = P(out).source(os.path.relpath(path, src))
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            shutil.copy2(path, dest)
+            shutil.copy2(path, dest, follow_symlinks=False)
 
     tree = tree_from_front_matter(pages)
     project = {"project": {
