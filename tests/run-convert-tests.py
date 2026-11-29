@@ -9404,7 +9404,13 @@ def case_html_images(work):
                  '<p><iframe src="https://example.org/x" width="1200px" height="100%" '
                  'style="border: 0"></iframe></p>'
                  '<p><iframe src="https://example.org/y" title="Y" width="660" '
-                 'height="371.4"></iframe></p></body></html>')
+                 'height="371.4"></iframe></p>'
+                 '<p><iframe src="https://example.org/z" title="Z" onload="alert(1)" '
+                 'ONMOUSEOVER="alert(2)" srcdoc="&lt;script&gt;alert(3)&lt;/script&gt;">'
+                 '</iframe></p>'
+                 '<p><iframe src="javascript:alert(4)" title="Script"></iframe></p>'
+                 '<p><iframe src="data:text/html,&lt;script&gt;alert(5)&lt;/script&gt;" '
+                 'title="Data"></iframe></p></body></html>')
     with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
     started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
@@ -9428,6 +9434,13 @@ def case_html_images(work):
         ("a frame's size with a fraction of a pixel is rounded, not a style",
          lambda: 'width="660"' in frames[1] and 'height="371"' in frames[1]
          and "style=" not in frames[1]),
+        ("a frame's event handlers and srcdoc aren't written, its address and title are",
+         lambda: 'src="https://example.org/z"' in frames[2] and 'title="Z"' in frames[2]
+         and not re.search(r"(?i)\son\w+=|srcdoc", frames[2])),
+        ("and a frame whose address is a script's or data's isn't written at all, only "
+         "its link's text, the page holding no script: address",
+         lambda: len(re.findall(r"<iframe", page)) == 3
+         and not re.search(r"(?i)javascript:|data:text", page) and "alert(" not in page),
     ]
 
 

@@ -352,6 +352,25 @@ local function escape(value)
   return (value:gsub('&', '&amp;'):gsub('"', '&quot;'):gsub('<', '&lt;'))
 end
 
+-- What a frame's <iframe> is written with of what its source gave it:
+-- no event handler (on...), whose value is a script, no srcdoc, which is
+-- a whole page of its own, and no name HTML wouldn't read as one
+-- attribute. Its address is an https: one, or one with no scheme (the
+-- book's own); a frame with another (javascript:, data:, http:) isn't
+-- written, only its link's text, since the page it shows would run in the
+-- book's.
+local function frame_attribute(name)
+  local lower = name:lower()
+  return name:match('^[%a_][%w_.:-]*$') ~= nil and not lower:match('^on')
+    and lower ~= 'srcdoc'
+end
+
+local function frame_address(src)
+  local scheme = (src or ''):match('^%s*([%a][%w+.-]*):')
+  return src ~= nil and src:match('%S') ~= nil
+    and (scheme == nil or scheme:lower() == 'https')
+end
+
 local function embed(el, block)
   -- A source target keeps the frame, for its own filter to write.
   if FORMAT:match('markdown') or FORMAT:match('asciidoc') then return nil end
@@ -359,9 +378,15 @@ local function embed(el, block)
     lost('frame', el.attributes['title'] or el.attributes['src'] or '')
     return el.content
   end
+  if not frame_address(el.attributes['src']) then
+    lost('frame', el.attributes['title'] or '')
+    return el.content:walk({ Link = function(link) return link.content end })
+  end
   local parts = { '<iframe' }
   for _, pair in ipairs(el.attributes) do
-    parts[#parts + 1] = (' %s="%s"'):format(pair[1], escape(pair[2]))
+    if frame_attribute(pair[1]) then
+      parts[#parts + 1] = (' %s="%s"'):format(pair[1], escape(pair[2]))
+    end
   end
   local markup = table.concat(parts) .. '></iframe>'
   if block then return pandoc.RawBlock('html', markup) end
