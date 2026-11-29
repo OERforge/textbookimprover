@@ -7144,8 +7144,17 @@ def check_types_by_title():
          "an Introduction none",
          lambda: [bookcontents.type_of_title(t) for t in
                   ("Key Terms", "works cited.", "Appendix A Statistical Tables",
-                   "Appendixes", "Introduction")]
-         == ["glossary", "bibliography", "appendix", None, None]),
+                   "Appendixes", "Introduction", "Title Page")]
+         == ["glossary", "bibliography", "appendix", None, None, "titlepage"]),
+        ("a guessed book's page titled Title Page is front matter, so the "
+         "chapters after it are numbered from 1",
+         lambda: [(e[1], e.number) for e in bookcontents.number_tree(
+             bookcontents.walk_contents(bookcontents.guess_contents(
+                 ["00-title-page", "01-intro", "02-markets"],
+                 titles={"00-title-page": "Title Page", "01-intro": "Intro",
+                         "02-markets": "Markets"}),
+                 {"00-title-page", "01-intro", "02-markets"}, set(), []))]
+         == [("00-title-page", None), ("01-intro", "1"), ("02-markets", "2")]),
         ("every type a title can name is a page type",
          lambda: set(bookcontents.TITLE_TYPES.values())
          <= set(bookcontents.PAGE_TYPES)),

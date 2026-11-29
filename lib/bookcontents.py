@@ -446,7 +446,7 @@ TITLE_TYPES = {
     "acknowledgements": "acknowledgments", "prologue": "prologue",
     "epilogue": "epilogue", "afterword": "afterword", "abstract": "abstract",
     "colophon": "colophon", "copyright": "copyright-page",
-    "copyright page": "copyright-page", "glossary": "glossary",
+    "copyright page": "copyright-page", "title page": "titlepage", "glossary": "glossary",
     "key terms": "glossary", "bibliography": "bibliography",
     "references": "bibliography", "works cited": "bibliography",
     "index": "index",
