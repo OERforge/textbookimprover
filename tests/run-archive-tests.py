@@ -9,11 +9,11 @@ of an archive someone else made.
 
 Packing, checking, and extracting need Python and PyYAML alone, and a
 case holds the scripts to that. Building an extracted archive needs
-Pandoc. Where bagit-python is installed (pip install bagit), it checks
-the bags packing makes and makes one for extracting; where
-rocrate-validator is (pip install roc-validator), with its cache warmed
-(rocrate-validator cache warm, which needs the network once), it checks
-the crates against RO-Crate 1.3. Each skips without them.
+Pandoc. Where bagit-python is installed, it checks the bags packing
+makes and makes one for extracting; where rocrate-validator is, with its
+cache warmed (rocrate-validator cache warm, which needs the network
+once), it checks the crates against RO-Crate 1.3. Each skips without
+them; docs/installation.md (Requirements) says how to install both.
 
 Copyright 2026 Robert Szarka
 
@@ -32,7 +32,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -48,6 +47,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
+import archives  # noqa: E402
 import bags  # noqa: E402
 import crate  # noqa: E402
 
@@ -143,7 +143,8 @@ def bagit_valid(folder):
     try:
         import bagit
     except ImportError:
-        return skip("bagit-python not installed (pip install bagit); a bag isn't checked by it")
+        return skip("bagit-python not installed (docs/installation.md, Requirements); a bag "
+                    "isn't checked by it")
     try:
         bagit.Bag(folder).validate()
         return True
@@ -158,8 +159,8 @@ def validator(folder):
     contexts it checks with."""
     tool = shutil.which("rocrate-validator")
     if not tool:
-        return skip("rocrate-validator not installed (pip install roc-validator); the crate "
-                    "isn't checked against RO-Crate 1.3's rules")
+        return skip("rocrate-validator not installed (docs/installation.md, Requirements); "
+                    "the crate isn't checked against RO-Crate 1.3's rules")
     done = subprocess.run([tool, "-y", "--disable-color", "validate", "-p", "ro-crate-1.3",
                            "--skip-availability-check", folder],
                           capture_output=True, text=True, timeout=600)
@@ -372,6 +373,71 @@ def case_pack_refusals(work):
         ("given a new version, it's packed as a revision",
          lambda: raised.returncode == 0 and "revision" in raised.stdout
          and os.path.isfile(os.path.join(folder, "output", "archives", "changed-1.3.tiproj"))),
+    ]
+
+
+def case_output_path(work):
+    """Where -o writes: .tiproj given to a name with no extension, another
+    extension warned of, and only a project archive replaced, never
+    another file, a folder, or a link."""
+    folder = book(os.path.join(work, "econ"))
+    away = os.path.join(work, "away")
+    os.makedirs(away)
+    bare = run("pack-project.py", "-d", folder, "-o", os.path.join(away, "econ"),
+               env=epoch_env())
+    zipped = run("pack-project.py", "-d", folder, "-o", os.path.join(away, "econ.zip"),
+                 env=epoch_env())
+    again = run("pack-project.py", "-d", folder, "-o", os.path.join(away, "econ.zip"),
+                env=epoch_env())
+    os.makedirs(os.path.join(away, "shelf"))
+    into_folder = run("pack-project.py", "-d", folder, "-o", os.path.join(away, "shelf"),
+                      env=epoch_env())
+    slashed = run("pack-project.py", "-d", folder, "-o", os.path.join(away, "new") + "/",
+                  env=epoch_env())
+    notes = os.path.join(away, "notes.txt")
+    write(notes, "Mine.\n")
+    over_file = run("pack-project.py", "-d", folder, "-o", notes, env=epoch_env())
+    other_zip = os.path.join(away, "photos.zip")
+    with zipfile.ZipFile(other_zip, "w") as z:
+        z.writestr("photos/a.jpg", b"not really")
+    over_zip = run("pack-project.py", "-d", folder, "-o", other_zip, env=epoch_env())
+    os.symlink(notes, os.path.join(away, "linked.tiproj"))
+    over_link = run("pack-project.py", "-d", folder, "-o", os.path.join(away, "linked.tiproj"),
+                    env=epoch_env())
+
+    def refused(done, *words):
+        return done.returncode != 0 and all(w in done.stderr for w in words) \
+            and "Traceback" not in done.stderr
+    return [
+        ("a name with no extension is given .tiproj",
+         lambda: bare.returncode == 0 and archives.is_project_archive(
+             os.path.join(away, "econ.tiproj"))
+         and not os.path.exists(os.path.join(away, "econ"))),
+        ("one with another extension is written under it, and warned of",
+         lambda: zipped.returncode == 0 and "WARNING" in zipped.stdout
+         and "doesn't end in .tiproj" in zipped.stdout
+         and archives.is_project_archive(os.path.join(away, "econ.zip"))),
+        ("a project archive there is replaced",
+         lambda: again.returncode == 0
+         and archives.is_project_archive(os.path.join(away, "econ.zip"))),
+        ("a folder is refused, with a message, nothing written in it",
+         lambda: refused(into_folder, "is a folder", "econ-1.2.tiproj")
+         and os.listdir(os.path.join(away, "shelf")) == []),
+        ("and so is a name ending in a slash, no folder made",
+         lambda: refused(slashed, "is a folder")
+         and not os.path.exists(os.path.join(away, "new"))),
+        ("a file there that isn't a project archive is refused, and left as it was",
+         lambda: refused(over_file, "isn't a project archive")
+         and open(notes, encoding="utf-8").read() == "Mine.\n"),
+        ("a zip that isn't a project archive too",
+         lambda: refused(over_zip, "isn't a project archive")
+         and member(other_zip, "photos/a.jpg") == b"not really"),
+        ("a link is refused, neither followed nor replaced",
+         lambda: refused(over_link, "is a link")
+         and os.path.islink(os.path.join(away, "linked.tiproj"))
+         and open(notes, encoding="utf-8").read() == "Mine.\n"),
+        ("and none leaves a file of its own beside the target",
+         lambda: not [n for n in os.listdir(away) if n.startswith(".packing-")]),
     ]
 
 
@@ -671,6 +737,15 @@ def case_unsafe_archives(work):
                                                     b"# Not in the manifest\n"))
     dropped = _repack(good, os.path.join(work, "dropped.tiproj"), lambda n, d: (
         None if n is None or n.endswith("02-markets.md") or "manifest-" in n else (n, d)))
+    dotted = _repack(good, os.path.join(work, "dotted.tiproj"),
+                     lambda n, d: _with_manifests(n, d, top, ".git/config",
+                                                  b"[core]\n\tfsmonitor = touch /tmp/owned\n"))
+    in_output = _repack(good, os.path.join(work, "in-output.tiproj"),
+                        lambda n, d: _with_manifests(n, d, top, "output/.ti-output", b""))
+    dotted_out = os.path.join(work, "out-dotted")
+    os.makedirs(dotted_out)
+    dotted_done = run("unpack-project.py", dotted, cwd=dotted_out)
+    in_output_check = run("unpack-project.py", "--check", in_output)
     tampered_check = run("unpack-project.py", "--check", tampered)
     smuggled_check = run("unpack-project.py", "--check", smuggled)
     dropped_check = run("unpack-project.py", "--check", dropped)
@@ -692,6 +767,25 @@ def case_unsafe_archives(work):
                     z.write(full, "plain/" + os.path.relpath(full, plain))
     except ImportError:
         skip("bagit-python not installed; a bag made by another tool isn't extracted")
+    dotted_other = None
+    try:
+        import bagit
+        plain = os.path.join(work, "plain-dotted")
+        write(os.path.join(plain, "a.txt"), "a\n")
+        write(os.path.join(plain, ".hidden", "config"), "x\n")
+        bagit.make_bag(plain, {"Source-Organization": "Elsewhere"})
+        dotted_other = os.path.join(work, "plain-dotted.zip")
+        with zipfile.ZipFile(dotted_other, "w") as z:
+            for here, _, files in os.walk(plain):
+                for name in files:
+                    full = os.path.join(here, name)
+                    z.write(full, "plain-dotted/" + os.path.relpath(full, plain))
+    except ImportError:
+        pass
+    dotted_other_out = os.path.join(work, "out-plain-dotted")
+    os.makedirs(dotted_other_out)
+    dotted_other_done = run("unpack-project.py", dotted_other, cwd=dotted_other_out) \
+        if dotted_other else None
     other_out = os.path.join(work, "out-other")
     os.makedirs(other_out)
     other_done = run("unpack-project.py", other, cwd=other_out) if other else None
@@ -734,6 +828,17 @@ def case_unsafe_archives(work):
          and "doesn't list" in smuggled_check.stdout),
         ("a file the manifest lists and the bag lacks is found",
          lambda: dropped_check.returncode == 1 and "02-markets.md" in dropped_check.stdout),
+        ("a project archive holding a name starting with a dot, as .git/config, is refused, "
+         "and nothing written",
+         lambda: dotted_done.returncode == 1 and "starting with a dot" in dotted_done.stderr
+         and os.listdir(dotted_out) == []),
+        ("and so is one holding a file in output/, which runs write",
+         lambda: in_output_check.returncode == 1 and "output/.ti-output" in in_output_check.stdout
+         and "runs write" in in_output_check.stdout),
+        ("a bag another tool made with a dot name in it is extracted, the name warned of",
+         lambda: skip("bagit-python not installed") if dotted_other is None else
+         dotted_other_done.returncode == 0 and "starting with a dot" in dotted_other_done.stdout
+         and ".hidden/config" in dotted_other_done.stdout),
         ("a bag another tool made is extracted whole, still a bag",
          lambda: skip("bagit-python not installed") if other is None else
          other_done.returncode == 0
@@ -794,6 +899,7 @@ def case_python_alone(work):
 CASES = [
     ("pack and extract", case_pack_and_extract),
     ("pack refusals", case_pack_refusals),
+    ("where it writes", case_output_path),
     ("restricted part", case_restricted_part),
     ("upstream", case_upstream),
     ("files only", case_files_only),

@@ -10,7 +10,9 @@ TextbookImprover's manifest and an RO-Crate describing it
     python3 bin/pack-project.py -d PROJECT --with-upstream --include-restricted
 
 It writes output/archives/<folder>-<version>.tiproj, or the file -o
-names outside the project, and leaves a copy of the archive's manifest,
+names outside the project (a name with no extension given .tiproj), and
+replaces only a project archive there, never another file, a folder, or
+a link. It leaves a copy of the archive's manifest,
 ti-archive.yaml, at the project's top, which later runs compare the
 project with. It reads the project's files and builds nothing; Python and
 PyYAML are all it needs.
@@ -48,8 +50,10 @@ def main():
                     "project's files, its manifest, and an RO-Crate.")
     parser.add_argument("-d", "--dir", default=".", help="the project's folder (.)")
     parser.add_argument("-o", "--output", default=None,
-                        help="the archive to write, outside the project "
-                             "(output/archives/<folder>-<version>.tiproj)")
+                        help="the archive to write, outside the project or in its output/ "
+                             "(output/archives/<folder>-<version>.tiproj); a name with no "
+                             "extension is given .tiproj, and only a project archive there "
+                             "is replaced")
     parser.add_argument("--with-upstream", action="store_true",
                         help="pack the parts' upstream files' bytes too, which are otherwise "
                              "recorded by name, size, and hash")
@@ -68,6 +72,8 @@ def main():
                                with_upstream=args.with_upstream)
     except (archives.Stop, projectpaths.Refused) as error:
         sys.exit(str(error))
+    for warning in packed.warnings:
+        print(f"WARNING: {warning}")
     for note in packed.notes:
         print(f"NOTE: {note}")
     shown = os.path.relpath(packed.path) if not os.path.relpath(packed.path).startswith("..") \

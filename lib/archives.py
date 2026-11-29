@@ -42,6 +42,14 @@ WHAT PACKING REFUSES
     page's, is given and isn't open is left out of an archive packed to
     share, and packing names it.
 
+WHERE IT WRITES
+
+output/archives/<folder>-<version>.tiproj, or the path given, outside
+the project or in its output/; a name with no extension is given
+.tiproj, and one with another is warned of. It replaces only a project
+archive there, never another file, a folder, or a link, and writes
+through a new file beside it, so nothing half written is left.
+
 WHAT IT RECORDS AND DOESN'T HOLD
 
 A part's upstream file (upstream/) is recorded in the manifest by its
@@ -58,12 +66,14 @@ CHECKING AND EXTRACTING
 check() takes a folder an archive was unpacked into (bags.unpack) or a
 bag kept as one: the bag, as RFC 8493 has it; TextbookImprover's
 manifest where data/ has one, each file it says the archive holds there
-with the hash it gives, and nothing in data/ it doesn't list; and the
-crate, where there is one, or a crate without a bag, at the folder's top
+with the hash it gives, nothing in data/ it doesn't list, and nothing
+packing never writes there (a name starting with a dot, which a program
+run in the folder may take for its own settings, or output/ or
+originals/); and the crate, where there is one, or a crate without a bag, at the folder's top
 or one folder down. extract() makes a working folder of a project
 archive, its data/ folder, and of any other bag the bag whole, refusing
 a destination that exists and isn't empty, and writes nothing where the
-check finds a problem.
+check finds a problem. Another bag's dot names are warned of.
 
 Copyright 2026 Robert Szarka
 
@@ -89,6 +99,7 @@ import os
 import re
 import shutil
 import unicodedata
+import zipfile
 
 import bags
 import crate
@@ -115,7 +126,7 @@ class Stop(Exception):
 
 
 Packed = collections.namedtuple(
-    "Packed", "path files size left_out unheld notes manifest")
+    "Packed", "path files size left_out unheld notes manifest warnings")
 Checked = collections.namedtuple(
     "Checked", "kind root problems incomplete warnings manifest unheld")
 
@@ -260,6 +271,8 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         raise Stop("The project has no version, and an archive names one release: give it "
                    'one, as project.version in project.yaml (version: "1.0"). Nothing was '
                    "packed.")
+    stem = archive_stem(root, version)
+    target, warnings = _settle_target(root, paths, target, stem)
     try:
         kept = projectarchive.read(root)
     except projectarchive.Newer as error:
@@ -364,16 +377,6 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     archived["project"] = collections.OrderedDict(now["project"], published=day)
     archived["files"] = kept_files
     archived["digests"] = projectarchive.digests(kept_files)
-    stem = archive_stem(root, version)
-    if target is None:
-        projectpaths.claim_output(root, "Nothing was packed.")
-        target = os.path.join(paths.run_output(), "archives", stem + SUFFIX)
-    target = os.path.abspath(target)
-    inside_output = _inside(target, paths.run_output())
-    if _inside(target, root) and not inside_output:
-        raise Stop(f"{target} is inside the project and outside output/, where the next pack "
-                   "would take it for one of the project's files. Write it in output/ (the "
-                   "default) or outside the project. Nothing was packed.")
     os.makedirs(os.path.dirname(target), exist_ok=True)
     parts_settings = project.get("parts") if isinstance(project.get("parts"), dict) else {}
     crate_parts = {name: (kind, parts_settings.get(name) or {})
@@ -423,7 +426,61 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     if not str(project.get("license") or "").strip() and include_restricted:
         notes.append("The project has no license, so its crate says none was given.")
     return Packed(target, len(held), os.path.getsize(target), sorted(left_out), unheld, notes,
-                  archived)
+                  archived, warnings)
+
+
+def _settle_target(root, paths, target, stem):
+    """(the archive's path, warnings) for -o's target, or the default,
+    output/archives/<stem>.tiproj. A name with no extension is given
+    .tiproj, and one with another is warned of. Raises Stop for a target
+    inside the project outside output/, a folder, a link, or a file there
+    already that isn't a project archive, the only file packing replaces."""
+    warnings = []
+    if target is None:
+        projectpaths.claim_output(root, "Nothing was packed.")
+        target = os.path.join(paths.run_output(), "archives", stem + SUFFIX)
+    elif target.endswith(("/", os.sep)) or os.path.isdir(target):
+        raise Stop(f"{target} is a folder; -o names the archive's file (there, for instance, "
+                   f"{os.path.join(target, stem + SUFFIX)}). Nothing was packed.")
+    else:
+        extension = os.path.splitext(os.path.basename(target))[1]
+        if not extension:
+            target += SUFFIX
+        elif extension.lower() != SUFFIX:
+            warnings.append(f"{os.path.basename(target)} doesn't end in {SUFFIX}, which is how "
+                            "a project archive is told; it's written under the name given.")
+    target = os.path.abspath(target)
+    if _inside(target, root) and not _inside(target, paths.run_output()):
+        raise Stop(f"{target} is inside the project and outside output/, where the next pack "
+                   "would take it for one of the project's files. Write it in output/ (the "
+                   "default) or outside the project. Nothing was packed.")
+    if os.path.islink(target):
+        raise Stop(f"{target} is a link, which packing neither follows nor replaces; give the "
+                   "archive's own path. Nothing was packed.")
+    if os.path.lexists(target) and not is_project_archive(target):
+        raise Stop(f"{target} is there already and isn't a project archive, the only file "
+                   "packing replaces. Move it, or give another name. Nothing was packed.")
+    return target, warnings
+
+
+def is_project_archive(path):
+    """Whether path is a file holding a zip as packing writes one: a single
+    folder holding bagit.txt and data/ti-archive.yaml. Only the zip's
+    directory is read."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
+    try:
+        if not zipfile.is_zipfile(path):
+            return False
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+    except Exception:                 # zipfile.BadZipFile, OSError, and the like
+        return False
+    tops = {n.split("/", 1)[0] for n in names}
+    if len(tops) != 1:
+        return False
+    top = next(iter(tops))
+    return {f"{top}/bagit.txt", f"{top}/data/{projectarchive.NAME}"} <= set(names)
 
 
 def _organization(project):
@@ -501,6 +558,23 @@ def check(folder):
             if extra:
                 problems.append(f"data/ holds {_listed(extra)}, which its manifest doesn't "
                                 "list, and a project archive holds only what its manifest does")
+            dotted = sorted(p for p in held | listed if _dot_name(p))
+            if dotted:
+                problems.append(f"it holds {_listed(dotted)}, under a name starting with a dot, "
+                                "which packing never puts in a project archive and which a "
+                                "program run in the folder may take for its own settings (Git's "
+                                "can name a command to run)")
+            runs = sorted(p for p in held | listed if p.split("/", 1)[0] in inputs.NOT_INCLUDED)
+            if runs:
+                problems.append(f"it holds {_listed(runs)}, in a folder runs write "
+                                f"({' or '.join(f'{n}/' for n in inputs.NOT_INCLUDED)}), which "
+                                "packing never puts in a project archive")
+    elif kind == "bag":
+        dotted = sorted(p[5:] for p in found.payload if _dot_name(p[5:]))
+        if dotted:
+            warnings.append(f"data/ holds {_listed(dotted)}, under a name starting with a dot; "
+                            "a program run in the folder extracted may take it for its own "
+                            "settings (Git's can name a command to run)")
     said = crate.check(data) if os.path.isdir(data) else None
     if said is not None:
         problems.extend(f"its crate: {p}" for p in said[0])
@@ -508,6 +582,10 @@ def check(folder):
     elif kind == "project":
         warnings.append(f"it has no {crate.NAME}")
     return Checked(kind, root, problems, list(found.incomplete), warnings, manifest, unheld)
+
+
+def _dot_name(path):
+    return any(name.startswith(".") for name in path.split("/"))
 
 
 def _sha256(path):
