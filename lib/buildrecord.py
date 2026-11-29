@@ -23,8 +23,9 @@ Every value is a string, as YAML writes it quoted, so no reader takes a
 version for a number or "no" for false. Paths are the project's, from its
 folder; the command line's, a path inside the project from there too. A
 record names the folders --allow-read and --sandbox-read let a run see,
-as the stamps do, and so is for the machine it was made on: nothing packs
-it yet, and what packs it must leave those out.
+as the stamps do, and so is for the machine it was made on; packing
+(lib/archives.py) packs a copy made to travel (shareable), and refuses a
+build --allow-read let LaTeX read outside the project in (allowed_reads).
 
 What the parts' runs leave is read as data a sandboxed run wrote: a file
 that is a link, or too long, is passed over, and the record is written
@@ -573,3 +574,91 @@ def write(base, argv, moment, moment_from, status, checks="full", inputs=None):
                              width=100))
     _write_new(path, text)
     return path
+
+
+def text(made):
+    """made as the record's file holds it."""
+    import yaml
+    return ("# How this run of TextbookImprover was made (lib/buildrecord.py).\n"
+            + yaml.safe_dump(made, default_style='"', sort_keys=False, allow_unicode=True,
+                             width=100))
+
+
+def placed_by_options(made):
+    """{package: (pages the outline --toc read placed, the outline's
+    record, pages --include-all-html placed)} for each package the record
+    says was built, from what record_package wrote: a count of 0 where an
+    option placed none."""
+    found = {}
+    for name, said in (made.get("packages built") or {}).items():
+        if not isinstance(said, dict):
+            continue
+        placed = said.get("placed") if isinstance(said.get("placed"), dict) else {}
+        outline = said.get("toc") if isinstance(said.get("toc"), dict) else None
+        by_all = 0
+        if said.get("include all html") == "yes":
+            by_all = sum(_count(placed.get(k)) for k in
+                         ("added to chapters", "in new chapters", "under the unsorted group"))
+        found[str(name)] = (_count(placed.get("ordered from the outline")), outline, by_all)
+    return found
+
+
+def _count(value):
+    return int(value) if isinstance(value, str) and value.isdigit() else 0
+
+
+def allowed_reads(made):
+    """The folders --allow-read and --allow-read-anyway let LaTeX read,
+    in any part's run the record describes."""
+    return [str(f) for part in (made.get("parts") or {}).values() if isinstance(part, dict)
+            for f in (part.get("allow_read") or []) if f]
+
+
+def shareable(made, root, home, outline=None):
+    """A copy of the record made to travel in an archive: a path inside
+    the project from its folder, one under home from ~/, the folders
+    --sandbox-read named counted and not named, and, where outline is
+    (the package's name, the name the archive gives the outline it packs),
+    that package's outline by that name. The software digest is the
+    same, since it holds no path."""
+    root = os.path.realpath(root)
+    home = os.path.realpath(home) if home else ""
+
+    def place(value):
+        if isinstance(value, str) and value.startswith("-") and "=" in value:
+            option, given = value.split("=", 1)
+            return option + "=" + place(given)
+        if not isinstance(value, str) or not os.path.isabs(value):
+            return value
+        real = os.path.realpath(value)
+        if real == root or real.startswith(root + os.sep):
+            return os.path.relpath(real, root).replace(os.sep, "/")
+        if home and (value == home or value.startswith(home + os.sep)):
+            return "~/" + os.path.relpath(value, home).replace(os.sep, "/")
+        return value
+
+    def walk(value):
+        if isinstance(value, dict):
+            return {place(k): walk(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        return place(value)
+    copy = walk(json.loads(json.dumps(made)))
+    for part in (copy.get("parts") or {}).values():
+        sandbox = part.get("sandbox") if isinstance(part, dict) else None
+        if isinstance(sandbox, dict) and sandbox.get("read"):
+            sandbox["read"] = f"{len(sandbox['read'])} folder(s), not named in a shared copy"
+    if outline:
+        package, name = outline
+        said = (copy.get("packages built") or {}).get(package) or {}
+        if isinstance(said.get("toc"), dict):
+            given = said["toc"].get("file")
+            said["toc"]["file"] = name
+            command = (copy.get("run") or {}).get("command")
+            if isinstance(command, list):
+                copy["run"]["command"] = [
+                    name if arg == given else "--toc=" + name if arg == f"--toc={given}"
+                    else arg for arg in command]
+    copy["shared copy"] = ("packed into an archive: paths shown from the project's folder or "
+                           "from ~/, and --sandbox-read's folders counted, not named")
+    return copy

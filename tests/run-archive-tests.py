@@ -49,6 +49,7 @@ BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import archives  # noqa: E402
 import bags  # noqa: E402
+import buildrecord  # noqa: E402
 import crate  # noqa: E402
 
 EPOCH = "1764000000"          # 2025-11-24, a moment the suite's packing is dated by
@@ -439,6 +440,197 @@ def case_output_path(work):
         ("and none leaves a file of its own beside the target",
          lambda: not [n for n in os.listdir(away) if n.startswith(".packing-")]),
     ]
+
+
+def _edit_record(folder, change):
+    """The build record in folder's output/ read, changed by change(made),
+    and written back as a run writes it."""
+    import yaml
+    path = os.path.join(folder, "output", "ti-build.yaml")
+    with open(path, encoding="utf-8") as fh:
+        made = yaml.safe_load(fh)
+    change(made)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(buildrecord.text(made))
+
+
+def _packed_record(path, top):
+    import yaml
+    return yaml.safe_load(member(path, f"{top}/data/ti-build.yaml").decode("utf-8"))
+
+
+def case_build_record(work):
+    """The build record packed after a build: a copy made to travel; left
+    out, and said, where it's of other inputs or of a run that failed;
+    and the stops where the settings don't describe the build, with the
+    options past them."""
+    import yaml
+    fake_home = os.path.join(work, "home")
+    os.makedirs(fake_home)
+
+    def project(label, project_text=PROJECT, *build_options):
+        folder = book(os.path.join(work, label), project_text)
+        done = run("convert.py", "-d", folder, *build_options, env=epoch_env())
+        return folder, done
+    # A build, its record packed.
+    plain, built = project("plain")
+    _edit_record(plain, lambda m: (
+        m["parts"]["book"]["sandbox"].update(read=[os.path.join(fake_home, "fonts")]),
+        m["latex"].update({"pdf": {"other files read": {
+            os.path.join(fake_home, ".fonts", "mine.otf"): "ab" * 32}}})))
+    packed = run("pack-project.py", "-d", plain, env=epoch_env(HOME=fake_home))
+    archive = archive_of(plain)
+    checked = run("unpack-project.py", "--check", archive) if archive else None
+    record = _packed_record(archive, "plain-1.2") if archive else {}
+    record_text = member(archive, "plain-1.2/data/ti-build.yaml").decode("utf-8") \
+        if archive else ""
+    # A record of other inputs, and of a run that failed.
+    stale, _ = project("stale")
+    write(os.path.join(stale, "project.yaml"), PROJECT.replace('"1.2"', '"1.3"'))
+    write(os.path.join(stale, "src", "book", "02-markets.md"), "# Markets\n\nDemand.\n")
+    stale_packed = run("pack-project.py", "-d", stale, env=epoch_env())
+    failed, _ = project("failed")
+    _edit_record(failed, lambda m: m["run"].update({"exit status": "1"}))
+    failed_packed = run("pack-project.py", "-d", failed, env=epoch_env())
+    failed_toc = run("pack-project.py", "-d", failed, "--toc", "x.epub", env=epoch_env())
+    # A build --allow-read let read outside the project.
+    allowed, _ = project("allowed")
+    _edit_record(allowed, lambda m: m["parts"]["book"].update(allow_read=["/opt/tex"]))
+    allowed_packed = run("pack-project.py", "-d", allowed, env=epoch_env())
+    # A build ordered by an outline, without contents.
+    outlined, outline_built = project("outlined")
+    source = os.path.join(work, "outline.md")
+    write(source, "# Markets\n\nx\n\n# Intro\n\ny\n")
+    subprocess.run(["pandoc", source, "-o", os.path.join(outlined, "outline.epub"),
+                    "--metadata", "title=Outline"], check=True)
+    write(os.path.join(work, "other.md"), "# Other\n")
+    subprocess.run(["pandoc", os.path.join(work, "other.md"), "-o",
+                    os.path.join(work, "other.epub"), "--metadata", "title=Other"], check=True)
+    outline_built = run("convert.py", "-d", outlined, "--toc", "outline.epub", env=epoch_env())
+    no_toc = run("pack-project.py", "-d", outlined, env=epoch_env())
+    wrong_toc = run("pack-project.py", "-d", outlined, "--toc",
+                    os.path.join(work, "other.epub"), env=epoch_env())
+    with_toc = run("pack-project.py", "-d", outlined, "--toc",
+                   os.path.join(outlined, "outline.epub"), env=epoch_env())
+    outlined_archive = archive_of(outlined)
+    outlined_check = run("unpack-project.py", "--check", outlined_archive) \
+        if outlined_archive else None
+    outlined_record = _packed_record(outlined_archive, "outlined-1.2") \
+        if outlined_archive else {}
+    top = "outlined-1.2"
+    swapped = _repack(outlined_archive, os.path.join(work, "swapped.tiproj"), lambda n, d: (
+        None if n is None else (n, open(os.path.join(work, "other.epub"), "rb").read())
+        if n.endswith("ti-outline.epub") else (n, d))) if outlined_archive else None
+    swapped = _repack(swapped, os.path.join(work, "swapped-valid.tiproj"),
+                      lambda n, d: _rehash(n, d, top, swapped)) if swapped else None
+    swapped_check = run("unpack-project.py", "--check", swapped) if swapped else None
+    orphan = _repack(outlined_archive, os.path.join(work, "orphan.tiproj"), lambda n, d: (
+        None if n is None or n.endswith("ti-build.yaml") else (n, d))) \
+        if outlined_archive else None
+    orphan = _repack(orphan, os.path.join(work, "orphan-valid.tiproj"),
+                     lambda n, d: _rehash(n, d, top, orphan)) if orphan else None
+    orphan_check = run("unpack-project.py", "--check", orphan) if orphan else None
+    other_inputs = _repack(outlined_archive, os.path.join(work, "other-inputs.tiproj"),
+                           lambda n, d: (None if n is None else (n, d.replace(
+                               b'"digest": "sha256:', b'"digest": "sha256:0'))
+                               if n.endswith("ti-build.yaml") else (n, d))) \
+        if outlined_archive else None
+    other_inputs = _repack(other_inputs, os.path.join(work, "other-inputs-valid.tiproj"),
+                           lambda n, d: _rehash(n, d, top, other_inputs)) \
+        if other_inputs else None
+    other_inputs_check = run("unpack-project.py", "--check", other_inputs) \
+        if other_inputs else None
+    # A build --include-all-html placed pages in.
+    all_html, _ = project("all-html")
+    _edit_record(all_html, lambda m: next(iter(m["packages built"].values())).update(
+        {"include all html": "yes", "placed": {"pages": "2", "added to chapters": "1"}}))
+    all_without = run("pack-project.py", "-d", all_html, env=epoch_env())
+    all_with = run("pack-project.py", "-d", all_html, "--include-all-html", env=epoch_env())
+    plain_all = run("pack-project.py", "-d", plain, "--include-all-html", env=epoch_env())
+    plain_toc = run("pack-project.py", "-d", plain, "--toc", os.path.join(work, "other.epub"),
+                    env=epoch_env())
+
+    def stopped(done, *words):
+        return done.returncode != 0 and all(w in done.stderr for w in words) \
+            and "Traceback" not in done.stderr
+    return [
+        ("a build that ended well", lambda: built.returncode == 0),
+        ("packed after it, the archive holds its record, and says so",
+         lambda: packed.returncode == 0 and "build's record" in packed.stdout
+         and record.get("record") == "1"),
+        ("the packed record is of the archive's inputs, and the archive checks valid",
+         lambda: checked.returncode == 0 and record["inputs"]["digest"] == yaml.safe_load(
+             member(archive, "plain-1.2/data/ti-archive.yaml").decode())["digests"]["inputs"]),
+        ("in the packed record, a path under the home folder is shown from ~/, and the "
+         "home folder is named nowhere",
+         lambda: "~/.fonts/mine.otf" in record_text and fake_home not in record_text),
+        ("and --sandbox-read's folders are counted, not named",
+         lambda: record["parts"]["book"]["sandbox"]["read"].startswith("1 folder(s)")),
+        ("the record says it's a shared copy, its software digest unchanged",
+         lambda: "shared copy" in record and record["software digest"] == yaml.safe_load(
+             open(os.path.join(plain, "output", "ti-build.yaml"), encoding="utf-8"))[
+                 "software digest"]),
+        ("the crate lists the record",
+         lambda: "ti-build.yaml" in graph_of(archive, "plain-1.2")),
+        ("a record of other inputs isn't packed, and a note says why",
+         lambda: stale_packed.returncode == 0 and "other inputs" in stale_packed.stdout
+         and "stale-1.3/data/ti-build.yaml" not in members(archive_of(stale))),
+        ("nor is one of a run that failed",
+         lambda: failed_packed.returncode == 0 and "exit status 1" in failed_packed.stdout
+         and "failed-1.2/data/ti-build.yaml" not in members(archive_of(failed))),
+        ("--toc with a record that won't be packed stops",
+         lambda: stopped(failed_toc, "won't be packed")),
+        ("a build --allow-read let read outside the project stops packing",
+         lambda: stopped(allowed_packed, "--allow-read") and archive_of(allowed) is None),
+        ("a build ordered by an outline", lambda: outline_built.returncode == 0),
+        ("stops packing without --toc, naming it",
+         lambda: stopped(no_toc, "ordered", "--toc") and "Nothing was packed" in no_toc.stderr),
+        ("and with --toc naming another file, by its hash",
+         lambda: stopped(wrong_toc, "SHA-256")),
+        ("with the outline the build read, it's packed as ti-outline.epub, the record's "
+         "command line and outline naming it so",
+         lambda: with_toc.returncode == 0 and outlined_archive is not None
+         and f"{top}/data/ti-outline.epub" in members(outlined_archive)
+         and "ti-outline.epub" in outlined_record["run"]["command"]
+         and next(iter(outlined_record["packages built"].values()))["toc"]["file"]
+         == "ti-outline.epub"),
+        ("and the archive checks valid", lambda: outlined_check.returncode == 0),
+        ("an outline swapped for another, the bag's hashes made to match, is found",
+         lambda: swapped_check.returncode == 1 and "ti-outline.epub" in swapped_check.stdout),
+        ("an outline with no build record is found",
+         lambda: orphan_check.returncode == 1 and "no build record" in orphan_check.stdout),
+        ("a record changed to give other inputs, the bag's hashes made to match, is found",
+         lambda: other_inputs_check.returncode == 1
+         and "other inputs" in other_inputs_check.stdout),
+        ("a build --include-all-html placed pages in stops packing without it",
+         lambda: stopped(all_without, "--include-all-html")),
+        ("and is packed with it", lambda: all_with.returncode == 0),
+        ("--include-all-html where no build placed pages with it stops",
+         lambda: stopped(plain_all, "no package's build did")),
+        ("and --toc where no build ordered pages from an outline",
+         lambda: stopped(plain_toc, "no package's build ordered pages")),
+    ]
+
+
+def _rehash(name, data, top, source):
+    """A member of the bag at source rewritten so that its payload
+    manifests give each payload file's hashes as it now is, and its tag
+    manifests dropped, as a forger would make a changed bag valid."""
+    if name is None:
+        return []
+    for algorithm in ("sha256", "sha512"):
+        if name == f"{top}/manifest-{algorithm}.txt":
+            lines = []
+            with zipfile.ZipFile(source) as z:
+                for member_name in sorted(z.namelist()):
+                    if member_name.startswith(f"{top}/data/") and not member_name.endswith("/"):
+                        content = z.read(member_name)
+                        lines.append(f"{hashlib.new(algorithm, content).hexdigest()}  "
+                                     f"{member_name[len(top) + 1:]}\n")
+            return name, "".join(lines).encode("utf-8")
+        if name.startswith(f"{top}/tagmanifest-"):
+            return None
+    return name, data
 
 
 RESTRICTED = PROJECT.replace("""    data: {kind: files, title: The survey's responses, license: CC0-1.0}
@@ -900,6 +1092,7 @@ CASES = [
     ("pack and extract", case_pack_and_extract),
     ("pack refusals", case_pack_refusals),
     ("where it writes", case_output_path),
+    ("build record", case_build_record),
     ("restricted part", case_restricted_part),
     ("upstream", case_upstream),
     ("files only", case_files_only),

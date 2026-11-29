@@ -76,9 +76,10 @@ ROLES = ("settings", "source", "files", "sidecar", "named", "upstream", "extra")
 # originals, and the bag's own name for its payload.
 NOT_INCLUDED = ("output", "originals")
 # The files of TextbookImprover's own an archive puts at the project's top,
-# which are no inputs: its manifest, the crate's description, and the build
-# record.
-OWN_FILES = ("ti-archive.yaml", "ro-crate-metadata.json", "ti-build.yaml")
+# which are no inputs: its manifest, the crate's description, the build
+# record, and the outline a build read (--toc).
+OWN_FILES = ("ti-archive.yaml", "ro-crate-metadata.json", "ti-build.yaml", "ti-outline.pdf",
+             "ti-outline.epub")
 
 Entry = collections.namedtuple("Entry", "path role part missing")
 

@@ -34,6 +34,20 @@ This writes `econ/output/archives/econ-1.2.tiproj`, named after the project's fo
 
 **The release's day,** `project.published` where it's set, else the day the version was first packed, which the manifest at the top keeps for the next packing (`SOURCE_DATE_EPOCH`'s day, where that's set, in place of today), dates the crate, `bag-info.txt`'s `Bagging-Date`, and every member of the zip at midnight UTC. So the same release packed again, on any day, is the same bytes.
 
+## The build record in an archive
+
+    python3 bin/pack-project.py -d econ --toc textbook.pdf
+
+Packed after a build, an archive holds the build's record, `ti-build.yaml`, beside its manifest, so the build can be replicated from it and what it was made with is known ([What a run writes](layout.md#what-a-run-writes)). It's packed only where it's of the inputs the archive holds, its inputs digest the manifest's, and of a run that ended well: a record of an earlier build, of the whole project where the archive leaves out a part that isn't openly licensed, or of a run that failed stays out, and packing says why. The copy it packs is made to travel: a path inside the project from the project's folder, one under your home folder from `~/` (a font of your own, say), and the folders `--sandbox-read` named counted, not named. Its software digest is the record's.
+
+Packing stops where the record is of a build the project's settings don't describe:
+
+- **LaTeX read outside the project** under `--allow-read` or `--allow-read-anyway`: the archive can't hold what it read, so build again without it.
+- **Pages ordered by the outline `--toc` read:** pack with `--toc` naming the same file, whose SHA-256 must be the one the record gives. It's packed as `ti-outline.pdf` or `ti-outline.epub`, beside the record, which names it so, and the archive is checked by that hash. An outline among the project's own files, unchanged, needs no option.
+- **Pages placed by `--include-all-html`:** pack with `--include-all-html`, which says the archive is of a build made so; the record's command line carries it.
+
+The way around either of the last two is to adopt the order the build wrote to `project-sample.yaml` in `output/reports/` as the project's `contents`, and build again. `--toc` or `--include-all-html` where no build used it stops packing too.
+
 ## What packing refuses
 
 Each stops packing with a message saying what to do, and writes nothing:
@@ -72,7 +86,7 @@ An archive is data someone else made, so nothing is written until every name in 
 
 ## Not built yet
 
-- An archive with the outputs and the run's reports, whose crate describes the build as a [Process Run Crate](https://w3id.org/ro/wfrun/process/0.6); the build record in an archive packed after a build; replicating a build from its record; and packing a build ordered by `--toc` or `--include-all-html`.
+- An archive with the outputs and the run's reports, whose crate describes the build as a [Process Run Crate](https://w3id.org/ro/wfrun/process/0.6); replicating a build from its record; and `--toc-stub`, packing a stub of the outline in place of the outline itself.
 - An archive that lists files by address without holding them (`fetch.txt`), and fetching them.
 - `convert.py` given an archive's path in place of a folder.
 - Comparing and merging two archives.

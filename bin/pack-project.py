@@ -8,11 +8,17 @@ TextbookImprover's manifest and an RO-Crate describing it
     python3 bin/pack-project.py -d PROJECT
     python3 bin/pack-project.py -d PROJECT -o ~/archives/econ-1.2.tiproj
     python3 bin/pack-project.py -d PROJECT --with-upstream --include-restricted
+    python3 bin/pack-project.py -d PROJECT --toc textbook.pdf
 
 It writes output/archives/<folder>-<version>.tiproj, or the file -o
 names outside the project (a name with no extension given .tiproj), and
 replaces only a project archive there, never another file, a folder, or
-a link. It leaves a copy of the archive's manifest,
+a link. Packed after a build of the inputs it holds that ended well, the
+archive holds the build's record, output/ti-build.yaml, as a copy made
+to travel (paths from the project's folder or from ~/). A build whose
+pages an outline (--toc) or --include-all-html placed isn't one the
+settings describe, and is packed only with the same option, --toc
+naming the outline to pack. It leaves a copy of the archive's manifest,
 ti-archive.yaml, at the project's top, which later runs compare the
 project with. It reads the project's files and builds nothing; Python and
 PyYAML are all it needs.
@@ -57,6 +63,13 @@ def main():
     parser.add_argument("--with-upstream", action="store_true",
                         help="pack the parts' upstream files' bytes too, which are otherwise "
                              "recorded by name, size, and hash")
+    parser.add_argument("--toc", metavar="FILE", default=None,
+                        help="the outline (a PDF or an EPUB) a build ordered pages by with "
+                             "--toc, packed beside its build record, its SHA-256 the one the "
+                             "record gives")
+    parser.add_argument("--include-all-html", action="store_true",
+                        help="say the archive is of a build that placed pages with "
+                             "--include-all-html, as its record does")
     parser.add_argument("--include-restricted", action="store_true",
                         help="pack what isn't openly licensed too: a copy of your own, not "
                              "one to share")
@@ -69,7 +82,8 @@ def main():
             projectpaths.claim_output(root, "Nothing was packed.")
             projectpaths.lock(root, "Nothing was packed.")
         packed = archives.pack(root, args.output, include_restricted=args.include_restricted,
-                               with_upstream=args.with_upstream)
+                               with_upstream=args.with_upstream, toc=args.toc,
+                               include_all_html=args.include_all_html)
     except (archives.Stop, projectpaths.Refused) as error:
         sys.exit(str(error))
     for warning in packed.warnings:

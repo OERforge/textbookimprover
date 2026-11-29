@@ -379,13 +379,13 @@ def shown(value, longest=120):
     return text if len(text) <= longest else text[:longest - 1] + "…"
 
 
-def read(root, path=None):
-    """The manifest at the project's top (or at path), checked, or None
-    where there's none. Raises Problem where it can't be read as one."""
+def read_yaml(path, what):
+    """The YAML file at path, read as TextbookImprover's own files are:
+    not through a link, a file of at most LONGEST bytes, in UTF-8, with
+    no anchor or alias, nested no deeper than Python allows. Raises
+    Problem, saying why, where it can't be; what names the kind of file,
+    for the message ("a manifest")."""
     import yaml
-    path = path or path_of(root)
-    if not os.path.lexists(path):
-        return None
     if os.path.islink(path):
         raise Problem("it's a link")
     try:
@@ -399,13 +399,24 @@ def read(root, path=None):
     if len(data) > LONGEST:
         raise Problem(f"it's larger than {LONGEST >> 20} MB")
     try:
-        made = yaml.load(data.decode("utf-8"), Loader=_Loader)
+        return yaml.load(data.decode("utf-8"), Loader=_Loader)
     except UnicodeDecodeError:
         raise Problem("it isn't UTF-8")
+    except Problem as error:
+        raise Problem(str(error).replace("a manifest", what))
     except yaml.YAMLError as error:
         raise Problem(f"it isn't YAML ({shown(str(error).splitlines()[0])})")
     except RecursionError:
-        raise Problem("it's nested deeper than a manifest is")
+        raise Problem(f"it's nested deeper than {what} is")
+
+
+def read(root, path=None):
+    """The manifest at the project's top (or at path), checked, or None
+    where there's none. Raises Problem where it can't be read as one."""
+    path = path or path_of(root)
+    if not os.path.lexists(path):
+        return None
+    made = read_yaml(path, "a manifest")
     if not isinstance(made, dict):
         raise Problem("it isn't a mapping")
     form = made.get("format")

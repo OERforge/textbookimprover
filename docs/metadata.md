@@ -166,7 +166,7 @@ An output can record three different dates:
 
 The time of the build is the time the run started, unless the environment variable [`SOURCE_DATE_EPOCH`](https://reproducible-builds.org/docs/source-date-epoch/) specifies a time, in seconds since 1970: two builds of a book with the same value record identical dates. Measured with `SOURCE_DATE_EPOCH=1700000000`: the EPUB's `dcterms:modified`, its files' dates, and a Word file's created and modified dates were all 2023-11-14T22:13:20Z.
 
-`output/ti-build.yaml`, the build record, is not metadata of the book. It records how the run was performed (the time, the command, the programs and their versions, and each target's stamp), can name folders on the machine that built the book, and is not included in any output ([What a run writes](layout.md#what-a-run-writes)).
+`output/ti-build.yaml`, the build record, is not metadata of the book. It records how the run was performed (the time, the command, the programs and their versions, and each target's stamp), can name folders on the machine that built the book, and is not included in any output. A project archive packed after the build holds a copy without those names ([What a run writes](layout.md#what-a-run-writes)).
 
 ## Field reference
 

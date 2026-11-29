@@ -89,6 +89,10 @@ ROLE_LINES = {
     "named": "A file the book's settings name: a template, a stylesheet, or the like.",
     "upstream": "The file a part's sources were unpacked from.",
     "extra": "A file that travels with the project (project.include).",
+    "build record": ("TextbookImprover's record of the build packed after it: the software, "
+                     "its versions, and each output's hash, to replicate the build by."),
+    "outline": ("The outline the build ordered pages by (--toc), which the project's "
+                "settings don't give."),
 }
 # Kinds of file the system's table may not know.
 TYPES = {".md": "text/markdown", ".markdown": "text/markdown", ".yaml": "application/yaml",
