@@ -43,6 +43,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import base64
 import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -3900,11 +3901,202 @@ def case_convert(work):
     ]
 
 
+def case_outside_repository(work):
+    """What a repository names that isn't its own: a module whose id climbs
+    out of modules/ (a collection's document="../.."), or whose folder is a
+    link to a file elsewhere, is reported and not read, and its words
+    aren't in the book; a book whose collection books.xml names outside
+    the repository, or whose slug isn't a plain name, isn't unpacked, and
+    nothing is written for it."""
+    secret = "WORDS-FROM-OUTSIDE-THE-REPOSITORY"
+    outside = os.path.join(work, "elsewhere")
+    write(os.path.join(outside, "index.cnxml"), MODULE.format(
+        cls="", title="Not Its Own", uuid="00000000-0000-4000-8000-000000000999",
+        content=f'<para id="p1">{secret}</para>', glossary=""))
+    write(os.path.join(outside, "stray.collection.xml"), COLLECTION.format(
+        title=secret, slug="stray", uuid="", content=""))
+    repo = os.path.join(work, "osbooks-outside")
+    write(os.path.join(repo, "META-INF", "books.xml"), """<container
+ xmlns="https://openstax.org/namespaces/book-container" version="1">
+<book slug="tiny-outside" style="" href="../collections/tiny-outside.collection.xml"/>
+</container>""")
+    write(os.path.join(repo, "collections", "tiny-outside.collection.xml"),
+          COLLECTION.format(title="Tiny Outside", slug="tiny-outside",
+                            uuid="33333333-2222-4333-8444-777777777777", content="""
+<col:module document="m41001"/>
+<col:module document="../../elsewhere"/>
+<col:module document="m41002"/>"""))
+    module(repo, "m41001", "Its Own Page", '<para id="p1">Inside.</para>')
+    os.makedirs(os.path.join(repo, "modules"), exist_ok=True)
+    os.symlink(outside, os.path.join(repo, "modules", "m41002"))
+    out = os.path.join(work, "out")
+    done = unpack(repo, out)
+
+    def found(*endings):
+        """The text of every file under out whose name ends so."""
+        texts = []
+        for folder, _, names in os.walk(out):
+            for name in sorted(names):
+                if name.endswith(endings):
+                    with open(os.path.join(folder, name), encoding="utf-8-sig") as fh:
+                        texts.append(fh.read())
+        return "".join(texts)
+    written = found(".html")
+    rows = list(csv.DictReader(io.StringIO(found("unpack-report.csv"))))
+    unreadable = [r for r in rows if r.get("Check") == "module-unreadable"]
+
+    def refused(books_xml, name):
+        other = os.path.join(work, name)
+        shutil.copytree(repo, other, symlinks=True)
+        write(os.path.join(other, "META-INF", "books.xml"), books_xml)
+        target = os.path.join(work, name + "-out")
+        run = unpack(other, target)
+        return run, target
+
+    far, far_out = refused("""<container
+ xmlns="https://openstax.org/namespaces/book-container" version="1">
+<book slug="stray" style="" href="../../elsewhere/stray.collection.xml"/>
+</container>""", "far-collection")
+    climbing, climbing_out = refused("""<container
+ xmlns="https://openstax.org/namespaces/book-container" version="1">
+<book slug="../../climbed" style="" href="../collections/tiny-outside.collection.xml"/>
+</container>""", "climbing-slug")
+    # By hand, without -o, the book's folder is named for its slug.
+    by_hand = subprocess.run(["python3", os.path.join(BIN, "unpack-cnx.py"),
+                              os.path.join(work, "climbing-slug"), "--offline"],
+                             capture_output=True, text=True, cwd=work,
+                             stdin=subprocess.DEVNULL)
+    return [
+        ("a book with a module that climbs out of modules/ and one that's a link "
+         "out of the repository is unpacked, its own page in it",
+         lambda: done.returncode == 0 and "Inside." in written),
+        ("neither module's words are in the book",
+         lambda: secret not in written + found(".yaml", ".csv")),
+        ("each is reported as not read, saying why",
+         lambda: len(unreadable) == 2
+         and any("isn't a module's name" in r.get("Detail", "") for r in unreadable)
+         and any("leads out of the repository" in r.get("Detail", "") for r in unreadable)),
+        ("a collection books.xml names outside the repository stops the unpacking, "
+         "nothing written",
+         lambda: far.returncode != 0 and "outside the repository" in far.stderr
+         and secret not in far.stdout + far.stderr and not os.path.exists(far_out)),
+        ("a slug that climbs stops it, with -o and by hand, and writes nothing",
+         lambda: climbing.returncode != 0 and "isn't a plain name" in climbing.stderr
+         and by_hand.returncode != 0 and not os.path.exists(climbing_out)
+         and not os.path.exists(os.path.join(os.path.dirname(work), "climbed"))),
+    ]
+
+
+# Fetches the exercise bank's open_url with servers of the suite's own on
+# this machine: prints, as JSON, what each case gave and what each server
+# was sent.
+GUARDED_FETCH = r"""
+import http.server, json, os, sys, threading
+sys.path.insert(0, sys.argv[1])
+os.environ["no_proxy"] = os.environ["NO_PROXY"] = "*"
+from cnx import exercises
+seen = {"first": [], "second": []}
+def server(name, answer):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen[name].append({"path": self.path,
+                               "authorization": self.headers.get("Authorization")})
+            status, headers, body = answer(self)
+            self.send_response(status)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *args):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv.server_address[1]
+second = server("second", lambda h: (200, {"Content-Length": "2"}, b"ok"))
+def first_answer(h):
+    if h.path == "/elsewhere":
+        return 302, {"Location": f"http://localhost:{second}/landed", "Content-Length": "0"}, b""
+    if h.path == "/big":
+        return 200, {}, b"x" * 2048
+    if h.path == "/loop":
+        return 302, {"Location": "/loop", "Content-Length": "0"}, b""
+    if h.path == "/file":
+        return 302, {"Location": "file:///etc/hostname", "Content-Length": "0"}, b""
+    return 200, {"Content-Length": "5"}, b"hello"
+first = server("first", first_answer)
+here = f"127.0.0.1:{first}"
+everyone = lambda address: True
+token = {"Authorization": "Bearer SECRET-TOKEN"}
+def attempt(url, **options):
+    try:
+        return {"data": exercises.open_url(url, dict(token), **options).decode()}
+    except exercises.FETCH_ERRORS as exc:
+        return {"error": type(exc).__name__ + ": " + str(exc)}
+results = {
+    "loopback": attempt(f"http://{here}/plain", schemes=("http",)),
+    "allowed": attempt(f"http://{here}/plain", schemes=("http",), allowed=everyone,
+                       private_to=(here, ("Authorization",))),
+    "redirected": attempt(f"http://{here}/elsewhere", schemes=("http",), allowed=everyone,
+                          private_to=(here, ("Authorization",))),
+    "big": attempt(f"http://{here}/big", schemes=("http",), allowed=everyone, limit=1024),
+    "loop": attempt(f"http://{here}/loop", schemes=("http",), allowed=everyone),
+    "file": attempt(f"http://{here}/file", schemes=("http",), allowed=everyone),
+    "http-for-https": attempt(f"http://{here}/plain", allowed=everyone),
+}
+bank = exercises.Bank(cache=sys.argv[2], offline=False)
+results["picture"] = bank.image(f"http://{here}/picture.png")
+print(json.dumps({"results": results, "seen": seen}))
+"""
+
+
+def case_guarded_fetch(work):
+    """The exercise bank's fetches (exercises.open_url), against servers of
+    the suite's own: an address on this machine refused before a request
+    is made, a picture's too; the token sent to the host it's for and
+    dropped where a redirect leads to another; a reply larger than the
+    limit, a redirect loop, and a redirect to a file: address refused; and
+    the bank's answers asked for over https: alone."""
+    os.makedirs(work, exist_ok=True)
+    script = os.path.join(work, "fetch.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(GUARDED_FETCH)
+    done = subprocess.run(["python3", script, os.path.join(ROOT, "lib"),
+                           os.path.join(work, "cache")],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                          timeout=120)
+    out = json.loads(done.stdout) if done.returncode == 0 else {}
+    r, seen = out.get("results", {}), out.get("seen", {})
+    first = seen.get("first", [])
+    return [
+        ("the fetch's script ran", lambda: done.returncode == 0 or print(done.stderr)),
+        ("an address on this machine is refused, and the server never asked",
+         lambda: "isn't on the public internet" in r["loopback"].get("error", "")
+         and [s["path"] for s in first].count("/plain") == 1
+         and r["picture"] is None and not any(s["path"] == "/picture.png" for s in first)),
+        ("where it's allowed, the token goes to the host it's for",
+         lambda: r["allowed"].get("data") == "hello"
+         and any(s["path"] == "/plain" and s["authorization"] == "Bearer SECRET-TOKEN"
+                 for s in first)),
+        ("a redirect to another host is followed without the token",
+         lambda: r["redirected"].get("data") == "ok"
+         and seen["second"] and all(s["authorization"] is None for s in seen["second"])),
+        ("a reply past the limit is refused",
+         lambda: "more than the 1024 bytes" in r["big"].get("error", "")),
+        ("a redirect loop and a redirect to a file: address are refused",
+         lambda: "redirects" in r["loop"].get("error", "")
+         and "file" in r["file"].get("error", "")),
+        ("the bank's answers are asked for over https: alone",
+         lambda: "only https:" in r["http-for-https"].get("error", "")),
+    ]
+
+
 CASES = [
     ("a repository of OpenStax's, baked as economics", case_trade),
     ("a book of the Connexions archive's", case_archive),
     ("exercises from OpenStax's exercise bank", case_bank),
     ("the bank asked again for newer exercises", case_bank_update),
+    ("what a repository names outside itself", case_outside_repository),
+    ("the bank's fetches, checked", case_guarded_fetch),
     ("util/fetch-exercises.py, for books and for a list", case_fetch_exercises),
     ("the bank's TeX, in LaTeX's forms", case_texforms),
     ("the bank's decorative pictures, as the pages show them",

@@ -81,11 +81,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import concurrent.futures
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import posixpath
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import tempfile
 import urllib.error
@@ -113,6 +116,20 @@ IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
 # off or garbled (http.client's IncompleteRead and BadStatusLine, which are
 # neither).
 FETCH_ERRORS = (urllib.error.URLError, OSError, ValueError, http.client.HTTPException)
+# The most a reply may hold, the API's answer or a picture: the largest
+# answer in the cache of 2026-11-03 for the 26 books was well under a
+# megabyte, and its pictures 50 to 150 KB; a reply past this is refused, not
+# read whole into memory.
+MOST_BYTES = 32 * 1024 * 1024
+REDIRECTS = 5
+
+
+class Refused(ValueError):
+    """A fetch not made: an address of another kind than asked, a host
+    that isn't on the public internet, too many redirects, or a reply too
+    large. A ValueError, so FETCH_ERRORS holds it."""
+
+
 # The extension a picture's bytes call for, as epubsource.sniff names them.
 FORMATS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
            "image/webp": ".webp", "image/svg+xml": ".svg"}
@@ -297,13 +314,18 @@ class Bank:
         return path
 
     def _fetch(self, url, auth=True):
+        """An answer of the bank's (auth) or a picture an answer names
+        (not auth), through open_url: the bank's answers over https: only,
+        the token sent to the bank's own host and to no host a redirect
+        leads to; a picture over http: or https:, wherever on the public
+        internet the answer says, without the token. Neither may be larger
+        than MOST_BYTES."""
         headers = {"User-Agent": "TextbookImprover unpack-cnx.py",
-                   "Accept": "application/json"}
+                   "Accept": "application/json" if auth else "image/*"}
         if auth and self.token:
             headers["Authorization"] = f"Bearer {self.token}"
-        request = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(request, timeout=self.timeout) as reply:
-            return reply.read()
+        return open_url(url, headers, schemes=("https",) if auth else ("http", "https"),
+                        timeout=self.timeout, private_to=(self.host, ("Authorization",)))
 
     def _write(self, kind, code, data):
         self._keep(self.path(kind, code), json.dumps(
@@ -316,6 +338,117 @@ class Bank:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
         os.replace(tmp, path)
+
+
+def public(address):
+    """Whether an address is on the public internet: not this machine,
+    its network, a link-local, multicast, or reserved one."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+
+def _checked_connection(secure, allowed):
+    """An HTTP(S) connection that refuses the address it reached, when
+    allowed doesn't take it, before a byte is sent. Through a proxy's
+    tunnel the peer is the proxy, so only the host's own addresses, looked
+    up before, are checked."""
+    base = http.client.HTTPSConnection if secure else http.client.HTTPConnection
+
+    class Checked(base):
+        def connect(self):
+            http.client.HTTPConnection.connect(self)
+            peer = self.sock.getpeername()[0]
+            if not self._tunnel_host and not allowed(peer):
+                self.sock.close()
+                raise Refused(f"its server is at {peer}, which isn't on the "
+                              "public internet")
+            if secure:
+                self.sock = self._context.wrap_socket(
+                    self.sock, server_hostname=self._tunnel_host or self.host)
+    return Checked
+
+
+def open_url(url, headers, schemes=("https",), allowed=public,
+             limit=MOST_BYTES, timeout=30, private_to=None):
+    """The bytes at url, fetched with headers: its scheme one of schemes,
+    no name or password in it, its host's addresses each allowed, the
+    address reached allowed too, up to REDIRECTS redirects, each checked
+    the same way, and no more than limit bytes; or Refused, or the
+    network's own error. A header named in private_to's second item (a
+    token's Authorization) is sent only to the host its first item names,
+    so that a redirect elsewhere doesn't carry it."""
+    host_for, private = private_to or (None, ())
+    for _ in range(REDIRECTS + 1):
+        parts = urllib.parse.urlsplit(url)
+        scheme = parts.scheme.lower()
+        if scheme not in schemes:
+            raise Refused(f"a {scheme or 'relative'} address, where only "
+                          f"{' or '.join(s + ':' for s in schemes)} is fetched")
+        if parts.username or parts.password:
+            raise Refused("an address holding a name or a password")
+        host = parts.hostname
+        if not host:
+            raise Refused("an address with no host")
+        port = parts.port or (443 if scheme == "https" else 80)
+        proxy = None if urllib.request.proxy_bypass(host) \
+            else urllib.request.getproxies().get(scheme)
+        try:
+            addresses = {info[4][0] for info in socket.getaddrinfo(
+                host, port, type=socket.SOCK_STREAM)}
+        except socket.gaierror as exc:
+            if not proxy:
+                raise
+            addresses = set()           # the proxy looks it up
+        refused = sorted(a for a in addresses if not allowed(a))
+        if refused:
+            raise Refused(f"its host {host} is at {refused[0]}, which isn't on "
+                          "the public internet")
+        sent = {k: v for k, v in headers.items()
+                if k not in private or parts.netloc.lower() == (host_for or "").lower()}
+        sent.setdefault("Accept-Encoding", "identity")
+        connection = _checked_connection(scheme == "https", allowed)
+        context = ssl.create_default_context() if scheme == "https" else None
+        target = (parts.path or "/") + (("?" + parts.query) if parts.query else "")
+        if proxy:
+            via = urllib.parse.urlsplit(proxy if "//" in proxy else "http://" + proxy)
+            if scheme == "https":
+                conn = connection(via.hostname, via.port or 8080, timeout=timeout,
+                                  context=context)
+                conn.set_tunnel(host, port)
+            else:
+                conn = connection(via.hostname, via.port or 8080, timeout=timeout)
+                target = url
+        elif scheme == "https":
+            conn = connection(host, port, timeout=timeout, context=context)
+        else:
+            conn = connection(host, port, timeout=timeout)
+        try:
+            conn.request("GET", target, headers=sent)
+            reply = conn.getresponse()
+            if reply.status in (301, 302, 303, 307, 308):
+                location = reply.getheader("Location")
+                if not location:
+                    raise Refused(f"a redirect ({reply.status}) to nowhere")
+                url = urllib.parse.urljoin(url, location)
+                continue
+            if reply.status != 200:
+                raise urllib.error.HTTPError(url, reply.status, reply.reason,
+                                             reply.headers, None)
+            length = reply.getheader("Content-Length")
+            if length and length.isdigit() and int(length) > limit:
+                raise Refused(f"{int(length)} bytes, more than the {limit} taken")
+            data = reply.read(limit + 1)
+            if len(data) > limit:
+                raise Refused(f"more than the {limit} bytes taken")
+            return data
+        finally:
+            conn.close()
+    raise Refused(f"more than {REDIRECTS} redirects")
 
 
 # HTML from the bank, into the tree -------------------------------------

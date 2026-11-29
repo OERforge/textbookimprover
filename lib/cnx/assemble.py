@@ -233,11 +233,12 @@ def _page(asm, node):
         module, page = cnxml.module_page(asm.repo, node.module, asm,
                                          asm.report, node.title)
     except (OSError, etree.XMLSyntaxError) as exc:
-        asm.report(node.module, "module-unreadable", str(exc))
-        page = E("div", {"data-type": "page", "id": "page_" + node.module,
-                         "data-module": node.module})
+        mid = node.module or ""
+        asm.report(mid, "module-unreadable", str(exc))
+        page = E("div", {"data-type": "page", "id": "page_" + mid,
+                         "data-module": mid})
         page.append(E("h1", {"data-type": "document-title"},
-                      node.title or node.module))
+                      node.title or mid))
         return page
     asm.modules[node.module] = module
     return page
