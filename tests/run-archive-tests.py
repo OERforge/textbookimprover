@@ -477,7 +477,11 @@ def case_build_record(work):
     _edit_record(plain, lambda m: (
         m["parts"]["book"]["sandbox"].update(read=[os.path.join(fake_home, "fonts")]),
         m["latex"].update({"pdf": {"other files read": {
-            os.path.join(fake_home, ".fonts", "mine.otf"): "ab" * 32}}})))
+            os.path.join(fake_home, ".fonts", "mine.otf"): "ab" * 32,
+            "/usr/share/fonts/truetype/a.ttf": "cd" * 32}}}),
+        m["environment"].update({"OSFONTDIR": "/srv/rob-books/fonts"}),
+        m["run"]["command"].extend(["--sandbox-read", "/srv/rob-books/tex",
+                                    "--sandbox-read=/srv/rob-books/more"])))
     packed = run("pack-project.py", "-d", plain, env=epoch_env(HOME=fake_home))
     archive = archive_of(plain)
     checked = run("unpack-project.py", "--check", archive) if archive else None
@@ -574,6 +578,14 @@ def case_build_record(work):
          lambda: "~/.fonts/mine.otf" in record_text and fake_home not in record_text),
         ("and --sandbox-read's folders are counted, not named",
          lambda: record["parts"]["book"]["sandbox"]["read"].startswith("1 folder(s)")),
+        ("nor named in the command line, and a path outside the project, the home folder, "
+         "and the system's own folders is named nowhere, one under them as it is",
+         lambda: "/srv/rob-books" not in record_text
+         and record["run"]["command"][-3:] == [
+             "--sandbox-read", buildrecord.FOLDER_NOT_NAMED,
+             "--sandbox-read=" + buildrecord.FOLDER_NOT_NAMED]
+         and record["environment"]["OSFONTDIR"] == buildrecord.OUTSIDE
+         and "/usr/share/fonts/truetype/a.ttf" in record_text),
         ("the record says it's a shared copy, its software digest unchanged",
          lambda: "shared copy" in record and record["software digest"] == yaml.safe_load(
              open(os.path.join(plain, "output", "ti-build.yaml"), encoding="utf-8"))[

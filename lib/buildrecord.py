@@ -614,10 +614,23 @@ def allowed_reads(made):
             for f in (part.get("allow_read") or []) if f]
 
 
+# A shared copy's word for a path it doesn't name, outside the project,
+# the home folder, and the system's own folders, and for a folder
+# --sandbox-read named.
+OUTSIDE = "(a path outside the project, not named in a shared copy)"
+FOLDER_NOT_NAMED = "(a folder, not named in a shared copy)"
+# Folders whose paths say nothing of the person who built: what the
+# system installed, for everyone.
+SYSTEM_FOLDERS = ("/usr", "/etc", "/lib", "/lib64", "/bin", "/sbin")
+
+
 def shareable(made, root, home, outline=None):
     """A copy of the record made to travel in an archive: a path inside
-    the project from its folder, one under home from ~/, the folders
-    --sandbox-read named counted and not named, and, where outline is
+    the project from its folder, one under home from ~/, one under the
+    system's own folders (SYSTEM_FOLDERS: a TeX tree's, the fonts
+    installed for everyone) as it is, and any other not named; the folders
+    --sandbox-read named counted and not named, in the command line too;
+    and, where outline is
     (the package's name, the name the archive gives the outline it packs),
     that package's outline by that name. The software digest is the
     same, since it holds no path."""
@@ -635,7 +648,9 @@ def shareable(made, root, home, outline=None):
             return os.path.relpath(real, root).replace(os.sep, "/")
         if home and (value == home or value.startswith(home + os.sep)):
             return "~/" + os.path.relpath(value, home).replace(os.sep, "/")
-        return value
+        if any(value.startswith(folder + "/") for folder in SYSTEM_FOLDERS):
+            return value
+        return OUTSIDE
 
     def walk(value):
         if isinstance(value, dict):
@@ -644,6 +659,12 @@ def shareable(made, root, home, outline=None):
             return [walk(v) for v in value]
         return place(value)
     copy = walk(json.loads(json.dumps(made)))
+    command = (copy.get("run") or {}).get("command")
+    if isinstance(command, list):
+        copy["run"]["command"] = [
+            FOLDER_NOT_NAMED if i and command[i - 1] == "--sandbox-read"
+            else "--sandbox-read=" + FOLDER_NOT_NAMED if arg.startswith("--sandbox-read=")
+            else arg for i, arg in enumerate(command)]
     for part in (copy.get("parts") or {}).values():
         sandbox = part.get("sandbox") if isinstance(part, dict) else None
         if isinstance(sandbox, dict) and sandbox.get("read"):
@@ -660,5 +681,6 @@ def shareable(made, root, home, outline=None):
                     name if arg == given else "--toc=" + name if arg == f"--toc={given}"
                     else arg for arg in command]
     copy["shared copy"] = ("packed into an archive: paths shown from the project's folder or "
-                           "from ~/, and --sandbox-read's folders counted, not named")
+                           "from ~/, or as they are under the system's own folders, any other "
+                           "not named, and --sandbox-read's folders counted, not named")
     return copy
