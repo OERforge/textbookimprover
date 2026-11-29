@@ -54,7 +54,7 @@ try:
     import htmlparse as hp
     import sitesource
     from unpacking import (Placed, add_part_option, contents_tree, project_yaml,
-                           write_report, summarize)
+                           write_report, summarize, zip_problem)
 except ImportError as exc:
     sys.exit(f"Cannot find the library ({exc}). It should be in a lib/ "
              "directory beside bin/.")
@@ -112,6 +112,11 @@ def main():
                + [f"--third-party={host}" for host in args.third_party])
     backend = hp.require()
 
+    for given in args.inputs:
+        # A WACZ is a zip, whose members are read whole.
+        problem = zip_problem(given) if os.path.isfile(given) else None
+        if problem:
+            sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
     site = sitesource.load(args.inputs)
     if not site.pages:
         sys.exit("No saved pages found.")

@@ -8,7 +8,7 @@ cd ~/books/infosys
 python3 $T/bin/convert.py
 ```
 
-`unpack-epub.py` reads the EPUB and never writes to it. With `--part book`, `-o` is a project's folder: the sources go to `src/book/`, the EPUB is copied to `upstream/` and named in `project.yaml` as the book's `from`, and the report goes to `output/reports/book/` ([A project's folders](layout.md#unpacking-a-part-from-upstream)). The book's folder, `src/book/`, holds:
+`unpack-epub.py` reads the EPUB and never writes to it, and stops, writing nothing, at one of more than 200,000 files or 16 GB, or with a member that expands more than 1,000 times, the limits a [project archive](archives.md) is held to. With `--part book`, `-o` is a project's folder: the sources go to `src/book/`, the EPUB is copied to `upstream/` and named in `project.yaml` as the book's `from`, and the report goes to `output/reports/book/` ([A project's folders](layout.md#unpacking-a-part-from-upstream)). The book's folder, `src/book/`, holds:
 
 - **One `.html` per content document**, named for the file it was and made safe for a link. The text is the publisher's, byte for byte, except that its references point at where things now are: a link to another file of the book is a link to that page, fragment kept; an image is at the path it had beside the package document. The navigation document isn't a page.
 - **The book's other files**, images and stylesheets, where they sat.

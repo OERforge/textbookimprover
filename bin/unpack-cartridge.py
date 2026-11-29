@@ -41,7 +41,8 @@ try:
     import cartridgesource as cs
     import epubsource
     from unpacking import (Placed, add_part_option, contents_tree, outside_part,
-                           project_yaml, write_file, write_report, summarize)
+                           project_yaml, write_file, write_report, summarize,
+                           zip_problem)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -68,6 +69,9 @@ def main():
     add_part_option(parser)
     args = parser.parse_args()
     out = args.output
+    problem = zip_problem(args.cartridge)
+    if problem:
+        sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
     if not cs.is_cartridge(args.cartridge):
         sys.exit(f"{args.cartridge} isn't a Common Cartridge: no "
                  "imsmanifest.xml of one in it.")

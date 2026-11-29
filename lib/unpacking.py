@@ -27,6 +27,7 @@ import re
 import shutil
 import sys
 
+import bags
 import licenses
 import people as people_module
 import sidecars
@@ -136,6 +137,43 @@ def write_file(out, relative, data):
     with projectpaths.open_below(P(out).top(), dest, "wb") as fh:
         fh.write(data)
     return dest
+
+
+def over_limits(label, files, total):
+    """Why an archive of files files and total bytes in all is more than
+    an unpacker takes, or None: the limits a project archive is held to
+    (bags.MOST_FILES, bags.MOST_BYTES)."""
+    if files > bags.MOST_FILES:
+        return f"{label} holds more than {bags.MOST_FILES} files"
+    if total > bags.MOST_BYTES:
+        return f"{label} holds more than {bags.MOST_BYTES >> 30} GB"
+    return None
+
+
+def zip_problem(path):
+    """Why the zip at path is refused before an unpacker reads a member,
+    or None: more files or bytes than over_limits takes, or a member that
+    expands more than a project archive's may (bags.MOST_RATIO times, past
+    bags.RATIO_FROM). Python's zipfile reads no more of a member than the
+    size its entry gives, so these are what the zip says of its members,
+    checked before any is read. A file that isn't a zip that can be read
+    is None, left for the unpacker to say so."""
+    import zipfile
+    label = os.path.basename(path)
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = [info for info in archive.infolist() if not info.is_dir()]
+    except (OSError, zipfile.BadZipFile):
+        return None
+    problem = over_limits(label, len(members), sum(info.file_size for info in members))
+    if problem:
+        return problem
+    for info in members:
+        if info.file_size > bags.RATIO_FROM \
+                and info.file_size > bags.MOST_RATIO * max(info.compress_size, 1):
+            return (f"{label} holds {info.filename}, which expands more than "
+                    f"{bags.MOST_RATIO} times")
+    return None
 
 
 def add_part_option(parser):

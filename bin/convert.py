@@ -255,10 +255,15 @@ def extract_zip(path, work):
     ("My Book/...") are dropped, so the sources sit at the top where
     convert.py finds them; what macOS and Windows leave behind is left out;
     and an entry that would land outside the book -- an absolute path, or
-    one with .. in it -- is refused rather than written. Returns the
-    report's rows."""
+    one with .. in it -- is refused rather than written. One holding more
+    than a project archive may (unpacking.zip_problem) stops the run before
+    anything is written. Returns the report's rows."""
     import stat
     import zipfile
+    import unpacking
+    problem = unpacking.zip_problem(path)
+    if problem:
+        die(f"{problem}, more than a run unpacks. Nothing was converted.")
     notes, entries = [], []
     with zipfile.ZipFile(path) as archive:
         for info in archive.infolist():
@@ -289,11 +294,20 @@ def extract_tar(path, work):
     """A tar's files, compressed or not, written into work as a zip's are
     (extract_zip). Only files: a link, a device, or a pipe is nothing a
     book is made of, and a link could point anywhere, so each is left out
-    and reported. Returns the report's rows."""
+    and reported. One holding more files or bytes than a project archive
+    may (unpacking.over_limits) stops the run as soon as its headers say
+    so, before anything is written. Returns the report's rows."""
     import tarfile
+    import unpacking
     notes, entries = [], []
+    files = total = 0
     with tarfile.open(path) as archive:
-        for info in archive.getmembers():
+        for info in archive:
+            if info.isfile():
+                files, total = files + 1, total + info.size
+                problem = unpacking.over_limits(os.path.basename(path), files, total)
+                if problem:
+                    die(f"{problem}, more than a run unpacks. Nothing was converted.")
             parts = archive_entry(info.name)
             if parts == "unsafe":
                 notes.append((info.name, "unsafe-path",

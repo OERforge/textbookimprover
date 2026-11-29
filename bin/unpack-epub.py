@@ -51,7 +51,7 @@ try:
     import epubsource
     from unpacking import (Placed, add_part_option, contents_tree, outside_part,
                            project_yaml, sort_people, write_file, write_report,
-                           summarize)
+                           summarize, zip_problem)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -93,6 +93,9 @@ def main():
     add_part_option(parser)
     args = parser.parse_args()
     out = args.output or os.path.splitext(os.path.basename(args.epub))[0]
+    problem = zip_problem(args.epub)
+    if problem:
+        sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
     package = epubsource.Package(args.epub)
     placed = Placed(out, args.part, args.epub, "epub", from_run=args.from_run)
     os.makedirs(out, exist_ok=True)
