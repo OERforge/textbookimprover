@@ -701,7 +701,7 @@ def lock(folder, nothing="Nothing was converted."):
     work = project.top("output", "work")
     os.makedirs(work, exist_ok=True)
     path = os.path.join(work, "lock")
-    handle = open(path, "a+", encoding="utf-8")
+    handle = open_below(project.root, path, "a+", encoding="utf-8")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -729,6 +729,62 @@ OWN_FOLDERS = ("src", "sidecars", "output", "originals", "upstream")
 
 # What output/ keeps for itself, which no target's folder is named.
 OUTPUT_OWN = ("reports", "work", "packages")
+
+
+def open_below(top, path, mode="w", **options):
+    """path, a file under top, opened as open(path, mode, **options) would
+    open it ("w" or "a+"), but through no link: not the file's own, which
+    a run never writes through, and not a folder's on the way from top.
+    For a file the run writes before or outside the sandbox, in output/
+    say, where a program a run started inside the sandbox could have left
+    a link to a file of the person's own. A link on the way stops with
+    Refused, naming it. top itself may be a link; a person chose it."""
+    flags = {"w": os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+             "a+": os.O_RDWR | os.O_CREAT | os.O_APPEND}[mode]
+    relative = os.path.relpath(os.path.abspath(path), os.path.abspath(top))
+    if relative.split(os.sep)[0] == os.pardir:
+        # path given by way of top's real path
+        top = os.path.realpath(top)
+        relative = os.path.relpath(os.path.abspath(path), top)
+    parts = relative.split(os.sep)
+    if relative == "." or parts[0] == os.pardir or os.path.isabs(relative):
+        raise ValueError(f"{path} isn't under {top}")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
+
+    def refused(at):
+        shown = os.path.join(top, *parts[:at + 1])
+        target = os.readlink(shown) if os.path.islink(shown) else "something not a folder"
+        return Refused(f"{shown} is a link (to {target}), where a run writes a file of its "
+                       "own: it would write wherever the link leads. Delete it, and run "
+                       "this again.")
+    if not (nofollow and directory and os.open in getattr(os, "supports_dir_fd", ())):
+        # No opening by folder (Windows): each step looked at, then opened.
+        for at in range(len(parts)):
+            if os.path.islink(os.path.join(top, *parts[:at + 1])):
+                raise refused(at)
+        return open(path, mode, **options)
+    held = os.open(top, os.O_RDONLY | directory)
+    try:
+        for at, part in enumerate(parts[:-1]):
+            try:
+                below = os.open(part, os.O_RDONLY | directory | nofollow, dir_fd=held)
+            except OSError as error:
+                if os.path.islink(os.path.join(top, *parts[:at + 1])):
+                    raise refused(at) from None
+                raise error
+            os.close(held)
+            held = below
+        try:
+            fd = os.open(parts[-1], flags | nofollow | getattr(os, "O_CLOEXEC", 0), 0o666,
+                         dir_fd=held)
+        except OSError:
+            if os.path.islink(path):
+                raise refused(len(parts) - 1) from None
+            raise
+    finally:
+        os.close(held)
+    return os.fdopen(fd, mode, **options)
 
 
 def refused_link(folder, parts=()):

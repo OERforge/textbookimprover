@@ -80,7 +80,7 @@ def write_record(out, part, unpacker, options, source, folder=None):
              "# options: " + " ".join(options or ()),
              "# from: " + str(source or "")]
     lines += [f"{digest}  {name}" for name, digest in sorted(found.items())]
-    with open(path, "w", encoding="utf-8") as fh:
+    with projectpaths.open_below(P(out).top(), path, encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     return path
 

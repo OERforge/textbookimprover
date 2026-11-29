@@ -1291,7 +1291,8 @@ def report_downloads(base, part):
             os.remove(report)
         return
     os.makedirs(os.path.dirname(report), exist_ok=True)
-    with open(report, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
+    with projectpaths.open_below(P(base).top(), report, encoding=sidecars.CSV_ENCODING,
+                                 newline="") as fh:
         writer = sidecars.csv_writer(fh)
         writer.writerow(["File", "Zone", "Address", "Referrer"])
         for marked, mark in rows:
@@ -1411,7 +1412,8 @@ def run_unpacker(base, part, upstream, into=None):
                 # leading out of the folder), where a person will see it.
                 report = P(base).report("unpack-report.csv", part)
                 os.makedirs(os.path.dirname(report), exist_ok=True)
-                with open(report, "w", newline="", encoding=sidecars.CSV_ENCODING) as fh:
+                with projectpaths.open_below(P(base).top(), report, newline="",
+                                             encoding=sidecars.CSV_ENCODING) as fh:
                     writer = sidecars.csv_writer(fh)
                     writer.writerow(["Where", "Check", "Detail"])
                     writer.writerows(notes)

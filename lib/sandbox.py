@@ -407,7 +407,7 @@ def environment(base, kind, extra=()):
 def written(base, home):
     """The passwd, group, and hosts files the sandbox shows, written into
     output/work/sandbox/: only the person running it, and localhost."""
-    folder = os.path.realpath(projectpaths.of(base).run_work("sandbox"))
+    folder = projectpaths.of(base).run_work("sandbox")
     os.makedirs(folder, exist_ok=True)
     uid, gid = os.getuid(), os.getgid()
     try:
@@ -421,9 +421,10 @@ def written(base, home):
     made = {}
     for file, text in files.items():
         path = os.path.join(folder, file)
-        with open(path, "w", encoding="utf-8") as fh:
+        with projectpaths.open_below(projectpaths.of(base).top(), path,
+                                     encoding="utf-8") as fh:
             fh.write(text)
-        made[file] = path
+        made[file] = os.path.realpath(path)
     return made
 
 

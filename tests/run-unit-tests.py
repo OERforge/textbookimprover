@@ -15926,10 +15926,75 @@ def check_run_all():
     ]
 
 
+def check_own_writes():
+    """The files a run writes outside the sandbox, through no link a
+    program in it could have left in output/: the lock, the sandbox's
+    passwd, group, and hosts, and the record of an unpacking, each where
+    the file or a folder on the way is a link to a file of the person's
+    own; and open_below itself, and the file written where there's
+    none."""
+    import projectpaths
+    import sandbox
+    import unpacking
+    work = scratch("own-writes-")
+    precious = os.path.join(work, "precious.txt")
+
+    def project(name):
+        root = os.path.join(work, name)
+        os.makedirs(os.path.join(root, "src", "book"))
+        os.makedirs(os.path.join(root, "output", "work"))
+        with open(precious, "w", encoding="utf-8") as fh:
+            fh.write("the person's own\n")
+        projectpaths.forget(root)
+        return root
+
+    def unchanged():
+        with open(precious, encoding="utf-8") as fh:
+            return fh.read() == "the person's own\n"
+
+    def refused(call):
+        try:
+            call()
+        except projectpaths.Refused as stopped:
+            return "is a link" in str(stopped) and unchanged()
+        return False
+    results = {}
+    root = project("lock")
+    os.symlink(precious, os.path.join(root, "output", "work", "lock"))
+    results["lock"] = refused(lambda: projectpaths.lock(root))
+    root = project("sandbox")
+    os.makedirs(os.path.join(root, "output", "work", "sandbox"))
+    os.symlink(precious, os.path.join(root, "output", "work", "sandbox", "passwd"))
+    results["sandbox"] = refused(lambda: sandbox.written(root, work))
+    root = project("record")
+    os.symlink(work, os.path.join(root, "output", "work", "unpacked"))
+    results["record"] = refused(lambda: unpacking.write_record(root, "precious", "pandoc", [], "a.epub"))
+    root = project("plain")
+    with projectpaths.open_below(root, os.path.join(root, "output", "a.txt"),
+                                 encoding="utf-8") as fh:
+        fh.write("written\n")
+    with open(os.path.join(root, "output", "a.txt"), encoding="utf-8") as fh:
+        results["plain"] = fh.read() == "written\n"
+    os.symlink(precious, os.path.join(root, "output", "b.txt"))
+    results["below"] = refused(lambda: projectpaths.open_below(
+        root, os.path.join(root, "output", "b.txt")))
+    return [
+        ("the lock isn't written through a link at output/work/lock",
+         lambda: results["lock"] or fail(str(results))),
+        ("nor the sandbox's passwd through a link at its place",
+         lambda: results["sandbox"] or fail(str(results))),
+        ("nor an unpacking's record through a folder on the way that's a link",
+         lambda: results["record"] or fail(str(results))),
+        ("open_below writes a file where no link is, and refuses one that's a link",
+         lambda: results["plain"] and results["below"] or fail(str(results))),
+    ]
+
+
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
     ("what a part may read, and the links that lead out of it", check_reads),
+    ("the files a run writes outside the sandbox, through no link", check_own_writes),
     ("a book's PDF figure reached by two names", check_figure_names),
     ("the LaTeX a book supplies, scanned, and LaTeX's own list of what it opened",
      check_texreads),
