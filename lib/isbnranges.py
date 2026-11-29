@@ -269,6 +269,67 @@ def hyphenated(settings):
     return found
 
 
+def unhyphenated(settings):
+    """[(setting, value, its 13 digits, whether it's written as an ISBN-10)]
+    for each setting that writes an ISBN without hyphens or spaces and
+    passes identifiers.isbn()."""
+    found = []
+    for name, value in settings:
+        if not isinstance(value, str) or identifiers.isbn_parts(value) is not None:
+            continue
+        try:
+            digits = identifiers.isbn(value)
+        except ValueError:
+            continue
+        bare = re.sub(r"^ISBN:?\s*", "", value.strip(), flags=re.I)
+        found.append((name, value, digits, len(bare) == 10))
+    return found
+
+
+def hints(settings, variable=None, path=None, fetcher=fetch, now=time.time):
+    """For each ISBN written without hyphens, the hyphenated form the
+    agency's ranges give it, as a note for the author to write in: the
+    run shows an ISBN as written, never hyphenated from the message, so
+    that a build that has the message and one that doesn't show the same.
+    Nothing where the message can't be had or doesn't define the range,
+    since a hint is all it is; the message read as check() reads it."""
+    found = unhyphenated(settings)
+    variable = os.environ.get(VARIABLE, "") if variable is None else variable
+    if not found or variable.strip().lower() == "off":
+        return []
+    ranges = None
+    try:
+        if variable.strip():
+            ranges = load(variable)
+        else:
+            path = path or default_path()
+            if os.path.isfile(path):
+                try:
+                    ranges = load(path)
+                except (OSError, ValueError):
+                    ranges = None
+            if ranges is None or (any(ranges.split(d) is None for _, _, d, _ in found)
+                                  and now() - os.path.getmtime(path) > STALE):
+                try:
+                    ranges = fetcher(path)
+                except FETCH_ERRORS:
+                    pass
+    except (OSError, ValueError):
+        return []
+    if ranges is None:
+        return []
+    notes = []
+    for name, value, digits, ten in found:
+        parts = ranges.split(digits)
+        if parts is None:
+            continue
+        shown = "-".join(parts[1:4] + [value.strip()[-1].upper()] if ten else parts)
+        notes.append(f"{name} is {value!r}, which the International ISBN Agency's ranges "
+                     f"hyphenate {shown}. Written so in project.yaml, it's shown so; the run "
+                     "shows an ISBN as it's written.")
+    return notes
+
+
 def check(settings, variable=None, path=None, fetcher=fetch, now=time.time):
     """The settings' hyphens against the range message, as
     (errors, warnings): an error for an ISBN whose hyphens aren't where

@@ -1822,6 +1822,58 @@ def check_book_identifiers():
     ]
 
 
+def check_isbn_hints():
+    """lib/isbnranges.py's hints: an ISBN written without hyphens, an
+    ISBN-13's or an ISBN-10's, given the form the agency's ranges hyphenate
+    it in, for the author to write in, a hyphenated one or one that isn't
+    an ISBN given none; and nothing, and no error, with the variable off, a
+    message that can't be read or fetched, or a range it doesn't define;
+    the cache fetched where it's missing, as the check fetches it."""
+    import isbnranges
+    fixture = os.path.join(HERE, "fixtures", "isbn-ranges.xml")
+    settings = [("isbn.a", "9780306406157"), ("isbn.b", "0306406152"),
+                ("isbn.c", "978-0-306-40615-7"), ("isbn.d", "9780306406158"),
+                ("isbn.e", "9780999999998"), ("isbn.f", 9780306406157)]
+    given = isbnranges.hints(settings, variable=fixture)
+    off = isbnranges.hints(settings, variable="off")
+    unread = isbnranges.hints(settings, variable="/nonexistent/RangeMessage.xml")
+    with open(fixture, "rb") as fh:
+        data = fh.read()
+    calls = []
+
+    def fetcher(path):
+        calls.append(path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return isbnranges.parse(data)
+
+    def failing(path):
+        raise OSError(101, "Network is unreachable")
+    with tempfile.TemporaryDirectory() as folder:
+        cache = os.path.join(folder, "isbn", "RangeMessage.xml")
+        unfetched = isbnranges.hints(settings[:1], variable="", path=cache, fetcher=failing)
+        fetched = isbnranges.hints(settings[:1], variable="", path=cache, fetcher=fetcher)
+        cached = isbnranges.hints(settings[:1], variable="", path=cache, fetcher=failing)
+    return [
+        ("an ISBN-13 and an ISBN-10 written without hyphens given their hyphenated forms",
+         lambda: len(given) == 2
+         and "isbn.a is '9780306406157', which the International ISBN Agency's ranges "
+             "hyphenate 978-0-306-40615-7." in given[0]
+         and "isbn.b is '0306406152', which the International ISBN Agency's ranges "
+             "hyphenate 0-306-40615-2." in given[1]
+         or fail(repr(given))),
+        ("nothing for a hyphenated ISBN, a wrong check digit, an undefined range, or a number",
+         lambda: not any(n.startswith(("isbn.c", "isbn.d", "isbn.e", "isbn.f")) for n in given)),
+        ("nothing, and no error, with the variable off or a message that can't be had",
+         lambda: off == [] and unread == [] and unfetched == []
+         or fail(repr((off, unread, unfetched)))),
+        ("the cache fetched where it's missing, and read after",
+         lambda: len(fetched) == 1 and cached == fetched and calls == [cache]
+         or fail(repr((fetched, cached, calls)))),
+    ]
+
+
 def check_isbn_ranges():
     """lib/isbnranges.py: an ISBN's parts by the ISBN agency's range
     message (the suites' own, its ranges invented), a setting's hyphens
@@ -3167,6 +3219,64 @@ def check_opening_page():
         ("and by its title with the group's number, as a numbered page's <title> has it",
          lambda: read == (["2", "2", "2.1", "2.2"], ["2 Two", "2.1 Key", "2.2 Three"])
          or fail(repr(read))),
+    ]
+
+
+def check_role_tests():
+    """util/make-role-tests.py: two cartridges, each valid against Common
+    Cartridge 1.1, the manifest's and each resource's metadata alike; each
+    page's resource with its roles in the table's order, page A with none;
+    page A linking to every other page's file, each link a file in the
+    cartridge; and the second with page C's file, and only it, in a folder
+    whose name begins with a dot."""
+    import xml.etree.ElementTree as ET
+    tool = load(os.path.join(ROOT, "util", "make-role-tests.py"), "make_role_tests")
+    out = tempfile.mkdtemp(prefix="role-tests-")
+    found = {}
+    try:
+        for name, dot in (("role-test", False), ("role-test-dot", True)):
+            path, _ = tool.build(out, name, dot)
+            folder = os.path.join(out, name)
+            with zipfile.ZipFile(path) as archive:
+                archive.extractall(folder)
+                members = set(archive.namelist())
+            manifest = os.path.join(folder, "imsmanifest.xml")
+            checked = validator.validate_with_schema(manifest)
+            ns = {"cp": "http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1",
+                  "lom": "http://ltsc.ieee.org/xsd/imsccv1p1/LOM/resource"}
+            roles = {}
+            for resource in ET.parse(manifest).getroot().iterfind(".//cp:resource", ns):
+                roles[resource.get("href")] = tuple(
+                    v.text for v in resource.iterfind(".//lom:intendedEndUserRole/lom:value", ns))
+            page_a = open(os.path.join(folder, tool.href_of("A", dot)), encoding="utf-8").read()
+            links = [os.path.normpath(os.path.join(os.path.dirname(tool.href_of("A", dot)), h))
+                     for h in re.findall(r'href="([^"]+)"', page_a)]
+            found[name] = (checked, roles, links, members)
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+    expected = {letter: wanted for letter, wanted, _ in tool.PAGES}
+
+    def ordered(name, dot):
+        roles = found[name][1]
+        return {letter: roles.get(tool.href_of(letter, dot)) for letter in expected}
+    return [
+        ("both cartridges valid against Common Cartridge 1.1, each resource's roles too",
+         lambda: all(f[0] is None or f[0][0] for f in found.values())
+         or fail(repr({n: f[0] for n, f in found.items()}))),
+        ("each page's roles in the table's order, page A with none",
+         lambda: ordered("role-test", False) == expected
+         and ordered("role-test-dot", True) == expected
+         or fail(repr(ordered("role-test", False)))),
+        ("page A links to every other page's file, each in the cartridge",
+         lambda: all(sorted(f[2]) == sorted(tool.href_of(l, n.endswith("dot"))
+                                            for l, _, _ in tool.PAGES if l != "A")
+                     and set(f[2]) <= f[3] for n, f in found.items())
+         or fail(repr({n: f[2] for n, f in found.items()}))),
+        ("the second puts page C's file alone in a dot folder",
+         lambda: [m for m in found["role-test-dot"][3] if "/." in m]
+         == ["role-test/.hidden/page-c.html"]
+         and not any("/." in m for m in found["role-test"][3])
+         or fail(repr(sorted(found["role-test-dot"][3])))),
     ]
 
 
@@ -15448,6 +15558,8 @@ GROUPS = [
     ("lib/sandbox.py, the sandbox a run converts in", check_sandbox),
     ("lib/people.py, the people and organizations a book's settings name", check_people),
     ("lib/identifiers.py, a book's DOI, ISBNs, and address", check_book_identifiers),
+    ("lib/isbnranges.py, an unhyphenated ISBN's hyphenated form, for the author",
+     check_isbn_hints),
     ("lib/isbnranges.py, an ISBN's hyphens by its agency's ranges", check_isbn_ranges),
     ("lib/inputs.py, the inventory of inputs, and a trace read against it", check_inputs),
     ("lib/licenses.py, a book's license and copyright line", check_licenses),
@@ -15465,6 +15577,8 @@ GROUPS = [
     ("lib/bookcontents.py, a page's or group's audience", check_audience),
     ("lib/bookcontents.py, a numbered group's opening page", check_opening_page),
     ("lib/bookcontents.py, an edition for an audience", check_edition),
+    ("util/make-role-tests.py, the cartridges that test what an LMS does with roles",
+     check_role_tests),
     ("lib/editions.py, a book's editions", check_editions),
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
     ("what a file is by its first bytes, and whether its name says so", check_filekinds),

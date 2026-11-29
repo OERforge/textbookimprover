@@ -61,7 +61,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 | `lib/sourcecheck.py` | What a Word or Markdown source says about itself, from Pandoc's unfiltered reading. |
 | `lib/editions.py` | A book's editions (`project.editions`): each one's audience, title, identifier, ISBNs, and DOI, the default edition's the book's own; the edition a target builds, none for one that writes the book's sources again; and the project as an edition's files describe it. |
 | `lib/identifiers.py` | A book's DOI, ISBNs, address, and contact, each checked where it's set (an ISBN's check digit, of 13 digits or 10) and kept in the form a record takes, and a period, in words or an ISO 8601 interval checked. |
-| `lib/isbnranges.py` | Where an ISBN's hyphens go, by the International ISBN Agency's range message, fetched into a cache outside the project and read with no entity declared in it, and the check of the hyphens a setting writes. |
+| `lib/isbnranges.py` | Where an ISBN's hyphens go, by the International ISBN Agency's range message, fetched into a cache outside the project and read with no entity declared in it, the check of the hyphens a setting writes, and the hyphenated form of one written without them, for a note. |
 | `lib/education.py` | What a book's settings say of its use in teaching: a subject, a typical age, and a time required checked, and the classifications and educational category a cartridge's manifest gives them. |
 | `lib/licenses.py` | A book's license by its deed's name and address, where it's a Creative Commons license or CC0, a deed's address in an unpacked book's metadata as its SPDX identifier, the copyright's parts checked and the line made from them, the rights as one statement, and the licenses page by page: an entry's credit, each page's licenses, and what isn't open. |
 | `lib/metastrip.py` | What a picture's file says about its people taken out, at `private` or `bare`, of a JPEG's, a PNG's, a GIF's, and a WebP's EXIF, XMP, IPTC, thumbnails, and comments, losslessly, as files and inside an output's zips and PDFs, an Office or OpenDocument file's own properties about its editors, a copied PDF's document information and XMP, and an included figure's in a PDF the run made, and what went, for the part's report. |
@@ -167,6 +167,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 | `fix-empty-paragraphs.py` | Removes the empty paragraph elements LaTeX's tagging leaves in a PDF made some other way. |
 | `slim-corpus.py` | A copy of a Word corpus with each file's document part alone, for the census. |
 | `make-import-tests.py` | Three cartridges differing in one way each, to see what an LMS does on re-import. |
+| `make-role-tests.py` | Two cartridges whose pages carry each set of roles, to see which an LMS hides from learners and which a learner can open from a link. |
 
 **`tests/`** holds the test suites, the small books and decks they convert, and `run-all.sh`, which runs them all. See [Testing](testing.md).
 

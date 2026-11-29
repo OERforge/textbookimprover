@@ -1101,7 +1101,7 @@ def case_audience_editions(work):
         print("  skip  lualatex not installed; a PDF edition isn't checked")
     instructors = ("    instructors:\n      audience: instructors\n"
                    "      title: Instructor's Edition\n"
-                   "      isbn: {epub: 978-1-56619-909-4}\n")
+                   "      isbn: {epub: 978-1-5661-9909-4}\n")
     write("packaging.yaml", "targets:\n  cartridge:\n    format: common-cartridge\n"
           "    includes: [site]\n")
     one = ("# One\n\nSee [the answers](answers.md).\n\n"
@@ -1164,7 +1164,7 @@ def case_audience_editions(work):
         identifier = root.get("identifier")
         resources = sorted(r.get("identifier") for r in root.iterfind(".//cp:resource", ns))
         items = [t.text for t in root.iterfind(".//cp:organization//cp:title", ns)]
-    project("    default: {isbn: {epub: 978-1-56619-909-4}}\n" + instructors)
+    project("    default: {isbn: {epub: 978-1-5661-9909-4}}\n" + instructors)
     stopped, stopped_said = build("  bad:\n    format: html\n    edition: teachers\n"
                                   "  copy:\n    format: markdown\n    edition: instructors\n")
     project(instructors)
@@ -2884,17 +2884,21 @@ def case_isbn_hyphens(work):
     """An ISBN's hyphens checked against the ISBN agency's ranges before
     anything is converted, by the suites' own range message: hyphens
     elsewhere stop the run, saying where they go; a message that can't be
-    read is a warning, and the run goes on; and an ISBN without hyphens
-    needs none."""
+    read is a warning, and the run goes on; an ISBN without hyphens
+    needs none, and is shown as written, the run noting the form the
+    ranges hyphenate it in; and an edition's ISBNs checked as the book's
+    are."""
     def write(name, text):
         path = os.path.join(work, name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
 
-    def run(isbn, ranges=RANGES):
+    def run(isbn, ranges=RANGES, edition=""):
         write("project.yaml", "project:\n  identifier: org.example.isbn\n  title: Hyphens\n"
-              f"  isbn: {{epub: '{isbn}', paperback: 0-306-40615-2}}\n")
+              f"  isbn: {{epub: '{isbn}', paperback: 0-306-40615-2}}\n"
+              + (f"  editions:\n    teach: {{audience: instructors, isbn: {{epub: '{edition}'}}}}\n"
+                 if edition else ""))
         return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
                                "--check-only"], cwd=work, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL,
@@ -2905,6 +2909,8 @@ def case_isbn_hyphens(work):
             run("978-0-306-40615-7"), run("978-03-06-40615-7"),
             run("978-0-306-40615-7", ranges=os.path.join(work, "none.xml")),
             run("9780306406157", ranges=os.path.join(work, "none.xml"))))
+    noted, edition = ((done, done.stdout + done.stderr) for done in (
+        run("9780306406157"), run("978-0-306-40615-7", edition="978-14-02894-62-6")))
     return [
         ("hyphens where the ranges put them pass, without a word of them",
          lambda: right[0].returncode == 0 and "ISBN Agency" not in right[1] or fail(right[1])),
@@ -2920,6 +2926,17 @@ def case_isbn_hyphens(work):
         ("an ISBN without hyphens beside one with them, the one with them alone named",
          lambda: bare[0].returncode == 0 and "of project.isbn.paperback weren't" in bare[1]
          or fail(bare[1])),
+        ("an ISBN without hyphens noted with the form the ranges hyphenate it in, the run "
+         "going on",
+         lambda: noted[0].returncode == 0
+         and "NOTE: project.isbn.epub is '9780306406157', which the International ISBN "
+             "Agency's ranges hyphenate 978-0-306-40615-7." in noted[1]
+         and "NOTE: project.isbn.paperback" not in noted[1]
+         or fail(noted[1])),
+        ("an edition's ISBN checked as the book's are",
+         lambda: edition[0].returncode != 0
+         and "ERROR: project.editions.teach.isbn.epub" in edition[1]
+         or fail(edition[1])),
     ]
 
 

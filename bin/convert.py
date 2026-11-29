@@ -1088,7 +1088,9 @@ def isbn_hyphens(base):
     read from its cache or fetched (lib/isbnranges.py): a warning said for
     each that can't be checked, and the run stopped for each whose hyphens
     are elsewhere. A setting that isn't an ISBN is the settings check's to
-    report."""
+    report. An ISBN written without hyphens is shown as written, and the
+    run says how the agency's ranges hyphenate it, for the author to
+    write in. An edition's ISBNs are checked as the book's are."""
     import yaml
     found = []
     # project.yaml's, and those of a project: block in conversion.yaml.
@@ -1099,13 +1101,22 @@ def isbn_hyphens(base):
         except (OSError, yaml.YAMLError):
             continue
         project = data.get("project") if isinstance(data, dict) else None
-        given = project.get("isbn") if isinstance(project, dict) else None
-        if isinstance(given, dict):
-            found += [(f"project.isbn.{key}", value) for key, value in given.items()
-                      if (f"project.isbn.{key}", value) not in found]
+        if not isinstance(project, dict):
+            continue
+        blocks = [("project.isbn", project.get("isbn"))]
+        if isinstance(project.get("editions"), dict):
+            blocks += [(f"project.editions.{name}.isbn", block.get("isbn"))
+                       for name, block in project["editions"].items()
+                       if isinstance(block, dict)]
+        for where, given in blocks:
+            if isinstance(given, dict):
+                found += [(f"{where}.{key}", value) for key, value in given.items()
+                          if (f"{where}.{key}", value) not in found]
     errors, warnings = isbnranges.check(found)
     for line in warnings:
         say(f"WARNING: {line}")
+    for line in isbnranges.hints(found):
+        say(f"NOTE: {line}")
     if errors:
         for line in errors:
             say(f"ERROR: {line}")
