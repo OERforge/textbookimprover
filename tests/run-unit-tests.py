@@ -2766,8 +2766,11 @@ def check_sandbox():
     writes output/ alone, and can't read a file elsewhere, reach a port on
     this machine, or see a variable the run didn't keep; what's shown is
     never the whole file system, the home folder, or a folder holding it,
-    nor a folder of the path on another drive; and a run that says it's
+    nor a folder holding the temporary folder TMPDIR named, a tool's
+    install shown by its bin/ folder then, nor a folder of the path on
+    another drive; and a run that says it's
     inside when it isn't is refused."""
+    import projectpaths
     import sandbox
     work = scratch("sandbox-")
     base = os.path.join(work, "project")
@@ -2965,6 +2968,32 @@ def check_sandbox():
     finally:
         os.environ["PATH"] = saved_path
 
+    # A tool installed with its temporary folder inside, reached through a
+    # link on the path (/opt/setups/bin314/python to /opt/setups/bin/,
+    # TMPDIR /opt/setups/tmp): the bin/ folder shown, not the install, and
+    # the install, named, left out, said why.
+    install = os.path.realpath(os.path.join(shown_dir, "setups"))
+    for folder in ("bin", "bin314", "tmp"):
+        os.makedirs(os.path.join(install, folder), exist_ok=True)
+    with open(os.path.join(install, "bin", "tool"), "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\n")
+    os.chmod(os.path.join(install, "bin", "tool"), 0o755)
+    if not os.path.lexists(os.path.join(install, "bin314", "tool")):
+        os.symlink(os.path.join(install, "bin", "tool"), os.path.join(install, "bin314", "tool"))
+    saved = {k: os.environ.get(k) for k in ("PATH", projectpaths.PERSON_TMPDIR)}
+    os.environ["PATH"] = os.pathsep.join([os.path.join(install, "bin314"), "/usr/bin"])
+    os.environ[projectpaths.PERSON_TMPDIR] = os.path.join(install, "tmp")
+    try:
+        tmp_programs = sandbox.program_folders([])
+        tmp_paths, tmp_left = sandbox.shown(base, {"PATH": os.environ["PATH"]}, also=[install])
+        tmp_why = sandbox.left_why(install)
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
     def each(kind):
         code, found, wrote = results[kind]
         return code == 0 and found["outside"] != "yes" and found["shown"] == "yes" \
@@ -2985,6 +3014,12 @@ def check_sandbox():
          "it, each left out said so",
          lambda: not {os.sep, home, os.path.dirname(home)} & set(paths)
          and {os.sep, home, os.path.dirname(home)} <= set(left) or fail(f"{paths} {left}")),
+        ("nor a folder holding the temporary folder TMPDIR named, a tool's install shown by "
+         "its bin/ folder alone",
+         lambda: os.path.join(install, "bin") in tmp_programs and install not in tmp_programs
+         and install not in tmp_paths and install in tmp_left
+         and os.path.join(install, "bin") in tmp_paths and "temporary folder" in tmp_why
+         or fail(repr((tmp_programs, tmp_paths, tmp_left, tmp_why)))),
         ("a run that says it's in a sandbox it isn't in is refused",
          lambda: "says the run is inside bwrap, and it isn't" in claimed or fail(claimed)),
         ("under Landlock, a program can't run what it wrote, and in a folder of sockets "

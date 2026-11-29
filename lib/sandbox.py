@@ -277,7 +277,11 @@ def program_folders(mounts=None):
     leads to, outside /usr: a tool installed in the home folder or /opt,
     reached through a link in ~/.local/bin. A folder on another drive
     (on_other_drive) isn't one, and isn't looked into, which under WSL
-    would read Windows' folders over its slow file system on every run."""
+    would read Windows' folders over its slow file system on every run.
+    A program in a bin/ folder is shown with the install around it, but
+    for one that holds a temporary folder (projectpaths'
+    shared_temporary_folders), whose bin/ alone is shown then."""
+    temporary = projectpaths.shared_temporary_folders()
     found = []
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         if not folder or not os.path.isabs(folder) or on_other_drive(folder, mounts) \
@@ -300,9 +304,9 @@ def program_folders(mounts=None):
                     or not os.path.exists(target):
                 continue
             parent = os.path.dirname(target)
-            # A program in a bin/ folder is shown with the install around it.
-            found.append(os.path.dirname(parent) if os.path.basename(parent) == "bin"
-                         else parent)
+            install = os.path.dirname(parent)
+            found.append(install if os.path.basename(parent) == "bin" and not any(
+                _under(t, install) for t in temporary) else parent)
     return found
 
 
@@ -384,8 +388,12 @@ def shown(base, environment, also=(), home=None):
     tools the environment names, the fonts' cache, the person's fonts, and
     also (--allow-read's folders, --sandbox-read's paths). None is the root,
     the home folder, or a folder holding it, whose binding would undo the
-    empty home folder; such a one is left out, said in the second list."""
+    empty home folder, or a temporary folder others write in or one
+    holding it (projectpaths' shared_temporary_folders), whose binding
+    would show what they left; such a one is left out, said in the second
+    list (left_why)."""
     home = os.path.realpath(home or os.path.expanduser("~"))
+    temporary = projectpaths.shared_temporary_folders()
     root = os.path.realpath(projectpaths.of(base).top())
     wanted = [OWN] + python_folders() + program_folders() + tex_folders() \
         + named_folders(environment) + home_shown(home) + ["/var/cache/fontconfig"] \
@@ -395,7 +403,7 @@ def shown(base, environment, also=(), home=None):
         if not os.path.exists(path) or _under(path, "/usr") or _under(path, "/etc") \
                 or _under(path, root) or _under(path, "/proc") or _under(path, "/dev"):
             continue
-        if path == os.sep or _under(home, path):
+        if path == os.sep or _under(home, path) or any(_under(t, path) for t in temporary):
             left.append(path)
             continue
         if path not in paths:
@@ -403,6 +411,18 @@ def shown(base, environment, also=(), home=None):
     # A folder inside another shown one needs no binding of its own.
     paths = [p for p in paths if not any(q != p and _under(p, q) for q in paths)]
     return sorted(paths), sorted(set(left))
+
+
+def left_why(path, home=None):
+    """Why shown left path out, in words."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    if path == os.sep:
+        return "it's the whole file system"
+    if _under(home, path):
+        return "it's your home folder, or holds it"
+    held = [t for t in projectpaths.shared_temporary_folders() if _under(t, path)]
+    return f"it's a temporary folder others write in, or holds one ({held[0]})" if held \
+        else "it isn't one the sandbox shows"
 
 
 # -- the environment ----------------------------------------------------------

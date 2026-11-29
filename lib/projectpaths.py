@@ -1166,6 +1166,25 @@ def clean_output(folder, nothing="Nothing was converted."):
 # tempfile's own names and arguments, so that where they go is decided in
 # one place.
 
+# The temporary folder TMPDIR named before use_tmp named the run's own.
+PERSON_TMPDIR = "TEXTBOOKIMPROVER_PERSON_TMPDIR"
+
+
+def shared_temporary_folders():
+    """The temporary folders other programs and the machine's other users
+    write in: the one TMPDIR named before a run named its own, /tmp, and
+    /var/tmp, by their real paths, those there. The sandbox shows none,
+    nor a folder holding one, where what another program left could be
+    read."""
+    named = os.environ.get(PERSON_TMPDIR, os.environ.get("TMPDIR", ""))
+    found = []
+    for folder in ([named] if named and os.path.isabs(named) else []) + ["/tmp", "/var/tmp"]:
+        real = os.path.realpath(folder)
+        if os.path.isdir(real) and real not in found:
+            found.append(real)
+    return found
+
+
 def use_tmp(folder, empty=True):
     """Keep this run's temporary files in the project, in
     output/work/tmp/: emptied when a run starts (not for a run of
@@ -1187,6 +1206,10 @@ def use_tmp(folder, empty=True):
     if empty and os.path.isdir(path):
         shutil.rmtree(path)           # never through a link: rmtree follows none
     os.makedirs(path, exist_ok=True)
+    # The person's own, before the first run of a project's set it, for
+    # the sandbox to keep out (shared_temporary_folders).
+    if PERSON_TMPDIR not in os.environ:
+        os.environ[PERSON_TMPDIR] = os.environ.get("TMPDIR", "")
     os.environ["TMPDIR"] = path
     tempfile.tempdir = None           # asked again, now that TMPDIR is set
     return path

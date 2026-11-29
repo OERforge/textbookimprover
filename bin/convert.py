@@ -4709,8 +4709,7 @@ def enter_sandbox(base, args, before=None):
     inside = sandbox.environment(base, kind, SANDBOX_ENV)
     paths, left = sandbox.shown(base, inside, also=texreads.ALLOWED + SANDBOX_READ)
     for path in left:
-        say(f"NOTE: {path} isn't shown inside the sandbox: it's the whole file system, your "
-            "home folder, or holds it.")
+        say(f"NOTE: {path} isn't shown inside the sandbox: {sandbox.left_why(path)}.")
     command = [sys.executable, os.path.abspath(__file__), "--part", PART, "--locked"] \
         + without_dir(sys.argv[1:])
     # LibreOffice, saving a deck in another format, makes its socket in
