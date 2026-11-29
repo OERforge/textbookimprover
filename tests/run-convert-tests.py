@@ -9688,6 +9688,71 @@ def case_html_images(work):
     ]
 
 
+def case_frame_schemes(work):
+    """A frame's address is read as a browser reads it: a tab or a line
+    break in its scheme (java&#9;script:), which a browser takes out, and
+    capitals, don't make it an address with no scheme, so a page writes no
+    such frame, only its title. A Word file, where a frame is a link to
+    what it shows, writes a script's as the link's text, each frame
+    counted in fidelity.csv, and so does an EPUB; an https: frame is kept
+    in each."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    frames = [("java&#9;script:go()", "Tabbed"), ("java&#10;script:go()", "Broken"),
+              ("JavaScript:go()", "Capitals"), ("https://example.org/v", "Kept")]
+    with open(place(work, "p.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html><html lang="en"><head><title>P</title></head><body><h1>P</h1>'
+                 + "".join(f'<p><iframe src="{src}" title="{title}"></iframe></p>'
+                           for src, title in frames)
+                 + '</body></html>')
+    with open(place(work, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  word:\n    format: docx\n"
+                 "  book:\n    format: epub3\n")
+    run = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                   "--quiet"], cwd=work, capture_output=True, text=True,
+                  stdin=subprocess.DEVNULL)
+    page = read(work, "html", "p.html") if exists(work, "html", "p.html") else ""
+    written = re.findall(r"<iframe[^>]*>", page)
+    epub = ""
+    epubs = [os.path.join(d, n) for d, _, ns in os.walk(place(work, "book")) for n in ns
+             if n.endswith(".epub")] if exists(work, "book") else []
+    for path in epubs:
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                if name.endswith(".xhtml"):
+                    epub += archive.read(name).decode("utf-8")
+    word = ""
+    found = [os.path.join(d, n) for d, _, ns in os.walk(place(work, "word")) for n in ns
+             if n.endswith(".docx")] if exists(work, "word") else []
+    for path in found:
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                if name.endswith((".xml", ".rels")):
+                    word += archive.read(name).decode("utf-8")
+    report = read(work, "fidelity.csv") if exists(work, "fidelity.csv") else ""
+    scripted = r"(?i)java(\s|&#x?0*(9|a|10);)*script:"
+    return [
+        ("a page writes only the https: frame, the others their titles",
+         lambda: len(written) == 1 and 'src="https://example.org/v"' in written[0]
+         and all(title in page for _, title in frames)
+         and not re.search(scripted, page)
+         or fail(run.stderr[-2000:] + "\n" + "\n".join(written))),
+        ("a Word file has no link to a script, the frames' titles kept, the https: one "
+         "a link, and fidelity.csv counts each frame",
+         lambda: found and not re.search(scripted, word)
+         and "https://example.org/v" in word
+         and all(title in word for _, title in frames)
+         and all(f"word,p,frame,{title}" in report for _, title in frames)
+         or fail(report)),
+        ("and so has an EPUB",
+         lambda: epubs and not re.search(scripted, epub) and "https://example.org/v" in epub
+         and all(title in epub for _, title in frames)
+         or fail(run.stderr[-1500:])),
+    ]
+
+
 def case_asciidoc_markdown(work):
     """An AsciiDoc chapter written as Markdown reads back as the same page."""
     os.makedirs(work)
@@ -15971,6 +16036,7 @@ CASES = [
     ("lists in quotations through Word", case_quoted_lists),
     ("ids with spaces in HTML sources", case_html_ids),
     ("decorative images and frame sizes in HTML sources", case_html_images),
+    ("a frame's scheme read as a browser reads it", case_frame_schemes),
     ("AsciiDoc to Markdown and back", case_asciidoc_markdown),
     ("an AsciiDoc target", case_asciidoc_target),
     ("a page title that is also a heading", case_title_id),

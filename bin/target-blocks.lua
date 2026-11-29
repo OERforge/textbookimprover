@@ -365,10 +365,39 @@ local function frame_attribute(name)
     and lower ~= 'srcdoc'
 end
 
+-- An address's scheme as a browser reads it, lowercased, or nil, and the
+-- address so read: the URL standard takes out every tab and line break,
+-- and any control character or space at the start, before it reads the
+-- scheme, so "java\tscript:" is javascript:. A DEL at the start, which it
+-- keeps, is taken out too, reading more addresses as having a scheme.
+local function scheme_of(address)
+  local text = (address or ''):gsub('[\t\n\r]', ''):gsub('^[%c ]+', ''):lower()
+  return text:match('^([%a][%w+.-]*):'), text
+end
+
 local function frame_address(src)
-  local scheme = (src or ''):match('^%s*([%a][%w+.-]*):')
+  local scheme = scheme_of(src)
   return src ~= nil and src:match('%S') ~= nil
-    and (scheme == nil or scheme:lower() == 'https')
+    and (scheme == nil or scheme == 'https')
+end
+
+-- Whether an address runs a script (javascript:, vbscript:, livescript:)
+-- or is a page or a drawing made of its own text (data: as HTML, XHTML,
+-- or SVG), the schemes lib/activecontent.py reports: a frame's so
+-- addressed is its link's text in a Word file and an EPUB, as in a page.
+local SCRIPT_SCHEMES = { javascript = true, vbscript = true, livescript = true }
+local SCRIPT_DATA = { 'text/html', 'application/xhtml', 'image/svg+xml' }
+
+local function script_address(address)
+  local scheme, text = scheme_of(address)
+  if scheme == nil then return false end
+  if SCRIPT_SCHEMES[scheme] then return true end
+  if scheme ~= 'data' then return false end
+  local kind = text:match('^data:%s*([^;,]*)') or ''
+  for _, one in ipairs(SCRIPT_DATA) do
+    if kind:sub(1, #one) == one then return true end
+  end
+  return false
 end
 
 local function embed(el, block)
@@ -376,7 +405,9 @@ local function embed(el, block)
   if FORMAT:match('markdown') or FORMAT:match('asciidoc') then return nil end
   if not FORMAT:match('html') or FORMAT:match('epub') then
     lost('frame', el.attributes['title'] or el.attributes['src'] or '')
-    return el.content
+    return el.content:walk({ Link = function(link)
+      if script_address(link.target) then return link.content end
+    end })
   end
   if not frame_address(el.attributes['src']) then
     lost('frame', el.attributes['title'] or '')
