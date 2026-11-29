@@ -3517,7 +3517,8 @@ def check_colophon():
     its place and words (the version after the title, the people by their roles, ORCID and ROR links, a
     role's term plural for two, the series, the copyright line and the
     license by name and deed, except where otherwise noted, the ISBNs, the
-    DOI, the address, the contact, the funders, and the credit to give);
+    DOI, the address, the contact, the funders, and the credit to give,
+    with the version and the adapters);
     CC0 dedicated and no credit asked, another license as given; the
     production statement, its commit short, with changes said, none left
     out, its day as ISO 8601 writes it, in its own div; an ISBN shown as
@@ -3595,9 +3596,9 @@ def check_colophon():
         "To report a mistake, write to [fix@example.edu](mailto:fix@example.edu).",
         "Funded by NSF (award 123 Open) and Arnold.",
         "To reuse this book, credit it as: [*Principles <b>& Co*]"
-        "(https://example.org/book) by "
-        "[Ann Lee](https://orcid.org/0000-0002-1825-0097), Bo Chen, and Cy Dee, licensed "
-        "under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).",
+        "(https://example.org/book), version 1.2, by "
+        "[Ann Lee](https://orcid.org/0000-0002-1825-0097), Bo Chen, and Cy Dee, adapted by "
+        "Rob Szarka, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).",
         "<oer-colophon|>Made with [TextbookImprover](https://github.com/OERforge/"
         "textbookimprover) 0.11 (commit c9dff55) and Pandoc 3.14 on 2025-11-26.</>"]
     entries = []
@@ -3635,7 +3636,8 @@ def check_colophon():
          + "\n\\OERColophonSet</>" or fail(repr(pdf[-1]))),
         ("the credit's title linked to the book's own address, or its DOI's without one",
          lambda: doi_only.startswith("To reuse this book, credit it as: [*Principles <b>& Co*]"
-                                     "(https://doi.org/10.5281/zenodo.1234567) by ")
+                                     "(https://doi.org/10.5281/zenodo.1234567), version 1.2, "
+                                     "by ")
          or fail(doi_only)),
         ("CC0 dedicated, no credit asked; with changes said; marked English in Spanish",
          lambda: cc0 == ["<|lang=en>*Book*\nBy A.\nDedicated to the public domain under "
@@ -3672,6 +3674,134 @@ def check_colophon():
         ("compare-output.py counts a colophon's words apart, the rest as before",
          lambda: signed["word_count"] == 4 and signed["colophon_word_count"] == 5
          and signed["table_count"] == 1 or fail(repr(signed))),
+    ]
+
+
+def check_title_page_and_verso():
+    """lib/colophon.py's three pages, each holding what the others placed
+    leave to it (a title page the title's lines, a verso the rights, a
+    colophon the production statement, the verso or the colophon taking
+    what isn't placed, a colophon a target turns off keeping its own); a
+    title page's heading the book's title and its lines one each, an
+    edition's title among them; the verso naming an edition other than the
+    default and who it's for, and the default only when it has a title or
+    another audience; the entries typed titlepage and copyright-page, front
+    matter, named and titled as asked; Pandoc's title page left out where
+    one is placed, whatever title_page says; and what the pages say of an
+    edition, the default's too, kept out of the project's view, which a
+    settings sample is written from."""
+    import bookassembly
+    import bookcontents
+    import colophon
+    import editions
+
+    def text(node):
+        if isinstance(node, list):
+            return "".join(text(n) for n in node)
+        if not isinstance(node, dict):
+            return ""
+        kind = node.get("t")
+        if kind == "Str":
+            return node["c"]
+        if kind == "Space":
+            return " "
+        if kind in ("Emph", "Para", "Plain"):
+            return ("*" if kind == "Emph" else "") + text(node["c"]) + (
+                "*" if kind == "Emph" else "")
+        if kind == "Link":
+            return text(node["c"][1])
+        if kind == "Div":
+            return "<" + " ".join(node["c"][0][1]) + ">" + " | ".join(
+                text(b) for b in node["c"][1]) + "</>"
+        return ""
+    project = {"title": "Economics", "subtitle": "A Primer", "version": "1.2",
+               "authors": ["Ann Lee"], "adapters": ["Pat Adapter"], "publisher": "Example",
+               "copyright": "© 2026 Ann Lee", "license": "CC-BY-4.0", "language": "en"}
+    teach = {"name": "instructors", "title": "Instructor's Edition",
+             "audience": ("instructors",), "default": False}
+    software = {"version": "0.11", "commit": "none"}
+
+    def page(kind, placed):
+        return [text(b) for b in colophon.page(kind, project, software, (3, 14), 0,
+                                               placed=placed, edition=teach)]
+    every = {"title", "verso", "colophon"}
+    combos = {tuple(sorted(placed)): {kind: colophon.parts(kind, placed) for kind in placed}
+              for placed in ({"colophon"}, {"verso"}, {"title"}, {"title", "verso"},
+                             {"title", "colophon"}, {"verso", "colophon"}, every)}
+    made = "<oer-colophon>Made with TextbookImprover 0.11 and Pandoc 3.14 on 1970-01-01.</>"
+    rights = ["Instructor's Edition, for instructors.",
+              "© 2026 Ann Lee. Licensed under Creative Commons Attribution 4.0 International.",
+              "To reuse this book, credit it as: *Economics*, version 1.2, by Ann Lee, adapted "
+              "by Pat Adapter, licensed under CC BY 4.0."]
+    lines = ["By Ann Lee.", "Adapted by Pat Adapter.", "Published by Example."]
+    default = {"name": "default", "title": "", "audience": ("learners",), "default": True}
+    entries = []
+    tree = bookcontents.walk_contents(
+        [{"generate": "title"}, {"generate": "verso"},
+         {"generate": "verso", "name": "rights", "title": "Rights"}], set(), set(), entries)
+    shown = bookcontents.walk_contents([{"generate": "title"}, {"page": "one"}], {"one"},
+                                       set(), [])
+    assembly = bookassembly.Assembly(".", [], shown)
+    edition = editions.edition_from({"identifier": "b", "editions": {"default": {
+        "title": "Student Edition"}}}, "")
+    return [
+        ("each part on the first page placed that holds it",
+         lambda: combos == {
+             ("colophon",): {"colophon": ("title", "rights", "production")},
+             ("verso",): {"verso": ("title", "rights", "production")},
+             ("title",): {"title": ("title",)},
+             ("title", "verso"): {"title": ("title",), "verso": ("rights", "production")},
+             ("colophon", "title"): {"title": ("title",), "colophon": ("rights", "production")},
+             ("colophon", "verso"): {"verso": ("title", "rights"), "colophon": ("production",)},
+             ("colophon", "title", "verso"): {"title": ("title",), "verso": ("rights",),
+                                              "colophon": ("production",)}}
+         or fail(repr(combos))),
+        ("a title page's lines one each after its heading, the book's title, the edition's "
+         "title among them",
+         lambda: page("title", every) == ["<oer-title-page>A Primer | Version 1.2 | "
+                                          "Instructor's Edition | " + " | ".join(lines) + "</>"]
+         and colophon.heading("title", project, "Title Page") == "Economics"
+         and colophon.heading("verso", project, "Copyright") == "Copyright"
+         or fail(repr(page("title", every)))),
+        ("a verso beside a title page and a colophon: the edition and the rights alone",
+         lambda: page("verso", every) == rights or fail(repr(page("verso", every)))),
+        ("a verso alone: the title's lines, the rights, and the production statement",
+         lambda: page("verso", {"verso"}) == ["*Economics: A Primer*, version 1.2"] + lines
+         + rights + [made] or fail(repr(page("verso", {"verso"})))),
+        ("a colophon beside a verso: the production statement alone, and a verso beside a "
+         "colophon turned off doesn't take it",
+         lambda: page("colophon", {"verso", "colophon"}) == [made]
+         and made not in page("verso", {"title", "verso", "colophon"})
+         or fail(repr(page("colophon", {"verso", "colophon"})))),
+        ("the default edition named only with a title or another audience; another's audience "
+         "alone where it has no title",
+         lambda: colophon.edition_line(default) is None
+         and colophon.edition_line(None) is None
+         and text(colophon.edition_line(dict(default, title="Student Edition")))
+         == "Student Edition, for learners."
+         and text(colophon.edition_line(dict(teach, title="", audience=(
+             "learners", "instructors")))) == "This edition is for learners and instructors."
+         or fail(repr(colophon.edition_line(default)))),
+        ("the entries typed titlepage and copyright-page, front matter, named and titled as "
+         "asked",
+         lambda: not entries and [(e[1], e[2], e.type, bookcontents.role_of(e)) for e in tree]
+         == [("title-page", "Title Page", "titlepage", "front"),
+             ("verso", "Copyright", "copyright-page", "front"),
+             ("rights", "Rights", "copyright-page", "front")]
+         and bookcontents.generated_kinds(tree) == {"title", "verso"}
+         or fail(repr((entries, tree)))),
+        ("Pandoc's title page left out where contents places one, whatever title_page says",
+         lambda: not bookassembly.wants_title_page("on", shown, assembly)
+         and not bookassembly.wants_title_page("auto", shown, assembly)
+         and bookassembly.wants_title_page("on", shown[1:], assembly) or fail("kept")),
+        ("what a title page and a verso say of an edition, the default's too, kept out of "
+         "the project's view",
+         lambda: editions.shown(edition) == {
+             "name": "default", "title": "Student Edition", "audience": ("learners",),
+             "default": True}
+         and editions.shown(None) is None
+         and editions.view({"title": "B"}, edition) == {"title": "B"}
+         or fail(repr(editions.shown(edition)))),
     ]
 
 
@@ -15581,6 +15711,7 @@ GROUPS = [
      check_role_tests),
     ("lib/editions.py, a book's editions", check_editions),
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
+    ("lib/colophon.py's title page and verso", check_title_page_and_verso),
     ("what a file is by its first bytes, and whether its name says so", check_filekinds),
     ("a key the book alone sets, in a section a target sets too", check_book_level_keys),
     ("what a page names by URL", check_named_by_url),

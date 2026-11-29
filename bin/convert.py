@@ -116,7 +116,7 @@ try:
                               expand_split_sources, contents_from_tree, opener_types,
                               flatten_pages, leave_out, passage_problems, edition_of,
                               edition_notes, edition_link_note, links_to, passage_wants,
-                              page_audiences)
+                              page_audiences, generated_kinds)
     import editions
     from names import safe_path, safe_stem, is_safe, output_path, by_url
     import sidecars
@@ -7579,21 +7579,29 @@ def deck_presentations(target, stems, base, language):
     return written
 
 
-def colophon_documents(target, pages, work, project):
-    """[(file stem, intermediate)] for the colophons contents places, as a
-    docx target writes them: each a file of its own, whatever merge says,
-    since it's no page of the book's (lib/colophon.py)."""
+def colophon_documents(target, pages, work, project, withheld=()):
+    """[(file stem, intermediate)] for the title page, the verso, and the
+    colophon contents places, as a docx target writes them: each a file of
+    its own, whatever merge says, since it's no page of the book's
+    (lib/colophon.py). withheld: the kinds the target leaves out (its
+    colophon: off), whose parts stay theirs."""
     import colophon
     tree, _titles, api, _problems, _expanded = unsaid_tree(project, pages)
+    placed = generated_kinds(tree) & set(colophon.KINDS)
+    if not placed - set(withheld):
+        return []
+    made = colophon.this_run()
     out = []
     for entry in generated_pages(tree):
-        if entry.generate != "colophon":
+        if entry.generate not in placed - set(withheld):
             continue
         _kind, name, title = entry
         doc = {"pandoc-api-version": api,
-               "meta": {"title": {"t": "MetaString", "c": title},
+               "meta": {"title": {"t": "MetaString",
+                                  "c": colophon.heading(entry.generate, project, title)},
                         "lang": {"t": "MetaString", "c": project["language"]}},
-               "blocks": colophon.blocks(project, *colophon.this_run())}
+               "blocks": colophon.page(entry.generate, project, *made, placed=placed,
+                                       edition=editions.shown(getattr(target, "edition", None)))}
         source = os.path.join(work, f"{target.name}-generated-{name}.json")
         with open(source, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
@@ -7659,8 +7667,9 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
     written = []
     asciidoc = target.format == "asciidoc"
     word = target.format == "docx"
-    if word and str(target["colophon"]) != "off":
-        jobs += colophon_documents(target, pages, work, project)
+    if word:
+        jobs += colophon_documents(target, pages, work, project, withheld={"colophon"} if str(
+            target["colophon"]) == "off" else ())
     added = {"compat": 0, "tooltips": 0, "decorative": 0, "first_columns": 0}
     # The footer setting on every page (pagefooter): a Word file's own
     # footer, its words; the end of a Markdown or AsciiDoc file's text,
@@ -8444,24 +8453,33 @@ def generated_pages(tree):
 
 
 def write_generated(target, tree, titles, api, base, work, fragments,
-                    language, env, others=None, project=None):
+                    language, env, others=None, project=None, withheld=()):
     """The pages contents asks the run to write: a contents page, as a
     nested list of links, numbered when the book is, an entry's link in
     the language of its title where others (other_languages) gives one
-    other than the book's; and a colophon, the book's credits and how
-    this copy was made (lib/colophon.py)."""
+    other than the book's; and a title page, a verso, and a colophon, the
+    book's credits and how this copy was made, each with what the others
+    leave to it (lib/colophon.py). A title page's heading is the book's
+    title; its entry in the menu and the contents is its own. withheld:
+    the kinds the target leaves out (its colophon: off), whose parts stay
+    theirs."""
     import colophon
     written = []
+    placed = (generated_kinds(tree) & set(colophon.KINDS)) | set(withheld)
+    made = colophon.this_run() if generated_kinds(tree) & set(colophon.KINDS) else None
     for entry in generated_pages(tree):
         kind, name, title = entry
+        heading = title
         if entry.generate == "toc":
             body = toc_blocks(tree, titles, lambda s: s + ".html", others)
-        elif entry.generate == "colophon":
-            body = colophon.blocks(project or {}, *colophon.this_run())
+        elif entry.generate in colophon.KINDS:
+            body = colophon.page(entry.generate, project or {}, *made, placed=placed,
+                                 edition=editions.shown(getattr(target, "edition", None)))
+            heading = colophon.heading(entry.generate, project or {}, title)
         else:
             continue
         doc = {"pandoc-api-version": api,
-               "meta": {"title": {"t": "MetaString", "c": title}},
+               "meta": {"title": {"t": "MetaString", "c": heading}},
                "blocks": body}
         source = os.path.join(work, f"{target.name}-{name}.json")
         with open(source, "w", encoding="utf-8") as fh:
@@ -9761,7 +9779,9 @@ def main():
                 tree, titles, api = book_tree(
                     project, pages_by_dir[target.pages_dir],
                     numbering_for(target, project), target_audience(target))
+                withheld = set()
                 if str(target["colophon"]) == "off":
+                    withheld = generated_kinds(tree) & {"colophon"}
                     tree = leave_out(tree, "colophon")
                 if numbering_for(target, project):
                     number_page_headings(target, tree, titles, page_formula_texts(
@@ -9769,7 +9789,7 @@ def main():
                 others = other_languages(pages_by_dir[target.pages_dir], language)
                 written[target.name] += write_generated(
                     target, tree, titles, api, base, work,
-                    fragments[target.name], language, tenv, others, project)
+                    fragments[target.name], language, tenv, others, project, withheld)
                 for path in arrange_notes(target, rendered, base, work,
                                           fragments[target.name], language,
                                           tenv, tree, titles, others):

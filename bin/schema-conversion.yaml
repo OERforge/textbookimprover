@@ -287,7 +287,9 @@ keys:
       top-level heading, or has something before its title heading (a
       byline, a subtitle); none for a document whose one top-level heading
       is its title, which then appears once, as that heading, and in the
-      file's metadata.
+      file's metadata. A title page the book's contents places
+      (generate: title) takes the place of this one whatever the setting
+      says.
 
   bookmarks:
     type: enum

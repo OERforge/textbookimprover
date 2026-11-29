@@ -316,7 +316,8 @@ local PAGE_TYPE_CLASSES = {
 -- The epub:type values build-epub.py knows a section by (PAGE_TYPES), the
 -- classes above and those an author would only mean as the type.
 local PAGE_TYPE_VALUES = {
-  ['copyright-page'] = true, introduction = true, part = true, chapter = true,
+  ['copyright-page'] = true, titlepage = true, introduction = true, part = true,
+  chapter = true,
   conclusion = true, epilogue = true, afterword = true, appendix = true,
 }
 for class in pairs(PAGE_TYPE_CLASSES) do PAGE_TYPE_VALUES[class] = true end

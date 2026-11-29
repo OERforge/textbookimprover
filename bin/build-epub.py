@@ -62,7 +62,7 @@ try:
 except ImportError:
     sys.exit("Cannot find the configuration library. It should be in a "
              "lib/ directory beside bin/.")
-from bookcontents import (number_tree, is_generated, generates, leave_out,  # noqa: E402
+from bookcontents import (number_tree, is_generated, generated_kinds, leave_out,  # noqa: E402
                           PAGE_TYPES)
 import colophon  # noqa: E402
 import editions  # noqa: E402
@@ -99,18 +99,27 @@ def meta_list(items):
     return {"t": "MetaList", "c": [meta_string(i) for i in items]}
 
 
+# What Pandoc's title page says before a creator's name, by role: its
+# template has the role only as a class (<p class="adp">).
+CREATOR_LABELS = {"adp": "Adapted by", "edt": "Edited by"}
+
+
 def creators(project):
     """The book's people as Pandoc's EPUB writer takes them: (creators,
     contributors), each a list of mappings with text, role, and file-as
     where there is one. The authors, the adapters, and the editors are
     creators, in that order, as MARC's aut, adp, and edt; contributors
     are contributors, each in its own role, and then each funder, as fnd
-    (lib/people.py)."""
+    (lib/people.py). An adapter and an editor carry a label, which Pandoc's
+    title page shows before the name (chapter_template) and the package
+    document leaves out."""
     def entry(person, role):
         fields = {"text": meta_string(people.name(person)), "role": meta_string(role)}
         filed = people.file_as(person)
         if filed:
             fields["file-as"] = meta_string(filed)
+        if role in CREATOR_LABELS:
+            fields["label"] = meta_string(CREATOR_LABELS[role])
         return {"t": "MetaMap", "c": fields}
     made = [entry(person, role) for key, role in (("authors", "aut"), ("adapters", "adp"),
                                                   ("editors", "edt"))
@@ -238,6 +247,7 @@ def book_metadata(project, resolved, found, paths, edition=None):
     # the build's moment, as before.
     if project.get("published"):
         meta["date"] = meta_string(str(project["published"]))
+        meta["oer-date-label"] = meta_string("Published")
     # The place and the time the book is about as its one coverage, a
     # semicolon apart: Pandoc's writer takes one string, and writes a
     # list as an empty element (measured with 3.14).
@@ -318,6 +328,27 @@ def chapter_template(work):
     else:
         print("WARNING: Pandoc's epub3 template has no </body>; the footer "
               "setting isn't on the EPUB's pages.", file=sys.stderr)
+    # Pandoc's title page, where it's kept: a creator's label before the
+    # name (creators), the release's date as published, and no rights
+    # where a verso contents places says them (oer-verso), so that the
+    # license is said once.
+    missing = False
+    for line, labeled in (
+            ('<p class="$creator.role$">$creator.text$</p>',
+             '<p class="$creator.role$">$if(creator.label)$$creator.label$ $endif$'
+             '$creator.text$</p>'),
+            ('<p class="date">$date$</p>',
+             '<p class="date">$if(oer-date-label)$$oer-date-label$ $endif$$date$</p>'),
+            ('$if(rights)$\n  <div class="rights">$rights$</div>\n$endif$',
+             '$if(oer-verso)$$elseif(rights)$\n  <div class="rights">$rights$</div>\n$endif$')):
+        if line in template:
+            template = template.replace(line, labeled, 1)
+        else:
+            missing = True
+    if missing:
+        print("WARNING: Pandoc's epub3 template has changed its title page, so the EPUB's "
+              "may lack the labels before adapters, editors, and the date, or say the rights "
+              "a verso says too.", file=sys.stderr)
     path = os.path.join(work, "epub3.template")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(template)
@@ -692,7 +723,7 @@ MATTER = {"front": "frontmatter", "main": "bodymatter", "appendix": "backmatter"
           "back": "backmatter"}
 # The pages the landmarks name besides the start of the body and the
 # contents, as EPUB's landmarks vocabulary has them.
-LANDMARK_TYPES = ("bibliography", "glossary", "index")
+LANDMARK_TYPES = ("titlepage", "bibliography", "glossary", "index")
 
 
 def section_type(value):
@@ -1256,7 +1287,9 @@ def build(paths, name, resolved, keep, intermediates=None):
     # inside them are relative to the content directory either way.
     pages_dir = paths.pages(own=intermediates)
     tree, titles, placed, numbered = plan_book(pages_dir, resolved, "EPUB")
+    withheld = set()
     if str(resolved["colophon"]) == "off":
+        withheld = generated_kinds(tree) & {"colophon"}
         tree = leave_out(tree, "colophon")
     if numbered:
         number_tree(tree, titles)
@@ -1272,10 +1305,11 @@ def build(paths, name, resolved, keep, intermediates=None):
     assembly = EpubAssembly(pages_dir, placed, tree, titles,
                             notes_title=" ".join(str(resolved["notes.title"] or "").split())
                             or "Notes", book_language=project["language"])
-    # A colophon where contents places one: the credits, and how this
-    # copy was made (lib/colophon.py).
-    if generates(tree, "colophon"):
-        assembly.colophon = colophon.blocks(project, *colophon.this_run())
+    assembly.withheld = withheld
+    # A title page, a verso, and a colophon where contents places them:
+    # the credits, and how this copy was made (lib/colophon.py).
+    if generated_kinds(tree) & set(colophon.KINDS):
+        assembly.fill_generated(project, colophon.this_run(), edition=editions.shown(edition))
     if len(tree) == 1 and tree[0][0] == "page":
         assembly.add_single_page(tree[0][1], tree[0][2])
     else:
@@ -1293,7 +1327,9 @@ def build(paths, name, resolved, keep, intermediates=None):
     document = {
         "pandoc-api-version": load_page(pages_dir,
                                         real[0])["pandoc-api-version"],
-        "meta": book_metadata(project, resolved, assembly.found, paths, edition),
+        "meta": dict(book_metadata(project, resolved, assembly.found, paths, edition),
+                     **({"oer-verso": {"t": "MetaBool", "c": True}}
+                        if "verso" in generated_kinds(tree) else {})),
         "blocks": assembly.blocks,
     }
 

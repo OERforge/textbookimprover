@@ -43,7 +43,7 @@ from bookcontents import (
     guess_contents, walk_contents, flatten_pages, natural_key, stem_title,
     expand_split_sources, is_generated, numbered_title, toc_blocks, opener_types,
     entry_language, edition_of, edition_notes, edition_link_note, links_to,
-    page_audiences,
+    page_audiences, generated_kinds,
 )
 import editions
 
@@ -309,7 +309,10 @@ def wants_title_page(setting, tree, assembly):
     one page gets one when that page has more than one top-level heading,
     or something before its title heading (a byline, a subtitle), as a
     title page would; otherwise none, the title then in the file's
-    metadata only."""
+    metadata only. A title page contents places (generate: title) takes
+    the place of Pandoc's, whatever the setting."""
+    if "title" in generated_kinds(tree):
+        return False
     if setting in ("on", "off"):
         return setting == "on"
     entries = [e for e in tree if not is_generated(e)]
@@ -340,9 +343,17 @@ class Assembly:
         self.blocks = []
         self.depth = 1              # deepest heading level a page sits at
         self.pages = []
-        # A generated colophon's body (lib/colophon.py), which the builder
-        # sets, it knowing the project and the run; none places no page.
-        self.colophon = None
+        # The generated title page's, verso's, and colophon's headings and
+        # bodies by their kind (lib/colophon.py), which the builder sets
+        # with fill_generated, it knowing the project and the run; a kind
+        # without one places no page.
+        self.generated = {}
+        # The generated pages contents places that this target leaves out
+        # (its colophon: off), which still keep what they hold from the
+        # others: a verso doesn't take the production statement a colophon
+        # turned off would have held.
+        self.withheld = set()
+        self.placed = set()
         self.found = {"images": 0, "without_alt": 0, "math": 0, "notes": 0}
         self.notes_placed = False    # the Notes chapter, where contents put it
         self.title_preceded = False  # a one-page book's title heading had something before it
@@ -417,9 +428,26 @@ class Assembly:
         """Called before each entry of the tree is placed; a writer that
         marks where the book's divisions change does it here."""
 
+    def fill_generated(self, project, run, latex=False, edition=None):
+        """The title page, the verso, and the colophon the tree places,
+        each with what the others leave to it (lib/colophon.py's page),
+        for add_generated: run is colophon.this_run()'s (software, pandoc,
+        moment), latex a PDF's, whose production statement names its TeX
+        and faces, and edition the edition the target builds, as
+        editions.shown gives it."""
+        import colophon
+        kinds = generated_kinds(self.tree) & set(colophon.KINDS)
+        self.placed = kinds | self.withheld
+        for kind in kinds:
+            self.generated[kind] = (project, colophon.page(kind, project, *run, latex=latex,
+                                                           placed=self.placed, edition=edition))
+
     def add_generated(self, entry, depth):
         """A page the run writes, as blocks: the contents page, or a
-        colophon where the builder gave one (colophon)."""
+        title page, verso, or colophon where the builder gave one
+        (fill_generated). A title page's heading is the book's title, as
+        Pandoc's is, and like Pandoc's it's in neither the navigation nor
+        the bookmarks: unlisted, and unnumbered."""
         kind, name, title = entry
         if entry.generate == "toc":
             self.blocks.append(header(depth, inlines(title), page_id(name)))
@@ -427,9 +455,15 @@ class Assembly:
                 self.tree, self.titles, lambda stem: "#" + page_id(stem),
                 self.other_languages(), xml=True))
             self.pages.append((name, title, depth))
-        elif entry.generate == "colophon" and self.colophon is not None:
-            self.blocks.append(header(depth, inlines(title), page_id(name)))
-            self.blocks.extend(copy.deepcopy(self.colophon))
+        elif entry.generate in self.generated:
+            import colophon
+            project, body = self.generated[entry.generate]
+            shown = colophon.heading(entry.generate, project, title)
+            block = header(depth, inlines(shown), page_id(name))
+            if entry.generate == "title":
+                block["c"][1][1] = ["unnumbered", "unlisted"]
+            self.blocks.append(block)
+            self.blocks.extend(copy.deepcopy(body))
             self.pages.append((name, title, depth))
 
     def add_page(self, stem, title_override, depth, heading=True,

@@ -1,7 +1,12 @@
 """
-colophon.py -- the page generate: colophon in a book's contents makes: its
-credits and rights, from the project's settings, and its production
-statement, how this copy was made, from what the run knows of itself.
+colophon.py -- the pages generate: title, generate: verso, and generate:
+colophon in a book's contents make: a title page, the credits and rights
+from the project's settings, and the production statement, how this copy
+was made, from what the run knows of itself. Each line is on one of them,
+by which contents places (parts): the title's lines on the title page, or
+else the verso, or else the colophon; the credits and rights on the verso,
+or else the colophon; the production statement in the colophon, or else
+the verso.
 
 The credits are what a copyright page would hold: the title, the
 subtitle, and the version, the people by their roles, each name linked to its ORCID iD,
@@ -163,9 +168,10 @@ def address_of(project):
 
 def reuse_credit(project, title):
     """The credit to give the book, as Creative Commons asks it be given
-    (its title, linked to where it's found, its authors, or its publisher
-    where it names none, and its license), for a license of theirs that
-    asks for one; None for CC0 or any other license."""
+    (its title, linked to where it's found, its version, its authors, or
+    its publisher where it names none, its adapters, and its license), for
+    a license of theirs that asks for one; None for CC0 or any other
+    license."""
     found = licenses.known(project.get("license"))
     if not found or found[2]:
         return None
@@ -176,20 +182,34 @@ def reuse_credit(project, title):
     if address:
         work = [link(work, address)]
     runs = ["To reuse this book, credit it as:", work]
+    version = licenses.one_line(project.get("version"))
+    if version:
+        runs += [", version " + version]
     if named(by):
-        runs += ["by", named(by)]
+        runs += ([[{"t": "Str", "c": ","}]] if version else []) + ["by", named(by)]
+    if named(project.get("adapters")):
+        runs += [[{"t": "Str", "c": ","}], "adapted by", named(project["adapters"])]
     runs += [[{"t": "Str", "c": ","}], "licensed under",
              [link(words(licenses.short_name(project.get("license"))), found[1])]]
     return para(*runs, ".")
 
 
-def credits(project):
-    """The credits and rights, as blocks."""
+def title_lines(project, heading=False, edition=None):
+    """What a title page holds, as blocks: the title, the subtitle, and the
+    version, then the edition's title, the people by their roles, the
+    publisher, and the series. heading: for the title page itself, whose
+    heading is the book's title, the subtitle, the version, and the
+    edition's title each a line of their own after it; otherwise the title,
+    subtitle, and version are one line."""
     out = []
     title = licenses.one_line(project.get("title"))
     subtitle = licenses.one_line(project.get("subtitle"))
     version = licenses.one_line(project.get("version"))
-    if title:
+    edition = edition or {}
+    if heading:
+        out += [para(text) for text in (subtitle, "Version " + version if version else "",
+                                        licenses.one_line(edition.get("title"))) if text]
+    elif title:
         out.append(para([{"t": "Emph", "c": words(title + (": " + subtitle if subtitle
                                                            else ""))}],
                         *([", version " + version] if version else [])))
@@ -219,6 +239,35 @@ def credits(project):
         position = licenses.one_line(series.get("position"))
         out.append(para("Part of the series", [{"t": "Emph", "c": words(series["name"])}],
                         (", number " + position + ".") if position else "."))
+    return out
+
+
+def edition_line(edition):
+    """The edition this copy is (editions.shown's), as a paragraph, or
+    None: its title and who it's for ("Instructor's Edition, for
+    instructors."), or who it's for alone where it has no title. None for
+    the default edition with no title, for learners, as a book with no
+    editions is."""
+    edition = edition or {}
+    audience = tuple(edition.get("audience") or ())
+    title = licenses.one_line(edition.get("title"))
+    if not edition or (edition.get("default") and not title and audience == ("learners",)):
+        return None
+    who = joined([words(a) for a in audience]) if audience else words("every reader")
+    if title:
+        return para(title + ",", "for", sentence(who))
+    return para("This edition is for", sentence(who))
+
+
+def rights_lines(project, title, edition=None):
+    """What a verso holds besides the title page's lines, as blocks: the
+    edition, the copyright line and the license, the ISBNs, the DOI, the
+    address, where to report a mistake, the funders, and the credit to
+    give."""
+    out = []
+    said = edition_line(edition)
+    if said:
+        out.append(said)
     line = licenses.copyright_line(project.get("copyright"), project.get("published"))
     rights = license_runs(project.get("license"), licenses.exceptions(
         project.get("licenses"), project.get("license")))
@@ -276,6 +325,12 @@ def credits(project):
     if credit and title:
         out.append(credit)
     return out
+
+
+def credits(project):
+    """The credits and rights, as blocks: everything a verso holds with no
+    title page beside it."""
+    return title_lines(project) + rights_lines(project, licenses.one_line(project.get("title")))
 
 
 # -- the production statement -------------------------------------------------
@@ -441,20 +496,70 @@ def from_inputs(software):
     return None
 
 
-def blocks(project, software, pandoc, moment, latex=False):
-    """The colophon's body, after its heading: the credits, and the
-    production statement in a div of class oer-colophon, a PDF's with its
-    TeX and faces (latex, FACES in the preamble). In a div marked English
-    where the book's language is another."""
-    production = [made_with(software, pandoc, moment)]
+# The pages generate: makes from the book's settings, as contents names them.
+KINDS = ("title", "verso", "colophon")
+TITLE_CLASS = "oer-title-page"
+
+
+def parts(kind, placed):
+    """What a generated page of this kind holds, by which of the three
+    contents places (placed): some of "title" (the title page's lines),
+    "rights" (the verso's), and "production" (the colophon's). Each part
+    is on one page, the first of these that's placed: the title page's
+    lines on the title page, or the verso, or the colophon; the rights on
+    the verso, or the colophon; the production statement in the colophon,
+    or the verso."""
+    placed = set(placed) | {kind}
+    homes = {"title": ("title", "verso", "colophon"), "rights": ("verso", "colophon"),
+             "production": ("colophon", "verso")}
+    return tuple(part for part, order in homes.items()
+                 if next((k for k in order if k in placed), None) == kind)
+
+
+def production(software, pandoc, moment, latex=False):
+    """The production statement, in a div of class oer-colophon, a PDF's with
+    its TeX and faces (latex, FACES in the preamble)."""
+    out = [made_with(software, pandoc, moment)]
     inputs = from_inputs(software)
     if inputs:
-        production.append(inputs)
+        out.append(inputs)
     if latex:
-        production.append({"t": "Para", "c": [{"t": "RawInline",
-                                                "c": ["latex", "\\OERColophonSet"]}]})
-    body = credits(project) + [{"t": "Div", "c": [["", [CLASS], []], production]}]
+        out.append({"t": "Para", "c": [{"t": "RawInline",
+                                        "c": ["latex", "\\OERColophonSet"]}]})
+    return {"t": "Div", "c": [["", [CLASS], []], out]}
+
+
+def page(kind, project, software, pandoc, moment, latex=False, placed=(), edition=None):
+    """A generated page's body, after its heading: a title page's (kind
+    title), whose heading is the book's title, a verso's, or a colophon's,
+    holding what parts gives it by what else contents places (placed, the
+    kinds there); edition is editions.shown's, for the edition the target
+    builds. In a div marked English where the book's language is
+    another."""
+    holds = parts(kind, placed)
+    body = []
+    if "title" in holds:
+        body += title_lines(project, heading=kind == "title", edition=edition)
+    if "rights" in holds:
+        body += rights_lines(project, licenses.one_line(project.get("title")), edition)
+    if "production" in holds:
+        body.append(production(software, pandoc, moment, latex))
+    if kind == "title":
+        body = [{"t": "Div", "c": [["", [TITLE_CLASS], []], body]}] if body else []
     language = str(project.get("language") or "").strip().lower()
-    if language and language.split("-")[0] != "en":
+    if body and language and language.split("-")[0] != "en":
         return [{"t": "Div", "c": [["", [], [["lang", "en"]]], body]}]
     return body
+
+
+def heading(kind, project, title):
+    """The heading a generated page takes: a title page's the book's title,
+    any other's the title its entry in contents gives."""
+    if kind == "title":
+        return licenses.one_line(project.get("title")) or title
+    return title
+
+
+def blocks(project, software, pandoc, moment, latex=False, placed=(), edition=None):
+    """The colophon's body, after its heading (page)."""
+    return page("colophon", project, software, pandoc, moment, latex, placed, edition)

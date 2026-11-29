@@ -66,7 +66,7 @@ For a target that writes a PDF or LaTeX (pdf, a deck's PDF, and latex): how far 
 
 **`title_page`**—one of `auto`, `on`, `off`; default `auto`
 
-For a target with format epub3 or pdf: whether the book opens with a title page, its title and authors. auto goes by the book's structure, not its number of files: a title page when the book has more than one top-level entry (chapters, parts), or is one page with more than one top-level heading, or has something before its title heading (a byline, a subtitle); none for a document whose one top-level heading is its title, which then appears once, as that heading, and in the file's metadata.
+For a target with format epub3 or pdf: whether the book opens with a title page, its title and authors. auto goes by the book's structure, not its number of files: a title page when the book has more than one top-level entry (chapters, parts), or is one page with more than one top-level heading, or has something before its title heading (a byline, a subtitle); none for a document whose one top-level heading is its title, which then appears once, as that heading, and in the file's metadata. A title page the book's contents places (generate: title) takes the place of this one whatever the setting says.
 
 **`bookmarks`**—one of `linked`, `all`; default `linked`
 

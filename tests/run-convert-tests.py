@@ -2502,6 +2502,200 @@ def case_colophon(work):
     return checks
 
 
+def case_title_page_and_verso(work):
+    """A title page and a verso where contents places them (generate:
+    title, generate: verso), beside a colophon: in the HTML target a title
+    page headed by the book's title, its lines one each, the edition's
+    title among them in an edition's target, listed on the contents page
+    under its entry's title; a verso of the rights, naming an edition and
+    who it's for, and no production statement, which the colophon holds,
+    and none where the target turns its colophon off; in the EPUB the
+    title page in place of Pandoc's, typed titlepage, a landmark, and in
+    neither the navigation nor the contents' list there, and the verso
+    typed copyright-page in the front matter; in the Word target a file of
+    each; none in a Markdown target; in the PDF the title page first,
+    unnumbered, the verso on its back, and none in the latex target's
+    source. Placed alone, the verso holds the title's lines and the
+    production statement too, and Pandoc's title page, kept, labels the
+    adapters, the editors, and the date, the EPUB's leaving the rights to
+    the verso."""
+    def fail(message):
+        raise AssertionError(message)
+
+    # The second book, a verso alone, in a folder of its own beside the
+    # first, since a project can't be inside another.
+    alone = work + "-alone"
+
+    def write(name, text, base=work):
+        path = os.path.join(base, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(*parts, base=work):
+        path = os.path.join(base, "output", *parts)
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def flat(markup):
+        return re.sub(r" ([.,])", r"\1", " ".join(re.sub(r"<[^>]+>", " ", markup).split()))
+
+    def main(name, *parts, base=work):
+        return flat(read(*parts, name + ".html", base=base).split("<main>")[-1]
+                    .split("</main>")[0])
+
+    def epub_files(*parts, base=work):
+        path = os.path.join(base, "output", *parts)
+        if not os.path.isfile(path):
+            return {}
+        with zipfile.ZipFile(path) as archive:
+            return {n: archive.read(n).decode("utf-8", "replace") for n in archive.namelist()
+                    if n.endswith(".xhtml")}
+    pdf_too = shutil.which("lualatex") is not None and shutil.which("pdftotext") is not None
+    if not pdf_too:
+        print("  skip  lualatex or pdftotext not installed; the PDF's pages aren't checked")
+    settings = ("project:\n  identifier: org.example.verso\n  title: Principles of Economics\n"
+                "  subtitle: A Primer\n  version: '1.2'\n  authors: [Ann Lee]\n"
+                "  adapters: [Pat Adapter]\n  editors: [Ed Itor]\n  publisher: Example College\n"
+                "  copyright: {holder: Ann Lee, year: '2026'}\n  license: CC-BY-4.0\n"
+                "  published: 2026-11-14\n"
+                "  editions:\n    instructors: {audience: instructors, title: Instructor's "
+                "Edition}\n  contents:\n")
+    write("project.yaml", settings + "    - generate: title\n    - generate: verso\n"
+          "    - generate: toc\n    - one\n    - generate: colophon\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  teach:\n    format: html\n    edition: instructors\n"
+          "  bare:\n    format: html\n    colophon: 'off'\n"
+          "  epub:\n    format: epub3\n  word:\n    format: docx\n"
+          "  md:\n    format: markdown\n"
+          + ("  pdf:\n    format: pdf\n  tex:\n    format: latex\n" if pdf_too else ""))
+    write("src/book/one.md", "# One\n\nA page.\n")
+    environment = dict(os.environ, SOURCE_DATE_EPOCH="1764115200")
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                           "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, env=environment)
+    lines = ("A Primer Version 1.2 By Ann Lee. Adapted by Pat Adapter. Edited by Ed Itor. "
+             "Published by Example College.")
+    rights = ("Copyright 2026 Ann Lee. Licensed under Creative Commons Attribution 4.0 "
+              "International. To reuse this book, credit it as: Principles of Economics, "
+              "version 1.2, by Ann Lee, adapted by Pat Adapter, licensed under CC BY 4.0.")
+    files = epub_files("epub", "org.example.verso.epub")
+    title = next((t for t in files.values() if 'id="page-title-page"' in t), "")
+    verso = next((t for t in files.values() if 'id="page-verso"' in t), "")
+    nav = next((t for n, t in files.items() if n.endswith("nav.xhtml")), "")
+    toc = re.search(r'<nav epub:type="toc".*?</nav>', nav, re.S)
+    checks = [
+        ("the run succeeds", lambda: done.returncode == 0 or fail(done.stderr[-1500:])),
+        ("the HTML title page: the book's title its heading, its lines one each",
+         lambda: re.search(r'<h1 class="title">Principles of Economics</h1>',
+                           read("html", "title-page.html"))
+         and main("title-page", "html") == "Principles of Economics " + lines
+         or fail(main("title-page", "html"))),
+        ("listed on the contents page by their entries' titles",
+         lambda: re.search(r'href="title-page.html"[^>]*>Title Page<', read("html", "toc.html"))
+         and re.search(r'href="verso.html"[^>]*>Copyright<', read("html", "toc.html"))
+         or fail(read("html", "toc.html")[-800:])),
+        ("the verso the rights, the colophon the production statement",
+         lambda: main("verso", "html") == "Copyright " + rights
+         and main("colophon", "html").startswith("Colophon Made with TextbookImprover")
+         and "Ann Lee" not in main("colophon", "html")
+         or fail(repr((main("verso", "html"), main("colophon", "html"))))),
+        ("an edition's title on its title page, and on its verso with who it's for",
+         lambda: "Version 1.2 Instructor's Edition By" in main("title-page", "teach")
+         and main("verso", "teach") == "Copyright Instructor's Edition, for instructors. "
+         + rights or fail(repr((main("title-page", "teach"), main("verso", "teach"))))),
+        ("a target's colophon off: no colophon, and its statement not on the verso",
+         lambda: main("verso", "bare") == "Copyright " + rights
+         and not os.path.exists(os.path.join(work, "output", "bare", "colophon.html"))
+         or fail(main("verso", "bare"))),
+        ("the EPUB's title page in place of Pandoc's, typed titlepage, a landmark, in neither "
+         "the navigation nor the contents' list there; the verso front matter, "
+         "copyright-page",
+         lambda: files and not any("title_page" in n for n in files)
+         and re.search(r'<section id="page-title-page"[^>]*epub:type="titlepage"', title)
+         and '<body epub:type="frontmatter">' in title
+         and flat(title.split("<body")[-1].split(">", 1)[-1]).startswith(
+             "Principles of Economics " + lines)
+         and toc and "page-title-page" not in toc.group(0) and "page-verso" in toc.group(0)
+         and re.search(r'epub:type="titlepage">Principles of Economics</a>', nav)
+         and re.search(r'<section id="page-verso"[^>]*epub:type="copyright-page"', verso)
+         and '<body epub:type="frontmatter">' in verso and rights in flat(verso)
+         or fail(repr((list(files), nav[-900:])))),
+        ("a Word file of each",
+         lambda: all(os.path.isfile(os.path.join(work, "output", "word", n + ".docx"))
+                     for n in ("title-page", "verso", "colophon")) or fail(repr(
+                         os.listdir(os.path.join(work, "output", "word"))))),
+        ("none in a Markdown target",
+         lambda: os.path.isfile(os.path.join(work, "output", "md", "one.md"))
+         and not any(os.path.exists(os.path.join(work, "output", "md", n + ".md"))
+                     for n in ("title-page", "verso", "colophon"))
+         or fail(repr(os.listdir(os.path.join(work, "output", "md"))))),
+    ]
+    if pdf_too:
+        pdf = os.path.join(work, "output", "pdf", "org.example.verso.pdf")
+
+        def pdf_page(number):
+            if not os.path.isfile(pdf):
+                return ""
+            got = subprocess.run(["pdftotext", "-f", str(number), "-l", str(number), pdf, "-"],
+                                 capture_output=True, text=True)
+            return " ".join(got.stdout.split())
+        tex = "".join(read("tex", name) for name in os.listdir(os.path.join(work, "output", "tex"))
+                      if name.endswith(".tex")) if os.path.isdir(
+                          os.path.join(work, "output", "tex")) else ""
+        checks += [
+            ("the PDF's title page first, with no page number, the verso on its back",
+             lambda: pdf_page(1) == "Principles of Economics " + lines
+             and pdf_page(2).startswith("Copyright " + rights[:40])
+             and pdf_page(2).endswith(" ii")
+             or fail(repr((pdf_page(1), pdf_page(2))))),
+            ("none in the latex target's source, nor the title page's labels",
+             lambda: tex and "Title Page" not in tex and "Adapted by" not in tex
+             and "Licensed under" not in tex and "\\date{2026-11-14}" in tex
+             or fail(tex[-900:])),
+        ]
+    # A verso alone: everything, and Pandoc's EPUB title page kept, labeled.
+    write("project.yaml", settings + "    - generate: verso\n    - generate: toc\n    - one\n",
+          base=alone)
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  epub:\n    format: epub3\n"
+          + ("  pdf:\n    format: pdf\n" if pdf_too else ""), base=alone)
+    write("src/book/one.md", "# One\n\nA page.\n", base=alone)
+    again = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                            "--quiet"], cwd=alone, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env=environment)
+    pandoc_title = next((t for n, t in epub_files("epub", "org.example.verso.epub",
+                                                  base=alone).items() if "title_page" in n), "")
+    checks += [
+        ("the second run succeeds", lambda: again.returncode == 0 or fail(again.stderr[-1500:])),
+        ("a verso alone: the title's lines, the rights, and the production statement apart",
+         lambda: main("verso", "html", base=alone).startswith(
+             "Copyright Principles of Economics: A Primer, version 1.2 By Ann Lee. Adapted by "
+             "Pat Adapter. Edited by Ed Itor. Published by Example College. " + rights)
+         and re.search(r'<div class="oer-colophon">\s*<p>Made with',
+                       read("html", "verso.html", base=alone))
+         or fail(main("verso", "html", base=alone))),
+        ("Pandoc's EPUB title page kept, labeling the adapters, the editors, and the date, "
+         "and leaving the rights to the verso",
+         lambda: '<p class="adp">Adapted by Pat Adapter</p>' in pandoc_title
+         and '<p class="edt">Edited by Ed Itor</p>' in pandoc_title
+         and '<p class="aut">Ann Lee</p>' in pandoc_title
+         and '<p class="date">Published 2026-11-14</p>' in pandoc_title
+         and 'class="rights"' not in pandoc_title or fail(pandoc_title[-900:])),
+    ]
+    if pdf_too:
+        kept = os.path.join(alone, "output", "pdf", "org.example.verso.pdf")
+        first = " ".join(subprocess.run(["pdftotext", "-l", "1", kept, "-"], capture_output=True,
+                                        text=True).stdout.split()) if os.path.isfile(kept) else ""
+        checks.append(
+            ("Pandoc's PDF title page too, the labeled lines after the authors",
+             lambda: first == "Principles of Economics A Primer Ann Lee Adapted by Pat Adapter "
+             "Edited by Ed Itor Published 2026-11-14" or fail(first)))
+    return checks
+
+
 def case_author_byline(work):
     """A page's author at each author_byline: at meta, the default, in
     every target's metadata and shown in none, an HTML page's head naming
@@ -15210,6 +15404,7 @@ CASES = [
     ("what the part's files can do besides be read, listed", case_active_content),
     ("a license page by page", case_page_licenses),
     ("a colophon, the book's credits and how a copy was made", case_colophon),
+    ("a title page and a verso", case_title_page_and_verso),
     ("an ISBN's hyphens checked against its agency's ranges", case_isbn_hyphens),
     ("a page's author in each target's metadata, its byline shown or not", case_author_byline),
     ("every file a run reads, in the inventory of inputs", case_inputs_traced),

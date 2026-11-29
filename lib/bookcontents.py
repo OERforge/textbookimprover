@@ -608,15 +608,19 @@ PAGE_TYPES = {
     "acknowledgments": ("front", "doc-acknowledgments"),
     "prologue": ("front", "doc-prologue"), "abstract": ("front", "doc-abstract"),
     "introduction": ("front", "doc-introduction"), "copyright-page": ("front", None),
+    "titlepage": ("front", None),
     "part": ("main", "doc-part"), "chapter": ("main", "doc-chapter"),
     "conclusion": ("main", "doc-conclusion"), "epilogue": ("main", "doc-epilogue"),
     "afterword": ("back", "doc-afterword"), "appendix": ("appendix", "doc-appendix"),
     "bibliography": ("back", "doc-bibliography"), "glossary": ("back", "doc-glossary"),
     "index": ("back", "doc-index"), "colophon": ("back", "doc-colophon"),
 }
-# kind -> (default name, title, the page type it is); a colophon is back
-# matter, as an author's page typed colophon is.
+# kind -> (default name, title, the page type it is); a title page and a
+# verso are front matter and a colophon back matter, as an author's page
+# typed titlepage, copyright-page, or colophon is (lib/colophon.py).
 GENERATED = {"toc": ("toc", "Contents", None),
+             "title": ("title-page", "Title Page", "titlepage"),
+             "verso": ("verso", "Copyright", "copyright-page"),
              "colophon": ("colophon", "Colophon", "colophon")}
 
 
@@ -814,6 +818,11 @@ def generates(tree, kind):
     """Whether the tree has a page generate: kind makes."""
     return any(is_generated(entry) == kind or (entry[0] == "group" and generates(entry[2], kind))
                for entry in tree)
+
+
+def generated_kinds(tree):
+    """The kinds of the pages generate: makes in the tree, as a set."""
+    return {is_generated(entry) for entry in generated_entries(tree)}
 
 
 def generated_entries(tree):

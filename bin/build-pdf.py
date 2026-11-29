@@ -70,8 +70,8 @@ from bookassembly import (  # noqa: E402
     INTERMEDIATE, Assembly, load_documents, targets_of, plan_book, load_page,
     page_id, page_title, stringify, wants_title_page, cut_edition,
 )
-from bookcontents import (flatten_pages, is_generated, generates, leave_out,  # noqa: E402
-                          role_of, number_tree, number_value)
+from bookcontents import (flatten_pages, is_generated, generated_kinds, leave_out,  # noqa: E402
+                          role_of, number_tree, number_value, joined)
 import colophon  # noqa: E402
 import editions  # noqa: E402
 import highlighting  # noqa: E402
@@ -821,7 +821,12 @@ class PdfAssembly(Assembly):
         self.book_title = book_title
         self.mark_files = mark_files
         self.file_names = set()
-        self.colophon_placed = False
+        # Whether a generated page placed holds the production statement,
+        # whose line of faces the preamble counts (colophon.FACES).
+        self.production_placed = False
+        # What generates the top-level entry before this one and this one,
+        # for a verso after the title page (add_generated).
+        self.previous_top = self.current_top = None
         # The counters of a top-level entry's heading and of a page's under
         # it, for an edition that skips numbers (before_entry).
         self.counters = ("chapter", "section") if chapters else ("section", "subsection")
@@ -865,6 +870,8 @@ class PdfAssembly(Assembly):
                                                       self.blocks[start:]]}]
 
     def before_entry(self, entry, depth):
+        if depth == 1:
+            self.previous_top, self.current_top = self.current_top, is_generated(entry)
         # For the latex target, each top-level entry is a file of its own,
         # and what comes between them (a division command, the contents)
         # stays in the master; marks say which is which.
@@ -911,13 +918,28 @@ class PdfAssembly(Assembly):
         self.division = role
 
     def add_generated(self, entry, depth):
-        if entry.generate == "colophon":
+        if entry.generate in colophon.KINDS:
             # Not in the latex target's source (mark_files), which reads
-            # back as the book: a colophon there would come back a page of
-            # it, out of date.
-            if not self.mark_files:
+            # back as the book: a title page, a verso, or a colophon there
+            # would come back a page of it, out of date.
+            if not self.mark_files and entry.generate in self.generated:
+                # A verso right after the title page is on its back, the
+                # book class otherwise starting each on a right-hand page:
+                # its openright off for the verso's heading alone
+                # (VERSO_OPEN, VERSO_CLOSE).
+                after_title = depth == 1 and entry.generate == "verso" \
+                    and self.previous_top == "title" and "title" in self.generated
+                if after_title:
+                    self.blocks.append(raw_latex(VERSO_OPEN))
                 super().add_generated(entry, depth)
-                self.colophon_placed = self.colophon is not None
+                if after_title:
+                    self.blocks.append(raw_latex(VERSO_CLOSE))
+                if entry.generate == "title":
+                    # No page number on the title page, as on Pandoc's.
+                    self.blocks.append(raw_latex("\\thispagestyle{empty}"))
+                self.production_placed = self.production_placed or (
+                    entry.generate in self.generated and "production" in colophon.parts(
+                        entry.generate, self.placed))
         elif entry.generate == "toc" and not self.contents:
             self.toc_dropped = True
         elif entry.generate == "toc":
@@ -1075,9 +1097,41 @@ def xmp_setup(project, own=None):
             % ",".join(keys))
 
 
-def book_metadata(project, resolved, base, numbered):
+# A verso's heading on the back of the title page: the book class's
+# openright, where it's on, off for that heading alone, so that it clears
+# to the next page and not the next right-hand one. Written with \csname,
+# since @ is no letter in the document, and nothing where the class has
+# no openright.
+VERSO_OPEN = ("\\expandafter\\ifx\\csname if@openright\\endcsname\\iftrue"
+              "\\csname @openrightfalse\\endcsname"
+              "\\gdef\\OERVersoOpened{\\csname @openrighttrue\\endcsname}"
+              "\\else\\gdef\\OERVersoOpened{}\\fi")
+VERSO_CLOSE = "\\OERVersoOpened"
+
+# The labels of the people Pandoc's LaTeX title page names after the
+# authors.
+TITLE_LINES = (("adapters", "Adapted by"), ("editors", "Edited by"))
+
+
+def title_lines(lines):
+    """Lines of text as one field's inlines, a line break (\\\\) between
+    each, LaTeX's own words escaped by the writer."""
+    out = []
+    for index, line in enumerate(lines):
+        if index:
+            out.append({"t": "RawInline", "c": ["latex", "\\\\"]})
+        for at, word in enumerate(line.split()):
+            if at:
+                out.append({"t": "Space"})
+            out.append({"t": "Str", "c": word})
+    return {"t": "MetaInlines", "c": out}
+
+
+def book_metadata(project, resolved, base, numbered, labeled=True):
     """project.yaml's facts, then this target's settings, then whatever
-    the metadata file says, which wins."""
+    the metadata file says, which wins. labeled: the title page's lines
+    after the authors (TITLE_LINES), which the latex target, whose files
+    read back as the book, leaves out, so that its date stays a date."""
     meta = {"title": meta_string(project["title"]),
             "lang": meta_string(project["language"]),
             # Inlines, not a MetaString: the writer decides whether the
@@ -1103,10 +1157,16 @@ def book_metadata(project, resolved, base, numbered):
     keywords = [str(k).strip() for k in project.get("keywords") or [] if str(k).strip()]
     if keywords:
         meta["keywords"] = {"t": "MetaList", "c": [meta_string(k) for k in keywords]}
-    # The release's date on the title page (the template's \date, empty
-    # without it), the metadata file's taking its place where it gives one.
+    # Pandoc's title page has no place for the adapters and the editors,
+    # and says the release's date with no label: they go in its \date,
+    # each a line, the date last as published, the metadata file's date
+    # taking its place where it gives one (TITLE_LINES).
+    lines = [label + " " + joined(people.names(project.get(key)))
+             for key, label in TITLE_LINES if labeled and people.names(project.get(key))]
     if project.get("published"):
-        meta["date"] = meta_string(str(project["published"]))
+        lines.append(("Published " if labeled else "") + str(project["published"]))
+    if lines:
+        meta["date"] = title_lines(lines)
     standards = [str(s) for s in (resolved["pdf.standard"] or []) if str(s)]
     if standards:
         meta["pdfstandard"] = {"t": "MetaList",
@@ -2246,7 +2306,9 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         print(f"WARNING: {warning}", file=sys.stderr)
     pages_dir = P(base).pages(own=intermediates)
     tree, titles, placed, numbered = plan_book(pages_dir, resolved, "PDF")
+    withheld = set()
     if str(resolved["colophon"]) == "off":
+        withheld = generated_kinds(tree) & {"colophon"}
         tree = leave_out(tree, "colophon")
     # The edition the target builds (a latex target builds none), cut once
     # the book is numbered, so that each page keeps its number: LaTeX
@@ -2269,7 +2331,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     setting = str(resolved["pdf.metadata"] or "").strip()
     title_page = safe_stem(os.path.splitext(os.path.basename(setting))[0]) \
         if setting else None
-    meta = book_metadata(project, resolved, base, numbered)
+    meta = book_metadata(project, resolved, base, numbered, labeled=not as_latex)
     claimed = meta.get("pdfstandard")
     claimed = [meta_plain(c) for c in claimed["c"]] if claimed and claimed.get("t") == "MetaList" \
         else ([meta_plain(claimed)] if claimed else [])
@@ -2288,10 +2350,13 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         chapters=document_class(meta) in CHAPTER_CLASSES,
         toc_depth=toc_depth, mark_files=as_latex, contents=contents,
         book_language=meta_plain(meta.get("lang")))
-    if generates(tree, "colophon") and not as_latex:
-        # A colophon where contents places one, naming the TeX and the
-        # faces LaTeX set its pages in (lib/colophon.py).
-        assembly.colophon = colophon.blocks(project, *colophon.this_run(), latex=True)
+    assembly.withheld = withheld
+    if generated_kinds(tree) & set(colophon.KINDS) and not as_latex:
+        # A title page, a verso, and a colophon where contents places them,
+        # the production statement naming the TeX and the faces LaTeX set
+        # the pages in (lib/colophon.py).
+        assembly.fill_generated(project, colophon.this_run(), latex=True,
+                                edition=editions.shown(edition))
     if len(tree) == 1 and tree[0][0] == "page":
         # The divisions are written where the role changes, between entries,
         # so a book of one page never reached its main matter: numbered i in
@@ -2331,7 +2396,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         # project.contents put the contents somewhere; it is there, and
         # not also where the template would put it.
         meta["toc"] = meta_bool(False)
-    if assembly.colophon_placed:
+    if assembly.production_placed:
         # What the colophon's line of faces is counted by, and set with.
         meta.setdefault("header-includes", {"t": "MetaList", "c": []})
         meta["header-includes"]["c"].append({"t": "MetaBlocks", "c": [

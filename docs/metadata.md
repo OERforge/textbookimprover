@@ -38,7 +38,7 @@ Review two things in a `project.yaml` that an unpacker generated, because its va
 
 ## What each output records
 
-The table shows where each project setting is written in each book-level output. A dash means that the format has no field for the setting, or that the run doesn't write it to that output. "Title page" is the page an EPUB or a PDF opens with ([Conversion settings](conversion-settings.md), `title_page`).
+The table shows where each project setting is written in each book-level output. A dash means that the format has no field for the setting, or that the run doesn't write it to that output. "Title page" is the page an EPUB or a PDF opens with ([Conversion settings](conversion-settings.md), `title_page`), Pandoc's; a title page `contents` places in its stead, and a verso, hold what the colophon does ([Contents](configuration.md#contents)).
 
 | Setting (`project.`) | EPUB package document | PDF | Cartridge manifest |
 |---|---|---|---|
@@ -54,7 +54,7 @@ The table shows where each project setting is written in each book-level output.
 | `url` | — | `prism:url` | `identifier`, catalog URI |
 | `keywords` | a `dc:subject` each | the document's keywords | a `keyword` each |
 | `authors` | `dc:creator`, role `aut`, filed under "family, given" where both are given; title page | `dc:creator` each, and the document's Author; title page | a `contribute`, role `author`, each person a vCard |
-| `adapters`, `editors` | `dc:creator`, roles `adp` and `edt`; title page | — | a `contribute` each, role `editor` |
+| `adapters`, `editors` | `dc:creator`, roles `adp` and `edt`; title page, as "Adapted by" and "Edited by" | title page, as "Adapted by" and "Edited by" | a `contribute` each, role `editor` |
 | `contributors` | `dc:contributor`, each in its MARC role | — | — |
 | `funding` | `dc:contributor`, role `fnd`, the funder's name | — | — |
 | `publisher` | `dc:publisher`; title page | `dc:publisher` | a `contribute`, role `publisher`, a vCard with the ROR ID's address |
@@ -93,7 +93,7 @@ The manifest's metadata is IEEE LOM, in the profile Common Cartridge 1.1 allows,
 
 ### A colophon
 
-A book whose `contents` asks for one (`generate: colophon`, [Contents](configuration.md#contents)) is given a page of credits in its HTML target, its EPUB, its PDF, and its Word target, where the colophon is a file of its own; a target whose `colophon` setting is `off` has none. A colophon is text for a reader, not machine-readable metadata, but it is the only output in which some settings appear. The test book's colophon contained: the title and subtitle; the authors, the adapters, the editors, and the illustrator, each named in a role, a name linked to its ORCID iD; the publisher, linked to its ROR ID, with its place; the series; the copyright line and the license, linked to its deed; each ISBN with its format, the paperback's among them, hyphenated where its setting is (the EPUB and the PDF record an ISBN as its 13 digits); the DOI as its full address; the book's address; where to report a mistake (`contact`); the funders, one linked to its ROR ID, with its award; the credit a reuser should give, its title linked to the book's address, or to its DOI where there is no address; and a final line naming the versions of TextbookImprover and Pandoc that produced the copy and the date of the build ([Dates](#dates)).
+A book whose `contents` asks for one (`generate: colophon`, [Contents](configuration.md#contents)) is given a page of credits in its HTML target, its EPUB, its PDF, and its Word target, where the colophon is a file of its own; a target whose `colophon` setting is `off` has none. A title page and a verso (`generate: title` and `generate: verso`) take the title's lines and the credits from it, each line on one page alone. A colophon is text for a reader, not machine-readable metadata, but it is the only output in which some settings appear. The test book's colophon contained: the title and subtitle; the authors, the adapters, the editors, and the illustrator, each named in a role, a name linked to its ORCID iD; the publisher, linked to its ROR ID, with its place; the series; the copyright line and the license, linked to its deed; each ISBN with its format, the paperback's among them, hyphenated where its setting is (the EPUB and the PDF record an ISBN as its 13 digits); the DOI as its full address; the book's address; where to report a mistake (`contact`); the funders, one linked to its ROR ID, with its award; the credit a reuser should give, its title linked to the book's address, or to its DOI where there is no address; and a final line naming the versions of TextbookImprover and Pandoc that produced the copy and the date of the build ([Dates](#dates)).
 
 ## A page's own metadata
 

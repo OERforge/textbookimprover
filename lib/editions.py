@@ -229,6 +229,17 @@ def view(project, edition):
     return out
 
 
+def shown(edition):
+    """What a title page and a verso say of an edition, as a dict (its
+    name, title, audience, and whether it's the default), or None for no
+    edition. Kept apart from the project's view, which a sample of the
+    settings is written from."""
+    if edition is None:
+        return None
+    return {"name": edition.name, "title": edition.title,
+            "audience": tuple(edition.audience or ()), "default": edition.default}
+
+
 def isbn_note(edition, project, key, label):
     """A note for an edition other than the default with no ISBN of its own
     for a format the book has one for (key, project.isbn's; label, the

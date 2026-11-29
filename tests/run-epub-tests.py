@@ -1123,9 +1123,9 @@ def case_released(work):
     undated = Built(work)
     return [
         ("the build succeeds", lambda: out.status == 0 or raised(out.stderr)),
-        ("the release's date the book's dc:date, and on its title page",
+        ("the release's date the book's dc:date, and on its title page after its label",
          lambda: '<dc:date id="epub-date">2026-11-14</dc:date>' in out.opf
-         and '<p class="date">2026-11-14</p>' in page or raised(out.opf[:3000] + page)),
+         and '<p class="date">Published 2026-11-14</p>' in page or raised(out.opf[:3000] + page)),
         ("without it, dc:date the build's moment, as before",
          lambda: re.search(r"<dc:date[^>]*>\d{4}-\d{2}-\d{2}T[\d:]+Z</dc:date>", undated.opf)
          or raised(undated.opf[:3000])),
