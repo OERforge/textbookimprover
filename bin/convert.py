@@ -568,6 +568,40 @@ def run(command, env=None, cwd=None, check=True, capture=False):
     return result
 
 
+def strip_active_target(target, folder):
+    """Under --strip-active-content, what can run taken out of the SVGs
+    and PDFs in a target's folder as this run built it, as files and
+    inside its EPUBs (lib/activecontent.py's strip_folder): an author's
+    copies, and the run's own PDFs, which a page's raw LaTeX can give a
+    script. Said kind by kind and recorded (note_active); one that can't
+    be stripped stops the run, the folder not put in place."""
+    import activecontent
+    taken, left = activecontent.strip_folder(folder)
+    found = {}
+    for where, member, what, count, example in taken:
+        place = f"{target.name}: {where}" + (f", {member}" if member else "")
+        note_active(place, [(what, count, example)])
+        found.setdefault(what, [0, []])
+        found[what][0] += count
+        found[what][1].append(where + (f" ({member})" if member else ""))
+    if found:
+        say(f"--strip-active-content: taken out of {len({row[0] for row in taken})} of "
+            f"{target.name}'s files: "
+            + ", ".join(f"{what} ({count})" for what, (count, _) in found.items()) + ".")
+        warn_stripped({what: (count, places) for what, (count, places) in found.items()},
+                      f"{target.name}'s")
+    if left:
+        for where, member, why in left:
+            note_active(f"{target.name}: {where}" + (f", {member}" if member else ""),
+                        [(why, 1, "")], stopped=True)
+        named = [where + (f" ({member})" if member else "") + f": {why}"
+                 for where, member, why in left]
+        die(f"--strip-active-content: {len(named)} of {target.name}'s files hold what can run "
+            "as they're read and can't be stripped: " + "; ".join(named[:6])
+            + ("; ..." if len(named) > 6 else "") + ". Take it out of each, or leave the file "
+            f"out of the book. {target.name} wasn't put in place.")
+
+
 def strip_target(target, folder):
     """The pictures in a target's folder as this run built it, their
     metadata stripped at project.strip_metadata (lib/metastrip.py), as
@@ -662,6 +696,8 @@ class Target:
         built = os.path.abspath(self.output_dir)
         if os.path.isdir(built) and STRIP is not None:
             strip_target(self, built)
+        if os.path.isdir(built) and ACTIVE == "strip":
+            strip_active_target(self, built)
         # Built, and so swapped in: its stamp is recorded once the part's
         # run has succeeded (record_stamps), never for a folder an
         # earlier run left.
@@ -737,6 +773,10 @@ def stamp_targets(base, targets, latex_book=False):
                 {"--latexmkrc": True} if LATEXMKRC and target.format == "pdf" else {},
                 **({"--allow-read": sorted(allowed)} if allowed else {}),
                 **({"--allow-remote-pictures": True} if ALLOW_REMOTE else {}),
+                # Either changes what a target writes, or whether it's
+                # written: a target built without it is built again.
+                **({"--" + {"refuse": "no", "strip": "strip"}[ACTIVE] + "-active-content":
+                    True} if ACTIVE else {}),
                 # What the sandbox was given besides its own: a variable by
                 # its name and a hash of its value, a path by its name.
                 **({"--sandbox-env": {name: hashlib.sha256(
@@ -1260,12 +1300,95 @@ def report_active_content(base, part):
         writer.writerows(rows)
     files = len({row[0] for row in rows})
     internet = len({row[0] for row in rows if row[5].startswith("the internet")})
+    # --no-active-content stops for any. --strip-active-content takes what
+    # can run out of a page as it's read (active_pages) and out of an SVG
+    # or a PDF in each target's copy (strip_active_target), and stops for
+    # the rest, which are copied as they are: a picture of another kind,
+    # a deck, an Office file a page links to, and any file in the
+    # pass-through folder.
+    stopping = rows if ACTIVE == "refuse" else [
+        row for row in rows if not (row[0].lower().endswith(
+            SOURCE_EXTENSIONS + activecontent.STRIPPED_FILES) and not (
+                PASSTHROUGH and f"/{PASSTHROUGH}/" in "/" + row[0]))] \
+        if ACTIVE == "strip" else []
+    if stopping:
+        named = sorted({row[0] for row in stopping})
+        what = sorted({row[2] for row in stopping})
+        for row in stopping:
+            note_active(row[0] + (f", {row[1]}" if row[1] else ""), [(row[2], row[3], row[4])],
+                        stopped=True)
+        die(f"{'--no-active-content' if ACTIVE == 'refuse' else '--strip-active-content'}: "
+            f"{len(named)} of the part's files hold what can run as they're read ("
+            + ", ".join(what[:4]) + "): " + ", ".join(named[:6])
+            + (", ..." if len(named) > 6 else "") + f" ({os.path.relpath(report, top)}). "
+            + ("Take it out of each, or leave the file out of the book. "
+               if ACTIVE == "refuse" else "The run copies these as they are and can't take "
+               "it out of them: take it out of each, or leave the file out of the book. ")
+            + "Nothing was converted.")
     say(f"NOTE: {files} of the part's files hold what a document can do besides be read: "
         "macros, scripts, actions, or embedded objects"
         + (f", {internet} of them downloaded from the internet" if internet else "")
         + f" ({os.path.relpath(report, top)}). The check reads their structure and runs "
         "nothing in them, and it isn't a virus scan: look at each before you publish the "
         "book.")
+
+
+# What --no-active-content stopped the run for, or --strip-active-content
+# took out, in this part: (where, what, count, example, what was done),
+# kept as the run goes in the part's active-content-outcome.csv and its
+# piece of the build record (record_active), so what shows the book can
+# say a page isn't as its source would have made it, and why.
+ACTIVE_OUTCOME = []
+ACTIVE_OUTCOME_HEADER = ["Where", "What", "Count", "Example", "Outcome"]
+
+
+def note_active(where, rows, stopped=False):
+    """rows, [(what, count, example)] found in where, added to the part's
+    outcome (ACTIVE_OUTCOME) and recorded; stopped: the run stops for
+    them, under either option."""
+    import activecontent
+    for what, count, example in rows:
+        ACTIVE_OUTCOME.append((where, what, count, example,
+                               "stopped the run" if stopped or ACTIVE == "refuse"
+                               else activecontent.done(what)))
+    record_active()
+
+
+def record_active():
+    """The part's active-content-outcome.csv, written again from
+    ACTIVE_OUTCOME, or taken away when there's nothing in it, and its
+    piece of the build record (lib/buildrecord.py's write_active)."""
+    if PART_BASE is None:
+        return
+    report = P(PART_BASE).report("active-content-outcome.csv")
+    if not ACTIVE_OUTCOME:
+        if os.path.isfile(report) and not os.path.islink(report):
+            os.remove(report)
+    else:
+        os.makedirs(os.path.dirname(report), exist_ok=True)
+        with open(report, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
+            writer = sidecars.csv_writer(fh)
+            writer.writerow(ACTIVE_OUTCOME_HEADER)
+            writer.writerows(ACTIVE_OUTCOME)
+    if projectpaths.builds_beside():
+        import buildrecord
+        try:
+            buildrecord.write_active(PART_BASE, PART, ACTIVE_OPTION.get(ACTIVE),
+                                     ACTIVE_OUTCOME)
+        except OSError as exc:
+            say(f"NOTE: the build record won't say what was done with what can run in the "
+                f"part {PART}'s pages: {exc}.")
+
+
+def warn_stripped(found, where):
+    """Under --strip-active-content, a WARNING for each kind of thing taken
+    out, saying what was done with it: found, {what: (count, [where])}."""
+    import activecontent
+    for what, (count, places) in found.items():
+        places = sorted(set(places))
+        shown = ", ".join(places[:6]) + (", ..." if len(places) > 6 else "")
+        say(f"WARNING: --strip-active-content: {what} ({count}) in {where}"
+            + (f" {shown}" if shown else "") + f": {activecontent.done(what)}.")
 
 
 def report_downloads(base, part):
@@ -2039,6 +2162,10 @@ def html_template(target, base):
     """Pandoc's --template for a standalone page of an html target: the
     book's own (html.template), or nothing, for Pandoc's."""
     path = own_file(target, "html.template", base)
+    if path and ACTIVE:
+        copy = P(base).run_work("active", f"template-{target.name}.html")
+        os.makedirs(os.path.dirname(copy), exist_ok=True)
+        path = active_markup(path, copy, f"html.template for target {target.name}")
     return ["--template", path] if path else []
 
 
@@ -2049,6 +2176,16 @@ def page_header(target, base, work, shared):
     own = own_file(target, "html.css", base)
     if not own:
         return shared
+    if ACTIVE:
+        # Inside the page's <style>, where </style> would end it and begin
+        # markup of the stylesheet's own.
+        with open(own, encoding="utf-8", errors="replace") as fh:
+            if re.search(r"</\s*style", fh.read(), re.I):
+                note_active(f"html.css for target {target.name}",
+                            [("the end of a stylesheet (</style)", 1, "")], stopped=True)
+                die(f"--{'no' if ACTIVE == 'refuse' else 'strip'}-active-content: html.css "
+                    f"for target {target.name} holds </style, which in a page's <style> ends "
+                    "it and begins markup of its own. Take it out. Nothing was converted.")
     path = os.path.join(work, f"head-{target.name}.html")
     with open(path, "w", encoding="utf-8") as fh, \
             open(PAGE_CSS, encoding="utf-8") as css, \
@@ -2214,6 +2351,12 @@ LATEX_BOOK = []
 # runs in and runs as Perl: read only with --latexmkrc (LATEXMKRC).
 LATEXMKRC_NAMES = (".latexmkrc", "latexmkrc")
 LATEXMKRC = False
+# What the run does with what a book holds that can run in a reader's
+# browser (lib/activecontent.py): None, the report alone; "refuse"
+# (--no-active-content), stop; "strip" (--strip-active-content), take it
+# out of what the run writes, stopping only for what it can't.
+ACTIVE = None
+ACTIVE_OPTION = {"refuse": "--no-active-content", "strip": "--strip-active-content"}
 # A PDF figure written with its fonts embedded (latexbuild.embed_figure_fonts),
 # by its path in the book, for the next copy that needs it.
 EMBEDDED_FIGURES = {}
@@ -4885,6 +5028,34 @@ def render_fragment(source, out):
         return None
     run([*pandocrun.PANDOC, "-f", "markdown-implicit_figures", "-t", "html5",
          "--ascii", source, "-o", out] + pandocversion.mathml())
+    active_markup(out, out, "the header or footer setting")
+    return out
+
+
+def active_markup(path, out, what):
+    """A file of HTML the run puts on every page (the header or footer,
+    rendered; the book's html.template), under --no-active-content or
+    --strip-active-content: what can run in it stops the run, or is
+    taken out of out, its copy. Returns out, or path where nothing's
+    asked of it."""
+    if not ACTIVE:
+        return path
+    import activecontent
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    cleaned, rows = activecontent.clean_html(text)
+    if rows:
+        note_active(what, rows)
+    if rows and ACTIVE == "refuse":
+        die(f"--no-active-content: {what} holds what can run in a reader's browser ("
+            + ", ".join(f"{w}, {c}" for w, c, _ in rows[:4]) + "). Take it out. Nothing was "
+            "built.")
+    if rows:
+        say(f"--strip-active-content: taken out of {what}: "
+            + ", ".join(f"{w}, {c}" for w, c, _ in rows[:4]) + ".")
+        warn_stripped({w: (c, []) for w, c, _ in rows}, what)
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(cleaned)
     return out
 
 
@@ -5258,6 +5429,48 @@ def filter_pages(base, stems, target, env, raw=None, variants=None, pages_dir=No
              "--lua-filter=" + TITLE_FILTER], env=page_env, cwd=P(base).run_dir())
         written.append(out)
     return written
+
+
+def active_pages(pages, base):
+    """Each filtered page, under --no-active-content or
+    --strip-active-content (lib/activecontent.py): what can run in a
+    reader's browser in its own markup (raw HTML, an element's
+    attributes, a link's or a picture's address) stops the run, naming
+    the pages, or is taken out of the page every target is written from,
+    said in one line."""
+    if not ACTIVE:
+        return
+    import activecontent
+    found = {}
+    for page in pages:
+        with open(page, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        if ACTIVE == "refuse":
+            rows = activecontent.page_rows(doc)
+        else:
+            doc, rows = activecontent.strip_page(doc)
+            if rows:
+                with open(page, "w", encoding="utf-8") as fh:
+                    json.dump(doc, fh, ensure_ascii=False)
+        stem = os.path.basename(page)[:-len(INTERMEDIATE)]
+        if rows:
+            note_active(f"page {stem}", rows)
+        for what, count, _example in rows:
+            found.setdefault(what, [0, set()])
+            found[what][0] += count
+            found[what][1].add(stem)
+    if not found:
+        return
+    said = ", ".join(f"{what} ({count})" for what, (count, _) in found.items())
+    names = sorted(set().union(*(stems for _, stems in found.values())))
+    shown = ", ".join(names[:6]) + (", ..." if len(names) > 6 else "")
+    if ACTIVE == "refuse":
+        die(f"--no-active-content: {len(names)} page(s) hold what can run in a reader's "
+            f"browser: {said}; in {shown}. Take it out of each page's source. Nothing was "
+            "built.")
+    say(f"--strip-active-content: taken out of {len(names)} page(s): {said}; in {shown}.")
+    warn_stripped({what: (count, stems) for what, (count, stems) in found.items()},
+                  "the page(s)")
 
 
 def filter_source_variants(base, targets, stems, target, fenv, work, env):
@@ -9059,6 +9272,18 @@ def main():
                         help="build a LaTeX book's own PDF with the book's .latexmkrc or "
                              "latexmkrc, which latexmk runs as Perl: for a book of your own, "
                              "never one from elsewhere")
+    parser.add_argument("--no-active-content", action="store_true",
+                        help="stop where the book holds what can run in a reader's "
+                             "browser or a document's reader: a script, an event handler, a "
+                             "frame's own page, a script's address, or any file the "
+                             "active-content report lists. For a book from elsewhere")
+    parser.add_argument("--strip-active-content", action="store_true",
+                        help="take what can run out of the pages, the header and footer, "
+                             "and the template the run writes, and out of each target's "
+                             "copies of the SVGs and PDFs, a WARNING saying what was done "
+                             "with each kind, and stop for a file it copies as it is that "
+                             "holds what it can't take out (an Office file, a deck, one in "
+                             "the pass-through folder). For a book from elsewhere")
     parser.add_argument("--allow-read", action="append", default=[], metavar="FOLDER",
                         help="let a LaTeX book's LaTeX, and the LaTeX a page supplies, read "
                              "LaTeX's own files (a package, a class, a bibliography, an "
@@ -9169,8 +9394,17 @@ def main():
     # And one answer for the copy's commit, which the colophon and the
     # build record both name, found here, outside the sandbox.
     tiversion.one_commit()
-    global LATEXMKRC, ALLOW_ARGS, ALLOW_REMOTE
+    global LATEXMKRC, ALLOW_ARGS, ALLOW_REMOTE, ACTIVE
     LATEXMKRC = args.latexmkrc
+    if args.no_active_content and args.strip_active_content:
+        die("--no-active-content stops a run that --strip-active-content would take the "
+            "same out of; give one. Nothing was converted.")
+    ACTIVE = "refuse" if args.no_active_content else "strip" if args.strip_active_content \
+        else None
+    if ACTIVE:
+        os.environ[pagefooter.ACTIVE_VARIABLE] = ACTIVE
+    else:
+        os.environ.pop(pagefooter.ACTIVE_VARIABLE, None)
     ALLOW_REMOTE = args.allow_remote_pictures
     # The limits first, so that every program this run starts, and the run
     # in the sandbox, has them: the memory for this run too, the processor
@@ -9414,6 +9648,8 @@ def main():
     global STRIP
     if not args.check_only:
         STRIP = (project.get("strip_metadata") or "private", project.get("keep_metadata") or [])
+    ACTIVE_OUTCOME.clear()
+    record_active()
     report_active_content(base, PART)
     # A folder is a book or a set of slides: slides when project.kind says
     # so, or when it says nothing and the folder holds decks alone.
@@ -9815,6 +10051,7 @@ def main():
             variant_stems = [s for s in raw if s not in stems]
             pages = filter_pages(base, stems + variant_stems, target, fenv,
                                  raw, {s: variant_key(target.variants[s]) for s in raw})
+            active_pages(pages, base)
             if not DECK_RUN and any(t.format == "source" and not t.current
                                     and t.pages_dir == target.pages_dir for t in targets):
                 source_variants = filter_source_variants(base, targets, stems, target,

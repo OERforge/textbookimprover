@@ -63,6 +63,10 @@ import pandocversion
 import pandocrun
 import projectpaths
 
+# Set by convert.py under --no-active-content or --strip-active-content,
+# for the scripts it starts.
+ACTIVE_VARIABLE = "TEXTBOOKIMPROVER_ACTIVE_CONTENT"
+
 P = projectpaths.of
 
 # A link's target with a scheme, which a page that isn't the book's own
@@ -164,6 +168,12 @@ def _ast(value, base, links=True):
         return node
 
     doc["blocks"] = walk(doc["blocks"])
+    if os.environ.get(ACTIVE_VARIABLE):
+        # convert.py --no-active-content or --strip-active-content: the
+        # footer's HTML, checked as the run rendered it for a page, here
+        # read again for an EPUB's chapters or a source's copy.
+        import activecontent
+        doc, _taken = activecontent.strip_page(doc)
     plain = _pandoc(["-f", "json", "-t", "plain"], json.dumps(doc))
     return doc if plain.strip() else None
 

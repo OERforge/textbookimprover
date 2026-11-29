@@ -1159,7 +1159,8 @@ def check_activecontent():
     a go-to on opening not; a page's script, handler, a javascript:
     address hidden by a tab and an entity, a frame, and a form found;
     an SVG's script, foreignObject, animation that sets a link, and
-    declared entities found; an old Word file named; a plain page, a
+    declared entities found, and a script and an address under a prefix;
+    an old Word file named; a plain page, a
     plain Word file, and a plain PDF finding nothing; and random bytes
     never a traceback."""
     import random
@@ -1252,6 +1253,9 @@ def check_activecontent():
                  '<svg xmlns="http://www.w3.org/2000/svg"><script><![CDATA[alert(1)]]></script>'
                  '<foreignObject><div/></foreignObject><a><set attributeName="href" '
                  'to="javascript:alert(1)"/><circle r="5"/></a></svg>')
+    with open(path("prefixed.svg"), "w", encoding="utf-8") as fh:
+        fh.write('<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns:k="http://www.w3.org/1999/'
+                 'xlink"><s:script>alert(1)</s:script><s:a k:href="javascript:y">t</s:a></s:svg>')
     with open(path("old.doc"), "wb") as fh:
         fh.write(activecontent.OLE + b"\x00" * 504)
     by = lambda name: {what: count for _i, what, count, _e in activecontent.check(path(name))}
@@ -1300,11 +1304,13 @@ def check_activecontent():
          lambda: by("page.html") == {"scripts": 1, "event handlers": 1, "script addresses": 2,
                                      "embedded iframe elements": 1, "forms": 1}
          and example("page.html", "scripts") == "https://cdn.example/x.js"),
-        ("an SVG's script, foreignObject, link set by an animation, and entities found",
+        ("an SVG's script, foreignObject, link set by an animation, and entities found, a "
+         "prefix's too",
          lambda: by("drawing.svg") == {
              "declared entities, which can hold markup no tag shows": 1, "scripts": 1,
              "foreignObject elements, which can hold a page's markup": 1,
-             "animations that set a link": 1, "script addresses": 1}),
+             "animations that set a link": 1, "script addresses": 1}
+         and by("prefixed.svg") == {"scripts": 1, "script addresses": 1}),
         ("an old Word file named as one the check can't read",
          lambda: list(by("old.doc")) == ["an old binary Office file, which this check can't "
                                          "read"]),
@@ -16211,6 +16217,179 @@ with zipfile.ZipFile(os.path.join(out, name), "w") as z:
     ]
 
 
+def check_active_markup():
+    """lib/activecontent.py's clean_html and strip_page, what
+    --strip-active-content takes out: a handler, a script and what it
+    holds, a script's address hidden by an entity and a space, an SVG
+    element's handler going and its names keeping their case, a script
+    and an address under a prefix, a frame with its fallback kept, a
+    form with its fields kept, an SVG's foreignObject, a refresh, a
+    script opened and not closed cutting the fragment there, a picture's
+    data: address kept on an <img> and taken off a link, and a fragment
+    declaring entities going whole; what
+    isn't active written as it was, character for character; and in a
+    page, an element's handler, a link's script address (its words kept),
+    and a picture's data: address kept."""
+    import activecontent
+    cases = [
+        ('<p class=k onclick="x">a &amp; b</p>', '<p class=k>a &amp; b</p>'),
+        ('<svg viewBox="0 0 2 2"><linearGradient id=g onload=x><stop/></linearGradient>'
+         '<![CDATA[ a<b ]]></svg>',
+         '<svg viewBox="0 0 2 2"><linearGradient id=g><stop/></linearGradient>'
+         '<![CDATA[ a<b ]]></svg>'),
+        ('<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:script>alert(1)</s:script>'
+         '<s:a x:href="javascript:y">t</s:a></s:svg>',
+         '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:a>t</s:a></s:svg>'),
+        ("<b>a</b><script>alert(1)</script> tail", "<b>a</b> tail"),
+        ('<a href=" jav&#x61;script:x">y</a>', "<a>y</a>"),
+        ('<iframe src="https://example.org" title="t">fallback</iframe>', "fallback"),
+        ("<form action=x><input name=a></form>", "<input name=a>"),
+        ("<svg><foreignObject><p>x</p></foreignObject><rect/></svg>", "<svg><rect/></svg>"),
+        ('<meta http-equiv="refresh" content="0;url=x"><p>z</p>', "<p>z</p>"),
+        ("<p>a</p><script>alert(1)", "<p>a</p>"),
+        ('<img src="data:image/svg+xml;base64,AA" alt=x><a href="data:image/svg+xml,AA">y</a>',
+         '<img src="data:image/svg+xml;base64,AA" alt=x><a>y</a>'),
+        ('<!DOCTYPE x [<!ENTITY a "b">]><p>z</p>', ""),
+        ("<p title='&lt;q&gt;' data-x>plain &#160;text<!-- c --></p>",
+         "<p title='&lt;q&gt;' data-x>plain &#160;text<!-- c --></p>"),
+    ]
+    cleaned = [activecontent.clean_html(given)[0] for given, _ in cases]
+    doc = {"pandoc-api-version": [1, 23], "meta": {}, "blocks": [
+        {"t": "Div", "c": [["", [], [["onclick", "x"], ["data-k", "v"]]],
+                           [{"t": "Para", "c": [
+                               {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "words"}],
+                                                   ["javascript:alert(1)", ""]]},
+                               {"t": "Image", "c": [["", [], []], [{"t": "Str", "c": "dot"}],
+                                                    ["data:image/png;base64,AA", ""]]}]}]]}]}
+    stripped, rows = activecontent.strip_page(doc)
+    div = stripped["blocks"][0]["c"]
+    return [
+        ("what's active in a fragment goes, and the rest is written as it was",
+         lambda: cleaned == [want for _, want in cases]
+         or fail(repr([(c, w) for c, (_, w) in zip(cleaned, cases) if c != w]))),
+        ("in a page, an element's handler goes and its other attributes stay, a link with a "
+         "script's address is its words, and a picture's data: address is kept",
+         lambda: div[0][2] == [["data-k", "v"]]
+         and div[1][0]["c"][0] == {"t": "Str", "c": "words"}
+         and div[1][0]["c"][1]["t"] == "Image"
+         and sorted(r[0] for r in rows) == ["event handlers", "links to a script's address"]
+         and activecontent.page_rows(stripped) == [] or fail(repr((div, rows)))),
+    ]
+
+
+def check_active_files():
+    """lib/activecontent.py's strip_file, what --strip-active-content
+    takes out of a target's SVG and PDF: a PDF's script on opening, named
+    scripts, form, page actions, a link's launch action following it, and
+    a media annotation going, its link to an address kept, a link to
+    another PDF beside it kept as a link to its address and one to a
+    Windows share taken out, and check finding nothing after; an SVG's
+    script going, and one in UTF-16, which check reads, or declaring
+    entities left, saying why; an encrypted or a signed PDF left, and an
+    encrypted one holding nothing that runs left without a word; and in
+    an EPUB, an SVG member stripped, the mimetype first and stored and
+    every other member as it was."""
+    import io
+    import zipfile
+    import activecontent
+    import pikepdf
+    work = scratch("active-files-")
+    pdf = pikepdf.new()
+    pdf.add_blank_page()
+    script = pdf.make_indirect(pikepdf.Dictionary(S=pikepdf.Name.JavaScript,
+                                                  JS=pikepdf.String("app.alert(1)")))
+    pdf.Root.OpenAction = script
+    pdf.Root.Names = pikepdf.Dictionary(JavaScript=pikepdf.Dictionary(
+        Names=pikepdf.Array([pikepdf.String("a"), script])))
+    pdf.Root.AcroForm = pikepdf.Dictionary(Fields=[])
+    link = lambda action: pikepdf.Dictionary(Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Link,
+                                             Rect=[0, 0, 10, 10], A=action)
+    pdf.pages[0].Annots = pdf.make_indirect(pikepdf.Array([
+        link(pikepdf.Dictionary(S=pikepdf.Name.GoToR, F=pikepdf.String("other.pdf"),
+                                D=[0, pikepdf.Name.Fit])),
+        link(pikepdf.Dictionary(S=pikepdf.Name.GoToR, F=pikepdf.String("\\\\server\\x.pdf"))),
+        link(pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String("https://example.org/"),
+                                Next=pikepdf.Array([pikepdf.Dictionary(
+                                    S=pikepdf.Name.Launch, F=pikepdf.String("calc.exe"))]))),
+        pikepdf.Dictionary(Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Screen,
+                           Rect=[0, 0, 10, 10])]))
+    pdf.pages[0].obj.AA = pikepdf.Dictionary(O=script)
+    pdf.save(os.path.join(work, "active.pdf"))
+    plain = pikepdf.new()
+    plain.add_blank_page()
+    plain.save(os.path.join(work, "plain-locked.pdf"),
+               encryption=pikepdf.Encryption(owner="o", user=""))
+    plain.Root.OpenAction = pikepdf.Dictionary(S=pikepdf.Name.JavaScript, JS=pikepdf.String("x"))
+    plain.save(os.path.join(work, "locked.pdf"),
+               encryption=pikepdf.Encryption(owner="o", user=""))
+    signed = pikepdf.new()
+    signed.add_blank_page()
+    signed.Root.AcroForm = pikepdf.Dictionary(Fields=[], SigFlags=3)
+    signed.save(os.path.join(work, "signed.pdf"))
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><script>alert(1)'
+           '</script><rect width="1" height="1"/></svg>')
+    with open(os.path.join(work, "drawing.svg"), "w", encoding="utf-8") as fh:
+        fh.write(svg)
+    with open(os.path.join(work, "wide.svg"), "wb") as fh:
+        fh.write(svg.encode("utf-16"))
+    with open(os.path.join(work, "entities.svg"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE svg [<!ENTITY a "b">]>' + svg)
+    with zipfile.ZipFile(os.path.join(work, "book.epub"), "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("EPUB/media/drawing.svg", svg, compress_type=zipfile.ZIP_DEFLATED)
+        z.writestr("EPUB/text/ch1.xhtml", "<html><script>kept</script></html>",
+                   compress_type=zipfile.ZIP_DEFLATED)
+    results = {name: activecontent.strip_file(os.path.join(work, name))
+               for name in ("active.pdf", "locked.pdf", "plain-locked.pdf", "signed.pdf",
+                            "drawing.svg", "wide.svg",
+                            "entities.svg", "book.epub")}
+    with pikepdf.open(os.path.join(work, "active.pdf")) as done:
+        actions = [(str(a.get("/Subtype")), str(a.A.get("/S")) if "/A" in a else "",
+                    str(a.A.get("/URI", "")) if "/A" in a else "",
+                    len(a.A.get("/Next", [])) if "/A" in a else 0)
+                   for a in done.pages[0].Annots]
+        root_left = [k for k in ("/OpenAction", "/AcroForm") if k in done.Root] \
+            + (["/JavaScript"] if "/JavaScript" in done.Root.get("/Names", {}) else []) \
+            + (["/AA"] if "/AA" in done.pages[0].obj else [])
+    with zipfile.ZipFile(os.path.join(work, "book.epub")) as z:
+        infos = [(i.filename, i.compress_type) for i in z.infolist()]
+        member = z.read("EPUB/media/drawing.svg").decode("utf-8")
+        chapter = z.read("EPUB/text/ch1.xhtml").decode("utf-8")
+    with open(os.path.join(work, "drawing.svg"), encoding="utf-8") as fh:
+        drawing = fh.read()
+    why = lambda name: results[name][1][0][1] if results[name][1] else ""
+    return [
+        ("a PDF's scripts, form, and actions go, its link to an address kept, one to another "
+         "PDF beside it kept as its address, one to a share gone, and nothing left to check",
+         lambda: actions == [("/Link", "/URI", "other.pdf", 0), ("/Link", "", "", 0),
+                             ("/Link", "/URI", "https://example.org/", 0)]
+         and root_left == [] and not results["active.pdf"][1]
+         and activecontent.check(os.path.join(work, "active.pdf")) == []
+         or fail(repr((actions, root_left, results["active.pdf"])))),
+        ("an SVG's script goes and the rest is as it was; one in UTF-16, which the check "
+         "reads, and one declaring entities are left, saying why",
+         lambda: drawing == svg.replace("<script>alert(1)</script>", "")
+         and "not UTF-8" in why("wide.svg") and "couldn't be told" in why("entities.svg")
+         and ("", "scripts", 1, "written inline") in activecontent.check(
+             os.path.join(work, "wide.svg"))
+         or fail(repr((drawing, results)))),
+        ("an encrypted and a signed PDF are left, saying why, and an encrypted one holding "
+         "nothing that runs left without a word",
+         lambda: "encrypted" in why("locked.pdf") and "signature" in why("signed.pdf")
+         and results["plain-locked.pdf"] == ([], []) or fail(repr(results))),
+        ("in an EPUB, an SVG member is stripped, the mimetype first and stored, the rest as "
+         "it was",
+         lambda: infos == [("mimetype", zipfile.ZIP_STORED),
+                           ("EPUB/media/drawing.svg", zipfile.ZIP_DEFLATED),
+                           ("EPUB/text/ch1.xhtml", zipfile.ZIP_DEFLATED)]
+         and "<script" not in member and "<rect" in member
+         and chapter == "<html><script>kept</script></html>"
+         and results["book.epub"][0] == [("EPUB/media/drawing.svg", "scripts", 1,
+                                          "written inline")]
+         or fail(repr((infos, member, results["book.epub"])))),
+    ]
+
+
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
@@ -16237,6 +16416,9 @@ GROUPS = [
     ("lib/zonemarks.py, Windows' marks of a download read", check_zonemarks),
     ("lib/sourcestrip.py, a part's own files stripped", check_sourcestrip),
     ("lib/activecontent.py, what a file can do besides be read", check_activecontent),
+    ("lib/activecontent.py, what --strip-active-content takes out", check_active_markup),
+    ("lib/activecontent.py, what --strip-active-content takes out of an SVG and a PDF",
+     check_active_files),
     ("lib/limits.py, what each program a run starts may use", check_limits),
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
     ("lib/projectarchive.py, a project's manifest and the identity check",

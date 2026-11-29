@@ -1997,16 +1997,29 @@ def case_active_content(work):
     opening, a picture's script, and a Word file's macros among the
     sources, each a row with what was found, a file downloaded from the
     internet named so, a plain page not listed, and the run saying how
-    many; the report taken away once the files are plain."""
+    many; --no-active-content stopping the run, its outcome report and
+    the build record saying so; --strip-active-content stopping for the
+    Word file alone, and without it building, the html target's and the
+    EPUB's copies of the picture and the PDF stripped, the link to
+    another PDF kept, a WARNING for each kind saying what was done with
+    it, each in the outcome report and the record; and the reports taken
+    away once the files are plain."""
     import csv
     import zipfile
     import pikepdf
+    import yaml
+    sys.path.insert(0, os.path.join(os.path.dirname(BIN), "lib"))
+    import activecontent
     sources = os.path.join(work, "src", "book")
     os.makedirs(sources)
     handout = pikepdf.new()
     handout.add_blank_page()
     handout.Root.OpenAction = pikepdf.Dictionary({"/S": pikepdf.Name("/JavaScript"),
                                                   "/JS": pikepdf.String("app.alert(1)")})
+    handout.pages[0].Annots = handout.make_indirect(pikepdf.Array([pikepdf.Dictionary(
+        Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Link, Rect=[0, 0, 10, 10],
+        A=pikepdf.Dictionary(S=pikepdf.Name.GoToR, F=pikepdf.String("other.pdf"),
+                             D=[0, pikepdf.Name.Fit]))]))
     handout.save(os.path.join(sources, "handout.pdf"))
     with open(os.path.join(sources, "drawing.svg"), "w", encoding="utf-8") as fh:
         fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
@@ -2022,17 +2035,55 @@ def case_active_content(work):
     with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  title: A Book\n  language: en\n")
     with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
-        fh.write("targets:\n  html:\n    format: html\n")
+        fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n")
 
-    def run():
+    def run(*options):
         return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
-                        "--quick"], cwd=work, capture_output=True, text=True)
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+    outcome = os.path.join(work, "output", "reports", "book", "active-content-outcome.csv")
+
+    def outcome_rows():
+        if not os.path.exists(outcome):
+            return []
+        with open(outcome, encoding="utf-8-sig", newline="") as fh:
+            return list(csv.reader(fh))
+
+    def recorded():
+        path = os.path.join(work, "output", "ti-build.yaml")
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8") as fh:
+            return (yaml.safe_load(fh) or {}).get("active content") or []
+    refused = run("--no-active-content")
+    refused_outcome, refused_record = outcome_rows(), recorded()
+    unstripped = run("--strip-active-content")
     first = run()
     report = os.path.join(work, "output", "reports", "book", "active-content.csv")
     rows = []
     if os.path.exists(report):
         with open(report, encoding="utf-8-sig", newline="") as fh:
             rows = list(csv.reader(fh))
+    # The Word file, which the run can't strip, put by.
+    os.rename(os.path.join(sources, "extra.docm"), os.path.join(work, "extra.docm"))
+    stripped = run("--strip-active-content")
+    stripped_said = stripped.stdout + stripped.stderr
+    stripped_outcome, stripped_record = outcome_rows(), recorded()
+    copies = {name: activecontent.check(os.path.join(work, "output", "html", name))
+              for name in ("drawing.svg", "handout.pdf")
+              if os.path.exists(os.path.join(work, "output", "html", name))}
+    link = None
+    if os.path.exists(os.path.join(work, "output", "html", "handout.pdf")):
+        with pikepdf.open(os.path.join(work, "output", "html", "handout.pdf")) as done:
+            link = [str(a.A.get("/S")) + " " + str(a.A.get("/URI", ""))
+                    for a in done.pages[0].get("/Annots", [])]
+    epub_svgs = []
+    epub = os.path.join(work, "output", "epub")
+    for name in sorted(os.listdir(epub)) if os.path.isdir(epub) else []:
+        if name.endswith(".epub"):
+            with zipfile.ZipFile(os.path.join(epub, name)) as z:
+                epub_svgs += [z.read(n).decode("utf-8") for n in z.namelist()
+                              if n.endswith(".svg")]
+    os.rename(os.path.join(work, "extra.docm"), os.path.join(sources, "extra.docm"))
     # The files made plain.
     plain = pikepdf.new()
     plain.add_blank_page()
@@ -2050,14 +2101,200 @@ def case_active_content(work):
              ["src/book/drawing.svg", "", "scripts", "1", "written inline", ""],
              ["src/book/extra.docm", "", "macros", "1", "word/vbaProject.bin", ""],
              ["src/book/handout.pdf", "", "an action on opening", "1", "/JavaScript", internet],
-             ["src/book/handout.pdf", "", "JavaScript actions", "1", "", internet]]),
+             ["src/book/handout.pdf", "", "JavaScript actions", "1", "", internet],
+             ["src/book/handout.pdf", "", "GoToR actions", "1", "", internet]]
+         or fail(repr(rows))),
         ("the run saying how many, and that the check isn't a virus scan",
          lambda: "3 of the part's files hold what a document can do besides be read" in
          first.stdout + first.stderr and "1 of them downloaded from the internet" in
          first.stdout + first.stderr and "isn't a virus scan" in first.stdout + first.stderr),
-        ("the report taken away once the files are plain",
+        ("--no-active-content stops a run where the report lists a file, naming each, "
+         "before anything is converted",
+         lambda: refused.returncode != 0 and "--no-active-content: 3 of the part's files"
+         in refused.stderr and "src/book/drawing.svg" in refused.stderr
+         and "Nothing was converted." in refused.stderr),
+        ("its outcome report and the build record say the run stopped, and for what",
+         lambda: ["src/book/drawing.svg", "scripts", "1", "written inline", "stopped the run"]
+         in refused_outcome and refused_outcome[0] == ["Where", "What", "Count", "Example",
+                                                        "Outcome"]
+         and len(refused_record) == 1 and refused_record[0]["option"] == "--no-active-content"
+         and refused_record[0]["stopped the run"] == "yes" and not refused_record[0]["changed"]
+         or fail(repr((refused_outcome, refused_record)))),
+        ("--strip-active-content stops where it's a file the run copies as it is, an Office "
+         "file no page is read from, and not for the picture and the PDF",
+         lambda: unstripped.returncode != 0 and "--strip-active-content: 1 of the part's "
+         "files" in unstripped.stderr and "extra.docm" in unstripped.stderr
+         and "drawing.svg" not in unstripped.stderr.split("--strip-active-content: 1")[-1]
+         and "can't take it out of them" in unstripped.stderr or fail(unstripped.stderr[-800:])),
+        ("and without it builds, the html target's and the EPUB's copies of the picture and "
+         "the PDF holding nothing that runs, the link to another PDF kept as a link",
+         lambda: stripped.returncode == 0 and copies == {"drawing.svg": [], "handout.pdf": []}
+         and link == ["/URI other.pdf"] and epub_svgs
+         and not any("<script" in svg for svg in epub_svgs)
+         and all("<rect" in svg for svg in epub_svgs)
+         or fail(repr((copies, link, epub_svgs, stripped.stderr[-800:])))),
+        ("a WARNING for each kind taken out, saying what was done with it",
+         lambda: "WARNING: --strip-active-content: scripts (1) in html's drawing.svg: taken out "
+         "with all they held." in stripped_said
+         and "WARNING: --strip-active-content: an action on opening (1) in html's "
+         "handout.pdf" in stripped_said
+         and "the PDF opens at its first page" in stripped_said
+         and "kept as a link to the file's address" in stripped_said
+         or fail(stripped_said[-1500:])),
+        ("each in the outcome report, and the record saying what changed",
+         lambda: ["html: drawing.svg", "scripts", "1", "written inline",
+                  "taken out with all they held"] in stripped_outcome
+         and any(r[0] == "epub: " + r[0].split(": ", 1)[-1] and r[1] == "scripts"
+                 and r[0].endswith(".svg") for r in stripped_outcome if r[0].startswith("epub"))
+         and len(stripped_record) == 1
+         and stripped_record[0]["option"] == "--strip-active-content"
+         and stripped_record[0]["stopped the run"] == "no"
+         and any(c["where"] == "html: handout.pdf" and c["what"] == "an action on opening"
+                 for c in stripped_record[0]["changed"])
+         or fail(repr((stripped_outcome, stripped_record)))),
+        ("the reports taken away once the files are plain",
          lambda: second.returncode == 0 and not os.path.exists(report)
+         and not os.path.exists(outcome)
          and "besides be read" not in second.stdout + second.stderr),
+    ]
+
+
+def case_active_content_pages(work):
+    """--no-active-content and --strip-active-content on what a book's
+    pages hold (lib/activecontent.py's page_rows and strip_page): a
+    Markdown page's raw script and event handler, a fenced division's
+    handler, a javascript: link, an HTML page's handler and script
+    address, the footer's script, the book's html.template's script, and
+    a stylesheet that would end the page's <style>. Refused, the run
+    names them and builds nothing; stripped, none reaches the html
+    target's pages or the EPUB's chapters, the text around each kept, a
+    picture's data: address kept, and the run says what went; and a
+    build without the option is built again with it."""
+    import zipfile
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    os.makedirs(os.path.join(work, "templates"))
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nBefore.\n\n<script>alert(1)</script>\n\n"
+                 '<div onclick="alert(2)">Kept words.</div>\n\n'
+                 '::: {.note onmouseover="alert(3)"}\nA note.\n:::\n\n'
+                 "A [link](javascript:alert(4)) and a ![dot](data:image/png;base64,"
+                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2O"
+                 "UAAAAABJRU5ErkJggg==).\n")
+    with open(os.path.join(sources, "two.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html><html lang="en"><head><title>Two</title></head><body>'
+                 '<h1>Two</h1><div onclick="alert(5)"><p>Its words.</p></div>'
+                 '<p><a href="jav&#x61;script:alert(6)">There</a>.</p></body></html>')
+    with open(os.path.join(work, "templates", "page.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html>\n<html lang="$lang$"><head><meta charset="utf-8">'
+                 "<title>$pagetitle$</title>$for(header-includes)$$header-includes$$endfor$"
+                 "<script>alert(7)</script></head><body>$body$</body></html>\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.active\n  title: A Book\n"
+                 "  language: en\n  license: CC-BY-4.0\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("defaults:\n  footer: 'Ours <script>alert(8)</script>'\n"
+                 "targets:\n  html:\n    format: html\n    html:\n"
+                 "      template: templates/page.html\n  epub:\n    format: epub3\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+
+    def written():
+        found = []
+        folder = os.path.join(work, "output", "html")
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            if name.endswith(".html"):
+                with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                    found.append(fh.read())
+        epub = os.path.join(work, "output", "epub", "org.example.active.epub")
+        if os.path.exists(epub):
+            with zipfile.ZipFile(epub) as z:
+                found += [z.read(n).decode("utf-8") for n in z.namelist()
+                          if n.endswith(".xhtml")]
+        return "\n".join(found)
+    plain = run()
+    plain_text = written()
+    refused = run("--no-active-content")
+    # The HTML page, which the active-content report lists, put by: the
+    # Markdown page's own markup is what stops the run then.
+    os.rename(os.path.join(sources, "two.html"), os.path.join(work, "two.html"))
+    footer_refused = run("--no-active-content")
+    with open(os.path.join(work, "conversion.yaml"), encoding="utf-8") as fh:
+        settings = fh.read()
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n")
+    page_refused = run("--no-active-content")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write(settings)
+    os.rename(os.path.join(work, "two.html"), os.path.join(sources, "two.html"))
+    stripped = run("--strip-active-content")
+    said = stripped.stdout + stripped.stderr
+    text = written()
+    outcome = []
+    path = os.path.join(work, "output", "reports", "book", "active-content-outcome.csv")
+    if os.path.exists(path):
+        import csv
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            outcome = list(csv.reader(fh))
+    with open(os.path.join(work, "templates", "page.css"), "w", encoding="utf-8") as fh:
+        fh.write("p { color: black; } </style><script>alert(9)</script>\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("defaults:\n  footer: 'Ours <script>alert(8)</script>'\n"
+                 "targets:\n  html:\n    format: html\n    html:\n"
+                 "      template: templates/page.html\n      css: templates/page.css\n"
+                 "  epub:\n    format: epub3\n")
+    styled = run("--strip-active-content")
+    active = re.compile(r"(?i)<script|\son\w+\s*=|javascript:|alert\(")
+    return [
+        ("without either, what the pages hold is written as it was",
+         lambda: plain.returncode == 0 and "alert(2)" in plain_text and "alert(1)" in plain_text
+         or fail(plain.stderr[-600:])),
+        ("--no-active-content stops for an HTML page the report lists",
+         lambda: refused.returncode != 0 and "src/book/two.html" in refused.stderr
+         and "Nothing was converted." in refused.stderr or fail(refused.stderr[-800:])),
+        ("and for the footer's script",
+         lambda: footer_refused.returncode != 0 and "--no-active-content: the header or "
+         "footer setting holds what can run in a reader's browser (scripts, 1)"
+         in footer_refused.stderr or fail(footer_refused.stderr[-800:])),
+        ("and for what a Markdown page's markup holds, naming it and the page, and builds "
+         "nothing",
+         lambda: page_refused.returncode != 0 and "--no-active-content: 1 page(s) hold"
+         in page_refused.stderr and "scripts (1)" in page_refused.stderr
+         and "event handlers (2)" in page_refused.stderr
+         and "links to a script's address (1)" in page_refused.stderr
+         and "in one." in page_refused.stderr
+         and "Nothing was built." in page_refused.stderr
+         and "Traceback" not in page_refused.stderr or fail(page_refused.stderr[-800:])),
+        ("--strip-active-content builds again, said so, with nothing that runs in the html "
+         "target's pages or the EPUB's chapters",
+         lambda: stripped.returncode == 0 and "built, since" in stripped.stdout + stripped.stderr
+         and "--strip-active-content: taken out of" in stripped.stdout + stripped.stderr
+         and text and not active.search(text) or fail(stripped.stderr[-800:] + str(
+             active.findall(text)))),
+        ("a WARNING for each kind taken out, naming the pages and saying what was done",
+         lambda: "WARNING: --strip-active-content: event handlers (3) in the page(s) one, two: "
+         "taken off the element, which is kept" in said
+         and "WARNING: --strip-active-content: links to a script's address (2) in the page(s) "
+         "one, two: the link taken out, its words kept as text." in said
+         and "WARNING: --strip-active-content: scripts (1) in html.template for target html: "
+         "taken out with all they held." in said
+         and "WARNING: --strip-active-content: scripts (1) in the header or footer setting"
+         in said or fail(said[-2500:])),
+        ("each in the outcome report, by its page or file",
+         lambda: ["page one", "scripts", "1", "written inline", "taken out with all they held"]
+         in outcome and any(r[:2] == ["page two", "links to a script's address"]
+                            for r in outcome)
+         and any(r[:2] == ["html.template for target html", "scripts"] for r in outcome)
+         or fail(repr(outcome))),
+        ("the words around each are kept, and a picture's data: address",
+         lambda: all(w in text for w in ("Before.", "Kept words.", "A note.", "Its words.",
+                                         "There", "link", "Ours"))
+         and "data:image/png" in text or fail(text[:1500])),
+        ("a stylesheet that would end the page's <style> stops the run",
+         lambda: styled.returncode != 0 and "html.css for target html holds </style"
+         in styled.stderr or fail(styled.stderr[-600:])),
     ]
 
 
@@ -15655,6 +15892,7 @@ CASES = [
     ("a picture's metadata taken out of the outputs", case_metadata_strip),
     ("a part's own files stripped with --strip-sources", case_strip_sources),
     ("what the part's files can do besides be read, listed", case_active_content),
+    ("what a book's pages hold that can run, refused or stripped", case_active_content_pages),
     ("a license page by page", case_page_licenses),
     ("a colophon, the book's credits and how a copy was made", case_colophon),
     ("a title page and a verso", case_title_page_and_verso),

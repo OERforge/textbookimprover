@@ -80,8 +80,12 @@ FORMAT = "1"
 FRAGMENTS = ("output", "work", "record")
 PACKAGES = FRAGMENTS + ("packages",)
 STOPS = FRAGMENTS + ("stops",)
+# What --no-active-content stopped a run for, or --strip-active-content
+# took out, part by part (write_active).
+ACTIVE = FRAGMENTS + ("active",)
 # The most stops a part's run records.
 MOST_STOPS = 50
+MOST_ACTIVE = 200
 # The longest a part's piece may be (bytes): longer, it's passed over.
 LONGEST = 1 << 20
 # What isn't an output of the run's, under output/: its own files, and
@@ -163,11 +167,12 @@ def clear_fragments(base):
                 os.remove(os.path.join(folder, name))
     import texrecord
     texrecord.clear(base)
-    stops = projectpaths.of(base).top(*STOPS)
-    if os.path.isdir(stops) and not os.path.islink(stops):
-        for name in os.listdir(stops):
-            if name.endswith(".json"):
-                os.remove(os.path.join(stops, name))
+    for kept in (STOPS, ACTIVE):
+        folder = projectpaths.of(base).top(*kept)
+        if os.path.isdir(folder) and not os.path.islink(folder):
+            for name in os.listdir(folder):
+                if name.endswith(".json"):
+                    os.remove(os.path.join(folder, name))
 
 
 def sandbox_said():
@@ -250,6 +255,58 @@ def write_stop(base, part, program, code, why):
         said.append({"part": str(part), "program": os.path.basename(str(program)),
                      "exit status": str(code), "why": str(why).strip()})
     _write_new(path, json.dumps(said, indent=1))
+
+
+def _part_file(folder, part):
+    return os.path.join(folder, re.sub(r"[^A-Za-z0-9._-]", "_", str(part))[:120] + ".json")
+
+
+def write_active(base, part, option, rows):
+    """What the part's run did under --no-active-content or
+    --strip-active-content (option, or None for neither), rows [(where,
+    what, count, example, outcome)] as convert.py's ACTIVE_OUTCOME, in
+    output/work/record/active/: so the record says a page was changed,
+    or a run stopped, and why. Nothing is kept for a part with neither
+    option and nothing found."""
+    folder = projectpaths.of(base).top(*ACTIVE)
+    path = _part_file(folder, part)
+    if not option and not rows:
+        if os.path.isfile(path) and not os.path.islink(path):
+            os.remove(path)
+        return
+    os.makedirs(folder, exist_ok=True)
+    found = [{"where": str(where), "what": str(what), "count": str(count),
+              "example": str(example), "outcome": str(outcome)}
+             for where, what, count, example, outcome in rows[:MOST_ACTIVE]]
+    said = {"part": str(part), "option": str(option or ""),
+            "stopped the run": "yes" if any(row[4] == "stopped the run" for row in rows)
+            else "no",
+            "changed": [r for r in found if r["outcome"] != "stopped the run"],
+            "found": found, "more": str(max(0, len(rows) - MOST_ACTIVE))}
+    _write_new(path, json.dumps(said, indent=1))
+
+
+def _active(base):
+    """[{part, option, stopped the run, changed, found, more}], each part's
+    what write_active kept, read as a sandboxed run's data."""
+    folder = projectpaths.of(base).top(*ACTIVE)
+    found = []
+    if not os.path.isdir(folder) or os.path.islink(folder):
+        return found
+    for name in sorted(os.listdir(folder)):
+        try:
+            said = json.loads(_read_small(os.path.join(folder, name)) or "null")
+        except ValueError:
+            continue
+        if not isinstance(said, dict):
+            continue
+        rows = lambda key: [_strings(r) for r in (said.get(key) or [])[:MOST_ACTIVE]
+                            if isinstance(r, dict)] if isinstance(said.get(key), list) else []
+        found.append({"part": str(said.get("part", "")), "option": str(said.get("option", "")),
+                      "stopped the run": "yes" if said.get("stopped the run") == "yes" else "no",
+                      "changed": rows("changed"), "found": rows("found"),
+                      "more": str(said.get("more", "0"))})
+    return found
 
 
 def _stops(base):
@@ -529,6 +586,7 @@ def values(base, argv, moment, moment_from, status, checks="full", inputs=None):
         "parts": parts,
         "packages built": _packages(base),
         "stopped by a limit": _stops(base),
+        "active content": _active(base),
         "latex": _latex(base, {t for p in parts.values() if isinstance(p, dict)
                                for t in (p.get("targets") or {})}),
         "stamps": _stamps(base),
