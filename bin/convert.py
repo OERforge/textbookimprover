@@ -1431,6 +1431,17 @@ def run_unpacker(base, part, upstream, into=None):
     return None
 
 
+def latexmkrc_files(folder):
+    """The latexmkrc files under folder, by their paths from it: latexmk
+    runs one as Perl, in whichever folder it builds a master from."""
+    found = []
+    for here, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        found += sorted(os.path.relpath(os.path.join(here, n), folder).replace(os.sep, "/")
+                        for n in files if n in LATEXMKRC_NAMES)
+    return found
+
+
 def outline_given(passthrough):
     """The file --toc names among the options passed to the packager, or
     None."""
@@ -6752,20 +6763,20 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
 
     # A dot file or folder isn't the book's to build from (a version
     # control folder, an operating system's own files), and neither is a
-    # latexmkrc, which latexmk runs as Perl, unless --latexmkrc says the
-    # book's own is wanted. A link among the sources leads inside them,
-    # or the run has stopped (projectpaths.outside_links), so the copy's
-    # links find their copies.
-    rc = [n for n in LATEXMKRC_NAMES if os.path.lexists(P(base).source(n))]
+    # latexmkrc, in any folder, which latexmk runs as Perl, unless
+    # --latexmkrc says the book's own is wanted; latexmk is given -norc
+    # besides, so it reads none of the rc files it would look for. A link
+    # among the sources leads inside them, or the run has stopped
+    # (projectpaths.outside_links), so the copy's links find their copies.
+    rc = latexmkrc_files(P(base).sources())
     if rc and not LATEXMKRC:
         say(f"NOTE: src/{PART}/{rc[0]} isn't read: latexmk would run it as a program. "
             "--latexmkrc builds the book with it, for a book of your own.")
 
     def leave_out(directory, names):
-        top = os.path.abspath(directory) == os.path.abspath(P(base).sources())
         return [n for n in names
-                if (n.startswith(".") and not (top and n in LATEXMKRC_NAMES and LATEXMKRC))
-                or (top and n == "latexmkrc" and not LATEXMKRC) or n == "__MACOSX"
+                if (n.startswith(".") and not (n in LATEXMKRC_NAMES and LATEXMKRC))
+                or (n in LATEXMKRC_NAMES and not LATEXMKRC) or n == "__MACOSX"
                 or os.path.abspath(os.path.join(directory, n)) in outputs]
     shutil.copytree(P(base).sources(), build, ignore=leave_out, symlinks=True)
 
@@ -6828,9 +6839,18 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         # .latexmkrc says ($out_dir); the command line wins over it.
         # -recorder (latexmk's default, which the book's own rc file could
         # turn off): LaTeX's list of the files it opened, checked after.
-        command = ["latexmk", "-lualatex", texreads.RECORDER, "-outdir=.", "-auxdir=.",
-                   "-interaction=nonstopmode", "-halt-on-error", "-file-line-error",
-                   "-r", seed_rc, os.path.basename(master)]
+        # -norc, so latexmk reads no rc file of its own finding (the book's,
+        # the user's, or the system's), only those -r names. With
+        # --latexmkrc, the book's own beside the master, the one latexmk
+        # would have found there, is read first, where latexmk would have
+        # read it, so the options after it win over it as they did. The
+        # master given as ./name, so a name beginning with - isn't taken
+        # for an option.
+        own = [n for n in LATEXMKRC_NAMES if os.path.isfile(os.path.join(folder, n))]
+        command = (["latexmk", "-norc"] + (["-r", own[0]] if LATEXMKRC and own else [])
+                   + ["-lualatex", texreads.RECORDER, "-outdir=.", "-auxdir=.",
+                      "-interaction=nonstopmode", "-halt-on-error", "-file-line-error",
+                      "-r", seed_rc, "./" + os.path.basename(master)])
         if TRACE:
             say("+ (in a copy of the book) " + " ".join(shell_quote(c) for c in command))
         result = subprocess.run(command, cwd=folder, capture_output=True, text=True,
