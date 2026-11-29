@@ -201,6 +201,8 @@ Conversion stops before writing any HTML if an image reference can't be resolved
 | `TABLE_CAPTIONS_MISSING` | unset | Where to append rows for tables needing a description |
 | `IMAGE_ALT_MISSING` | unset | Where to append rows for images needing alt text |
 | `TABLE_HEADERS_RESOLVED` | unset | JSON from `table-headers.py --resolved`: the header value to apply per table |
+| `SOURCE_FILE_STEM` | unset | A variant file's own name without its extension (`ch03.instructors`), where the page read is a variant: its sidecar keys come first, and the rows a `source` target's copy is written from are recorded under it |
+| `PAGE_SOURCE` | unset | With `SOURCE_FILE_STEM`, the page's own reading as JSON, whose tables a variant's are matched with by their cells |
 | `SPACER_LOG` | unset | Where to append rows for spacer images handled |
 | `IDS_RENAMED` | unset | Where to append rows for ids two elements on a page had, one of them renamed |
 | `SPACER_BELOW` | `0` (off) | Width under which an image is a spacer |

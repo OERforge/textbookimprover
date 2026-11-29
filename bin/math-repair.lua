@@ -92,6 +92,12 @@ if PANDOC_STATE and PANDOC_STATE.input_files and PANDOC_STATE.input_files[1] the
   page = PANDOC_STATE.input_files[1]:match('([^/\\]+)$') or ''
   page = page:gsub('%.filtered%.json$', ''):gsub('%.[^.]+$', '')
 end
+-- Where each repair is in the file read, for its remediated copy: a
+-- variant's under its own name (SOURCE_FILE_STEM, ch03.instructors), so
+-- its places are never taken for its page's. The keep sidecar and the
+-- report name the page.
+local place_page = os.getenv('SOURCE_FILE_STEM') or ''
+if place_page == '' then place_page = page end
 
 -- ------------------------------------------------------------------------
 -- the report
@@ -204,7 +210,7 @@ local function place(number, paragraph, span, occurrence, tex)
     places_handle = io.open(PLACES, 'a') or false
   end
   if places_handle then
-    places_handle:write(table.concat({csv(page), csv(number), csv(paragraph),
+    places_handle:write(table.concat({csv(place_page), csv(number), csv(paragraph),
                                       csv(span), csv(occurrence), csv(tex)}, ',')
                         .. '\n')
   end
@@ -1250,7 +1256,7 @@ local function minus_place(number, paragraph, occurrence)
     minus_places_handle = io.open(MINUS_PLACES, 'a') or false
   end
   if minus_places_handle then
-    minus_places_handle:write(table.concat({csv(page), csv(number), csv(paragraph),
+    minus_places_handle:write(table.concat({csv(place_page), csv(number), csv(paragraph),
                                             csv(occurrence), csv('\u{2013}'),
                                             csv('\u{2212}')}, ',') .. '\n')
   end

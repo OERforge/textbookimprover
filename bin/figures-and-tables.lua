@@ -680,6 +680,23 @@ local function source_stem()
   return (path:gsub('.*[/\\]', ''):gsub('%.[^.]+$', ''))
 end
 
+-- The file read, where it isn't the page: a variant's own name, without
+-- its extension (ch03.instructors), which convert.py gives in
+-- SOURCE_FILE_STEM. A variant keeps its page's name for everything a page
+-- is known by, but what a remediated copy is written from (the captions
+-- given, the headers resolved) is the file's, and a variant's sidecar
+-- rows for its tables are its own before its page's.
+local FILE_STEM = os.getenv('SOURCE_FILE_STEM') or ''
+
+local function file_stem()
+  if FILE_STEM ~= '' then return FILE_STEM end
+  return source_stem()
+end
+
+local function reading_variant()
+  return FILE_STEM ~= '' and FILE_STEM ~= source_stem()
+end
+
 -- Qualify a media path with the document it belongs to.
 --
 -- Reading Markdown, an image src already carries the per-document
@@ -759,8 +776,16 @@ end
 local TH_INDEX_ATTR = 'data-th-index'
 
 local function position_key(ordinal)
-  return source_stem() .. '#table-' .. tostring(ordinal)
+  return file_stem() .. '#table-' .. tostring(ordinal)
 end
+
+-- A variant's table that is one of its page's too, cell for cell: its
+-- key, by the variant's place for it, to the page's key for it, by the
+-- page's place (number_tables fills it in, from the page as read before
+-- any filter, PAGE_SOURCE). The page's row in the captions sidecar serves
+-- the variant's table only through this: by place alone, a variant with
+-- a table more or fewer than its page would take another table's.
+local shared_position = {}
 
 
 local function record_spacer(src, width, action)
@@ -901,12 +926,28 @@ local function description_for(label, fallback_key)
   if table_descriptions == nil then
     table_descriptions = load_sidecar(CAPTION_FILE)
   end
-  -- nil means absent from the file; '' means present but deliberately blank.
-  local found = table_descriptions[label]
-  if found == nil and fallback_key ~= nil then
-    found = table_descriptions[fallback_key]
+  -- A variant's own rows first, its file's name before its label
+  -- (ch03.instructors#Table 3.2) or its place (ch03.instructors#table-2);
+  -- then the page's: the label, which names the table in every file, and
+  -- the place of the page's table with the same cells.
+  local keys = {}
+  local function add(key)
+    if key ~= nil and key ~= '' then keys[#keys + 1] = key end
   end
-  return found
+  if reading_variant() then
+    if label ~= nil and label ~= fallback_key then add(file_stem() .. '#' .. label) end
+    add(fallback_key)
+    add(label)
+    add(fallback_key and shared_position[fallback_key])
+  else
+    add(label)
+    add(fallback_key)
+  end
+  -- nil means absent from the file; '' means present but deliberately blank.
+  for _, key in ipairs(keys) do
+    if table_descriptions[key] ~= nil then return table_descriptions[key] end
+  end
+  return nil
 end
 
 local image_alts = nil
@@ -2351,7 +2392,7 @@ local function resolved_for(tbl)
              anchors = {} }
   end
   local index = tonumber(tbl.attr.attributes[TH_INDEX_ATTR])
-  local by_doc = load_resolved()[source_stem()]
+  local by_doc = load_resolved()[file_stem()]
   if index == nil or by_doc == nil then return nil end
   local entry = by_doc[index]
   if entry == nil then return nil end
@@ -2508,7 +2549,7 @@ local function layout_table(tbl)
   if ordinal then
     local key = position_key(ordinal)
     local label = normalize(pandoc.utils.stringify(tbl.caption.long))
-    local description = description_for(label ~= '' and label or key, key)
+    local description = description_for(label ~= '' and label or nil, key)
     if description and description ~= '' then
       warn(('%s is a layout table, so its description in the captions sidecar '
         .. 'is not used; a row in table-headers.csv can make it a data table')
@@ -2572,7 +2613,7 @@ local function caption_data_table(tbl, next_block, after_next, after_after, out)
           inlines:insert(pandoc.Space())
           inlines:extend(text_to_inlines(description))
           tbl.caption = mk_caption({ pandoc.Plain(inlines) })
-          append_row(CAPTIONS_APPLIED_FILE, { source_stem(), th_index or '',
+          append_row(CAPTIONS_APPLIED_FILE, { file_stem(), th_index or '',
                                               'caption', label, description })
         elseif description == nil and pending.text == '' then
           record_missing(label, table_excerpt(tbl))
@@ -2605,7 +2646,7 @@ local function caption_data_table(tbl, next_block, after_next, after_after, out)
       if description and description ~= '' then
         inlines:insert(pandoc.Space())
         inlines:extend(text_to_inlines(description))
-        append_row(CAPTIONS_APPLIED_FILE, { source_stem(), th_index or '', 'label-' .. label_side,
+        append_row(CAPTIONS_APPLIED_FILE, { file_stem(), th_index or '', 'label-' .. label_side,
                                             label, description })
       elseif description == nil and is_bare_label(label) then
         if pending.text ~= '' then
@@ -2624,17 +2665,20 @@ local function caption_data_table(tbl, next_block, after_next, after_after, out)
       -- No label anywhere. Fall back to the positional key so the table
       -- can still be reported and still be given a caption.
       local key = position_key(ordinal)
-      local description = description_for(key)
+      local description = description_for(nil, key)
       if description == nil and pending.text ~= '' then
         -- The title row is the caption.
         label = pending.text
       elseif description == nil then
-        record_missing(key, table_excerpt(tbl))
-        warn_unreported('data table has no caption or label: ' .. key)
+        -- A variant's table that is its page's too is reported by the
+        -- page's key, whose one row would serve both.
+        local missing = shared_position[key] or key
+        record_missing(missing, table_excerpt(tbl))
+        warn_unreported('data table has no caption or label: ' .. missing)
       elseif description ~= '' then
         label = description
         tbl.caption = mk_caption({ pandoc.Plain(text_to_inlines(label)) })
-        append_row(CAPTIONS_APPLIED_FILE, { source_stem(), th_index or '', 'position',
+        append_row(CAPTIONS_APPLIED_FILE, { file_stem(), th_index or '', 'position',
                                             key, description })
       end
     end
@@ -3061,6 +3105,31 @@ end
 -- work and strips the stamp before the writer sees it.
 -- ---------------------------------------------------------------------------
 
+-- A table's cells as its reader gave them, each one's words with their
+-- white space made single, for telling a variant's table that is its
+-- page's too (shared_position). Two files with the same table by eye but
+-- not cell for cell, a word or a space different, aren't sharing it.
+local function table_digest(tbl)
+  local parts = {}
+  local function rows(list)
+    for _, row in ipairs(list) do
+      local cells = {}
+      for _, cell in ipairs(row.cells) do
+        cells[#cells + 1] = normalize(pandoc.utils.stringify(cell.contents))
+      end
+      parts[#parts + 1] = table.concat(cells, '\t')
+    end
+    parts[#parts + 1] = '\v'
+  end
+  rows(tbl.head.rows)
+  for _, body in ipairs(tbl.bodies) do
+    rows(body.head)
+    rows(body.body)
+  end
+  rows(tbl.foot.rows)
+  return pandoc.utils.sha1(table.concat(parts, '\n'))
+end
+
 local function number_tables(blocks, state)
   for index = 1, #blocks do
     local block = blocks[index]
@@ -3077,6 +3146,7 @@ local function number_tables(blocks, state)
       if image_only_table(block) == nil then
         state.n = state.n + 1
         block.attr.attributes[ORDINAL_ATTR] = tostring(state.n)
+        if state.digests then state.digests[state.n] = table_digest(block) end
 
         -- Tally which side this document captions on. A label directly
         -- below counts as "below"; a label directly above, or a title
@@ -3562,6 +3632,45 @@ local function close_heading_gaps(doc)
   return doc
 end
 
+-- shared_position for a variant (reading_variant): each of its tables
+-- that its page has too, cell for cell, by the page's place for it, the
+-- same place first where the page has that table more than once. The page
+-- is read again here as convert.py read it (PAGE_SOURCE, its JSON), and
+-- numbered as this filter numbers it, so its places are the ones its own
+-- keys have; a page that can't be read leaves the variant its own keys.
+local function share_page_tables(digests, count)
+  local path = os.getenv('PAGE_SOURCE') or ''
+  if path == '' then return end
+  local handle = io.open(path, 'r')
+  if not handle then return end
+  local text = handle:read('a')
+  handle:close()
+  local ok, page = pcall(pandoc.read, text, 'json')
+  if not ok then return end
+  local theirs = { n = 0, all = 0, above = 0, below = 0, digests = {} }
+  number_tables(page.blocks, theirs)
+  local found, used = {}, {}
+  for ordinal = 1, count do
+    if theirs.digests[ordinal] ~= nil and theirs.digests[ordinal] == digests[ordinal] then
+      found[ordinal], used[ordinal] = ordinal, true
+    end
+  end
+  for ordinal = 1, count do
+    if found[ordinal] == nil then
+      for other = 1, theirs.n do
+        if not used[other] and theirs.digests[other] == digests[ordinal] then
+          found[ordinal], used[other] = other, true
+          break
+        end
+      end
+    end
+    if found[ordinal] then
+      shared_position[file_stem() .. '#table-' .. tostring(ordinal)] =
+        source_stem() .. '#table-' .. tostring(found[ordinal])
+    end
+  end
+end
+
 return {
   -- A table or figure written as HTML, or a figure written as a div, by
   -- a Markdown target: the block it was, before anything counts or
@@ -3575,7 +3684,9 @@ return {
   {
     Pandoc = function(doc)
       local state = { n = 0, all = 0, above = 0, below = 0 }
+      if reading_variant() then state.digests = {} end
       number_tables(doc.blocks, state)
+      if state.digests then share_page_tables(state.digests, state.n) end
       if state.above > state.below then
         caption_side = 'above'
       elseif state.below > 0 then

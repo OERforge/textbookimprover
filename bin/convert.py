@@ -2190,15 +2190,40 @@ def variant_media(name):
     return os.path.splitext(os.path.basename(name))[0]
 
 
-def variant_alt_rows(base, target, alt_file, work):
-    """The image-alt sidecar a target's filter reads, with a row for each
-    picture a Word variant of its holds that has none of its own and is
-    the same picture, byte for byte, as one of the page's own that has
-    one: the page's row, under the variant's name for it. A name the two
-    files share can be another picture, so it's the bytes that match.
-    alt_file itself where nothing is added: a copy in work otherwise."""
-    variants = {stem: path for stem, path in target.variants.items()
-                if path.endswith(".docx")}
+def variant_key(path):
+    """The name a variant file is known by apart from its page, its own
+    without the extension (ch03.instructors): the filter's SOURCE_FILE_STEM,
+    the rows a remediated copy is written from, the folder its pictures and
+    its reading are in, and its own rows in table-captions.csv
+    (ch03.instructors#table-2)."""
+    return variant_media(path)
+
+
+def every_variant(base, targets, stems):
+    """[(stem, path)] of every variant file of this run's pages, each
+    target's own and each audience's, once, in order of path: what a
+    source target writes again beside its pages."""
+    found = {}
+    for target in targets:
+        for stem, path in _named_variants(base, target.name):
+            found[os.path.abspath(path)] = (stem, path)
+    for files in audience_variants(base).values():
+        for stem, path in files.items():
+            found[os.path.abspath(path)] = (stem, path)
+    return [pair for _, pair in sorted(found.items())
+            if pair[0] in stems and not (pair[1].endswith(".html")
+                                         and in_passthrough(base, pair[1]))]
+
+
+def variant_alt_rows(base, variants, alt_file, work):
+    """The image-alt sidecar a filter reads, with a row for each picture a
+    Word variant (variants: (stem, path) pairs) holds that has none of its
+    own and is the same picture, byte for byte, as one of the page's own
+    that has one: the page's row, under the variant's name for it. A name
+    the two files share can be another picture, so it's the bytes that
+    match. alt_file itself where nothing is added: a copy in work
+    otherwise."""
+    variants = [(stem, path) for stem, path in variants if path.endswith(".docx")]
     if not variants or not alt_file or not os.path.isfile(alt_file):
         return alt_file
     with sidecars.opened(alt_file) as fh:
@@ -2217,7 +2242,7 @@ def variant_alt_rows(base, target, alt_file, work):
                                    f"{folder}/media/{os.path.basename(path)}")
         return out
     added = []
-    for stem, path in sorted(variants.items()):
+    for stem, path in sorted(variants):
         own = digests(stem)
         mine = variant_media(path)
         for digest, image in digests(mine).items():
@@ -4054,64 +4079,79 @@ def read_variants(base, target, work, env):
     filter_pages can take them instead of the shared ones."""
     raw = {}
     for stem, path in target.variants.items():
-        name = os.path.basename(path)
-        if name.endswith(".html") and in_passthrough(base, path):
+        if os.path.basename(path).endswith(".html") and in_passthrough(base, path):
             continue                    # a hand page: copied, not read
-        out_dir = os.path.join(work, "variants", target.name)
-        os.makedirs(out_dir, exist_ok=True)
-        out = os.path.join(out_dir, stem + ".json")
-        if name.endswith(".docx"):
-            repaired = os.path.join(out_dir, name)
-            docxrepair.repaired_copy(path, repaired, WORD_HEADINGS, WORD_DELETIONS)
-            # Its pictures in a folder of the variant's own (ch03.instructors/
-            # media), not the page's: Pandoc names a Word file's pictures by
-            # its relationship ids, which another Word file reuses for other
-            # pictures, so in the page's folder one file's pictures took the
-            # other's place, and their rows in image-alt.csv were one.
-            run([*pandocrun.PANDOC, "-f", "docx", "-t", "json", repaired, "-o", out,
-                 "--lua-filter=" + MEDIA_FILTER,
-                 "--extract-media=" + variant_media(name)],
-                env=env, cwd=P(base).run_dir())
-            docxrepair.apply_screentips(repaired, P(base).media(out)
-                                        if not os.path.isabs(out) else out)
-            docxrepair.apply_decorative(repaired, P(base).media(out)
-                                        if not os.path.isabs(out) else out)
-            docxrepair.apply_quoted_code(path, P(base).media(out)
-                                         if not os.path.isabs(out) else out)
-            docxrepair.apply_definition_terms(P(base).media(out)
-                                              if not os.path.isabs(out) else out)
-            docxrepair.apply_id_map(repaired, P(base).media(out)
-                                    if not os.path.isabs(out) else out)
-            docxrepair.apply_list_tables(repaired, P(base).media(out)
-                                         if not os.path.isabs(out) else out)
-            docxrepair.apply_number_lines(repaired, P(base).media(out)
-                                          if not os.path.isabs(out) else out)
-            portable_media_paths(out, base, name)
-        elif name.endswith((".adoc", ".asciidoc")):
-            check_adoc_includes(base, [path])
-            run([*pandocrun.PANDOC, "-f", "asciidoc", "-t", "json", path, "-o", out,
-                 "--lua-filter=" + MARKDOWN_HTML_FILTER,
-                 "--lua-filter=" + ASCIIDOC_FILTER,
-                 "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
-            portable_media_paths(out, base, name)
-        elif name.endswith(".html"):
-            repaired = os.path.join(out_dir, name)
-            htmlrepair.repaired_copy(path, repaired)
-            DISPLAY_STYLE_VARIANTS[path] = display_style_marked(repaired)
-            run([*pandocrun.PANDOC, "-f", "html+raw_html+epub_html_exts", "-t", "json",
-                 repaired, "-o", out, "--lua-filter=" + HTML_RAW_FILTER,
-                 "--lua-filter=" + HTML_SOURCE_FILTER,
-                 "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
-            portable_media_paths(out, base, name)
-        else:
-            run([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json", path, "-o", out,
-                 "--lua-filter=" + MARKDOWN_HTML_FILTER,
-                 "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
-            settle_markdown(out, base, name, DECK_RUN, report=False)
-        raw[stem] = out
+        raw[stem] = read_variant(base, stem, path, work, env)
     stop_on_slips()
     check_reads(base, list(raw.values()))
     return raw
+
+
+VARIANT_READS = {}      # (work, path): the raw JSON a variant was read to
+
+
+def read_variant(base, stem, path, work, env):
+    """A variant file read to raw JSON, once in a run whichever targets take
+    it: work/variants/<its name>/<page>.json, the page's name the file's,
+    since the filter keys a page by it (variant_key gives the filter the
+    variant's own)."""
+    key = (os.path.abspath(work), os.path.abspath(path))
+    if key in VARIANT_READS:
+        return VARIANT_READS[key]
+    name = os.path.basename(path)
+    out_dir = os.path.join(work, "variants", variant_key(path))
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, stem + ".json")
+    if name.endswith(".docx"):
+        repaired = os.path.join(out_dir, name)
+        docxrepair.repaired_copy(path, repaired, WORD_HEADINGS, WORD_DELETIONS)
+        # Its pictures in a folder of the variant's own (ch03.instructors/
+        # media), not the page's: Pandoc names a Word file's pictures by
+        # its relationship ids, which another Word file reuses for other
+        # pictures, so in the page's folder one file's pictures took the
+        # other's place, and their rows in image-alt.csv were one.
+        run([*pandocrun.PANDOC, "-f", "docx", "-t", "json", repaired, "-o", out,
+             "--lua-filter=" + MEDIA_FILTER,
+             "--extract-media=" + variant_media(name)],
+            env=env, cwd=P(base).run_dir())
+        docxrepair.apply_screentips(repaired, P(base).media(out)
+                                    if not os.path.isabs(out) else out)
+        docxrepair.apply_decorative(repaired, P(base).media(out)
+                                    if not os.path.isabs(out) else out)
+        docxrepair.apply_quoted_code(path, P(base).media(out)
+                                     if not os.path.isabs(out) else out)
+        docxrepair.apply_definition_terms(P(base).media(out)
+                                          if not os.path.isabs(out) else out)
+        docxrepair.apply_id_map(repaired, P(base).media(out)
+                                if not os.path.isabs(out) else out)
+        docxrepair.apply_list_tables(repaired, P(base).media(out)
+                                     if not os.path.isabs(out) else out)
+        docxrepair.apply_number_lines(repaired, P(base).media(out)
+                                      if not os.path.isabs(out) else out)
+        portable_media_paths(out, base, name)
+    elif name.endswith((".adoc", ".asciidoc")):
+        check_adoc_includes(base, [path])
+        run([*pandocrun.PANDOC, "-f", "asciidoc", "-t", "json", path, "-o", out,
+             "--lua-filter=" + MARKDOWN_HTML_FILTER,
+             "--lua-filter=" + ASCIIDOC_FILTER,
+             "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
+        portable_media_paths(out, base, name)
+    elif name.endswith(".html"):
+        repaired = os.path.join(out_dir, name)
+        htmlrepair.repaired_copy(path, repaired)
+        DISPLAY_STYLE_VARIANTS[path] = display_style_marked(repaired)
+        run([*pandocrun.PANDOC, "-f", "html+raw_html+epub_html_exts", "-t", "json",
+             repaired, "-o", out, "--lua-filter=" + HTML_RAW_FILTER,
+             "--lua-filter=" + HTML_SOURCE_FILTER,
+             "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
+        portable_media_paths(out, base, name)
+    else:
+        run([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json", path, "-o", out,
+             "--lua-filter=" + MARKDOWN_HTML_FILTER,
+             "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
+        settle_markdown(out, base, name, DECK_RUN, report=False)
+    VARIANT_READS[key] = out
+    return out
 
 
 def warn_about_leftovers(base, stems, fragments, web=()):
@@ -5016,7 +5056,7 @@ def filter_env(target, base, paths, env, reads=None):
     return out
 
 
-def filter_pages(base, stems, target, env, raw=None):
+def filter_pages(base, stems, target, env, raw=None, variants=None, pages_dir=None):
     """Two Pandoc runs per page rather than one. The filter writes its
     result back out as JSON -- <page>.filtered.json -- and the HTML writer
     reads that. The extra run costs a fraction of a second per page and
@@ -5024,8 +5064,14 @@ def filter_pages(base, stems, target, env, raw=None):
     already been remediated, on disk, in a form any writer can consume.
     The filter is per-page by design -- its sidecar keys, its table
     numbering, and its title promotion all assume one document -- so it
-    cannot simply be run over the assembled book."""
-    pages_dir = target.pages_dir
+    cannot simply be run over the assembled book.
+
+    variants: {stem: variant_key} of the pages read from a variant file,
+    whose filter is told the file's own name (SOURCE_FILE_STEM) and where
+    the page's reading is (PAGE_SOURCE), for the rows a remediated copy is
+    written from and the variant's own sidecar keys. pages_dir: where the
+    filtered pages go, the target's own unless given."""
+    pages_dir = pages_dir or target.pages_dir
     os.makedirs(pages_dir, exist_ok=True)
     written = []
     for stem in stems:
@@ -5036,12 +5082,38 @@ def filter_pages(base, stems, target, env, raw=None):
                 os.remove(old)
         out = os.path.join(pages_dir, stem + INTERMEDIATE)
         source = (raw or {}).get(stem) or P(base).raw(stem)
+        page_env = env
+        if stem in (variants or {}):
+            page_env = dict(env, SOURCE_FILE_STEM=variants[stem],
+                            PAGE_SOURCE=P(base).raw(stem))
         run([*pandocrun.PANDOC, "-f", "json", "-t", "json", source, "-o", out,
              "--lua-filter=" + FIGURE_FILTER,
              "--lua-filter=" + MATH_FILTER,
-             "--lua-filter=" + TITLE_FILTER], env=env, cwd=P(base).run_dir())
+             "--lua-filter=" + TITLE_FILTER], env=page_env, cwd=P(base).run_dir())
         written.append(out)
     return written
+
+
+def filter_source_variants(base, targets, stems, target, fenv, work, env):
+    """Every variant file of this run's pages filtered once more, for a
+    source target's remediated copy of it, whether or not an edition here
+    takes it: what the copy is written from (the captions given, where each
+    formula is) is recorded under the variant's own name. Its pages are
+    put by, not built. [(stem, path, variant_key)]."""
+    pairs = every_variant(base, targets, set(stems))
+    raw = {path: read_variant(base, stem, path, work, env) for stem, path in pairs}
+    stop_on_slips()
+    if not pairs:
+        return []
+    venv = dict(fenv)
+    venv["IMAGE_ALT"] = variant_alt_rows(base, pairs, fenv.get("IMAGE_ALT"), work)
+    out = []
+    for stem, path in pairs:
+        key = variant_key(path)
+        filter_pages(base, [stem], target, venv, {stem: raw[path]}, {stem: key},
+                     os.path.join(work, "variant-pages", key))
+        out.append((stem, path, key))
+    return out
 
 
 def license_inlines(entry):
@@ -5743,7 +5815,8 @@ def warn_math_keep(sidecar, kept_file, off=()):
 
 
 def remediate_sources(target, base, docs, paths, env, html_stems=(), language=None,
-                      work=None, markdown=(), latex_parts=(), outputs=(), book_language=None):
+                      work=None, markdown=(), latex_parts=(), outputs=(), book_language=None,
+                      variants=()):
     """A target with format source: the book's own files, remediated, one
     copy each in the target's folder under the source's name. A Word file
     gets what a person decided in the sidecars written into it, and nothing
@@ -5756,13 +5829,20 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
     page's language where it isn't the copy's, for its tagging to read
     (book_language, the book's, the copy's where it says none). AsciiDoc
     sources aren't written yet. outputs: the targets' folders, which hold
-    no file of the book's."""
+    no file of the book's. variants: (stem, path, variant_key) of the
+    page's variant files (filter_source_variants), each written again
+    beside it under its own name, from what the filter found in it: its
+    own rows, and its page's where it has none of its own (a Word
+    variant's pictures, matched by their bytes; its tables' captions, by
+    their cells)."""
     os.makedirs(target.output_dir, exist_ok=True)
     resolved = {}
     if env.get("TABLE_HEADERS_RESOLVED") and os.path.exists(env["TABLE_HEADERS_RESOLVED"]):
         with open(env["TABLE_HEADERS_RESOLVED"], encoding="utf-8") as fh:
             resolved = json.load(fh)
-    alts = docxremediate.alt_rows(paths["image_alt"])
+    alts = docxremediate.alt_rows(
+        variant_alt_rows(base, [(s, p) for s, p, _ in variants], paths["image_alt"], work)
+        if variants and work else paths["image_alt"])
     titles = docxremediate.link_titles(paths["bare_links"])
     links = htmlremediate.link_rows(paths["bare_links"])
     captions = htmlremediate.caption_rows(os.path.join(work, "captions_applied")) if work else {}
@@ -5773,32 +5853,38 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
     keep_rows = math_keep_rows(paths.get("math_keep"))
     written, totals = [], {}
 
-    def copy_language(name):
+    def copy_language(name, page=None):
         """(language, replacing) for a file's copy: its page's, as decided
         once for every target (languages.for_copy), or language."""
-        decision = LANGUAGES.get(page_name_of(name))
+        decision = LANGUAGES.get(page or page_name_of(name))
         return languages.for_copy(decision, LANGUAGE_DECLARED) if decision else (language, None)
 
-    for name in docs:
-        stem = os.path.splitext(name)[0]
-        out = os.path.join(target.output_dir, name)
-        own, replacing = copy_language(name)
-        counts = docxremediate.remediate(P(base).source(name), out, resolved.get(stem, []),
-                                         alts.get(stem, {}), titles,
+    def word_copy(source, out, stem, key, own, replacing):
+        """A Word file remediated, by what the filter found in the file
+        read, key (its page's name, or a variant's own), and the keep
+        sidecar's rows for its page, stem."""
+        counts = docxremediate.remediate(source, out, resolved.get(key, []),
+                                         alts.get(key, {}), titles,
                                          str(target["compatibility_mode"]) == "15",
-                                         captions=captions.get(stem, []),
+                                         captions=captions.get(key, []),
                                          replacements={u: r for u, (r, _) in links.items() if r},
                                          language=own, replace_language=replacing,
                                          headings=WORD_HEADINGS,
                                          deletions=WORD_DELETIONS,
                                          equations=bool(target["math.repair_equations"]),
-                                         places=places.get(stem, []),
-                                         minus=minus.get(stem, []),
+                                         places=places.get(key, []),
+                                         minus=minus.get(key, []),
                                          keep_equations={b for k, p, b in keep_rows
                                                          if k == "equation" and p in ("", stem)})
-        for key, n in counts.items():
-            totals[key] = totals.get(key, 0) + n
+        for counted, n in counts.items():
+            totals[counted] = totals.get(counted, 0) + n
         written.append(out)
+
+    for name in docs:
+        stem = os.path.splitext(name)[0]
+        own, replacing = copy_language(name)
+        word_copy(P(base).source(name), os.path.join(target.output_dir, name), stem, stem,
+                  own, replacing)
     resolved_html = {}
     html_json = os.path.join(work, "table-headers-html.json") if work else ""
     if html_json and os.path.exists(html_json):
@@ -5831,6 +5917,33 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
             totals[key] = totals.get(key, 0) + n
         written.append(os.path.join(target.output_dir, name))
         md_files += 1
+    # Each page's variants, beside it under their own names. An AsciiDoc
+    # variant isn't written, as an AsciiDoc page isn't.
+    word_variants = copied_variants = 0
+    for stem, path, key in variants:
+        name = os.path.basename(path)
+        out = os.path.join(target.output_dir, name)
+        own, replacing = copy_language(name, stem)
+        if name.endswith(".docx"):
+            word_copy(path, out, stem, key, own, replacing)
+            word_variants += 1
+        elif name.endswith((".html", ".md")):
+            if name.endswith(".html"):
+                counts = htmlremediate.remediate(path, out, resolved_html.get(key, []),
+                                                 page_alts, links, own, captions.get(key, []),
+                                                 replace_language=replacing is not None)
+                pages += 1
+            else:
+                counts = mdremediate.remediate(path, out, page_alts, links,
+                                               captions.get(key, []), own,
+                                               replace=replacing is not None)
+                md_files += 1
+            for counted, n in counts.items():
+                totals[counted] = totals.get(counted, 0) + n
+            written.append(out)
+        else:
+            continue
+        copied_variants += 1
     if latex_parts:
         import latexsource
         master = latex_parts[0][0]
@@ -6068,9 +6181,11 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
                 target, P(base).sources(), target.output_dir,
                 list(outputs) + [P(base).media(latexsource.RENDERED)], "the copy"))
     others = sorted(f for f in os.listdir(P(base).sources()) if f.endswith(".adoc") and not f.startswith("."))
-    if docs or pages or md_files or not latex_parts:
-        say(f"{target.name}: {len(docs)} Word file(s), {pages} HTML page(s), and "
-            f"{md_files} Markdown file(s) remediated: "
+    if docs or pages or md_files or word_variants or not latex_parts:
+        say(f"{target.name}: {len(docs) + word_variants} Word file(s), {pages} HTML page(s), "
+            f"and {md_files} Markdown file(s) remediated"
+            + (f", {copied_variants} of them a page's variant" if copied_variants else "")
+            + ": "
             f"{totals.get('header_rows', 0)} table(s) given header rows and "
             f"{totals.get('header_columns', 0)} a header column from the sidecar, "
             f"{totals.get('captions', 0)} caption(s) added and "
@@ -9381,6 +9496,21 @@ def main():
                     + ". word.tracked_deletions: strike keeps it, struck through.")
         prepass = [P(base).source_arg(d) for d in docs] + [P(base).raw(s)
                                 for s in list(html_stems) + (tex_stems if master else [])]
+        # Each variant's tables too, under the variant's own name, which
+        # its filter looks them up by (SOURCE_FILE_STEM): a Word variant's
+        # tables had been judged against its page's, place by place. An
+        # HTML variant's reading goes by a copy named for the variant.
+        if not DECK_RUN:
+            for stem, path in every_variant(base, targets, set(stems)):
+                if path.endswith(".docx"):
+                    prepass.append(os.path.abspath(path))
+                elif path.endswith(".html"):
+                    read = read_variant(base, stem, path, work, env)
+                    named = os.path.join(work, "prepass", variant_key(path) + ".json")
+                    os.makedirs(os.path.dirname(named), exist_ok=True)
+                    shutil.copyfile(read, named)
+                    prepass.append(named)
+            stop_on_slips()
         if prepass:
             env["TABLE_HEADERS_RESOLVED"] = os.path.join(work,
                                                         "table-headers.json")
@@ -9436,6 +9566,7 @@ def main():
                 open(PAGE_CSS, encoding="utf-8") as css:
             fh.write("<style>\n" + css.read() + "</style>\n")
         pages_by_dir = {}
+        source_variants = []
         for target in targets:
             if target.pages_dir in pages_by_dir:
                 continue
@@ -9445,11 +9576,16 @@ def main():
             fenv["TITLE_TARGETS"] = " ".join(t.name for t in targets
                                              if t.pages_dir == target.pages_dir)
             raw = read_variants(base, target, work, env)
-            fenv["IMAGE_ALT"] = variant_alt_rows(base, target, fenv["IMAGE_ALT"], work)
+            fenv["IMAGE_ALT"] = variant_alt_rows(base, target.variants.items(),
+                                                 fenv["IMAGE_ALT"], work)
             variant_languages(base, target, raw, project)
             variant_stems = [s for s in raw if s not in stems]
             pages = filter_pages(base, stems + variant_stems, target, fenv,
-                                 raw)
+                                 raw, {s: variant_key(target.variants[s]) for s in raw})
+            if not DECK_RUN and any(t.format == "source" and not t.current
+                                    and t.pages_dir == target.pages_dir for t in targets):
+                source_variants = filter_source_variants(base, targets, stems, target,
+                                                         fenv, work, env)
             if target["links.rewrite_publisher"]:
                 rewrite_publisher_links(pages)
             pages_by_dir[target.pages_dir] = split_pages(
@@ -9528,7 +9664,8 @@ def main():
                 written[target.name] = remediate_sources(
                     target, base, docs, paths, env, html_stems,
                     language if LANGUAGE_DECLARED else None, work, markdown,
-                    latex_parts, [t.output_dir for t in targets], project["language"])
+                    latex_parts, [t.output_dir for t in targets], project["language"],
+                    source_variants)
             if target.format in SOURCE_TARGETS or target.format == "docx":
                 written[target.name] = render_markdown(
                     target, [p for p in pages_by_dir[target.pages_dir]

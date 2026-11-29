@@ -1409,6 +1409,148 @@ def case_audience_variants(work):
     ]
 
 
+def case_variant_remediation(work):
+    """A variant file's findings its own: its tables' captions keyed by its
+    own name first (ch.instructors#table-1, lab.instructors#Table 1.1),
+    then its page's, by label or by the page's table with the same cells
+    and not by place; what the filter found in it recorded under its name,
+    so neither the captions nor the formulas' places of a target's own
+    variant reach its page's copy, whichever target comes first; its
+    tables in the header pre-pass; and a source target writing each
+    variant again beside its page, one no edition takes too, remediated from its own rows, a Word
+    variant's picture with no alt text of its own taking the page's for
+    the same bytes."""
+    import zlib
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text, binary=False):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb" if binary else "w", **({} if binary else {"encoding": "utf-8"})) as fh:
+            fh.write(text)
+
+    def png(path, rgb):
+        raw = b"".join(b"\x00" + bytes(rgb) * 8 for _ in range(8))
+
+        def chunk(kind, data):
+            return (len(data).to_bytes(4, "big") + kind + data
+                    + (zlib.crc32(kind + data) & 0xffffffff).to_bytes(4, "big"))
+        with open(path, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", bytes.fromhex("0000000800000008"
+                                                                        "0802000000"))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    made = os.path.join(work, "made")
+    os.makedirs(made, exist_ok=True)
+    png(os.path.join(made, "red.png"), (255, 0, 0))
+    png(os.path.join(made, "blue.png"), (0, 0, 255))
+    shared = "| Gamma | Delta |\n|-------|-------|\n| 5     | 6     |\n| 7     | 8     |\n"
+    own = "| Answer | Points |\n|--------|--------|\n| A      | 2      |\n| B      | 3      |\n"
+    # The Word page: the shared table and a red picture (rId10, as Pandoc's
+    # Word writer numbers it, measured with 3.14), and a sign before a
+    # number (a slope of -1.5, an en dash); its variant: a table of its own
+    # first, a blue picture (rId10 too) before the red one (rId13), and a
+    # paragraph with a sign of its own before the page's.
+    for name, text in (
+            ("ch", f"# Ch\n\nShared:\n\n{shared}\n![](red.png)\n\nIntro.\n\n"
+                   "A slope of \u20131.5 here.\n"),
+            ("ch.instructors", f"# Ch\n\nOwn:\n\n{own}\nShared:\n\n{shared}\n![](blue.png)\n\n"
+                               "![](red.png)\n\nA loss of \u2013$922.0 noted.\n\nIntro.\n\n"
+                               "A slope of \u20131.5 here.\n")):
+        write(f"made/{name}.md", text)
+        subprocess.run(["pandoc", f"{name}.md", "-o",
+                        os.path.join(work, "src", "book", f"{name}.docx")], cwd=made, check=True)
+    # An HTML page and its variant, each with a table labeled Table 1.1.
+    labeled = ("<table><caption>Table 1.1</caption><tr><th>Gamma</th><th>Delta</th></tr>"
+               "<tr><td>5</td><td>6</td></tr><tr><td>7</td><td>8</td></tr></table>")
+    for name, words in (("lab", "Everyone"), ("lab.instructors", "Instructors"),
+                        ("lab.mentors", "Mentors")):
+        write(f"src/book/{name}.html", f'<html lang="en"><head><title>Lab</title></head><body>'
+              f"<h1>Lab</h1><p>{words}.</p>{labeled}</body></html>\n")
+    # A Markdown page and a target's own variant, whose table has a label
+    # where the page's has none.
+    write("src/book/md.md", f"# Md\n\n{shared}")
+    write("src/book/md.teach.md", f"# Md\n\nTable: Table 2.1\n\n{shared}")
+    write("sidecars/book/table-captions.csv",
+          "Key,Description\nch#table-1,Gamma and delta\nTable 1.1,For everyone\n"
+          "lab.instructors#Table 1.1,For instructors\nlab.mentors#Table 1.1,For mentors\nmd#table-1,The page's own\n"
+          "Table 2.1,The variant's label\n")
+    write("sidecars/book/image-alt.csv", "Image,Alt\nch/media/rId10.png,A red square\n")
+    write("project.yaml", "project:\n  identifier: org.example.vrem\n  title: Variants\n"
+          "  editions:\n    instructors: {audience: instructors}\n"
+          "  contents: [ch, lab, md]\n")
+    write("conversion.yaml", "targets:\n  teach: {format: html, edition: instructors}\n"
+          "  site: {format: html}\n  copy: {format: source}\n")
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                           "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    said = done.stdout + done.stderr
+    out = os.path.join(work, "output")
+
+    def read(*parts, encoding="utf-8"):
+        path = os.path.join(out, *parts)
+        return open(path, encoding=encoding).read() if os.path.isfile(path) else ""
+
+    def captions(page):
+        return [re.sub(r"<[^>]+>", "", c).strip()
+                for c in re.findall(r"<caption>(.*?)</caption>", page, re.S)]
+
+    def word(name):
+        """A Word copy as Pandoc reads it back: its captions, its pictures'
+        alt text by their order, and its text's signs."""
+        path = os.path.join(out, "copy", name)
+        if not os.path.isfile(path):
+            return None
+        html = subprocess.run(["pandoc", path, "-t", "html"], capture_output=True,
+                              text=True).stdout
+        alts = [re.search(r'\balt="([^"]*)"', tag) for tag in re.findall(r"<img\b[^>]*>", html)]
+        return (captions(html), [a.group(1) if a else None for a in alts],
+                sorted(set(re.findall("[\u2013\u2212]", html))))
+    missing = read("reports", "book", "table-captions-missing.csv", encoding="utf-8-sig")
+    new_rows = read("reports", "book", "table-headers-new.csv", encoding="utf-8-sig")
+    copies = sorted(os.listdir(os.path.join(out, "copy"))) \
+        if os.path.isdir(os.path.join(out, "copy")) else []
+    page_copy, variant_copy = word("ch.docx"), word("ch.instructors.docx")
+    return [
+        ("a variant's own table reported by its own key, its page's table by the page's",
+         lambda: done.returncode == 0
+         and "ch.instructors#table-1,," in missing and "ch#table" not in missing
+         and captions(read("teach", "ch.html")) == ["Gamma and delta"]
+         and captions(read("site", "ch.html")) == ["Gamma and delta"]
+         or fail(repr((missing, captions(read("teach", "ch.html")))) + said[-1500:])),
+        ("a variant's own row for a label before the page's, the label's for the page",
+         lambda: captions(read("teach", "lab.html")) == ["Table 1.1 For instructors"]
+         and captions(read("site", "lab.html")) == ["Table 1.1 For everyone"]
+         or fail(repr((read("teach", "lab.html")[-400:], read("site", "lab.html")[-400:])))),
+        ("a variant's tables in the header pre-pass, under its own file",
+         lambda: "ch.instructors.docx,,Answer | Points" in new_rows
+         and new_rows.count("Gamma | Delta") == 1
+         or fail(new_rows)),
+        ("a source target writes each variant beside its page, a target's own too",
+         lambda: copies == ["ch.docx", "ch.instructors.docx", "lab.html",
+                            "lab.instructors.html", "lab.mentors.html", "md.md", "md.teach.md"]
+         or fail(repr(copies) + said[-1000:])),
+        ("each Word copy its own captions, pictures, and signs, the variant's red picture "
+         "taking the page's alt text for the same bytes",
+         lambda: page_copy == (["Gamma and delta"], ["A red square"], ["\u2212"])
+         and variant_copy is not None and variant_copy[0] == ["Gamma and delta"]
+         and variant_copy[1][1] == "A red square" and variant_copy[1][0] != "A red square"
+         and variant_copy[2] == ["\u2212"]
+         or fail(repr((page_copy, variant_copy)))),
+        ("each HTML copy its own captions, a variant no edition here takes too",
+         lambda: captions(read("copy", "lab.html")) == ["Table 1.1 For everyone"]
+         and captions(read("copy", "lab.instructors.html")) == ["Table 1.1 For instructors"]
+         and captions(read("copy", "lab.mentors.html")) == ["Table 1.1 For mentors"]
+         or fail(read("copy", "lab.instructors.html"))),
+        ("a target's own variant, filtered first, leaves its page's copy its own caption",
+         lambda: "Table: The page's own" in read("copy", "md.md")
+         and "The variant's label" in read("copy", "md.teach.md")
+         and "The page's own" not in read("copy", "md.teach.md")
+         or fail(read("copy", "md.md") + "\n----\n" + read("copy", "md.teach.md"))),
+    ]
+
+
 def case_identified_cartridge(work):
     """The book's subtitle, DOI, address, series, rights, and keywords in
     the cartridge's manifest: the title with the subtitle after a colon,
