@@ -2165,7 +2165,8 @@ REMOTE_SAID = []
 SANDBOX_ENV = []
 SANDBOX_READ = []
 # What each program the run starts may use, and how many run side by side
-# (--max-memory, --max-time, --jobs; lib/limits.py).
+# (--max-memory, --max-time, --max-file-size, --max-processes, --jobs;
+# lib/limits.py).
 LIMITS = limits.Limits()
 # The run's one moment and where it came from (tiversion.one_moment).
 MOMENT = (None, None)
@@ -9094,6 +9095,13 @@ def main():
     parser.add_argument("--max-time", metavar="TIME",
                         help="the processor time each program the run starts may use (7200, "
                              "90m, 2h; 0 for no limit); by default 2h")
+    parser.add_argument("--max-file-size", metavar="SIZE",
+                        help="the largest file each program the run starts may write (8G, "
+                             "500M; 0 for no limit); by default 8G")
+    parser.add_argument("--max-processes", metavar="N",
+                        help="how many more processes and threads than you have when the "
+                             "run begins its programs may start (0 for no limit); by "
+                             "default 2048")
     parser.add_argument("--jobs", type=int, metavar="N",
                         help="how many LaTeX builds, or Pandoc conversions, run side by "
                              "side; by default as many as fit in three quarters of the "
@@ -9170,10 +9178,13 @@ def main():
     # time for the programs it starts alone (lib/limits.py).
     global LIMITS
     try:
-        LIMITS = limits.Limits.given(args.max_memory, args.max_time, args.jobs)
+        LIMITS = limits.Limits.given(args.max_memory, args.max_time, args.jobs,
+                                     args.max_file_size, args.max_processes)
     except ValueError as exc:
         die(f"{exc}. Nothing was converted.")
-    LIMITS.apply()
+    # The processes counted once, outside the sandbox, whose own count is
+    # its own; the run inside it inherits the limit.
+    LIMITS.apply(count_processes=not os.environ.get(sandbox.INSIDE))
     if not os.environ.get(sandbox.INSIDE):
         for line in LIMITS.warnings():
             say(line)

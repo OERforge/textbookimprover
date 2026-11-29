@@ -2624,6 +2624,26 @@ def check_limits():
                 print(json.dumps({"self": resource.getrlimit(resource.RLIMIT_CPU),
                                   "shell": shell, "inner": inner.stdout.strip(),
                                   "said": inner.stderr[-300:]}))
+            elif mode == "files":
+                # A file past the limit, written by a shell the run starts,
+                # and the processes' limit what the person has plus the
+                # margin, which a shell reads too. The person's other
+                # processes start and end meanwhile (the suites beside this
+                # one), so the count is taken before and after.
+                before = limits.tasks_now()
+                limits.Limits(None, None, machine=8 << 30, file_size=1 << 20,
+                              processes=50).apply()
+                big = os.path.join(sys.argv[3], "too-big.bin")
+                done = subprocess.run(["sh", "-c", 'head -c 3000000 /dev/zero > "$0"; '
+                                       'echo $?', big], capture_output=True, text=True)
+                child = subprocess.run([sys.executable, "-c", "import resource; print("
+                                        "resource.getrlimit(resource.RLIMIT_NPROC)[0])"],
+                                       capture_output=True, text=True)
+                print(json.dumps({"size": os.path.getsize(big),
+                                  "status": done.stdout.strip(),
+                                  "processes": child.stdout.strip(),
+                                  "own": resource.getrlimit(resource.RLIMIT_NPROC)[0],
+                                  "before": before, "counted": limits.tasks_now()}))
             else:
                 limits.Limits(None, 1, machine=8 << 30).apply()
                 done = subprocess.run([sys.executable, "-c", "while True: pass"])
@@ -2652,6 +2672,14 @@ def check_limits():
             return {"stderr": done.stderr[-500:]}
     memory = probed("memory") if shutil.which("pandoc") else None
     cpu = probed("cpu")
+    files = probed("files")
+    file_why = limits.Limits(None, file_size=8 * gb).why(-signal.SIGXFSZ, "lualatex")
+    given_limits = limits.Limits.given(max_file_size="0", max_processes="0")
+    try:
+        limits.Limits.given(max_processes="many")
+        no_count = ""
+    except ValueError as exc:
+        no_count = str(exc)
     own = probed("own") if hasattr(__import__("resource"), "prlimit") else None
     named = [limits.own_script(c) for c in (
         ["python3", os.path.join(ROOT, "bin", "build-pdf.py"), "-d", "."],
@@ -2711,6 +2739,22 @@ def check_limits():
         ("a script of TextbookImprover's own is one run by Python from its folder, through a "
          "sandbox's launcher too, and nothing else is",
          lambda: named == [True, True, False, False, False, False] or fail(repr(named))),
+        ("a file a program writes is held to the file-size limit, the write failing past it",
+         lambda: files.get("size") == 1 << 20 and files.get("status") != "0"
+         or fail(repr(files))),
+        ("and the processes' limit is what the person had when it was set and the margin, "
+         "which the programs it starts inherit",
+         lambda: files.get("processes") == str(files.get("own"))
+         and 50 < files.get("own", 0)
+         and min(files.get("before", 0), files.get("counted", 0)) - 20
+         <= files.get("own", 0) - 50
+         <= max(files.get("before", 0), files.get("counted", 0)) + 20
+         or fail(repr(files))),
+        ("a program a file too large stopped is said so; 0 is no limit for either, and a "
+         "count that isn't a number refused",
+         lambda: "--max-file-size" in file_why and given_limits.file_size is None
+         and given_limits.processes is None and "isn't a whole number" in no_count
+         or fail(file_why + no_count)),
         ("each script a run starts gives the programs it starts the run's processor time",
          lambda: len(started) >= 11 and not uninherited or fail(f"{started} {uninherited}")),
     ]

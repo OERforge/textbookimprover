@@ -209,7 +209,8 @@ def write_part(base, part, targets, limits=None, sandbox_env=(), sandbox_read=()
     }
     if limits is not None:
         values["limits"] = {"memory": limits.memory, "seconds": limits.seconds,
-                            "jobs": limits.jobs}
+                            "jobs": limits.jobs, "file size": limits.file_size,
+                            "processes": limits.processes}
     path = fragment_path(base, part)
     # A part's run may record twice (a slides run's decks and its
     # PowerPoint targets): the targets of each are kept.

@@ -4511,6 +4511,8 @@ def case_limits(work):
         return done, done.stdout + done.stderr
     bad_size, bad_size_said = build("--max-memory", "3x")
     bad_jobs, bad_jobs_said = build("--jobs", "0")
+    bad_file, bad_file_said = build("--max-file-size", "big")
+    bad_count, bad_count_said = build("--max-processes", "many")
     stopped, stopped_said = build("--max-memory", "400M")
     return [
         ("a size or a count that doesn't read stops the run before anything is converted",
@@ -4519,6 +4521,11 @@ def case_limits(work):
          and "--jobs 0: give one or more" in bad_jobs_said
          and not os.path.exists(os.path.join(folder, "output", "html"))
          or fail(bad_size_said[-300:] + bad_jobs_said[-300:])),
+        ("and a file size or a number of processes that doesn't read, so",
+         lambda: bad_file.returncode != 0 and "big isn't a size" in bad_file_said
+         and bad_count.returncode != 0 and "many isn't a whole number" in bad_count_said
+         and not os.path.exists(os.path.join(folder, "output", "html"))
+         or fail(bad_file_said[-300:] + bad_count_said[-300:])),
         ("a huge page's Pandoc stops under --max-memory with its own word, and the run names "
          "the limit",
          lambda: stopped.returncode != 0 and "Heap exhausted" in stopped_said

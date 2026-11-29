@@ -20,6 +20,18 @@ memory, which .wslconfig's memory= sets).
   (--jobs sets both).
 - Each program may use two hours of processor time (--max-time, 0 for
   none).
+- No file a program writes may be larger than 8 GB (--max-file-size, 0
+  for none): a net under a program that writes without end, far above a
+  book's largest file. A program that reaches it is told its write
+  failed (EFBIG), since Python ignores SIGXFSZ and the programs it
+  starts inherit that.
+- The person running it may have 2048 more processes and threads than
+  they had when the run began (--max-processes, 0 for none): a net under
+  a program that starts programs without end. Linux counts every thread
+  the person has, a browser's among them, not the run's alone, so the
+  limit is what they had plus the margin, counted once, before the
+  sandbox, whose own count of processes is its own; the run in the
+  sandbox inherits it. Linux doesn't hold root to it.
 
 Memory is limited for the run itself, so every program it starts, inside
 the sandbox or not, inherits it; processor time only for the programs it
@@ -80,6 +92,10 @@ MOST_AT_ONCE = 4
 # Below this, a whole book's PDF may not build.
 ENOUGH = 4 * GB
 DEFAULT_SECONDS = 2 * 3600
+# The largest file a program may write, and how many more processes and
+# threads than the person had when the run began.
+DEFAULT_FILE_SIZE = 8 * GB
+DEFAULT_PROCESS_MARGIN = 2048
 # Seconds past the processor-time limit before the kernel kills a program
 # that ignores the signal it's sent first (SIGXCPU).
 GRACE = 60
@@ -113,6 +129,36 @@ def parse_time(text):
         raise ValueError(f"{text} isn't a time (7200, 90m, 2h)")
     value = int(float(found.group(1)) * TIME_UNITS[found.group(2).lower()])
     return value or None
+
+
+def parse_count(text):
+    """A whole number of processes as given (2048, 0 for none), or None for
+    none; ValueError for one that isn't."""
+    if not re.fullmatch(r"\s*\d+\s*", str(text)):
+        raise ValueError(f"{text} isn't a whole number (2048)")
+    return int(text) or None
+
+
+def tasks_now(uid=None):
+    """How many processes and threads the user uid (this process's real
+    user) has now, as /proc lists them: what RLIMIT_NPROC counts. None
+    where there's no /proc to read."""
+    uid = os.getuid() if uid is None else uid
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return None
+    count = 0
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            if os.stat(os.path.join("/proc", entry)).st_uid != uid:
+                continue
+            count += len(os.listdir(os.path.join("/proc", entry, "task")))
+        except OSError:
+            continue    # it ended
+    return count
 
 
 def shown(size):
@@ -179,15 +225,18 @@ class Limits:
     machine, the memory the run has (None where Linux doesn't say)."""
 
     def __init__(self, memory=None, seconds=DEFAULT_SECONDS, jobs=None, machine=None,
-                 cpus=None):
+                 cpus=None, file_size=DEFAULT_FILE_SIZE, processes=DEFAULT_PROCESS_MARGIN):
         self.machine = machine
         self.memory = memory
         self.seconds = seconds
         self.jobs = jobs
         self.cpus = cpus or os.cpu_count() or 1
+        self.file_size = file_size
+        self.processes = processes
 
     @classmethod
-    def given(cls, max_memory=None, max_time=None, jobs=None):
+    def given(cls, max_memory=None, max_time=None, jobs=None, max_file_size=None,
+              max_processes=None):
         """The limits from the command line's values, each None where it
         wasn't given; ValueError for one that doesn't read."""
         machine = machine_memory()
@@ -198,7 +247,10 @@ class Limits:
         seconds = DEFAULT_SECONDS if max_time is None else parse_time(max_time)
         if jobs is not None and jobs < 1:
             raise ValueError(f"--jobs {jobs}: give one or more")
-        return cls(memory, seconds, jobs, machine)
+        file_size = DEFAULT_FILE_SIZE if max_file_size is None else parse_size(max_file_size)
+        processes = DEFAULT_PROCESS_MARGIN if max_processes is None \
+            else parse_count(max_processes)
+        return cls(memory, seconds, jobs, machine, file_size=file_size, processes=processes)
 
     def side_by_side(self, room, items):
         """How many of items run at once, each given room bytes."""
@@ -218,11 +270,21 @@ class Limits:
         """How many Pandoc conversions run at once, of items."""
         return self.side_by_side(PANDOC_ROOM, items)
 
-    def apply(self, environ=None):
+    def apply(self, environ=None, count_processes=True):
         """Give this process, and so every program it starts, the limits;
-        and Pandoc, through environ (os.environ), its heap's."""
+        and Pandoc, through environ (os.environ), its heap's.
+        count_processes: set the processes' limit from what the person has
+        now, which the run does once, outside the sandbox; inside it the
+        limit is inherited."""
         import resource
         environ = os.environ if environ is None else environ
+        if self.file_size:
+            _lower(resource, resource.RLIMIT_FSIZE, self.file_size, self.file_size)
+        if self.processes and count_processes and hasattr(resource, "RLIMIT_NPROC"):
+            now = tasks_now()
+            if now is not None:
+                _lower(resource, resource.RLIMIT_NPROC, now + self.processes,
+                       now + self.processes)
         if self.memory:
             _lower(resource, resource.RLIMIT_DATA, self.memory, self.memory)
             # Pandoc's heap two thirds of it, so that it stops with its own
@@ -263,6 +325,9 @@ class Limits:
                                      128 + signal.SIGXCPU, 128 + signal.SIGKILL):
             return (f" It may have used more than its {self.seconds // 60} minute(s) of "
                     "processor time (--max-time), or been killed.")
+        if self.file_size and code in (-signal.SIGXFSZ, 128 + signal.SIGXFSZ):
+            return (f" It wrote a file larger than the {shown(self.file_size)} a file may "
+                    "be (--max-file-size).")
         return ""
 
 
