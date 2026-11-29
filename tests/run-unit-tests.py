@@ -3135,8 +3135,9 @@ def check_projectarchive():
          lambda: "(4 file(s): src/book/a\\x1bnew.md, src/book/b.md, src/book/c.md, and 1 "
          "more; all of them in output/reports/archive-changes.csv)" in stop
          and "\x1b" not in stop
-         and "raise project.version" in stop and "--draft" in stop
-         and "project.adapters" in stop or fail(stop)),
+         and "--new-version to make it version" in stop and "--draft" in stop
+         and "--new-adapter \"Your Name\"" in stop and "--new-author" in stop
+         or fail(stop)),
         ("what a run tells the programs it starts read only in its form",
          lambda: told == ("release", a["digests"]["inputs"]) and bad_told == [None] * 4
          or fail(repr((told, bad_told)))),
@@ -3674,6 +3675,156 @@ def check_colophon():
         ("compare-output.py counts a colophon's words apart, the rest as before",
          lambda: signed["word_count"] == 4 and signed["colophon_word_count"] == 5
          and signed["table_count"] == 1 or fail(repr(signed))),
+    ]
+
+
+def check_lineage():
+    """lib/lineage.py: a based_on entry checked as a setting takes it, its
+    credit as the verso gives it, a new work's antecedents, and the
+    licenses' warnings."""
+    import lineage
+    good, good_problems = lineage.check(
+        {"title": "Principles of Economics", "version": "1.2",
+         "authors": ["Robert Szarka", {"name": "B. Writer", "orcid": "0000-0002-1825-0097"}],
+         "adapters": ["Pat Adapter"], "publisher": "Shepherd University",
+         "copyright": "© 2024 Robert Szarka", "license": "CC-BY-NC-4.0",
+         "doi": "https://doi.org/10.5281/zenodo.1234567",
+         "inputs": "sha256:" + "a" * 64, "changes": "Chapter 2 rewritten",
+         "based_on": [{"title": "Older", "relation": "new-work", "license": "CC0-1.0"}]},
+        "based_on's first entry")
+    bad = [lineage.check(value, "e")[1] for value in (
+        "a title", {"version": "1"}, {"title": "T", "relation": "remix"},
+        {"title": "T", "inputs": "md5:00"}, {"title": "T", "authors": [{"orcid": "x"}]},
+        {"title": "T", "shade": "red"}, {"title": "T\x1b"}, {"title": "T", "doi": "11.1/x"})]
+    deep = {"title": "T"}
+    for _ in range(9):
+        deep = {"title": "T", "based_on": [deep]}
+    too_deep = lineage.check_all([deep])[1]
+    settled = oerconfig.resolve(
+        oerconfig.load_schema(os.path.join(ROOT, "bin", "schema-conversion.yaml")),
+        oerconfig.load_schema(os.path.join(ROOT, "lib", "schema-project.yaml")),
+        [oerconfig.Document({"project": {"based_on": [{"title": "Old"}]}}, "project.yaml")])
+    refused = None
+    try:
+        oerconfig.resolve(
+            oerconfig.load_schema(os.path.join(ROOT, "bin", "schema-conversion.yaml")),
+            oerconfig.load_schema(os.path.join(ROOT, "lib", "schema-project.yaml")),
+            [oerconfig.Document({"project": {"based_on": [{"version": "1"}]}}, "project.yaml")])
+    except oerconfig.ConfigError as exc:
+        refused = str(exc)
+    new_work = {"title": "Old", "relation": "new-work", "authors": ["A"], "adapters": ["B"],
+                "editors": ["C"], "license": "CC-BY-SA-4.0"}
+    return [
+        ("an entry's people, DOI, copyright, inputs, and nested original checked and kept",
+         lambda: not good_problems and good["doi"] == "10.5281/zenodo.1234567"
+         and good["authors"][1]["orcid"] == "https://orcid.org/0000-0002-1825-0097"
+         and good["based_on"] == [{"title": "Older", "relation": "new-work",
+                                   "license": "CC0-1.0"}]
+         or fail(repr((good, good_problems)))),
+        ("an entry that's not a mapping, has no title, a relation, inputs, a person, a key, a "
+         "control character, or a DOI it doesn't take refused, each saying where",
+         lambda: all(problems and all(p.startswith("e") for p in problems) for problems in bad)
+         and "no title" in bad[1][0] and "relation" in bad[2][0] and "shade" in bad[5][0]
+         or fail(repr(bad))),
+        ("a chain deeper than eight adaptations refused",
+         lambda: any("deeper than 8" in p for p in too_deep) or fail(repr(too_deep))),
+        ("project.based_on a setting the schema takes, and a bad entry stops the settings",
+         lambda: settled.project["based_on"] == [{"title": "Old"}] and refused
+         and "based_on's first entry has no title" in refused or fail(refused)),
+        ("the credit: Adapted from, the title, version, people, publisher, copyright line, "
+         "license, itself based on its own original, then the changes",
+         lambda: lineage.credit_sentence(good) ==
+         "Adapted from Principles of Economics, version 1.2, by Robert Szarka and B. Writer, "
+         "adapted by Pat Adapter, published by Shepherd University, © 2024 Robert Szarka, "
+         "used under CC BY-NC 4.0; itself based on Older, dedicated to the public domain "
+         "under CC0 1.0. Chapter 2 rewritten." or fail(lineage.credit_sentence(good))),
+        ("a new work's credit Based on, its title linked to its DOI and its license to its "
+         "deed",
+         lambda: lineage.credit_sentence(new_work).startswith("Based on Old, by A")
+         and ("Principles of Economics", "title", "https://doi.org/10.5281/zenodo.1234567")
+         in lineage.credit_parts(good)
+         and ("CC BY-NC 4.0", "license", "https://creativecommons.org/licenses/by-nc/4.0/")
+         in lineage.credit_parts(good) or fail(repr(lineage.credit_parts(good)))),
+        ("a new work's original authors, adapters, and editors its antecedents; an "
+         "adaptation's none",
+         lambda: lineage.ancestors({"based_on": [new_work]}) == ["A", "B", "C"]
+         and lineage.ancestors({"based_on": [good]}) == []),
+        ("a ShareAlike original under another license, and a NoDerivatives one, warned of; "
+         "the same ShareAlike license not",
+         lambda: len(lineage.license_problems(
+             {"license": "CC-BY-4.0", "based_on": [new_work, {"title": "N",
+                                                              "license": "CC-BY-ND-4.0"}]})) == 2
+         and not lineage.license_problems({"license": "cc-by-sa-4.0", "based_on": [new_work]})),
+    ]
+
+
+def check_yamlsplice():
+    """lib/yamlsplice.py: settings changed in place, comments, a byte-order
+    mark, and line ends kept; a new key after the one it belongs beside;
+    a key and its lines taken out; and a file it can't splice refused."""
+    import yamlsplice
+    text = ("﻿# The book.\r\nproject:\r\n  identifier: org.a   # keep\r\n"
+            "  version: \"1.2\"\r\n  authors: [A]   # me\r\n  editors:\r\n    - E   # read it\r\n"
+            "  notes: |\r\n    two\r\n    lines\r\n  publisher: P\r\n  contents:\r\n"
+            "    - one   # the page\r\ndefaults:\r\n  version: '1.2'\r\n")
+    made = yamlsplice.edit(text, [
+        (("project", "identifier"), "i1"), (("project", "version"), "1.3"),
+        (("project", "adapters"), ["Pat"]), (("project", "notes"), yamlsplice.DELETE),
+        (("project", "publisher"), yamlsplice.DELETE),
+        (("project", "based_on"), [{"title": "Old", "authors": ["A"]}]),
+        (("defaults", "version"), yamlsplice.DELETE)],
+        after={("project", "adapters"): ("authors",)})
+    added = yamlsplice.edit("defaults:\n  a: 1\n", [(("project", "title"), "T")])
+    refusals = []
+    for source, changes in (
+            ("project: {identifier: a, title: T}\n", [(("project", "identifier"), "b")]),
+            ("project:\n  a: 1\n  b: 2\n", [(("project", "a"), [{"x": 1}]),
+                                             (("other", "x", "c"), 1)]),
+            ("project: [1, 2]\n", [(("project", "a"), 1)]),
+            # A key twice: the splice changes the first, YAML reads the
+            # last, and the read-back says so.
+            ("project:\n  version: '1'\n  version: '2'\n", [(("project", "version"), "3")])):
+        try:
+            yamlsplice.edit(source, changes)
+            refusals.append(None)
+        except yamlsplice.Unspliced as exc:
+            refusals.append(str(exc))
+    return [
+        ("every value changed and its comment kept, the byte-order mark and CRLF line ends "
+         "kept, the quotes a value had kept",
+         lambda: made.startswith("﻿# The book.\r\nproject:\r\n")
+         and "  identifier: i1   # keep\r\n" in made and '  version: "1.3"\r\n' in made
+         and "  authors: [A]   # me\r\n  adapters: [Pat]\r\n" in made
+         and "    - E   # read it\r\n" in made and "    - one   # the page\r\n" in made
+         and "\n" not in made.replace("\r\n", "") or fail(repr(made))),
+        ("a block scalar and a key taken out with their lines, a list of mappings added "
+         "in block style, and another block's key taken out",
+         lambda: "notes" not in made and "two" not in made and "publisher" not in made
+         and "  based_on:\r\n    - title: Old\r\n      authors:\r\n      - A\r\n" in made
+         and made.endswith("defaults:\r\n") and "'1.2'" not in made
+         and oerconfig.safe_load(made)["defaults"] is None or fail(repr(made))),
+        ("a block the file lacks added at its end",
+         lambda: added == "defaults:\n  a: 1\nproject:\n  title: T\n" or fail(repr(added))),
+        ("a block in flow style, a block the change can't reach, a list where a block is "
+         "wanted, and an edit that doesn't read back as intended refused",
+         lambda: all(refusals) or fail(repr(refusals))),
+    ]
+
+
+def check_new_version():
+    """lib/proposal.py's next_version: the last number raised, as many parts
+    as it has, and a version that doesn't end in a number refused."""
+    import proposal
+    out = []
+    for given in ("1.2", "1.2.3", "1.9", "2026.11", "v3", "1.0-beta", ""):
+        try:
+            out.append(proposal.next_version(given))
+        except ValueError:
+            out.append(None)
+    return [
+        ("1.2 to 1.3, 1.2.3 to 1.2.4, 1.9 to 1.10, v3 to v4; a beta and nothing refused",
+         lambda: out == ["1.3", "1.2.4", "1.10", "2026.12", "v4", None, None]
+         or fail(repr(out))),
     ]
 
 
@@ -15721,6 +15872,9 @@ GROUPS = [
     ("lib/editions.py, a book's editions", check_editions),
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
     ("lib/colophon.py's title page and verso", check_title_page_and_verso),
+    ("lib/lineage.py, what a book is adapted from or based on", check_lineage),
+    ("lib/yamlsplice.py, settings changed with their comments kept", check_yamlsplice),
+    ("lib/proposal.py, a version's last number raised", check_new_version),
     ("what a file is by its first bytes, and whether its name says so", check_filekinds),
     ("a key the book alone sets, in a section a target sets too", check_book_level_keys),
     ("what a page names by URL", check_named_by_url),

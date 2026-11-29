@@ -93,12 +93,13 @@ SCALAR_TYPES = ("string", "text", "path", "language", "ncname", "bool",
                 "int", "float", "enum", "date", "doi", "isbn", "url", "contact",
                 "agerange", "duration", "period", "worktype", "keptmetadata")
 # A person, a contributor (a person with a role), an organization, or a
-# funder and its award: a name, or a mapping lib/people.py checks.
+# funder and its award: a name, or a mapping lib/people.py checks. An
+# original is a work the book is adapted from (lib/lineage.py).
 PEOPLE_TYPES = ("person", "contributor", "organization", "funding")
 # The mappings a list's entries may be, each entry named by its place: a
 # person's kinds, and a subject the book is classed under
 # (lib/education.py).
-ENTRY_TYPES = PEOPLE_TYPES + ("subject", "licensing")
+ENTRY_TYPES = PEOPLE_TYPES + ("subject", "licensing", "original")
 # The copyright, the line whole or its parts (lib/licenses.py).
 MAPPING_TYPES = ("copyright",)
 
@@ -617,6 +618,14 @@ def _coerce(node, value, where, problems):
             return node.default
         import licenses
         checked, more = licenses.check_entry(value, node.path)
+        problems += [f"{where}: {p}" for p in more]
+        return node.default if more else checked
+
+    if kind == "original":
+        if value is None or value == "":
+            return node.default
+        import lineage
+        checked, more = lineage.check(value, node.path)
         problems += [f"{where}: {p}" for p in more]
         return node.default if more else checked
 

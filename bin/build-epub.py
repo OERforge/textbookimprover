@@ -75,6 +75,7 @@ import pandocrun
 import education  # noqa: E402
 import identifiers  # noqa: E402
 import licenses  # noqa: E402
+import lineage  # noqa: E402
 import people  # noqa: E402
 import projectpaths  # noqa: E402
 from bookassembly import (  # noqa: E402
@@ -109,8 +110,10 @@ def creators(project):
     contributors), each a list of mappings with text, role, and file-as
     where there is one. The authors, the adapters, and the editors are
     creators, in that order, as MARC's aut, adp, and edt; contributors
-    are contributors, each in its own role, and then each funder, as fnd
-    (lib/people.py). An adapter and an editor carry a label, which Pandoc's
+    are contributors, each in its own role, then each funder, as fnd
+    (lib/people.py), and then, for a new work based on another
+    (project.based_on), the original's authors and editors as its
+    antecedents, ant (lib/lineage.py). An adapter and an editor carry a label, which Pandoc's
     title page shows before the name (chapter_template) and the package
     document leaves out."""
     def entry(person, role):
@@ -130,6 +133,7 @@ def creators(project):
                   person.get("role"))]
     others += [entry(funding["funder"], "fnd") for funding in project.get("funding") or []
                if isinstance(funding, dict) and people.name(funding.get("funder"))]
+    others += [entry(person, "ant") for person in lineage.ancestors(project)]
     return made, others
 
 
@@ -236,10 +240,14 @@ def book_metadata(project, resolved, found, paths, edition=None):
     if subjects:
         meta["subject"] = {"t": "MetaList", "c": subjects}
     # The copyright line and the license, by name and deed, as one
-    # statement of the book's rights (lib/licenses.py).
+    # statement of the book's rights (lib/licenses.py), and the credit to
+    # each work it's adapted from or based on (lib/lineage.py).
     rights = licenses.statement(project.get("copyright"), project.get("license"),
                                 project.get("published"), noted=licenses.exceptions(
                                     project.get("licenses"), project.get("license")))
+    rights = " ".join([rights] * bool(rights) + [
+        lineage.credit_sentence(entry) for entry in project.get("based_on") or []
+        if isinstance(entry, dict) and licenses.one_line(entry.get("title"))])
     if rights:
         meta["rights"] = meta_string(rights)
     # The release's date as the book's date, which Pandoc's writer gives

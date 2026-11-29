@@ -60,6 +60,7 @@ The table shows where each project setting is written in each book-level output.
 | `publisher` | `dc:publisher`; title page | `dc:publisher` | a `contribute`, role `publisher`, a vCard with the ROR ID's address |
 | `published` | `dc:date`; title page | `dc:date`; title page | the publisher's `date` |
 | `copyright`, `license` | `dc:rights`, the copyright line and then the license by name and deed; title page | `dc:rights`, the copyright line; `xmpRights:WebStatement`, the deed's address | `rights`: the same statement as its description, with `cost` and `copyrightAndOtherRestrictions` |
+| `based_on` | each original's credit in `dc:rights`, after the license; for a new work (`relation: new-work`), the original's authors, adapters, and editors as `dc:contributor`, role `ant`; the verso | the verso | a `relation`, `isbasedon`, the original's DOI its identifier and its credit the description; and the credit after the version in the description |
 | `licenses` | "Except where otherwise noted" in `dc:rights`; each page's own deed in its file's head | "Except where otherwise noted" and the license in `dc:rights` | "Except where otherwise noted" in the rights' description |
 | `coverage` | `dc:coverage`, "place; time" | — | a `coverage` each |
 | `education.subjects` | `dc:subject`, the scheme its authority and the code its term | — | a `classification`, purpose `discipline`, described by its scheme |

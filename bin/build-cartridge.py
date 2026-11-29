@@ -86,6 +86,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import archivedates  # noqa: E402
 import education  # noqa: E402
 import licenses  # noqa: E402
+import lineage  # noqa: E402
 import people  # noqa: E402
 import projectpaths  # noqa: E402
 import stamps  # noqa: E402
@@ -1062,6 +1063,32 @@ def build_manifest(config, tree, page_files, common_files):
                      "          </lomimscc:description>\n"
                      "        </lomimscc:resource>\n"
                      "      </lomimscc:relation>\n")
+    # Each work the book is adapted from or based on as a relation of the
+    # kind isbasedon, its DOI the resource's identifier where it has one
+    # and its credit the description (lib/lineage.py), and the credit
+    # again after the version in the description, which an import shows.
+    credits = []
+    for entry in project.get("based_on") or []:
+        if not (isinstance(entry, dict) and str(entry.get("title") or "").strip()):
+            continue
+        credit = lineage.credit_sentence(entry)
+        credits.append(credit)
+        relations += ("      <lomimscc:relation>\n"
+                      "        <lomimscc:kind>\n"
+                      "          <lomimscc:value>isbasedon</lomimscc:value>\n"
+                      "        </lomimscc:kind>\n"
+                      "        <lomimscc:resource>\n")
+        if entry.get("doi"):
+            relations += ("          <lomimscc:identifier>\n"
+                          "            <lomimscc:catalog>DOI</lomimscc:catalog>\n"
+                          f"            <lomimscc:entry>{xml_escape(str(entry['doi']))}"
+                          "</lomimscc:entry>\n"
+                          "          </lomimscc:identifier>\n")
+        relations += ("          <lomimscc:description>\n"
+                      f"            <lomimscc:string>{xml_escape(credit)}</lomimscc:string>\n"
+                      "          </lomimscc:description>\n"
+                      "        </lomimscc:resource>\n"
+                      "      </lomimscc:relation>\n")
     head = MANIFEST_HEAD.format(
         rights=manifest_rights(project),
         educational=education.manifest_educational(project.get("education")),
@@ -1070,8 +1097,9 @@ def build_manifest(config, tree, page_files, common_files):
         title=xml_escape(title),
         identifiers=identifiers,
         relations=relations,
-        version_note=(" (version " + xml_escape(str(manifest.get("version", "")))
-                      + ")") if manifest.get("version") else "",
+        version_note=((" (version " + xml_escape(str(manifest.get("version", "")))
+                       + ")") if manifest.get("version") else "")
+        + "".join(" " + xml_escape(credit) for credit in credits),
         description=xml_escape(manifest.get("description", "")),
         language=xml_escape(manifest.get("language", "en")),
         version=xml_escape(str(manifest.get("version", "1.0"))),

@@ -1541,6 +1541,41 @@ def identity_check(base, parts, draft=False):
     projectarchive.announce("draft" if draft else said.state, now["digests"]["inputs"])
 
 
+def propose(base, args):
+    """--new-version, --new-adapter, and --new-author: the settings a new
+    release or an adaptation would have, written beside the files they'd
+    replace (lib/proposal.py), and the run stopped, having built
+    nothing. --publisher, --editor, and --title go with the last two."""
+    import proposal
+    adapting = args.new_adapter or args.new_author
+    extras = [flag for flag, given in (("--publisher", args.publisher),
+                                       ("--editor", args.editor), ("--title", args.title))
+              if given]
+    if extras and not adapting:
+        die(f"{', '.join(extras)} go with --new-adapter or --new-author, for the "
+            "adaptation they describe. Nothing was converted.")
+    if not adapting and args.new_version is None:
+        return
+    if args.check_only or args.src_status or args.draft:
+        die("--new-version, --new-adapter, and --new-author write a proposal and build "
+            "nothing, so they don't go with --check-only, --src-status, or --draft. "
+            "Nothing was converted.")
+    try:
+        if adapting:
+            written, said = proposal.adapt(base, args.new_adapter, args.new_author,
+                                           args.editor, args.publisher or "",
+                                           args.title or "", args.new_version or "")
+        else:
+            written, said = proposal.revise(base, args.new_version)
+    except proposal.Refused as exc:
+        die(f"Nothing was proposed: {exc}. Nothing was converted.")
+    except OSError as exc:
+        die(f"Nothing was proposed: a proposal couldn't be written ({exc}). Nothing was "
+            "converted.")
+    say(said)
+    sys.exit(0)
+
+
 def unpacked_elsewhere(base):
     """What to say of a part with nothing to convert whose folder, or the
     project's upstream/, holds a file a run unpacks: such a file is read
@@ -9000,6 +9035,30 @@ def main():
                              "stop the run, its inputs changed under the release it "
                              "records, and mark the build a draft, not a release, in the "
                              "build record and the colophon")
+    parser.add_argument("--new-version", nargs="?", const="", default=None, metavar="V",
+                        help="write project-revised.yaml beside project.yaml, with "
+                             "project.version V or, without V, the manifest's version (or "
+                             "the project's) with its last number raised, and stop: for a "
+                             "new release of your own book")
+    parser.add_argument("--new-adapter", action="append", default=[], metavar="NAME",
+                        help="write project-adapted.yaml beside project.yaml, making the "
+                             "book an adaptation with NAME its adapter: a new identifier, "
+                             "the original in project.based_on, its authors kept; and stop. "
+                             "May be given again; with --publisher, --editor, --title, and "
+                             "--new-version V for the adaptation's own")
+    parser.add_argument("--new-author", action="append", default=[], metavar="NAME",
+                        help="as --new-adapter, for changes that make a new work: NAME its "
+                             "author in place of the original's, who are credited as the "
+                             "work it's based on")
+    parser.add_argument("--publisher", metavar="NAME",
+                        help="with --new-adapter or --new-author, the adaptation's "
+                             "publisher; without it, none")
+    parser.add_argument("--editor", action="append", default=[], metavar="NAME",
+                        help="with --new-adapter or --new-author, an editor of the "
+                             "adaptation's; may be given again")
+    parser.add_argument("--title", metavar="TITLE",
+                        help="with --new-adapter or --new-author, the adaptation's title, "
+                             "where it isn't the original's")
     parser.add_argument("--rebuild", action="store_true",
                         help="build every target and package, whatever its stamp says "
                              "(as make -B does), keeping the caches in output/work/")
@@ -9124,6 +9183,8 @@ def main():
     why = projectpaths.refused_link(base, laid)
     if why:
         die(f"{why}. Nothing was converted.")
+    if not again:
+        propose(base, args)
 
     for required in (FIGURE_FILTER, MATH_FILTER, TITLE_FILTER, MEDIA_FILTER,
                      HEADER_FILTER, PAGE_CSS):
@@ -9714,6 +9775,11 @@ def main():
                 contents_name_a_page(base, project, pages)
 
         # ---- 4.62 each license entry's sentence, at the end of its pages ----
+        # The book's license beside its originals' (project.based_on): a
+        # reading of the licenses, said, not a stop.
+        import lineage
+        for problem in lineage.license_problems(project):
+            say(f"WARNING: {problem}. This is a reading of the license, not legal advice.")
         credited = set()
         for pages in pages_by_dir.values():
             credited.update(add_license_statements(project, pages))

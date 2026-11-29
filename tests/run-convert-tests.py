@@ -2890,6 +2890,228 @@ def case_inputs_traced(work):
     ]
 
 
+def case_new_version_and_adaptation(work):
+    """convert.py --new-version, --new-adapter, and --new-author (lib/proposal.py):
+    the stop names them; --new-version writes project-revised.yaml with the
+    version's last number raised and nothing else changed, its comments
+    kept, published taken out, and packaging-revised.yaml without the
+    package's version and date, building nothing, and refuses the version
+    the manifest records; --new-adapter writes project-adapted.yaml with a
+    new identifier, the adapter beside the authors, the copyright theirs,
+    the publisher given, the DOI gone, and the original from its manifest
+    in based_on with its inputs digest (its publisher the manifest's, not
+    the one the settings were changed to), and the book built from it credits
+    the original on its verso, in the EPUB's rights, and in the
+    cartridge's manifest, which validates; --new-author on that book
+    makes a new work whose original holds the first in its based_on, the
+    EPUB giving the original's people as antecedents and the verso saying
+    Based on; --publisher alone and both kinds of name refused; an
+    original under a NoDerivatives license stops it, and a ShareAlike one
+    under another license is warned of; a block in flow style written
+    afresh, saying so; and a link where a proposal goes replaced, not
+    followed."""
+    import yaml
+
+    def fail(message):
+        raise AssertionError(message)
+
+    other = laidout.beside(work, "other")
+    outside = laidout.beside(work, "outside")
+
+    def write(name, text, base=work):
+        path = os.path.join(base, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(name, base=work):
+        try:
+            with open(os.path.join(base, name), encoding="utf-8") as fh:
+                return fh.read()
+        except OSError:
+            return ""
+
+    def run(*extra, base=work):
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet", *extra], cwd=base, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+
+    def manifest(base=work):
+        subprocess.run(["python3", os.path.join(ROOT, "util", "write-manifest.py"), "-d", base],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        with open(os.path.join(base, "ti-archive.yaml"), encoding="utf-8") as fh:
+            return yaml.safe_load(fh)
+
+    def page(name):
+        import html
+        body = read(os.path.join("output", "html", name)).split("<body")[-1]
+        return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split())
+
+    def package_document():
+        found = glob.glob(os.path.join(work, "output", "epub", "*.epub"))
+        if not found:
+            return ""
+        with zipfile.ZipFile(found[0]) as z:
+            return z.read(next(n for n in z.namelist() if n.endswith(".opf"))).decode()
+
+    project = ("# Principles of Economics: settings for TextbookImprover.\n"
+               "project:\n"
+               "  identifier: org.szarka.econ   # keep for the life of the book\n"
+               "  version: \"1.2\"\n"
+               "  title: Principles of Economics\n"
+               "  authors: [Robert Szarka]\n"
+               "  publisher: Shepherd University\n"
+               "  copyright: © 2024 Robert Szarka\n"
+               "  license: CC-BY-NC-4.0\n"
+               "  doi: 10.5281/zenodo.1234567\n"
+               "  published: 2026-11-01   # the release's day\n"
+               "  contents:\n"
+               "    - generate: verso\n"
+               "    - one   # rewritten for 1.2\n")
+    packaging = ("defaults:\n  version: \"1.2\"        # bump for each release\n"
+                 "  modified: 2026-11-01\n  keywords: [economics]\n")
+    write("project.yaml", project)
+    write("packaging.yaml", packaging)
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n")
+    write("src/book/one.md", "# One\n\nText.\n")
+    first = manifest()
+    write("src/book/one.md", "# One\n\nText, corrected.\n")
+    stopped = run()
+    revised = run("--new-version")
+    revised_project, revised_packaging = read("project-revised.yaml"), read(
+        "packaging-revised.yaml")
+    unbuilt = not os.path.exists(os.path.join(work, "output", "html", "one.html"))
+    same = run("--new-version", "1.2")
+    alone = run("--publisher", "Example College")
+    both = run("--new-adapter", "Pat Adapter", "--new-author", "Sam Writer")
+    # The adapter's own edit before proposing: the original is still the
+    # manifest's.
+    write("project.yaml", project.replace("Shepherd University", "Somewhere Else"))
+    # A link where the proposal goes, to a file outside the project.
+    os.makedirs(outside, exist_ok=True)
+    write("target.txt", "untouched\n", base=outside)
+    os.symlink(os.path.join(outside, "target.txt"), os.path.join(work, "project-adapted.yaml"))
+    adapted = run("--new-adapter", "Pat Adapter", "--publisher", "Example College")
+    linked_kept = read("target.txt", base=outside) == "untouched\n" \
+        and not os.path.islink(os.path.join(work, "project-adapted.yaml"))
+    adapted_project = read("project-adapted.yaml")
+    adapted_settings = yaml.safe_load(adapted_project)["project"]
+    os.replace(os.path.join(work, "project-adapted.yaml"), os.path.join(work, "project.yaml"))
+    os.replace(os.path.join(work, "packaging-adapted.yaml"),
+               os.path.join(work, "packaging.yaml"))
+    built = run()
+    verso, rights = page("verso.html"), package_document()
+    cartridge = read(os.path.join("output", "packages", "cartridge", "imsmanifest.xml"))
+    valid = subprocess.run(["python3", os.path.join(BIN, "validate-manifest.py"),
+                            os.path.join(work, "output", "packages", "cartridge",
+                                         "imsmanifest.xml")],
+                           capture_output=True, text=True)
+    manifest()
+    new_work = run("--new-author", "Sam Writer", "--title",
+                   "Economics for the Health Professions")
+    new_settings = yaml.safe_load(read("project-adapted.yaml"))["project"]
+    os.replace(os.path.join(work, "project-adapted.yaml"), os.path.join(work, "project.yaml"))
+    new_built = run()
+    new_verso, new_rights = page("verso.html"), package_document()
+    # A second project, with no manifest: a NoDerivatives book, a
+    # ShareAlike original, and a block in flow style.
+    write("src/book/one.md", "# One\n\nText.\n", base=other)
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n", base=other)
+    write("project.yaml", "project:\n  identifier: org.example.nd\n  title: Kept Whole\n"
+          "  license: CC-BY-ND-4.0\n", base=other)
+    no_derivatives = run("--new-adapter", "Pat Adapter", base=other)
+    write("project.yaml", "project:\n  identifier: org.example.sa\n  title: Shared\n"
+          "  license: CC-BY-4.0\n  based_on:\n    - title: Original\n"
+          "      license: CC-BY-SA-4.0\n", base=other)
+    share_alike = run(base=other)
+    write("project.yaml", "# lost\nproject: {identifier: org.example.flow, title: Flow, "
+          "version: '2.0'}\n", base=other)
+    flow = run("--new-version", base=other)
+    flow_settings = yaml.safe_load(read("project-revised.yaml", base=other) or "{}")
+    return [
+        ("the stop names --new-version, with the version it would make, --new-adapter, and "
+         "--new-author",
+         lambda: stopped[0].returncode != 0 and "--new-version to make it version 1.3" in
+         stopped[1] and '--new-adapter "Your Name"' in stopped[1]
+         and "--new-author" in stopped[1] or fail(stopped[1][-1500:])),
+        ("--new-version: project-revised.yaml the file with version 1.3 and published gone, "
+         "every comment kept, packaging-revised.yaml without the version and date, nothing "
+         "built",
+         lambda: revised[0].returncode == 0 and revised_project == project.replace(
+             '"1.2"', '"1.3"').replace("  published: 2026-11-01   # the release's day\n", "")
+         and revised_packaging == "defaults:\n  keywords: [economics]\n" and unbuilt
+         and "this version 1.3 of org.szarka.econ (was 1.2)" in revised[1]
+         and "Nothing was built." in revised[1]
+         or fail(revised[1][-1500:] + revised_project + revised_packaging)),
+        ("the version the manifest records refused, --publisher alone refused, and an "
+         "adapter and an author together refused",
+         lambda: same[0].returncode != 0 and "records version 1.2 already" in same[1]
+         and alone[0].returncode != 0 and "go with --new-adapter or --new-author" in alone[1]
+         and both[0].returncode != 0 and "disagree about who wrote the book" in both[1]
+         or fail(same[1][-800:] + alone[1][-800:] + both[1][-800:])),
+        ("--new-adapter: a new identifier, the adapter after the authors, the copyright "
+         "theirs, the publisher given, the DOI and date gone, comments kept, and the "
+         "original from its manifest with its inputs digest",
+         lambda: adapted[0].returncode == 0
+         and re.fullmatch(r"i[0-9a-f]{32}", adapted_settings["identifier"])
+         and "   # keep for the life of the book\n" in adapted_project
+         and "  authors: [Robert Szarka]\n  adapters: [Pat Adapter]\n" in adapted_project
+         and adapted_settings["version"] == "1.0"
+         and adapted_settings["publisher"] == "Example College"
+         and adapted_settings["copyright"].endswith(" Pat Adapter")
+         and "doi" not in adapted_settings and "published" not in adapted_settings
+         and adapted_settings["based_on"] == [{
+             "title": "Principles of Economics", "identifier": "org.szarka.econ",
+             "version": "1.2", "license": "CC-BY-NC-4.0", "authors": ["Robert Szarka"],
+             "publisher": "Shepherd University", "copyright": "© 2024 Robert Szarka",
+             "doi": "10.5281/zenodo.1234567", "inputs": first["digests"]["inputs"]}]
+         or fail(adapted[1][-1500:] + adapted_project)),
+        ("a link where the proposal goes replaced by the proposal, the file it named "
+         "untouched",
+         lambda: linked_kept or fail(read("target.txt", base=outside))),
+        ("the adaptation built: the verso credits the original, the EPUB's rights too, and "
+         "the cartridge names it in a relation isbasedon and validates",
+         lambda: built[0].returncode == 0
+         and "Adapted from Principles of Economics , version 1.2, by Robert Szarka, "
+         "published by Shepherd University, © 2024 Robert Szarka, used under CC BY-NC 4.0 ."
+         in verso and "Adapted by Pat Adapter" in verso
+         and "Adapted from Principles of Economics, version 1.2" in rights
+         and ">adp</meta>" in rights and "<lomimscc:value>isbasedon</lomimscc:value>"
+         in cartridge and "<lomimscc:entry>10.5281/zenodo.1234567</lomimscc:entry>"
+         in cartridge and valid.returncode == 0
+         or fail(built[1][-1500:] + verso + valid.stdout + valid.stderr)),
+        ("--new-author: a new work, its original the adaptation with the first inside it, "
+         "the EPUB's antecedents the original's people, the verso Based on",
+         lambda: new_work[0].returncode == 0 and new_settings["authors"] == ["Sam Writer"]
+         and "adapters" not in new_settings and "publisher" not in new_settings
+         and new_settings["title"] == "Economics for the Health Professions"
+         and new_settings["based_on"][0]["relation"] == "new-work"
+         and new_settings["based_on"][0]["adapters"] == ["Pat Adapter"]
+         and new_settings["based_on"][0]["based_on"][0]["identifier"] == "org.szarka.econ"
+         and new_built[0].returncode == 0
+         and re.search(r"<dc:contributor id=\"([^\"]+)\">Robert Szarka</dc:contributor>\s*"
+                       r"<meta refines=\"#\1\" property=\"role\" scheme=\"marc:relators\">"
+                       r"ant</meta>", new_rights)
+         and "Based on Principles of Economics , version 1.0, by Robert Szarka, adapted by "
+         "Pat Adapter" in new_verso and "itself adapted from Principles of Economics , "
+         "version 1.2" in new_verso
+         or fail(new_work[1][-1500:] + new_built[1][-1500:] + new_verso)),
+        ("a NoDerivatives original stops --new-adapter, and a ShareAlike one under another "
+         "license is warned of",
+         lambda: no_derivatives[0].returncode != 0 and "NoDerivatives" in no_derivatives[1]
+         and not os.path.exists(os.path.join(other, "project-adapted.yaml"))
+         and share_alike[0].returncode == 0
+         and "WARNING: based_on: Original is under CC-BY-SA-4.0" in share_alike[1]
+         or fail(no_derivatives[1][-800:] + share_alike[1][-1500:])),
+        ("a block in flow style written afresh with the version raised, saying its "
+         "comments weren't kept",
+         lambda: flow[0].returncode == 0 and "couldn't be kept" in flow[1]
+         and flow_settings.get("project", {}).get("version") == "2.1"
+         or fail(flow[1][-1500:] + repr(flow_settings))),
+    ]
+
+
 def case_identity_check(work):
     """The identity check against the project's manifest, ti-archive.yaml
     (lib/projectarchive.py), which util/write-manifest.py writes: without
@@ -15410,6 +15632,7 @@ CASES = [
     ("every file a run reads, in the inventory of inputs", case_inputs_traced),
     ("contents that name none of a book part's pages, a stop", case_contents_name_no_page),
     ("the identity check against the project's manifest", case_identity_check),
+    ("a new version, and an adaptation, proposed", case_new_version_and_adaptation),
     ("pages for an audience in a cartridge", case_page_audience),
     ("editions for an audience", case_audience_editions),
     ("variant files for an audience", case_audience_variants),

@@ -43,10 +43,12 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import os
+import re
 import time
 
 import identifiers
 import licenses
+import lineage
 import people
 
 CLASS = "oer-colophon"
@@ -86,6 +88,44 @@ def para(*runs):
                 and not (out[-1]["t"] == "Str" and out[-1]["c"][-1:] == "("):
             out.append({"t": "Space"})
         out.append(inline)
+    return {"t": "Para", "c": out}
+
+
+def spaced(text):
+    """text as inlines, its spaces kept where they are, at either end
+    too, and runs of them one."""
+    out = []
+    for piece in re.split(r"(\s+)", licenses.CONTROL.sub(" ", str(text or ""))):
+        if not piece:
+            continue
+        if piece.isspace():
+            if out and out[-1]["t"] != "Space":
+                out.append({"t": "Space"})
+            elif not out:
+                out.append({"t": "Space"})
+        else:
+            out.append({"t": "Str", "c": piece})
+    return out
+
+
+def credit_para(runs):
+    """A paragraph of (text, kind, address) runs, as lib/licenses.py's
+    tasl_parts and lib/lineage.py's credit_parts give them: a title
+    emphasized, and a title or a license linked where it has an
+    address."""
+    out = []
+    for text, kind, address in runs:
+        inlines = spaced(text)
+        if kind == "title":
+            inlines = [{"t": "Emph", "c": inlines}]
+        if address and kind in ("title", "license"):
+            inlines = [link(inlines, address)]
+        for inline in inlines:
+            if inline["t"] == "Space" and (not out or out[-1]["t"] == "Space"):
+                continue
+            out.append(inline)
+    while out and out[-1]["t"] == "Space":
+        out.pop()
     return {"t": "Para", "c": out}
 
 
@@ -274,6 +314,11 @@ def rights_lines(project, title, edition=None):
     if line or rights:
         out.append(para(*([line if line.endswith(".") else line + "."] if line else []),
                         sentence(rights) if rights else []))
+    # What the book is adapted from or based on, each original credited
+    # as Creative Commons asks (lib/lineage.py).
+    out += [credit_para(lineage.credit_parts(entry))
+            for entry in project.get("based_on") or [] if isinstance(entry, dict)
+            and licenses.one_line(entry.get("title"))]
     isbn = project.get("isbn") or {}
     given = []
     for key, label in ISBN_FORMATS:

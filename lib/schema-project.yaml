@@ -370,6 +370,28 @@ keys:
       differs. An entry that names no page stops the run. A part may have
       its own list (parts), in place of the project's.
 
+  based_on:
+    type: list
+    item: original
+    default: []
+    description: >
+      The books this one is adapted from or based on, one entry each, as
+      convert.py --new-adapter and --new-author write it: the original's
+      title, and as you know them its identifier, version, authors,
+      editors (each written as an author is), publisher, copyright line,
+      license, doi, url, and inputs (its manifest's digest); relation,
+      adaptation (the default) or new-work; changes, what you changed, in
+      a sentence or two; and its own based_on, for a chain of
+      adaptations. The verso, or the colophon with no verso, credits each
+      as Creative Commons asks: "Adapted from" or "Based on", the title
+      linked to its DOI or address, its version, its people, publisher,
+      copyright line, and license, then the changes. An EPUB records a
+      new work's original authors and editors as its antecedents (MARC's
+      ant) and the credit in its rights; a cartridge's manifest names each
+      in a relation of the kind isbasedon. A ShareAlike original whose
+      license differs from the book's, and a NoDerivatives one, are
+      warned of.
+
   education:
     description: >
       Who the book is for and what it teaches, for the catalogs and the

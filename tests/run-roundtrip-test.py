@@ -125,6 +125,17 @@ def unusual(node):
                  "source": "https://example.edu/a,b", "license": "CC-BY-4.0",
                  "changes": "a, b: c"},
                 {"pages": ["ch2"], "statement": "Used: a, b.", "each_page": True}]
+    if kind == "list" and node.item == "original":
+        # What the book is adapted from: a title YAML would read as a
+        # boolean, a version as a number, a person by name and as a
+        # mapping, a copyright line's parts, changes with a colon, and an
+        # original of its own, a new work, inside it.
+        return [{"title": "no", "identifier": "org.example.old", "version": "1.10",
+                 "authors": ["no", {"name": "1.10", "orcid": "0000-0002-1825-0097"}],
+                 "publisher": "a, b", "copyright": {"holder": "no", "year": "2024"},
+                 "license": "CC-BY-SA-4.0", "doi": "10.5281/zenodo.1234567",
+                 "inputs": "sha256:" + "0" * 64, "changes": "a, b: c",
+                 "based_on": [{"title": "1.10", "relation": "new-work"}]}]
     if kind == "list" and node.item == "contributor":
         # A contributor is a mapping with a role, its name the word YAML
         # would make a boolean of.

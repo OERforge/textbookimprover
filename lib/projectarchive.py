@@ -264,16 +264,31 @@ def input_digest(root):
     return digest(files_of(root, INPUT_ROLES), INPUT_ROLES)
 
 
+# What a manifest records of the book's credits besides its identifier,
+# version, title, and license, for an adaptation's based_on entry
+# (convert.py --new-adapter): each as its settings give it, and left out
+# where they give none. A reader passes over them, and a manifest
+# without them reads as before.
+CREDIT_KEYS = ("authors", "adapters", "editors", "publisher", "copyright", "doi", "url",
+               "based_on")
+
+
 def identity(root):
     """The project's identifier, version, title, and license, as settled
-    from project.yaml and conversion.yaml's project: block."""
+    from project.yaml and conversion.yaml's project: block, and the
+    credits an adaptation of it gives it (CREDIT_KEYS) where they're
+    set."""
     schema, project_schema = inputs.schemas()
     project = oerconfig.resolve(schema, project_schema,
                                 inputs._documents(root, schema, project_schema),
                                 allow_unknown=True).project
-    return collections.OrderedDict(
+    out = collections.OrderedDict(
         (key, str(project.get(key) or "")) for key in ("identifier", "version", "title",
                                                         "license"))
+    for key in CREDIT_KEYS:
+        if project.get(key) not in (None, "", [], {}):
+            out[key] = project[key]
+    return out
 
 
 def manifest(root):
@@ -498,13 +513,24 @@ def check(kept, now, draft=False, carries=True):
             f"--draft: the inputs differ from {released} as {NAME} records it "
             f"({len(names)} file(s): {listed}), so this build is a draft, not a release; "
             "the build record and the colophon say so."), changes)
+    try:
+        import proposal
+        raised = proposal.next_version(theirs.get("version", ""))
+        yours = (f"run again with --new-version to make it version {shown(raised)}, which "
+                 "writes the settings for it to project-revised.yaml for you to copy in")
+    except ValueError:
+        yours = ("run again with --new-version and the version to make it, which writes "
+                 "the settings for it to project-revised.yaml for you to copy in")
     return Said("changed", (
         f"The book's inputs have changed since {released} was recorded in {NAME} "
-        f"({len(names)} file(s): {listed}; all of them in output/reports/{CHANGES}). If "
-        "this is your book, raise project.version in project.yaml to make a new "
-        "release of it. If you're adapting someone else's, give it an identifier of "
-        "your own (project.identifier) and add yourself to project.adapters. To build "
-        "it anyway, not as a release, run again with --draft. Nothing was built."),
+        f"({len(names)} file(s): {listed}; all of them in output/reports/{CHANGES}).\n"
+        f"If this is your book, {yours}.\n"
+        "If you're adapting someone else's book, run again with your name as its "
+        "adapter:\n    --new-adapter \"Your Name\" [--publisher \"Your Institution\"]\n"
+        "or, if your changes make it a new work of your own, with --new-author instead; "
+        "either writes project-adapted.yaml, with an identifier of its own and the "
+        "original in project.based_on.\n"
+        "To build it anyway, not as a release, run again with --draft. Nothing was built."),
         None, changes)
 
 

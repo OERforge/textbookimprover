@@ -46,7 +46,7 @@ Two have no useful default: `project.identifier` and `project.title`. With neith
 
 `version` names a release of the book, where the identifier names the book: a corrected book keeps its identifier and raises its version, so a re-import still updates the course in place. A cartridge records it in its description and in its wrapper module's name (`packaging.yaml`'s `module_title`), and the colophon shows it after the title. It was a package's setting in `packaging.yaml`, which a cartridge still takes where the project has none, with a warning to move it, and passes over, with a warning, where the project has one; with neither, the cartridge says 1.0, as it did.
 
-Where the project has a manifest, `ti-archive.yaml`, each identifier and version names one set of inputs: a run whose inputs differ from those the manifest records, under its identifier and version, stops, and raising the version (or, for someone else's book, giving it an identifier of your own) is the way on. [The manifest](layout.md#the-manifest) says what it records and what a run does with it.
+Where the project has a manifest, `ti-archive.yaml`, each identifier and version names one set of inputs: a run whose inputs differ from those the manifest records, under its identifier and version, stops, and raising the version (or, for someone else's book, giving it an identifier of your own) is the way on. [The manifest](layout.md#the-manifest) says what it records and what a run does with it, and [A new version, or an adaptation](layout.md#a-new-version-or-an-adaptation) how `convert.py --new-version`, `--new-adapter`, and `--new-author` write the settings for either.
 
 ### The book's people
 
@@ -136,6 +136,25 @@ project:
 From an entry's title, author, source, and license, the parts of the credit Creative Commons asks a reuser to give, and its `changes`, the run writes one sentence at the end of the last of its pages in the book's order: "Adapted from *Principles of Economics 3e* by OpenStax, licensed under CC BY 4.0. Changes: Shortened, with new examples.", the title linked to the source and the license, by the short name Creative Commons gives it, to its deed. `each_page: true` writes it at the end of each page the entry names. A deck's credits are a slide of their own at its end, headed "Credits" at its slide level, in its PowerPoint file, its presentation, its PDF, and its page alike, and `slides.license_footer` puts its license on every slide ([Decks written in Markdown](slides.md#decks-written-in-markdown)). The sentence's form is English, and is marked English on a page in another language; for other words, give a `statement`, which is written as it is, with a `license` or not. A page is named as the run names it, its file's name without the extension, or a piece of a split page's (`ch03--intro`), and a pattern takes `*`, `?`, and `[...]`; an entry that names no page stops the run, since a page without the credit its license asks for is worse than no build. The source must be an `http` or `https` address.
 
 A page's license is its entries' (a statement without one leaves it the book's), and otherwise the book's. An HTML page links to its license's deed in its head (`<link rel="license">`), as a deck's reveal.js presentation does, and each of an EPUB's content documents does for the pages it holds; and where any page's license differs from the book's, the book's rights say so: "Except where otherwise noted, licensed under …" in an EPUB's rights, a cartridge's manifest, and a PDF's XMP, where the copyright line is otherwise alone. A cartridge's manifest says the book costs nothing and asks nothing only where every license says so; Common Cartridge 1.1 gives a page's resource no rights of its own, so its license is in its text. A part may have its own `licenses` ([Project settings](project-settings.md)), in place of the project's. A hand-written HTML page is copied as it is, so it doesn't get the sentence; the run says so.
+
+A book adapted from another, or based on it, says so in `project.based_on`, one entry for each original, which `convert.py --new-adapter` and `--new-author` write ([A new version, or an adaptation](layout.md#a-new-version-or-an-adaptation)) and which you can write by hand for an original that came without a manifest:
+
+```yaml
+project:
+  adapters: [Pat Adapter]
+  based_on:
+    - title: Principles of Economics
+      identifier: org.szarka.econ
+      version: "1.2"
+      authors: [Robert Szarka]
+      publisher: Shepherd University
+      copyright: © 2024 Robert Szarka
+      license: CC-BY-NC-4.0
+      doi: 10.5281/zenodo.1234567
+      changes: Chapter 2 rewritten for Example College's course.
+```
+
+An entry needs the original's `title`; the rest is what you know of it: `identifier`, `version`, `authors`, `adapters`, and `editors` (each written as the book's own are), `publisher`, `copyright` (the line, or its parts), `license`, `doi`, `url`, and `inputs` (its manifest's digest). `relation` is `adaptation`, the default, or `new-work`, for a book whose changes make it a new work of its own; `changes` says in a sentence or two what you changed; and an original adapted from another has that one in a `based_on` of its own, so a chain of adaptations keeps every link (at most eight deep). The verso, or the colophon where there's no verso, credits each original as Creative Commons recommends crediting a work: "Adapted from *Principles of Economics*, version 1.2, by Robert Szarka, published by Shepherd University, © 2024 Robert Szarka, used under CC BY-NC 4.0. Chapter 2 rewritten for Example College's course.", "Based on" for a new work, the title linked to its DOI or address and the license to its deed, and "itself adapted from" each original's own originals. A run warns of an original under a ShareAlike license whose license isn't the book's, since the license asks an adaptation to carry it or a compatible one, and of one under a NoDerivatives license, which allows no adaptation to be shared; this is a reading of the licenses, not legal advice. [Metadata](metadata.md#what-each-output-records) says where else an original is credited.
 
 ### The book's other facts
 

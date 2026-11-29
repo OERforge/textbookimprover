@@ -199,14 +199,43 @@ Packing a project will write the manifest, into the archive and as a copy at the
 
 - **The same inputs** are the release it records, built again: the run builds, and a colophon says the book was built from the release's inputs, giving their digest shortened.
 - **Other inputs under a new version** are a revision, and **under a new identifier** an adaptation: the run builds, saying so.
-- **Other inputs under its identifier and version** stop the run before anything is built, naming the first three files that differ, with all of them in `output/reports/archive-changes.csv`. Raise `project.version` for a new release of your own book; for someone else's, give it an identifier of your own and add yourself to `project.adapters`. A file whose line ends alone changed is no difference, except in a files part.
+- **Other inputs under its identifier and version** stop the run before anything is built, naming the first three files that differ, with all of them in `output/reports/archive-changes.csv`. For a new release of your own book, `--new-version` writes the settings for it; for someone else's, `--new-adapter` or `--new-author` writes those for an adaptation ([below](#a-new-version-or-an-adaptation)). A file whose line ends alone changed is no difference, except in a files part.
 - **The default identifier**, `book`, stops a run whose targets carry it (an EPUB, or an HTML target, whose pages a cartridge is made from), since a book released under it can't be told from any other.
 
 **`--draft`** builds where the comparison would stop the run, and says the build is a draft, not a release, in the build record and the colophon. A run with `--draft` in a project without a manifest is marked a draft too.
 
 **The format's version.** A manifest begins by naming its format, `format: textbookimprover-archive/1`, and the program that wrote it, by its name and version, `written_by` (`TextbookImprover 0.11`, say); another program can write one in the same format. The number stays as it is when a field is added that an older TextbookImprover can pass over, which it does with any field it doesn't know; it's raised when a field comes to mean something else or a digest is made another way. A run that finds a manifest in a later version of the format than it reads stops, `--draft` or not, naming the format's version and the program that wrote it, since its digests could read as every file changed: upgrade TextbookImprover to build the project. `util/write-manifest.py` won't write over such a manifest without `--force`.
 
+Beside the identifier, version, title, and license, a manifest records what an adaptation credits the book with, where the settings give it: the authors, adapters, editors, publisher, copyright line, DOI, address, and `based_on`. A manifest without them, as `util/write-manifest.py` wrote before, reads as before.
+
 A manifest is read as data the project's sender wrote: one larger than 16 MB, that isn't a file or is a link, that uses a YAML anchor or alias or is nested too deep, that names a path outside the project's folder, not printable or not in NFC, or a file twice, or whose digests aren't those of its own list of files stops the run, saying why. A run never opens a path the manifest names: it hashes the files its own inventory lists and compares the two lists. A message names what the manifest records only made printable and cut short.
+
+## A new version, or an adaptation
+
+`convert.py --new-version`, `--new-adapter`, and `--new-author` each write the settings a project would have, beside the file they'd replace, and stop: nothing is built, and no file of yours is changed. Read what's proposed, replace each file with its proposal (copy or rename), and run again. Each works in a project without a manifest too.
+
+```bash
+python3 $T/bin/convert.py --new-version
+python3 $T/bin/convert.py --new-adapter "Pat Adapter" --publisher "Example College"
+python3 $T/bin/convert.py --new-author "Sam Writer" --title "Economics for the Health Professions"
+```
+
+**`--new-version [V]`**, for a new release of your own book, writes `project-revised.yaml` with `project.version` V or, without V, the version the manifest records (or, with none, the project's) with its last number raised: 1.2 becomes 1.3, 1.2.3 becomes 1.2.4, and 1.9 becomes 1.10. A version that doesn't end in a number needs V, and one the manifest records already is refused. `project.published` is taken out, so the build's day is the release's until you set it again, and where `packaging.yaml` sets a package's `version` or `modified`, `packaging-revised.yaml` is written without them, so they follow the book's version and the run's day. The identifier stays, so a re-import still updates the course in place.
+
+**`--new-adapter NAME`**, for an existing book reworked for a course, a campus, or readers who need it made accessible, and **`--new-author NAME`**, for changes that make a new work, each given again for each person, write `project-adapted.yaml` for an adaptation:
+
+- **`identifier`**: a new one, an `i` and a UUID's hexadecimal digits, which you may change to a name of your own;
+- **`version`**: 1.0, or the one given with `--new-version V`;
+- **the people**: with `--new-adapter`, the names as `adapters`, the authors and editors kept and `--editor`'s added; with `--new-author`, the names as `authors`, the adapters gone and `editors` `--editor`'s alone;
+- **`publisher`**: `--publisher`'s, or none, since the original's didn't publish the adaptation;
+- **`copyright`**: © the year and the names given, yours to change if someone else holds it;
+- **`title`**: `--title`'s, or the original's; `license` stays the original's;
+- **`based_on`**: the original, described as its manifest records it (its people, publisher, copyright line, and DOI where the manifest has them, and otherwise from the settings as they are now, which the message says to check), with its inputs digest, `relation: new-work` after `--new-author`, and its own `based_on` inside it ([The book's rights](configuration.md#the-books-rights));
+- **taken out**, since they name the original: `doi`, `isbn`, `url`, `contact`, and `published`.
+
+A `project:` block in `conversion.yaml` or `packaging.yaml` that sets one of these is proposed changed too, as `conversion-adapted.yaml` or `packaging-adapted.yaml`, and `packaging-adapted.yaml` leaves out a package's `version` and `modified` and gives a `filename` holding the original's identifier the new one. The message says what an adaptation may still share with the original and needs looking at: an edition's or a part's own identifier, ISBNs, and DOI, and the funders and series. An original under a NoDerivatives license stops it, since the license allows no adaptation to be shared, and one under a ShareAlike license is said to want the same license or a compatible one. `--new-adapter` and `--new-author` together stop, and `--publisher`, `--editor`, and `--title` go with one of them. Which to use is the adapter's to decide: `--new-adapter` for the usual case, `--new-author` when the changes make a new work, and, for someone who changed little, neither, but their name added to `editors` or to `contributors` in another role by hand.
+
+**Comments are kept.** A proposal is the file it replaces with the changed values spliced in where PyYAML says each starts and ends, a new key on a line after the one it belongs beside, and a key taken out with its lines, every other byte as it was: comments, a byte-order mark, and line ends. A comment inside a value that's replaced, or on a line that's taken out, goes with it. A file that can't be changed so (a block in flow style, `project: {...}`, or a key sharing a line with another) is written afresh from its settings, and the message says its comments weren't kept. Each proposal is read back and compared with the settings intended before it's written, and written through a new file, so a link in its place is replaced, not followed.
 
 ## Where a run is started
 
