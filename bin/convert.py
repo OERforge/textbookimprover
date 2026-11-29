@@ -2295,6 +2295,66 @@ def audience_variant_problems(base):
             "Nothing was converted.")
 
 
+def contents_names(nodes):
+    """Every name contents gives a page, at any depth: an entry that's a
+    name, or a mapping's page."""
+    found = set()
+    if isinstance(nodes, str):
+        found.add(nodes)
+    elif isinstance(nodes, list):
+        for node in nodes:
+            found |= contents_names(node)
+    elif isinstance(nodes, dict):
+        if isinstance(nodes.get("page"), str):
+            found.add(nodes["page"])
+        for value in nodes.values():
+            if isinstance(value, (list, dict)):
+                found |= contents_names(value)
+    return found
+
+
+def orphan_variant_problems(base, targets, project):
+    """Stop a run with a file named as a target's variant of a page,
+    <page>.<name>.<ext> beside <page>, where no target here is named
+    <name> and contents doesn't name it as a page of its own: one.teach.md
+    beside one.md, its teach target gone or never declared, had been a
+    page, a chapter of a book whose contents is guessed, or a page beside
+    one with contents. Whether it's meant for a target or for the book
+    can't be told, so the run asks. <name> is one a target could have
+    (oerconfig.NAME_RE), so a page named Chapter 1.Draft or 1.2 isn't
+    taken for one."""
+    if DECK_RUN:
+        return
+    declared = {t.name for t in targets} | set(AUDIENCE_NAMES)
+    listed = contents_names(project.get("contents"))
+    wrong = []
+    for directory in _variant_dirs(base):
+        if not os.path.isdir(directory):
+            continue
+        for name in sorted(os.listdir(directory)):
+            stem, ext = os.path.splitext(name)
+            if ext not in SOURCE_EXTENSIONS or "." not in stem:
+                continue
+            page, own = stem.rsplit(".", 1)
+            if own in declared or not oerconfig.NAME_RE.match(own) or not page:
+                continue
+            if not any(os.path.isfile(os.path.join(directory, page + e))
+                       for e in SOURCE_EXTENSIONS):
+                continue
+            if safe_stem(stem) in listed or stem in listed:
+                continue
+            wrong.append((os.path.relpath(os.path.join(directory, name), P(base).sources()),
+                          safe_stem(page), own, safe_stem(stem)))
+    if wrong:
+        shown = wrong[:3]
+        die("; ".join(f"{path} is named as target {own}'s variant of the page {page}, and no "
+                      f"target here is named {own}" for path, page, own, _ in shown)
+            + (f"; and {len(wrong) - 3} more" if len(wrong) > 3 else "")
+            + ". Declare the target in conversion.yaml for a variant, or, for a page of its own, "
+            "list it in contents (" + ", ".join(stem for *_, stem in shown) + "), or rename "
+            "it. Nothing was converted.")
+
+
 def in_passthrough(base, path):
     return bool(PASSTHROUGH) and os.path.dirname(os.path.abspath(path)) \
         == os.path.abspath(P(base).source(PASSTHROUGH))
@@ -9244,6 +9304,7 @@ def main():
     global PASSTHROUGH
     PASSTHROUGH = str(project.get("passthrough", "_pt") or "").strip("/")
     audience_variant_problems(base)
+    orphan_variant_problems(base, targets, project)
     globals()["VARIANT_FILES"] = VARIANT_FILES | {
         os.path.basename(p) for files in audience_variants(base).values()
         for p in files.values()}

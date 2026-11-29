@@ -1353,8 +1353,8 @@ def case_audience_variants(work):
         return sorted(os.listdir(place)) if os.path.isdir(place) else []
     copied = open(os.path.join(out, "copy", "one.md"), encoding="utf-8").read() \
         if os.path.isfile(os.path.join(out, "copy", "one.md")) else ""
-    # A target's own variant is a page in a run without the target, as it
-    # was before audiences; this build is about the audiences' variants.
+    # A target's own variant stops a run without the target
+    # (case_orphan_variants); this build is about the audiences' variants.
     os.remove(os.path.join(work, "src", "book", "three.teach.md"))
     lone, lone_said = build("  solo: {format: html}\n")
     lone_pages = [f for f in listed("solo") if f.endswith(".html")]
@@ -1406,6 +1406,74 @@ def case_audience_variants(work):
          and "four.instructors.md: a variant for an audience stands in for a page of "
          "the same name, which isn't there" in alone_said
          or fail(alone_said[-1000:])),
+    ]
+
+
+def case_orphan_variants(work):
+    """A file named as a target's variant of a page, one.teach.md beside
+    one.md, with no target named teach: a stop before anything is
+    converted, naming the file and the two ways out, with or without
+    contents; a variant of the target once it's declared, and a page of its
+    own once contents names it; and no stop for a name no target could
+    have (one.Draft.md), or for one beside no page (three.teach.md). Before,
+    it was a page whatever contents said, and a chapter of a book whose
+    contents was guessed."""
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(targets, contents=""):
+        if os.path.isdir(os.path.join(work, "output")):
+            shutil.rmtree(os.path.join(work, "output"))
+        write("project.yaml", "project:\n  identifier: org.example.orphan\n  title: Orphans\n"
+              + contents)
+        write("conversion.yaml", "targets:\n" + targets)
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        site = os.path.join(work, "output", "site")
+        pages = sorted(f for f in os.listdir(site) if f.endswith(".html")) \
+            if os.path.isdir(site) else []
+        return done, done.stdout + done.stderr, pages
+    for name, text in (("one", "One"), ("one.teach", "One for teach"), ("two", "Two")):
+        write(f"src/book/{name}.md", f"# {name.split('.')[0].title()}\n\n{text}.\n")
+    guessed, guessed_said, guessed_pages = build("  site: {format: html}\n")
+    listed, listed_said, listed_pages = build("  site: {format: html}\n",
+                                              "  contents: [one, two]\n")
+    page, page_said, page_pages = build("  site: {format: html}\n",
+                                        "  contents: [one, one.teach, two]\n")
+    variant, variant_said, variant_pages = build("  site: {format: html}\n"
+                                                 "  teach: {format: html}\n")
+    teach = os.path.join(work, "output", "teach", "one.html")
+    teach = open(teach, encoding="utf-8").read() if os.path.isfile(teach) else ""
+    os.remove(os.path.join(work, "src", "book", "one.teach.md"))
+    write("src/book/one.Draft.md", "# One\n\nA draft.\n")
+    write("src/book/three.teach.md", "# Three\n\nThree.\n")
+    other, other_said, other_pages = build("  site: {format: html}\n")
+    message = ("one.teach.md is named as target teach's variant of the page one, and no target "
+               "here is named teach. Declare the target in conversion.yaml for a variant, or, "
+               "for a page of its own, list it in contents (one.teach), or rename it. Nothing "
+               "was converted.")
+    return [
+        ("a variant of a target no one declared stops the run, contents or none",
+         lambda: guessed.returncode != 0 and message in guessed_said and guessed_pages == []
+         and listed.returncode != 0 and message in listed_said and listed_pages == []
+         or fail(guessed_said[-800:] + listed_said[-800:])),
+        ("a page of its own once contents names it",
+         lambda: page.returncode == 0
+         and page_pages == ["one.html", "one.teach.html", "two.html"]
+         or fail(repr(page_pages) + page_said[-800:])),
+        ("a variant once its target is declared",
+         lambda: variant.returncode == 0 and variant_pages == ["one.html", "two.html"]
+         and "One for teach." in teach
+         or fail(repr(variant_pages) + variant_said[-800:])),
+        ("no stop for a name no target could have, or for a file beside no page",
+         lambda: other.returncode == 0
+         and other_pages == ["one.Draft.html", "one.html", "three.teach.html", "two.html"]
+         or fail(repr(other_pages) + other_said[-800:])),
     ]
 
 
@@ -10981,7 +11049,9 @@ def case_markdown_table_captions(work):
     filter's isn't its place in the file. Before, a description went to
     the table before its own after a note's table, and to the table after
     it after an HTML one, and in a list item or a quote it was a paragraph
-    after it (2026-11-01)."""
+    after it (2026-11-01). A label in bold or italics, a paragraph's or a
+    caption line's, is joined by its description, as a plain one is: it
+    had been taken for another label than the filter's and left out."""
     os.makedirs(work, exist_ok=True)
     with open(place(work, "ch.md"), "w", encoding="utf-8") as fh:
         fh.write("---\ntitle: Chapter\n---\n\n"
@@ -11015,12 +11085,20 @@ def case_markdown_table_captions(work):
                  "<table><tr><th>FH</th><th>g</th></tr><tr><td>2</td><td>2</td></tr></table>\n"
                  "<figcaption>A figure</figcaption>\n</figure>\n```\n\n"
                  "| F3 | c |\n|----|---|\n| 5  | 6 |\n")
+    with open(place(work, "bold.md"), "w", encoding="utf-8") as fh:
+        fh.write("**Table 1.1**\n\n| B1 | a |\n|----|---|\n| 1  | 2 |\n\n"
+                 "| B2 | b |\n|----|---|\n| 3  | 4 |\n\nTable: **Table 2.1**\n\n"
+                 "| B3 | c |\n|----|---|\n| 5  | 6 |\n\n*Table 3.1*\n\nThe end.\n")
     with open(place(work, "table-captions.csv"), "a", encoding="utf-8") as fh:
-        fh.write("fig#table-1,For F1\nfig#table-2,For FH\nfig#table-3,For F3\n")
+        fh.write("fig#table-1,For F1\nfig#table-2,For FH\nfig#table-3,For F3\n"
+                 "Table 1.1,For bold\nTable 2.1,For caption\nTable 3.1,For italics\n")
     done = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                           cwd=work, capture_output=True, text=True)
     copy = read(work, "mine", "ch.md") if exists(work, "mine", "ch.md") else ""
     fig = read(work, "mine", "fig.md") if exists(work, "mine", "fig.md") else ""
+    bold = read(work, "mine", "bold.md") if exists(work, "mine", "bold.md") else ""
+    bold_back = started(["pandoc", "-f", "markdown", "-t", "plain"], input=bold,
+                        capture_output=True, text=True).stdout
     page = read(work, "html", "ch.html") if exists(work, "html", "ch.html") else ""
     back = started(["pandoc", "-f", "markdown", "-t", "html"], input=copy,
                           capture_output=True, text=True).stdout
@@ -11056,6 +11134,14 @@ def case_markdown_table_captions(work):
          and "Table: For F1" in fig and "For FH" not in fig and "For F3" not in fig
          and "4 table description(s) not written into a Markdown file: the table is "
              "written there in HTML, or comes after one" in done.stderr),
+        ("a label in bold or italics joined by its description, a paragraph's and a "
+         "caption line's",
+         lambda: "**Table 1.1** For bold\n" in bold
+         and "Table: **Table 2.1** For caption\n" in bold
+         and "*Table 3.1* For italics\n" in bold
+         and all(w in bold_back for w in ("Table 1.1 For bold", "Table 2.1 For caption",
+                                          "Table 3.1 For italics"))
+         or fail(bold)),
     ]
 
 

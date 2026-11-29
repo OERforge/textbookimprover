@@ -377,6 +377,24 @@ def table_stretches(text, doc):
 CAPTION_LINE = re.compile(r"^ {0,3}(?:[Tt]able)?:\s*(.*?)\s*(\{[^{}]*\})?\s*$")
 
 
+def _same_words(markdown, key):
+    """Whether Markdown's words are key's, the label the filter saw: as
+    written, or as Pandoc reads them where markup is in the way, a label
+    in bold or italics (**Table 1.1**) being the label it reads as."""
+    want = " ".join(key.split())
+    if " ".join(markdown.split()) == want:
+        return True
+    if not re.search(r"[*_`\\]", markdown):
+        return False
+    words = []
+    for node in _all(read(markdown).get("blocks", []), []):
+        if node.get("t") == "Str":
+            words.append(node["c"])
+        elif node.get("t") in ("Space", "SoftBreak", "LineBreak"):
+            words.append(" ")
+    return " ".join("".join(words).split()) == want
+
+
 def remediate_captions(text, doc, applied):
     """applied: [(position, how, key, description)] the filter recorded for
     the page. Returns (text, counts)."""
@@ -418,7 +436,7 @@ def remediate_captions(text, doc, applied):
             hit = None
             for i in range(a, min(b, len(lines))):
                 m = CAPTION_LINE.match(lines[i])
-                if m and " ".join(m.group(1).split()) == " ".join(key.split()):
+                if m and _same_words(m.group(1), key):
                     hit = (i, m.end(1) if m.group(2) else None)
             if hit is not None:
                 appends.append((hit[0], " " + description, hit[1]))
@@ -442,7 +460,7 @@ def remediate_captions(text, doc, applied):
             s = e
             while s > 0 and lines[s - 1].strip():
                 s -= 1
-        if s < e and " ".join(" ".join(lines[s:e]).split()) == " ".join(key.split()):
+        if s < e and _same_words(" ".join(lines[s:e]), key):
             appends.append((e - 1, " " + description, None))
             counts["labels_joined"] += 1
         else:
