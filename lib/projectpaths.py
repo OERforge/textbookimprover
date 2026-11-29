@@ -733,13 +733,14 @@ OUTPUT_OWN = ("reports", "work", "packages")
 
 def open_below(top, path, mode="w", **options):
     """path, a file under top, opened as open(path, mode, **options) would
-    open it ("w" or "a+"), but through no link: not the file's own, which
+    open it ("w", "wb", or "a+"), but through no link: not the file's own, which
     a run never writes through, and not a folder's on the way from top.
     For a file the run writes before or outside the sandbox, in output/
     say, where a program a run started inside the sandbox could have left
     a link to a file of the person's own. A link on the way stops with
     Refused, naming it. top itself may be a link; a person chose it."""
     flags = {"w": os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+             "wb": os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
              "a+": os.O_RDWR | os.O_CREAT | os.O_APPEND}[mode]
     relative = os.path.relpath(os.path.abspath(path), os.path.abspath(top))
     if relative.split(os.sep)[0] == os.pardir:

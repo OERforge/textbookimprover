@@ -346,7 +346,7 @@ def main():
     if not args.whole_pages:
         placed.write_project(project_yaml("unpack-site.py", meta, tree, {}, unnamed,
                                           title))
-    write_report(P(out).report("unpack-report.csv"), notes)
+    write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
     summarize(notes, out, len(site.pages), placed)
     print(f"{len(names)} resource(s) under {placed.where}/assets/, each once.")
     return 0

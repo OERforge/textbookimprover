@@ -22,6 +22,7 @@ python3 $T/bin/convert.py
 | `image-is-not-an-image` | A file the pages show as an image whose bytes aren't one. One exporter packaged a web server's `403 Forbidden` page under each of 120 image names and declared them `text/html`; the pictures aren't in that EPUB at all and have to come from the book's site. Converting such a book stops early, where the run checks that every image a page shows is on disk and is an image (the media gate), and `media-unresolved.csv` names each one as an HTML page where an image should be. |
 | `entries-inside-pages` | Navigation entries that point inside a page already named. A book that arrives as one long file has nothing else. Set `pages.split_level` and the page is cut at its headings. |
 | `not-linear`, `missing-from-archive` | The spine marks the file as outside the reading order; the manifest names a file the archive doesn't have. |
+| `unsafe-path` | The manifest names a file by a path that would land outside the part's folder (`../fonts/serif.otf` beside a package in `OEBPS/`, or an absolute path). It isn't written. |
 
 ## A book that is one file
 

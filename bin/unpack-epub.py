@@ -49,8 +49,9 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import epubsource
-    from unpacking import (Placed, add_part_option, contents_tree, project_yaml,
-                           sort_people, write_report, summarize)
+    from unpacking import (Placed, add_part_option, contents_tree, outside_part,
+                           project_yaml, sort_people, write_file, write_report,
+                           summarize)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -127,11 +128,16 @@ def main():
             notes.append((path, "missing-from-archive",
                           "the manifest names a file the archive lacks"))
             continue
+        # Where it sat from the package's folder is where it goes in the
+        # part's: one the manifest names above that folder, or by a path
+        # from the archive's top, would land outside the part.
         relative = posixpath.relpath(path, package.root or ".")
-        dest = P(out).source(*relative.split("/"))
-        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-        with open(dest, "wb") as fh:
-            fh.write(data)
+        if outside_part(path) or outside_part(relative):
+            notes.append((path, "unsafe-path",
+                          "the manifest names it outside the package's folder, "
+                          "so it would land outside the part; not written"))
+            continue
+        write_file(out, relative, data)
         shown = kind.startswith("image/") or relative.lower().endswith(
             IMAGE_EXTENSIONS) or "/images/" in "/" + relative.lower()
         if shown and epubsource.sniff(data) is None:
@@ -164,7 +170,7 @@ def main():
     placed.write_project(project_yaml("unpack-epub.py from "
                                       + os.path.basename(args.epub), meta, tree,
                                       flagged, unnamed, title))
-    write_report(P(out).report("unpack-report.csv"), notes)
+    write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
     summarize(notes, out, len(names), placed)
     return 0
 

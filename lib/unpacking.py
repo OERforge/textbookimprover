@@ -112,6 +112,32 @@ def changed(recorded, now):
             sorted(set(recorded) - set(now)))
 
 
+def outside_part(relative):
+    """True where relative, a path below a part's sources made from an
+    archive's own names (an EPUB's manifest, a cartridge's resources),
+    would land outside that folder: an absolute path, a drive, or a ..
+    among its parts, a backslash read as a slash as Windows reads one.
+    The rule convert.py's extract_zip refuses an entry by."""
+    name = str(relative).replace("\\", "/")
+    return (not name or name.startswith("/") or "\0" in name
+            or re.match(r"^[A-Za-z]:", name) is not None
+            or ".." in name.split("/"))
+
+
+def write_file(out, relative, data):
+    """data, bytes, written to relative below the part's sources, through
+    no link (projectpaths.open_below); returns the file's path. A path
+    outside_part refuses raises ValueError, so an unpacker that didn't ask
+    first writes nothing outside the part."""
+    if outside_part(relative):
+        raise ValueError(f"{relative} would land outside the part's folder")
+    dest = P(out).source(*str(relative).split("/"))
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with projectpaths.open_below(P(out).top(), dest, "wb") as fh:
+        fh.write(data)
+    return dest
+
+
 def add_part_option(parser):
     import argparse
     # convert.py's own way of starting an unpacker, in a project it holds
@@ -522,8 +548,12 @@ def project_yaml(source, meta, tree, flagged, unnamed, title):
     return "\n".join(lines) + "\n"
 
 
-def write_report(path, notes):
-    with open(path, "w", newline="", encoding=sidecars.CSV_ENCODING) as fh:
+def write_report(path, notes, top):
+    """unpack-report.csv at path, in output/ under the project's folder
+    top, written through no link (projectpaths.open_below): a program a
+    run started in the sandbox may have left one there."""
+    with projectpaths.open_below(top, path, newline="",
+                                 encoding=sidecars.CSV_ENCODING) as fh:
         writer = sidecars.csv_writer(fh)
         writer.writerow(["Where", "Check", "Detail"])
         writer.writerows(notes)

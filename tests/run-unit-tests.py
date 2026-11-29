@@ -13513,7 +13513,7 @@ def check_report_marks():
     found = [findings_lib.Finding("html/ch1.html", "image-without-alt", "\u03b1.png")]
     findings_lib.write_csv(path("output-check.csv"), found)
     back = findings_lib.read_csv(path("output-check.csv"))
-    unpacking.write_report(path("unpack-report.csv"), [("ch1", "a-check", "\u2013")])
+    unpacking.write_report(path("unpack-report.csv"), [("ch1", "a-check", "\u2013")], work)
     headers.write_csv(path("table-headers-new.csv"), headers.SIDECAR_COLUMNS,
                       [{"key": "aaa", "headers": "both", "preview": "\u03b1 | \u03b2"}])
     deckrun.write_rows(path("slide-titles-new.csv"), deckrun.TITLE_COLUMNS,
@@ -16181,6 +16181,58 @@ def check_own_writes():
     ]
 
 
+def check_unpacker_paths():
+    """Where an unpacker writes a file an archive names: below the part's
+    folder by a path made of names (outside_part), written through no link
+    (write_file), and nothing written for a path that would leave it, even
+    by an unpacker that didn't ask first."""
+    import projectpaths
+    import unpacking
+    work = scratch("unpacker-paths-")
+    root = os.path.join(work, "project")
+    os.makedirs(os.path.join(root, "src", "book"))
+    os.makedirs(os.path.join(work, "elsewhere"))
+    projectpaths.forget(root)
+    projectpaths.set_part("book", root)
+    kept = ["images/curve.png", "text/chapter 1.html", "a..b.css", "notes\\one.txt"]
+    left = ["../fonts/serif.otf", "images/../../x", "/etc/x", "C:/x", "c:x", "..\\x",
+            "images\\..\\..\\x", "", "a\0b"]
+    results = {}
+    results["kept"] = [name for name in kept if unpacking.outside_part(name)]
+    results["left"] = [name for name in left if not unpacking.outside_part(name)]
+    written = unpacking.write_file(root, "images/curve.png", b"PNG")
+    with open(written, "rb") as fh:
+        results["written"] = fh.read() == b"PNG" and written == os.path.join(
+            root, "src", "book", "images", "curve.png")
+    try:
+        unpacking.write_file(root, "../x", b"x")
+        results["refused"] = False
+    except ValueError:
+        results["refused"] = not os.path.exists(os.path.join(root, "src", "x"))
+    os.symlink(os.path.join(work, "elsewhere"), os.path.join(root, "src", "book", "media"))
+    try:
+        unpacking.write_file(root, "media/a.png", b"x")
+        results["link"] = False
+    except projectpaths.Refused as stopped:
+        results["link"] = "is a link" in str(stopped) \
+            and not os.listdir(os.path.join(work, "elsewhere"))
+    projectpaths.set_part(None)
+    return [
+        ("a path of names below the part's folder is kept, a backslash and two dots "
+         "in a name among them",
+         lambda: not results["kept"] or fail(str(results["kept"]))),
+        ("one with .., a leading slash, a drive, or nothing is refused, a backslash "
+         "read as Windows reads it",
+         lambda: not results["left"] or fail(str(results["left"]))),
+        ("write_file writes below the part's folder",
+         lambda: results["written"] or fail(str(results))),
+        ("and refuses a path leading out of it, writing nothing",
+         lambda: results["refused"] or fail(str(results))),
+        ("and writes through no link on the way",
+         lambda: results["link"] or fail(str(results))),
+    ]
+
+
 def check_deck_profile():
     """The LibreOffice profile a deck is saved with is seeded to run no
     macro: a stand-in for LibreOffice saves the deck only if the profile
@@ -16395,6 +16447,7 @@ GROUPS = [
     ("a target's stamp, the five digests of what it's built from", check_stamps),
     ("what a part may read, and the links that lead out of it", check_reads),
     ("the files a run writes outside the sandbox, through no link", check_own_writes),
+    ("where an unpacker writes what an archive names", check_unpacker_paths),
     ("the LibreOffice profile a deck is saved with", check_deck_profile),
     ("a book's PDF figure reached by two names", check_figure_names),
     ("the LaTeX a book supplies, scanned, and LaTeX's own list of what it opened",

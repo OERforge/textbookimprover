@@ -363,7 +363,7 @@ def main():
         if page["name"] not in named:
             notes.append((page["name"] + ".md", "not-in-navigation",
                           "no nav_order or parent places it"))
-    write_report(P(out).report("unpack-report.csv"), notes)
+    write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
     summarize(notes, out, len(pages), placed)
     return 0
 
