@@ -86,7 +86,7 @@ Who published the book: a name, or a mapping with name and ror, the organization
 
 ## place
 
-Where the book is published, where that says something of it. Read and checked; for the book's records (see ROADMAP.md).
+Where the book is published, where that says something of it. A project archive's crate records it, as the publisher's location.
 
 **`place.city`**—`string`; default `""` (empty)
 
@@ -98,11 +98,11 @@ The country it's published in.
 
 **`funding`**—`list`; default `[]`
 
-Who paid for the book, one entry each: the funder's name, or a mapping with funder (a name, or a mapping with name and ror, the funder's ROR ID, checked for its checksum) and, as you like, award: the award's number or name as the funder gives it, or a mapping with number, title, and url, as DataCite's awardNumber, awardTitle, and awardURI. An EPUB records each funder as a contributor, a funder (MARC's fnd); the awards are kept for the book's records.
+Who paid for the book, one entry each: the funder's name, or a mapping with funder (a name, or a mapping with name and ror, the funder's ROR ID, checked for its checksum) and, as you like, award: the award's number or name as the funder gives it, or a mapping with number, title, and url, as DataCite's awardNumber, awardTitle, and awardURI. An EPUB records each funder as a contributor, a funder (MARC's fnd); a project archive's crate records each funder and its award.
 
 **`contact`**—`contact`; default `""` (empty)
 
-Where a reader writes about the book, to report a mistake say: an email address (econ-book@example.edu) or an http or https URL. Read and checked; for the book's records (see ROADMAP.md).
+Where a reader writes about the book, to report a mistake say: an email address (econ-book@example.edu) or an http or https URL. A project archive's crate records it, as a contact point.
 
 ## coverage
 
@@ -150,7 +150,7 @@ Where it's used, as IEEE LOM names the setting: higher education, school, traini
 
 **`education.audience`**—`string`; default `""` (empty)
 
-Who reads it, in your own words (learners, instructors). Read and checked; for the book's records (see ROADMAP.md).
+Who reads it, in your own words (learners, instructors). A project archive's crate records it.
 
 **`education.subjects`**—`list`; default `[]`
 
@@ -166,19 +166,19 @@ What a reader should know first, one entry each. A cartridge's manifest classifi
 
 **`education.resource_type`**—`string`; default `""` (empty)
 
-What kind of resource the book is, in your own words (textbook). Read and checked; for the book's records (see ROADMAP.md), since a cartridge takes one value alone, IMS Common Cartridge.
+What kind of resource the book is, in your own words (textbook). A project archive's crate records it; a cartridge takes one value alone, IMS Common Cartridge.
 
 **`education.typical_age`**—`agerange`; default `""` (empty)
 
-Its readers' ages, as a range (18-22, or 18- for 18 and over). Read and checked; for the book's records (see ROADMAP.md).
+Its readers' ages, as a range (18-22, or 18- for 18 and over). A project archive's crate records it.
 
 **`education.time_required`**—`duration`; default `""` (empty)
 
-How long working through it takes, as an ISO 8601 duration (PT40H for 40 hours). Read and checked; for the book's records (see ROADMAP.md).
+How long working through it takes, as an ISO 8601 duration (PT40H for 40 hours). A project archive's crate records it.
 
 **`metadata_license`**—`string`; default `CC0-1.0`
 
-The license for the book's metadata, as distinct from the book: CC0-1.0, the default, lets a catalog copy the record freely. An SPDX identifier where it has one. Read and checked; for the book's records (see ROADMAP.md).
+The license for the book's metadata, as distinct from the book: CC0-1.0, the default, lets a catalog copy the record freely. An SPDX identifier where it has one. A project archive's crate gives it as the license of its own description.
 
 **`strip_metadata`**—one of `private`, `report`, `bare`; default `private`
 
@@ -226,4 +226,4 @@ What the project is made of, when it's more than one thing: a block of names, ea
 
 **`include`**—`list`; default `[]`
 
-Files at the top of the project's folder that travel with it, a README or a notes file, each a path from there. Read and checked; not acted on yet (see ROADMAP.md).
+Files that travel with the project in its archive and that no run reads, a README, a LICENSE.txt, or notes for adapters: each a path from the project's top, to a file or to a folder whose files it means, or a pattern (notes/*.txt; ** for any folders). Nothing in output/ or originals/ is reached. The manifest lists each outside the inputs, so changing one makes no new version (docs/archives.md).

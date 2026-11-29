@@ -1,0 +1,79 @@
+# Project archives
+
+A project archive is a whole project in one file: its settings, each part's sources and sidecars, the files its settings name, its parts of files, and the files `project.include` names, with a manifest of them and a description that libraries and repositories can read. `bin/pack-project.py` makes one, and `bin/unpack-project.py` checks one and makes a working folder of it again. Both need Python and PyYAML alone, so they run on a machine with no Pandoc or TeX.
+
+An archive is a [BagIt](https://www.rfc-editor.org/rfc/rfc8493) bag, zipped, whose `data/` folder holds an [RO-Crate](https://w3id.org/ro/crate/1.3): the standards libraries and repositories use to check and describe what they receive. Its extension is `.tiproj`; a file holding one is one whatever it's named.
+
+## Packing
+
+    python3 bin/pack-project.py -d econ
+    python3 bin/pack-project.py -d econ -o ~/archives/econ-1.2.tiproj
+
+This writes `econ/output/archives/econ-1.2.tiproj`, named after the project's folder and its version, or the file `-o` names outside the project. It builds nothing, and changes nothing in the project but the manifest it leaves at the top, `ti-archive.yaml`, which later runs compare the project with ([The manifest](layout.md#the-manifest)). Packing a project that has a manifest compares it first, as a run does.
+
+    econ-1.2.tiproj
+      econ-1.2/
+        bagit.txt, bag-info.txt
+        manifest-sha256.txt, manifest-sha512.txt
+        tagmanifest-sha256.txt, tagmanifest-sha512.txt
+        data/
+          ti-archive.yaml
+          ro-crate-metadata.json
+          project.yaml
+          sidecars/book/image-alt.csv
+          src/book/01 BigPicture.md
+          README.md
+
+**What it holds:** every file the inventory of inputs lists ([The manifest](layout.md#the-manifest)), at its path: the settings files, every file of each part's folder in `src/` but the names a run passes over (a dot name, a backup, an autosave, Windows' own files), each part's sidecars, the files a target's settings name, and each part of kind `files`; and the files `project.include` names (below).
+
+**What it doesn't hold:** `output/`, which a run writes, and `originals/`, which holds what a tool took out of the sources. Nor, without `--with-upstream`, the bytes of a part's upstream file in `upstream/`: the manifest records it by its path, size, and SHA-256, as not held (`held: "no"`), and the part's folder in `src/` is packed whole, so the archive builds as it is.
+
+**A part that isn't openly licensed,** one whose `license`, or a page's in its `licenses`, is given and is neither a Creative Commons license nor CC0, is left out of an archive packed to share: its sources, its sidecars, and its upstream file. Packing names each part it leaves out. `--include-restricted` packs it too, in a copy that's the author's own and not one to share, and says so. A project, or a part, with no license at all stops packing, since nothing then says it may be shared. An archive with a part left out records only what it holds, so its manifest's inputs differ from the one packing leaves at the project's top.
+
+**`project.include`** names files that travel with the project and that no run reads: a README, a `LICENSE.txt`, a `CITATION.cff`, notes for adapters. Each entry is a path from the project's top, to a file or to a folder whose files it means, or a pattern (`notes/*.txt`, `**/*.cff`: `*`, `?`, and `[...]` within a name, `**` for any folders). Nothing in `output/` or `originals/` is reached, and no name a run passes over. The manifest lists each with the role `extra`, outside the inputs digest, so correcting one changes no release. A path that isn't there stops packing; a pattern that matches nothing doesn't.
+
+**The release's day,** `project.published` where it's set, else the day the version was first packed, which the manifest at the top keeps for the next packing (`SOURCE_DATE_EPOCH`'s day, where that's set, in place of today), dates the crate, `bag-info.txt`'s `Bagging-Date`, and every member of the zip at midnight UTC. So the same release packed again, on any day, is the same bytes.
+
+## What packing refuses
+
+Each stops packing with a message saying what to do, and writes nothing:
+
+- **The default identifier, `book`,** and a project with no `version`: an archive names one release.
+- **Changed inputs under the identifier and version the manifest at the top records,** which are that release's: `convert.py --new-version` writes the settings for a new version, and `--new-adapter` those for an adaptation ([A new version, or an adaptation](layout.md#a-new-version-or-an-adaptation)).
+- **A link** to a folder, or to anything outside the project, since an archive holds no links. A link to a file inside the project is packed as that file.
+- **A name Windows can't hold** (one with `<>:"\|?*` or a control character, one ending in a dot or a space, `CON`, `NUL`, `COM1`, and the other names Windows reserves, with any extension), and **two names that differ only in case or in Unicode form**, which a folder on Windows or a Mac can't hold both of. A name is packed in Unicode NFC, whatever form it has on disk.
+- **A part whose folder is empty and whose upstream file isn't packed**, which nothing in the archive could build: run `convert.py` once, which unpacks it, or pack with `--with-upstream`.
+- **An archive written inside the project, outside `output/`**, which the next packing would take for one of the project's files.
+- **A project with no `project.yaml`:** packing writes `project-sample.yaml`, with what an archive needs (an identifier, a version, a title, a description, the authors, a license), for you to fill in and rename.
+
+## What the crate says
+
+`ro-crate-metadata.json` describes the archive in schema.org's terms, as RO-Crate 1.3 has it. Its root, the book, is a `Dataset`, a `LearningResource`, and a `Book` where `work_type` is one; a project of `files` parts alone is a `Dataset` only. It gives the book's metadata: the title, subtitle, description (made from the title, version, and authors where none is given), the release's day, the license as its deed's address, the version, language, authors, editors, adapters and contributors (each through a `Role` naming MARC's term for what they did, since schema.org has no property for an adapter), the publisher, located where the book is published, the copyright line and its holders and year, the identifier and DOI, an ISBN as a `Book` of its format, the series and the book's place in it, the address, keywords, coverage, funders and their grants, a contact point on the publisher (on the first author where there's none), the educational terms, what it's based on, the credit to give, and its status. A person with an ORCID iD and an organization with a ROR ID are known by them.
+
+Each file the archive holds is a `File`, by its path, with a line on what it is, its media type, and its size; a `files` part is a `Dataset` of its own, its folder, with its title, its license, and its files; and a part's license, where it isn't the project's, is on each of its files.
+
+## Checking an archive
+
+    python3 bin/unpack-project.py --check econ-1.2.tiproj
+
+checks an archive without extracting it, and takes any BagIt bag, zipped, tarred (compressed or not), or as a folder, and any RO-Crate. It checks what RFC 8493 asks of a bag: `bagit.txt`; each payload manifest and tag manifest in an algorithm Python has, every file each names hashed and compared; every file in `data/` in every payload manifest; `Payload-Oxum`; and the files `fetch.txt` lists, which make a bag incomplete rather than invalid. A bag whose only manifests are MD5 or SHA-1 is said to be one. In a project archive, it also checks the manifest, `data/ti-archive.yaml`: each file it says the archive holds there, with the hash it gives, and no file in `data/` it doesn't list. It checks a crate, in the bag or without one (at the folder's top or one folder down), for what can be checked without the network: that it's JSON, with its metadata descriptor and a root that's a `Dataset` with a name, a description, a day, and a license, and that each `File` and `Dataset` it names by a path is there. It exits 0 for a valid archive, 1 for one that isn't, and 2 for one it can't read as a bag or a crate.
+
+`rocrate-validator` checks a crate against RO-Crate's own rules and profiles, where it's installed (`pip install roc-validator`); it fetches RO-Crate's context from the network, or from the cache `rocrate-validator cache warm` fills. [bagit-python](https://github.com/LibraryOfCongress/bagit-python) checks a bag (`bagit.py --validate`).
+
+## Extracting an archive
+
+    python3 bin/unpack-project.py econ-1.2.tiproj            # makes ./econ-1.2/
+    python3 bin/unpack-project.py econ-1.2.tiproj -o econ    # makes ./econ/
+
+makes a working folder of a project archive, its `data/` folder, laid out as the project was, with its manifest at the top: `convert.py -d econ-1.2` builds it, as the release its manifest records. A part whose upstream file the archive records without holding is read from its folder as it is. Any other bag is extracted whole, still a bag. The folder must not exist, or be empty.
+
+An archive is data someone else made, so nothing is written until every name in it has been read and found to be a relative path of printable names in Unicode NFC, with no `.` or `..` and no backslash, none twice (in case and form alike), and none a file where another is a folder; with no link, device, or pipe and nothing encrypted; with no more than 200,000 files and 16 GB in all, no member of a zip expanding more than 1,000 times, and no path longer than 1,024 characters or deeper than 64 folders. A tar is read once, as a stream, so a compressed one is never expanded past what its headers say. Any of those refuses the whole archive. It's unpacked into a new folder beside the destination, checked as `--check` checks it, and put in place only when the check finds nothing wrong; a project archive whose `fetch.txt` lists files it doesn't hold is refused too, since fetching them isn't built yet.
+
+## Not built yet
+
+- An archive with the outputs and the run's reports, whose crate describes the build as a [Process Run Crate](https://w3id.org/ro/wfrun/process/0.6); the build record in an archive packed after a build; replicating a build from its record; and packing a build ordered by `--toc` or `--include-all-html`.
+- An archive that lists files by address without holding them (`fetch.txt`), and fetching them.
+- `convert.py` given an archive's path in place of a folder.
+- Comparing and merging two archives.
+- A part's upstream file packed in place of the part's folder where the folder is what the file unpacks to.
+- A signature over the bag.

@@ -1,0 +1,637 @@
+"""
+bags -- BagIt bags (RFC 8493): writing one as the zip a project archive
+is, unpacking a zipped or tarred one into a folder with nothing let
+through that could land outside it, and checking a bag in a folder,
+whoever made it. Standard library only.
+
+    import bags
+    bags.write_zip(target, top, payload, info)     # a project archive
+    folder = bags.unpack(archive, into)            # a new folder, checked as it's written
+    found = bags.check(bags.bag_root(folder))      # Found(problems, incomplete, ...)
+
+WRITING
+
+A bag is one folder, named top, holding bagit.txt, bag-info.txt, the
+payload in data/, a payload manifest in SHA-256 and one in SHA-512
+(BagIt's default), and a tag manifest in each, which lists the other
+files beside data/ with their hashes. Every path is in Unicode NFC, with
+% and line ends percent-encoded as BagIt writes them, and the lines of
+each manifest are sorted by the paths' UTF-8 bytes, so that the same
+payload makes the same manifests. The zip's members are dated as
+lib/archivedates.py dates them, by the moment given, and are written
+in that order too, so the same payload under the same moment makes the
+same bytes.
+
+UNPACKING
+
+What arrives is data someone else wrote. A zip or a tar, compressed or
+not, is written into a new folder only after every name is read and
+found to be a relative path of printable names in NFC, with no . or ..,
+no backslash, and no name twice, even in another normalization; no
+link, device, or pipe; nothing encrypted; no more than MOST_FILES files
+or MOST_BYTES bytes in all, a zip's member no more than MOST_RATIO times
+its compressed size; no path longer than LONGEST_PATH characters or
+deeper than DEEPEST. A tar is read once, as a stream, so a compressed
+one is never expanded past what its headers say. Any of those refuses
+the whole archive, writing nothing: a project archive missing a file
+isn't the project. Each file is written through a new name that a link
+can't stand in for (O_EXCL, O_NOFOLLOW), and the folder is put in place
+only when every file is in it.
+
+CHECKING
+
+check() reads a bag in a folder as RFC 8493 has it: bagit.txt, its
+version and encoding; each payload manifest and tag manifest in an
+algorithm hashlib has, every file each names hashed and compared; every
+payload file in every payload manifest, and no manifest naming a file
+outside data/; Payload-Oxum where bag-info.txt gives it; and fetch.txt's
+files, which a bag may not hold yet, making it incomplete rather than
+invalid. A bag whose only manifests are MD5 or SHA-1 is said to be one.
+A link in the folder is a problem, since what it leads to isn't the
+bag's.
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import collections
+import hashlib
+import os
+import re
+import shutil
+import stat
+import tarfile
+import unicodedata
+import zipfile
+
+import archivedates
+
+BAGIT_VERSION = "1.0"
+# The algorithms a bag is written with, SHA-512 being BagIt's default and
+# SHA-256 the one TextbookImprover's manifest gives.
+WRITTEN = ("sha256", "sha512")
+# BagIt's names for algorithms, as a manifest's file is named: those
+# hashlib has always.
+KNOWN = ("md5", "sha1", "sha224", "sha256", "sha384", "sha512")
+WEAK = ("md5", "sha1")
+TAG_FILES_FIRST = ("bagit.txt", "bag-info.txt")
+CHUNK = 1 << 20
+
+# What unpacking takes, at most.
+MOST_FILES = 200000
+MOST_BYTES = 16 << 30
+MOST_RATIO = 1000
+RATIO_FROM = 1 << 20
+LONGEST_PATH = 1024
+LONGEST_NAME = 255
+DEEPEST = 64
+# A tag file read whole (bagit.txt, bag-info.txt, a manifest) is no larger.
+LONGEST_TAG = 64 << 20
+
+
+class Refused(Exception):
+    """An archive unpack() won't write, or a bag write_zip() won't make:
+    the message says why."""
+
+
+Found = collections.namedtuple("Found", "problems incomplete warnings info payload")
+
+
+def nfc(path):
+    return unicodedata.normalize("NFC", path)
+
+
+def encode(path):
+    """A path as a manifest's line writes it: %, CR, and LF encoded."""
+    return path.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def decode(path):
+    """A manifest's path as the file's: %0D, %0A, and %25 decoded, the
+    only encodings BagIt makes."""
+    return re.sub(r"%(0[dD]|0[aA]|25)",
+                  lambda m: {"0d": "\r", "0a": "\n", "25": "%"}[m.group(1).lower()], path)
+
+
+def manifest_text(hashes):
+    """A manifest's text from {path: hexadecimal digest}: a line each,
+    sorted by the path's UTF-8 bytes."""
+    return "".join(f"{hashes[p]}  {encode(p)}\n"
+                   for p in sorted(hashes, key=lambda p: p.encode("utf-8")))
+
+
+# -- writing ------------------------------------------------------------------
+
+def _hash_file(path):
+    found = {name: hashlib.new(name) for name in WRITTEN}
+    size = 0
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(CHUNK), b""):
+            size += len(block)
+            for one in found.values():
+                one.update(block)
+    return size, {name: one.hexdigest() for name, one in found.items()}
+
+
+def _hash_bytes(data):
+    return len(data), {name: hashlib.new(name, data).hexdigest() for name in WRITTEN}
+
+
+def info_text(info):
+    """bag-info.txt from [(label, value)]: a line each, a value's line
+    ends made spaces, as BagIt's continuation lines would have to be
+    indented."""
+    lines = []
+    for label, value in info:
+        value = " ".join(str(value).split())
+        if value:
+            lines.append(f"{label}: {value}\n")
+    return "".join(lines)
+
+
+def write_zip(target, top, payload, info, environ=None, seconds=None):
+    """The bag, as a zip at target: one folder, top, holding data/ with
+    payload, [(path in data/, file's path or bytes)], and the tag files,
+    bag-info.txt from info, [(label, value)], with Payload-Oxum and
+    Bag-Size added. Members dated by seconds where given, else as
+    archivedates dates them. Written through a new file beside target,
+    so a link at target is replaced and a half-written zip never left.
+    Returns {path in data/: (size, {algorithm: digest})}, each file
+    hashed as it was read for the zip."""
+    if environ is None:
+        environ = dict(os.environ)
+    if seconds is not None:
+        environ = dict(environ, SOURCE_DATE_EPOCH=str(int(seconds)))
+    names = [nfc(path) for path, _ in payload]
+    if len(set(names)) != len(names):
+        raise Refused("two files of the payload have one name")
+    folder = os.path.dirname(os.path.abspath(target))
+    import projectpaths
+    fd, temporary = projectpaths.mkstemp(prefix=".packing-", suffix=".zip", dir=folder)
+    hashed = {}
+    try:
+        with os.fdopen(fd, "wb") as raw, zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED,
+                                                          allowZip64=True) as archive:
+            ordered = sorted(zip(names, payload), key=lambda item: item[0].encode("utf-8"))
+            for name, (_, source) in ordered:
+                member = f"{top}/data/{name}"
+                if isinstance(source, (bytes, bytearray)):
+                    archivedates.write_bytes(archive, member, bytes(source), environ)
+                    hashed[name] = _hash_bytes(bytes(source))
+                    continue
+                info_ = archivedates.zip_info(member, source, environ)
+                digests = {n: hashlib.new(n) for n in WRITTEN}
+                size = 0
+                fd = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                             | getattr(os, "O_BINARY", 0))
+                with os.fdopen(fd, "rb") as fh, archive.open(info_, "w", force_zip64=True) as out:
+                    for block in iter(lambda: fh.read(CHUNK), b""):
+                        size += len(block)
+                        for one in digests.values():
+                            one.update(block)
+                        out.write(block)
+                hashed[name] = (size, {n: one.hexdigest() for n, one in digests.items()})
+            octets = sum(size for size, _ in hashed.values())
+            tags = collections.OrderedDict()
+            tags["bagit.txt"] = (f"BagIt-Version: {BAGIT_VERSION}\n"
+                                 "Tag-File-Character-Encoding: UTF-8\n").encode("utf-8")
+            tags["bag-info.txt"] = info_text(
+                list(info) + [("Payload-Oxum", f"{octets}.{len(hashed)}"),
+                              ("Bag-Size", human_size(octets))]).encode("utf-8")
+            for algorithm in WRITTEN:
+                tags[f"manifest-{algorithm}.txt"] = manifest_text(
+                    {"data/" + p: d[algorithm] for p, (_, d) in hashed.items()}).encode("utf-8")
+            for algorithm in WRITTEN:
+                tags[f"tagmanifest-{algorithm}.txt"] = manifest_text(
+                    {name: hashlib.new(algorithm, data).hexdigest()
+                     for name, data in tags.items()
+                     if not name.startswith("tagmanifest-")}).encode("utf-8")
+            for name, data in tags.items():
+                archivedates.write_bytes(archive, f"{top}/{name}", data, environ)
+        # A new file is its owner's alone; the archive is for handing on,
+        # so it's given the mode the umask allows, as any file written.
+        mask = os.umask(0)
+        os.umask(mask)
+        os.chmod(temporary, 0o666 & ~mask)
+        os.replace(temporary, target)
+    except BaseException:
+        if os.path.lexists(temporary):
+            os.remove(temporary)
+        raise
+    return hashed
+
+
+def human_size(octets):
+    """A size as bag-info.txt's Bag-Size gives one: 12.3 MB."""
+    for unit, scale in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
+        if octets >= scale:
+            return f"{octets / scale:.1f} {unit}"
+    return f"{octets} bytes"
+
+
+# -- unpacking ----------------------------------------------------------------
+
+def member_name(name):
+    """A member's name with the ./ a tar made of . puts first taken off."""
+    while name.startswith("./"):
+        name = name[2:]
+    return name
+
+
+def name_problem(name):
+    """Why a member's name can't be written inside a folder, or None: a
+    relative path of printable names in NFC, no . or .., no backslash,
+    within LONGEST_PATH and DEEPEST, each name within LONGEST_NAME bytes."""
+    if not isinstance(name, str) or not name:
+        return "it has no name"
+    path = name[:-1] if name.endswith("/") else name
+    if path != nfc(path):
+        return "its name isn't in Unicode NFC"
+    if not path.isprintable() or "\\" in path or path.startswith("/") \
+            or re.match(r"^[A-Za-z]:", path):
+        return "its name isn't a relative path of printable names"
+    pieces = path.split("/")
+    if any(p in ("", ".", "..") for p in pieces):
+        return "its name has an empty part, . or .."
+    if len(path) > LONGEST_PATH or len(pieces) > DEEPEST:
+        return f"its name is longer than {LONGEST_PATH} characters or deeper than {DEEPEST}"
+    if any(len(p.encode("utf-8")) > LONGEST_NAME for p in pieces):
+        return f"a part of its name is longer than {LONGEST_NAME} bytes"
+    return None
+
+
+def _shown(text, longest=120):
+    text = "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
+    return text if len(text) <= longest else text[:longest - 1] + "…"
+
+
+class _Members:
+    """The names an archive holds, checked as they're met: no name twice
+    (in NFC and in case alike, so that a folder on Windows or a Mac can
+    hold them all), no file where a folder of the same name is, and the
+    counts within the limits."""
+
+    def __init__(self, label):
+        self.label, self.files, self.folders, self.folded = label, {}, set(), {}
+        self.total = 0
+
+    def refuse(self, name, why):
+        raise Refused(f"{self.label} holds {_shown(name)}, and {why}; nothing was unpacked")
+
+    def add(self, name, size, is_folder=False):
+        problem = name_problem(name)
+        if problem:
+            self.refuse(name, problem)
+        path = name.rstrip("/")
+        folded = path.casefold()
+        other = self.folded.get(folded)
+        if other is not None and not (is_folder and other in self.folders):
+            self.refuse(name, f"so does {_shown(other)}, a name the same in another case "
+                        "or form, which a folder on Windows or a Mac can't hold both of")
+        pieces = path.split("/")
+        for depth in range(1, len(pieces)):
+            above = "/".join(pieces[:depth])
+            if above in self.files:
+                self.refuse(name, f"{_shown(above)} is a file, not a folder")
+            known = self.folded.get(above.casefold())
+            if known is None:
+                self.folded[above.casefold()] = above
+                self.folders.add(above)
+            elif known != above:
+                self.refuse(name, f"so does {_shown(known)}, a folder named the same in "
+                            "another case or form")
+        if is_folder:
+            if path in self.files:
+                self.refuse(name, "a file has that name")
+            self.folders.add(path)
+            self.folded.setdefault(folded, path)
+            return
+        if path in self.folders:
+            self.refuse(name, "a folder has that name")
+        self.files[path] = size
+        self.folded[folded] = path
+        if len(self.files) > MOST_FILES:
+            raise Refused(f"{self.label} holds more than {MOST_FILES} files; nothing was "
+                          "unpacked")
+        self.total += size
+        if self.total > MOST_BYTES:
+            raise Refused(f"{self.label} holds more than {MOST_BYTES >> 30} GB; nothing was "
+                          "unpacked")
+
+
+def _write_member(into, path, source, size):
+    """source's bytes, no more than size, written to path in into through
+    a new file. Raises Refused where source holds more or fewer."""
+    dest = os.path.join(into, *path.split("/"))
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) \
+        | getattr(os, "O_BINARY", 0)
+    fd = os.open(dest, flags, 0o644)
+    written = 0
+    with os.fdopen(fd, "wb") as out:
+        while True:
+            block = source.read(min(CHUNK, size - written + 1))
+            if not block:
+                break
+            written += len(block)
+            if written > size:
+                raise Refused(f"{_shown(path)} holds more than its archive says; nothing was "
+                              "unpacked")
+            out.write(block)
+    if written != size:
+        raise Refused(f"{_shown(path)} holds less than its archive says; nothing was unpacked")
+
+
+def _unpack_zip(path, into, label):
+    with zipfile.ZipFile(path) as archive:
+        seen = _Members(label)
+        members = []
+        for info in archive.infolist():
+            info.filename = member_name(info.filename)
+            if info.filename in ("", "."):
+                continue
+            kind = stat.S_IFMT(info.external_attr >> 16) if info.create_system == 3 else 0
+            if info.flag_bits & 0x1:
+                seen.refuse(info.filename, "it's encrypted")
+            if info.is_dir():
+                seen.add(info.filename, 0, is_folder=True)
+                continue
+            if kind not in (0, stat.S_IFREG):
+                seen.refuse(info.filename, "it's a link or a special file, not a file")
+            if info.file_size > RATIO_FROM and \
+                    info.file_size > MOST_RATIO * max(info.compress_size, 1):
+                seen.refuse(info.filename, f"it expands more than {MOST_RATIO} times")
+            seen.add(info.filename, info.file_size)
+            members.append(info)
+        for folder in sorted(seen.folders):
+            os.makedirs(os.path.join(into, *folder.split("/")), exist_ok=True)
+        for info in members:
+            with archive.open(info) as source:
+                _write_member(into, info.filename, source, info.file_size)
+
+
+def _unpack_tar(path, into, label):
+    seen = _Members(label)
+    # As a stream, read once: a member's bytes are written as its header
+    # is met, so a compressed tar is never expanded past what the headers
+    # say, and nothing is written until the folder it lands in is checked
+    # for being the archive's own.
+    with tarfile.open(path, "r|*") as archive:
+        for info in archive:
+            info.name = member_name(info.name)
+            if info.name in ("", "."):
+                continue
+            if info.isdir():
+                seen.add(info.name + "/", 0, is_folder=True)
+                os.makedirs(os.path.join(into, *info.name.rstrip("/").split("/")),
+                            exist_ok=True)
+                continue
+            if not info.isreg():
+                seen.refuse(info.name, "it's a link or a special file, not a file")
+            seen.add(info.name, info.size)
+            source = archive.extractfile(info)
+            _write_member(into, info.name, source, info.size)
+
+
+def unpack(path, into):
+    """The zip or tar at path written into into, a folder made here,
+    which must not exist; returns into. Raises Refused for an archive
+    unpacking refuses (as this module's description says), having
+    written nothing that's kept."""
+    label = os.path.basename(path)
+    os.makedirs(into)
+    try:
+        if zipfile.is_zipfile(path):
+            _unpack_zip(path, into, label)
+        else:
+            try:
+                is_tar = tarfile.is_tarfile(path)
+            except (OSError, tarfile.TarError):
+                is_tar = False
+            if not is_tar:
+                raise Refused(f"{label} is neither a zip nor a tar")
+            _unpack_tar(path, into, label)
+    except BaseException as error:
+        shutil.rmtree(into, ignore_errors=True)
+        if isinstance(error, (zipfile.BadZipFile, tarfile.TarError, EOFError)):
+            raise Refused(f"{label} can't be read whole ({error}); nothing was unpacked")
+        if isinstance(error, (OSError, UnicodeError, RuntimeError)) \
+                and not isinstance(error, Refused):
+            raise Refused(f"{label} can't be unpacked ({error}); nothing was unpacked")
+        raise
+    return into
+
+
+def bag_root(folder):
+    """The bag's folder: folder itself where it holds bagit.txt, or the
+    one folder it holds where that does; None where neither."""
+    if os.path.isfile(os.path.join(folder, "bagit.txt")):
+        return folder
+    held = [e for e in os.listdir(folder)] if os.path.isdir(folder) else []
+    if len(held) == 1:
+        inner = os.path.join(folder, held[0])
+        if os.path.isdir(inner) and not os.path.islink(inner) \
+                and os.path.isfile(os.path.join(inner, "bagit.txt")):
+            return inner
+    return None
+
+
+# -- checking -----------------------------------------------------------------
+
+def _read_tag(path, problems, name):
+    if os.path.islink(path) or not os.path.isfile(path):
+        problems.append(f"{name} isn't a file")
+        return None
+    if os.path.getsize(path) > LONGEST_TAG:
+        problems.append(f"{name} is larger than {LONGEST_TAG >> 20} MB")
+        return None
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        problems.append(f"{name} isn't UTF-8")
+        return None
+
+
+def read_info(text):
+    """bag-info.txt's [(label, value)], a continuation line (one that
+    begins with white space) joined to the line before."""
+    found = []
+    for line in text.splitlines():
+        if line[:1] in (" ", "\t") and found:
+            found[-1] = (found[-1][0], found[-1][1] + " " + line.strip())
+        elif ":" in line:
+            label, value = line.split(":", 1)
+            found.append((label.strip(), value.strip()))
+    return found
+
+
+def _files_in(root):
+    """Every file under root, as a path from it with / between names,
+    and every link and special file, as problems."""
+    files, odd = [], []
+    for here, dirs, names in os.walk(root):
+        for name in list(dirs):
+            if os.path.islink(os.path.join(here, name)):
+                odd.append(os.path.relpath(os.path.join(here, name), root).replace(os.sep, "/"))
+                dirs.remove(name)
+        dirs.sort()
+        for name in sorted(names):
+            full = os.path.join(here, name)
+            relative = os.path.relpath(full, root).replace(os.sep, "/")
+            if os.path.islink(full) or not os.path.isfile(full):
+                odd.append(relative)
+            else:
+                files.append(nfc(relative))
+    return files, odd
+
+
+def _digest(path, algorithm):
+    one = hashlib.new(algorithm)
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(CHUNK), b""):
+            one.update(block)
+    return one.hexdigest()
+
+
+def _manifest(text, name, problems):
+    """{path: digest} from a manifest's text, its paths decoded."""
+    out = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        found = re.match(r"^([0-9A-Fa-f]+)[ \t]+(.+)$", line)
+        if not found:
+            problems.append(f"{name}, line {number}, isn't a digest and a path")
+            continue
+        path = nfc(decode(found.group(2)))
+        if path.startswith("./"):
+            path = path[2:]
+        if name_problem(path):
+            problems.append(f"{name}, line {number}, names {_shown(path)}, which isn't a "
+                            "path inside the bag")
+            continue
+        if path in out:
+            problems.append(f"{name} names {_shown(path)} twice")
+        out[path] = found.group(1).lower()
+    return out
+
+
+def check(root):
+    """Found(problems, incomplete, warnings, info, payload) for the bag in
+    the folder root: problems, why it isn't a valid bag; incomplete, the
+    files fetch.txt lists that it doesn't hold; warnings, what's worth
+    saying of a valid one; info, bag-info.txt's [(label, value)];
+    payload, its files in data/, paths from root."""
+    problems, warnings, incomplete = [], [], []
+    text = _read_tag(os.path.join(root, "bagit.txt"), problems, "bagit.txt")
+    if text is not None:
+        declared = dict(read_info(text))
+        version = declared.get("BagIt-Version", "")
+        if not re.fullmatch(r"\d+\.\d+", version):
+            problems.append("bagit.txt gives no BagIt-Version")
+        encoding = declared.get("Tag-File-Character-Encoding", "")
+        if encoding.upper().replace("_", "-") not in ("UTF-8", "UTF8"):
+            problems.append(f"bagit.txt's Tag-File-Character-Encoding is {_shown(encoding) or 'missing'}, "
+                            "and only UTF-8 is read")
+    info = []
+    if os.path.isfile(os.path.join(root, "bag-info.txt")):
+        said = _read_tag(os.path.join(root, "bag-info.txt"), problems, "bag-info.txt")
+        info = read_info(said) if said is not None else []
+    files, odd = _files_in(root)
+    problems.extend(f"{_shown(p)} is a link or a special file, which a bag doesn't hold"
+                    for p in odd)
+    payload = [p for p in files if p.startswith("data/")]
+    present = set(files)
+    if not os.path.isdir(os.path.join(root, "data")):
+        problems.append("there's no data/ folder, which holds a bag's payload")
+    fetched = set()
+    if "fetch.txt" in present:
+        said = _read_tag(os.path.join(root, "fetch.txt"), problems, "fetch.txt")
+        for line in (said or "").splitlines():
+            pieces = line.split(None, 2)
+            if len(pieces) == 3:
+                fetched.add(nfc(decode(pieces[2])))
+    manifests = {}
+    for name in sorted(present):
+        found = re.fullmatch(r"(tag)?manifest-([a-z0-9]+)\.txt", name)
+        if not found:
+            continue
+        algorithm = found.group(2)
+        if algorithm not in hashlib.algorithms_available:
+            warnings.append(f"{name} is in {algorithm}, which this Python can't check")
+            continue
+        said = _read_tag(os.path.join(root, name), problems, name)
+        if said is not None:
+            manifests[name] = (bool(found.group(1)), algorithm, _manifest(said, name, problems))
+    payload_manifests = {n: m for n, m in manifests.items() if not m[0]}
+    if not payload_manifests:
+        problems.append("there's no payload manifest (manifest-sha512.txt, say) in an "
+                        "algorithm this Python has")
+    elif all(m[1] in WEAK for m in payload_manifests.values()):
+        warnings.append("its payload manifests are only in "
+                        + " and ".join(sorted({m[1].upper().replace("SHA", "SHA-")
+                                                for m in payload_manifests.values()}))
+                        + ", which no longer tell a changed file from the one listed "
+                        "against someone who means to")
+    for name, (is_tag, algorithm, listed) in manifests.items():
+        for path, value in sorted(listed.items()):
+            if not is_tag and not path.startswith("data/"):
+                problems.append(f"{name} names {_shown(path)}, which isn't in data/")
+                continue
+            if is_tag and (path.startswith("data/") or path.startswith("tagmanifest-")):
+                continue
+            if path not in present:
+                if path in fetched:
+                    incomplete.append(path)
+                else:
+                    problems.append(f"{name} names {_shown(path)}, which the bag doesn't hold")
+                continue
+            if _digest(os.path.join(root, *path.split("/")), algorithm) != value:
+                problems.append(f"{_shown(path)} doesn't have the {algorithm} digest "
+                                f"{name} gives")
+    for name, (_, _, listed) in payload_manifests.items():
+        missing = [p for p in payload if p not in listed]
+        for path in missing[:20]:
+            problems.append(f"{_shown(path)} is in data/ and not in {name}")
+        if len(missing) > 20:
+            problems.append(f"and {len(missing) - 20} more files aren't in {name}")
+    oxum = dict(info).get("Payload-Oxum")
+    if oxum and not incomplete:
+        found = re.fullmatch(r"(\d+)\.(\d+)", oxum.strip())
+        sizes = sum(os.path.getsize(os.path.join(root, *p.split("/"))) for p in payload)
+        if not found:
+            problems.append(f"bag-info.txt's Payload-Oxum, {_shown(oxum)}, isn't "
+                            "octets.files")
+        elif (int(found.group(1)), int(found.group(2))) != (sizes, len(payload)):
+            problems.append(f"bag-info.txt's Payload-Oxum says {found.group(1)} bytes in "
+                            f"{found.group(2)} files, and data/ holds {sizes} in "
+                            f"{len(payload)}")
+    return Found(problems, sorted(set(incomplete)), warnings, info, payload)
+
+
+def payload_digests(root, algorithm="sha256"):
+    """{path from data/: digest} as the bag's payload manifest in algorithm
+    gives them, or {} where it has none."""
+    path = os.path.join(root, f"manifest-{algorithm}.txt")
+    problems = []
+    text = _read_tag(path, problems, os.path.basename(path)) if os.path.isfile(path) else None
+    if text is None:
+        return {}
+    return {p[5:]: d for p, d in _manifest(text, os.path.basename(path), problems).items()
+            if p.startswith("data/")}

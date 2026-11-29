@@ -1,0 +1,840 @@
+#!/usr/bin/env python3
+"""
+run-archive-tests.py -- check bin/pack-project.py and bin/unpack-project.py:
+what a project archive holds and what packing refuses, the bag and the
+crate it makes, checking and extracting one, and what extracting refuses
+of an archive someone else made.
+
+    python3 tests/run-archive-tests.py
+
+Packing, checking, and extracting need Python and PyYAML alone, and a
+case holds the scripts to that. Building an extracted archive needs
+Pandoc. Where bagit-python is installed (pip install bagit), it checks
+the bags packing makes and makes one for extracting; where
+rocrate-validator is (pip install roc-validator), with its cache warmed
+(rocrate-validator cache warm, which needs the network once), it checks
+the crates against RO-Crate 1.3. Each skips without them.
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+os.environ.pop("PANDOC_DATA_DIRS", None)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+BIN = os.path.join(ROOT, "bin")
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+import bags  # noqa: E402
+import crate  # noqa: E402
+
+EPOCH = "1764000000"          # 2025-11-24, a moment the suite's packing is dated by
+SKIPS = []
+
+
+def skip(reason):
+    SKIPS.append(reason)
+    return None
+
+
+def run(script, *arguments, cwd=None, env=None):
+    extra = ["--no-sandbox", "--quick"] if script == "convert.py" else []
+    return subprocess.run([sys.executable, os.path.join(BIN, script)] + extra + list(arguments),
+                          capture_output=True, text=True, cwd=cwd, env=env)
+
+
+def epoch_env(**more):
+    env = dict(os.environ, SOURCE_DATE_EPOCH=EPOCH)
+    env.update(more)
+    return env
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def digest(path):
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+PROJECT = """project:
+  identifier: org.example.econ
+  version: "1.2"
+  title: Principles of Economics
+  description: A short book on markets.
+  authors: [{name: Ann Lee, orcid: "0000-0002-1825-0097"}, Bo Chen]
+  publisher: {name: Shepherd University}
+  license: CC-BY-4.0
+  keywords: [economics, markets]
+  include: [README.md, "notes/*.txt"]
+  parts:
+    book: {kind: book}
+    data: {kind: files, title: The survey's responses, license: CC0-1.0}
+"""
+
+
+def book(folder, project=PROJECT):
+    """A small project: two pages, a sidecar, a files part, and the files
+    project.include names."""
+    write(os.path.join(folder, "project.yaml"), project)
+    write(os.path.join(folder, "src", "book", "01 Intro.md"), "# Intro\n\nHello, **world**.\n")
+    write(os.path.join(folder, "src", "book", "02-markets.md"), "# Markets\n\nSupply.\n")
+    write(os.path.join(folder, "sidecars", "book", "bare-links.csv"), "Page,Link,Text\n")
+    write(os.path.join(folder, "src", "data", "responses.csv"), "id,answer\n1,yes\n")
+    write(os.path.join(folder, "README.md"), "Read me.\n")
+    write(os.path.join(folder, "notes", "adapting.txt"), "Notes for adapters.\n")
+    write(os.path.join(folder, "notes", "draft.md"), "Not a .txt: not included.\n")
+    return folder
+
+
+def archive_of(folder):
+    found = os.path.join(folder, "output", "archives")
+    names = sorted(os.listdir(found)) if os.path.isdir(found) else []
+    return os.path.join(found, names[0]) if len(names) == 1 else None
+
+
+def members(path):
+    with zipfile.ZipFile(path) as z:
+        return [i.filename for i in z.infolist()]
+
+
+def member(path, name):
+    with zipfile.ZipFile(path) as z:
+        return z.read(name)
+
+
+def graph_of(path, top):
+    made = json.loads(member(path, f"{top}/data/{crate.NAME}").decode("utf-8"))
+    return {e["@id"]: e for e in made["@graph"]}
+
+
+def bagit_valid(folder):
+    try:
+        import bagit
+    except ImportError:
+        return skip("bagit-python not installed (pip install bagit); a bag isn't checked by it")
+    try:
+        bagit.Bag(folder).validate()
+        return True
+    except Exception as exc:          # bagit's BagValidationError and the rest
+        print(f"    bagit-python: {exc}")
+        return False
+
+
+def validator(folder):
+    """rocrate-validator's verdict on the crate in folder, against RO-Crate
+    1.3, or None (a skip) where it isn't installed or can't reach the
+    contexts it checks with."""
+    tool = shutil.which("rocrate-validator")
+    if not tool:
+        return skip("rocrate-validator not installed (pip install roc-validator); the crate "
+                    "isn't checked against RO-Crate 1.3's rules")
+    done = subprocess.run([tool, "-y", "--disable-color", "validate", "-p", "ro-crate-1.3",
+                           "--skip-availability-check", folder],
+                          capture_output=True, text=True, timeout=600)
+    said = done.stdout + done.stderr
+    if "ProxyError" in said or "ConnectionError" in said or "Max retries" in said:
+        return skip("rocrate-validator can't fetch RO-Crate's context here (rocrate-validator "
+                    "cache warm, with the network, fills its cache); the crate isn't checked "
+                    "against RO-Crate 1.3's rules")
+    if done.returncode != 0:
+        print("    " + "\n    ".join(said.strip().splitlines()[-15:]))
+    return done.returncode == 0
+
+
+def listed(value):
+    """A crate's value as a list: RO-Crate 1.3 gives a list of one as its
+    value."""
+    return value if isinstance(value, list) else [] if value is None else [value]
+
+
+def unzip(path, into):
+    with zipfile.ZipFile(path) as z:
+        z.extractall(into)
+    return into
+
+
+# -- cases ---------------------------------------------------------------------
+
+def case_pack_and_extract(work):
+    """The usual case: a project packed, its bag and crate, packed again,
+    checked, extracted, and built."""
+    folder = book(os.path.join(work, "econ"))
+    packed = run("pack-project.py", "-d", folder, env=epoch_env())
+    path = archive_of(folder)
+    names = members(path) if path else []
+    top = "econ-1.2"
+    loose = unzip(path, os.path.join(work, "loose")) if path else None
+    first = digest(path) if path else None
+    again = run("pack-project.py", "-d", folder, env=epoch_env())
+    second = digest(path) if path else None
+    plain = run("pack-project.py", "-d", folder)
+    third = digest(path) if path else None
+    import yaml
+    kept = yaml.safe_load(read(os.path.join(folder, "ti-archive.yaml")))
+    inside = yaml.safe_load(member(path, f"{top}/data/ti-archive.yaml")) if path else {}
+    graph = graph_of(path, top) if path else {}
+    root = graph.get("./", {})
+    checked = run("unpack-project.py", "--check", path or "-")
+    out = os.path.join(work, "out")
+    os.makedirs(out)
+    extracted = run("unpack-project.py", path or "-", cwd=out)
+    made = os.path.join(out, top)
+    twice = run("unpack-project.py", path or "-", cwd=out)
+    built = run("convert.py", "-d", made)
+    record = read(os.path.join(made, "output", "ti-build.yaml")) \
+        if os.path.isfile(os.path.join(made, "output", "ti-build.yaml")) else ""
+    return [
+        ("pack-project.py packs the project into output/archives/econ-1.2.tiproj",
+         lambda: packed.returncode == 0 and path is not None
+         and os.path.basename(path) == "econ-1.2.tiproj"),
+        ("the archive is one folder named after it, holding a bag: bagit.txt, bag-info.txt, "
+         "and SHA-256 and SHA-512 manifests and tag manifests",
+         lambda: all(n.startswith(top + "/") for n in names)
+         and {f"{top}/{t}" for t in ("bagit.txt", "bag-info.txt", "manifest-sha256.txt",
+                                     "manifest-sha512.txt", "tagmanifest-sha256.txt",
+                                     "tagmanifest-sha512.txt")} <= set(names)),
+        ("its data/ holds the settings, the pages, the sidecar, the files part, the files "
+         "project.include names, the manifest, and the crate, and nothing of output/",
+         lambda: {f"{top}/data/{n}" for n in (
+             "project.yaml", "src/book/01 Intro.md", "src/book/02-markets.md",
+             "sidecars/book/bare-links.csv", "src/data/responses.csv", "README.md",
+             "notes/adapting.txt", "ti-archive.yaml", crate.NAME)} <= set(names)
+         and not any("/data/output/" in n or n.endswith("notes/draft.md") for n in names)),
+        ("bagit-python finds the bag valid",
+         lambda: bagit_valid(os.path.join(loose, top))),
+        ("the project's own check finds the bag valid and the manifest its files'",
+         lambda: checked.returncode == 0 and "valid project archive" in checked.stdout),
+        ("the manifest at the project's top records what the archive's does, the release's "
+         "day among it",
+         lambda: kept["digests"]["inputs"] == inside["digests"]["inputs"]
+         and kept["project"]["published"] == "2025-11-24"
+         and inside["project"]["published"] == "2025-11-24"),
+        ("the files project.include names are in the manifest as extra, outside the inputs",
+         lambda: {f["path"]: f["role"] for f in inside["files"]}.get("README.md") == "extra"
+         and {f["path"]: f["role"] for f in inside["files"]}.get("notes/adapting.txt")
+         == "extra"),
+        ("packed twice, the archive is the same bytes; without SOURCE_DATE_EPOCH too, the "
+         "release's day dating it",
+         lambda: again.returncode == 0 and plain.returncode == 0
+         and first == second == third),
+        ("a list of one is given as its value, as RO-Crate 1.3 recommends",
+         lambda: isinstance(root.get("publisher"), dict) and isinstance(root.get("author"), list)),
+        ("the crate's root is the book: a Dataset, a LearningResource, and a Book, with its "
+         "name, description, day, license's deed, and version",
+         lambda: {"Dataset", "LearningResource", "Book"} <= set(root.get("@type", []))
+         and root.get("name") == "Principles of Economics"
+         and root.get("datePublished") == "2025-11-24"
+         and root.get("license") == {"@id": "https://creativecommons.org/licenses/by/4.0/"}
+         and root.get("version") == "1.2"),
+        ("an author with an ORCID iD is known by it, and the publisher is an Organization",
+         lambda: {"@id": "https://orcid.org/0000-0002-1825-0097"} in listed(root.get("author"))
+         and graph.get(root.get("publisher", {}).get("@id"), {}).get("@type")
+         == "Organization"),
+        ("a file is a File, its @id its path percent-encoded, with its type and size",
+         lambda: graph.get("src/book/01%20Intro.md", {}).get("@type") == "File"
+         and graph["src/book/01%20Intro.md"]["encodingFormat"] == "text/markdown"
+         and graph["src/book/01%20Intro.md"]["contentSize"] == "27"),
+        ("the files part is a Dataset of its own, with its title, its license, and its files",
+         lambda: graph.get("src/data/", {}).get("@type") == "Dataset"
+         and graph["src/data/"]["name"] == "The survey's responses"
+         and {"@id": "src/data/responses.csv"} in listed(graph["src/data/"]["hasPart"])
+         and graph["src/data/"]["license"]["@id"].endswith("/publicdomain/zero/1.0/")),
+        ("the crate's own check finds every file it names, and nothing amiss",
+         lambda: crate.check(os.path.join(loose, top, "data")) == ([], [])),
+        ("rocrate-validator finds the crate conforms to RO-Crate 1.3",
+         lambda: validator(os.path.join(loose, top, "data"))),
+        ("unpack-project.py extracts the project into a folder named after the archive, "
+         "laid out as it was, its manifest at the top",
+         lambda: extracted.returncode == 0
+         and os.path.isfile(os.path.join(made, "src", "book", "01 Intro.md"))
+         and os.path.isfile(os.path.join(made, "ti-archive.yaml"))
+         and not os.path.exists(os.path.join(made, "bagit.txt"))),
+        ("extracting again over that folder is refused, and changes nothing",
+         lambda: twice.returncode == 1 and "isn't an empty folder" in twice.stderr),
+        ("the extracted project builds as the release its manifest records",
+         lambda: built.returncode == 0 and "the release it records" in record),
+    ]
+
+
+def case_pack_refusals(work):
+    """What packing refuses, and the ways past each."""
+    results = {}
+
+    def attempt(label, project=PROJECT, change=None, *arguments):
+        folder = book(os.path.join(work, label), project)
+        if change:
+            change(folder)
+        results[label] = (folder, run("pack-project.py", "-d", folder, *arguments,
+                                      env=epoch_env()))
+    attempt("default", PROJECT.replace("org.example.econ", "book"))
+    attempt("unversioned", PROJECT.replace('  version: "1.2"\n', ""))
+    attempt("unlicensed", PROJECT.replace("  license: CC-BY-4.0\n", ""))
+    attempt("unlicensed-part", PROJECT.replace("  license: CC-BY-4.0\n", "").replace(
+        "    book: {kind: book}", "    book: {kind: book, license: CC-BY-4.0}").replace(
+        ", license: CC0-1.0}", "}"))
+    attempt("unlicensed-own", PROJECT.replace("  license: CC-BY-4.0\n", ""), None,
+            "--include-restricted")
+    attempt("missing", PROJECT.replace("[README.md,", "[README.md, LICENSE.txt,"))
+    attempt("folder-link", PROJECT, lambda f: os.symlink(
+        os.path.join(f, "notes"), os.path.join(f, "src", "book", "more")))
+    attempt("file-link", PROJECT, lambda f: os.symlink(
+        "02-markets.md", os.path.join(f, "src", "book", "03-again.md")))
+    attempt("windows", PROJECT, lambda f: write(os.path.join(f, "src", "book", "aux.md"),
+                                                "# Aux\n"))
+    attempt("case", PROJECT, lambda f: write(os.path.join(f, "src", "book", "02-Markets.md"),
+                                             "# Again\n"))
+    attempt("inside", PROJECT, None, "-o", os.path.join(work, "inside", "elsewhere.tiproj"))
+    attempt("decomposed", PROJECT, lambda f: write(
+        os.path.join(f, "src", "book", "cafe\u0301.md"), "# Caf\u00e9\n"))
+    nothing = os.path.join(work, "nothing")
+    os.makedirs(os.path.join(nothing, "src", "book"))
+    write(os.path.join(nothing, "src", "book", "a.md"), "# A\n")
+    sample = run("pack-project.py", "-d", nothing)
+    # A release changed under its version, then given a new one.
+    folder = book(os.path.join(work, "changed"))
+    first = run("pack-project.py", "-d", folder, env=epoch_env())
+    write(os.path.join(folder, "src", "book", "02-markets.md"), "# Markets\n\nDemand.\n")
+    changed = run("pack-project.py", "-d", folder, env=epoch_env())
+    write(os.path.join(folder, "project.yaml"), PROJECT.replace('"1.2"', '"1.3"'))
+    raised = run("pack-project.py", "-d", folder, env=epoch_env())
+
+    def stopped(label, *words):
+        done = results[label][1]
+        return done.returncode != 0 and all(w in done.stderr for w in words) \
+            and archive_of(results[label][0]) is None
+    return [
+        ("the default identifier is refused", lambda: stopped("default", "default, book")),
+        ("a project with no version is refused", lambda: stopped("unversioned", "no version")),
+        ("a project with no license isn't packed to share",
+         lambda: stopped("unlicensed", "has no license", "--include-restricted")),
+        ("nor is one whose part, a files part here, has none, rather than leaving it out",
+         lambda: stopped("unlicensed-part", "parts.data has no license")),
+        ("with --include-restricted it's packed, as a copy of the author's own, and said",
+         lambda: results["unlicensed-own"][1].returncode == 0
+         and "your own copy" in results["unlicensed-own"][1].stdout),
+        ("a file project.include names that isn't there is refused, by name",
+         lambda: stopped("missing", "LICENSE.txt", "isn't there")),
+        ("a link to a folder is refused, an archive holding no links",
+         lambda: stopped("folder-link", "src/book/more", "holds no links")),
+        ("a link to a file inside the project is packed as the file",
+         lambda: results["file-link"][1].returncode == 0
+         and member(archive_of(results["file-link"][0]),
+                    "file-link-1.2/data/src/book/03-again.md") == b"# Markets\n\nSupply.\n"),
+        ("a name Windows can't hold is refused", lambda: stopped("windows", "aux.md", "Windows")),
+        ("two names that differ only in case are refused",
+         lambda: stopped("case", "02-Markets.md", "only in case")),
+        ("a file named in another Unicode form, as macOS writes names, is packed under its "
+         "name in NFC",
+         lambda: results["decomposed"][1].returncode == 0
+         and member(archive_of(results["decomposed"][0]),
+                    "decomposed-1.2/data/src/book/caf\u00e9.md") == "# Caf\u00e9\n".encode()),
+        ("an archive written inside the project, outside output/, is refused",
+         lambda: stopped("inside", "inside the project")),
+        ("a project with no project.yaml is refused, and given project-sample.yaml",
+         lambda: sample.returncode != 0 and "project-sample.yaml" in sample.stderr
+         and os.path.isfile(os.path.join(nothing, "project-sample.yaml"))),
+        ("inputs changed under the version its manifest records are refused, naming the "
+         "file and --new-version",
+         lambda: first.returncode == 0 and changed.returncode != 0
+         and "src/book/02-markets.md" in changed.stderr and "--new-version" in changed.stderr),
+        ("given a new version, it's packed as a revision",
+         lambda: raised.returncode == 0 and "revision" in raised.stdout
+         and os.path.isfile(os.path.join(folder, "output", "archives", "changed-1.3.tiproj"))),
+    ]
+
+
+RESTRICTED = PROJECT.replace("""    data: {kind: files, title: The survey's responses, license: CC0-1.0}
+""", """    data: {kind: files, title: The survey's responses, license: CC0-1.0}
+    bank: {kind: book, license: All rights reserved}
+""")
+
+
+def case_restricted_part(work):
+    """A part whose license isn't open is left out of an archive packed to
+    share, and held in one packed with --include-restricted."""
+    shared = book(os.path.join(work, "shared"), RESTRICTED)
+    write(os.path.join(shared, "src", "bank", "q1.md"), "# Question 1\n")
+    write(os.path.join(shared, "sidecars", "bank", "bare-links.csv"), "Page,Link,Text\n")
+    packed = run("pack-project.py", "-d", shared, env=epoch_env())
+    names = members(archive_of(shared)) if archive_of(shared) else []
+    own = os.path.join(work, "own.tiproj")
+    whole = run("pack-project.py", "-d", shared, "--include-restricted", "-o", own,
+                env=epoch_env())
+    return [
+        ("packing names the part it leaves out", lambda: packed.returncode == 0
+         and "parts.bank (All rights reserved)" in packed.stdout),
+        ("the archive holds neither the part's sources nor its sidecars",
+         lambda: names and not any("/src/bank/" in n or "/sidecars/bank/" in n for n in names)
+         and "shared-1.2/data/src/book/02-markets.md" in names),
+        ("with --include-restricted, outside the project, it holds them, and says so",
+         lambda: whole.returncode == 0 and "shared-1.2/data/src/bank/q1.md" in members(own)
+         and "not one to share" in whole.stdout),
+    ]
+
+
+UPSTREAM = PROJECT.replace("    book: {kind: book}\n",
+                           "    book: {kind: book, from: upstream/book.zip}\n")
+
+
+def case_upstream(work):
+    """A part unpacked from its upstream file: the file recorded and not
+    held, the part's folder packed, and the archive built without it."""
+    folder = os.path.join(work, "up")
+    book(folder, UPSTREAM)
+    os.makedirs(os.path.join(folder, "upstream"))
+    with zipfile.ZipFile(os.path.join(folder, "upstream", "book.zip"), "w") as z:
+        z.writestr("01 Intro.md", "# Intro\n\nHello, **world**.\n")
+        z.writestr("02-markets.md", "# Markets\n\nSupply.\n")
+    packed = run("pack-project.py", "-d", folder, env=epoch_env())
+    path = archive_of(folder)
+    names = members(path) if path else []
+    import yaml
+    inside = yaml.safe_load(member(path, "up-1.2/data/ti-archive.yaml")) if path else {}
+    entry = next((f for f in inside.get("files", []) if f["path"] == "upstream/book.zip"), {})
+    checked = run("unpack-project.py", "--check", path or "-")
+    out = os.path.join(work, "out")
+    os.makedirs(out)
+    run("unpack-project.py", path or "-", cwd=out)
+    built = run("convert.py", "-d", os.path.join(out, "up-1.2"))
+    held = os.path.join(work, "held.tiproj")
+    with_upstream = run("pack-project.py", "-d", folder, "--with-upstream", "-o", held,
+                        env=epoch_env())
+    empty = os.path.join(work, "empty")
+    book(empty, UPSTREAM)
+    shutil.rmtree(os.path.join(empty, "src", "book"))
+    os.makedirs(os.path.join(empty, "src", "book"))
+    os.makedirs(os.path.join(empty, "upstream"))
+    shutil.copy(os.path.join(folder, "upstream", "book.zip"),
+                os.path.join(empty, "upstream", "book.zip"))
+    unbuildable = run("pack-project.py", "-d", empty, env=epoch_env())
+    return [
+        ("the upstream file isn't packed, and packing says so, naming --with-upstream",
+         lambda: packed.returncode == 0 and "up-1.2/data/upstream/book.zip" not in names
+         and "--with-upstream" in packed.stdout),
+        ("the manifest records it by its size and hash, as not held",
+         lambda: entry.get("held") == "no" and entry.get("role") == "upstream"
+         and entry.get("sha256") == digest(os.path.join(folder, "upstream", "book.zip"))),
+        ("the part's folder is packed whole", lambda: "up-1.2/data/src/book/01 Intro.md" in names),
+        ("the check finds it valid and says what it records without holding",
+         lambda: checked.returncode == 0 and "aren't in it" in checked.stdout),
+        ("the extracted project builds, its part's folder read as it is",
+         lambda: built.returncode == 0 and "read as it is" in built.stdout + built.stderr),
+        ("with --with-upstream it's packed too",
+         lambda: with_upstream.returncode == 0
+         and "up-1.2/data/upstream/book.zip" in members(held)),
+        ("a part whose folder is empty and whose upstream file isn't packed is refused",
+         lambda: unbuildable.returncode != 0 and "src/book/ is empty" in unbuildable.stderr),
+    ]
+
+
+FILES_ONLY = """project:
+  identifier: org.example.survey-2026
+  version: "1.0"
+  title: Survey of OER adoption, 2026
+  description: Responses to the survey, with its codebook.
+  authors: [Pat Researcher]
+  license: CC-BY-4.0
+  parts:
+    responses: {kind: files}
+    codebook: {kind: files, license: CC0-1.0}
+"""
+
+
+def case_files_only(work):
+    """A project of files parts alone packs as a plain bag and crate."""
+    folder = os.path.join(work, "survey")
+    write(os.path.join(folder, "project.yaml"), FILES_ONLY)
+    write(os.path.join(folder, "src", "responses", "2026.csv"), "id,answer\n")
+    write(os.path.join(folder, "src", "codebook", "codebook.md"), "# Codebook\n")
+    packed = run("pack-project.py", "-d", folder, env=epoch_env())
+    path = archive_of(folder)
+    graph = graph_of(path, "survey-1.0") if path else {}
+    return [
+        ("it packs", lambda: packed.returncode == 0 and path is not None),
+        ("its crate's root is a Dataset only, holding the two parts as Datasets",
+         lambda: graph["./"]["@type"] == ["Dataset"]
+         and {"@id": "src/responses/"} in graph["./"]["hasPart"]
+         and {"@id": "src/codebook/"} in graph["./"]["hasPart"]),
+    ]
+
+
+FULL = """project:
+  identifier: org.example.econ-adapted
+  version: "2.0"
+  title: Principles of Economics
+  subtitle: For a semester
+  language: en-US
+  doi: 10.5281/zenodo.1234567
+  isbn: {epub: "9781234567897"}
+  series: {name: Shepherd Open Texts, position: "3"}
+  url: https://example.edu/econ
+  keywords: [economics]
+  authors: [{name: Ann Lee, orcid: "0000-0002-1825-0097", affiliation: {name: Shepherd University, ror: "https://ror.org/00hx57361"}}]
+  adapters: [Cy Diaz]
+  contributors: [{name: Dee Evans, role: illustrator}]
+  publisher: {name: Shepherd University, ror: "https://ror.org/00hx57361"}
+  place: {city: Shepherdstown, country: United States}
+  contact: econ@example.edu
+  funding: [{funder: {name: A Foundation}, award: {number: "G-1", title: Open books}}]
+  coverage: {place: United States, time: 1865/1900}
+  copyright: {holder: Cy Diaz, year: "2026"}
+  license: CC-BY-SA-4.0
+  education: {level: Undergraduate, audience: student, subjects: [{name: Economics, id: "45.0601", scheme: CIP}], objectives: [Read a supply curve]}
+  based_on:
+    - title: Principles of Economics
+      version: "1.2"
+      authors: [Ann Lee]
+      license: CC-BY-SA-4.0
+      doi: 10.5281/zenodo.7654321
+      changes: Chapter 3 rewritten.
+"""
+
+
+def case_crate_metadata(work):
+    """What the crate says of a book with fuller settings."""
+    folder = os.path.join(work, "full")
+    write(os.path.join(folder, "project.yaml"), FULL)
+    write(os.path.join(folder, "src", "book", "a.md"), "# A\n")
+    packed = run("pack-project.py", "-d", folder, env=epoch_env())
+    path = archive_of(folder)
+    graph = graph_of(path, "full-2.0") if path else {}
+    root = graph.get("./", {})
+    loose = unzip(path, os.path.join(work, "loose")) if path else None
+    roles = [graph.get(c["@id"], {}) for c in listed(root.get("contributor"))]
+    return [
+        ("it packs", lambda: packed.returncode == 0),
+        ("the DOI and the project's identifier are PropertyValues, and the DOI is its cite-as",
+         lambda: root.get("cite-as") == "https://doi.org/10.5281/zenodo.1234567"
+         and graph["https://doi.org/10.5281/zenodo.1234567"]["@type"] == "PropertyValue"),
+        ("an adapter and an illustrator are contributors through Roles naming MARC's terms",
+         lambda: {(r.get("roleName"), r.get("additionalType", {}).get("@id")) for r in roles}
+         == {("adapter", "http://id.loc.gov/vocabulary/relators/adp"),
+             ("illustrator", "http://id.loc.gov/vocabulary/relators/ill")}),
+        ("the publisher is known by its ROR ID, located where the book's published, and "
+         "holds the contact point",
+         lambda: root["publisher"] == {"@id": "https://ror.org/00hx57361"}
+         and graph["https://ror.org/00hx57361"]["contactPoint"] == {"@id": "#contact"}
+         and graph["#publisher-address"]["addressLocality"] == "Shepherdstown"
+         and graph["#contact"]["email"] == "econ@example.edu"),
+        ("the ISBN is a Book of its format, the series a BookSeries with the position",
+         lambda: graph["#isbn-epub"]["isbn"] == "9781234567897"
+         and graph[root["isPartOf"]["@id"]]["@type"] == "BookSeries"
+         and root["position"] == "3"),
+        ("what it's based on is a CreativeWork known by its DOI, with its version, license, "
+         "and changes",
+         lambda: root["isBasedOn"] == {"@id": "https://doi.org/10.5281/zenodo.7654321"}
+         and graph["https://doi.org/10.5281/zenodo.7654321"]["version"] == "1.2"
+         and graph["https://doi.org/10.5281/zenodo.7654321"]["description"]
+         == "Chapter 3 rewritten."),
+        ("the copyright's holder and year, the coverage, the funder and its grant, and the "
+         "educational terms are there",
+         lambda: root["copyrightYear"] == "2026" and root["temporalCoverage"] == "1865/1900"
+         and graph[root["spatialCoverage"]["@id"]]["name"] == "United States"
+         and graph[root["funding"]["@id"]]["identifier"] == "G-1"
+         and root["educationalLevel"] == "Undergraduate"
+         and root["teaches"] == "Read a supply curve"
+         and graph[root["about"]["@id"]]["termCode"] == "45.0601"),
+        ("the credit to give names the version, the author, the adapter, and the license",
+         lambda: root["creditText"] == "Principles of Economics, version 2.0, by Ann Lee, "
+         "adapted by Cy Diaz, licensed under CC BY-SA 4.0."),
+        ("the crate's own check finds nothing amiss",
+         lambda: crate.check(os.path.join(loose, "full-2.0", "data")) == ([], [])),
+        ("rocrate-validator finds it conforms to RO-Crate 1.3",
+         lambda: validator(os.path.join(loose, "full-2.0", "data"))),
+    ]
+
+
+def _zip(path, entries, mode=None):
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in entries:
+            info = zipfile.ZipInfo(name)
+            if mode is not None and name.endswith("link"):
+                info.create_system = 3
+                info.external_attr = mode << 16
+            z.writestr(info, data)
+    return path
+
+
+def _repack(source, path, change):
+    """A copy of the zip at source with change(name, data) applied to each
+    member: (name, data) to keep, or None to drop it, and change(None,
+    None) giving members to add."""
+    with zipfile.ZipFile(source) as z, zipfile.ZipFile(path, "w") as out:
+        for info in z.infolist():
+            kept = change(info.filename, z.read(info.filename))
+            if kept:
+                out.writestr(kept[0], kept[1])
+        for name, data in change(None, None) or []:
+            out.writestr(name, data)
+    return path
+
+
+def _with_manifests(name, data, top, path, content):
+    """A member of a bag rewritten so that its manifests list path with
+    content's hashes, as a forger would make a bag valid."""
+    if name is None:
+        return [(f"{top}/data/{path}", content)]
+    for algorithm in ("sha256", "sha512"):
+        if name == f"{top}/manifest-{algorithm}.txt":
+            line = f"{hashlib.new(algorithm, content).hexdigest()}  data/{path}\n"
+            return name, data + line.encode("utf-8")
+        if name.startswith(f"{top}/tagmanifest-"):
+            return None
+    return name, data
+
+
+def case_unsafe_archives(work):
+    """What extracting refuses of an archive made by someone else, writing
+    nothing; and a bag changed after packing."""
+    os.makedirs(work)
+    made = {}
+    made["dotdot"] = _zip(os.path.join(work, "dotdot.zip"),
+                          [("b/bagit.txt", "x"), ("b/../../evil.txt", "evil")])
+    made["absolute"] = _zip(os.path.join(work, "absolute.zip"), [("/tmp/evil.txt", "evil")])
+    made["link"] = _zip(os.path.join(work, "link.zip"),
+                        [("b/bagit.txt", "x"), ("b/data/link", "/etc/passwd")], 0o120777)
+    made["twice"] = _zip(os.path.join(work, "twice.zip"),
+                         [("b/data/Page.md", "one"), ("b/data/page.md", "two")])
+    made["forms"] = _zip(os.path.join(work, "forms.zip"),
+                         [("b/data/café.md", "one"), ("b/data/café.md", "two")])
+    made["folders"] = _zip(os.path.join(work, "folders.zip"),
+                           [("b/data/Pics/a.png", "one"), ("b/data/pics/b.png", "two")])
+    made["under-file"] = _zip(os.path.join(work, "under-file.zip"),
+                              [("b/data/a", "file"), ("b/data/a/b", "under it")])
+    tar_path = os.path.join(work, "link.tar.gz")
+    with tarfile.open(tar_path, "w:gz") as t:
+        info = tarfile.TarInfo("b/data/link")
+        info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+        t.addfile(info)
+    made["tar-link"] = tar_path
+    outcomes = {}
+    for label, path in made.items():
+        out = os.path.join(work, "out-" + label)
+        os.makedirs(out)
+        checked = run("unpack-project.py", "--check", path)
+        extracted = run("unpack-project.py", path, cwd=out)
+        outcomes[label] = (checked, extracted, os.listdir(out))
+    # A bomb, checked in the library with a lower limit than a real one.
+    bomb = os.path.join(work, "bomb.zip")
+    with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("b/data/zeros", b"\0" * (4 << 20))
+    saved = bags.MOST_RATIO, bags.RATIO_FROM
+    bags.MOST_RATIO, bags.RATIO_FROM = 100, 1 << 10
+    try:
+        bags.unpack(bomb, os.path.join(work, "bomb-out"))
+        bombed = None
+    except bags.Refused as exc:
+        bombed = str(exc)
+    finally:
+        bags.MOST_RATIO, bags.RATIO_FROM = saved
+    # A real archive, then changed.
+    folder = book(os.path.join(work, "econ"))
+    run("pack-project.py", "-d", folder, env=epoch_env())
+    good = archive_of(folder)
+    top = "econ-1.2"
+    tampered = _repack(good, os.path.join(work, "tampered.tiproj"), lambda n, d: (
+        None if n is None else (n, d + b"more" if n.endswith("02-markets.md") else d)))
+    smuggled = _repack(good, os.path.join(work, "smuggled.tiproj"),
+                       lambda n, d: _with_manifests(n, d, top, "src/book/03-extra.md",
+                                                    b"# Not in the manifest\n"))
+    dropped = _repack(good, os.path.join(work, "dropped.tiproj"), lambda n, d: (
+        None if n is None or n.endswith("02-markets.md") or "manifest-" in n else (n, d)))
+    tampered_check = run("unpack-project.py", "--check", tampered)
+    smuggled_check = run("unpack-project.py", "--check", smuggled)
+    dropped_check = run("unpack-project.py", "--check", dropped)
+    out = os.path.join(work, "out-tampered")
+    os.makedirs(out)
+    tampered_out = run("unpack-project.py", tampered, cwd=out)
+    # A bag TextbookImprover didn't make, and a crate without a bag.
+    other = None
+    try:
+        import bagit
+        plain = os.path.join(work, "plain")
+        write(os.path.join(plain, "a.txt"), "a\n")
+        bagit.make_bag(plain, {"Source-Organization": "Elsewhere"})
+        other = os.path.join(work, "plain.zip")
+        with zipfile.ZipFile(other, "w") as z:
+            for here, _, files in os.walk(plain):
+                for name in files:
+                    full = os.path.join(here, name)
+                    z.write(full, "plain/" + os.path.relpath(full, plain))
+    except ImportError:
+        skip("bagit-python not installed; a bag made by another tool isn't extracted")
+    other_out = os.path.join(work, "out-other")
+    os.makedirs(other_out)
+    other_done = run("unpack-project.py", other, cwd=other_out) if other else None
+    lone = os.path.join(work, "lone")
+    write(os.path.join(lone, crate.NAME), json.dumps({
+        "@context": crate.CONTEXT, "@graph": [
+            {"@id": crate.NAME, "@type": "CreativeWork", "about": {"@id": "./"},
+             "conformsTo": {"@id": crate.CONFORMS}},
+            {"@id": "./", "@type": "Dataset", "name": "n", "description": "d",
+             "datePublished": "2026-01-01", "license": "x",
+             "hasPart": [{"@id": "gone.txt"}]},
+            {"@id": "gone.txt", "@type": "File"}]}))
+    lone_check = run("unpack-project.py", "--check", lone)
+
+    def refused(label, *words):
+        checked, extracted, left = outcomes[label]
+        return checked.returncode == 2 and extracted.returncode == 1 and left == [] \
+            and all(w in checked.stderr for w in words)
+    return [
+        ("a name with .. is refused, and nothing written", lambda: refused("dotdot", "..")),
+        ("an absolute name is refused", lambda: refused("absolute", "relative path")),
+        ("a link in a zip is refused", lambda: refused("link", "a link")),
+        ("a link in a compressed tar is refused", lambda: refused("tar-link", "a link")),
+        ("two names the same but for case are refused", lambda: refused("twice", "another case")),
+        ("two names the same in another Unicode form are refused, NFC being the one taken",
+         lambda: refused("forms", "NFC")),
+        ("two folders named the same but for case are refused",
+         lambda: refused("folders", "another case")),
+        ("a file under a name that's a file is refused", lambda: refused("under-file", "a file")),
+        ("a member that expands past the limit is refused",
+         lambda: bombed is not None and "expands" in bombed
+         and not os.path.exists(os.path.join(work, "bomb-out"))),
+        ("a file changed after packing is found, by name", lambda: tampered_check.returncode == 1
+         and "02-markets.md" in tampered_check.stdout),
+        ("and extracting it writes nothing", lambda: tampered_out.returncode == 1
+         and os.listdir(out) == []),
+        ("a file added to a bag and its manifests, not to the project's manifest, is found",
+         lambda: smuggled_check.returncode == 1
+         and "src/book/03-extra.md" in smuggled_check.stdout
+         and "doesn't list" in smuggled_check.stdout),
+        ("a file the manifest lists and the bag lacks is found",
+         lambda: dropped_check.returncode == 1 and "02-markets.md" in dropped_check.stdout),
+        ("a bag another tool made is extracted whole, still a bag",
+         lambda: skip("bagit-python not installed") if other is None else
+         other_done.returncode == 0
+         and os.path.isfile(os.path.join(other_out, "plain", "bagit.txt"))
+         and os.path.isfile(os.path.join(other_out, "plain", "data", "a.txt"))),
+        ("a crate without a bag is checked, and a File it doesn't hold found",
+         lambda: lone_check.returncode == 1 and "gone.txt" in lone_check.stdout),
+    ]
+
+
+IMPORT_GUARD = r"""
+import importlib.abc, os, runpy, sys
+allowed = set(sys.stdlib_module_names) | {"yaml", "_yaml"}
+lib = os.path.join(sys.argv[1], "lib")
+own = {n[:-3] for n in os.listdir(lib) if n.endswith(".py")}
+class Guard(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        top = name.split(".")[0]
+        if top not in allowed and top not in own:
+            raise ImportError(f"the archive scripts need Python and PyYAML alone: {name}")
+        return None
+sys.meta_path.insert(0, Guard())
+script = sys.argv[2]
+sys.argv = [script] + sys.argv[3:]
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+def case_python_alone(work):
+    """Packing, checking, and extracting need Python and PyYAML alone."""
+    if not hasattr(sys, "stdlib_module_names"):
+        return [("the archive scripts import nothing but Python's and PyYAML",
+                 lambda: skip("Python before 3.10 doesn't list its own modules; the archive "
+                              "scripts' imports aren't checked"))]
+    folder = book(os.path.join(work, "econ"))
+
+    def guarded(script, *arguments):
+        return subprocess.run([sys.executable, "-c", IMPORT_GUARD, ROOT,
+                               os.path.join(BIN, script)] + list(arguments),
+                              capture_output=True, text=True, env=epoch_env())
+    packed = guarded("pack-project.py", "-d", folder)
+    path = archive_of(folder)
+    checked = guarded("unpack-project.py", "--check", path or "-")
+    out = os.path.join(work, "out")
+    extracted = guarded("unpack-project.py", path or "-", "-o", out)
+    for done in (packed, checked, extracted):
+        if done.returncode != 0:
+            print("    " + done.stderr.strip().replace("\n", "\n    "))
+    return [
+        ("pack-project.py packs with nothing imported but Python's and PyYAML",
+         lambda: packed.returncode == 0),
+        ("unpack-project.py checks and extracts so too",
+         lambda: checked.returncode == 0 and extracted.returncode == 0
+         and os.path.isfile(os.path.join(out, "project.yaml"))),
+    ]
+
+
+CASES = [
+    ("pack and extract", case_pack_and_extract),
+    ("pack refusals", case_pack_refusals),
+    ("restricted part", case_restricted_part),
+    ("upstream", case_upstream),
+    ("files only", case_files_only),
+    ("crate metadata", case_crate_metadata),
+    ("unsafe archives", case_unsafe_archives),
+    ("Python alone", case_python_alone),
+]
+
+
+def main():
+    work = tempfile.mkdtemp(prefix="archive-tests-")
+    failed = skipped = 0
+    try:
+        for label, case in CASES:
+            print(f"\n{label}")
+            try:
+                checks = case(os.path.join(work, label.replace(" ", "-")))
+            except Exception as exc:
+                import traceback
+                traceback.print_exc()
+                print(f"  ERROR {label}: {exc}")
+                failed += 1
+                continue
+            for name, predicate in checks:
+                before = len(SKIPS)
+                try:
+                    ok = predicate()
+                except Exception as exc:
+                    ok, name = False, f"{name}  ({exc})"
+                if ok is None and len(SKIPS) > before:
+                    print(f"  skip  {SKIPS[-1]}")
+                    skipped += 1
+                    continue
+                print(("  ok    " if ok else "  FAIL  ") + name)
+                failed += not ok
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"\n{failed} check(s) failed" if failed else "\nall archive checks passed"
+          + (f" ({skipped} skipped)" if skipped else ""))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

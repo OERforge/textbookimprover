@@ -1337,6 +1337,11 @@ def part_upstream(base, part):
             "else when links are followed, not into src/, output/, sidecars/, or originals/, "
             "and not a name beginning with a dot. Nothing was converted.")
     if not os.path.exists(real):
+        # A project archive packed without --with-upstream records the
+        # file and holds the part's sources, which are then the part's.
+        held = os.listdir(P(base).sources(part)) if os.path.isdir(P(base).sources(part)) else []
+        if held:
+            return name, real, str(unpacker or ""), options
         die(f"{what} names {name}, which isn't there. Nothing was converted.")
     if unpacker is None:
         import cartridgesource
@@ -1432,7 +1437,9 @@ def unpack_upstream(base, part, check_only=False, status=False):
     one that holds its sources already is compared with the record, made
     again from the file when it's gone, and the run says when the folder
     no longer matches. With status, what was added, changed, and removed
-    is listed and the run ends (--src-status)."""
+    is listed and the run ends (--src-status). Where the upstream file
+    isn't there and the folder holds the sources, as in an archive packed
+    without it, the folder is read as it is."""
     import unpacking
     upstream = part_upstream(base, part)
     sources = P(base).sources(part)
@@ -1444,6 +1451,11 @@ def unpack_upstream(base, part, check_only=False, status=False):
         return
     name = upstream[0]
     held = [n for n in os.listdir(sources)] if os.path.isdir(sources) else []
+    if held and not os.path.exists(upstream[1]):
+        say(f"{name} isn't in the project, so {where} is read as it is, its files the part's "
+            "own" + (": nothing to compare them with." if status else
+                     " (a project archive records the file without holding it)."))
+        return
     if not held:
         if check_only or status:
             say(f"{where} is empty: {name} would be unpacked into it.")

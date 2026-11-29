@@ -3,8 +3,8 @@
 write-manifest.py -- write a project's manifest, ti-archive.yaml at its
 top, recording its inputs as the release its identifier and version
 name, for convert.py's identity check to compare later runs with
-(lib/projectarchive.py). Packing a project will write it; until there's
-packing, this does.
+(lib/projectarchive.py), without packing the project; bin/pack-project.py
+writes it too, as it packs.
 
     python3 util/write-manifest.py -d PROJECT
     python3 util/write-manifest.py -d PROJECT --force

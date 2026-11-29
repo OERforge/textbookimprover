@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""
+pack-project.py -- pack a project as a project archive: a zip holding a
+BagIt bag whose data/ folder is the project, less what runs write, with
+TextbookImprover's manifest and an RO-Crate describing it
+(lib/archives.py has what it holds and what it refuses).
+
+    python3 bin/pack-project.py -d PROJECT
+    python3 bin/pack-project.py -d PROJECT -o ~/archives/econ-1.2.tiproj
+    python3 bin/pack-project.py -d PROJECT --with-upstream --include-restricted
+
+It writes output/archives/<folder>-<version>.tiproj, or the file -o
+names outside the project, and leaves a copy of the archive's manifest,
+ti-archive.yaml, at the project's top, which later runs compare the
+project with. It reads the project's files and builds nothing; Python and
+PyYAML are all it needs.
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import archives  # noqa: E402
+import bags  # noqa: E402
+import projectpaths  # noqa: E402
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Pack a project as a project archive (.tiproj): a BagIt bag holding the "
+                    "project's files, its manifest, and an RO-Crate.")
+    parser.add_argument("-d", "--dir", default=".", help="the project's folder (.)")
+    parser.add_argument("-o", "--output", default=None,
+                        help="the archive to write, outside the project "
+                             "(output/archives/<folder>-<version>.tiproj)")
+    parser.add_argument("--with-upstream", action="store_true",
+                        help="pack the parts' upstream files' bytes too, which are otherwise "
+                             "recorded by name, size, and hash")
+    parser.add_argument("--include-restricted", action="store_true",
+                        help="pack what isn't openly licensed too: a copy of your own, not "
+                             "one to share")
+    args = parser.parse_args()
+    root = args.dir
+    if not os.path.isdir(root):
+        sys.exit(f"{root} isn't a folder. Nothing was packed.")
+    try:
+        if isinstance(projectpaths.of(root), projectpaths.Tree):
+            projectpaths.claim_output(root, "Nothing was packed.")
+            projectpaths.lock(root, "Nothing was packed.")
+        packed = archives.pack(root, args.output, include_restricted=args.include_restricted,
+                               with_upstream=args.with_upstream)
+    except (archives.Stop, projectpaths.Refused) as error:
+        sys.exit(str(error))
+    for note in packed.notes:
+        print(f"NOTE: {note}")
+    shown = os.path.relpath(packed.path) if not os.path.relpath(packed.path).startswith("..") \
+        else packed.path
+    print(f"Packed {packed.files} file(s) of {packed.manifest['project']['identifier']} "
+          f"version {packed.manifest['project']['version']} into {shown} "
+          f"({bags.human_size(packed.size)}); {archives.projectarchive.NAME} at the project's "
+          "top records them.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

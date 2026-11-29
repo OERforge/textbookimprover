@@ -27,6 +27,11 @@ ROLES
   upstream  a file in upstream/: a part's upstream file, which a run
             unpacks into src/<part>/ when that folder is empty, and a
             deck's original that util/swap-in-pptx.py replaced
+  extra     a file project.include names, by its path or a pattern
+            (*, ?, and [...] within a name, ** for any folders), or a
+            file in a folder it names: a README, a LICENSE.txt, notes
+            for adapters, which travel with the project and which no run
+            reads. One a path names that isn't there is listed missing.
 
 The project's manifest, ti-archive.yaml at its top, isn't an input
 either, though a run reads it: it's what the inputs are compared with
@@ -66,7 +71,14 @@ import projectpaths
 import stamps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROLES = ("settings", "source", "files", "sidecar", "named", "upstream")
+ROLES = ("settings", "source", "files", "sidecar", "named", "upstream", "extra")
+# The top folders project.include never reaches: a run's, a tool's
+# originals, and the bag's own name for its payload.
+NOT_INCLUDED = ("output", "originals")
+# The files of TextbookImprover's own an archive puts at the project's top,
+# which are no inputs: its manifest, the crate's description, and the build
+# record.
+OWN_FILES = ("ti-archive.yaml", "ro-crate-metadata.json", "ti-build.yaml")
 
 Entry = collections.namedtuple("Entry", "path role part missing")
 
@@ -160,6 +172,65 @@ def targets(root, schema=None, project_schema=None):
     return found
 
 
+def include_list(root):
+    """project.include as project.yaml gives it, each entry text."""
+    path = projectpaths.of(root).project_file()
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        data = oerconfig.safe_load(fh) or {}
+    block = data.get("project") if isinstance(data, dict) else None
+    found = block.get("include") if isinstance(block, dict) else None
+    if found in (None, ""):
+        return []
+    return [str(item) for item in (found if isinstance(found, list) else [found])]
+
+
+def _kept(path, root):
+    """Whether a file project.include reaches is one it may: inside the
+    project once links are followed, outside output/ and originals/, and
+    no name in its path one the stamps pass over."""
+    relative = _relative(path, root)
+    names = relative.split("/")
+    real = os.path.realpath(path)
+    top = os.path.realpath(root)
+    return (names[0] not in NOT_INCLUDED and relative not in OWN_FILES
+            and not relative.startswith("../")
+            and not any(stamps.skipped(n, i < len(names) - 1) for i, n in enumerate(names))
+            and (real == top or real.startswith(top.rstrip(os.sep) + os.sep))
+            and os.path.isfile(path))
+
+
+def included(root):
+    """[(path from the top, missing)] of each file project.include
+    reaches: a path to a file, every file under a path to a folder, and
+    every file a pattern matches; a path that leads to nothing, missing.
+    A link that leads out of the project, and anything in output/ or
+    originals/, it never reaches."""
+    import glob
+    out = []
+    for item in include_list(root):
+        text = item.replace("\\", "/").strip().strip("/")
+        if not text or text.startswith("../") or "/../" in "/" + text + "/":
+            continue
+        full = os.path.join(root, *text.split("/"))
+        if glob.has_magic(text):
+            for found in sorted(glob.glob(glob.escape(root) + os.sep + text, recursive=True)):
+                if _kept(found, root):
+                    out.append((_relative(found, root), False))
+        elif os.path.isdir(full) and not os.path.islink(full):
+            for found, _ in stamps.tree_entries(full, root=root):
+                path = os.path.join(full, *found.split("/"))
+                if _kept(path, root):
+                    out.append((_relative(path, root), False))
+        elif os.path.lexists(full):
+            if _kept(full, root):
+                out.append((_relative(full, root), False))
+        else:
+            out.append((text, True))
+    return out
+
+
 def _relative(path, root):
     return os.path.relpath(os.path.abspath(path), os.path.abspath(root)).replace(os.sep, "/")
 
@@ -171,7 +242,7 @@ def inventory(root, latex_books=(), leave_out=()):
     is a LaTeX book's, whose builds read latex.macros (convert.py knows
     which; a caller that doesn't passes none, and a LaTeX book's macros
     file is listed where a pdf or latex target names it). leave_out names
-    roles not to list, files or upstream, whose files then aren't read:
+    roles not to list, files, upstream, or extra, whose files then aren't read:
     the stamps' list reads each file it lists."""
     root = os.path.abspath(root)
     project = projectpaths.of(root)
@@ -204,4 +275,7 @@ def inventory(root, latex_books=(), leave_out=()):
         first = path.split("/", 1)[0]
         add(f"upstream/{path}", "upstream",
             first if "/" in path and first in kinds else None)
+    if "extra" not in leave_out:
+        for path, missing in included(root):
+            add(path, "extra", None, missing)
     return [entries[path] for path in sorted(entries)]

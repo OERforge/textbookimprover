@@ -2103,6 +2103,94 @@ def check_inputs():
     ]
 
 
+def check_archives():
+    """What packing and checking an archive rest on: project.include's
+    files (a path, a folder's files, a pattern, a missing path, and never
+    output/ or TextbookImprover's own files), the names an archive
+    refuses, BagIt's encoding of a path, a bag checked (valid, a file
+    changed, Payload-Oxum wrong, a file fetch.txt lists missing), and a
+    crate checked (a File it doesn't hold, a path out of it)."""
+    import archives
+    import bags
+    import crate
+    import inputs
+    root = scratch("archives-")
+
+    def write(name, text="x\n"):
+        path = os.path.join(root, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    write("project.yaml", "project:\n  include: [README.md, docs, 'notes/*.txt', "
+          "LICENSE.txt, output/x.txt, '**/*.cite', ti-archive.yaml]\n")
+    for name in ("README.md", "docs/a.md", "docs/.hidden", "notes/one.txt", "notes/two.md",
+                 "output/x.txt", "output/y.cite", "src/book/p.md", "src/book/k.cite",
+                 "ti-archive.yaml"):
+        write(name)
+    included = inputs.included(root)
+    bag = os.path.join(scratch("bag-"), "b")
+    write_bag = {"bagit.txt": "BagIt-Version: 1.0\nTag-File-Character-Encoding: UTF-8\n",
+                 "data/a b.txt": "hello\n", "data/100%.txt": "full\n"}
+    for name, text in write_bag.items():
+        path = os.path.join(bag, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    digests = {f"data/{n}": hashlib.sha256(t.encode()).hexdigest()
+               for n, t in (("a b.txt", "hello\n"), ("100%.txt", "full\n"))}
+    with open(os.path.join(bag, "manifest-sha256.txt"), "w", encoding="utf-8") as fh:
+        fh.write(bags.manifest_text(digests))
+    with open(os.path.join(bag, "bag-info.txt"), "w", encoding="utf-8") as fh:
+        fh.write("Payload-Oxum: 11.2\n")
+    valid = bags.check(bag)
+    with open(os.path.join(bag, "data", "a b.txt"), "a", encoding="utf-8") as fh:
+        fh.write("more\n")
+    changed = bags.check(bag)
+    with open(os.path.join(bag, "fetch.txt"), "w", encoding="utf-8") as fh:
+        fh.write("https://example.org/c.txt 5 data/c.txt\n")
+    with open(os.path.join(bag, "manifest-sha256.txt"), "a", encoding="utf-8") as fh:
+        fh.write("0" * 64 + "  data/c.txt\n")
+    fetched = bags.check(bag)
+    lone = scratch("crate-")
+    with open(os.path.join(lone, crate.NAME), "w", encoding="utf-8") as fh:
+        json.dump({"@context": crate.CONTEXT, "@graph": [
+            {"@id": crate.NAME, "@type": "CreativeWork", "about": {"@id": "./"}},
+            {"@id": "./", "@type": "Dataset", "name": "n", "description": "d",
+             "datePublished": "2026-01-01"},
+            {"@id": "gone.txt", "@type": "File"},
+            {"@id": "../out.txt", "@type": "File"},
+            {"@id": "https://example.org/far.txt", "@type": "File"}]}, fh)
+    said = crate.check(lone)
+    return [
+        ("project.include: a path, a folder's files but a dot name, a pattern in a folder and "
+         "across folders, a missing path; never output/ or a file of TextbookImprover's own",
+         lambda: sorted(included) == sorted([
+             ("README.md", False), ("docs/a.md", False), ("notes/one.txt", False),
+             ("LICENSE.txt", True), ("src/book/k.cite", False)])
+         or fail(repr(included))),
+        ("the names an archive refuses: a character and a name Windows can't hold, a "
+         "trailing dot, case, and the same name in two Unicode forms",
+         lambda: len(archives.portable_problems(
+             ["a:b.md", "CON", "x/nul.txt", "end.", "A.md", "a.md", "caf\u00e9", "caf\u00e9",
+              "fine/name.md"])) == 6),
+        ("BagIt's encoding of a path: %, CR, and LF, and back",
+         lambda: bags.encode("100%\r\n.txt") == "100%25%0D%0A.txt"
+         and bags.decode("100%25%0D%0A.txt") == "100%\r\n.txt"),
+        ("a bag checked: valid, its paths decoded; a file changed found, with Payload-Oxum's "
+         "count wrong; a file fetch.txt lists, incomplete and not invalid",
+         lambda: valid.problems == [] and sorted(valid.payload) == ["data/100%.txt",
+                                                                    "data/a b.txt"]
+         and any("a b.txt" in p for p in changed.problems)
+         and any("Payload-Oxum" in p for p in changed.problems)
+         and fetched.incomplete == ["data/c.txt"] or fail(repr((valid, changed, fetched)))),
+        ("a crate checked: no license on the root, a File it doesn't hold, a path out of it; "
+         "an address not a file of its own",
+         lambda: said is not None and sorted(said[0]) == sorted([
+             "the root has no license", "gone.txt is a File the crate doesn't hold",
+             "../out.txt isn't a path inside the crate"]) or fail(repr(said))),
+    ]
+
+
 def check_release():
     """The release's settings (project.published, copyright, work_type, and
     coverage.time) as a run resolves them: a date the calendar has, a date
@@ -15852,6 +15940,8 @@ GROUPS = [
      check_isbn_hints),
     ("lib/isbnranges.py, an ISBN's hyphens by its agency's ranges", check_isbn_ranges),
     ("lib/inputs.py, the inventory of inputs, and a trace read against it", check_inputs),
+    ("what packing and checking archives rest on: project.include, names, bags, crates",
+     check_archives),
     ("lib/licenses.py, a book's license and copyright line", check_licenses),
     ("lib/education.py, a book's subjects, readers' ages, and time", check_education),
     ("a book's release: its date, copyright, type of work, and period", check_release),

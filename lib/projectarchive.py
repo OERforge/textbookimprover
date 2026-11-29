@@ -13,9 +13,11 @@ The manifest says what a book is: every file of the inventory of inputs
 and for a file TextbookImprover reads as text the SHA-256 of that text
 without a byte-order mark and with LF line ends; the identifier and
 version the files are released under; and digests over them. Packing
-writes one into an archive and leaves a copy at the project's top, and
-extracting an archive leaves the archive's; until packing is built,
-util/write-manifest.py writes the copy.
+(lib/archives.py) writes one into an archive and leaves a copy at the
+project's top, and extracting an archive leaves the archive's;
+util/write-manifest.py writes the copy without packing. An archive's
+manifest marks a file it records and doesn't hold held: "no", and gives
+the release's day as project.published.
 
 DIGESTS
 
@@ -32,7 +34,8 @@ copied or zipped. The digests are over these roles:
   files     a part of kind files, each as stored
   sources, sidecars, config (settings and named), and upstream, each
             by the hash inputs uses, to say at a glance what changed
-  archive   every file listed, as stored
+  archive   every file listed, as stored, those project.include names
+            (extra) among them
 
 THE IDENTITY CHECK
 
@@ -223,7 +226,7 @@ def files_of(root, roles=None):
     in roles alone where they're given."""
     root = os.path.abspath(root)
     found = []
-    leave_out = () if roles is None else tuple(r for r in ("files", "upstream")
+    leave_out = () if roles is None else tuple(r for r in ("files", "upstream", "extra")
                                                if r not in roles)
     for entry in inputs.inventory(root, leave_out=leave_out):
         if entry.missing or (roles is not None and entry.role not in roles):
@@ -273,15 +276,23 @@ CREDIT_KEYS = ("authors", "adapters", "editors", "publisher", "copyright", "doi"
                "based_on")
 
 
-def identity(root):
+def settings(root):
+    """The project's settings, as settled from project.yaml and
+    conversion.yaml's project: block. Raises oerconfig.ConfigError where
+    they can't be read."""
+    schema, project_schema = inputs.schemas()
+    return oerconfig.resolve(schema, project_schema,
+                             inputs._documents(root, schema, project_schema),
+                             allow_unknown=True).project
+
+
+def identity(root, project=None):
     """The project's identifier, version, title, and license, as settled
     from project.yaml and conversion.yaml's project: block, and the
     credits an adaptation of it gives it (CREDIT_KEYS) where they're
-    set."""
-    schema, project_schema = inputs.schemas()
-    project = oerconfig.resolve(schema, project_schema,
-                                inputs._documents(root, schema, project_schema),
-                                allow_unknown=True).project
+    set. project, the settings where they're settled already."""
+    if project is None:
+        project = settings(root)
     out = collections.OrderedDict(
         (key, str(project.get(key) or "")) for key in ("identifier", "version", "title",
                                                         "license"))
@@ -304,9 +315,8 @@ def path_of(root):
     return projectpaths.of(root).top(NAME)
 
 
-def write(root, made):
-    """made written to ti-archive.yaml at the project's top, every value
-    quoted, through a new file that a link can't stand in for."""
+def dump(made):
+    """A manifest's text: every value quoted, a comment first."""
     import yaml
 
     def plain(value):
@@ -315,11 +325,17 @@ def write(root, made):
         if isinstance(value, list):
             return [plain(v) for v in value]
         return str(value)
-    text = ("# What this book is made of (lib/projectarchive.py): its files, their "
+    return ("# What this book is made of (lib/projectarchive.py): its files, their "
             "hashes and roles,\n# and the identifier and version they're released "
             "under. Written when the project is packed; not a setting.\n"
             + yaml.safe_dump(plain(made), default_style='"', sort_keys=False,
                              allow_unicode=True, width=100))
+
+
+def write(root, made):
+    """made written to ti-archive.yaml at the project's top, every value
+    quoted, through a new file that a link can't stand in for."""
+    text = dump(made)
     path = path_of(root)
     new = path + ".new"
     if os.path.lexists(new):
@@ -363,11 +379,11 @@ def shown(value, longest=120):
     return text if len(text) <= longest else text[:longest - 1] + "…"
 
 
-def read(root):
-    """The manifest at the project's top, checked, or None where there's
-    none. Raises Problem where it can't be read as one."""
+def read(root, path=None):
+    """The manifest at the project's top (or at path), checked, or None
+    where there's none. Raises Problem where it can't be read as one."""
     import yaml
-    path = path_of(root)
+    path = path or path_of(root)
     if not os.path.lexists(path):
         return None
     if os.path.islink(path):

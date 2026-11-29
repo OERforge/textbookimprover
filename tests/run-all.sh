@@ -57,6 +57,11 @@
 #   With Pandoc 3.9 or later:
 #   run-filter-tests.py    the Lua filters on six .docx fixtures.
 #   run-split-tests.py     split-pages.py, and what reads its pieces.
+#   run-archive-tests.py   pack-project.py and unpack-project.py: what an
+#                          archive holds and refuses, its bag and crate
+#                          (bagit-python and rocrate-validator where
+#                          installed, skipped without), what extracting
+#                          refuses, and an extracted project built.
 #   run-audit-tests.py     the audit, and convert.py --check-only.
 #   run-convert-tests.py   convert.py, every source and target.
 #   run-epub-tests.py      build-epub.py: the book's shape and claims.
@@ -207,7 +212,7 @@ suite run-mathjax-tests.py
 # These convert real documents, so they need Pandoc. Skipping is
 # reported rather than silent: a suite that quietly does not run is worse
 # than one that fails.
-needs_pandoc="run-filter-tests.py, run-split-tests.py, run-audit-tests.py, run-convert-tests.py, run-epub-tests.py, run-latex-tests.py, run-decks-tests.py, and run-pdf-tests.py"
+needs_pandoc="run-filter-tests.py, run-split-tests.py, run-archive-tests.py, run-audit-tests.py, run-convert-tests.py, run-epub-tests.py, run-latex-tests.py, run-decks-tests.py, and run-pdf-tests.py"
 if ! command -v pandoc >/dev/null 2>&1; then
   skipped="$needs_pandoc (pandoc not found)"
 elif [ "$(printf '%s\n3.9\n' \
@@ -218,6 +223,7 @@ elif [ "$(printf '%s\n3.9\n' \
 else
   suite run-filter-tests.py
   suite run-split-tests.py
+  suite run-archive-tests.py
   suite run-audit-tests.py
   suite run-convert-tests.py cases
   suite run-epub-tests.py cases

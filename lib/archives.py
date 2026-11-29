@@ -1,0 +1,579 @@
+"""
+archives -- packing a project into a project archive, and checking and
+extracting one, or any bag or crate. Python and PyYAML alone: no
+Pandoc, TeX, or Java. bin/pack-project.py and bin/unpack-project.py are
+its command lines.
+
+    import archives
+    packed = archives.pack(root)                 # output/archives/<name>-<version>.tiproj
+    checked = archives.check(folder)             # a bag or crate unpacked, or a folder
+    archives.extract(path, dest)                 # a working folder, or the bag whole
+
+A PROJECT ARCHIVE
+
+A zip holding one BagIt bag (lib/bags.py), named after the project's
+folder and its version, whose data/ folder is the project less output/
+and originals/: its settings, sidecars, and sources, the files its
+settings name, its files parts, and the files project.include names,
+every file at its path, with TextbookImprover's manifest (ti-archive.yaml,
+lib/projectarchive.py) and the crate's description (ro-crate-metadata.json,
+lib/crate.py) at its top. Packing leaves a copy of the manifest at the
+project's top, which later runs compare the folder with.
+
+WHAT PACKING REFUSES
+
+  - the default identifier, book, and a project with no version: an
+    archive names one release;
+  - inputs changed under the identifier and version a manifest at the
+    project's top records, which is that release's: a new version is
+    the way on, as convert.py's --new-version proposes;
+  - a link that leads to anything but a file inside the project, since
+    an archive holds no links;
+  - a name Windows can't hold (a character of <>:"|?* or a control
+    character, a trailing dot or space, CON and the other reserved
+    names), and two names that differ only in case or in Unicode
+    normalization, which a folder on Windows or a Mac can't hold both of;
+  - a path project.include names that isn't there;
+  - a part whose upstream file isn't packed and whose folder is empty,
+    which nothing could build;
+  - a project, or every part, whose license isn't open, and one whose
+    license isn't given, unless --include-restricted: it's then the
+    author's own copy, not one to share. A part whose license, or a
+    page's, is given and isn't open is left out of an archive packed to
+    share, and packing names it.
+
+WHAT IT RECORDS AND DOESN'T HOLD
+
+A part's upstream file (upstream/) is recorded in the manifest by its
+path, size, and hash, with held: "no", and its bytes are packed only with
+--with-upstream; the part's folder, src/<part>/, is packed whole either
+way, so the archive builds as it is. The release's day, project.published
+where it's set, else the day the version was first packed (kept in the
+manifest; SOURCE_DATE_EPOCH's day where it's set), dates the crate,
+bag-info.txt's Bagging-Date, and the zip's members, each at midnight UTC,
+so the same release packed again, on any day, makes the same bytes.
+
+CHECKING AND EXTRACTING
+
+check() takes a folder an archive was unpacked into (bags.unpack) or a
+bag kept as one: the bag, as RFC 8493 has it; TextbookImprover's
+manifest where data/ has one, each file it says the archive holds there
+with the hash it gives, and nothing in data/ it doesn't list; and the
+crate, where there is one, or a crate without a bag, at the folder's top
+or one folder down. extract() makes a working folder of a project
+archive, its data/ folder, and of any other bag the bag whole, refusing
+a destination that exists and isn't empty, and writes nothing where the
+check finds a problem.
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import calendar
+import collections
+import datetime
+import hashlib
+import os
+import re
+import shutil
+import unicodedata
+
+import bags
+import crate
+import inputs
+import licenses
+import names
+import oerconfig
+import projectarchive
+import projectpaths
+
+SUFFIX = ".tiproj"
+OWN = (projectarchive.NAME, crate.NAME, "ti-build.yaml")
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"{n}{i}" for n in ("COM", "LPT")
+                                                    for i in range(1, 10)}
+NOT_ON_WINDOWS = re.compile(r'[<>:"|?*\\\x00-\x1f\x7f]')
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+# How many names a stop's message gives.
+NAMED = 5
+
+
+class Stop(Exception):
+    """Packing, checking, or extracting stopped: the message says why
+    and what to do."""
+
+
+Packed = collections.namedtuple(
+    "Packed", "path files size left_out unheld notes manifest")
+Checked = collections.namedtuple(
+    "Checked", "kind root problems incomplete warnings manifest unheld")
+
+
+def _listed(paths):
+    shown = [projectarchive.shown(p) for p in paths]
+    return ", ".join(shown[:NAMED]) + (f", and {len(shown) - NAMED} more"
+                                       if len(shown) > NAMED else "")
+
+
+def portable_problems(paths):
+    """Why the paths can't all be written on Windows and a Mac: a name
+    Windows can't hold, and two paths the same but for case or Unicode
+    normalization. A message for each."""
+    problems, seen = [], {}
+    for path in paths:
+        for name in path.split("/"):
+            stem = name.split(".", 1)[0].upper()
+            if NOT_ON_WINDOWS.search(name) or name.endswith((".", " ")) \
+                    or stem in WINDOWS_RESERVED:
+                problems.append(f"{projectarchive.shown(path)}: Windows can't hold a file or "
+                                f"folder named {projectarchive.shown(name)}")
+                break
+        folded = unicodedata.normalize("NFC", path).casefold()
+        if folded in seen and seen[folded] == path:
+            problems.append(f"{projectarchive.shown(path)} is the name of two files, written "
+                            "in two Unicode forms, which an archive gives as one")
+        elif folded in seen:
+            problems.append(f"{projectarchive.shown(path)} and "
+                            f"{projectarchive.shown(seen[folded])} differ only in case or "
+                            "form, and a folder on Windows or a Mac can't hold both")
+        seen.setdefault(folded, path)
+    return problems
+
+
+def _today(environ):
+    seconds = os.environ.get("SOURCE_DATE_EPOCH") if environ is None else \
+        environ.get("SOURCE_DATE_EPOCH")
+    if seconds and str(seconds).strip().isdigit():
+        moment = datetime.datetime.fromtimestamp(int(seconds), datetime.timezone.utc)
+    else:
+        moment = datetime.datetime.now(datetime.timezone.utc)
+    return moment.strftime("%Y-%m-%d")
+
+
+def release_day(project, kept, environ=None):
+    """The release's day: project.published where it's set, else the day
+    the manifest at the project's top records for this identifier and
+    version, else today (SOURCE_DATE_EPOCH's day where it's set)."""
+    given = str(project.get("published") or "").strip()
+    if DAY.fullmatch(given[:10]):
+        return given[:10]
+    if kept is not None:
+        theirs = kept.get("project", {})
+        recorded = str(theirs.get("published") or "")
+        if theirs.get("identifier") == project.get("identifier") \
+                and theirs.get("version") == project.get("version") and DAY.fullmatch(recorded):
+            return recorded
+    return _today(environ)
+
+
+def _day_seconds(day):
+    return calendar.timegm(datetime.datetime.strptime(day, "%Y-%m-%d").timetuple())
+
+
+def archive_stem(root, version):
+    """The archive's name, without .tiproj, and its bag's folder: the
+    project's folder's name and the version, made safe as a file's name."""
+    folder = os.path.basename(os.path.abspath(root).rstrip(os.sep)) or "project"
+    return names.safe_stem(f"{folder}-{version}")
+
+
+def _part_of(where):
+    """The part a restricted item of licenses.restricted is in, or None
+    for the project as a whole."""
+    found = re.match(r"parts\.([^'.\s]+)", where)
+    return found.group(1) if found else None
+
+
+def _upstream_of(project):
+    """{path from the top: part} of each part's upstream file, as its from
+    names it."""
+    out = {}
+    parts = project.get("parts") if isinstance(project.get("parts"), dict) else {}
+    for name, block in parts.items():
+        named = block.get("from") if isinstance(block, dict) else None
+        if isinstance(named, dict):
+            named = named.get("file")
+        if named:
+            text = "/".join(p for p in str(named).replace("\\", "/").split("/")
+                            if p not in ("", "."))
+            out[unicodedata.normalize("NFC", text)] = str(name)
+    return out
+
+
+def _settings_or_stop(root):
+    try:
+        return projectarchive.settings(root)
+    except oerconfig.ConfigError as error:
+        raise Stop(f"{error}\nNothing was packed.")
+
+
+SAMPLE = """# A project's settings, for TextbookImprover. Fill in what's yours,
+# rename this file project.yaml, and pack again.
+project:
+  identifier: org.example.your-project    # no other project uses it, ever
+  version: "1.0"
+  title: Your project's title
+  description: What it is, in a sentence or two.
+  authors: [Your Name]
+  license: CC-BY-4.0                       # or CC0-1.0, or another
+"""
+
+
+def pack(root, target=None, include_restricted=False, with_upstream=False,
+         environ=None):
+    """Pack the project at root as a project archive (this module's
+    description), at target or output/archives/<name>-<version>.tiproj.
+    Returns Packed; raises Stop where packing refuses."""
+    root = os.path.abspath(root)
+    paths = projectpaths.of(root)
+    if not isinstance(paths, projectpaths.Tree):
+        raise Stop(f"{root} isn't a project laid out with src/ (util/move-to-src.py lays a "
+                   "book's folder out as one). Nothing was packed.")
+    if not any(os.path.isfile(p) for p in (paths.project_file(), paths.config_file())):
+        sample = paths.top("project-sample.yaml")
+        if not os.path.lexists(sample):
+            with open(sample, "w", encoding="utf-8") as fh:
+                fh.write(SAMPLE)
+        raise Stop("The project has no project.yaml, which says what an archive holds and "
+                   "under what name it's released. project-sample.yaml has what to fill in; "
+                   "rename it project.yaml and pack again. Nothing was packed.")
+    project = _settings_or_stop(root)
+    identifier = str(project.get("identifier") or "")
+    version = str(project.get("version") or "").strip()
+    if identifier == projectarchive.DEFAULT_IDENTIFIER:
+        raise Stop(f"The identifier is the default, {projectarchive.DEFAULT_IDENTIFIER}, which "
+                   "names no project of its own, and an archive is known by it. Give the "
+                   "project one no other uses, as project.identifier in project.yaml. Nothing "
+                   "was packed.")
+    if not version:
+        raise Stop("The project has no version, and an archive names one release: give it "
+                   'one, as project.version in project.yaml (version: "1.0"). Nothing was '
+                   "packed.")
+    try:
+        kept = projectarchive.read(root)
+    except projectarchive.Newer as error:
+        raise Stop(f"{projectarchive.NAME} at the project's top is in a later version of its "
+                   f"format: {error}. Upgrade TextbookImprover to pack it. Nothing was packed.")
+    except projectarchive.Problem as error:
+        raise Stop(f"{projectarchive.NAME} at the project's top can't be read as its manifest: "
+                   f"{error}. Packing writes it; take it out of the project's folder to pack "
+                   "without the comparison. Nothing was packed.")
+    try:
+        now = projectarchive.manifest(root)
+    except oerconfig.ConfigError as error:
+        raise Stop(f"{error}\nNothing was packed.")
+    said = projectarchive.check(kept, now, carries=False)
+    if said.state == "changed":
+        names_ = [projectarchive.shown(n) for n in
+                  list(said.changes[1]) + list(said.changes[0]) + list(said.changes[2])]
+        raise Stop(
+            f"The project's inputs have changed since {identifier} version {version} was "
+            f"recorded in {projectarchive.NAME} ({len(names_)} file(s): {_listed(names_)}), "
+            "and a release names one set of inputs. Give it a new version: convert.py "
+            "--new-version writes the settings for one to project-revised.yaml, or raise "
+            "project.version yourself; if you're adapting someone else's project, convert.py "
+            "--new-adapter writes project-adapted.yaml. Nothing was packed.")
+    notes = [said.note] if said.note else []
+    inventory = inputs.inventory(root)
+    # The manifest gives each path in NFC; the file on disk may be named in
+    # another form (macOS writes names decomposed).
+    disk = {projectarchive.nfc(e.path): e.path for e in inventory}
+
+    def on_disk(path):
+        return os.path.join(root, *disk.get(path, path).split("/"))
+    included = [e for e in inventory if e.role == "extra"]
+    missing = [e.path for e in included if e.missing]
+    if missing:
+        raise Stop(f"project.include names {_listed(missing)}, which isn't there. Nothing was "
+                   "packed.")
+    linked = [f["path"] for f in now["files"] if "link" in f
+              and not (os.path.isfile(on_disk(f["path"])) and _inside(on_disk(f["path"]), root))]
+    if linked:
+        raise Stop(f"{_listed(linked)} is a link to a folder or to something outside the "
+                   "project, and an archive holds no links: put the file or folder itself "
+                   "there. Nothing was packed.")
+    # What isn't openly licensed, by part.
+    left_out, restricted_notes = set(), []
+    parts_ = inputs.parts(root)
+    for where, license_id in licenses.restricted(project):
+        part = _part_of(where)
+        said_license = license_id or "none given"
+        if include_restricted:
+            restricted_notes.append(f"{where} ({said_license})")
+        elif not license_id:
+            raise Stop(f"{where} has no license, so nothing in it says it may be shared. Give "
+                       "one (CC-BY-4.0, say) as its license, or pack with --include-restricted "
+                       "for a copy of your own, not one to share. Nothing was packed.")
+        elif part is None or part not in parts_:
+            raise Stop(f"The project's license isn't an open one ({said_license}), so nothing "
+                       "in it says it may be shared. Give project.license (CC-BY-4.0, say), or "
+                       "pack with --include-restricted for a copy of your own, not one to "
+                       "share. Nothing was packed.")
+        else:
+            left_out.add(part)
+            restricted_notes.append(f"{where} ({said_license})")
+    built = [p for p, kind in parts_.items()]
+    if left_out and set(built) <= left_out:
+        raise Stop(f"No part of the project is openly licensed ({'; '.join(restricted_notes)}), "
+                   "so there's nothing to pack to share. Pack with --include-restricted for a "
+                   "copy of your own. Nothing was packed.")
+    upstream_parts = _upstream_of(project)
+    kept_files, unheld = [], []
+    for entry in now["files"]:
+        part = entry.get("part")
+        if entry["role"] == "upstream":
+            part = upstream_parts.get(entry["path"], part)
+        if part in left_out and entry["role"] in ("source", "sidecar", "files", "upstream"):
+            continue
+        entry = collections.OrderedDict(entry)
+        entry.pop("link", None)
+        if entry["role"] == "upstream" and not with_upstream:
+            entry["held"] = "no"
+            unheld.append(entry["path"])
+        kept_files.append(entry)
+    for name, part in sorted(upstream_parts.items(), key=lambda item: item[1]):
+        if part in left_out or with_upstream:
+            continue
+        if not any(f["role"] == "source" and f.get("part") == part for f in kept_files):
+            raise Stop(f"src/{part}/ is empty and its upstream file, {name}, isn't packed "
+                       "without --with-upstream, so nothing in the archive would build the "
+                       "part. Run convert.py once, which unpacks it, or pack with "
+                       "--with-upstream. Nothing was packed.")
+    held = [f for f in kept_files if f.get("held") != "no"]
+    clash = [f["path"] for f in held if f["path"] in OWN]
+    problems = portable_problems([f["path"] for f in held])
+    if clash:
+        problems.append(f"{_listed(clash)} has a name an archive gives a file of "
+                        "TextbookImprover's own")
+    if problems:
+        raise Stop("The project's files can't all be packed:\n  " + "\n  ".join(problems)
+                   + "\nRename them, and the settings that name them. Nothing was packed.")
+    day = release_day(project, kept, environ)
+    archived = collections.OrderedDict(now)
+    archived["project"] = collections.OrderedDict(now["project"], published=day)
+    archived["files"] = kept_files
+    archived["digests"] = projectarchive.digests(kept_files)
+    stem = archive_stem(root, version)
+    if target is None:
+        projectpaths.claim_output(root, "Nothing was packed.")
+        target = os.path.join(paths.run_output(), "archives", stem + SUFFIX)
+    target = os.path.abspath(target)
+    inside_output = _inside(target, paths.run_output())
+    if _inside(target, root) and not inside_output:
+        raise Stop(f"{target} is inside the project and outside output/, where the next pack "
+                   "would take it for one of the project's files. Write it in output/ (the "
+                   "default) or outside the project. Nothing was packed.")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    parts_settings = project.get("parts") if isinstance(project.get("parts"), dict) else {}
+    crate_parts = {name: (kind, parts_settings.get(name) or {})
+                   for name, kind in parts_.items() if name not in left_out}
+    files_only = bool(crate_parts) and all(kind == "files" for kind, _ in crate_parts.values())
+    described = [dict(f) for f in held] + [
+        {"path": projectarchive.NAME, "size": "0", "role": "manifest"}]
+    manifest_text = projectarchive.dump(archived).encode("utf-8")
+    described[-1]["size"] = str(len(manifest_text))
+    graph = crate.build(project, described, crate_parts, day, files_only=files_only)
+    for entity in graph["@graph"]:
+        if entity.get("@id") == crate.file_id(projectarchive.NAME):
+            entity["description"] = ("TextbookImprover's manifest of the project: its files, "
+                                     "their hashes and roles, and the release they make.")
+    # A link inside the project is packed as the file it leads to, read
+    # there; every file is opened without following a link, so one put in
+    # a file's place since it was hashed is refused, not read.
+    payload = [(f["path"], os.path.realpath(on_disk(f["path"])) if os.path.islink(
+        on_disk(f["path"])) else on_disk(f["path"])) for f in held]
+    payload += [(projectarchive.NAME, manifest_text),
+                (crate.NAME, crate.text(graph).encode("utf-8"))]
+    info = [("Source-Organization", _organization(project)),
+            ("External-Identifier", identifier),
+            ("External-Description", f"{project.get('title') or 'Untitled'}, version {version}"),
+            ("Bagging-Date", day), ("Bag-Software-Agent", projectarchive.WRITER)]
+    try:
+        hashed = bags.write_zip(target, stem, payload, info, environ, _day_seconds(day))
+    except bags.Refused as error:
+        raise Stop(f"{error}. Nothing was packed.")
+    changed = [f["path"] for f in held if hashed[f["path"]][1]["sha256"] != f["sha256"]]
+    if changed:
+        os.remove(target)
+        raise Stop(f"{_listed(changed)} changed while it was being packed. Pack again once "
+                   "nothing is writing to the project. Nothing was packed.")
+    top = collections.OrderedDict(now)
+    top["project"] = archived["project"]
+    projectarchive.write(root, top)
+    if restricted_notes and include_restricted:
+        notes.append("Packed with --include-restricted, so it holds what isn't openly licensed: "
+                     + "; ".join(restricted_notes) + ". It's your own copy, not one to share.")
+    elif restricted_notes:
+        notes.append("Left out, not being openly licensed: " + "; ".join(restricted_notes)
+                     + " (--include-restricted packs them in a copy of your own).")
+    if unheld:
+        notes.append(f"Not packed: {_listed(unheld)}, recorded in the manifest by name, size, "
+                     "and hash; --with-upstream packs it.")
+    if not str(project.get("license") or "").strip() and include_restricted:
+        notes.append("The project has no license, so its crate says none was given.")
+    return Packed(target, len(held), os.path.getsize(target), sorted(left_out), unheld, notes,
+                  archived)
+
+
+def _organization(project):
+    import people
+    publisher = people.name(project.get("publisher"))
+    if publisher:
+        return publisher
+    authors = project.get("authors") or []
+    return ", ".join(people.names(authors if isinstance(authors, list) else [authors]))
+
+
+def _inside(path, folder):
+    real, top = os.path.realpath(path), os.path.realpath(folder)
+    return real == top or real.startswith(top.rstrip(os.sep) + os.sep)
+
+
+# -- checking and extracting ---------------------------------------------------
+
+def _crate_root(folder):
+    if os.path.isfile(os.path.join(folder, crate.NAME)):
+        return folder
+    held = os.listdir(folder) if os.path.isdir(folder) else []
+    if len(held) == 1 and os.path.isfile(os.path.join(folder, held[0], crate.NAME)):
+        return os.path.join(folder, held[0])
+    return None
+
+
+def check(folder):
+    """Checked(kind, root, problems, incomplete, warnings, manifest,
+    unheld) for what's in folder: kind is "project" (a bag holding
+    TextbookImprover's manifest), "bag", or "crate", and root the bag's
+    folder or the crate's. Raises Stop where folder holds neither."""
+    root = bags.bag_root(folder)
+    if root is None:
+        found = _crate_root(folder)
+        if found is None:
+            raise Stop("It's neither a BagIt bag (it has no bagit.txt) nor an RO-Crate (it "
+                       f"has no {crate.NAME}).")
+        said = crate.check(found)
+        return Checked("crate", found, list(said[0]), [], list(said[1]), None, [])
+    found = bags.check(root)
+    problems, warnings = list(found.problems), list(found.warnings)
+    data = os.path.join(root, "data")
+    manifest, unheld = None, []
+    kind = "bag"
+    if os.path.isfile(os.path.join(data, projectarchive.NAME)) \
+            or os.path.islink(os.path.join(data, projectarchive.NAME)):
+        kind = "project"
+        try:
+            manifest = projectarchive.read(data, os.path.join(data, projectarchive.NAME))
+        except projectarchive.Newer as error:
+            problems.append(f"its {projectarchive.NAME} is in a later version of its format: "
+                            f"{error}; upgrade TextbookImprover to read it")
+        except projectarchive.Problem as error:
+            problems.append(f"its {projectarchive.NAME} can't be read as a manifest: {error}")
+        if manifest is not None:
+            stored = bags.payload_digests(root, "sha256")
+            held = {p[5:] for p in found.payload}
+            listed = set()
+            for entry in manifest["files"]:
+                path = entry["path"]
+                listed.add(path)
+                if entry.get("held") == "no":
+                    unheld.append(path)
+                    continue
+                if path not in held:
+                    problems.append(f"its manifest lists {projectarchive.shown(path)}, which "
+                                    "data/ doesn't hold")
+                    continue
+                digest = stored.get(path) or _sha256(os.path.join(data, *path.split("/")))
+                if digest != entry["sha256"]:
+                    problems.append(f"{projectarchive.shown(path)} isn't the file its manifest "
+                                    "lists: its hash differs")
+            extra = sorted(p for p in held if p not in listed and p not in OWN)
+            if extra:
+                problems.append(f"data/ holds {_listed(extra)}, which its manifest doesn't "
+                                "list, and a project archive holds only what its manifest does")
+    said = crate.check(data) if os.path.isdir(data) else None
+    if said is not None:
+        problems.extend(f"its crate: {p}" for p in said[0])
+        warnings.extend(f"its crate: {w}" for w in said[1])
+    elif kind == "project":
+        warnings.append(f"it has no {crate.NAME}")
+    return Checked(kind, root, problems, list(found.incomplete), warnings, manifest, unheld)
+
+
+def _sha256(path):
+    one = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            one.update(block)
+    return one.hexdigest()
+
+
+def opened(path, work):
+    """The folder to check for path: path itself where it's a folder, or
+    where it's a zip or tar, a folder in work it's unpacked into."""
+    if os.path.isdir(path):
+        return path
+    if not os.path.isfile(path):
+        raise Stop(f"{path} isn't there.")
+    try:
+        return bags.unpack(path, os.path.join(work, "unpacked"))
+    except bags.Refused as error:
+        raise Stop(str(error) + ".")
+
+
+def extract(path, dest=None, cwd=None):
+    """The archive at path checked and extracted (this module's
+    description), into dest or a folder named after its bag in cwd.
+    Returns (Checked, the folder made). Raises Stop, writing nothing,
+    where it can't be."""
+    if os.path.isdir(path):
+        raise Stop(f"{path} is a folder already; --check checks one.")
+    cwd = os.path.abspath(cwd or os.getcwd())
+    parent = os.path.dirname(os.path.abspath(dest)) if dest else cwd
+    if not os.path.isdir(parent):
+        raise Stop(f"{parent} isn't a folder to extract into.")
+    work = projectpaths.mkdtemp(prefix=".unpacking-", dir=parent)
+    try:
+        folder = opened(path, work)
+        checked = check(folder)
+        if checked.kind == "crate":
+            raise Stop("It's an RO-Crate without a bag around it, which has no hashes to "
+                       "check its files by; unzip it yourself to use it.")
+        if checked.problems:
+            raise Stop("It isn't a valid " + ("project archive" if checked.kind == "project"
+                                                else "bag") + ":\n  "
+                       + "\n  ".join(checked.problems[:20])
+                       + (f"\n  and {len(checked.problems) - 20} more" if len(checked.problems)
+                          > 20 else "") + "\nNothing was extracted.")
+        if checked.incomplete and checked.kind == "project":
+            raise Stop(f"It lists {len(checked.incomplete)} file(s) in fetch.txt that it "
+                       "doesn't hold, and fetching them isn't built yet. Nothing was extracted.")
+        name = os.path.basename(checked.root)
+        if dest is None:
+            if bags.name_problem(name) or "/" in name or name.startswith((".", "-")):
+                raise Stop("The bag's folder has a name that can't be a folder's here; give "
+                           "one with -o. Nothing was extracted.")
+            dest = os.path.join(cwd, name)
+        dest = os.path.abspath(dest)
+        if os.path.lexists(dest) and not (os.path.isdir(dest) and not os.path.islink(dest)
+                                          and not os.listdir(dest)):
+            raise Stop(f"{dest} is there already and isn't an empty folder. Nothing was "
+                       "extracted.")
+        if os.path.isdir(dest):
+            os.rmdir(dest)
+        source = os.path.join(checked.root, "data") if checked.kind == "project" \
+            else checked.root
+        shutil.move(source, dest)
+        return checked._replace(root=dest), dest
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

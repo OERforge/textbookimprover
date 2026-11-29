@@ -11,9 +11,10 @@ sidecar, a setting, or a named file must have been read.
 
 What follows -- is passed to convert.py. The run is the project's own
 run, in its sandbox where it has one, and writes output/ as any run does.
-The inventory's upstream files and a files part's are listed as not read
-without failing, since a run reads an upstream file only to unpack it and
-never builds a files part. The project's manifest, ti-archive.yaml,
+The inventory's upstream files, a files part's, and those project.include
+names are listed as not read without failing, since a run reads an
+upstream file only to unpack it, never builds a files part, and reads
+none of the files the list names. The project's manifest, ti-archive.yaml,
 which a run reads to compare the inputs with, isn't one. Linux only, with strace installed; the
 tracing costs about as long again as the run.
 
@@ -56,8 +57,9 @@ DIRFD = re.compile(r'^(?:AT_FDCWD|-?\d+)<([^>]*)>, ')
 STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
 WRITES = ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC")
 # Not failures when unread: a run unpacks an upstream file only into an
-# empty folder, and builds no files part.
-UNREAD_EXPECTED = ("upstream", "files")
+# empty folder, builds no files part, and reads no file project.include
+# names.
+UNREAD_EXPECTED = ("upstream", "files", "extra")
 # Read and not inputs: the manifest a run compares the inputs with.
 READ_NOT_INPUTS = (projectarchive.NAME,)
 
