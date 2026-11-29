@@ -530,6 +530,13 @@ def case_wcag():
     ]
 
 
+def unboxed(flags):
+    """--ace-no-sandbox with --wcag, so that the stand-in for Ace
+    (tests/fakeace.py) has its settings and can write its log, which its
+    own sandbox, which the check suite checks, would keep from it."""
+    return ("--ace-no-sandbox",) if "--wcag" in flags else ()
+
+
 def case_current():
     """With nothing read again, nor checked, and what the checks found
     turning on what it did, the audit takes its report for current, with
@@ -587,7 +594,7 @@ def case_current():
         report = os.path.join(out, "audit.md")
         before = os.path.getmtime(report) if os.path.exists(report) else None
         result = subprocess.run([sys.executable, os.path.join(BIN, "audit.py"), *paths,
-                                 "-o", out, *flags], cwd=WORK, capture_output=True, text=True,
+                                 "-o", out, *flags, *unboxed(flags)], cwd=WORK, capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL, env=dict(env, **more))
         current = "is current" in result.stderr
         if "Traceback" in result.stderr or current == ("Written to" in result.stderr) \
@@ -1342,7 +1349,8 @@ def case_ace():
     def audit(*flags, **more):
         before = runs()
         result = subprocess.run([sys.executable, os.path.join(BIN, "audit.py"), folder,
-                                 "-o", out, *flags], cwd=WORK, capture_output=True, text=True,
+                                 "-o", out, *flags, *unboxed(flags)], cwd=WORK,
+                                capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL,
                                 env=dict(os.environ, ACE=fake, FAKE_ACE_LOG=log, **more))
         found = sorted((f.where, f.check, f.file, f.severity)
@@ -1554,7 +1562,8 @@ def case_ace_zip():
     def audit(*flags):
         before = runs()
         result = subprocess.run([sys.executable, os.path.join(BIN, "audit.py"), folder,
-                                 "-o", out, *flags], cwd=WORK, capture_output=True, text=True,
+                                 "-o", out, *flags, *unboxed(flags)], cwd=WORK,
+                                capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL,
                                 env=dict(os.environ, ACE=fake, FAKE_ACE_LOG=log))
         found = [f for f in fl.read_csv(os.path.join(out, "audit.csv")) if f.tool == "ace"]

@@ -13,7 +13,15 @@ rules --wcag runs itself, in a browser locked down as Ace's isn't.
 
 Ace isn't locked down: it runs a book's scripts, in a browser without
 its sandbox, so it's for books one made, never for one a stranger sent,
-and a web front end that checks uploads would leave it out. It needs
+and a web front end that checks uploads would leave it out. So it's run
+in a sandbox of its own (sandbox.apart): it sees the EPUB, its own
+programs, the browser, and the system's, writes only a folder made for
+it, and has no network. A run of convert.py checks its outputs inside
+the run's own sandbox, where Ace runs as it is (sandbox.within), but
+not under Landlock, which refuses the TCP connection on localhost that
+Puppeteer drives its browser by; by hand, check-output.py and audit.py
+make one with bubblewrap, and without it don't run Ace;
+NO_SANDBOX_OPTION runs it without one, whatever's installed. It needs
 Node, and a browser: the ace command Ace's package installs runs
 axe-core in Electron, which wants a display, and ace-puppeteer,
 installed with it, in Puppeteer's headless Chrome, which
@@ -68,6 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import findings as findings_lib  # noqa: E402
 import projectpaths
+import sandbox
 
 VARIABLE = "ACE"
 # Looked for on the path in this order: Puppeteer's headless Chrome first,
@@ -93,6 +102,14 @@ UNSAFE_HELP = ("with --wcag, give DAISY's Ace an EPUB whose ZIP holds a symbolic
                "given, since Ace's unpacker may then write outside its own folder; for an EPUB "
                "you trust")
 UNSAFE_ALONE = f"{UNSAFE_OPTION} does nothing without --wcag, which runs Ace."
+# The option that runs Ace with no sandbox of its own, and the note when
+# it's given without --wcag.
+NO_SANDBOX_OPTION = "--ace-no-sandbox"
+NO_SANDBOX_HELP = ("with --wcag, run DAISY's Ace without the sandbox it's otherwise run in "
+                   "(bubblewrap), so that an EPUB's scripts run in a browser with the network "
+                   "and your files; for an EPUB you trust, where bubblewrap doesn't work")
+NO_SANDBOX_ALONE = f"{NO_SANDBOX_OPTION} does nothing without --wcag, which runs Ace."
+NO_SANDBOX_HERE = "it has no sandbox here (below)"
 DRIVE = re.compile(r"^[A-Za-z]:")
 
 
@@ -142,18 +159,28 @@ def said(result):
     return lines[-1][:300] if lines else ""
 
 
-def run(command, epub, timeout=TIMEOUT):
-    """Ace's report on an EPUB, read (read_report), or {"error": why}."""
+def run(command, epub, timeout=TIMEOUT, how=None):
+    """Ace's report on an EPUB, read (read_report), or {"error": why}. how
+    (placement's, made here when not given): in a sandbox of its own
+    (sandbox.apart), or as it is within a run's sandbox or with
+    NO_SANDBOX_OPTION, or not at all where no sandbox could be had."""
+    how = how or placement()
+    if how["kind"] == "refused":
+        return {"error": refused_line(how)}
     with projectpaths.TemporaryDirectory(prefix="ace-") as work:
         out = os.path.join(work, "report")
+        args = command + ["-o", out, "-t", os.path.join(work, "temp"),
+                          "-f", os.path.realpath(epub)]
         try:
-            result = subprocess.run(command + ["-o", out, "-t", os.path.join(work, "temp"),
-                                               "-f", os.path.abspath(epub)],
-                                    capture_output=True, text=True, timeout=timeout,
-                                    stdin=subprocess.DEVNULL, cwd=work)
+            if how["kind"] == "bwrap":
+                result = sandbox.apart(args, readable(command, epub), work,
+                                       sandbox.kept_environment(), timeout)
+            else:
+                result = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+                                        stdin=subprocess.DEVNULL, cwd=work)
         except subprocess.TimeoutExpired:
             return {"error": f"it hadn't finished after {timeout} seconds, and was stopped"}
-        except OSError as exc:
+        except (OSError, subprocess.SubprocessError, sandbox.Unavailable) as exc:
             return {"error": f"it didn't start ({exc})"}
         try:
             with open(os.path.join(out, "report.json"), encoding="utf-8") as fh:
@@ -262,9 +289,83 @@ def kept(entry):
 
 
 def add_option(parser):
-    """UNSAFE_OPTION on a script's command line."""
+    """UNSAFE_OPTION and NO_SANDBOX_OPTION on a script's command line."""
     parser.add_argument(UNSAFE_OPTION, dest="ace_unsafe_zip", action="store_true",
                         help=UNSAFE_HELP)
+    parser.add_argument(NO_SANDBOX_OPTION, dest="ace_no_sandbox", action="store_true",
+                        help=NO_SANDBOX_HELP)
+
+
+def placement(no_sandbox=False):
+    """Where Ace runs, a dict: "kind" "within" (in a run's sandbox
+    already), "plain" (none, with no_sandbox), "bwrap" (a sandbox of its
+    own, sandbox.apart), or "refused" (none could be had, or the run's is
+    Landlock's, where Ace can't reach its browser), with "why" for the last
+    and "line", the summary's line saying so."""
+    here = sandbox.within()
+    if here == "bwrap":
+        return {"kind": "within", "line": ""}
+    if here == "landlock":
+        return {"kind": "refused", "line": "", "why": (
+            "the run's sandbox is Landlock's, which refuses the connection on localhost "
+            "that Ace's Puppeteer drives its browser by")}
+    if no_sandbox:
+        return {"kind": "plain", "line": (
+            f"WARNING: {NO_SANDBOX_OPTION}: Ace ran without a sandbox, so each EPUB's scripts "
+            "ran in a browser that could reach the network and your files. Use it only for an "
+            "EPUB you trust.")}
+    kind, why = sandbox.apart_kind()
+    if kind == "bwrap":
+        return {"kind": kind, "line": (
+            "Ace ran in a sandbox of its own (bubblewrap): it saw the EPUB, its own programs, "
+            "and the system's, wrote only a folder made for it, and had no network.")}
+    return {"kind": "refused", "why": why, "line": ""}
+
+
+def refused_line(how):
+    """Why Ace didn't run where it had no sandbox."""
+    fix = ("install bubblewrap, and on Ubuntu 24.04 its AppArmor profile "
+           "(docs/installation.md, Requirements)")
+    if sandbox.within() == "landlock":
+        return f"{how['why']}; {fix}, which the run's sandbox and Ace's own use"
+    return (f"it runs an EPUB's scripts in a browser, so it's run in a sandbox of its own, and "
+            f"{how['why']}; {fix}, or give {NO_SANDBOX_OPTION} to run Ace without one, for an "
+            "EPUB you trust")
+
+
+def readable(command, epub):
+    """What Ace's sandbox shows read-only besides the system's: the EPUB;
+    the programs on the path and what the environment's tools name, the
+    browser among them (PUPPETEER_EXECUTABLE_PATH, PLAYWRIGHT_BROWSERS_PATH);
+    Ace's own install, the node_modules its command is in, else its
+    command's folder, or the one above a bin, and its interpreter's; and
+    the person's fonts."""
+    found = [os.path.realpath(epub)] + sandbox.program_folders() \
+        + sandbox.named_folders(sandbox.kept_environment()) \
+        + sandbox.home_shown(os.path.realpath(os.path.expanduser("~"))) \
+        + ["/var/cache/fontconfig"]
+    home = os.path.realpath(os.path.expanduser("~"))
+    parts = list(command)
+    for part in command:
+        try:
+            with open(part, "rb") as fh:
+                first = fh.readline(256)
+        except OSError:
+            continue
+        if first.startswith(b"#!") and first[2:].split():
+            parts.append(first[2:].split()[0].decode("utf-8", "replace"))
+    for part in parts:
+        real = os.path.realpath(part)
+        if not os.path.isfile(real):
+            continue
+        marker = os.sep + "node_modules" + os.sep
+        if marker in real:
+            found.append(real[:real.index(marker) + len(marker) - 1])
+        folder = os.path.dirname(real)
+        above = os.path.dirname(folder)
+        found.append(above if os.path.basename(folder) == "bin" and above not in (home, os.sep)
+                     else folder)
+    return sandbox.apart_shown(found)
 
 
 def zip_problems(epub):
@@ -321,7 +422,7 @@ def refusal(problems):
 
 
 def check(command, epubs, by_epub=False, cache=None, reuse=True, timeout=TIMEOUT, tally=None,
-          unsafe_zip=False):
+          unsafe_zip=False, no_sandbox=False):
     """(findings, lines) for Ace on the EPUBs: a note for each of its own
     findings, and the summary's lines, the first saying what ran, then a
     warning for each EPUB it didn't check, then one for each rule. With no
@@ -339,9 +440,11 @@ def check(command, epubs, by_epub=False, cache=None, reuse=True, timeout=TIMEOUT
     one is never current. Before Ace runs on an EPUB, its ZIP is read
     (zip_problems): one that holds what could take Ace outside its
     folder isn't given to Ace, and is a warning, unless unsafe_zip says
-    to give it all the same, which a line says."""
+    to give it all the same, which a line says. Ace runs where placement
+    says, with no_sandbox, and a line says which."""
+    how = placement(no_sandbox)
     if not epubs:
-        return [], probe(command, timeout)
+        return [], probe(command, timeout, how) + ([how["line"]] if how["line"] else [])
     said_version = version(command)
     setup = setup_key(command, said_version) if cache is not None and said_version else None
     stored, by_sha = None, {}
@@ -353,7 +456,7 @@ def check(command, epubs, by_epub=False, cache=None, reuse=True, timeout=TIMEOUT
         for entry in stored.values():
             if kept(entry):
                 by_sha.setdefault(entry["sha"], entry)
-    found, failed, results, whens, ran, unsafe = [], [], [], set(), 0, []
+    found, failed, results, whens, ran, unsafe, gave = [], [], [], set(), 0, [], 0
     when = findings_lib.now()
     for epub in epubs:
         entry, sha, where = None, None, os.path.realpath(epub)
@@ -374,7 +477,11 @@ def check(command, epubs, by_epub=False, cache=None, reuse=True, timeout=TIMEOUT
                 continue
             if problems:
                 unsafe.append((epub, problems))
-            result = run(command, epub, timeout)
+            if how["kind"] == "refused":
+                failed.append((epub, NO_SANDBOX_HERE))
+                continue
+            gave += 1
+            result = run(command, epub, timeout, how)
             if "error" in result:
                 failed.append((epub, result["error"]))
                 continue
@@ -385,6 +492,10 @@ def check(command, epubs, by_epub=False, cache=None, reuse=True, timeout=TIMEOUT
     if tally is not None:
         tally.update(setup=setup, ran=ran)
     lines = summary(results, failed, said_version, whens, found)
+    if how["line"] and gave:
+        lines.append(how["line"])
+    if any(why == NO_SANDBOX_HERE for _, why in failed):
+        lines.append(f"WARNING: Ace wasn't run: {refused_line(how)}.")
     lines += [f"Ace was given {os.path.basename(epub)} with {UNSAFE_OPTION}, though its ZIP "
               f"holds what could take Ace's unpacking outside its folder ({listed(problems)})."
               for epub, problems in unsafe]
@@ -463,13 +574,13 @@ def probe_epub(path):
         archive.writestr("EPUB/nav.xhtml", PROBE_NAV)
 
 
-def probe(command, timeout=TIMEOUT):
+def probe(command, timeout=TIMEOUT, how=None):
     """The summary's line for the probe: that Ace found what the probe
     lacks, or why not."""
     with projectpaths.TemporaryDirectory(prefix="ace-probe-") as work:
         path = os.path.join(work, "probe.epub")
         probe_epub(path)
-        result = run(command, path, timeout)
+        result = run(command, path, timeout, how)
     if "error" in result:
         return [f"WARNING: Ace didn't check a probe EPUB of its own: {result['error']}."]
     rules = {own["rule"] for own in result["own"]}

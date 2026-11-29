@@ -32,9 +32,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import zipfile
 
 # Pandoc 3.14 looks in the folders PANDOC_DATA_DIRS names for templates,
@@ -457,6 +459,7 @@ def main():
         ]
         cases += wcag_cases(work)
         cases += ace_cases(work)
+        cases += ace_sandbox_cases(work)
         cases += axe_cases(work)
         for label, predicate in cases:
             try:
@@ -962,7 +965,9 @@ def ace_cases(work):
     its probe; and the lines for no EPUB, --quick, a run that fails, an
     ACE that names nothing, and no Ace at all; without --wcag, not run.
     An EPUB whose ZIP holds a symbolic link isn't given to Ace without
-    --ace-unsafe-zip."""
+    --ace-unsafe-zip. Ace is run here with --ace-no-sandbox, so that the
+    stand-in's settings and its log reach it (ace_sandbox_cases has the
+    sandbox)."""
     sys.path.insert(0, HERE)
     import fakeace
     import acecheck
@@ -1000,6 +1005,8 @@ def ace_cases(work):
         for name, value in env.items():
             if value is None:
                 environ.pop(name, None)
+        if "--wcag" in flags:
+            flags += ("--ace-no-sandbox",)
         return subprocess.run([sys.executable, tool, *flags], capture_output=True, text=True,
                               env=environ, cwd=folder, stdin=subprocess.DEVNULL).stderr
 
@@ -1093,6 +1100,105 @@ def ace_cases(work):
                  "isn't there." in nothing and acecheck.NOT_FOUND in absent
          or fail("got: " + nothing + absent)),
     ]
+
+
+def ace_sandbox_cases(work):
+    """Ace in a sandbox of its own, run by hand, with a stand-in that does
+    what a book's script might (tests/fakeace.py's probe): reading a file
+    outside and connecting to a port on localhost refused in bubblewrap,
+    and a file written outside not written there, and a line saying it ran
+    there; with no
+    bubblewrap that works, Ace not run, one warning saying why and how to
+    run it without; and with --ace-no-sandbox, run without one, reaching
+    all three, and a warning saying so."""
+    sys.path.insert(0, HERE)
+    import fakeace
+    import sandbox
+    folder = os.path.join(work, "ace-sandbox")
+    fake = fakeace.install(os.path.join(folder, "tool", "bin"))
+    secret = os.path.join(folder, "secret.txt")
+    with open(secret, "w", encoding="utf-8") as fh:
+        fh.write("SECRETWORDS\n")
+    written = os.path.join(folder, "written.txt")
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    listener.settimeout(0.5)
+    reached, done = [], threading.Event()
+
+    def accept():
+        while not done.is_set():
+            try:
+                connection, _ = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            reached.append("connected")
+            connection.close()
+    threading.Thread(target=accept, daemon=True).start()
+    probe = json.dumps({"read": secret, "connect": listener.getsockname()[1],
+                        "write": written})
+    os.makedirs(os.path.join(folder, "book"))
+    book = epub(os.path.join(folder, "book", "probe.epub"), {"one.xhtml": (
+        '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" '
+        'lang="en" xml:lang="en"><head><title>One</title></head><body><h1>One</h1></body>'
+        "</html>")})
+    with zipfile.ZipFile(book, "a") as archive:
+        archive.writestr("EPUB/probe.json", probe)
+    tool = os.path.join(ROOT, "bin", "check-output.py")
+    stub = os.path.join(folder, "no-bwrap")
+    os.makedirs(stub)
+    with open(os.path.join(stub, "bwrap"), "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\necho 'No permissions to create a new namespace' >&2\nexit 1\n")
+    os.chmod(os.path.join(stub, "bwrap"), 0o755)
+
+    def run(*flags, **env):
+        if os.path.exists(written):
+            os.remove(written)
+        del reached[:]
+        environ = dict(os.environ, ACE=fake, **env)
+        environ.pop("VERAPDF", None)
+        environ.pop(sandbox.INSIDE, None)
+        said = subprocess.run([sys.executable, tool, "--wcag", *flags, "--epub", book],
+                              capture_output=True, text=True, env=environ, cwd=folder,
+                              stdin=subprocess.DEVNULL).stderr
+        return said, os.path.exists(written), bool(reached)
+    no_bwrap = os.pathsep.join([stub, os.environ.get("PATH", "")])
+    refused, refused_wrote, refused_reached = run(PATH=no_bwrap)
+    plain, plain_wrote, plain_reached = run("--ace-no-sandbox")
+    cases = [
+        ("with no bubblewrap that works, Ace isn't run by hand, and one warning says why and "
+         "how to run it without",
+         lambda: "WARNING: Ace didn't check probe.epub: it has no sandbox here (below)."
+         in refused and "WARNING: Ace wasn't run: it runs an EPUB's scripts in a browser, so "
+         "it's run in a sandbox of its own, and bubblewrap couldn't make its namespaces here "
+         "(No permissions to create a new namespace)" in refused
+         and "--ace-no-sandbox to run Ace without one" in refused
+         and "SECRETWORDS" not in refused and "ace:probe" not in refused
+         and not refused_wrote and not refused_reached or fail("got: " + refused)),
+        ("with --ace-no-sandbox it's run without one, reaching the file, the port, and the "
+         "folder, and a warning says so",
+         lambda: "read SECRETWORDS; connected; wrote" in plain and plain_wrote
+         and plain_reached and "WARNING: --ace-no-sandbox: Ace ran without a sandbox" in plain
+         or fail("got: " + plain)),
+    ]
+    if sandbox.bwrap_works() is None:
+        boxed, boxed_wrote, boxed_reached = run()
+        cases.append(
+            ("in bubblewrap, a book's script can't read a file outside, reach the network, or "
+             "write outside, and a line says Ace ran there",
+             lambda: "read refused" in boxed and "connect refused" in boxed
+             and "SECRETWORDS" not in boxed
+             and not boxed_wrote and not boxed_reached
+             and "Ace ran in a sandbox of its own (bubblewrap)" in boxed
+             and "WARNING" not in boxed or fail("got: " + boxed)))
+    else:
+        print(f"  skip  bubblewrap doesn't work here ({sandbox.bwrap_works()}); Ace's own "
+              "sandbox isn't checked")
+    done.set()
+    listener.close()
+    return cases
 
 
 def axe_cases(work):

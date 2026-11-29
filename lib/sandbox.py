@@ -76,7 +76,7 @@ KEPT = ("PATH", "LANG", "LANGUAGE", "TZ", "TERM", "COLUMNS", "LINES", "NO_COLOR"
         "EPUBCHECK_JAR", "VNU_JAR", "VERAPDF", "VERAPDF_WCAG", "ACE", "AXE_CORE_DIR",
         "PLAYWRIGHT_BROWSERS_PATH", "REVEALJS_DIR", "LIBREOFFICE", "CLASSPATH_PREFIX",
         "DOWNSAMPLED", "BOOK_LATEX_COLORS", "BOOK_LATEX_LAYOUT",
-        "FONTCONFIG_FILE", "FONTCONFIG_PATH", "NODE_PATH")
+        "FONTCONFIG_FILE", "FONTCONFIG_PATH", "NODE_PATH", "PUPPETEER_EXECUTABLE_PATH")
 KEPT_PREFIXES = ("LC_", "OER_", "TEXTBOOKIMPROVER_", "TEX", "KPSE", "BIBINPUTS", "BSTINPUTS",
                  "PANDOC")
 # Variables whose value names a file or folder a program needs to see:
@@ -84,7 +84,7 @@ KEPT_PREFIXES = ("LC_", "OER_", "TEXTBOOKIMPROVER_", "TEX", "KPSE", "BIBINPUTS",
 NAMING = ("EPUBCHECK_JAR", "VNU_JAR", "VERAPDF", "VERAPDF_WCAG", "ACE", "AXE_CORE_DIR",
           "PLAYWRIGHT_BROWSERS_PATH", "REVEALJS_DIR", "LIBREOFFICE", "JAVA_HOME", "JAVACMD",
           "VIRTUAL_ENV", "PYTHONPATH", "NODE_PATH", "TEXMFHOME", "TEXMFLOCAL", "TEXINPUTS",
-          "FONTCONFIG_FILE", "FONTCONFIG_PATH")
+          "FONTCONFIG_FILE", "FONTCONFIG_PATH", "PUPPETEER_EXECUTABLE_PATH")
 
 # What of /etc a run reads (the traces of three books' builds, and what
 # the programs it starts read besides): the dynamic loader's cache, the
@@ -172,6 +172,28 @@ def inside():
         except PermissionError:
             return kind
     raise Unavailable(f"{INSIDE} says the run is inside {kind}, and it isn't")
+
+
+def within():
+    """The sandbox this process is in, a run's or one its programs were
+    started in, or None: what INSIDE says, believed only where it shows
+    (in bubblewrap's process namespace its first process is bubblewrap;
+    under Landlock, / can't be listed). inside() is the run's own test,
+    made where the run is the namespace's first process or near it."""
+    kind = os.environ.get(INSIDE)
+    if kind == "bwrap":
+        try:
+            with open("/proc/1/comm", encoding="utf-8") as fh:
+                if fh.read().strip() == "bwrap":
+                    return kind
+        except OSError:
+            pass
+    elif kind == "landlock":
+        try:
+            os.listdir("/")
+        except PermissionError:
+            return kind
+    return None
 
 
 # -- what's shown -------------------------------------------------------------
@@ -385,16 +407,23 @@ def shown(base, environment, also=(), home=None):
 
 # -- the environment ----------------------------------------------------------
 
-def environment(base, kind, extra=()):
-    """The environment inside: the kept variables, and extra
-    (--sandbox-env), and INSIDE naming the sandbox; TeX's variable tree
-    (TEXMFVAR) and caches in the project's output/work/, since TeX's own
-    tree is read-only inside."""
+def kept_environment(extra=()):
+    """The kept variables (KEPT, KEPT_PREFIXES) and extra, the path without
+    another drive's folders (on_other_drive)."""
     kept = {k: v for k, v in os.environ.items()
             if k in KEPT or k.startswith(KEPT_PREFIXES) or k in extra}
     if "PATH" in kept:
         kept["PATH"] = os.pathsep.join(p for p in kept["PATH"].split(os.pathsep)
                                        if p and not on_other_drive(p))
+    return kept
+
+
+def environment(base, kind, extra=()):
+    """The environment inside: the kept variables, and extra
+    (--sandbox-env), and INSIDE naming the sandbox; TeX's variable tree
+    (TEXMFVAR) and caches in the project's output/work/, since TeX's own
+    tree is read-only inside."""
+    kept = kept_environment(extra)
     work = os.path.realpath(projectpaths.of(base).run_work())
     kept["TEXMFVAR"] = os.path.join(work, "texmf-var")
     kept["XDG_CACHE_HOME"] = os.path.join(work, "cache")
@@ -566,6 +595,86 @@ VAR_READ = ("/var/spool/libreoffice",)
 # Where LibreOffice makes the socket by which a second LibreOffice finds
 # the first, a name it can't be given another place for.
 LIBREOFFICE_SOCKETS = ("/tmp",)
+
+
+# -- one program, apart from any project --------------------------------------
+
+def apart_kind():
+    """(kind, why) for a program run apart (apart): "bwrap" where bubblewrap
+    works, else None, with why not. Not Landlock: a program that drives a
+    browser, as Ace does, reaches it over TCP on localhost, which Landlock
+    can only refuse with every other connection, or allow on a port to
+    every host."""
+    why = bwrap_works()
+    return ("bwrap", None) if why is None else (None, why)
+
+
+def apart_shown(paths, home=None):
+    """The real paths of paths that exist, to be shown read-only to a
+    program run apart, besides /usr and /etc's: none the root, the home
+    folder, or a folder holding it, whose binding would undo the empty
+    home folder, nor one inside another shown."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    found = []
+    for path in paths:
+        if not path or not os.path.exists(path):
+            continue
+        real = os.path.realpath(path)
+        if real == os.sep or _under(home, real) or _under(real, "/usr") \
+                or _under(real, "/etc") or _under(real, "/proc") or _under(real, "/dev"):
+            continue
+        if real not in found:
+            found.append(real)
+    return sorted(p for p in found if not any(q != p and _under(p, q) for q in found))
+
+
+def apart(command, readable, work, environment_inside, timeout):
+    """Run command, a list, in bubblewrap, apart from any project, and wait
+    up to timeout seconds: a subprocess.CompletedProcess, its output
+    captured as text. readable (apart_shown's) is shown read-only besides
+    the system's; work, a folder of the caller's own, is the one place it
+    can write, and where it starts, with HOME and TMPDIR inside it; it has
+    no network but its own localhost, and a session of its own. Raises
+    subprocess.TimeoutExpired after stopping what it started (stop)."""
+    work = os.path.realpath(work)
+    home, tmp, etc = (os.path.join(work, n) for n in ("home", "tmp", "etc"))
+    for folder in (home, tmp, etc):
+        os.makedirs(folder, exist_ok=True)
+    env = dict(environment_inside, HOME=home, TMPDIR=tmp)
+    uid, gid = os.getuid(), os.getgid()
+    files = {"passwd": f"person:x:{uid}:{gid}::{home}:/bin/sh\n",
+             "group": f"person:x:{gid}:\n",
+             "hosts": "127.0.0.1 localhost\n::1 localhost\n"}
+    args = [shutil.which("bwrap"), "--unshare-all", "--die-with-parent", "--new-session",
+            "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr"] + system_links()
+    for path in etc_shown():
+        args += ["--ro-bind", path, path]
+    for name, text in files.items():
+        path = os.path.join(etc, name)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        args += ["--ro-bind", path, os.path.join("/etc", name)]
+    args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/dev/shm",
+             "--tmpfs", "/tmp", "--tmpfs", "/run"]
+    real_home = os.path.realpath(os.path.expanduser("~"))
+    if not _under(real_home, "/tmp") and real_home != os.sep:
+        args += ["--tmpfs", real_home]
+    for path in sorted(readable, key=lambda p: p.count(os.sep)):
+        args += ["--ro-bind", path, path]
+    args += ["--bind", work, work, "--chdir", work]
+    process = subprocess.Popen(args + list(command), env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop(process, "bwrap", grace=5)
+        process.communicate()
+        raise
+    except KeyboardInterrupt:
+        stop(process, "bwrap")
+        raise
+    return subprocess.CompletedProcess(process.args, process.returncode, out, err)
 
 
 # -- running inside -----------------------------------------------------------

@@ -15301,6 +15301,112 @@ def check_ace_report():
     ]
 
 
+def check_ace_placement():
+    """Where Ace runs (acecheck.placement): as it is in a run's sandbox of
+    bubblewrap, refused in a run's of Landlock, where Puppeteer can't
+    reach its browser, without a sandbox with --ace-no-sandbox, else in
+    one of its own (bubblewrap), refused where bubblewrap doesn't work,
+    saying why; and a run's sandbox believed only where it shows
+    (sandbox.within), not for the variable alone. What Ace's sandbox
+    shows (acecheck.readable, sandbox.apart_shown): the EPUB, Ace's
+    node_modules, its command's folder or the one above a bin, and its
+    interpreter's, never the root, the home folder or a folder holding
+    it, nor a folder inside another shown; and the browser's variable
+    kept inside, for Ace in a run's sandbox."""
+    import acecheck
+    import sandbox
+    work = scratch("ace-placement-")
+    home = os.path.realpath(os.path.expanduser("~"))
+    saved = (os.environ.get(sandbox.INSIDE), sandbox.within, sandbox.apart_kind)
+    try:
+        os.environ[sandbox.INSIDE] = "bwrap"
+        said_bwrap = sandbox.within()
+        os.environ[sandbox.INSIDE] = "landlock"
+        said_landlock = sandbox.within()
+        os.environ.pop(sandbox.INSIDE)
+        said_none = sandbox.within()
+        sandbox.within = lambda: "bwrap"
+        within_bwrap = acecheck.placement(no_sandbox=True)
+        sandbox.within = lambda: "landlock"
+        within_landlock = acecheck.placement(no_sandbox=True)
+        landlock_line = acecheck.refused_line(within_landlock)
+        sandbox.within = lambda: None
+        sandbox.apart_kind = lambda: ("bwrap", None)
+        own, plain = acecheck.placement(), acecheck.placement(no_sandbox=True)
+        sandbox.apart_kind = lambda: (None, "bubblewrap (bwrap) isn't installed")
+        refused = acecheck.placement()
+        refused_line = acecheck.refused_line(refused)
+        refused_result = acecheck.run(["/no/such/ace"], os.path.join(work, "none.epub"),
+                                      how=refused)
+    finally:
+        if saved[0] is None:
+            os.environ.pop(sandbox.INSIDE, None)
+        else:
+            os.environ[sandbox.INSIDE] = saved[0]
+        sandbox.within, sandbox.apart_kind = saved[1], saved[2]
+    install = os.path.join(work, "lib", "node_modules", "@daisy", "ace", "bin")
+    os.makedirs(install)
+    command = os.path.join(install, "ace-puppeteer.js")
+    with open(command, "w", encoding="utf-8") as fh:
+        fh.write("#!/usr/bin/env node\n")
+    tools = os.path.join(work, "tools", "bin")
+    os.makedirs(tools)
+    interpreter = os.path.join(work, "python", "python3")
+    os.makedirs(os.path.dirname(interpreter))
+    shutil.copy(sys.executable, interpreter)
+    script = os.path.join(tools, "ace")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(f"#!{interpreter} -I\n")
+    book = os.path.join(work, "books", "book.epub")
+    os.makedirs(os.path.dirname(book))
+    with open(book, "wb") as fh:
+        fh.write(b"PK")
+    node_shown = acecheck.readable([command], book)
+    script_shown = acecheck.readable([script], book)
+    inner = os.path.join(work, "tools", "bin", "inner")
+    os.makedirs(inner)
+    pruned = sandbox.apart_shown([os.sep, home, os.path.dirname(home), work, inner,
+                                  "/usr/lib", os.path.join(work, "missing")])
+    return [
+        ("the variable alone isn't believed, outside a run's sandbox",
+         lambda: said_bwrap is None and said_landlock is None and said_none is None
+         or fail(repr((said_bwrap, said_landlock, said_none)))),
+        ("in a run's sandbox of bubblewrap, Ace runs as it is, saying nothing more",
+         lambda: within_bwrap == {"kind": "within", "line": ""} or fail(repr(within_bwrap))),
+        ("in a run's of Landlock, it's refused, saying why, --ace-no-sandbox or not",
+         lambda: within_landlock["kind"] == "refused"
+         and "refuses the connection on localhost that Ace's Puppeteer drives its browser by"
+         in landlock_line and "install bubblewrap" in landlock_line
+         or fail(repr(within_landlock) + landlock_line)),
+        ("by hand, in a sandbox of its own, with a line saying so",
+         lambda: own["kind"] == "bwrap" and own["line"].startswith(
+             "Ace ran in a sandbox of its own (bubblewrap)") or fail(repr(own))),
+        ("with --ace-no-sandbox without one, a warning saying so",
+         lambda: plain["kind"] == "plain" and plain["line"].startswith(
+             "WARNING: --ace-no-sandbox: Ace ran without a sandbox") or fail(repr(plain))),
+        ("where bubblewrap doesn't work, refused, saying why and naming the option, and not run",
+         lambda: refused["kind"] == "refused"
+         and "bubblewrap (bwrap) isn't installed; install bubblewrap" in refused_line
+         and "--ace-no-sandbox" in refused_line
+         and refused_result == {"error": refused_line} or fail(refused_line)),
+        ("Ace's sandbox shows the EPUB and its node_modules, where its command is in one",
+         lambda: os.path.realpath(book) in node_shown
+         and os.path.realpath(os.path.join(work, "lib", "node_modules")) in node_shown
+         and not [p for p in node_shown if p.startswith(os.path.realpath(install))]
+         or fail(repr(node_shown))),
+        ("and a command's folder above its bin, and its interpreter's",
+         lambda: os.path.realpath(os.path.join(work, "tools")) in script_shown
+         and os.path.realpath(os.path.dirname(interpreter)) in script_shown
+         or fail(repr(script_shown))),
+        ("never the root, the home folder or one holding it, a system folder, one missing, or "
+         "one inside another shown",
+         lambda: pruned == [os.path.realpath(work)] or fail(repr(pruned))),
+        ("the browser's variable is kept inside a run's sandbox, and named where it's shown",
+         lambda: "PUPPETEER_EXECUTABLE_PATH" in sandbox.KEPT
+         and "PUPPETEER_EXECUTABLE_PATH" in sandbox.NAMING or fail("not kept")),
+    ]
+
+
 def check_ace_zip():
     """What an EPUB's ZIP may not hold before Ace unpacks it
     (acecheck.zip_problems): a symbolic link, by the mode in its
@@ -16100,6 +16206,7 @@ GROUPS = [
     ("an audit's cache of axe-core's results", check_axe_cache),
     ("DAISY's Ace's report, read", check_ace_report),
     ("What an EPUB's ZIP may not hold before Ace unpacks it", check_ace_zip),
+    ("Where Ace runs, and what its own sandbox shows it", check_ace_placement),
     ("a page that holds the check up, given up on", check_page_limits),
     ("the WCAG probe, and the setup checked before veraPDF runs", check_wcag_probe),
     ("the WCAG modules' folder, and the summary their notes go in", check_wcag_setup),

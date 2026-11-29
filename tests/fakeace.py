@@ -20,7 +20,11 @@ run appends its arguments to, as a line of JSON; FAKE_ACE_VERSION is the
 version it is, 1.4.6 unless it says, and FAKE_ACE_NO_VERSION, set, has
 --version print its usage and end with 1; and FAKE_ACE_REWRITE, set, has
 it add a line to the EPUB once it has read it, as a build writing the
-EPUB again while Ace reads it would change it.
+EPUB again while Ace reads it would change it. An EPUB holding
+EPUB/probe.json has it do what a book's script might, as the file
+says: read a file ("read"), connect to a port on localhost ("connect"),
+and write a file ("write"); an assertion of its own on the package,
+probe, says what each came to, the file's first line among it.
 
 Copyright 2026 Robert Szarka
 
@@ -48,6 +52,7 @@ import json
 import os
 import posixpath
 import re
+import socket
 import sys
 import zipfile
 
@@ -92,6 +97,27 @@ with zipfile.ZipFile(epub) as archive:
     folder = posixpath.dirname(package)
     documents = [{"@type": "earl:assertion", "earl:testSubject": {"url": package},
                   "earl:result": {"earl:outcome": "pass"}, "assertions": []}]
+    if "EPUB/probe.json" in archive.namelist():
+        asked, came = json.loads(archive.read("EPUB/probe.json")), []
+        try:
+            with open(asked["read"], encoding="utf-8") as fh:
+                came.append("read " + fh.readline().strip())
+        except OSError as exc:
+            came.append(f"read refused ({type(exc).__name__})")
+        try:
+            socket.create_connection(("127.0.0.1", asked["connect"]), timeout=5).close()
+            came.append("connected")
+        except OSError as exc:
+            came.append(f"connect refused ({type(exc).__name__})")
+        try:
+            with open(asked["write"], "w", encoding="utf-8") as fh:
+                fh.write("written by a book\n")
+            came.append("wrote")
+        except OSError as exc:
+            came.append(f"write refused ({type(exc).__name__})")
+        documents[0]["assertions"].append(test(
+            "Ace", "probe", "minor", "; ".join(came), "What a book's script could reach",
+            ["EPUB"]))
     if "schema:accessMode" not in opf and not blind:
         documents[0]["assertions"].append(test(
             "Ace", "metadata-accessmode", "serious",
