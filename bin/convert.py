@@ -1431,6 +1431,41 @@ def run_unpacker(base, part, upstream, into=None):
     return None
 
 
+def outline_given(passthrough):
+    """The file --toc names among the options passed to the packager, or
+    None."""
+    for i, arg in enumerate(passthrough):
+        if arg == "--toc" and i + 1 < len(passthrough):
+            return passthrough[i + 1]
+        if arg.startswith("--toc="):
+            return arg[len("--toc="):]
+    return None
+
+
+def outline_problem(base, passthrough):
+    """Why the outline --toc names can't be read, or None: it isn't a
+    file, or it's outside the project or in output/. Every file a run
+    reads is inside the project (the sandbox shows the packager nothing
+    else), so one outside stops the run here, before anything is built,
+    where the packager would otherwise fail on it."""
+    given = outline_given(passthrough)
+    if given is None:
+        return None
+    top = P(base).top()
+    path = given if os.path.isabs(given) else os.path.join(top, given)
+    if not os.path.isfile(path):
+        return f"--toc names {given}, which isn't a file in the project."
+    real, root = os.path.realpath(path), os.path.realpath(top)
+    if not real.startswith(root + os.sep):
+        return (f"--toc names {given}, which is outside the project, and a run reads only "
+                "files inside the project's folder. Copy it into the project, at its top "
+                "say, and give --toc that copy.")
+    if os.path.relpath(real, root).split(os.sep)[0] in ("output", "originals"):
+        return (f"--toc names {given}, which is in a folder a run writes or a tool keeps "
+                "what it took out in. Copy it to the project's top and give --toc that copy.")
+    return None
+
+
 def unpack_upstream(base, part, check_only=False, status=False):
     """A part's upstream file and its sources. Into a part's folder that
     holds nothing, the file is unpacked, and what it held is recorded;
@@ -9195,6 +9230,9 @@ def main():
     why = projectpaths.refused_link(base, laid)
     if why:
         die(f"{why}. Nothing was converted.")
+    why = outline_problem(base, passthrough)
+    if why:
+        die(f"{why} Nothing was converted.")
     if not again:
         propose(base, args)
 

@@ -3569,7 +3569,18 @@ def case_build_record_packages(work):
     with open(outline, "rb") as fh:
         outline_sha = hashlib.sha256(fh.read()).hexdigest()
     toc, toc_said = build("--toc", "outline.epub")
+    elsewhere = os.path.join(os.path.dirname(work), "elsewhere-outline.epub")
+    shutil.copyfile(outline, elsewhere)
+    outside, _ = build("--toc", elsewhere)
+    missing, _ = build("--toc", "no-such-outline.epub")
     return [
+        ("--toc naming a file outside the project stops the run, before anything is built, "
+         "saying so",
+         lambda: outside.returncode != 0 and "outside the project" in outside.stderr
+         and "Traceback" not in outside.stderr or fail(outside.stderr[-600:])),
+        ("and naming a file that isn't there, so", lambda: missing.returncode != 0
+         and "isn't a file" in missing.stderr and "Traceback" not in missing.stderr
+         or fail(missing.stderr[-600:])),
         ("with --include-all-html, the page contents doesn't name is under the unsorted group",
          lambda: every.returncode == 0 and every_said.get("include all html") == "yes"
          and every_said.get("placed") == {"pages": "2", "not in contents": "1",
