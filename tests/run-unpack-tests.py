@@ -876,6 +876,15 @@ def case_from(work):
     zipped = project("zipped", "\n        file: upstream/pages.zip\n        unpacker: archive",
                      [pages])
     from_zip = convert(zipped)
+    # Options from gives that the unpacker isn't to take here, one that
+    # would name another folder to write among them, and one it takes.
+    elsewhere = os.path.join(work, "elsewhere")
+    moved = project("moved", "\n        file: upstream/course.imscc\n        unpacker: cartridge"
+                    f"\n        options: [--output={elsewhere}]", [course])
+    by_option = convert(moved)
+    taken = project("taken", "\n        file: upstream/course.imscc\n        unpacker: cartridge"
+                    "\n        options: [--linked-documents]", [course])
+    with_option = convert(taken)
     return [
         ("a check-only run says the upstream file would be unpacked, and unpacks nothing",
          lambda: "would be unpacked" in would[1]
@@ -915,6 +924,18 @@ def case_from(work):
          and os.listdir(os.path.join(out_link, "src", "book")) == []
          and in_output[0] != 0 and "project.parts.book.from" in in_output[1]
          and absent[0] != 0 and "isn't there" in absent[1]),
+        ("an option from gives that the unpacker isn't to take here stops the run before "
+         "anything is unpacked, naming it, and nothing is written where it points",
+         lambda: by_option[0] != 0 and "doesn't take here" in by_option[1]
+         and "--output" in by_option[1]
+         and not os.path.exists(elsewhere)
+         and not listing(os.path.join(moved, "src"))
+         or fail(by_option[1])),
+        ("one it takes is given to it, and the part is unpacked and built",
+         lambda: with_option[0] == 0
+         and os.path.exists(os.path.join(taken, "output", "html", "a.html"))
+         and "--linked-documents" in read(taken, "output", "work", "unpacked", "book.txt")
+         or fail(with_option[1])),
         ("a plain zip named with the archive unpacker is unpacked, its wrapping folder "
          "dropped, and built",
          lambda: from_zip[0] == 0

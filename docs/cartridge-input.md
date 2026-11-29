@@ -47,6 +47,7 @@ The switch is the unpacker's, and it writes it into the part's `from` in `projec
 ```yaml
       from:
         file: upstream/course.imscc
+        unpacker: cartridge
         options: [--linked-documents]
 ```
 

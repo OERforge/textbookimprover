@@ -1474,6 +1474,12 @@ def part_upstream(base, part):
             "path inside the project, from its top (upstream/book.zip), that leads nowhere "
             "else when links are followed, not into src/, output/, sidecars/, or originals/, "
             "and not a name beginning with a dot. Nothing was converted.")
+    # The rest of from as loading the settings checks it, now: an option
+    # the unpacker isn't to take here would reach its command line, and
+    # unpacking comes before the settings are loaded, and the sandbox.
+    problems = oerconfig.from_problems(named, what)
+    if problems:
+        die("\n".join(problems) + "\nNothing was unpacked or converted.")
     if not os.path.exists(real):
         # A project archive packed without --with-upstream records the
         # file and holds the part's sources, which are then the part's.
@@ -1525,8 +1531,8 @@ def run_unpacker(base, part, upstream, into=None):
                 saved = os.path.join(held, "pages")
                 shutil.move(sources, saved)
                 done = subprocess.run(
-                    [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS["site"]), saved,
-                     "-o", project, "--part", part, "--from-run"] + options,
+                    [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS["site"]), saved]
+                    + options + ["-o", project, "--part", part, "--from-run"],
                     capture_output=True, text=True, stdin=subprocess.DEVNULL)
             finally:
                 shutil.rmtree(held, ignore_errors=True)
@@ -1556,8 +1562,10 @@ def run_unpacker(base, part, upstream, into=None):
                     writer.writerows(notes)
                 return report
         return None
-    command = [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS[unpacker]), real,
-               "-o", project, "--part", part, "--from-run"] + options
+    # The run's own options last, where no option of the part's can come
+    # after them and name another folder to write.
+    command = [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS[unpacker]), real] \
+        + options + ["-o", project, "--part", part, "--from-run"]
     if unpacker == "cnx":
         # A run asks nothing of the network: the exercises come from the
         # cache, as far as it has them, and none is asked for again.

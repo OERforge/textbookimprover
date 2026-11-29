@@ -312,7 +312,7 @@ project:
       from: upstream/book.epub
 ```
 
-Each later run compares `src/<part>/` with what was unpacked and says how many files were added, changed, and removed; `convert.py --src-status` lists them and ends. `from` with an address to fetch isn't built yet, and stops the run.
+A `from` block's `options` are given to its `unpacker`, and only those that change what it writes are taken: `--linked-documents` for `cartridge`; `--book`, `--update-exercises` (which a run leaves out, never asking the network), and `--no-boxes` for `cnx`; and `--whole-pages`, `--profile`, and `--third-party` for `site`, one that takes a value given it after `=` (`--book=algebra`). Any other stops the run before anything is unpacked. Each later run compares `src/<part>/` with what was unpacked and says how many files were added, changed, and removed; `convert.py --src-status` lists them and ends. `from` with an address to fetch isn't built yet, and stops the run.
 
 `adopt-pages.py` writes a target's pages as a part the same way ([Adopting the pages as sources](splitting.md#adopting-the-pages-as-sources)).
 

@@ -1257,6 +1257,13 @@ def parts_problems(project, where):
     return problems, warnings
 
 
+def from_problems(source, what):
+    """What's wrong with a part's from, each problem a sentence naming
+    what: the check load gives it, for a run to make before the part is
+    unpacked, since an unpacker is given its file and options."""
+    return _from_problems(source, what)
+
+
 def _from_problems(source, what):
     """What's wrong with a part's from: a path inside the project, or a
     mapping naming its file and unpacker, or the address and commit a
