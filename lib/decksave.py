@@ -279,6 +279,29 @@ def problem(path):
     return None
 
 
+# A fresh profile's settings, written before LibreOffice first reads it:
+# no macro of a deck's run, whatever a deck says (macro security at its
+# highest, Very High, which runs only macros in a trusted place, of which
+# there are none, and macros turned off besides).
+PROFILE_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" \
+xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting">\
+<prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting">\
+<prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
+</oor:items>
+"""
+
+
+def seed_profile(profile):
+    """Write PROFILE_SETTINGS into the fresh LibreOffice profile at profile."""
+    user = os.path.join(profile, "user")
+    os.makedirs(user, exist_ok=True)
+    with open(os.path.join(user, "registrymodifications.xcu"), "w", encoding="utf-8") as fh:
+        fh.write(PROFILE_SETTINGS)
+
+
 def save(program, path, target):
     """Save the deck at path as the PowerPoint file target, through
     LibreOffice, or raise SaveError saying why it couldn't be."""
@@ -286,6 +309,7 @@ def save(program, path, target):
         profile = os.path.join(work, "profile")
         out = os.path.join(work, "out")
         os.makedirs(out)
+        seed_profile(profile)
         command = program + ["--headless", "--norestore", "--nologo", "--nolockcheck",
                              "-env:UserInstallation=" + pathlib.Path(profile).as_uri(),
                              "--convert-to", "pptx", "--outdir", out, os.path.abspath(path)]

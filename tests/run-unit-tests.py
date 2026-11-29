@@ -15990,11 +15990,48 @@ def check_own_writes():
     ]
 
 
+def check_deck_profile():
+    """The LibreOffice profile a deck is saved with is seeded to run no
+    macro: a stand-in for LibreOffice saves the deck only if the profile
+    it's given says so before it starts."""
+    import decksave
+    work = scratch("deck-profile-")
+    fake = os.path.join(work, "fake-soffice.py")
+    with open(fake, "w", encoding="utf-8") as fh:
+        fh.write("""import os, sys, urllib.parse, urllib.request, zipfile
+args = sys.argv[1:]
+profile = urllib.request.url2pathname(urllib.parse.urlparse(
+    [a for a in args if a.startswith("-env:UserInstallation=")][0].split("=", 1)[1]).path)
+with open(os.path.join(profile, "user", "registrymodifications.xcu"), encoding="utf-8") as fh:
+    said = fh.read()
+assert '"MacroSecurityLevel" oor:op="fuse"><value>3<' in said
+assert '"DisableMacrosExecution" oor:op="fuse"><value>true<' in said
+out = args[args.index("--outdir") + 1]
+name = os.path.splitext(os.path.basename(args[-1]))[0] + ".pptx"
+with zipfile.ZipFile(os.path.join(out, name), "w") as z:
+    z.writestr("a", "b")
+""")
+    deck = os.path.join(work, "deck.odp")
+    with open(deck, "wb") as fh:
+        fh.write(b"not read by the stand-in")
+    target = os.path.join(work, "deck.pptx")
+    try:
+        decksave.save([sys.executable, fake], deck, target)
+        saved = os.path.isfile(target)
+    except decksave.SaveError as error:
+        saved = str(error)
+    return [
+        ("a deck is saved with a LibreOffice profile set to run no macro",
+         lambda: saved is True or fail(str(saved))),
+    ]
+
+
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
     ("what a part may read, and the links that lead out of it", check_reads),
     ("the files a run writes outside the sandbox, through no link", check_own_writes),
+    ("the LibreOffice profile a deck is saved with", check_deck_profile),
     ("a book's PDF figure reached by two names", check_figure_names),
     ("the LaTeX a book supplies, scanned, and LaTeX's own list of what it opened",
      check_texreads),
