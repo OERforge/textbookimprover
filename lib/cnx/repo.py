@@ -33,6 +33,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import glob
 import os
+import re
 
 from lxml import etree
 
@@ -47,6 +48,28 @@ NS = {"c": CNXML, "col": COLLXML, "md": MDML, "bk": CONTAINER}
 CMLNLE = "http://katalysteducation.org/cmlnle/1.0"
 CXLXT = "http://katalysteducation.org/cxlxt/1.0"
 
+# A module's id, or a book's slug, as a repository names it: a name of
+# letters, digits, dots, hyphens, and underscores, not starting with a dot
+# (OpenStax's modules are m and digits; the archive's the same). It's put
+# into a path (modules/<id>/index.cnxml, media/<id>/, a folder named for the
+# book), so one with a slash, a backslash, or "..", which a collection or
+# books.xml could hold, would name a file outside the repository or the
+# folder unpacked into.
+PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+
+
+class OutsideRepository(OSError):
+    """A file the repository names that isn't the repository's own: a
+    module whose id isn't a plain name, or whose file, through a link, is
+    elsewhere on the machine."""
+
+
+def inside(root, path):
+    """Whether path, its links followed, is within root's own folder."""
+    root = os.path.realpath(root)
+    return os.path.realpath(path).startswith(root + os.sep)
+
+
 PARSER = etree.XMLParser(remove_blank_text=False, resolve_entities=False,
                          no_network=True, huge_tree=True)
 
@@ -60,10 +83,18 @@ class Book:
 
     def __init__(self, repo, slug, style, href, collection_id):
         self.repo = repo
+        if slug is not None and not PLAIN_NAME.match(slug):
+            raise ValueError(f"META-INF/books.xml names a book {slug!r}, which "
+                             "isn't a plain name (letters, digits, dots, hyphens, "
+                             "and underscores): not unpacked")
         self.slug = slug
         self.style = style or ""
         self.collection_path = os.path.normpath(
             os.path.join(repo.root, "META-INF", href)) if href else None
+        if self.collection_path and not inside(repo.root, self.collection_path):
+            raise ValueError(f"META-INF/books.xml names {href!r} as the "
+                             f"collection of {slug!r}, which is outside the "
+                             "repository: not unpacked")
         self.collection_id = collection_id or ""
         self._collection = None
 
@@ -193,4 +224,13 @@ class Repo:
                           + ", ".join(b.slug for b in self.books))
 
     def module_path(self, module_id):
-        return os.path.join(self.root, "modules", module_id, "index.cnxml")
+        """A module's file, or OutsideRepository where its id isn't a plain
+        name or its file leads out of the repository."""
+        if not isinstance(module_id, str) or not PLAIN_NAME.match(module_id):
+            raise OutsideRepository(f"the collection names module {module_id!r}, "
+                                    "which isn't a module's name: not read")
+        path = os.path.join(self.root, "modules", module_id, "index.cnxml")
+        if not inside(self.root, path):
+            raise OutsideRepository(f"modules/{module_id}/index.cnxml leads out of "
+                                    "the repository: not read")
+        return path

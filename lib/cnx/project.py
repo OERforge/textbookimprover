@@ -294,7 +294,12 @@ def openstax_conversion(source, figure_word="Figure", table_word="Table",
 def copy_media(asm, out, notes):
     copied = 0
     for rel, source in sorted(asm.media.items()):
-        dest = os.path.join(out, *rel.split("/"))
+        parts = rel.split("/")
+        if rel.startswith("/") or any(part in ("", ".", "..") for part in parts):
+            # Never made by the assembly; refused if it ever were, since
+            # it would be written outside out.
+            raise ValueError(f"{rel!r} isn't a path inside the book")
+        dest = os.path.join(out, *parts)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copyfile(source, dest)
         copied += 1
