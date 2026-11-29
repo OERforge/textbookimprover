@@ -263,10 +263,11 @@ project:
 
 
 def pack(root, target=None, include_restricted=False, with_upstream=False,
-         environ=None, toc=None, include_all_html=False):
+         environ=None, toc=None, include_all_html=False, require_record=False):
     """Pack the project at root as a project archive (this module's
     description), at target or output/archives/<name>-<version>.tiproj.
-    Returns Packed; raises Stop where packing refuses."""
+    require_record: stop where the build record would be left out, not
+    pack without it. Returns Packed; raises Stop where packing refuses."""
     root = os.path.abspath(root)
     paths = projectpaths.of(root)
     if not isinstance(paths, projectpaths.Tree):
@@ -405,7 +406,7 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
                    for name, kind in parts_.items() if name not in left_out}
     files_only = bool(crate_parts) and all(kind == "files" for kind, _ in crate_parts.values())
     record, outline, record_notes = _record_to_pack(root, paths, archived, now, held, toc,
-                                                    include_all_html)
+                                                    include_all_html, require_record)
     notes.extend(record_notes)
     described = [dict(f) for f in held] + [
         {"path": projectarchive.NAME, "size": "0", "role": "manifest"}]
@@ -466,7 +467,8 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
                   archived, warnings)
 
 
-def _record_to_pack(root, paths, archived, now, held, toc, include_all_html):
+def _record_to_pack(root, paths, archived, now, held, toc, include_all_html,
+                    require_record=False):
     """(the build record's text to pack or None, (the outline's name in the
     archive, its path, its SHA-256 as recorded) or None, notes) for the record output/ holds. It's
     packed, as a copy made to travel (buildrecord.shareable), where it's of
@@ -476,15 +478,21 @@ def _record_to_pack(root, paths, archived, now, held, toc, include_all_html):
     and 50): LaTeX read outside the project under --allow-read; pages
     placed by the outline --toc read, without --toc naming that outline
     or the outline among what the archive holds; or pages placed by
-    --include-all-html, without --include-all-html."""
+    --include-all-html, without --include-all-html. With require_record
+    (--require-record), a record that would be left out stops packing."""
     path = os.path.join(paths.run_output(), buildrecord.NAME)
     given = []
     if toc:
         given.append("--toc")
     if include_all_html:
         given.append("--include-all-html")
+    if require_record:
+        given.append("--require-record")
     unused = (f"{' and '.join(given)} {'is' if len(given) == 1 else 'are'} for packing a "
               "build with its record, and ") if given else ""
+    if len(given) > 2:
+        unused = (", ".join(given[:-1]) + f", and {given[-1]} are for packing a build with "
+                  "its record, and ")
     if not os.path.lexists(path):
         if given:
             raise Stop(f"{unused}output/ holds no build record ({buildrecord.NAME}). Nothing "
@@ -494,8 +502,14 @@ def _record_to_pack(root, paths, archived, now, held, toc, include_all_html):
     try:
         made = projectarchive.read_yaml(path, "a build record")
     except projectarchive.Problem as error:
+        if require_record:
+            raise Stop(f"{unused}the build record in output/ can't be read ({error}). Nothing "
+                       "was packed.") from None
         return None, None, [left + f"it can't be read ({error})."]
     if not isinstance(made, dict) or made.get("record") != buildrecord.FORMAT:
+        if require_record:
+            raise Stop(f"{unused}the build record in output/ isn't one this version of "
+                       "TextbookImprover writes; build again to pack one. Nothing was packed.")
         return None, None, [left + "it isn't a record this version of TextbookImprover "
                             "writes; build again to pack one."]
     run_ = made.get("run") if isinstance(made.get("run"), dict) else {}

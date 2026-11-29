@@ -18,7 +18,8 @@ archive holds the build's record, output/ti-build.yaml, as a copy made
 to travel (paths from the project's folder or from ~/). A build whose
 pages an outline (--toc) or --include-all-html placed isn't one the
 settings describe, and is packed only with the same option, --toc
-naming the outline to pack. It leaves a copy of the archive's manifest,
+naming the outline to pack. --require-record stops where the record
+would be left out, for an archive that must hold one. It leaves a copy of the archive's manifest,
 ti-archive.yaml, at the project's top, which later runs compare the
 project with. It reads the project's files and builds nothing; Python and
 PyYAML are all it needs.
@@ -70,6 +71,10 @@ def main():
     parser.add_argument("--include-all-html", action="store_true",
                         help="say the archive is of a build that placed pages with "
                              "--include-all-html, as its record does")
+    parser.add_argument("--require-record", action="store_true",
+                        help="stop where the build record would be left out (there's none, "
+                             "or it's of a run that failed or of other inputs), rather than "
+                             "pack the project without it")
     parser.add_argument("--include-restricted", action="store_true",
                         help="pack what isn't openly licensed too: a copy of your own, not "
                              "one to share")
@@ -83,7 +88,8 @@ def main():
             projectpaths.lock(root, "Nothing was packed.")
         packed = archives.pack(root, args.output, include_restricted=args.include_restricted,
                                with_upstream=args.with_upstream, toc=args.toc,
-                               include_all_html=args.include_all_html)
+                               include_all_html=args.include_all_html,
+                               require_record=args.require_record)
     except (archives.Stop, projectpaths.Refused) as error:
         sys.exit(str(error))
     for warning in packed.warnings:

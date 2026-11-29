@@ -493,6 +493,14 @@ def case_build_record(work):
     _edit_record(failed, lambda m: m["run"].update({"exit status": "1"}))
     failed_packed = run("pack-project.py", "-d", failed, env=epoch_env())
     failed_toc = run("pack-project.py", "-d", failed, "--toc", "x.epub", env=epoch_env())
+    # --require-record: past a record that's packed, and stopped by one
+    # that isn't, and by none.
+    failed_required = run("pack-project.py", "-d", failed, "--require-record", env=epoch_env())
+    unbuilt = book(os.path.join(work, "unbuilt"), PROJECT)
+    unbuilt_required = run("pack-project.py", "-d", unbuilt, "--require-record",
+                           env=epoch_env())
+    plain_required = run("pack-project.py", "-d", plain, "--require-record",
+                         env=epoch_env(HOME=fake_home))
     # A build --allow-read let read outside the project.
     allowed, _ = project("allowed")
     _edit_record(allowed, lambda m: m["parts"]["book"].update(allow_read=["/opt/tex"]))
@@ -580,6 +588,14 @@ def case_build_record(work):
          and "failed-1.2/data/ti-build.yaml" not in members(archive_of(failed))),
         ("--toc with a record that won't be packed stops",
          lambda: stopped(failed_toc, "won't be packed")),
+        ("--require-record packs a project whose record is packed",
+         lambda: plain_required.returncode == 0 and "build's record" in plain_required.stdout),
+        ("and stops one whose record would be left out, saying why",
+         lambda: stopped(failed_required, "--require-record", "won't be packed",
+                         "exit status 1")),
+        ("and one with no record, packing nothing",
+         lambda: stopped(unbuilt_required, "--require-record", "holds no build record")
+         and archive_of(unbuilt) is None),
         ("a build --allow-read let read outside the project stops packing",
          lambda: stopped(allowed_packed, "--allow-read") and archive_of(allowed) is None),
         ("a build ordered by an outline", lambda: outline_built.returncode == 0),
