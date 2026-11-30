@@ -2783,6 +2783,53 @@ def check_limits():
     ]
 
 
+def check_sandbox_ends_all():
+    """lib/sandbox.py's run under Landlock ends what the run left behind:
+    a process started inside, which detaches (a session of its own, its
+    parent gone) and would write output/ after the run had ended, is
+    ended with the run, as bubblewrap's process namespace ends it; and a
+    process this one had already is spared."""
+    import sandbox
+    if not sandbox.landlock_version():
+        return [("what a run under Landlock leaves behind is ended",
+                 lambda: print("  skip  no Landlock here") or True)]
+    work = scratch("sandbox-ends-")
+    base = os.path.join(work, "project")
+    os.makedirs(os.path.join(base, "src", "book"))
+    os.makedirs(os.path.join(base, "output"))
+    with open(os.path.join(base, "src", "book", "a.md"), "w", encoding="utf-8") as fh:
+        fh.write("# A\n")
+    launcher = os.path.join(work, "launch.py")
+    with open(launcher, "w", encoding="utf-8") as fh:
+        fh.write(textwrap.dedent("""\
+            import os, subprocess, sys, time
+            sys.path.insert(0, sys.argv[1])
+            import sandbox
+            kind, base = sys.argv[2], sys.argv[3]
+            # A process of this one's own, started before the run: spared.
+            own = subprocess.Popen(["sleep", "30"])
+            inside = sandbox.environment(base, kind)
+            paths, _ = sandbox.shown(base, inside)
+            code = sandbox.run(kind, ["sh", "-c", "(setsid sh -c 'sleep 2; "
+                                      "echo success > output/linger.txt' &); exit 0"],
+                               base, inside, paths)
+            time.sleep(4)
+            print(code, own.poll() is None)
+            own.kill()
+            """))
+    done = subprocess.run([sys.executable, launcher, os.path.join(ROOT, "lib"), "landlock",
+                           base], capture_output=True, text=True, timeout=120)
+    mark = os.path.join(base, "output", "linger.txt")
+    return [
+        ("a process a run under Landlock left behind, detached, is ended with the run, and "
+         "writes nothing after it",
+         lambda: done.returncode == 0 and done.stdout.split()[:1] == ["0"]
+         and not os.path.exists(mark) or fail(done.stdout + done.stderr[-1500:])),
+        ("a process this one had before the run is spared",
+         lambda: done.stdout.split()[1:2] == ["True"] or fail(done.stdout + done.stderr[-800:])),
+    ]
+
+
 def check_sandbox():
     """lib/sandbox.py: a program run in each sandbox this machine has,
     bubblewrap's and Landlock's, reads the project and what it's shown,
@@ -17714,6 +17761,8 @@ GROUPS = [
     ("the LaTeX a book supplies, scanned, and LaTeX's own list of what it opened",
      check_texreads),
     ("lib/sandbox.py, the sandbox a run converts in", check_sandbox),
+    ("lib/sandbox.py, what a run under Landlock leaves behind ended with it",
+     check_sandbox_ends_all),
     ("lib/people.py, the people and organizations a book's settings name", check_people),
     ("lib/identifiers.py, a book's DOI, ISBNs, and address", check_book_identifiers),
     ("lib/isbnranges.py, an unhyphenated ISBN's hyphenated form, for the author",

@@ -719,17 +719,74 @@ def run(kind, command, base, environment_inside, paths, sockets=()):
     os.makedirs(environment_inside["XDG_CACHE_HOME"], exist_ok=True)
     if kind == "bwrap":
         process = subprocess.Popen(bwrap_command(base, command, paths), env=environment_inside)
-    else:
-        readable, writable, project = landlock_paths(base, paths)
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            stop(process, kind)
+            raise
+    # Under Landlock nothing ends what the run started once it has ended,
+    # where bubblewrap's process namespace does: this process takes in
+    # whatever the run leaves behind (a child subreaper), and ends all of
+    # it when the run ends, however it ends.
+    readable, writable, project = landlock_paths(base, paths)
+    before = set(_descendants(os.getpid()))
+    reaping = subreaper(True)
+    try:
         process = subprocess.Popen(command, cwd=root, env=environment_inside,
                                    start_new_session=True,
                                    preexec_fn=lambda: landlock_restrict(readable, writable,
                                                                         sockets, project))
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            stop(process, kind)
+            raise
+        finally:
+            end_left(spare=before)
+    finally:
+        if reaping:
+            subreaper(False)
+
+
+PR_SET_CHILD_SUBREAPER = 36
+
+
+def subreaper(on):
+    """Make this process a child subreaper, or no longer one (Linux's
+    prctl): a process its descendants leave behind, whose parent has
+    ended, becomes its child, not init's, so it can be ended. Whether it
+    could be."""
     try:
-        return process.wait()
-    except KeyboardInterrupt:
-        stop(process, kind)
-        raise
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(PR_SET_CHILD_SUBREAPER, 1 if on else 0, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+def end_left(spare=(), rounds=100):
+    """End every process still descended from this one but those in spare,
+    killed and reaped, again until none is left, since one may start
+    another as it's being ended: what a run under Landlock left behind,
+    which a child subreaper has taken in. The processes ended."""
+    import time
+    ended = set()
+    for _ in range(rounds):
+        left = [pid for pid in _descendants(os.getpid()) if pid not in spare]
+        if not left:
+            break
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                ended.add(pid)
+            except OSError:
+                pass
+        time.sleep(0.02)
+        for pid in left:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except OSError:        # not this process's child: its own parent reaps it
+                pass
+    return sorted(ended)
 
 
 def stop(process, kind, grace=30):
