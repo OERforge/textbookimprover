@@ -51,3 +51,9 @@ files:
     relationship: Unspecified
     place: names
     from: "pdfmanagement 0.97d (2026-10)"
+  - sha256: 8f0d2a1f6c4e4f84421ce1a94c2f87cbddb73980471276e4a191b261b9950dca
+    name: "pdf-A4f.txt"
+    type: "text/plain"
+    relationship: Unspecified
+    place: names
+    from: "TextbookImprover's own PDF/A-4f note (lib/activecontent.py, PDFA4F_NOTE)"

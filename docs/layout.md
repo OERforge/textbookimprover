@@ -181,7 +181,7 @@ python3 $T/util/known-attachments.py --check   # what it would add, nothing chan
 python3 $T/util/known-attachments.py           # add it
 ```
 
-It reads the TeX installation and never a PDF, since a list filled from a book's own PDF would let that book choose which of its files the checks keep. The LaTeX suite runs it with `--check` and fails where the installed LaTeX attaches a file the list doesn't have, and the unit suite fails where the installed tagpdf's style files aren't listed. A list that doesn't read stops a run before anything is built, naming the file and the entry.
+A PDF/A-4f file holds at least one attached file, so a PDF that declares PDF/A-4f and would be left with none, as when LaTeX's note is in words the list doesn't have, gets TextbookImprover's own note in its place under `--strip-active-content`: `pdf-A4f.txt` as LaTeX attaches it, saying "The document was declared to be of type PDF/A-4f but hasn't any attachments. TextbookImprover therefore added this dummy file." The run warns of it (`a PDF/A-4f note`), and the outcome report has its row. `--no-active-content`, which changes no file, stops for the note it doesn't know instead, as for any other file. It reads the TeX installation and never a PDF, since a list filled from a book's own PDF would let that book choose which of its files the checks keep. The LaTeX suite runs it with `--check` and fails where the installed LaTeX attaches a file the list doesn't have, and the unit suite fails where the installed tagpdf's style files aren't listed. A list that doesn't read stops a run before anything is built, naming the file and the entry.
 
 #### What the run says, and keeps, of what it took out
 

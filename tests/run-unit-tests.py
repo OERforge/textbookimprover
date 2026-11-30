@@ -17037,6 +17037,86 @@ def check_known_attachments():
     ]
 
 
+def check_pdfa4f_note():
+    """lib/activecontent.py's strip of a PDF that declares PDF/A-4f,
+    which holds at least one attached file: where it takes out every
+    file the name tree listed (a note in another LaTeX's words), it puts
+    TextbookImprover's own note there, as LaTeX gives a document with
+    nothing attached, says so, and the result holds nothing the check
+    counts; a PDF that doesn't declare PDF/A-4f, or one left with a file
+    in its name tree, gets none; and the declaration is read in either of
+    XMP's forms."""
+    import io
+    import activecontent
+    import pikepdf
+
+    def made(claim, files):
+        doc = pikepdf.new()
+        doc.add_blank_page()
+        if claim:
+            packet = ('<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+                      '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
+                      'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                      '<rdf:Description rdf:about="" '
+                      'xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"'
+                      + (' pdfaid:part="4" pdfaid:conformance="F"/>' if claim == "attributes"
+                         else '><pdfaid:part>4</pdfaid:part>'
+                              '<pdfaid:conformance>F</pdfaid:conformance></rdf:Description>')
+                      + '</rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
+            doc.Root.Metadata = doc.make_indirect(pikepdf.Stream(doc, packet.encode()))
+        listed = []
+        for name, body in files:
+            stream = pikepdf.Stream(doc, body)
+            stream.Type = pikepdf.Name.EmbeddedFile
+            stream.Subtype = pikepdf.Name("/text/plain")
+            stream.Params = pikepdf.Dictionary(ModDate=pikepdf.String("D:20261130"))
+            spec = doc.make_indirect(pikepdf.Dictionary(
+                Type=pikepdf.Name.Filespec, F=pikepdf.String(name), UF=pikepdf.String(name),
+                Desc=pikepdf.String("note about PDF/A-4F"),
+                AFRelationship=pikepdf.Name.Unspecified, EF=pikepdf.Dictionary(F=stream)))
+            listed += [pikepdf.String(name.split(".")[0]), spec]
+        doc.Root.Names = pikepdf.Dictionary(
+            EmbeddedFiles=pikepdf.Dictionary(Names=pikepdf.Array(listed)))
+        out = io.BytesIO()
+        doc.save(out)
+        return out.getvalue()
+
+    def listed(data):
+        with pikepdf.open(io.BytesIO(data)) as doc:
+            names = doc.Root.get("/Names")
+            if names is None or "/EmbeddedFiles" not in names:
+                return []
+            entries, _ = activecontent._name_entries(names.EmbeddedFiles)
+            return [(str(spec.UF), spec.EF.F.read_bytes(), str(spec.get("/Desc")),
+                     str(spec.EF.F.Params.ModDate)) for _, spec in entries]
+    other = [("pdf-A4f.txt", b"A note in a newer LaTeX's words.")]
+    results = {}
+    for label, claim, files in (("elements", "elements", other),
+                                ("attributes", "attributes", other),
+                                ("unclaimed", None, other),
+                                ("kept", "elements", other + [
+                                    ("pdf-A4f.txt", activecontent.PDFA4F_NOTE)])):
+        data = made(claim, files)
+        stripped, rows, _ = activecontent.strip_pdf_bytes(data)
+        results[label] = (rows, listed(stripped),
+                          [row[1:] for row in activecontent.pdf(io.BytesIO(stripped))])
+    note = [("pdf-A4f.txt", activecontent.PDFA4F_NOTE, "note about PDF/A-4F", "D:20261130")]
+    return [
+        ("a PDF that declares PDF/A-4f, its only file taken out, gets TextbookImprover's "
+         "note, its date the file's, and the strip says so; the check then counts nothing",
+         lambda: all(results[label][0] == [("attached files", 1, "in the name tree"),
+                                           ("a PDF/A-4f note", 1, "pdf-A4f.txt")]
+                     and results[label][1] == note and results[label][2] == []
+                     for label in ("elements", "attributes")) or fail(repr(results))),
+        ("a PDF that doesn't declare PDF/A-4f gets no note",
+         lambda: results["unclaimed"][0] == [("attached files", 1, "in the name tree")]
+         and results["unclaimed"][1] == [] or fail(repr(results["unclaimed"]))),
+        ("one left with a file in its name tree gets no other",
+         lambda: [row[0] for row in results["kept"][0]] == ["attached files"]
+         and results["kept"][1] == note or fail(repr(results["kept"]))),
+    ]
+
+
 def check_attached_files():
     """lib/activecontent.py on files attached to a PDF through an
     object's /AF and not listed in its name tree: a formula's MathML and
@@ -17210,6 +17290,8 @@ GROUPS = [
     ("lib/knownattachments.py, the files LaTeX attaches that the checks keep",
      check_known_attachments),
     ("lib/activecontent.py, files attached to a PDF through /AF", check_attached_files),
+    ("lib/activecontent.py, a PDF/A-4f note in the place of the files taken out",
+     check_pdfa4f_note),
     ("lib/projectpaths.py, links in output/ the run's own work could follow",
      check_output_links),
     ("lib/limits.py, what each program a run starts may use", check_limits),

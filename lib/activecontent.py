@@ -468,6 +468,73 @@ def known_files():
 # The most of a known file that's read: each is under 2 KB.
 KNOWN_LIMIT = 64 * 1024
 
+# A PDF/A-4f file holds at least one attached file, in its name tree.
+# Where the strip takes out every file a PDF that declares PDF/A-4f
+# listed there (LaTeX's own note among them, where its text isn't one
+# the list knows), this note takes their place, so the PDF's claim still
+# holds; it's in lib/known-attachments.yaml, so the check keeps it.
+PDFA4F_NOTE = (b"The document was declared to be of type PDF/A-4f but hasn't any "
+               b"attachments. TextbookImprover therefore added this dummy file.")
+PDFA4F_NAME = "pdf-A4f.txt"
+PDFA4F_KEY = "pdf-A4f"
+PDFA4F_DESC = "note about PDF/A-4F"
+PDFA_PART = re.compile(r"<pdfaid:part>\s*4\s*</pdfaid:part>|\bpdfaid:part\s*=\s*[\"']4[\"']")
+PDFA_F = re.compile(r"<pdfaid:conformance>\s*[fF]\s*</pdfaid:conformance>"
+                    r"|\bpdfaid:conformance\s*=\s*[\"'][fF][\"']")
+
+
+def _claims_pdfa4f(root):
+    """Whether a PDF's XMP metadata declares PDF/A-4f (pdfaid:part 4,
+    pdfaid:conformance F), its packet read to 4 MB."""
+    import pikepdf
+    stream = root.get("/Metadata")
+    if not isinstance(stream, pikepdf.Stream):
+        return False
+    try:
+        if int(stream.stream_dict.get("/Length", 0)) > 4 * 1024 * 1024:
+            return False
+        packet = stream.read_bytes()[:4 * 1024 * 1024].decode("utf-8", "replace")
+    except Exception:
+        return False
+    return bool(PDFA_PART.search(packet) and PDFA_F.search(packet))
+
+
+def _note_date(specs):
+    """The date for the PDF/A-4f note's /Params /ModDate: a taken-out
+    file's own, where one gives it as a date; else SOURCE_DATE_EPOCH's
+    day, or today's, in UTC."""
+    import pikepdf
+    import time
+    for spec in specs:
+        try:
+            for key in spec.EF.keys():
+                date = str(spec.EF[key].stream_dict.Params.ModDate)
+                if re.match(r"D:\d{8}", date):
+                    return date
+        except Exception:
+            continue
+    try:
+        moment = int(os.environ.get("SOURCE_DATE_EPOCH", ""))
+    except ValueError:
+        moment = int(time.time())
+    return time.strftime("D:%Y%m%d", time.gmtime(moment))
+
+
+def _pdfa4f_note(doc, date):
+    """(key, file spec) of TextbookImprover's PDF/A-4f note, made in doc
+    as LaTeX makes its own: text/plain, Unspecified, with a description."""
+    import pikepdf
+    stream = pikepdf.Stream(doc, PDFA4F_NOTE)
+    stream.Type = pikepdf.Name.EmbeddedFile
+    stream.Subtype = pikepdf.Name("/text/plain")
+    stream.Params = pikepdf.Dictionary(ModDate=pikepdf.String(date))
+    stream = doc.make_indirect(stream)
+    spec = doc.make_indirect(pikepdf.Dictionary(
+        Type=pikepdf.Name.Filespec, F=pikepdf.String(PDFA4F_NAME),
+        UF=pikepdf.String(PDFA4F_NAME), Desc=pikepdf.String(PDFA4F_DESC),
+        AFRelationship=pikepdf.Name.Unspecified, EF=pikepdf.Dictionary(F=stream, UF=stream)))
+    return pikepdf.String(PDFA4F_KEY), spec
+
 
 def _spec_files(spec, limit):
     """[(names, [(type, bytes)])] of a plain file spec: an indirect one
@@ -967,6 +1034,8 @@ DONE = {
     "an action on opening": "taken out: the PDF opens at its first page",
     "JavaScript": "the PDF's named scripts taken out",
     "attached files": "the files attached to the PDF taken out",
+    "a PDF/A-4f note": "TextbookImprover's own note attached in the place of the files "
+                       "taken out, since a PDF that declares PDF/A-4f holds at least one",
     "a form": "the form taken out, its fields' looks kept: they can't be filled in or sent",
     "actions on a page, a field, or an annotation": "taken out: nothing happens as a page "
                                                     "opens or a field or a link is used",
@@ -1302,6 +1371,13 @@ def strip_pdf_bytes(data):
                                and not _kept_file(spec, formulas))
                 if len(kept) != len(entries) or not whole:
                     found.add("attached files", "in the name tree")
+                    if not kept and _claims_pdfa4f(root):
+                        # PDF/A-4f asks for at least one: the note, as
+                        # LaTeX gives a document with nothing attached.
+                        kept = [_pdfa4f_note(doc, _note_date(
+                            [spec for _, spec in entries
+                             if isinstance(spec, pikepdf.Dictionary)]))]
+                        found.add("a PDF/A-4f note", PDFA4F_NAME)
                     if kept:
                         kept.sort(key=lambda entry: bytes(entry[0]))
                         names.EmbeddedFiles = pikepdf.Dictionary(Names=pikepdf.Array(
