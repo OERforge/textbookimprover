@@ -130,6 +130,34 @@ def project_yaml(source, meta, tree, flagged, unnamed, title):
     return "\n".join(lines) + "\n"
 
 
+def outside_folder(relative):
+    """True where relative, a path below the book's folder made from an
+    archive's own names (an EPUB's manifest, a cartridge's resources),
+    would land outside that folder: an absolute path, a drive, a NUL, or
+    a .. among its parts, a backslash read as a slash as Windows reads
+    one. The rule convert.py's extract_zip refuses an entry by."""
+    name = str(relative).replace("\\", "/")
+    return (not name or name.startswith("/") or "\0" in name
+            or re.match(r"^[A-Za-z]:", name) is not None
+            or ".." in name.split("/"))
+
+
+def write_file(out, relative, data):
+    """data, bytes, written to relative below the book's folder out, the
+    file itself opened through no link; returns its path. A path
+    outside_folder refuses raises ValueError, so an unpacker that didn't
+    ask first writes nothing outside the folder."""
+    if outside_folder(relative):
+        raise ValueError(f"{relative} would land outside the book's folder")
+    dest = P(out).source(*str(relative).split("/"))
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(os.open(dest, flags, 0o666), "wb") as fh:
+        fh.write(data)
+    return dest
+
+
 def write_report(path, notes):
     with open(path, "w", newline="", encoding=sidecars.CSV_ENCODING) as fh:
         writer = sidecars.csv_writer(fh)

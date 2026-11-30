@@ -10953,6 +10953,57 @@ def check_run_all():
     ]
 
 
+def check_unpacker_paths():
+    """Where an unpacker writes a file an archive names: below the book's
+    folder by a path made of names (outside_folder), the file itself
+    opened through no link (write_file), and nothing written for a path
+    that would leave the folder, even by an unpacker that didn't ask
+    first."""
+    import unpacking
+    work = scratch("unpacker-paths-")
+    book = os.path.join(work, "book")
+    os.makedirs(os.path.join(book, "media"))
+    elsewhere = os.path.join(work, "elsewhere.png")
+    with open(elsewhere, "wb") as fh:
+        fh.write(b"OLD")
+    kept = ["images/curve.png", "text/chapter 1.html", "a..b.css", "notes\\one.txt"]
+    left = ["../fonts/serif.otf", "images/../../x", "/etc/x", "C:/x", "c:x", "..\\x",
+            "images\\..\\..\\x", "", "a\0b"]
+    results = {}
+    results["kept"] = [name for name in kept if unpacking.outside_folder(name)]
+    results["left"] = [name for name in left if not unpacking.outside_folder(name)]
+    written = unpacking.write_file(book, "images/curve.png", b"PNG")
+    with open(written, "rb") as fh:
+        results["written"] = fh.read() == b"PNG" and written == os.path.join(
+            book, "images", "curve.png")
+    try:
+        unpacking.write_file(book, "../x", b"x")
+        results["refused"] = False
+    except ValueError:
+        results["refused"] = not os.path.exists(os.path.join(work, "x"))
+    os.symlink(elsewhere, os.path.join(book, "media", "a.png"))
+    try:
+        unpacking.write_file(book, "media/a.png", b"NEW")
+        results["link"] = False
+    except OSError:
+        with open(elsewhere, "rb") as fh:
+            results["link"] = fh.read() == b"OLD"
+    return [
+        ("a path of names below the book's folder is kept, a backslash and two "
+         "dots in a name among them",
+         lambda: not results["kept"] or fail(str(results["kept"]))),
+        ("one with .., a leading slash, a drive, or nothing is refused, a backslash "
+         "read as Windows reads it",
+         lambda: not results["left"] or fail(str(results["left"]))),
+        ("write_file writes below the book's folder",
+         lambda: results["written"] or fail(str(results))),
+        ("and refuses a path leading out of it, writing nothing",
+         lambda: results["refused"] or fail(str(results))),
+        ("and writes through no link in the file's place",
+         lambda: results["link"] or fail(str(results))),
+    ]
+
+
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
@@ -11083,6 +11134,7 @@ GROUPS = [
     ("the warning for a class's own contents", check_own_contents_warning),
     ("the workers a run's suites share", check_shared_workers),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
+    ("where an unpacker writes what an archive names", check_unpacker_paths),
 ]
 
 

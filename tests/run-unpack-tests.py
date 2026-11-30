@@ -104,7 +104,7 @@ PAGES = {
 }
 
 
-def build_epub(path):
+def build_epub(path, opf=OPF):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)
         z.writestr("META-INF/container.xml",
@@ -112,7 +112,7 @@ def build_epub(path):
                    'oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
                    '<rootfile full-path="OEBPS/book.opf" media-type="applic'
                    'ation/oebps-package+xml"/></rootfiles></container>')
-        z.writestr("OEBPS/book.opf", OPF)
+        z.writestr("OEBPS/book.opf", opf)
         z.writestr("OEBPS/nav.xhtml", NAV)
         for name, text in PAGES.items():
             z.writestr(name, text)
@@ -186,6 +186,39 @@ def case_unpack(work):
          lambda: ("navigation", "entries-inside-pages") in report),
         ("a directory that already holds a book is refused",
          lambda: again.returncode != 0 and "not empty" in again.stderr),
+    ]
+
+
+def case_beside_package(work):
+    """A file the manifest names beside the package's folder rather than
+    in it (a font at the archive's top, as some EPUBs keep one) would land
+    beside the book's folder, not in it: it isn't written, it's reported,
+    and the rest of the book is unpacked as before."""
+    os.makedirs(work)
+    epub = os.path.join(work, "small.epub")
+    build_epub(epub, OPF.replace(
+        '<item id="css" href="style.css" media-type="text/css"/>',
+        '<item id="css" href="style.css" media-type="text/css"/>\n'
+        '<item id="font" href="../fonts/serif.otf" media-type="font/otf"/>'))
+    with zipfile.ZipFile(epub, "a") as z:
+        z.writestr("fonts/serif.otf", b"OTTO")
+    out = os.path.join(work, "small")
+    result = subprocess.run(["python3", os.path.join(BIN, "unpack-epub.py"),
+                             epub, "-o", out], capture_output=True, text=True)
+    with open(os.path.join(out, "unpack-report.csv"), encoding="utf-8-sig") as fh:
+        report = {(r["Where"], r["Check"]) for r in csv.DictReader(fh)}
+    written = [os.path.join(d, n) for d, _, ns in os.walk(work) for n in ns]
+    return [
+        ("the run succeeds, the book's pages and its image unpacked",
+         lambda: result.returncode == 0
+         and os.path.exists(os.path.join(out, "chapter-1.html"))
+         and os.path.exists(os.path.join(out, "images", "curve.png"))),
+        ("the file beside the package is written nowhere: not beside the "
+         "book's folder, and not in it",
+         lambda: sorted(os.listdir(work)) == ["small", "small.epub"]
+         and not any(n.endswith("serif.otf") for n in written)),
+        ("and the report says so",
+         lambda: ("fonts/serif.otf", "unsafe-path") in report),
     ]
 
 
@@ -463,6 +496,7 @@ def case_jekyll(work):
 
 CASES = [
     ("unpacking", case_unpack),
+    ("a file the manifest names beside the package", case_beside_package),
     ("a declared page that was split", case_split_source),
     ("converting what was unpacked", case_convert),
     ("a Jekyll site's Markdown", case_jekyll),

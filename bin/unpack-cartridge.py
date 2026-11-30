@@ -40,7 +40,8 @@ P = projectpaths.of
 try:
     import cartridgesource as cs
     import epubsource
-    from unpacking import contents_tree, project_yaml, write_report, summarize
+    from unpacking import (contents_tree, outside_folder, project_yaml,
+                           write_file, write_report, summarize)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -269,13 +270,18 @@ def main():
             path = cs.path_in(archive, href)
             if path in pages or path not in archive:
                 continue
-            dest = P(out).source(*posixpath.relpath(path, root or ".")
-                                .split("/"))
-            if os.path.exists(dest):
+            # The archive's own name for it, which the manifest repeats,
+            # decides where it lands: one leading out of the root would
+            # land outside the book's folder.
+            relative = posixpath.relpath(path, root or ".")
+            if outside_folder(path) or outside_folder(relative):
+                notes.append((path, "unsafe-path",
+                              "a resource names it by a path that would land "
+                              "outside the book's folder; not written"))
                 continue
-            os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-            with open(dest, "wb") as fh:
-                fh.write(cartridge.read(path))
+            if os.path.exists(P(out).source(*relative.split("/"))):
+                continue
+            write_file(out, relative, cartridge.read(path))
             copied += 1
 
     tree, named = contents_tree(entries, names, notes)

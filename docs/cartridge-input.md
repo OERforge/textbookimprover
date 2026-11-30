@@ -41,7 +41,7 @@ The switch acts when a cartridge is unpacked; given on a later run, `convert.py`
 
 ## What unpack-report.csv lists
 
-What a course holds that a book doesn't: discussions, assignments, web links, quizzes and test banks, and links to external tools (LTI), each with where the outline put it; and, as `unlisted-…`, how many of each the outline never names. A course's test banks usually sit outside its modules. Files the outline names that aren't pages (slides, PDFs) are kept and listed as `file-in-outline`. A page that is little more than links to one other site is `links-out`: a reading list pointing at the reading, which the cartridge doesn't hold.
+What a course holds that a book doesn't: discussions, assignments, web links, quizzes and test banks, and links to external tools (LTI), each with where the outline put it; and, as `unlisted-…`, how many of each the outline never names. A course's test banks usually sit outside its modules. Files the outline names that aren't pages (slides, PDFs) are kept and listed as `file-in-outline`. A resource named by a path that would land outside the directory isn't written, and is listed as `unsafe-path`. A page that is little more than links to one other site is `links-out`: a reading list pointing at the reading, which the cartridge doesn't hold.
 
 ## The two cartridges it was built on
 

@@ -49,7 +49,8 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import epubsource
-    from unpacking import contents_tree, project_yaml, write_report, summarize
+    from unpacking import (contents_tree, outside_folder, project_yaml,
+                           write_file, write_report, summarize)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -129,10 +130,15 @@ def main():
                           "the manifest names a file the archive lacks"))
             continue
         relative = posixpath.relpath(path, package.root or ".")
-        dest = P(out).source(*relative.split("/"))
-        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-        with open(dest, "wb") as fh:
-            fh.write(data)
+        # Where it sat from the package's folder is where it goes in the
+        # book's: one the manifest names above that folder, or by a path
+        # from the archive's top, would land outside the book's folder.
+        if outside_folder(path) or outside_folder(relative):
+            notes.append((path, "unsafe-path",
+                          "the manifest names it outside the package's folder, "
+                          "so it would land outside the book's; not written"))
+            continue
+        write_file(out, relative, data)
         shown = kind.startswith("image/") or relative.lower().endswith(
             IMAGE_EXTENSIONS) or "/images/" in "/" + relative.lower()
         if shown and epubsource.sniff(data) is None:
