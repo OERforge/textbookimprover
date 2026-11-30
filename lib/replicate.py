@@ -1,0 +1,263 @@
+"""
+replicate.py -- what replicating a project archive's build takes from the
+build record it holds, and how the build made again compares with it.
+
+unpack-project.py --replicate extracts a project archive, builds it again
+with convert.py, and says whether each output the record lists came out
+the same. This module is the part of that that reads the record:
+
+    options(made, root)       # the command line's options a replication keeps
+    environment(made)         # the variables standing for a setting, as recorded
+    moment(made)              # SOURCE_DATE_EPOCH, the recorded build's moment
+    software_differences(old, new)   # what the software was then and is now
+    compare_outputs(old, new)        # each output the same, different, or missing
+
+An archive may be someone else's, so a record is data, never a command.
+A replication takes from its command line only the options that change
+what a build writes and loosen nothing (KEPT): never one that lets a run
+read or reach more (--no-sandbox, --allow-read, --allow-read-anyway,
+--allow-remote-pictures, --sandbox-env, --sandbox-read, --latexmkrc),
+one that changes the project (--strip-sources, --clean, the proposals'
+flags), a limit, or a path; each it leaves out is named. A build that
+let LaTeX read outside the project (--allow-read) is refused, since the
+archive can't hold what it read (read_outside). --toc is kept
+only where the record says the outline placed pages, and only naming a
+file inside the extracted project whose SHA-256 is the outline the
+record's build read. Of the environment, only the variables that stand
+for a setting (stamps.OUTPUT_VARIABLES) and TZ, each a short plain
+value, and never one that names a folder.
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import os
+import re
+
+import buildrecord
+
+# The options a replication passes again, each with whether it takes a
+# value: what changes what a build writes, or which of it is built,
+# and loosens nothing.
+KEPT = {"--include-all-html": False, "--linked-documents": False,
+        "--strip-active-content": False, "--no-active-content": False, "--zip": False,
+        "--draft": False, "--quick": False, "--toc": True, "--part": True}
+# The options of convert.py and build-cartridge.py that take a value, so
+# that the value of one left out isn't taken for an argument of its own.
+VALUED = ("-d", "--dir", "--allow-read", "--allow-read-anyway", "--sandbox-env",
+          "--sandbox-read", "--max-memory", "--max-time", "--max-file-size",
+          "--max-processes", "--jobs", "--new-adapter", "--new-author", "--publisher",
+          "--editor", "--title", "--wcag-version", "--wcag-level", "-c", "--config", "-o",
+          "--output", "--package", "--target", "--project-hint", "--emit-conversion-config",
+          "--pages")
+# Options said nothing of: where the project is, which the replication
+# gives itself, and how much the run says.
+UNSAID = ("-d", "--dir", "--quiet", "--verbose", "--locked")
+PART_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+# A value a variable standing for a setting may have to be passed again.
+PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.,:+-]{0,63}\Z")
+ZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]{0,30}(/[A-Za-z0-9_+-]{1,30}){0,2}\Z")
+DIGITS = re.compile(r"[0-9]{1,12}\Z")
+# What software_differences compares: the record's sections that name
+# the software a run used.
+SOFTWARE = ("textbookimprover", "python", "packages", "html parser", "tools", "pandoc data",
+            "latex")
+REPORTS = "output/reports/"
+MOST_SAID = 30
+# What of a record's text isn't written out as it is, since a record may
+# be someone else's: control characters, which a terminal may act on,
+# and the characters that reorder text around them.
+UNPRINTED = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+LONGEST_SHOWN = 120
+
+
+def printable(text):
+    """text as it may be written to a terminal: each control or reordering
+    character a "?", on one line, cut to LONGEST_SHOWN characters."""
+    text = UNPRINTED.sub("?", str(text))
+    return text if len(text) <= LONGEST_SHOWN else text[:LONGEST_SHOWN - 1] + "…"
+
+
+def _outline_ok(value, root, wanted):
+    """Why the --toc value can't be passed again, or None: it names a PDF
+    or an EPUB inside root, by a path from root with no way out of it,
+    whose SHA-256 is one of wanted."""
+    if not value or os.path.isabs(value) or value.startswith(("~", "-")) or "\\" in value:
+        return "it doesn't name a file in the project"
+    parts = value.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return "it doesn't name a file in the project"
+    if not value.lower().endswith((".pdf", ".epub")):
+        return "it isn't a PDF or an EPUB"
+    path = os.path.join(root, *parts)
+    real = os.path.realpath(path)
+    top = os.path.realpath(root)
+    if not real.startswith(top + os.sep) or os.path.islink(path) or not os.path.isfile(path):
+        return "the archive doesn't hold it"
+    if buildrecord.digest(path) not in wanted:
+        return "it isn't the outline the build read"
+    return None
+
+
+def options(made, root):
+    """(kept, left, notes) from the record's command line: kept, the
+    arguments to pass convert.py again (KEPT); left, each option left
+    out, by its name alone; notes, what else was passed over, and why."""
+    run_ = made.get("run") if isinstance(made.get("run"), dict) else {}
+    command = run_.get("command")
+    if not isinstance(command, list) or not command or command[0] != "convert.py":
+        return [], [], ["the record has no command line to take options from"]
+    placed = buildrecord.placed_by_options(made)
+    outlines = {str(outline.get("sha256")) for count, outline, _ in placed.values()
+                if count and isinstance(outline, dict)}
+    kept, left, notes = [], [], []
+    args = [str(arg) for arg in command[1:]]
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if not arg.startswith("-"):
+            notes.append("an argument that isn't an option was passed over")
+            continue
+        name, equals, value = arg.partition("=")
+        if name in KEPT:
+            if not KEPT[name]:
+                if equals:
+                    left.append(name)
+                elif name not in kept:
+                    kept.append(name)
+                continue
+            if not equals:
+                if i < len(args) and not args[i].startswith("-"):
+                    value = args[i]
+                    i += 1
+                else:
+                    notes.append(f"{name} was given no value, and was left out")
+                    continue
+            if name == "--part":
+                if PART_NAME.match(value):
+                    kept += ["--part", value]
+                else:
+                    notes.append("--part's value isn't a part's name, and was left out")
+            elif name == "--toc":
+                why = "the outline placed no pages" if not outlines \
+                    else _outline_ok(value, root, outlines)
+                if why:
+                    notes.append(f"--toc was left out: {why}")
+                else:
+                    kept += ["--toc", value]
+            continue
+        if not equals and name in VALUED and i < len(args) and not args[i].startswith("-"):
+            i += 1
+        name = printable(name)
+        if name not in UNSAID and name not in left:
+            left.append(name)
+    return kept, left, notes
+
+
+def read_outside(made):
+    """Whether the recorded build let LaTeX read outside the project
+    (--allow-read, --allow-read-anyway), by the folders the record gives a
+    part or the options its command line names: a build an archive can't
+    hold what it read for, which a replication refuses (settled decision
+    33), as packing does."""
+    if buildrecord.allowed_reads(made):
+        return True
+    run_ = made.get("run") if isinstance(made.get("run"), dict) else {}
+    command = run_.get("command") if isinstance(run_.get("command"), list) else []
+    return any(str(arg).partition("=")[0] in ("--allow-read", "--allow-read-anyway")
+               for arg in command)
+
+
+def environment(made):
+    """({name: value, or None to unset}, notes): each variable standing for
+    a setting (stamps.OUTPUT_VARIABLES), and TZ, as the record gives it,
+    every other unset, so that the person's own don't stand in; one that
+    names a folder, or whose value isn't plain, is left unset and said."""
+    import stamps
+    recorded = made.get("environment") if isinstance(made.get("environment"), dict) else {}
+    names = sorted({n for found in stamps.OUTPUT_VARIABLES.values() for n in found}) + ["TZ"]
+    changes, notes = {}, []
+    for name in names:
+        value = recorded.get(name)
+        changes[name] = None
+        if value is None:
+            continue
+        if name in stamps.FOLDER_VARIABLES:
+            notes.append(f"{name} named a folder, which an archive doesn't hold; it wasn't set")
+        elif (ZONE if name == "TZ" else PLAIN).match(str(value)):
+            changes[name] = str(value)
+        else:
+            notes.append(f"{name} had a value this doesn't pass again; it wasn't set")
+    return changes, notes
+
+
+def moment(made):
+    """The recorded build's moment, as SOURCE_DATE_EPOCH takes it, or None
+    where the record gives none that reads as one."""
+    run_ = made.get("run") if isinstance(made.get("run"), dict) else {}
+    value = str(run_.get("moment", ""))
+    return value if DIGITS.match(value) else None
+
+
+def _flat(value, prefix=""):
+    if isinstance(value, dict):
+        found = {}
+        for key in sorted(value, key=str):
+            found.update(_flat(value[key], f"{prefix}{key}." if prefix or key else ""))
+        return found
+    if isinstance(value, list):
+        return {prefix.rstrip("."): ", ".join(str(v) for v in value)}
+    return {prefix.rstrip("."): "" if value is None else str(value)}
+
+
+def software_differences(old, new):
+    """[(what, then, now)] for each value of the software the two records
+    name that differs (SOFTWARE), by its place in the record, a value
+    one has and the other doesn't among them, each printable."""
+    found = []
+    for section in SOFTWARE:
+        then = _flat(old.get(section) or {}, section + ".")
+        now = _flat(new.get(section) or {}, section + ".")
+        for key in sorted(set(then) | set(now)):
+            if then.get(key) != now.get(key):
+                found.append((printable(key), printable(then.get(key, "(none)")),
+                              printable(now.get(key, "(none)"))))
+    return found
+
+
+def compare_outputs(old, new):
+    """{"same", "different", "missing", "new"}: lists of the paths, under
+    output/, of each file the old record lists and the new one has with
+    the same SHA-256, another, or none, and of each the new one has that
+    the old doesn't."""
+    then = old.get("outputs") if isinstance(old.get("outputs"), dict) else {}
+    now = new.get("outputs") if isinstance(new.get("outputs"), dict) else {}
+    found = {"same": [], "different": [], "missing": [], "new": []}
+    for path in sorted(then):
+        if path not in now:
+            found["missing"].append(path)
+        elif now[path] == then[path]:
+            found["same"].append(path)
+        else:
+            found["different"].append(path)
+    found["new"] = sorted(p for p in now if p not in then)
+    return found
+
+
+def is_report(path):
+    """Whether an output is one of a run's reports, which say how the run
+    went (the checkers' versions among it), not what it built."""
+    return path.startswith(REPORTS)

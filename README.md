@@ -66,7 +66,7 @@ A project is one folder: the settings at its top, the sources in `src/book/`, th
 | [Installation](docs/installation.md) | Prerequisites and how to check them |
 | [Terms these pages use](docs/glossary.md) | What a target, a sidecar, an intermediate, and the other words these pages rely on mean; the other programs and standards they name; and the books they measure on |
 | [A project's folders](docs/layout.md) | Where the settings, each part's sources and sidecars, and everything a run writes are kept; parts; unpacking from `upstream/`; moving a book kept in one folder |
-| [Project archives](docs/archives.md) | `pack-project.py` and `unpack-project.py`: a project packed as a BagIt bag holding an RO-Crate, what it holds and refuses, and checking and extracting one, or any bag or crate |
+| [Project archives](docs/archives.md) | `pack-project.py` and `unpack-project.py`: a project packed as a BagIt bag holding an RO-Crate, what it holds and refuses, checking and extracting one, or any bag or crate, and replicating its build |
 | [A first run](docs/first-run.md) | Start to finish, what each run writes, exit codes |
 | [Worked examples](docs/examples.md) | Three real books from start to finish: an OpenStax book from its Word files to a course cartridge, a book website from a WARC to an EPUB and an HTML round trip, and a LaTeX book from its repository to a tagged PDF. |
 | [Formats and packaging](docs/formats.md) | Every input, every way it can arrive, every output, how far each path is tested and what it loses, and how the output is packaged |

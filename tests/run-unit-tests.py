@@ -4232,6 +4232,108 @@ def check_buildrecord():
     ]
 
 
+def check_replicate():
+    """lib/replicate.py: the options a replication takes from a record,
+    and the ones it leaves out, by name alone; --toc only for an outline
+    in the project that placed pages; the variables standing for a
+    setting, a folder's and one that isn't plain left unset; a build that
+    read outside the project known; the moment;
+    how the software and the outputs compare; and a record's text made
+    printable."""
+    import replicate
+    work = scratch("replicate-")
+    with open(os.path.join(work, "ti-outline.epub"), "wb") as fh:
+        fh.write(b"outline")
+    with open(os.path.join(work, "other.epub"), "wb") as fh:
+        fh.write(b"other")
+    os.symlink(os.path.join(work, "ti-outline.epub"), os.path.join(work, "linked.epub"))
+    outline = hashlib.sha256(b"outline").hexdigest()
+
+    def made(*command, placed="2", sha=outline):
+        return {"run": {"command": ["convert.py"] + list(command)},
+                "packages built": {"cartridge": {
+                    "toc": {"file": "ti-outline.epub", "sha256": sha},
+                    "placed": {"ordered from the outline": placed}}}}
+    loose = replicate.options(made(
+        "-d", ".", "--no-sandbox", "--quick", "--allow-read", "/etc", "--latexmkrc=x.rc",
+        "--sandbox-env", "HOME", "--strip-sources", "--max-time", "9", "--zip",
+        "--include-all-html", "--part", "book", "--toc", "ti-outline.epub", "--quick",
+        "--zip=1", "--title", "Mine", "stray", "--new-\x1b[2Jversion"), work)
+    tocs = {value: replicate.options(made("--toc", value), work)
+            for value in ("../ti-outline.epub", "/tmp/ti-outline.epub", "other.epub",
+                          "linked.epub", "missing.epub", "./ti-outline.epub", "ti-outline.epub")}
+    unplaced = replicate.options(made("--toc=ti-outline.epub", placed="0"), work)
+    parts = [replicate.options(made("--part", name), work)[0]
+             for name in ("book", "../x", "-x", "a b")]
+    no_command = replicate.options({"run": {"command": ["rm", "-rf"]}}, work)
+    env, env_notes = replicate.environment({"environment": {
+        "OER_PDF_VIA": "latex", "OER_MEASURES": "a;rm -rf ~", "REVEALJS_DIR": "/srv/reveal",
+        "TZ": "America/New_York", "HOME": "/root"}})
+    bad_zone = replicate.environment({"environment": {"TZ": "../../etc/x"}})[0]
+    moments = [replicate.moment({"run": {"moment": m}}) for m in ("1764000000", "17x", "")]
+    outside = [replicate.read_outside(m) for m in (
+        {"parts": {"book": {"allow_read": ["/opt/tex"]}}},
+        {"run": {"command": ["convert.py", "--allow-read-anyway=/srv/x"]}},
+        {"run": {"command": ["convert.py", "--sandbox-read", "/srv/x"]}, "parts": {"book": {}}})]
+    old = {"python": {"version": "3.12.3"}, "tools": {"pandoc": "3.9", "qpdf": "11"},
+           "platform": {"system": "Linux 1"},
+           "outputs": {"output/html/a.html": "1", "output/html/b.html": "2",
+                       "output/html/c.html": "3", "output/reports/x.csv": "4"}}
+    new = {"python": {"version": "3.12.3"}, "tools": {"pandoc": "3.9.1", "\x1b]0;t": "1"},
+           "platform": {"system": "Linux 2"},
+           "outputs": {"output/html/a.html": "1", "output/html/b.html": "9",
+                       "output/html/d.html": "5", "output/reports/x.csv": "6"}}
+    differ = replicate.software_differences(old, new)
+    compared = replicate.compare_outputs(old, new)
+    shown = replicate.printable("a\x1b[31m\u202eb\nc" + "x" * 200)
+    return [
+        ("only the options that change what a build writes are kept, each once, and the "
+         "rest are named, their values never",
+         lambda: loose[0] == ["--quick", "--zip", "--include-all-html", "--part", "book",
+                              "--toc", "ti-outline.epub"]
+         and loose[1] == ["--no-sandbox", "--allow-read", "--latexmkrc", "--sandbox-env",
+                          "--strip-sources", "--max-time", "--zip", "--title",
+                          "--new-?[2Jversion"]
+         and not any(v in " ".join(loose[1]) for v in ("/etc", "x.rc", "HOME", "Mine"))
+         or fail(repr(loose))),
+        ("--toc is kept only naming the outline's own file inside the project, by a plain path",
+         lambda: [bool(tocs[v][0]) for v in tocs] == [False] * 6 + [True]
+         and tocs["other.epub"][2] == ["--toc was left out: it isn't the outline the build "
+                                       "read"]
+         or fail(repr(tocs))),
+        ("--toc is left out where the outline placed no pages",
+         lambda: unplaced[0] == [] and "placed no pages" in unplaced[2][0]
+         or fail(repr(unplaced))),
+        ("--part is kept only with a part's name",
+         lambda: parts == [["--part", "book"], [], [], []] or fail(repr(parts))),
+        ("a command line that isn't convert.py's gives nothing",
+         lambda: no_command[:2] == ([], []) or fail(repr(no_command))),
+        ("a variable standing for a setting is passed as recorded when plain; one naming a "
+         "folder, or not plain, and every other, is unset",
+         lambda: env == {"OER_MEASURES": None, "OER_PDF_VIA": "latex", "REVEALJS_DIR": None,
+                         "TZ": "America/New_York"}
+         and len(env_notes) == 2 and bad_zone["TZ"] is None or fail(repr((env, env_notes)))),
+        ("a build that let LaTeX read outside the project is known by a part's folders or "
+         "either option",
+         lambda: outside == [True, True, False] or fail(repr(outside))),
+        ("the moment is taken only as digits",
+         lambda: moments == ["1764000000", None, None] or fail(repr(moments))),
+        ("the software's differences are by place, the platform not among them, and printable",
+         lambda: differ == [("tools.?]0;t", "(none)", "1"), ("tools.pandoc", "3.9", "3.9.1"),
+                            ("tools.qpdf", "11", "(none)")] or fail(repr(differ))),
+        ("each output is the same, different, missing, or new, and a report is told apart",
+         lambda: compared == {"same": ["output/html/a.html"],
+                              "different": ["output/html/b.html", "output/reports/x.csv"],
+                              "missing": ["output/html/c.html"], "new": ["output/html/d.html"]}
+         and replicate.is_report("output/reports/x.csv")
+         and not replicate.is_report("output/html/b.html") or fail(repr(compared))),
+        ("a record's text is written with no control or reordering character, on one line, "
+         "and cut",
+         lambda: shown.startswith("a?[31m?b?c") and len(shown) == replicate.LONGEST_SHOWN
+         and shown.endswith("\u2026") or fail(repr(shown))),
+    ]
+
+
 def check_record_checkers():
     """lib/buildrecord.py's checkers: none asked after --quick; each
     validator's version by what its --version says, a missing one said
@@ -17337,6 +17439,8 @@ GROUPS = [
     ("lib/texrecord.py, what the build record says LaTeX built a PDF with", check_texrecord),
     ("lib/buildrecord.py, the checkers' versions the build record names",
      check_record_checkers),
+    ("lib/replicate.py, what replicating a build takes from its record, and how it compares",
+     check_replicate),
     ("util/move-to-src.py, on each layout today's books use", check_move_to_src),
     ("lib/projectpaths.py, where a project's files are", check_project_paths),
     ("a report's rows", check_report_rows),

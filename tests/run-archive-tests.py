@@ -9,7 +9,8 @@ of an archive someone else made.
 
 Packing, checking, and extracting need Python and PyYAML alone, and a
 case holds the scripts to that. Building an extracted archive needs
-Pandoc. Where bagit-python is installed, it checks the bags packing
+Pandoc, and replicating one a sandbox (bubblewrap or Landlock), which
+the replication case skips without. Where bagit-python is installed, it checks the bags packing
 makes and makes one for extracting; where rocrate-validator is, with its
 cache warmed (rocrate-validator cache warm, which needs the network
 once), it checks the crates against RO-Crate 1.3. Each skips without
@@ -128,6 +129,13 @@ def archive_of(folder):
 def members(path):
     with zipfile.ZipFile(path) as z:
         return [i.filename for i in z.infolist()]
+
+
+def fail(shown):
+    """False, with what a check found shown under it, so that a failure
+    says why."""
+    print("        " + str(shown).replace("\n", "\n        "))
+    return False
 
 
 def member(path, name):
@@ -661,6 +669,131 @@ def _rehash(name, data, top, source):
     return name, data
 
 
+def case_replicate(work):
+    """unpack-project.py --replicate: a build made again from the record
+    its archive holds, in the sandbox, at the record's moment, each output
+    the same; an outline's order kept; a record whose outputs or options
+    aren't this build's, with the options that loosen what a run may do
+    left out and named, and the record's text kept off the terminal as it
+    is; and an archive with no record, refused."""
+    import sandbox
+    if sandbox.available()[0] is None:
+        return [("a build made again from an archive",
+                 lambda: skip("no sandbox here (bubblewrap or Landlock), which a "
+                              "replication always runs in"))]
+    os.makedirs(work)
+
+    def replicated(archive, *more, cwd=work):
+        # A moment and a setting of the person's own, which a replication
+        # doesn't let stand in for the record's.
+        return run("unpack-project.py", "--replicate", archive, *more, cwd=cwd,
+                   env=epoch_env(SOURCE_DATE_EPOCH="1", OER_MEASURES="tight"))
+    # A build, packed, made again: kept with -o, and in a folder deleted after.
+    plain = book(os.path.join(work, "plain"))
+    run("convert.py", "-d", plain, env=epoch_env())
+    run("pack-project.py", "-d", plain, env=epoch_env())
+    archive = archive_of(plain)
+    kept = replicated(archive, "-o", "again")
+    elsewhere = os.path.join(work, "elsewhere")
+    os.makedirs(elsewhere)
+    unkept = replicated(archive, cwd=elsewhere)
+    import yaml
+    again = os.path.join(work, "again", "output", "ti-build.yaml")
+    again_record = yaml.safe_load(read(again)) if os.path.isfile(again) else {}
+    # A build ordered by an outline.
+    outlined = book(os.path.join(work, "outlined"))
+    source = os.path.join(work, "outline.md")
+    write(source, "# Markets\n\nx\n\n# Intro\n\ny\n")
+    subprocess.run(["pandoc", source, "-o", os.path.join(outlined, "outline.epub"),
+                    "--metadata", "title=Outline"], check=True)
+    run("convert.py", "-d", outlined, "--toc", "outline.epub", env=epoch_env())
+    run("pack-project.py", "-d", outlined, "--toc", os.path.join(outlined, "outline.epub"),
+        env=epoch_env())
+    outline_again = replicated(archive_of(outlined), "-o", "outline-again")
+    order = read(os.path.join(work, "outline-again", "output", "packages", "cartridge",
+                              "imsmanifest.xml")) if outline_again.returncode == 0 else ""
+    # A record whose outputs aren't this build's, naming options that
+    # loosen what a run may do, a setting that isn't plain, and software
+    # with a terminal's control sequence in its name.
+    other = book(os.path.join(work, "other"))
+    run("convert.py", "-d", other, env=epoch_env())
+    _edit_record(other, lambda m: (
+        m["outputs"].update({"output/html/01-Intro.html": "0" * 64,
+                             "output/html/gone\x1b[2J.html": "1" * 64}),
+        m["run"]["command"].extend(["--sandbox-read", "/etc", "--latexmkrc=evil.rc",
+                                    "--sandbox-env", "SSH_AUTH_SOCK", "--clean"]),
+        m["environment"].update({"OER_PDF_VIA": "$(touch pwned)"}),
+        m["tools"].update({"fake\x1b]0;title\x07": "1"})))
+    run("pack-project.py", "-d", other, env=epoch_env())
+    differs = replicated(archive_of(other))
+    # A record of a build that let LaTeX read outside the project.
+    outside = book(os.path.join(work, "outside"))
+    run("convert.py", "-d", outside, env=epoch_env())
+    _edit_record(outside, lambda m: m["run"]["command"].extend(["--allow-read", "/opt/tex"]))
+    run("pack-project.py", "-d", outside, env=epoch_env())
+    outside_archive = archive_of(outside)
+    read_outside = replicated(outside_archive, "-o", "outside-again") if outside_archive \
+        else None
+    # No record, and --check with it.
+    unbuilt = book(os.path.join(work, "unbuilt"))
+    run("pack-project.py", "-d", unbuilt, env=epoch_env())
+    no_record = replicated(archive_of(unbuilt))
+    both = replicated(archive, "--check")
+    said = differs.stdout + differs.stderr
+    return [
+        ("a build is made again from its archive, at the record's moment, in the sandbox, "
+         "each output the same",
+         lambda: kept.returncode == 0 and "Replicated: each of the" in kept.stdout
+         and "at its moment (1764000000)" in kept.stdout
+         and "Converting in a sandbox" in kept.stdout + kept.stderr
+         or fail(kept.stdout[-1500:] + kept.stderr[-1500:])),
+        ("the option that loosened the recorded run is left out, and named",
+         lambda: "Left out, since an archive may be someone else's" in kept.stdout
+         and "--no-sandbox" in kept.stdout.split("Left out")[1].splitlines()[0]
+         and "--no-sandbox" not in (again_record.get("run") or {}).get("command", [])
+         or fail(kept.stdout[:800])),
+        ("the person's own variables standing for a setting don't stand in for the record's",
+         lambda: "OER_MEASURES" not in (again_record.get("environment") or {})
+         or fail(repr(again_record.get("environment")))),
+        ("without -o, the build is made in a folder deleted after",
+         lambda: unkept.returncode == 0 and os.listdir(elsewhere) == []
+         or fail(repr(os.listdir(elsewhere)) + unkept.stderr[-800:])),
+        ("an outline's order is kept, from the outline the archive holds",
+         lambda: outline_again.returncode == 0 and "--toc ti-outline.epub" in outline_again.stdout
+         and order.find("02-markets") < order.find("01-Intro") or fail(
+             outline_again.stdout[-1500:] + outline_again.stderr[-800:])),
+        ("an output that isn't the record's, and one not built again, are named, and the run "
+         "ends 1",
+         lambda: differs.returncode == 1
+         and "Different from the record's: output/html/01-Intro.html" in said
+         and "Not built again: output/html/gone?[2J.html" in said
+         and "Replicated in part" in said or fail(said[-2000:])),
+        ("the options that loosen what a run may do, or change the project, are named, their "
+         "values never",
+         lambda: all(o in said for o in ("--sandbox-read", "--latexmkrc", "--sandbox-env",
+                                         "--clean"))
+         and not any(v in said for v in ("/etc", "evil.rc", "SSH_AUTH_SOCK"))
+         and not os.path.exists(os.path.join(work, "pwned"))
+         and "OER_PDF_VIA had a value this doesn't pass again" in said or fail(said[:1500])),
+        ("the record's text reaches the terminal with no control character",
+         lambda: "\x1b" not in said and "\x07" not in said
+         and "tools.fake?]0;title?: (none) then, 1 now" not in said
+         and "tools.fake?]0;title?: 1 then, (none) now" in said or fail(said[:2000])),
+        ("a record of a build in which LaTeX read outside the project is refused, its folder "
+         "not named and nothing built",
+         lambda: read_outside is not None and read_outside.returncode == 2
+         and "read outside the project" in read_outside.stderr
+         and "/opt/tex" not in read_outside.stdout + read_outside.stderr
+         and not os.path.exists(os.path.join(work, "outside-again", "output", "html"))
+         or fail(repr(read_outside and (read_outside.stdout[-800:], read_outside.stderr)))),
+        ("an archive with no build record has nothing to replicate",
+         lambda: no_record.returncode == 2 and "holds no build record" in no_record.stderr
+         or fail(no_record.stderr)),
+        ("--check and --replicate together are refused",
+         lambda: both.returncode == 2 and "give one" in both.stderr or fail(both.stderr)),
+    ]
+
+
 RESTRICTED = PROJECT.replace("""    data: {kind: files, title: The survey's responses, license: CC0-1.0}
 """, """    data: {kind: files, title: The survey's responses, license: CC0-1.0}
     bank: {kind: book, license: All rights reserved}
@@ -1121,6 +1254,7 @@ CASES = [
     ("pack refusals", case_pack_refusals),
     ("where it writes", case_output_path),
     ("build record", case_build_record),
+    ("replicate", case_replicate),
     ("restricted part", case_restricted_part),
     ("upstream", case_upstream),
     ("files only", case_files_only),

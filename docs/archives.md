@@ -84,9 +84,24 @@ makes a working folder of a project archive, its `data/` folder, laid out as the
 
 An archive is data someone else made, so nothing is written until every name in it has been read and found to be a relative path of printable names in Unicode NFC, with no `.` or `..` and no backslash, none twice (in case and form alike), and none a file where another is a folder; in a project archive, nothing packing never writes: no name starting with a dot, which a program run in the folder may take for its own settings (Git's can name a command to run), and nothing in `output/` or `originals/`, where a run would take it for its own (another bag's dot names are warned of); with no link, device, or pipe and nothing encrypted; with no more than 200,000 files and 16 GB in all, no member of a zip expanding more than 1,000 times, and no path longer than 1,024 characters or deeper than 64 folders. A tar is read once, as a stream, so a compressed one is never expanded past what its headers say. Any of those refuses the whole archive. It's unpacked into a new folder beside the destination, checked as `--check` checks it, and put in place only when the check finds nothing wrong; a project archive whose `fetch.txt` lists files it doesn't hold is refused too, since fetching them isn't built yet.
 
+## Replicating a build
+
+    python3 bin/unpack-project.py --replicate econ-1.2.tiproj            # builds it in a folder deleted after
+    python3 bin/unpack-project.py --replicate econ-1.2.tiproj -o again   # builds it in ./again/, and keeps it
+
+builds a project archive again from the build record it holds and says whether each output came out the same. It extracts the archive as extracting does, refusing what extracting refuses, into the folder `-o` names or a new one in the current folder that's deleted after, and runs `convert.py` there with:
+
+- `SOURCE_DATE_EPOCH` set to the moment the record gives, so every date and every member of a zip is what the recorded build wrote;
+- the variables that stand for a setting (`OER_MEASURES` and `OER_PDF_VIA`), and `TZ`, as the record gives them, each a short plain value, and unset where it gives none, so your own don't stand in; `REVEALJS_DIR` names a folder an archive doesn't hold, so it's never set, and a replication says so;
+- the options of the recorded command line that change what a build writes, or which of it is built, and loosen nothing: `--include-all-html`, `--toc` (only where the outline placed pages, and only naming the outline the archive holds, by its SHA-256), `--linked-documents`, `--strip-active-content`, `--no-active-content`, `--zip`, `--draft`, `--quick`, and `--part`.
+
+An archive may be someone else's, so its record is read as data, never as a command. Every other option it names is left out, and named, without its value: one that loosens what a run may do (`--no-sandbox`, `--allow-read`, `--allow-read-anyway`, `--allow-remote-pictures`, `--sandbox-env`, `--sandbox-read`, `--latexmkrc`), one that changes the project (`--strip-sources`, `--clean`, `--new-version` and its kin), a limit, or a path. A record of a build in which LaTeX read outside the project (`--allow-read`) is refused, since the archive can't hold what it read, as packing refuses one. The run is always in the sandbox ([The sandbox](layout.md#the-sandbox)). What the record says reaches your terminal with its control characters replaced.
+
+It then says how the software differs from what the record names (TextbookImprover, Python and its packages, the HTML parser, the programs, Pandoc's data files, and LaTeX), value by value, and compares each output's SHA-256 with the record's: those that differ, those not built again, and those built that the record doesn't list. The run's reports, in `output/reports/`, say how a run went, the checkers' versions among it, so they're counted and not compared. It exits 0 when every other output came out the same, 1 when one differs or wasn't built, and 2 when the build couldn't be made again: an archive with no record (one packed without a build, or whose build failed), one that isn't valid, a record of a build that read outside the project, or a run that failed. A replication needs what building the book needs: Pandoc, and LaTeX for a PDF, at the versions the record names for the same bytes.
+
 ## Not built yet
 
-- An archive with the outputs and the run's reports, whose crate describes the build as a [Process Run Crate](https://w3id.org/ro/wfrun/process/0.6); replicating a build from its record; and `--toc-stub`, packing a stub of the outline in place of the outline itself.
+- An archive with the outputs and the run's reports, whose crate describes the build as a [Process Run Crate](https://w3id.org/ro/wfrun/process/0.6), a replication leaving the outputs that differ in a folder it names; and `--toc-stub`, packing a stub of the outline in place of the outline itself.
 - An archive that lists files by address without holding them (`fetch.txt`), and fetching them.
 - `convert.py` given an archive's path in place of a folder.
 - Comparing and merging two archives.
