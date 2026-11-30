@@ -78,6 +78,7 @@ import licenses  # noqa: E402
 import lineage  # noqa: E402
 import people  # noqa: E402
 import projectpaths  # noqa: E402
+import tiversion  # noqa: E402
 from bookassembly import (  # noqa: E402
     INTERMEDIATE, page_id, load_page, inlines, header, Assembly, meta_text,
     load_documents, targets_of, plan_book, wants_title_page, formula_texts,
@@ -1438,6 +1439,9 @@ def build(paths, name, resolved, keep, intermediates=None):
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project()
+    # A SOURCE_DATE_EPOCH that names no moment stops it here, before anything
+    # is written (tiversion.epoch).
+    tiversion.epoch()
     parser = argparse.ArgumentParser(
         description="Assemble the filtered intermediates into an EPUB3.")
     parser.add_argument("-d", "--dir", default=".",

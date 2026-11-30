@@ -20,7 +20,9 @@ the run and every program it starts, so the EPUB, the Word files, the PDF,
 and the zips are dated alike, not each at its own moment. A moment the run
 set is marked (RUN_EPOCH), so that what records the person's choice, a
 target's stamp, takes it as unset (given_epoch) and doesn't build every
-target again on every run.
+target again on every run. A SOURCE_DATE_EPOCH that names no moment, one
+that isn't digits or is past MOST_EPOCH, stops a run, and any program
+that reads it (epoch), saying so.
 
 Copyright 2026 Robert Szarka
 
@@ -39,6 +41,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -56,17 +59,56 @@ RUN_EPOCH = "TEXTBOOKIMPROVER_RUN_EPOCH"
 RUN_COMMIT = "TEXTBOOKIMPROVER_RUN_COMMIT"
 
 
+# The latest moment SOURCE_DATE_EPOCH may name, in the year 5138. Python's
+# dates end with the year 9999, and some programs that turn the moment
+# into a date stop at 12 digits; this is three thousand years from now.
+MOST_EPOCH = 99999999999
+
+
+class BadMoment(SystemExit):
+    """A SOURCE_DATE_EPOCH that names no moment (epoch_problem). Left
+    uncaught, it stops the program, saying why, as sys.exit does."""
+
+
+def epoch_problem(value):
+    """Why value, given as SOURCE_DATE_EPOCH, names no moment, or None: it
+    must be a whole number of seconds since 1970 began, in digits alone
+    (not a sign, a space, or another script's digits, which Pandoc and
+    LaTeX, reading it too, wouldn't take), and no more than MOST_EPOCH."""
+    if re.fullmatch("[0-9]+", value) and int(value) <= MOST_EPOCH:
+        return None
+    return (f"SOURCE_DATE_EPOCH is {value[:40]!r}, which names no moment: it's a whole "
+            f"number of seconds since 1970 began, in digits alone, and no more than "
+            f"{MOST_EPOCH} (in the year 5138)")
+
+
+def epoch(environ=None):
+    """The moment SOURCE_DATE_EPOCH names in environ (os.environ by
+    default), in seconds, or None where it's unset or empty. One that
+    names no moment raises BadMoment, which stops the program saying so,
+    rather than having it date what it writes now, or stop on a date
+    Python can't hold: every program reads the moment here."""
+    value = (os.environ if environ is None else environ).get("SOURCE_DATE_EPOCH", "")
+    if value == "":
+        return None
+    problem = epoch_problem(value)
+    if problem:
+        raise BadMoment(problem)
+    return int(value)
+
+
 def one_moment(environ=None):
     """(seconds, where it came from) for the run: SOURCE_DATE_EPOCH where
-    the person set it to a whole number of seconds ("SOURCE_DATE_EPOCH"),
-    or one a run that started this one set ("the run's start"); otherwise
-    now, set as SOURCE_DATE_EPOCH and marked as the run's own in environ
-    (os.environ by default), so every program the run starts has it."""
+    the person set it ("SOURCE_DATE_EPOCH"), or one a run that started
+    this one set ("the run's start"); otherwise now, set as
+    SOURCE_DATE_EPOCH and marked as the run's own in environ (os.environ
+    by default), so every program the run starts has it. One that names
+    no moment raises BadMoment (epoch)."""
     environ = os.environ if environ is None else environ
-    value = environ.get("SOURCE_DATE_EPOCH", "").strip()
-    if value.isdigit():
-        own = environ.get(RUN_EPOCH, "") == value
-        return int(value), ("the run's start" if own else "SOURCE_DATE_EPOCH")
+    seconds = epoch(environ)
+    if seconds is not None:
+        own = environ.get(RUN_EPOCH, "") == environ["SOURCE_DATE_EPOCH"]
+        return seconds, ("the run's start" if own else "SOURCE_DATE_EPOCH")
     seconds = int(time.time())
     environ["SOURCE_DATE_EPOCH"] = environ[RUN_EPOCH] = str(seconds)
     return seconds, "the run's start"

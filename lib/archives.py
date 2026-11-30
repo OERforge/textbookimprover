@@ -205,10 +205,10 @@ def portable_problems(paths):
 
 
 def _today(environ):
-    seconds = os.environ.get("SOURCE_DATE_EPOCH") if environ is None else \
-        environ.get("SOURCE_DATE_EPOCH")
-    if seconds and str(seconds).strip().isdigit():
-        moment = datetime.datetime.fromtimestamp(int(seconds), datetime.timezone.utc)
+    import tiversion
+    seconds = tiversion.epoch(environ)
+    if seconds is not None:
+        moment = datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc)
     else:
         moment = datetime.datetime.now(datetime.timezone.utc)
     return moment.strftime("%Y-%m-%d")

@@ -51,10 +51,9 @@ ZIP_LAST = (2107, 12, 31, 23, 59, 58)
 
 def epoch(environ=None):
     """The moment SOURCE_DATE_EPOCH names, in seconds, or None where it
-    isn't set to a whole number of seconds, as build-cartridge.py's
-    build_day reads it."""
-    value = (os.environ if environ is None else environ).get("SOURCE_DATE_EPOCH", "")
-    return int(value) if value.strip().isdigit() else None
+    isn't set; one that names no moment stops the program (tiversion.epoch)."""
+    import tiversion
+    return tiversion.epoch(environ)
 
 
 def zip_time(seconds):

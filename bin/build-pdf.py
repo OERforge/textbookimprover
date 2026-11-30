@@ -56,6 +56,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import projectpaths  # noqa: E402
+import tiversion  # noqa: E402
 
 P = projectpaths.of
 
@@ -2700,6 +2701,9 @@ def inherited_notes(environ, pdf=True):
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project()
+    # A SOURCE_DATE_EPOCH that names no moment stops it here, before anything
+    # is written (tiversion.epoch).
+    tiversion.epoch()
     parser = argparse.ArgumentParser(
         description="Assemble the filtered intermediates into a tagged PDF.")
     parser.add_argument("-d", "--dir", default=".",

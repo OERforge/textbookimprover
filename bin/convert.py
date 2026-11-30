@@ -9496,7 +9496,10 @@ def main():
     # SOURCE_DATE_EPOCH: the person's, or the run's start, so its outputs
     # are dated alike (lib/tiversion.py).
     global MOMENT
-    MOMENT = tiversion.one_moment()
+    try:
+        MOMENT = tiversion.one_moment()
+    except tiversion.BadMoment as exc:
+        die(f"{exc}. Nothing was converted.")
     # And one answer for the copy's commit, which the colophon and the
     # build record both name, found here, outside the sandbox.
     tiversion.one_commit()

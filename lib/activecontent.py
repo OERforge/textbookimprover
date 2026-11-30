@@ -561,11 +561,9 @@ def _note_date(specs):
                     return date
         except Exception:
             continue
-    try:
-        moment = int(os.environ.get("SOURCE_DATE_EPOCH", ""))
-    except ValueError:
-        moment = int(time.time())
-    return time.strftime("D:%Y%m%d", time.gmtime(moment))
+    import tiversion
+    moment = tiversion.epoch()
+    return time.strftime("D:%Y%m%d", time.gmtime(int(time.time()) if moment is None else moment))
 
 
 def _pdfa4f_note(doc, date):

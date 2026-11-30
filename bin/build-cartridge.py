@@ -89,6 +89,7 @@ import licenses  # noqa: E402
 import lineage  # noqa: E402
 import people  # noqa: E402
 import projectpaths  # noqa: E402
+import tiversion  # noqa: E402
 import stamps  # noqa: E402
 import editions  # noqa: E402
 import texreads  # noqa: E402
@@ -1315,15 +1316,19 @@ def build_day(environ=None):
     """The day a manifest gives when modified doesn't say one: the day
     SOURCE_DATE_EPOCH names, in UTC, where it's set, so that a book built
     again under it has the same manifest, and otherwise today."""
-    epoch = (os.environ if environ is None else environ).get("SOURCE_DATE_EPOCH", "")
-    if epoch.strip().isdigit():
-        return datetime.fromtimestamp(int(epoch), timezone.utc).date().isoformat()
+    import tiversion
+    epoch = tiversion.epoch(environ)
+    if epoch is not None:
+        return datetime.fromtimestamp(epoch, timezone.utc).date().isoformat()
     return date.today().isoformat()
 
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
+    # A SOURCE_DATE_EPOCH that names no moment stops it here, before anything
+    # is written (tiversion.epoch).
+    tiversion.epoch()
     parser = argparse.ArgumentParser(
         description="Build an IMS Common Cartridge manifest from HTML pages.")
     # Taken to say they're gone: a package's pages and its manifest's

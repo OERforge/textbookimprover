@@ -216,8 +216,8 @@ def _manifest(base):
 
 
 def _year():
-    value = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
-    return time.gmtime(int(value) if value.isdigit() else None).tm_year
+    import tiversion
+    return time.gmtime(tiversion.epoch()).tm_year
 
 
 def _listed(written):

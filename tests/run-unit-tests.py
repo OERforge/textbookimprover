@@ -3104,12 +3104,23 @@ def check_sandbox():
     ]
 
 
+def _stopped(call):
+    """What a call that reads SOURCE_DATE_EPOCH stops with
+    (tiversion.BadMoment), or None where it doesn't stop."""
+    import tiversion
+    try:
+        call()
+    except tiversion.BadMoment as exc:
+        return str(exc)
+    return None
+
+
 def check_tiversion():
     """lib/tiversion.py: the run's one moment, the person's
     SOURCE_DATE_EPOCH where it's set and the run's start, set and marked,
-    where it isn't; the person's alone given to a stamp; and what a build
-    record says of this copy, a checkout's commit or none for a copy that
-    isn't one."""
+    where it isn't, and a stop where it names no moment; the person's
+    alone given to a stamp; and what a build record says of this copy, a
+    checkout's commit or none for a copy that isn't one."""
     import tiversion
     given = {"SOURCE_DATE_EPOCH": "1763251201"}
     given_moment = tiversion.one_moment(given)
@@ -3128,6 +3139,12 @@ def check_tiversion():
     taken = tiversion.one_commit(said)
     bad = {tiversion.RUN_COMMIT: "$(rm -rf) yes"}
     found = tiversion.one_commit(bad)
+    # A moment past the year 9999, which Python's dates can't hold, and
+    # others that aren't digits alone.
+    odd = {value: _stopped(lambda value=value: tiversion.one_moment({"SOURCE_DATE_EPOCH": value}))
+           for value in ("253402300800", "100000000000", "soon", "-5", " 1700000000", "+5",
+                         "1_700_000_000", "\u0661\u0667", "1700000000\n")}
+    last = {"SOURCE_DATE_EPOCH": str(tiversion.MOST_EPOCH)}
     return [
         ("the person's SOURCE_DATE_EPOCH is the run's moment, untouched",
          lambda: given_moment == (1763251201, "SOURCE_DATE_EPOCH")
@@ -3138,6 +3155,16 @@ def check_tiversion():
          and unset == {"SOURCE_DATE_EPOCH": str(own_moment[0]),
                        tiversion.RUN_EPOCH: str(own_moment[0])}
          and again == own_moment or fail(repr((own_moment, unset, again)))),
+        ("a SOURCE_DATE_EPOCH that isn't digits alone, or is past 99999999999, stops the "
+         "run, saying so; 99999999999 itself, in the year 5138, is a moment",
+         lambda: all(said is not None and said.startswith("SOURCE_DATE_EPOCH is ")
+                     and "99999999999 (in the year 5138)" in said for said in odd.values())
+         and odd["253402300800"].startswith("SOURCE_DATE_EPOCH is '253402300800', which names "
+                                            "no moment")
+         and tiversion.one_moment(last) == (99999999999, "SOURCE_DATE_EPOCH")
+         and tiversion.epoch({"SOURCE_DATE_EPOCH": ""}) is None and tiversion.epoch({}) is None
+         and time.gmtime(tiversion.MOST_EPOCH).tm_year == 5138
+         or fail(repr(odd))),
         ("a stamp is given the person's moment, and none where the run set its own",
          lambda: tiversion.given_epoch(given) == "1763251201"
          and tiversion.given_epoch(unset) == "" and tiversion.given_epoch({}) == ""
@@ -4760,9 +4787,11 @@ def check_archivedates():
                              ("p/run.sh", 1763251201, 0o755, 0, "")]
          and head[4:8] == b"\0\0\0\0" and not head[3] & 0x08
          or fail(repr((members, head)))),
-        ("SOURCE_DATE_EPOCH that isn't a whole number of seconds is none",
-         lambda: archivedates.epoch({"SOURCE_DATE_EPOCH": "soon"}) is None
-         and archivedates.epoch({"SOURCE_DATE_EPOCH": "-5"}) is None
+        ("SOURCE_DATE_EPOCH that isn't a whole number of seconds, or is past the latest "
+         "moment, stops the program, and none is none",
+         lambda: _stopped(lambda: archivedates.epoch({"SOURCE_DATE_EPOCH": "soon"}))
+         and _stopped(lambda: archivedates.epoch({"SOURCE_DATE_EPOCH": "-5"}))
+         and _stopped(lambda: archivedates.epoch({"SOURCE_DATE_EPOCH": "253402300800"}))
          and archivedates.epoch({}) is None
          or fail("an epoch was read")),
     ]
@@ -8548,9 +8577,12 @@ def check_inherited():
         ("a cartridge's manifest is dated from SOURCE_DATE_EPOCH, in UTC",
          lambda: cartridge.build_day({"SOURCE_DATE_EPOCH": "1700000000"}) == "2023-11-14"
          and cartridge.build_day({"SOURCE_DATE_EPOCH": "86399"}) == "1970-01-01"),
-        ("and from today without one, or with one that isn't a number",
+        ("and from today without one; one that isn't a number, or is past the latest moment, "
+         "stops it, saying so, where a moment past the year 9999 had ended it in a traceback",
          lambda: cartridge.build_day({}) == date.today().isoformat()
-         and cartridge.build_day({"SOURCE_DATE_EPOCH": "soon"}) == date.today().isoformat()),
+         and _stopped(lambda: cartridge.build_day({"SOURCE_DATE_EPOCH": "soon"}))
+         and _stopped(lambda: cartridge.build_day({"SOURCE_DATE_EPOCH": "253402300800"}))
+         and cartridge.build_day({"SOURCE_DATE_EPOCH": "99999999999"}) == "5138-11-16"),
     ]
 
 

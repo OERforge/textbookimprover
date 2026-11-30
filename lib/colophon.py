@@ -42,7 +42,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import os
 import re
 import time
 
@@ -389,8 +388,9 @@ def day(moment):
 def moment_now(environ=None):
     """The run's moment: SOURCE_DATE_EPOCH, which a run gives every
     program it starts, or now for a program run by hand."""
-    value = (os.environ if environ is None else environ).get("SOURCE_DATE_EPOCH", "").strip()
-    return int(value) if value.isdigit() else int(time.time())
+    import tiversion
+    seconds = tiversion.epoch(environ)
+    return int(time.time()) if seconds is None else seconds
 
 
 def made_with(software, pandoc, moment):
