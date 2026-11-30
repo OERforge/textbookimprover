@@ -114,11 +114,16 @@ def main():
     backend = hp.require()
 
     for given in args.inputs:
-        # A WACZ is a zip, whose members are read whole.
+        # A WACZ is a zip, whose entries are checked before a member is read.
         problem = zip_problem(given) if os.path.isfile(given) else None
         if problem:
             sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
-    site = sitesource.load(args.inputs)
+    try:
+        site = sitesource.load(args.inputs)
+    except sitesource.TooMuch as exc:
+        # A web archive's records are counted as they're read, held to
+        # the limits a zip is held to here.
+        sys.exit(f"{exc}, more than an unpacker takes. Nothing was unpacked.")
     if not site.pages:
         sys.exit("No saved pages found.")
     notes = list(site.notes)
