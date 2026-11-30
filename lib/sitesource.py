@@ -55,7 +55,9 @@ import re
 from email import policy
 from urllib.parse import quote, unquote, urldefrag, urljoin, urlsplit
 
+import bags
 import htmlparse as hp
+import unpacking
 
 REFERENCE_ATTRIBUTES = ("href", "src", "poster", "data",
                         "{http://www.w3.org/1999/xlink}href", "xlink:href")
@@ -419,9 +421,95 @@ def load_mhtml(paths):
     return site
 
 
+# The longest line a WARC record's headers may have; a longer one isn't
+# a WARC's.
+LONGEST_LINE = 1 << 16
+
+
+class TooMuch(ValueError):
+    """A web archive that holds more than an unpacker takes: what it says
+    names the file and the limit, as unpacking.over_limits says of a zip."""
+
+
+class _Budget:
+    """What a web archive may expand to as its records are read, the
+    limits a project archive's zip is held to (unpacking.over_limits): no
+    more than bags.MOST_BYTES read and decoded in all, nor bags.MOST_FILES
+    response and revisit records; and gzip, the archive's or a response's
+    own, no more than bags.MOST_RATIO times what it was compressed to,
+    past bags.RATIO_FROM (_most)."""
+
+    def __init__(self, label):
+        self.label = label
+        self.read = 0
+        self.records = 0
+
+    def _check(self):
+        problem = unpacking.over_limits(self.label, self.records, self.read)
+        if problem:
+            raise TooMuch(problem)
+
+    def add(self, count):
+        self.read += count
+        self._check()
+
+    def record(self):
+        self.records += 1
+        self._check()
+
+
+def _most(compressed):
+    """The most bytes gzip of compressed bytes may expand to."""
+    return max(bags.RATIO_FROM, bags.MOST_RATIO * max(compressed, 1))
+
+
+class _Counted:
+    """A WARC's records as they're read from a stream, gzipped or not,
+    each byte counted (_Budget), and a gzipped one's no more than _most
+    of what it was compressed to (compressed, None for a plain file)."""
+
+    def __init__(self, stream, budget, name, compressed=None):
+        self._stream = stream
+        self._budget = budget
+        self._name = name
+        self._most = None if compressed is None else _most(compressed)
+        self._read = 0
+
+    def _count(self, count):
+        self._read += count
+        if self._most is not None and self._read > self._most:
+            raise TooMuch(f"{self._name} expands more than {bags.MOST_RATIO} times")
+        self._budget.add(count)
+
+    def readline(self):
+        line = self._stream.readline(LONGEST_LINE + 1)
+        if len(line) > LONGEST_LINE:
+            raise ValueError(f"not a WARC record: a line longer than {LONGEST_LINE} bytes")
+        self._count(len(line))
+        return line
+
+    def read(self, length):
+        pieces, left = [], length
+        while left > 0:
+            piece = self._stream.read(min(left, 1 << 20))
+            if not piece:
+                break
+            self._count(len(piece))
+            pieces.append(piece)
+            left -= len(piece)
+        return b"".join(pieces)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._stream.close()
+
+
 def _warc_records(stream):
     """(headers, block) for each record of a WARC, gzipped per record or
-    not: a version line, headers, a blank line, Content-Length bytes."""
+    not: a version line, headers, a blank line, Content-Length bytes,
+    read from a _Counted stream."""
     while True:
         line = stream.readline()
         if not line:
@@ -437,13 +525,49 @@ def _warc_records(stream):
                 break
             name, _, value = line.decode("utf-8", "replace").partition(":")
             headers[name.strip().lower()] = value.strip()
-        length = int(headers.get("content-length", "0"))
-        yield headers, stream.read(length)
+        length = headers.get("content-length", "0")
+        if not length.isdigit():
+            raise ValueError(f"not a WARC record: a Content-Length of {length[:40]!r}")
+        yield headers, stream.read(int(length))
 
 
-def _http_response(block):
+def _inflate(body, wbits, budget, url):
+    """body's gzip content (every member of it, as gzip.decompress
+    takes) or deflate content decoded, no more than _most of its size
+    (_Budget's limits). Read in pieces from a stream, which a body of
+    many small members takes in time its length, and a piece at a time,
+    since a buffered reader makes room for all it's asked for."""
+    most, pieces, total = _most(len(body)), [], 0
+    if wbits > zlib.MAX_WBITS:
+        reader = gzip.GzipFile(fileobj=io.BytesIO(body))
+        try:
+            while total <= most:
+                piece = reader.read(min(most + 1 - total, 1 << 20))
+                if not piece:
+                    break
+                pieces.append(piece)
+                total += len(piece)
+        except (EOFError, OSError) as exc:
+            raise zlib.error(str(exc))
+    else:
+        inflater = zlib.decompressobj(wbits)
+        pieces.append(inflater.decompress(body, most + 1))
+        total = len(pieces[0])
+        if total <= most and not inflater.eof:
+            raise zlib.error("its content ends before its compressed data does")
+    if total > most:
+        raise TooMuch(f"{budget.label} holds a response for {url} whose content "
+                      f"expands more than {bags.MOST_RATIO} times")
+    data = b"".join(pieces)
+    budget.add(len(data))
+    return data
+
+
+def _http_response(block, budget=None, url=""):
     """(status, headers, body) from an HTTP response as a WARC holds it:
-    chunked transfer undone, gzip or deflate content decoded."""
+    chunked transfer undone, gzip or deflate content decoded within the
+    archive's limits (budget, a _Budget)."""
+    budget = budget or _Budget("the archive")
     head, _, body = block.partition(b"\r\n\r\n")
     lines = head.decode("iso-8859-1").split("\r\n")
     parts = lines[0].split(" ", 2)
@@ -453,41 +577,58 @@ def _http_response(block):
         name, _, value = line.partition(":")
         headers[name.strip().lower()] = value.strip()
     if "chunked" in headers.get("transfer-encoding", "").lower():
-        out, rest = b"", body
-        while rest:
-            size_line, _, rest = rest.partition(b"\r\n")
-            size = int(size_line.split(b";")[0].strip() or b"0", 16)
+        # Read by position, not by slicing what's left each time, which
+        # took a body of many small chunks in time its length squared.
+        pieces, at = [], 0
+        while at < len(body):
+            end = body.find(b"\r\n", at)
+            end = len(body) if end < 0 else end
+            size = int(body[at:end].split(b";")[0].strip() or b"0", 16)
             if size == 0:
                 break
-            out, rest = out + rest[:size], rest[size + 2:]
-        body = out
+            pieces.append(body[end + 2:end + 2 + size])
+            at = end + 2 + size + 2
+        body = b"".join(pieces)
     encoding = headers.get("content-encoding", "").lower()
-    if encoding in ("gzip", "x-gzip"):
-        body = gzip.decompress(body)
-    elif encoding == "deflate":
-        try:
-            body = zlib.decompress(body)
-        except zlib.error:
-            body = zlib.decompress(body, -zlib.MAX_WBITS)
-    elif encoding and encoding != "identity":
-        raise ValueError(f"content encoded as {encoding}, which the "
-                         "standard library can't decode")
+    try:
+        if encoding in ("gzip", "x-gzip"):
+            body = _inflate(body, 16 + zlib.MAX_WBITS, budget, url)
+        elif encoding == "deflate":
+            try:
+                body = _inflate(body, zlib.MAX_WBITS, budget, url)
+            except zlib.error:
+                body = _inflate(body, -zlib.MAX_WBITS, budget, url)
+        elif encoding and encoding != "identity":
+            raise ValueError(f"content encoded as {encoding}, which the "
+                             "standard library can't decode")
+    except zlib.error as exc:
+        raise ValueError(f"its {encoding} content can't be read: {exc}")
     return status, headers, body
 
 
-def _warc_streams(path):
-    """Each WARC in path: the file itself, or a WACZ's archive/*.warc*."""
+def _warc_streams(path, budget):
+    """Each WARC in path, as a _Counted stream: the file itself, or a
+    WACZ's archive/*.warc*, read as it's needed, not whole (the zip's own
+    sizes are unpacking.zip_problem's to check)."""
+    label = os.path.basename(path)
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
-            for name in sorted(archive.namelist()):
+            for info in sorted(archive.infolist(), key=lambda info: info.filename):
+                name = info.filename
                 if name.startswith("archive/") and ".warc" in name:
-                    data = archive.read(name)
-                    yield name, (gzip.GzipFile(fileobj=io.BytesIO(data))
-                                 if name.endswith(".gz") else io.BytesIO(data))
+                    with archive.open(info) as member:
+                        called = f"{label}'s {name}"
+                        yield name, (_Counted(gzip.GzipFile(fileobj=member), budget,
+                                              called, info.file_size)
+                                     if name.endswith(".gz")
+                                     else _Counted(member, budget, called))
         return
     with open(path, "rb") as fh:
         head = fh.read(2)
-    yield path, (gzip.open(path) if head == b"\x1f\x8b" else open(path, "rb"))
+    if head == b"\x1f\x8b":
+        yield path, _Counted(gzip.open(path), budget, label, os.path.getsize(path))
+    else:
+        yield path, _Counted(open(path, "rb"), budget, label)
 
 
 def load_warc(paths):
@@ -499,12 +640,14 @@ def load_warc(paths):
     htmls, aliases, seeds, parts, edtech = [], [], [], [], []
     for path in sorted(paths):
         seeds += _recorded_pages(path)
-        for name, stream in _warc_streams(path):
+        budget = _Budget(os.path.basename(path))
+        for name, stream in _warc_streams(path, budget):
             with stream:
                 for headers, block in _warc_records(stream):
                     kind_of_record = headers.get("warc-type")
                     if kind_of_record not in ("response", "revisit"):
                         continue
+                    budget.record()
                     url = headers.get("warc-target-uri", "").strip("<>")
                     if not url.startswith(("http://", "https://")):
                         continue
@@ -514,7 +657,9 @@ def load_warc(paths):
                         # the HTTP headers, and a pointer to the earlier
                         # record in place of the body.
                         try:
-                            status, http, _ = _http_response(block)
+                            status, http, _ = _http_response(block, budget, url)
+                        except TooMuch:
+                            raise
                         except ValueError:
                             continue
                         if 300 <= status < 400 and http.get("location"):
@@ -527,7 +672,9 @@ def load_warc(paths):
                                 aliases.append((url, earlier))
                         continue
                     try:
-                        status, http, body = _http_response(block)
+                        status, http, body = _http_response(block, budget, url)
+                    except TooMuch:
+                        raise
                     except ValueError as exc:
                         site.notes.append((url, "unreadable-response",
                                            str(exc)))

@@ -493,6 +493,118 @@ Two</a></li><li><a href="/book/three.html">Three</a></li></ul></nav>
     ]
 
 
+def case_warc_limits(work):
+    """A web archive held to the limits a zip is held to, counted as its
+    records are read: the WARC's own gzip, a WACZ's, and a response's
+    content no more than bags.MOST_RATIO times what they were compressed
+    to past bags.RATIO_FROM, no more than bags.MOST_BYTES in all or
+    bags.MOST_FILES responses, and no header line past
+    sitesource.LONGEST_LINE. The limits are lowered for the test, the
+    archives being a few kilobytes of plain text."""
+    import gzip as gz
+    import runpy
+    import zipfile
+    import bags
+    import sitesource
+    os.makedirs(work)
+    text = b"<html><head><title>T</title></head><body><h1>T</h1><p>" \
+        + b"plain text " * 6000 + b"</p></body></html>"
+
+    def plain(url, http, body):
+        block = ("HTTP/1.1 " + http + "\r\n\r\n").encode() + body
+        return (f"WARC/1.1\r\nWARC-Type: response\r\nWARC-Target-URI: {url}"
+                f"\r\nContent-Length: {len(block)}\r\n\r\n").encode() + block + b"\r\n\r\n"
+
+    def write(name, data):
+        path = os.path.join(work, name)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    page = SITE + "book/one.html"
+    html = "200 OK\r\nContent-Type: text/html"
+    expands = write("expands.warc.gz", warc_record(page, html, text))
+    wacz = os.path.join(work, "expands.wacz")
+    with zipfile.ZipFile(wacz, "w", zipfile.ZIP_STORED) as z:
+        z.write(expands, "archive/data.warc.gz")
+        z.writestr("datapackage.json", "{}")
+    content = write("content.warc", plain(page, html + "\r\nContent-Encoding: gzip",
+                                          gz.compress(text)))
+    chunks = b"".join(b"1\r\n" + text[i:i + 1] + b"\r\n" for i in range(len(text)))
+    chunked = write("chunked.warc", plain(page, html + "\r\nTransfer-Encoding: chunked",
+                                          chunks + b"0\r\n\r\n"))
+    many = write("many.warc", b"".join(plain(SITE + f"book/{n}.html", html, b"<p>x</p>")
+                                       for n in range(3)))
+    long_line = write("long.warc", b"WARC/1.1\r\nWARC-Type: response\r\nX-Long: "
+                      + b"x" * 400 + b"\r\n\r\n")
+    no_length = write("length.warc", b"WARC/1.1\r\nWARC-Type: response\r\n"
+                      b"Content-Length: -5\r\n\r\n")
+
+    def said(paths):
+        try:
+            sitesource.load(paths)
+        except ValueError as exc:
+            return f"{type(exc).__name__}: {exc}"
+        return "read"
+
+    def unpacked(path, out):
+        saved = sys.argv, sys.stderr, sys.stdout
+        sys.argv = ["unpack-site.py", path, "-o", out, "--part", "book"]
+        try:
+            runpy.run_path(os.path.join(BIN, "unpack-site.py"), run_name="__main__")
+        except SystemExit as exc:
+            return exc.code
+        finally:
+            sys.argv, sys.stderr, sys.stdout = saved
+        return 0
+
+    whole = sitesource.load([chunked])
+    read_whole = [said([path]) for path in (expands, wacz, content)]
+    limits = (bags.MOST_RATIO, bags.RATIO_FROM, bags.MOST_BYTES, bags.MOST_FILES,
+              sitesource.LONGEST_LINE)
+    try:
+        bags.MOST_RATIO, bags.RATIO_FROM = 10, 1024
+        ratio = [said([path]) for path in (expands, wacz, content)]
+        stopped = unpacked(expands, os.path.join(work, "book"))
+        bags.MOST_RATIO, bags.RATIO_FROM = limits[:2]
+        bags.MOST_BYTES = 4096
+        too_big = said([content])
+        bags.MOST_BYTES = limits[2]
+        bags.MOST_FILES = 2
+        too_many = said([many])
+        bags.MOST_FILES = limits[3]
+        sitesource.LONGEST_LINE = 256
+        too_long = said([long_line])
+    finally:
+        (bags.MOST_RATIO, bags.RATIO_FROM, bags.MOST_BYTES, bags.MOST_FILES,
+         sitesource.LONGEST_LINE) = limits
+    odd_length = said([no_length])
+    return [
+        ("within the limits, a gzipped WARC, a WACZ of it, and a response's gzipped content "
+         "are read, and a response of a byte a chunk is read whole",
+         lambda: read_whole == ["read"] * 3
+         and any(text.decode() in page.text for page in whole.pages.values())),
+        ("a WARC whose gzip expands more than the ratio stops the reading, named, and so "
+         "does a WACZ's member and a response's content-encoded body",
+         lambda: ratio[0] == "TooMuch: expands.warc.gz expands more than 10 times"
+         and ratio[1] == "TooMuch: expands.wacz's archive/data.warc.gz expands more than "
+         "10 times"
+         and ratio[2] == f"TooMuch: content.warc holds a response for {page} whose "
+         "content expands more than 10 times"),
+        ("unpack-site.py stops on it as on a zip over the limits, and unpacks nothing",
+         lambda: stopped == "expands.warc.gz expands more than 10 times, more than an "
+         "unpacker takes. Nothing was unpacked."
+         and not os.path.exists(os.path.join(work, "book"))),
+        ("more bytes in all than the limit, or more responses, stop it too",
+         lambda: too_big.startswith("TooMuch: content.warc holds more than ")
+         and too_many == "TooMuch: many.warc holds more than 2 files"),
+        ("a header line past the longest, and a Content-Length that isn't a count, aren't "
+         "a WARC's",
+         lambda: too_long == "ValueError: not a WARC record: a line longer than 256 bytes"
+         and odd_length == "ValueError: not a WARC record: a Content-Length of '-5'"),
+    ]
+
+
 def warc_revisit(url, http, refers=None):
     import gzip as gz
     block = ("HTTP/1.1 " + http + "\r\n\r\n").encode()
@@ -952,6 +1064,7 @@ CASES = [
     ("a browser's saves", case_browser_save),
     ("an MHTML set", case_mhtml),
     ("a WARC and a WACZ", case_warc),
+    ("a WARC held to an unpacker's limits", case_warc_limits),
     ("a browser's archive of a lesson", case_browser_archive),
     ("the parsers", case_parsers),
     ("EdTech Books", case_edtech_books),
