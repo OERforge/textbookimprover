@@ -84,6 +84,7 @@ import pagefooter  # noqa: E402
 import identifiers  # noqa: E402
 import people  # noqa: E402
 import pdfparagraphs  # noqa: E402
+import pdfheadings  # noqa: E402
 import pdfretag  # noqa: E402
 import texreads  # noqa: E402
 from names import safe_stem  # noqa: E402
@@ -1600,6 +1601,8 @@ def repair(path, resolved, blocks):
         repair_tables(path, blocks)
     if resolved["pdf.remove_empty_paragraphs"]:
         remove_empty_paragraphs(path)
+    if pdfheadings.pikepdf is not None:
+        pdfheadings.plain_from(path)
 
 
 def repair_tables(path, blocks):

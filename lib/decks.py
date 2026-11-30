@@ -27,7 +27,7 @@ page is here:
   Pandoc's beamer writer with a template of ours, its LaTeX put right
   where ltx-talk differs from beamer (talkify), LuaLaTeX run until the
   cross-references settle, and the tagged result repaired as a book's PDF
-  is (pdfretag, pdfparagraphs).
+  is (pdfretag, pdfparagraphs, pdfheadings).
 
 Copyright 2026 Robert Szarka
 
@@ -940,8 +940,9 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
     first run leaves a placeholder page) and again while the log asks
     for it or the .aux file changed, up to LATEX_RUNS times (unsettled:
     still asking, or changed, after the last), each run stopped after
-    LATEX_TIMEOUT seconds; then the tables' captions retagged and the
-    empty paragraph elements taken out, as for a book's PDF. title names
+    LATEX_TIMEOUT seconds; then the tables' captions retagged, the
+    empty paragraph elements taken out, and each heading's marked content
+    given as plain MCIDs, as for a book's PDF. title names
     the PDF when the deck has none. keep: a folder the LaTeX is copied
     to. picture_paths: whether picture mode is drawn with pict2e
     (latexbuild.PICTURE_PATHS). code_wrap: how far a block of code too
@@ -966,7 +967,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
     result = {"ok": False, "pages": 0, "log": "", "timeout": False, "unsettled": False,
               "ratio": shape, "ratio_why": why, "level": level, "tag": None, "own_levels": True,
               "linked_marks": True, "block_headings": True, "tidied": None,
-              "talkify": None, "svg_failed": [], "retag": None, "paragraphs": None,
+              "talkify": None, "svg_failed": [], "retag": None, "paragraphs": None, "headings": None,
               "beamer_commands": sorted(set(BEAMER_COMMANDS.findall(
                   raw_text(meta.get("header-includes"))))),
               "pdf": out_pdf}
@@ -1109,6 +1110,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         shutil.rmtree(work, ignore_errors=True)
     import pdfretag
     import pdfparagraphs
+    import pdfheadings
     if pdfretag.pikepdf is not None:
         captioned = captioned_tables(doc.get("blocks", []))
         if repair_captions and captioned:
@@ -1116,6 +1118,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         if remove_empty_paragraphs:
             result["paragraphs"] = pdfparagraphs.remove_from(out_pdf)
         result["tidied"] = tidy(out_pdf)
+        result["headings"] = pdfheadings.plain_from(out_pdf)
     # LuaLaTeX ran in a folder named at random, which its ID takes in.
     if result["ok"]:
         latexbuild.steady_id(out_pdf, env)

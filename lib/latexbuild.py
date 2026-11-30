@@ -2929,8 +2929,8 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
 % this runs while LaTeX builds a page (build/page/reset, in the page's
 % group): a running head's or foot's paragraph is no Span of the text's,
 % and ltx-talk's footer, a paragraph of nothing, opened with a space, an
-% artifact at every foot of a slide whose last paragraph ended in text,
-% which a checker read as a space the slide's text began with. pdfTeX
+% artifact at every foot of a slide whose last paragraph ended in text.
+% pdfTeX
 % stops on \pdffakespace in a DVI ("not allowed in DVI mode"), which LaTeX
 % 2026-11-01's templates call in a heading (a \part's, measured
 % 2026-11-10), so with DVI output, as the document begins, it's nothing.

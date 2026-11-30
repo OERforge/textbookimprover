@@ -5651,6 +5651,34 @@ def word_gaps(path, before, after):
     return gaps
 
 
+def heading_references(path):
+    """(plain, referenced): how many heading elements of a PDF give their
+    marked content as integer MCIDs with their page as /Pg, and how many
+    still give any as a reference dictionary, which YuJa Panorama read as
+    an empty heading (lib/pdfheadings.py)."""
+    import pdfheadings
+    import pdfparagraphs
+    pikepdf = pdftext.pikepdf
+    plain = referenced = 0
+    with pikepdf.open(path) as pdf:
+        root = pdf.Root.StructTreeRoot
+        resolve = pdfparagraphs.make_role_resolver(root)
+        stack = list(pdfparagraphs.kids_of(root))
+        while stack:
+            elem = stack.pop()
+            if not pdfparagraphs.is_struct_elem(elem):
+                continue
+            kids = pdfparagraphs.kids_of(elem)
+            if pdfheadings.is_heading(resolve(str(elem.S))):
+                if any(isinstance(k, pikepdf.Dictionary) and k.get("/Type") == "/MCR"
+                       for k in kids):
+                    referenced += 1
+                elif "/Pg" in elem and any(isinstance(k, int) for k in kids):
+                    plain += 1
+            stack.extend(kids)
+    return plain, referenced
+
+
 def headings_checks(headings_path):
     """The headings book's checks (build_headings): a heading's number and
     its lines apart in the text a screen reader gets, and in the running
@@ -5662,7 +5690,10 @@ def headings_checks(headings_path):
     first = line_holding(headings_path, "Figure 2.1: Short")
     second = line_holding(headings_path, "caption")
     entries = [text for kind, text in found if kind == "/TOCI"]
+    references = heading_references(headings_path)
     return [
+        ("each heading's marked content given as plain MCIDs, its page on the heading",
+         lambda: references[0] > 0 and references[1] == 0),
         ("a numbered chapter's heading reads its number, a space, and its title's lines with "
          "a space between them, as a numbered section's does",
          lambda: ("/chapter", "Chapter 1 One its second line") in found

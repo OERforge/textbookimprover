@@ -2751,8 +2751,7 @@ def artifact_spaces(path):
     """[(page index, baseline, left)] for each space a PDF's pages show in
     an artifact's marked content in a slide's foot, below its footnotes,
     its baseline under 12 points (pdftext.glyph_boxes): ltx-talk's footer
-    had one where the slide's last paragraph ended in text, which a
-    checker read as a space the slide's text began with. A step's
+    had one where the slide's last paragraph ended in text. A step's
     repeated text is an artifact higher up, its spaces with it."""
     if not os.path.exists(path):
         return []
@@ -2764,6 +2763,45 @@ def artifact_spaces(path):
         elif box[4].isspace() and box[1] < 12:
             found.append((box[0], box[1], round(box[2], 2)))
     return found
+
+
+def heading_references(path):
+    """(plain, referenced): how many heading elements of a PDF give their
+    marked content as integer MCIDs with their page as /Pg, and the names
+    of those still giving any as a reference dictionary (pdfheadings),
+    which YuJa Panorama read as an empty heading."""
+    import pdfheadings
+    import pdfparagraphs
+    if not os.path.exists(path):
+        return 0, ["missing"]
+    plain, referenced = 0, []
+    with pikepdf.open(path) as pdf:
+        root = pdf.Root.StructTreeRoot
+        resolve = pdfparagraphs.make_role_resolver(root)
+        stack = list(pdfparagraphs.kids_of(root))
+        while stack:
+            elem = stack.pop()
+            if not pdfparagraphs.is_struct_elem(elem):
+                continue
+            kids = pdfparagraphs.kids_of(elem)
+            if pdfheadings.is_heading(resolve(str(elem.S))):
+                if any(isinstance(k, pikepdf.Dictionary) and k.get("/Type") == "/MCR"
+                       for k in kids):
+                    referenced.append(str(elem.S))
+                elif "/Pg" in elem and any(isinstance(k, int) for k in kids):
+                    plain += 1
+            stack.extend(kids)
+    return plain, referenced
+
+
+def plain_headings(paths):
+    """Whether every PDF of paths has headings and gives each its marked
+    content as plain MCIDs (heading_references), naming any that don't."""
+    found = {os.path.basename(p): heading_references(p) for p in paths}
+    wrong = {name: got for name, got in found.items() if not got[0] or got[1]}
+    if wrong:
+        raise AssertionError(repr(wrong))
+    return True
 
 
 def no_artifact_spaces(paths):
@@ -2848,6 +2886,8 @@ def case_pdf(work):
          and "Wrote 14 PDF(s)" in out and "still changing" not in out),
         ("no space shown in a slide's foot",
          lambda: no_artifact_spaces(built())),
+        ("each heading's marked content given as plain MCIDs, its page on the heading",
+         lambda: plain_headings(built())),
         ("a slide's title is an H1, or an H2 in a section, and a section's an H1",
          lambda: levels(flat) == [1, 1, 1, 1] and levels(sectioned) == [1, 2, 2, 1, 2]),
         ("a slide before the first section is an H1, as a section is, and bookmarked"
