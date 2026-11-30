@@ -593,6 +593,16 @@ def refuse_active_target(target, folder):
     run, recorded (note_active), the folder not put in place."""
     import activecontent
     rows = activecontent.check_folder(folder) + activecontent.check_office(folder)
+    # A notice (a PDF/A-4f note in plain text the list doesn't know) is
+    # kept and said, and stops nothing.
+    notices = [row for row in rows if row[2] in activecontent.NOTICES]
+    rows = [row for row in rows if row[2] not in activecontent.NOTICES]
+    for where, member, what, count, example in notices:
+        shown = where + (f" ({member})" if member else "")
+        note_active(f"{target.name}: {where}" + (f", {member}" if member else ""),
+                    [(what, count, example)])
+        say(f"WARNING: --no-active-content: {what} in {target.name}'s {shown}: "
+            f"{activecontent.done(what)}.")
     if not rows:
         return
     for where, member, what, count, example in rows:
@@ -633,10 +643,14 @@ def strip_active_target(target, folder):
         found.setdefault(what, [0, []])
         found[what][0] += count
         found[what][1].append(where + (f" ({member})" if member else ""))
-    if found:
-        say(f"--strip-active-content: taken out of {len({row[0] for row in taken})} of "
+    gone = {what: entry for what, entry in found.items()
+            if what not in activecontent.NOTICES}
+    if gone:
+        say(f"--strip-active-content: taken out of "
+            f"{len({row[0] for row in taken if row[2] in gone})} of "
             f"{target.name}'s files: "
-            + ", ".join(f"{what} ({count})" for what, (count, _) in found.items()) + ".")
+            + ", ".join(f"{what} ({count})" for what, (count, _) in gone.items()) + ".")
+    if found:
         warn_stripped({what: (count, places) for what, (count, places) in found.items()},
                       f"{target.name}'s")
     if left:
@@ -1378,8 +1392,11 @@ def report_active_content(base, part):
     # the rest, which are copied as they are: a picture of another kind,
     # a deck, an Office file a page links to, and any file in the
     # pass-through folder.
-    stopping = rows if ACTIVE == "refuse" else [
-        row for row in rows
+    # A notice stops nothing: each target's copy says it (refuse_active_target,
+    # strip_active_target).
+    rows_stopping = [row for row in rows if row[2] not in activecontent.NOTICES]
+    stopping = rows_stopping if ACTIVE == "refuse" else [
+        row for row in rows_stopping
         if not ((row[0].lower().endswith(SOURCE_EXTENSIONS)
                  or activecontent.strippable(os.path.join(top, row[0])))
                 and not (PASSTHROUGH and f"/{PASSTHROUGH}/" in "/" + row[0]))] \
@@ -1422,7 +1439,8 @@ def note_active(where, rows, stopped=False):
     import activecontent
     for what, count, example in rows:
         ACTIVE_OUTCOME.append((where, what, count, example,
-                               "stopped the run" if stopped or ACTIVE == "refuse"
+                               "stopped the run" if stopped or (
+                                   ACTIVE == "refuse" and what not in activecontent.NOTICES)
                                else activecontent.done(what)))
     record_active()
 

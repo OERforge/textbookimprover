@@ -283,7 +283,15 @@ def pdf(path, local_links=False):
             if "/EmbeddedFiles" in names:
                 formulas = _formula_files(doc)
                 entries, whole = _name_entries(names.EmbeddedFiles)
-                gone = [spec for _, spec in entries if not _kept_file(spec, formulas)]
+                claims = _claims_pdfa4f(root)
+                gone = []
+                for key, spec in entries:
+                    if _kept_file(spec, formulas):
+                        continue
+                    if claims and _is_plain_note(key, spec):
+                        found.add(PDFA4F_KEPT, PDFA4F_NAME)
+                    else:
+                        gone.append(spec)
                 if not whole or gone:
                     found.add("attached files", "in the name tree")
                 counted.update(spec.objgen for spec in gone
@@ -478,6 +486,14 @@ PDFA4F_NOTE = (b"The document was declared to be of type PDF/A-4f but hasn't any
 PDFA4F_NAME = "pdf-A4f.txt"
 PDFA4F_KEY = "pdf-A4f"
 PDFA4F_DESC = "note about PDF/A-4F"
+# A note of that shape whose words the list doesn't have, plain text in
+# a PDF that declares PDF/A-4f (_is_plain_note), is kept by both options
+# and named as a notice, never counted as an attached file: what each
+# says of it, and neither stops for it.
+PDFA4F_KEPT = "a PDF/A-4f note in words the list doesn't have"
+NOTICES = (PDFA4F_KEPT,)
+# The most of such a note that's read: LaTeX's is 115 bytes.
+NOTE_LIMIT = 4096
 PDFA_PART = re.compile(r"<pdfaid:part>\s*4\s*</pdfaid:part>|\bpdfaid:part\s*=\s*[\"']4[\"']")
 PDFA_F = re.compile(r"<pdfaid:conformance>\s*[fF]\s*</pdfaid:conformance>"
                     r"|\bpdfaid:conformance\s*=\s*[\"'][fF][\"']")
@@ -497,6 +513,34 @@ def _claims_pdfa4f(root):
     except Exception:
         return False
     return bool(PDFA_PART.search(packet) and PDFA_F.search(packet))
+
+
+def _is_plain_note(key, spec):
+    """Whether a name tree's entry is a PDF/A-4f note in plain text: the
+    key pdf-A4f, a file spec named pdf-A4f.txt alone, AFRelationship
+    Unspecified, one embedded file of type text/plain, under NOTE_LIMIT,
+    that reads as UTF-8 text with no control character but a line's end
+    or a tab, no < or >, and nothing the markup check finds. Whether the
+    PDF declares PDF/A-4f is its caller's to ask (_claims_pdfa4f)."""
+    import pikepdf
+    if not isinstance(key, pikepdf.String) or bytes(key) != PDFA4F_KEY.encode():
+        return False
+    found = _spec_files(spec, NOTE_LIMIT)
+    if found is None or str(spec.get("/AFRelationship", "")) != "/Unspecified":
+        return False
+    names, streams = found
+    if any(name != PDFA4F_NAME for name in names) or not streams:
+        return False
+    for kind, data in streams:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+        if kind != "/text/plain" or not text.strip() or "<" in text or ">" in text \
+                or any(ord(c) < 32 and c not in "\n\r\t" or 127 <= ord(c) < 160
+                       for c in text) or markup_bytes(data):
+            return False
+    return True
 
 
 def _note_date(specs):
@@ -1036,6 +1080,9 @@ DONE = {
     "attached files": "the files attached to the PDF taken out",
     "a PDF/A-4f note": "TextbookImprover's own note attached in the place of the files "
                        "taken out, since a PDF that declares PDF/A-4f holds at least one",
+    PDFA4F_KEPT: "kept as it is: plain text in a PDF that declares PDF/A-4f, which holds "
+                 "at least one attached file; a new release of LaTeX may have changed its "
+                 "words (util/known-attachments.py adds them to the list)",
     "a form": "the form taken out, its fields' looks kept: they can't be filled in or sent",
     "actions on a page, a field, or an annotation": "taken out: nothing happens as a page "
                                                     "opens or a field or a link is used",
@@ -1364,14 +1411,22 @@ def strip_pdf_bytes(data):
                 # be read whole taken out whole.
                 formulas = _formula_files(doc)
                 entries, whole = _name_entries(names.EmbeddedFiles)
+                claims = _claims_pdfa4f(root)
+                notes = [(key, spec) for key, spec in entries
+                         if claims and not _kept_file(spec, formulas)
+                         and _is_plain_note(key, spec)] if whole else []
+                for _ in notes:
+                    found.add(PDFA4F_KEPT, PDFA4F_NAME)
                 kept = [(key, spec) for key, spec in entries if _kept_file(spec, formulas)] \
-                    if whole else []
+                    + notes if whole else []
+                noted = {spec.objgen for _, spec in notes}
                 counted.update(spec.objgen for _, spec in entries
                                if isinstance(spec, pikepdf.Object) and spec.is_indirect
-                               and not _kept_file(spec, formulas))
+                               and not _kept_file(spec, formulas)
+                               and spec.objgen not in noted)
                 if len(kept) != len(entries) or not whole:
                     found.add("attached files", "in the name tree")
-                    if not kept and _claims_pdfa4f(root):
+                    if not kept and claims:
                         # PDF/A-4f asks for at least one: the note, as
                         # LaTeX gives a document with nothing attached.
                         kept = [_pdfa4f_note(doc, _note_date(
@@ -1444,8 +1499,9 @@ def strip_pdf_bytes(data):
                                 if isinstance(child, (pikepdf.Dictionary, pikepdf.Array))
                                 and not child.is_indirect]
         rows = [(what, count, example) for _, what, count, example in found.rows()]
-        if not rows:
-            return data, [], None
+        if all(what in NOTICES for what, _, _ in rows):
+            # Nothing taken out, so nothing written again.
+            return data, rows, None
         out = io.BytesIO()
         doc.save(out, deterministic_id=True)
     return out.getvalue(), rows, None
@@ -1563,11 +1619,12 @@ def _strip_bytes(name, data, kind=None):
     if why:
         # Left as it is: what holds nothing that can run needn't stop the run.
         try:
-            holds = _left_in(name, data, kind)
+            holds = [row for row in _left_in(name, data, kind) if row[0] not in NOTICES]
         except Exception:
             holds = True
         return data, rows, why if holds else None
-    left = _left_in(name, new, kind) if rows else []
+    left = [row for row in _left_in(name, new, kind) if row[0] not in NOTICES] \
+        if rows else []
     if left:
         return data, rows, "still holds " + ", ".join(w for w, _, _ in left[:4])
     return new, rows, None

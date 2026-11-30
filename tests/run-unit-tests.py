@@ -17038,14 +17038,16 @@ def check_known_attachments():
 
 
 def check_pdfa4f_note():
-    """lib/activecontent.py's strip of a PDF that declares PDF/A-4f,
-    which holds at least one attached file: where it takes out every
-    file the name tree listed (a note in another LaTeX's words), it puts
-    TextbookImprover's own note there, as LaTeX gives a document with
-    nothing attached, says so, and the result holds nothing the check
-    counts; a PDF that doesn't declare PDF/A-4f, or one left with a file
-    in its name tree, gets none; and the declaration is read in either of
-    XMP's forms."""
+    """lib/activecontent.py on a PDF that declares PDF/A-4f, which holds
+    at least one attached file. A note in plain text whose words the list
+    doesn't have (another LaTeX's) is a notice to both the check and the
+    strip, never an attached file, and is kept. Where the strip takes out
+    every file the name tree listed (a file of the note's name holding
+    markup), it puts TextbookImprover's own note there, as LaTeX gives a
+    document with nothing attached, says so, and the result holds nothing
+    the check counts; a PDF that doesn't declare PDF/A-4f, or one left
+    with a file in its name tree, gets none; and the declaration is read
+    in either of XMP's forms."""
     import io
     import activecontent
     import pikepdf
@@ -17089,19 +17091,32 @@ def check_pdfa4f_note():
             entries, _ = activecontent._name_entries(names.EmbeddedFiles)
             return [(str(spec.UF), spec.EF.F.read_bytes(), str(spec.get("/Desc")),
                      str(spec.EF.F.Params.ModDate)) for _, spec in entries]
-    other = [("pdf-A4f.txt", b"A note in a newer LaTeX's words.")]
+    other = [("pdf-A4f.txt", b"<b onclick='x()'>A note</b>")]
+    plain = [("pdf-A4f.txt", b"A note in a newer LaTeX's words.")]
     results = {}
     for label, claim, files in (("elements", "elements", other),
                                 ("attributes", "attributes", other),
                                 ("unclaimed", None, other),
                                 ("kept", "elements", other + [
-                                    ("pdf-A4f.txt", activecontent.PDFA4F_NOTE)])):
+                                    ("pdf-A4f.txt", activecontent.PDFA4F_NOTE)]),
+                                ("plain", "elements", plain),
+                                ("plain unclaimed", None, plain)):
         data = made(claim, files)
         stripped, rows, _ = activecontent.strip_pdf_bytes(data)
         results[label] = (rows, listed(stripped),
                           [row[1:] for row in activecontent.pdf(io.BytesIO(stripped))])
     note = [("pdf-A4f.txt", activecontent.PDFA4F_NOTE, "note about PDF/A-4F", "D:20261130")]
+    with_data = made("elements", plain)
+    notice = [(activecontent.PDFA4F_KEPT, 1, "pdf-A4f.txt")]
     return [
+        ("a note in plain text the list doesn't know is a notice to the check and the strip, "
+         "kept, the PDF not written again; without the PDF/A-4f declaration it's an attached "
+         "file",
+         lambda: results["plain"][0] == notice and results["plain"][2] == notice
+         and [entry[1] for entry in results["plain"][1]] == [plain[0][1]]
+         and activecontent.strip_pdf_bytes(with_data)[0] is with_data
+         and results["plain unclaimed"][0] == [("attached files", 1, "in the name tree")]
+         or fail(repr((results["plain"], results["plain unclaimed"])))),
         ("a PDF that declares PDF/A-4f, its only file taken out, gets TextbookImprover's "
          "note, its date the file's, and the strip says so; the check then counts nothing",
          lambda: all(results[label][0] == [("attached files", 1, "in the name tree"),

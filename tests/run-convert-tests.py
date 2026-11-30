@@ -16237,6 +16237,115 @@ def case_own_files(work):
     ]
 
 
+def case_pdfa4f_notes(work):
+    """A part's own PDF that declares PDF/A-4f and holds a note in the
+    name tree, through an html target. A note in plain text whose words
+    the list doesn't have (a new LaTeX's) is kept by both options and
+    warned of, the copy keeping it (its metadata's strip aside), with a
+    row in the outcome report; a file of the note's name holding markup stops
+    --no-active-content, and --strip-active-content takes it out and
+    puts TextbookImprover's own note in its place, so the copy still
+    holds the attached file PDF/A-4f asks for."""
+    import csv
+    import io
+    try:
+        import pikepdf
+    except ImportError:
+        print("  skip  no pikepdf; a PDF/A-4f note isn't checked")
+        return []
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import activecontent
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    packet = ('<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta '
+              'xmlns:x="adobe:ns:meta/"><rdf:RDF '
+              'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description '
+              'rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">'
+              '<pdfaid:part>4</pdfaid:part><pdfaid:conformance>F</pdfaid:conformance>'
+              '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
+
+    def note_pdf(name, body):
+        doc = pikepdf.new()
+        doc.add_blank_page()
+        doc.Root.Metadata = doc.make_indirect(pikepdf.Stream(doc, packet.encode()))
+        stream = pikepdf.Stream(doc, body)
+        stream.Type = pikepdf.Name.EmbeddedFile
+        stream.Subtype = pikepdf.Name("/text/plain")
+        spec = doc.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.Filespec, F=pikepdf.String("pdf-A4f.txt"),
+            UF=pikepdf.String("pdf-A4f.txt"), Desc=pikepdf.String("note about PDF/A-4F"),
+            AFRelationship=pikepdf.Name.Unspecified, EF=pikepdf.Dictionary(F=stream)))
+        doc.Root.Names = pikepdf.Dictionary(EmbeddedFiles=pikepdf.Dictionary(
+            Names=pikepdf.Array([pikepdf.String("pdf-A4f"), spec])))
+        doc.save(os.path.join(sources, name))
+    plain = (b"The document was declared to be of type PDF/A-4f but has no attachments, "
+             b"so a later LaTeX added this file.")
+    note_pdf("plain.pdf", plain)
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nThe [handout](plain.pdf).\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: A Book\n  language: en\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+
+    def outcome():
+        path = os.path.join(work, "output", "reports", "book", "active-content-outcome.csv")
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            return [(row["What"], row["Outcome"][:12]) for row in csv.DictReader(fh)]
+
+    def copy():
+        path = os.path.join(work, "output", "html", "plain.pdf")
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as fh:
+            return fh.read()
+
+    def notes(data):
+        with pikepdf.open(io.BytesIO(data)) as doc:
+            entries, _ = activecontent._name_entries(doc.Root.Names.EmbeddedFiles)
+            return [spec.EF.F.read_bytes() for _, spec in entries]
+    refused = run("--no-active-content")
+    refused_outcome, refused_copy = outcome(), copy()
+    stripped = run("--strip-active-content", "--rebuild")
+    stripped_outcome, stripped_copy = outcome(), copy()
+    note_pdf("plain.pdf", b"<script>alert(1)</script>")
+    marked_refused = run("--no-active-content", "--rebuild")
+    marked = run("--strip-active-content", "--rebuild")
+    marked_copy = copy()
+    kept = "a PDF/A-4f note in words the list doesn't have"
+    return [
+        ("a note in plain text the list doesn't know: --no-active-content builds, warns, "
+         "and the copy keeps it, with a row in the outcome report",
+         lambda: refused.returncode == 0
+         and f"WARNING: --no-active-content: {kept}" in refused.stdout + refused.stderr
+         and refused_copy is not None and notes(refused_copy) == [plain] and refused_outcome == [(kept, "kept as it i")]
+         or fail(refused.stdout[-1500:] + refused.stderr[-1500:] + repr(refused_outcome))),
+        ("and --strip-active-content keeps it the same way, saying so",
+         lambda: stripped.returncode == 0
+         and f"WARNING: --strip-active-content: {kept} (1)" in stripped.stdout + stripped.stderr
+         and "taken out of" not in stripped.stdout + stripped.stderr
+         and stripped_copy is not None and notes(stripped_copy) == [plain] and stripped_outcome == [(kept, "kept as it i")]
+         or fail(stripped.stdout[-1500:] + stripped.stderr[-1500:] + repr(stripped_outcome))),
+        ("a file of the note's name holding markup stops --no-active-content",
+         lambda: marked_refused.returncode != 0
+         and "attached files" in marked_refused.stdout + marked_refused.stderr
+         or fail(marked_refused.stdout[-1500:] + marked_refused.stderr[-1500:])),
+        ("and --strip-active-content takes it out, putting TextbookImprover's note in its "
+         "place, and says so",
+         lambda: marked.returncode == 0 and marked_copy is not None
+         and notes(marked_copy) == [activecontent.PDFA4F_NOTE]
+         and "WARNING: --strip-active-content: a PDF/A-4f note (1)"
+         in marked.stdout + marked.stderr
+         or fail(marked.stdout[-1500:] + marked.stderr[-1500:])),
+    ]
+
+
 CASES = [
     ("a bare directory", case_bare),
     ("names that would write outside the book", case_names),
@@ -16277,6 +16386,7 @@ CASES = [
     ("what the run builds that can run, refused or stripped", case_active_content_built),
     ("raw blocks and linked markup past a page's HTML, refused or stripped",
      case_active_content_kinds),
+    ("a PDF/A-4f note a part's PDF holds, kept or replaced", case_pdfa4f_notes),
     ("a license page by page", case_page_licenses),
     ("a colophon, the book's credits and how a copy was made", case_colophon),
     ("a title page and a verso", case_title_page_and_verso),
