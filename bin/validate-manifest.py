@@ -216,7 +216,7 @@ def main():
     # build-cartridge.py, which imports this, has its own.
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
     import projectpaths
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Validate an IMS Common Cartridge 1.1 manifest.")
     parser.add_argument("manifest", nargs="?", default="imsmanifest.xml")

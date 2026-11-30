@@ -600,17 +600,30 @@ NAMED_FROM = "TEXTBOOKIMPROVER_NAMED_FROM"
 
 
 # A control character a message would carry: every one but a tab and a
-# line break, DEL, and the C1 range, which some terminals act on too.
-_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# line break, DEL, and the C1 range, which some terminals act on too; the
+# bidirectional embeddings, overrides, and isolates, which reorder the
+# text after them on a screen; the line and paragraph separators; and the
+# surrogates Python reads a file name's undecodable bytes as, which a
+# stream would write back as those bytes (0x9b is C1's control sequence
+# introducer) or stop on.
+_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069"
+                       "\ud800-\udfff]")
+
+
+def _escape(match):
+    code = ord(match.group())
+    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
 
 
 def shown(text):
     """text as a message shows it: each control character but a tab and a
-    line break written as its escape (an escape character as \\x1b), so
-    that a file's name, a page's words, or a program's output can't move
-    the cursor, color the screen, set a terminal's title, or reach a
-    terminal that lets a sequence fill the clipboard."""
-    return _CONTROLS.sub(lambda match: f"\\x{ord(match.group()):02x}", text)
+    line break written as its escape (an escape character as \\x1b, a
+    right-to-left override as \\u202e, a file name's undecodable byte 0x9b
+    as \\udc9b), so that a file's name, a page's words, or a program's
+    output can't move the cursor, color the screen, set a terminal's
+    title, reach a terminal that lets a sequence fill the clipboard, or
+    show its letters in another order than they're in."""
+    return _CONTROLS.sub(_escape, text)
 
 
 class _Messages:

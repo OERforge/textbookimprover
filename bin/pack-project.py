@@ -61,7 +61,7 @@ import projectpaths  # noqa: E402
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Pack a project as a project archive (.tiproj): a BagIt bag holding the "
                     "project's files, its manifest, and an RO-Crate.")

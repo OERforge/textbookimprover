@@ -320,7 +320,7 @@ def audit_pages(files, validators, verbose, version, level, best_practice, exper
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("paths", nargs="+")
     parser.add_argument("-o", "--output", help="directory for audit.csv, "

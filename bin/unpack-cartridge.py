@@ -60,7 +60,7 @@ ACTIVITY = {
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Unpack an IMS Common Cartridge into a book's sources.")
     parser.add_argument("cartridge")

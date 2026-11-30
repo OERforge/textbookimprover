@@ -1323,7 +1323,7 @@ def build_day(environ=None):
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Build an IMS Common Cartridge manifest from HTML pages.")
     # Taken to say they're gone: a package's pages and its manifest's

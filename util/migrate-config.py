@@ -137,7 +137,7 @@ def leaf_keys(data, prefix=""):
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Split a v0.1 imsmanifest.yaml into scoped config files.")
     parser.add_argument("-d", "--dir", default=".",

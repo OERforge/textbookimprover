@@ -148,7 +148,7 @@ def compare(read, written, entries):
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Run a conversion under strace and check the inventory of inputs "
                     "against what it read.")

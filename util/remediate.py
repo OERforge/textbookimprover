@@ -44,7 +44,7 @@ DECORATIVE = "[decorative]"
 
 def main(argv=None):
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("files", nargs="+",
                     help="Word files, HTML pages, Markdown files, and PowerPoint decks")

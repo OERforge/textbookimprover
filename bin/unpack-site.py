@@ -85,7 +85,7 @@ def split_titles(titles):
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Unpack pages saved from the web into HTML sources or "
                     "an offline copy, every reference pointing at what is "
@@ -115,7 +115,7 @@ def main():
     backend = hp.require()
 
     for given in args.inputs:
-        # A WACZ is a zip, whose members are read whole.
+        # A WACZ is a zip, whose entries are checked before a member is read.
         problem = zip_problem(given) if os.path.isfile(given) else None
         if problem:
             sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")

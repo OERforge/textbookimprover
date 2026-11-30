@@ -9773,6 +9773,16 @@ def check_not_a_project():
     ]
 
 
+# The tools in util/ that read a project's or a book's files, and so show
+# what they print of them as messages do.
+MESSAGES_SHOWN_UTIL = ("check-inputs.py", "import-files.py", "manifest-to-yaml.py",
+                       "migrate-config.py", "move-to-src.py", "remediate.py",
+                       "round-trip-decks.py", "swap-in-pptx.py", "write-manifest.py")
+# The programs whose standard output is the files they wrote, a line each,
+# which the run that started them reads.
+PATHS_ON_STDOUT = ("build-epub.py", "build-pdf.py", "split-pages.py")
+
+
 def check_named_from_project():
     """projectpaths.name_from_project: a program's messages name a file of
     the project's by its path from the project's folder, a command it
@@ -9804,7 +9814,8 @@ def check_named_from_project():
             "print('to stderr, ' + os.path.join(root, 'src', 'book', 'a.md'), "
             "file=sys.stderr)\n"
             "print('shown: ' + chr(27) + '[7m, ' + chr(0x9b) + ', ' + chr(13) + ', ' + chr(127) "
-            "+ ', a' + chr(9) + 'tab', file=sys.stderr)\n"
+            "+ ', a' + chr(9) + 'tab, ' + chr(0x202e) + chr(0x2066) + chr(0x2028) + ', '"
+            "+ os.fsdecode(b'a\\x9b'), file=sys.stderr)\n"
             "print('+ pandoc ' + os.path.join(root, chr(27) + '[7mone.md'))\n"
             "sys.stdout.flush()\n"
             "subprocess.run([sys.executable, %r, "
@@ -9836,17 +9847,26 @@ def check_named_from_project():
                  "split-pages.py"):
         with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
             users[name] = "projectpaths.name_from_project(" in fh.read()
-    # Every program in bin/ asks for it first thing, before any message.
+    # Every program in bin/, and each tool in util/ that reads a project's
+    # files, asks for it first thing, before any message: on standard
+    # output too, but where that's the files it wrote, which a run reads.
     first = {}
-    for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
-        if not name.endswith(".py"):
-            continue
-        with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
-            text = fh.read()
-        if '__name__ == "__main__"' not in text:
-            continue
-        main = re.search(r"^def main\([^)]*\):\n((?:    [^\n]*\n){1,6})", text, re.M)
-        first[name] = bool(main) and "projectpaths.name_from_project()" in main.group(1)
+    for folder, names in (("bin", sorted(os.listdir(os.path.join(ROOT, "bin")))),
+                          ("util", MESSAGES_SHOWN_UTIL)):
+        for name in names:
+            if not name.endswith(".py"):
+                continue
+            if not os.path.isfile(os.path.join(ROOT, folder, name)):
+                first[folder + "/" + name] = False       # renamed or gone
+                continue
+            with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
+                text = fh.read()
+            if '__name__ == "__main__"' not in text:
+                continue
+            main = re.search(r"^def main\([^)]*\):\n((?:    [^\n]*\n){1,7})", text, re.M)
+            asked = "projectpaths.name_from_project()" if name in PATHS_ON_STDOUT \
+                else "projectpaths.name_from_project(stdout=True)"
+            first[folder + "/" + name] = bool(main) and asked in main.group(1)
     with open(os.path.join(ROOT, "lib", "unpacking.py"), encoding="utf-8") as fh:
         users["unpacking.py"] = "projectpaths.name_from_project(" in fh.read()
     shutil.rmtree(work, ignore_errors=True)
@@ -9876,17 +9896,22 @@ def check_named_from_project():
         ("the run, the builders, and the tools a run starts each ask for it",
          lambda: all(users.values())),
         ("a control character in a message is shown as its escape: the escape character, "
-         "one of the C1 range, a carriage return, and DEL, a tab kept",
+         "one of the C1 range, a carriage return, and DEL, a tab kept; a right-to-left "
+         "override, an isolate, a line separator, and a file name's undecodable byte",
          lambda: ran.stderr.splitlines()[1:2]
-         == ["shown: \\x1b[7m, \\x9b, \\x0d, \\x7f, a\ttab"]),
+         == ["shown: \\x1b[7m, \\x9b, \\x0d, \\x7f, a\ttab, \\u202e\\u2066\\u2028, a\\udc9b"]
+         or fail(repr(ran.stderr.splitlines()[1:2]))),
         ("and in a command the run echoes, its path kept",
          lambda: lines[4] == "+ pandoc " + os.path.join(project, "\\x1b[7mone.md")),
         ("with no folder given or told, messages are shown so, and standard output the run "
          "may read keeps its bytes",
          lambda: plain.stderr == "plain says: \\x1b[7m\n"
          and plain.stdout == "plain: \x1b[7m\n"),
-        ("every program in bin/ asks for it before anything else",
-         lambda: len(first) >= 18 and all(first.values())),
+        ("every program in bin/, and each tool in util/ that reads a project's files, asks "
+         "for it before anything else, for standard output too but in split-pages.py, "
+         "build-epub.py, and build-pdf.py, whose standard output is the files they wrote",
+         lambda: len(first) >= 27 and all(first.values())
+         or fail(str(sorted(name for name, ok in first.items() if not ok)))),
     ]
 
 

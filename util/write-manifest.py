@@ -43,7 +43,7 @@ import projectpaths  # noqa: E402
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Write a project's manifest, ti-archive.yaml, recording its inputs "
                     "under its identifier and version.")

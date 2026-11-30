@@ -9341,7 +9341,7 @@ def write_bare_links(rows_file, report, sidecar):
 def main():
     global TRACE, DECK_RUN, PPTX_RUN, DECK_MATH, MATH_KEEP_PAGES
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Convert the .docx files here, one output per target.",
         epilog="Anything else is passed to build-cartridge.py: --zip, "

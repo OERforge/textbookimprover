@@ -99,7 +99,7 @@ import wcag  # noqa: E402
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Check the pages, EPUBs, PDFs, and PowerPoint files a run wrote.")
     parser.add_argument("pages", nargs="*", help="HTML pages to check")

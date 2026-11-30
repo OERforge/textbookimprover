@@ -230,7 +230,7 @@ def tree_from_front_matter(pages):
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.name_from_project()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Turn a Jekyll site's Markdown source into a book "
                     "directory: flat pages, relative paths, contents from "
