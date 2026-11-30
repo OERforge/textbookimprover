@@ -16662,10 +16662,12 @@ def check_active_built():
     LaTeX's tagging attaches it through a structure element's /AF and the
     name tree, neither counted nor taken out, a file attached beside it
     counted and taken out with the MathML kept, and one that's MathML in
-    name alone counted; a link to another PDF as the tagging writes it, a
+    name alone, or in name and type but a page or MathML holding a
+    script's address, counted; a link to another PDF as the tagging writes it, a
     file spec, kept as its address, one to a full path, to a URL's file
     system, and a launch action not; pdf(local_links=True) counting the
-    rest and not it; and check_folder, for --no-active-content, finding
+    rest and not it, and check, for a part's own PDF, the same; and
+    check_folder, for --no-active-content, finding
     a PDF's actions, an SVG's script, and an SVG's in a Word file, a
     PowerPoint file, and an EPUB, not a plain one's, one that can't be
     read said, and no link followed; and strip_file stripping a
@@ -16676,7 +16678,9 @@ def check_active_built():
     import pikepdf
     work = scratch("active-built-")
 
-    def attach(doc, name, subtype, body=b"<math/>"):
+    mathml = b'<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>'
+
+    def attach(doc, name, subtype, body=mathml):
         stream = pikepdf.Stream(doc, body)
         stream.Type = pikepdf.Name.EmbeddedFile
         stream.Subtype = pikepdf.Name(subtype)
@@ -16684,10 +16688,10 @@ def check_active_built():
             Type=pikepdf.Name.Filespec, F=pikepdf.String(name), UF=pikepdf.String(name),
             AFRelationship=pikepdf.Name.Supplement, EF=pikepdf.Dictionary(F=stream)))
 
-    def tagged(extra=None, name="mathml-1.xml"):
+    def tagged(extra=None, name="mathml-1.xml", body=mathml):
         doc = pikepdf.new()
         doc.add_blank_page()
-        spec = attach(doc, name, "/application/mathml+xml")
+        spec = attach(doc, name, "/application/mathml+xml", body)
         formula = doc.make_indirect(pikepdf.Dictionary(
             Type=pikepdf.Name.StructElem, S=pikepdf.Name.Formula, AF=pikepdf.Array([spec])))
         doc.Root.StructTreeRoot = doc.make_indirect(pikepdf.Dictionary(
@@ -16702,6 +16706,10 @@ def check_active_built():
         doc.save(out)
         return out.getvalue()
     formula, mixed, spoof = tagged(), tagged("tool.exe"), tagged(name="run.exe")
+    page = tagged(body=b'<html xmlns="http://www.w3.org/1999/xhtml"><script>x()</script>'
+                       b'<math xmlns="http://www.w3.org/1998/Math/MathML"/></html>')
+    scripted = tagged(body=b'<math xmlns="http://www.w3.org/1998/Math/MathML">'
+                           b'<mi href="javascript:x()">x</mi></math>')
     new_mixed, mixed_rows, _ = activecontent.strip_pdf_bytes(mixed)
     with pikepdf.open(io.BytesIO(new_mixed)) as done:
         tree = done.Root.get("/Names", {}).get("/EmbeddedFiles", {})
@@ -16774,10 +16782,12 @@ def check_active_built():
              io.BytesIO(mixed)) and mixed_rows == [("attached files", 1, "in the name tree")]
          and kept == ["l3ef0001"] and still and activecontent.pdf(io.BytesIO(new_mixed)) == []
          or fail(repr((mixed_rows, kept, still)))),
-        ("a file that's MathML in its type alone, named run.exe, is counted",
-         lambda: ("", "attached files", 1, "in the name tree")
-         in activecontent.pdf(io.BytesIO(spoof)) or fail(repr(activecontent.pdf(
-             io.BytesIO(spoof))))),
+        ("a file that's MathML in its type alone, named run.exe, is counted, and so is one "
+         "named and typed as MathML that's a page with a script, or MathML with a script's "
+         "address",
+         lambda: all(("", "attached files", 1, "in the name tree")
+                     in activecontent.pdf(io.BytesIO(each)) for each in (spoof, page, scripted))
+         or fail(repr([activecontent.pdf(io.BytesIO(e)) for e in (spoof, page, scripted)]))),
         ("a link to another PDF as the tagging writes it is kept as its address; a full "
          "path's, a URL file system's, and a launch go",
          lambda: addresses == [("/URI", "handout.pdf"), ("", ""), ("", ""), ("", "")]
@@ -16789,6 +16799,10 @@ def check_active_built():
          == [("", "GoToR actions", 2, ""), ("", "Launch actions", 1, "")]
          and ("", "GoToR actions", 3, "") in activecontent.pdf(io.BytesIO(link_bytes))
          or fail(repr(activecontent.pdf(io.BytesIO(link_bytes), local_links=True)))),
+        ("and so does check, for a part's own PDF",
+         lambda: sorted(activecontent.check(os.path.join(folder, "book.pdf")))
+         == [("", "GoToR actions", 2, ""), ("", "Launch actions", 1, "")]
+         or fail(repr(activecontent.check(os.path.join(folder, "book.pdf"))))),
         ("check_folder finds a PDF's actions, an SVG's script, and one in a PowerPoint "
          "file and an EPUB, says one it can't read, and follows no link",
          lambda: sorted(found) == [
@@ -16808,6 +16822,151 @@ def check_active_built():
                  if name != "ppt/media/image1.svg")
          and taken == [("ppt/media/image1.svg", "scripts", 1, "written inline")] and not left
          or fail(repr((after, taken, left)))),
+    ]
+
+def check_active_formats():
+    """lib/activecontent.py on raw blocks of every format Pandoc's HTML,
+    EPUB, slide-show, Word, and PowerPoint writers write as they are, and
+    on markup by what it is: a script in a raw block of each of the 13
+    HTML formats found and taken out, a raw LaTeX block left; raw Office
+    markup holding a DDE field split across runs found and taken out
+    whole, a page break's left; a PowerPoint action that starts a
+    program found in a deck, a jump to a slide not; check_office finding
+    a Word file's field; markup_kind by name and first bytes; check
+    finding scripts in .xht, .shtml (one beginning with words), .xml, a
+    gzipped SVG, and a page under a name nothing knows, and naming a web
+    archive; and strip_file
+    taking them out of each, the rest as it was, a web archive left."""
+    import gzip
+    import zipfile
+    import activecontent
+    work = scratch("active-formats-")
+    script = "<script>console.log('x')</script>"
+    formats = ["html", "html4", "html5", "xhtml", "s5", "slidy", "slideous", "dzslides",
+               "revealjs", "epub", "epub2", "EPUB3", "chunkedhtml"]
+    split_dde = ('<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>'
+                 ' DD</w:instrText></w:r><w:r><w:instrText>E&#x41;UTO c:\\x.exe </w:instrText>'
+                 '</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>')
+    page_break = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+    doc = {"pandoc-api-version": [1, 23], "meta": {}, "blocks": [
+        {"t": "RawBlock", "c": [f, script]} for f in formats] + [
+        {"t": "Para", "c": [{"t": "RawInline", "c": ["slidy", script]},
+                            {"t": "Str", "c": "kept"}]},
+        {"t": "RawBlock", "c": ["latex", "\\textbf{x}"]},
+        {"t": "RawBlock", "c": ["openxml", split_dde]},
+        {"t": "RawBlock", "c": ["openxml", page_break]}]}
+    rows = activecontent.page_rows(doc)
+    stripped, taken = activecontent.strip_page(doc)
+    kinds = {r[0]: r[1] for r in rows}
+    left = [b for b in stripped["blocks"] if b["t"] == "RawBlock"]
+
+    deck = os.path.join(work, "deck.pptx")
+    with zipfile.ZipFile(deck, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("ppt/slides/slide1.xml", '<p:sld><a:hlinkClick r:id="rId2" '
+                   'action="ppaction://program"/></p:sld>')
+    jump = os.path.join(work, "jump.pptx")
+    with zipfile.ZipFile(jump, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("ppt/slides/slide1.xml", '<p:sld><a:hlinkClick r:id="" '
+                   'action="ppaction://hlinkshowjump?jump=nextslide"/></p:sld>')
+    office = os.path.join(work, "office")
+    os.makedirs(office)
+    with zipfile.ZipFile(os.path.join(office, "book.docx"), "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", "<w:document><w:body>" + split_dde
+                   + "</w:body></w:document>")
+
+    files = os.path.join(work, "files")
+    os.makedirs(files)
+    page = '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + script + "<p>w</p></body></html>"
+    svg = '<svg xmlns="http://www.w3.org/2000/svg">' + script + '<rect width="1" height="1"/></svg>'
+    # A server serves .shtml as a page whatever it begins with.
+    written = {"a.xht": page, "b.shtml": "Words first. " + script,
+               "c.xml": '<?xml version="1.0"?>' + page,
+               "noname": "<!DOCTYPE html>" + page, "plain.txt": "Words, then <b>.",
+               "e.mht": "MIME-Version: 1.0\nContent-Type: multipart/related; boundary=x\n\n"
+               + page}
+    for name, text in written.items():
+        with open(os.path.join(files, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    with open(os.path.join(files, "d.svgz"), "wb") as fh:
+        fh.write(gzip.compress(svg.encode(), mtime=0))
+    with open(os.path.join(files, "drawing.gz"), "wb") as fh:
+        fh.write(gzip.compress(svg.encode(), mtime=0))
+    names = sorted(os.listdir(files))
+    kinds_of = {n: activecontent.markup_kind(os.path.join(files, n)) for n in names}
+    checked = {n: [r[1] for r in activecontent.check(os.path.join(files, n))] for n in names}
+    stripped_files = {n: activecontent.strip_file(os.path.join(files, n))
+                      for n in ("a.xht", "b.shtml", "c.xml", "d.svgz", "noname", "e.mht")}
+    after = {n: activecontent.check(os.path.join(files, n))
+             for n in ("a.xht", "b.shtml", "c.xml", "d.svgz", "noname")}
+    with gzip.open(os.path.join(files, "d.svgz")) as fh:
+        svgz = fh.read().decode()
+    return [
+        ("a script in a raw block of each of the 13 HTML formats is found and taken out, "
+         "in any case, and in a raw inline; a raw LaTeX block is left",
+         lambda: kinds.get("scripts") == 14 and [b["c"][0] for b in left] == ["latex", "openxml"]
+         and stripped["blocks"][-3]["c"] == [{"t": "Str", "c": "kept"}]
+         or fail(repr((rows, left)))),
+        ("raw Office markup holding a DDE field split across runs is found and taken out "
+         "whole; a page break's is left",
+         lambda: kinds.get("raw Office markup that fetches or runs") == 1
+         and left[-1]["c"][1] == page_break and activecontent.page_rows(stripped) == []
+         or fail(repr((rows, left)))),
+        ("a PowerPoint action that starts a program is found in a deck, a jump to a slide not",
+         lambda: [r[1] for r in activecontent.ooxml(deck)]
+         == ["actions that start a program or a macro"] and activecontent.ooxml(jump) == []
+         or fail(repr(activecontent.ooxml(deck)))),
+        ("check_office finds a Word file's field split across runs",
+         lambda: [(r[0], r[2]) for r in activecontent.check_office(office)]
+         == [("book.docx", "field DDEAUTO")] or fail(repr(activecontent.check_office(office)))),
+        ("markup_kind by name and first bytes: markup, gzip, a web archive, and plain text "
+         "nothing",
+         lambda: kinds_of == {"a.xht": "markup", "b.shtml": "markup", "c.xml": "markup",
+                              "d.svgz": "gzip", "drawing.gz": "gzip", "e.mht": "unread",
+                              "noname": "markup", "plain.txt": None}
+         or fail(repr(kinds_of))),
+        ("check finds the scripts in each, and names the web archive",
+         lambda: all(checked[n] == ["scripts"] for n in ("a.xht", "b.shtml", "c.xml", "d.svgz",
+                                                          "drawing.gz", "noname"))
+         and checked["e.mht"] == ["a web archive (MHTML), which this check can't read"]
+         and checked["plain.txt"] == [] or fail(repr(checked))),
+        ("strip_file takes them out, the gzipped SVG written again compressed, the rest as "
+         "it was, and leaves the web archive, saying why",
+         lambda: all(after[n] == [] for n in after) and "<rect" in svgz and "<script" not in svgz
+         and stripped_files["e.mht"][1] == [("", "a web archive (MHTML), which this check "
+                                                 "can't read")]
+         and all(stripped_files[n][0] == [("", "scripts", 1, "written inline")]
+                 for n in ("a.xht", "b.shtml", "c.xml", "d.svgz", "noname"))
+         or fail(repr((after, stripped_files)))),
+    ]
+
+
+def check_output_links():
+    """lib/projectpaths.py's outward_link: a link in a project's output/
+    that leads out of the project, which the run's own work there,
+    outside the sandbox, could follow, is named; one that leads to the
+    project's own files isn't."""
+    import projectpaths as paths
+    work = scratch("output-links-")
+    project = os.path.join(work, "project")
+    outside = os.path.join(work, "outside")
+    os.makedirs(outside)
+    os.makedirs(os.path.join(project, "src", "book"))
+    with open(os.path.join(project, "src", "book", "a.md"), "w", encoding="utf-8") as fh:
+        fh.write("# A\n")
+    os.makedirs(os.path.join(project, "output", "work", "parts"))
+    os.symlink(outside, os.path.join(project, "output", "work", "parts", "away"))
+    away = paths.outward_link(project) or ""
+    os.remove(os.path.join(project, "output", "work", "parts", "away"))
+    os.symlink(os.path.join(project, "src", "book"),
+               os.path.join(project, "output", "work", "parts", "home"))
+    home = paths.outward_link(project)
+    return [
+        ("a link in output/ that leads out of the project is named, one into it not",
+         lambda: "output/work/parts/away is a link that leads out of the project" in away
+         and home is None or fail(repr((away, home)))),
     ]
 
 GROUPS = [
@@ -16843,6 +17002,10 @@ GROUPS = [
      check_active_files),
     ("lib/activecontent.py, a built target's formulas, links, and Office files' SVGs",
      check_active_built),
+    ("lib/activecontent.py, raw blocks of every format, and markup by what it is",
+     check_active_formats),
+    ("lib/projectpaths.py, links in output/ the run's own work could follow",
+     check_output_links),
     ("lib/limits.py, what each program a run starts may use", check_limits),
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
     ("lib/projectarchive.py, a project's manifest and the identity check",
@@ -17003,6 +17166,7 @@ GROUPS = [
     ("the workers a run's suites share", check_shared_workers),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
 ]
+
 
 
 def main():

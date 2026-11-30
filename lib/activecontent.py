@@ -8,29 +8,36 @@ person can judge it before the book goes out.
 - **Word, PowerPoint, and Excel files** (zipped XML): macros, Excel 4
   macro sheets, embedded objects and controls, relationships to files or
   addresses outside the file other than plain links (a template fetched
-  as it opens, a frame, a subdocument), and fields that fetch or run
-  (DDE, INCLUDETEXT, INCLUDEPICTURE). A chart's own workbook, which Word
-  and PowerPoint keep among a file's embedded objects, is accepted.
+  as it opens, a frame, a subdocument), fields that fetch or run (DDE,
+  INCLUDETEXT, INCLUDEPICTURE), and PowerPoint actions that start a
+  program or a macro. A chart's own workbook, which Word and PowerPoint
+  keep among a file's embedded objects, is accepted.
 - **OpenDocument files:** macros (Basic/, Scripts/), event listeners,
   embedded objects other than a chart, and applets, plug-ins, and frames.
 - **PDFs** (pikepdf): an action on opening other than going to a page,
   document and page actions, JavaScript, attached files (but a
-  formula's MathML, as LaTeX's tagging attaches it), forms (XFA among
-  them), and launch, submit, import, and remote-go-to actions, rich
-  media, movies, sounds, and 3D.
-- **HTML pages and SVG pictures:** scripts, event handlers, javascript:
-  and other script addresses, embedded frames, objects, and applets,
-  forms, a refresh that sends the reader elsewhere, an SVG animation that
-  sets a link, an SVG's foreignObject, and an SVG that declares entities,
-  which can hold markup no tag shows.
+  formula's MathML, as LaTeX's tagging attaches it, holding MathML
+  alone), forms (XFA among them), and launch, submit, import, and
+  remote-go-to actions (but a link to another PDF beside it, LOCAL_PDF),
+  rich media, movies, sounds, and 3D.
+- **HTML pages and SVG pictures**, and any file a server serves as
+  markup, by its name or its first bytes (markup_kind): scripts, event
+  handlers, javascript: and other script addresses, embedded frames,
+  objects, and applets, forms, a refresh that sends the reader
+  elsewhere, an SVG animation that sets a link, an SVG's foreignObject,
+  and an SVG that declares entities, which can hold markup no tag shows.
+  A web archive (MHTML) and an HTML application are named as files this
+  check can't read.
 - **An old binary Office file** (.doc, .ppt, .xls) is named as one this
   check can't read.
 
 A page's own markup, as Pandoc read it, is checked by the same rules
 (page_rows), for convert.py's --no-active-content and
---strip-active-content: raw HTML, every element's attributes (an event
-handler Pandoc writes back as it read it), and each link's and picture's
-address. clean_html and strip_page take out what they find: a script and
+--strip-active-content: raw HTML (every format Pandoc's HTML,
+slide-show, and EPUB writers write as it is), raw Office markup
+(ooxml_fragment), every element's attributes (an event handler Pandoc
+writes back as it read it), and each link's and picture's address.
+clean_html and strip_page take out what they find: a script and
 what it holds, a frame, object, embed, applet, or form element (what a
 form or a frame holds kept as text), an SVG's foreignObject, a refresh,
 an animation that sets a link, an event handler, srcdoc, and an address
@@ -57,12 +64,32 @@ OOXML_EXTENSIONS = (".docx", ".docm", ".dotx", ".dotm", ".pptx", ".pptm", ".potx
 ODF_EXTENSIONS = (".odt", ".ott", ".odp", ".otp", ".ods", ".ots", ".odg", ".otg", ".odf")
 OLD_OFFICE_EXTENSIONS = (".doc", ".dot", ".ppt", ".pot", ".pps", ".xls", ".xlt")
 PAGE_EXTENSIONS = (".html", ".htm", ".xhtml")
+# Names a web server serves as markup a browser runs a script in, besides
+# a page's and an SVG's: checked and stripped as an SVG is. A gzipped SVG
+# (.svgz) is read through its compression. A web archive and an HTML
+# application can't be read or stripped here, and are named.
+MARKUP_EXTENSIONS = (".xht", ".shtml", ".shtm", ".xml", ".xsl", ".xslt")
+GZIP_EXTENSIONS = (".svgz",)
+UNREAD_EXTENSIONS = {".mht": "a web archive (MHTML), which this check can't read",
+                     ".mhtml": "a web archive (MHTML), which this check can't read",
+                     ".hta": "an HTML application, which Windows runs as a program"}
 EXTENSIONS = OOXML_EXTENSIONS + ODF_EXTENSIONS + OLD_OFFICE_EXTENSIONS + PAGE_EXTENSIONS \
-    + (".pdf", ".svg")
+    + (".pdf", ".svg") + MARKUP_EXTENSIONS + GZIP_EXTENSIONS + tuple(UNREAD_EXTENSIONS)
 
 REL = re.compile(rb"<Relationship\b[^>]*>")
-FIELD = re.compile(rb"<w:instrText[^>]*>([^<]*)</w:instrText>|w:instr=\"([^\"]*)\"")
+FIELD = re.compile(rb"<(?:[\w.-]+:)?instrText\b[^>]*>([^<]*)<|"
+                   rb"\b(?:[\w.-]+:)?instr\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
 FIELD_WORDS = (b"DDEAUTO", b"DDE", b"INCLUDETEXT", b"INCLUDEPICTURE", b"IMPORT")
+# A PowerPoint action that starts a program, a macro, or an embedded
+# object as a shape or a run is clicked or passed over (a:hlinkClick's or
+# a:hlinkHover's action); a jump to a slide or a show is a deck's own.
+PPT_ACTION = re.compile(rb"ppaction://(?:program|macro|ole)", re.I)
+# What raw Office markup a page holds (a Markdown page's openxml block,
+# which Pandoc's Word and PowerPoint writers write as it is) can hold
+# that fetches or runs, besides a field: a DDE link, a part pulled in
+# whole, an embedded object or control.
+OOXML_EMBEDS = re.compile(rb"<(?:[\w.-]+:)?(ddeLink|altChunk|object|OLEObject|oleObj|control|"
+                          rb"embed|subDoc)\b", re.I)
 SCRIPT_SCHEMES = ("javascript:", "vbscript:", "livescript:", "data:text/html",
                   "data:application/xhtml", "data:image/svg+xml")
 URL_ATTRIBUTES = ("href", "xlink:href", "src", "action", "formaction", "data", "poster",
@@ -98,6 +125,17 @@ class _Finding(dict):
 
     def rows(self, inside=""):
         return [(inside, what, count, example) for what, (count, example) in self.items()]
+
+
+def _field_words(data):
+    """The words of every field instruction in Office markup, upper case,
+    its character references read, the parts of one instruction split
+    across runs read both apart and together (Word joins them)."""
+    import html
+    parts = [html.unescape(next((g for g in m if g), b"").decode("utf-8", "replace"))
+             for m in FIELD.findall(data)]
+    text = (" ".join(parts) + " " + "".join(parts)).upper()
+    return set(re.findall(r"[A-Z]+", text))
 
 
 def _read_member(archive, info):
@@ -160,13 +198,14 @@ def ooxml(path):
                     if kind != "hyperlink":
                         found.add(f"outside {kind}", _cut(_attr(tag, rb"Target")))
                 continue
-            text = b" ".join(a or b for a, b in FIELD.findall(data)).upper()
-            words = set(re.findall(rb"[A-Z]+", text))
+            words = _field_words(data)
             for word in FIELD_WORDS:
-                if word in words:
+                if word.decode() in words:
                     found.add(f"field {word.decode()}", info.filename)
             if b"<ddeLink" in data or b":ddeLink" in data:
                 found.add("DDE link", info.filename)
+            if PPT_ACTION.search(data):
+                found.add("actions that start a program or a macro", info.filename)
     return found.rows()
 
 
@@ -288,11 +327,19 @@ def _pdf_dictionary(obj, found, is_root, local_links=False):
 
 # A formula's MathML as LaTeX's tagging attaches it: a file spec a
 # structure element's /AF names, listed in the name tree too, its file's
-# type MathML and its name a plain one ending .xml, which the tagging
-# gives a formula for assistive technology. Another attached file, or
-# one under another name or type, is counted and taken out as any other.
+# type MathML, its name a plain one ending .xml, and what it holds MathML
+# (its root math, in MathML's namespace) in which the markup check finds
+# nothing, which the tagging gives a formula for assistive technology.
+# Another attached file, or one under another name, type, or content (an
+# XHTML page with a script under a formula's name, which a browser runs
+# when a reader opens it), is counted and taken out as any other.
 FORMULA_FILE = re.compile(r"[\w.-]{1,100}\.xml\Z")
 MATHML = "/application/mathml+xml"
+MATHML_ROOT = re.compile(rb"(?:\xef\xbb\xbf)?\s*(?:<\?xml\b[^>]*\?>\s*)?"
+                         rb"<(?:([\w.-]+):)?math\b[^>]*?\bxmlns(?::([\w.-]+))?\s*=\s*"
+                         rb"[\"']http://www\.w3\.org/1998/Math/MathML[\"']")
+# The most of a formula's file that's read: a formula's MathML is small.
+FORMULA_LIMIT = 1024 * 1024
 
 
 def _formula_files(doc):
@@ -326,7 +373,26 @@ def _is_formula_file(spec):
                for name in names) \
         and all(isinstance(files[key], pikepdf.Stream)
                 and str(files[key].stream_dict.get("/Subtype", "")) == MATHML
+                and _is_mathml(files[key])
                 for key in files.keys())
+
+
+def _is_mathml(stream):
+    """Whether an embedded file holds MathML alone: its root math, in
+    MathML's namespace, its prefix the one it declares, and nothing the
+    markup check finds, read to FORMULA_LIMIT."""
+    try:
+        if int(stream.stream_dict.get("/Length", 0)) > 4 * FORMULA_LIMIT:
+            return False
+        data = stream.read_bytes()
+    except Exception:
+        return False
+    if len(data) > FORMULA_LIMIT:
+        return False
+    root = MATHML_ROOT.match(data)
+    if not root or root.group(1) != root.group(2):
+        return False
+    return markup_bytes(data) == []
 
 
 def _name_entries(tree, depth=0):
@@ -478,11 +544,72 @@ def markup_bytes(data):
     return parser.found.rows()
 
 
+def _gunzip(data):
+    """A gzip stream's bytes, no more than READ_LIMIT of them, or None
+    where there are more, or it isn't one."""
+    import zlib
+    try:
+        unzipping = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out = unzipping.decompress(data, READ_LIMIT + 1)
+    except zlib.error:
+        return None
+    return None if len(out) > READ_LIMIT or unzipping.unconsumed_tail else out
+
+
+def markup_kind(path, head=None):
+    """What a file is to a browser a server hands it to, by its name and
+    then its first bytes: "markup" (a page, an SVG, XML, by a name a
+    server serves as one or, under a name nothing here knows, by its
+    first bytes, as a browser sniffs a file sent with no type), "gzip"
+    (markup compressed, an .svgz), "unread" (a web archive, an HTML
+    application, or MIME's multipart, named as one this check can't
+    read), or None. A picture's, a medium's, a source's, and an Office
+    file's names are filekinds' and check's own."""
+    import filekinds
+    lower = path.lower()
+    ext = os.path.splitext(lower)[1]
+    if ext in UNREAD_EXTENSIONS:
+        return "unread"
+    if lower.endswith(PAGE_EXTENSIONS + (".svg",) + MARKUP_EXTENSIONS):
+        return "markup"
+    if lower.endswith(GZIP_EXTENSIONS):
+        return "gzip"
+    if lower.endswith(EXTENSIONS) or ext in filekinds.EXPECTED:
+        return None
+    if head is None:
+        head = filekinds.read_head(path) or b""
+    kind = filekinds.sniff(head)
+    if kind in ("html", "svg", "xml"):
+        return "markup"
+    if kind == "gzip":
+        try:
+            with open(path, "rb") as fh:
+                inner = _gunzip(fh.read(READ_LIMIT + 1))
+        except OSError:
+            inner = None
+        if inner is None or filekinds.sniff(inner[:filekinds.HEAD]) in ("html", "svg", "xml"):
+            return "gzip"
+        return None
+    if re.match(rb"\s*(MIME-Version|Content-Type)\s*:", head, re.I) \
+            and re.search(rb"multipart/related", head, re.I):
+        return "unread"
+    return None
+
+
 def check(path):
     """[(inside, what, count, example)] for one file, by its name and its
     first bytes; a file that can't be read is a finding too."""
     lower = path.lower()
     try:
+        kind = markup_kind(path)
+        if kind == "unread":
+            return [("", UNREAD_EXTENSIONS.get(os.path.splitext(lower)[1],
+                                               UNREAD_EXTENSIONS[".mht"]), 1, "")]
+        if kind == "gzip":
+            with open(path, "rb") as fh:
+                inner = _gunzip(fh.read(READ_LIMIT + 1))
+            return [("", "compressed markup too big or broken to check", 1, "")] \
+                if inner is None else markup_bytes(inner)
         with open(path, "rb") as fh:
             head = fh.read(8)
         if lower.endswith(OLD_OFFICE_EXTENSIONS) or head == OLE:
@@ -492,17 +619,22 @@ def check(path):
         if lower.endswith(ODF_EXTENSIONS):
             return odf(path)
         if lower.endswith(".pdf"):
-            return pdf(path)
-        if lower.endswith(PAGE_EXTENSIONS + (".svg",)):
+            # A link to another PDF beside it is a book's own (a handout's
+            # to another), kept as a link by the strip, and not listed.
+            return pdf(path, local_links=True)
+        if kind == "markup":
             return markup(path)
     except Exception as exc:  # a file that can't be read is said, never a traceback
         return [("", f"not read ({type(exc).__name__})", 1, "")]
     return []
 
 
-def checked(name):
-    """Whether check reads a file of this name."""
-    return name.lower().endswith(EXTENSIONS)
+def checked(name, path=None):
+    """Whether check reads a file of this name, or, given its path, of
+    this name and first bytes (markup_kind)."""
+    if name.lower().endswith(EXTENSIONS):
+        return True
+    return path is not None and markup_kind(path) is not None
 
 
 class _OneTag(HTMLParser):
@@ -671,6 +803,10 @@ DONE = {
     "markup that couldn't be read whole": "the fragment taken out whole, since what can run "
                                           "in it couldn't be told from the rest",
     "declared entities, which can hold markup no tag shows": "the fragment taken out whole",
+    "raw Office markup that fetches or runs": "the block taken out whole, since what fetches "
+                                              "or runs in it can't be told from the rest: "
+                                              "what it set in the Word or PowerPoint file "
+                                              "isn't there",
     # a PDF's (strip_pdf_bytes)
     "an action on opening": "taken out: the PDF opens at its first page",
     "JavaScript": "the PDF's named scripts taken out",
@@ -736,7 +872,14 @@ def _page_walk(node, found, strip):
     kind = node.get("t")
     content = node.get("c")
     if kind in ("RawBlock", "RawInline") and isinstance(content, list) and len(content) == 2 \
-            and str(content[0]).lower() in ("html", "html5", "html4", "epub", "revealjs"):
+            and str(content[0]).lower() in OOXML_RAW:
+        rows = ooxml_fragment(str(content[1]))
+        for what, count, example in rows:
+            for _ in range(count):
+                found.add(what, example)
+        return _Spliced() if rows and strip else node
+    if kind in ("RawBlock", "RawInline") and isinstance(content, list) and len(content) == 2 \
+            and _raw_markup(str(content[0])):
         cleaned, rows = clean_html(content[1])
         for what, count, example in rows:
             for _ in range(count):
@@ -763,6 +906,67 @@ def _page_walk(node, found, strip):
             if _is_attr(part):
                 _attributes(part, (kind or "").lower(), found, strip)
     return node
+
+
+# The raw formats Pandoc's HTML writers (the pages, the slide shows, and
+# the EPUB) write as they are, and those its Word and PowerPoint writers
+# do: a raw block in any other is left out of those outputs. Pandoc reads
+# a format's name in any case. Every name beginning html or epub is
+# taken, more than Pandoc writes, since checking one it leaves out costs
+# nothing.
+HTML_RAW = ("html", "html4", "html5", "xhtml", "s5", "slidy", "slideous", "dzslides",
+            "revealjs", "epub", "epub2", "epub3", "chunkedhtml")
+OOXML_RAW = ("openxml",)
+
+
+def _raw_markup(name):
+    name = name.lower()
+    return name in HTML_RAW or name.startswith(("html", "epub"))
+
+
+def ooxml_fragment(text):
+    """[(what, count, example)] for raw Office markup, a page's openxml
+    block: a field that fetches or runs (FIELD_WORDS), a DDE link, a
+    part pulled in, an embedded object or control (OOXML_EMBEDS), and a
+    PowerPoint action that starts a program (PPT_ACTION). Such a block
+    can't be cleaned as markup is, so the strip takes it out whole."""
+    data = text.encode("utf-8", "replace")
+    found = _Finding()
+    words = _field_words(data)
+    for word in FIELD_WORDS:
+        if word.decode() in words:
+            found.add("raw Office markup that fetches or runs", f"field {word.decode()}")
+    for match in OOXML_EMBEDS.finditer(data):
+        found.add("raw Office markup that fetches or runs", match.group(1).decode())
+    if PPT_ACTION.search(data):
+        found.add("raw Office markup that fetches or runs", "an action that starts a program")
+    return [(what, count, example) for _, what, count, example in found.rows()]
+
+
+def check_office(folder):
+    """What check finds in the Word, PowerPoint, and Excel files under
+    folder (ooxml), no link followed: [(the file's path from folder,
+    the member, what, count, example)]. A target's own Word or
+    PowerPoint file can hold a field or an action a page's raw Office
+    markup put there, which --no-active-content stops for, and which
+    --strip-active-content, having taken such markup out of the pages,
+    stops for where any is left."""
+    import os
+    rows = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            if os.path.islink(path) or not os.path.isfile(path) \
+                    or not name.lower().endswith(OOXML_EXTENSIONS):
+                continue
+            where = os.path.relpath(path, folder).replace(os.sep, "/")
+            try:
+                found = ooxml(path)
+            except Exception as exc:
+                found = [("", f"not read ({type(exc).__name__})", 1, "")]
+            rows += [(where,) + row for row in found]
+    return rows
 
 
 class _Spliced(list):
@@ -814,6 +1018,29 @@ def strip_page(doc):
 # left). --no-active-content checks the same (check_folder).
 STRIPPED_FILES = (".svg", ".pdf")
 STRIPPED_ZIPS = (".epub", ".docx", ".pptx")
+
+
+def _file_kind(path):
+    """How strip_folder and check_folder take a file a target holds as
+    a file, not a zip's member: "pdf" or "markup" by its name (.pdf,
+    .svg), else markup_kind's "markup", "gzip", or "unread" for one that
+    isn't a page (a target's pages are the run's, written from pages
+    already checked), or None."""
+    lower = path.lower()
+    if lower.endswith(".pdf"):
+        return "pdf"
+    if lower.endswith(".svg"):
+        return "markup"
+    if lower.endswith(PAGE_EXTENSIONS):
+        return None
+    return markup_kind(path)
+
+
+def strippable(path):
+    """Whether --strip-active-content takes what can run out of a file
+    like this where a target copies it: a PDF, an SVG, and markup other
+    than a page (markup_kind), compressed or not; not a web archive."""
+    return _file_kind(path) in ("pdf", "markup", "gzip")
 
 
 def strip_svg_bytes(data):
@@ -877,8 +1104,9 @@ def strip_pdf_bytes(data):
     and attached files (a formula's MathML kept, _formula_files), the
     form (its fields' looks kept, as annotations that do nothing), and
     the annotations PDF_ANNOTATIONS names (media, 3D, attached files).
-    Its pages, links to a page or an address, and outline kept. One that's encrypted or signed, whose signature this
-    would break, is left, and why."""
+    Its pages, links to a page or an address, and outline kept. One
+    that's encrypted or signed, whose signature this would break, is
+    left, and why."""
     import io
     import pikepdf
     found = _Finding()
@@ -975,20 +1203,35 @@ def strip_pdf_bytes(data):
     return out.getvalue(), rows, None
 
 
-def _left_in(name, data):
+def _kind_of(name, kind):
+    return kind or ("markup" if name.lower().endswith(".svg") else "pdf")
+
+
+def _left_in(name, data, kind=None):
     """What check still finds in a stripped file's bytes, or a PDF's path,
-    [(what, count, example)], a link to another PDF beside it kept."""
+    [(what, count, example)], a link to another PDF beside it kept; kind,
+    _file_kind's, or by the name, an SVG's or a PDF's."""
     import io
-    rows = markup_bytes(data) if name.lower().endswith(".svg") \
-        else pdf(data if isinstance(data, str) else io.BytesIO(data), local_links=True)
+    kind = _kind_of(name, kind)
+    if kind == "gzip":
+        inner = _gunzip(data)
+        rows = [("", "compressed markup too big or broken to check", 1, "")] if inner is None \
+            else markup_bytes(inner)
+    elif kind == "markup":
+        rows = markup_bytes(data)
+    elif kind == "unread":
+        rows = [("", UNREAD_EXTENSIONS.get(os.path.splitext(name.lower())[1],
+                                           UNREAD_EXTENSIONS[".mht"]), 1, "")]
+    else:
+        rows = pdf(data if isinstance(data, str) else io.BytesIO(data), local_links=True)
     return [(what, count, example) for _, what, count, example in rows]
 
 
-def _found_in(name, data):
+def _found_in(name, data, kind=None):
     """_left_in, for a file the run checks and doesn't strip: one that
     can't be read is a finding."""
     try:
-        return _left_in(name, data)
+        return _left_in(name, data, kind)
     except ImportError:
         return [("pikepdf, which reads a PDF, isn't installed", 1, "")]
     except Exception as exc:
@@ -1011,17 +1254,19 @@ def check_folder(folder):
         for name in sorted(files):
             path = os.path.join(root, name)
             lower = name.lower()
-            if os.path.islink(path) or not os.path.isfile(path) \
-                    or not lower.endswith(STRIPPED_FILES + STRIPPED_ZIPS):
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            kind = None if lower.endswith(STRIPPED_ZIPS) else _file_kind(path)
+            if not (kind or lower.endswith(STRIPPED_ZIPS)):
                 continue
             where = os.path.relpath(path, folder).replace(os.sep, "/")
-            if lower.endswith(".pdf"):
+            if kind == "pdf":
                 rows += [(where, "") + row for row in _found_in(name, path)]
                 continue
-            if lower.endswith(".svg"):
+            if kind:
                 with open(path, "rb") as fh:
                     data = fh.read(READ_LIMIT + 1)
-                rows += [(where, "") + row for row in _found_in(name, data)]
+                rows += [(where, "") + row for row in _found_in(name, data, kind)]
                 continue
             try:
                 with zipfile.ZipFile(path) as archive:
@@ -1041,9 +1286,24 @@ def check_folder(folder):
     return rows
 
 
-def _strip_bytes(name, data):
-    lower = name.lower()
-    stripper = strip_svg_bytes if lower.endswith(".svg") else strip_pdf_bytes
+def _strip_gzip_bytes(data):
+    """strip_svg_bytes through a gzip stream, written again as gzip with
+    no name or time in its header."""
+    import gzip
+    inner = _gunzip(data)
+    if inner is None:
+        return data, [], "compressed markup too big or broken to strip"
+    new, rows, why = strip_svg_bytes(inner)
+    if why or not rows:
+        return data, rows, why
+    return gzip.compress(new, mtime=0), rows, None
+
+
+def _strip_bytes(name, data, kind=None):
+    kind = _kind_of(name, kind)
+    if kind == "unread":
+        return data, [], _left_in(name, data, kind)[0][0]
+    stripper = {"markup": strip_svg_bytes, "gzip": _strip_gzip_bytes}.get(kind, strip_pdf_bytes)
     try:
         new, rows, why = stripper(data)
     except ImportError:
@@ -1055,31 +1315,33 @@ def _strip_bytes(name, data):
     if why:
         # Left as it is: what holds nothing that can run needn't stop the run.
         try:
-            holds = _left_in(name, data)
+            holds = _left_in(name, data, kind)
         except Exception:
             holds = True
         return data, rows, why if holds else None
-    left = _left_in(name, new) if rows else []
+    left = _left_in(name, new, kind) if rows else []
     if left:
         return data, rows, "still holds " + ", ".join(w for w, _, _ in left[:4])
     return new, rows, None
 
 
 def strip_file(path):
-    """A file a target copies as it is, stripped in place: an SVG or a PDF
-    (STRIPPED_FILES), or each such member of an EPUB, a Word file, or a
-    PowerPoint file (STRIPPED_ZIPS), every other member and each member's
-    entry kept.
+    """A file a target copies as it is, stripped in place: an SVG, a PDF,
+    or markup other than a page, compressed or not (_file_kind), or each
+    SVG or PDF member of an EPUB, a Word file, or a PowerPoint file
+    (STRIPPED_FILES in STRIPPED_ZIPS), every other member and each
+    member's entry kept. A web archive can't be, and is left.
     [(the member or "", what, count, example)] taken out, and [(the
     member or "", why)] for each that holds what can run and can't be
     stripped, which is left as it was."""
     import os
     import zipfile
     lower = path.lower()
-    if lower.endswith(STRIPPED_FILES):
+    kind = None if lower.endswith(STRIPPED_ZIPS) else _file_kind(path)
+    if kind:
         with open(path, "rb") as fh:
             data = fh.read()
-        new, rows, why = _strip_bytes(path, data)
+        new, rows, why = _strip_bytes(path, data, kind)
         if why:
             return [], [("", why)]
         if new != data:
@@ -1122,7 +1384,7 @@ def strip_folder(folder):
         for name in sorted(files):
             path = os.path.join(root, name)
             if os.path.islink(path) or not os.path.isfile(path) \
-                    or not name.lower().endswith(STRIPPED_FILES + STRIPPED_ZIPS):
+                    or not (name.lower().endswith(STRIPPED_ZIPS) or _file_kind(path)):
                 continue
             where = os.path.relpath(path, folder).replace(os.sep, "/")
             some, kept = strip_file(path)

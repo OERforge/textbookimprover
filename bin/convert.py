@@ -585,13 +585,14 @@ def run(command, env=None, cwd=None, check=True, capture=False):
 def refuse_active_target(target, folder):
     """Under --no-active-content, the SVGs and PDFs in a target's folder
     as this run built it, as files and inside its EPUBs and Word and
-    PowerPoint files (lib/activecontent.py's check_folder), checked before
-    it's put in place: the run's own PDFs, where a page's raw LaTeX, or a
+    PowerPoint files (lib/activecontent.py's check_folder), and those Word
+    and PowerPoint files themselves (check_office), checked before it's
+    put in place: the run's own PDFs, where a page's raw LaTeX, or a
     link to a run: or file: address, which LaTeX writes as an action, can
     put what the pages' check doesn't see. What can run in any stops the
     run, recorded (note_active), the folder not put in place."""
     import activecontent
-    rows = activecontent.check_folder(folder)
+    rows = activecontent.check_folder(folder) + activecontent.check_office(folder)
     if not rows:
         return
     for where, member, what, count, example in rows:
@@ -606,7 +607,8 @@ def refuse_active_target(target, folder):
         "they're read (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
         + (", ..." if len(named) > 6 else "") + ". A page's raw LaTeX can put it in a PDF the "
         "run makes, and so can a link to a run: or file: address, which LaTeX writes as an "
-        f"action: take it out of the page's source. {target.name} wasn't put in place.")
+        "action, and a page's raw Office markup in a Word or PowerPoint file: take it out of "
+        f"the page's source. {target.name} wasn't put in place.")
 
 
 def strip_active_target(target, folder):
@@ -619,6 +621,11 @@ def strip_active_target(target, folder):
     be stripped stops the run, the folder not put in place."""
     import activecontent
     taken, left = activecontent.strip_folder(folder)
+    # A Word or PowerPoint file can't be stripped as a whole: what's in one
+    # the run wrote came from the pages, whose raw Office markup the strip
+    # took out, so anything still there stops the run.
+    left += [(where, member, f"{what} ({example})" if example else what)
+             for where, member, what, count, example in activecontent.check_office(folder)]
     found = {}
     for where, member, what, count, example in taken:
         place = f"{target.name}: {where}" + (f", {member}" if member else "")
@@ -1338,8 +1345,8 @@ def report_active_content(base, part):
                          and not os.path.islink(os.path.join(root, d)))
         for name in sorted(names):
             path = os.path.join(root, name)
-            if stamps.skipped(name) or not activecontent.checked(name) \
-                    or os.path.islink(path) or not os.path.isfile(path):
+            if stamps.skipped(name) or os.path.islink(path) or not os.path.isfile(path) \
+                    or not activecontent.checked(name, path):
                 continue
             found = activecontent.check(path)
             if not found:
@@ -1372,9 +1379,10 @@ def report_active_content(base, part):
     # a deck, an Office file a page links to, and any file in the
     # pass-through folder.
     stopping = rows if ACTIVE == "refuse" else [
-        row for row in rows if not (row[0].lower().endswith(
-            SOURCE_EXTENSIONS + activecontent.STRIPPED_FILES) and not (
-                PASSTHROUGH and f"/{PASSTHROUGH}/" in "/" + row[0]))] \
+        row for row in rows
+        if not ((row[0].lower().endswith(SOURCE_EXTENSIONS)
+                 or activecontent.strippable(os.path.join(top, row[0])))
+                and not (PASSTHROUGH and f"/{PASSTHROUGH}/" in "/" + row[0]))] \
         if ACTIVE == "strip" else []
     if stopping:
         named = sorted({row[0] for row in stopping})
@@ -9349,7 +9357,8 @@ def main():
     parser.add_argument("--no-active-content", action="store_true",
                         help="stop where the book holds what can run in a reader's "
                              "browser or a document's reader: a script, an event handler, a "
-                             "frame's own page, a script's address, any file the "
+                             "frame's own page, a script's address, raw Office markup that "
+                             "fetches or runs, any file the "
                              "active-content report lists, or an SVG or a PDF in a target "
                              "once it's built, the run's own PDFs among them. For a book from "
                              "elsewhere")
@@ -9570,7 +9579,7 @@ def main():
         laid = sorted(e.name for e in os.scandir(P(base).top("src")))
     except OSError:
         laid = []
-    why = projectpaths.refused_link(base, laid)
+    why = projectpaths.refused_link(base, laid) or projectpaths.outward_link(base)
     if why:
         die(f"{why}. Nothing was converted.")
     why = outline_problem(base, passthrough)

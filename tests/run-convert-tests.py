@@ -2158,8 +2158,7 @@ def case_active_content(work):
              ["src/book/drawing.svg", "", "scripts", "1", "written inline", ""],
              ["src/book/extra.docm", "", "macros", "1", "word/vbaProject.bin", ""],
              ["src/book/handout.pdf", "", "an action on opening", "1", "/JavaScript", internet],
-             ["src/book/handout.pdf", "", "JavaScript actions", "1", "", internet],
-             ["src/book/handout.pdf", "", "GoToR actions", "1", "", internet]]
+             ["src/book/handout.pdf", "", "JavaScript actions", "1", "", internet]]
          or fail(repr(rows))),
         ("the run saying how many, and that the check isn't a virus scan",
          lambda: "3 of the part's files hold what a document can do besides be read" in
@@ -2474,6 +2473,106 @@ def case_active_content_built(work):
          and any(r[0].startswith("docx: ") and r[0].endswith(".svg") and r[1] == "scripts"
                  for r in stripped_outcome)
          or fail(repr((svgs, stripped_outcome)) + said[-1500:])),
+    ]
+
+def case_active_content_kinds(work):
+    """--no-active-content and --strip-active-content on what reaches a
+    target past a page's HTML: raw blocks of Pandoc's slide formats and
+    of epub3, which its HTML and EPUB writers write as they are, raw
+    Office markup holding a DDE field, which its Word writer does, and
+    linked files a server serves as markup under other names (.xht,
+    .shtml, .xml, and a gzipped SVG). The first stops for the linked
+    files, and for the raw blocks once they're gone; the second builds
+    with no script in any target's file and no field in the Word file,
+    warning of the raw Office markup, and stops for a web archive, which
+    it can't strip."""
+    import gzip
+    import zipfile
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    script = "<script>console.log('success')</script>"
+    page = '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + script + "<p>w</p></body></html>"
+    for name, text in (("a.xht", page), ("b.shtml", page),
+                       ("c.xml", '<?xml version="1.0"?>' + page)):
+        with open(os.path.join(sources, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    with open(os.path.join(sources, "d.svgz"), "wb") as fh:
+        fh.write(gzip.compress(('<svg xmlns="http://www.w3.org/2000/svg">' + script
+                                + '<rect width="1" height="1"/></svg>').encode(), mtime=0))
+    raw = ("```{=slidy}\n" + script + "\n```\n\n```{=s5}\n" + script + "\n```\n\n"
+           "A `" + script + "`{=epub3} inline.\n\n```{=openxml}\n<w:p><w:r><w:fldChar "
+           'w:fldCharType="begin"/></w:r><w:r><w:instrText> DDEAUTO c:\\\\x.exe </w:instrText>'
+           '</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>\n```\n')
+    links = "[a](a.xht), [b](b.shtml), [c](c.xml), and [d](d.svgz).\n"
+
+    def write_page(*parts):
+        with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nBefore.\n\n" + "\n".join(parts))
+    write_page(raw, links)
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: A Book\n  language: en\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
+                 "  docx:\n    format: docx\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+
+    def written():
+        found = []
+        for target in ("html", "epub", "docx"):
+            folder = os.path.join(work, "output", target)
+            for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+                path = os.path.join(folder, name)
+                if name.endswith((".epub", ".docx")):
+                    with zipfile.ZipFile(path) as z:
+                        found += [z.read(n).decode("utf-8", "replace") for n in z.namelist()]
+                elif name.endswith(".svgz"):
+                    with gzip.open(path) as fh:
+                        found.append(fh.read().decode())
+                elif os.path.isfile(path):
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        found.append(fh.read())
+        return "\n".join(found)
+    files_refused = run("--no-active-content")
+    stripped = run("--strip-active-content")
+    said = stripped.stdout + stripped.stderr
+    text = written()
+    copied = sorted(n for n in os.listdir(os.path.join(work, "output", "html"))
+                    if n[0] in "abcd") if os.path.isdir(os.path.join(work, "output", "html")) \
+        else []
+    with open(os.path.join(sources, "e.mht"), "w", encoding="utf-8") as fh:
+        fh.write("MIME-Version: 1.0\nContent-Type: multipart/related; boundary=x\n\n" + page)
+    write_page(links, "And [e](e.mht).\n")
+    archive_stopped = run("--strip-active-content")
+    for name in ("a.xht", "b.shtml", "c.xml", "d.svgz", "e.mht"):
+        os.remove(os.path.join(sources, name))
+    write_page(raw)
+    raw_refused = run("--no-active-content")
+    return [
+        ("--no-active-content stops for the linked files a server serves as markup",
+         lambda: files_refused.returncode != 0 and "4 of the part's files" in files_refused.stderr
+         and all(n in files_refused.stderr for n in ("a.xht", "b.shtml", "c.xml", "d.svgz"))
+         or fail(files_refused.stderr[-800:])),
+        ("and for the raw slide-show, epub3, and Office blocks once they're gone",
+         lambda: raw_refused.returncode != 0 and "1 page(s) hold" in raw_refused.stderr
+         and "raw Office markup that fetches or runs (1)" in raw_refused.stderr
+         and "scripts (3)" in raw_refused.stderr or fail(raw_refused.stderr[-800:])),
+        ("--strip-active-content builds, no script in any target's file, the linked files "
+         "copied stripped, and no field in the Word file",
+         lambda: stripped.returncode == 0 and "console.log" not in text and "DDEAUTO" not in text
+         and "Before." in text and copied == ["a.xht", "b.shtml", "c.xml", "d.svgz"]
+         or fail(said[-1500:] + repr(copied))),
+        ("warning of the raw Office markup and the linked files",
+         lambda: "WARNING: --strip-active-content: raw Office markup that fetches or runs (1) "
+         "in the page(s) one: the block taken out whole" in said
+         and "scripts (4) in html's a.xht, b.shtml, c.xml, d.svgz" in said
+         or fail(said[-2000:])),
+        ("and stops for a web archive, which it can't strip",
+         lambda: archive_stopped.returncode != 0 and "e.mht" in archive_stopped.stderr
+         and "a web archive (MHTML)" in archive_stopped.stderr
+         or fail(archive_stopped.stderr[-800:])),
     ]
 
 def case_metadata_strip(work):
@@ -4540,8 +4639,9 @@ def case_stamps(work):
          in not_made[0].stderr
          or fail(through_link[0].stderr[-300:] + not_made[0].stderr[-300:])),
         ("a stamps folder that's a link stops the run, and nothing is written where it leads",
-         lambda: stamps_linked[0].returncode != 0 and "is a link or a file" in
-         stamps_linked[0].stderr and sorted(os.listdir(elsewhere)) == ["keep.txt"]
+         lambda: stamps_linked[0].returncode != 0
+         and "stamps is a link that leads out of the project" in stamps_linked[0].stderr
+         and sorted(os.listdir(elsewhere)) == ["keep.txt"]
          or fail(stamps_linked[0].stderr[-300:] + str(os.listdir(elsewhere)))),
         ("output/packages as a link stops the run, and a package's folder waiting to be put "
          "back isn't moved to where the link leads",
@@ -16159,6 +16259,8 @@ CASES = [
     ("what the part's files can do besides be read, listed", case_active_content),
     ("what a book's pages hold that can run, refused or stripped", case_active_content_pages),
     ("what the run builds that can run, refused or stripped", case_active_content_built),
+    ("raw blocks and linked markup past a page's HTML, refused or stripped",
+     case_active_content_kinds),
     ("a license page by page", case_page_licenses),
     ("a colophon, the book's credits and how a copy was made", case_colophon),
     ("a title page and a verso", case_title_page_and_verso),

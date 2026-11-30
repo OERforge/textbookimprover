@@ -812,6 +812,36 @@ def refused_link(folder, parts=()):
     return None
 
 
+def outward_link(folder):
+    """The first link under the project's output/ that leads out of the
+    project, as a message, or None. Nothing a run writes there leads out
+    (a LaTeX copy's links lead to the book's own files), and the run's own
+    work on output/ before and after the sandbox, which can reach what the
+    sandbox doesn't show, must follow none: a book whose code ran in the
+    sandbox could have left one to have that work write elsewhere. No
+    link is followed in looking."""
+    project = of(folder)
+    if not isinstance(project, Tree):
+        return None
+    root = os.path.realpath(project.root)
+    output = project.top("output")
+    if not os.path.isdir(output) or os.path.islink(output):
+        return None
+    for here, dirs, names in os.walk(output):
+        for name in sorted(names) + sorted(dirs):
+            path = os.path.join(here, name)
+            if not os.path.islink(path):
+                continue
+            real = os.path.realpath(path)
+            if real != root and not real.startswith(root.rstrip(os.sep) + os.sep):
+                return (f"{path} is a link that leads out of the project (to "
+                        f"{os.readlink(path)}), which no run makes: the run's own work on "
+                        "output/ would read or write wherever it leads. Delete it, or the "
+                        "folder it's in")
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(here, d)))
+    return None
+
+
 def tex_tree():
     """The TeX tree's folder, where kpsewhich says, or None."""
     kpsewhich = shutil.which("kpsewhich")
@@ -894,7 +924,8 @@ def by_hand(folder, nothing="Nothing was built."):
     """For a tool that builds, run by hand in a project and not started
     by a run: what a run does before it writes anything, done here. The
     folder is one a project may be (refused_root), none of its own
-    folders is a link (refused_link), output/ is one a run made
+    folders is a link (refused_link), no link in output/ leads out of the
+    project (outward_link), output/ is one a run made
     (claim_output), no other run is going (lock), what a stopped run left
     of its builds is put right (settle), and this process's temporary
     files are kept in the project (use_tmp). Stops with the reason,
@@ -908,7 +939,7 @@ def by_hand(folder, nothing="Nothing was built."):
         parts = sorted(entry.name for entry in os.scandir(os.path.join(root, "src")))
     except OSError:
         parts = []
-    why = refused_link(root, parts)
+    why = refused_link(root, parts) or outward_link(root)
     if why:
         raise Refused(f"{why}. {nothing}")
     claim_output(root, nothing)
