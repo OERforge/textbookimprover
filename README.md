@@ -24,6 +24,8 @@ Reads a book's sources, one file per page (Word, Markdown, AsciiDoc, or HTML, or
 
 Everything a run decides is written down: reports name what to fix, sidecar files hold what you decided, and the configuration file lists every setting with a sentence explaining it.
 
+**A book from someone else runs as you.** This version converts with no sandbox: a book's LaTeX, Lua, and pictures can make the programs a run starts read any file you can and fetch from the network. So convert a book you didn't make in an account, a container, or a virtual machine that holds nothing you'd mind it reading. A LaTeX book's `.latexmkrc`, which latexmk runs as a program, is read only with `convert.py --latexmkrc` ([The PDF target](docs/latex.md#the-pdf-target)). The next release is planned to convert in a sandbox ([Roadmap](ROADMAP.md#next-a-projects-layout-and-what-it-makes-safe)).
+
 ## Quick start
 
 You need Pandoc 3.9 or later, Python 3.9 or later, and PyYAML; see [Installation](docs/installation.md) for the rest.
