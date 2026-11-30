@@ -21,8 +21,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import os
 
 import projectpaths
-import sidecars
-from unpacking import Placed
+from unpacking import Placed, write_report
 
 from . import exercises
 from . import pages as P
@@ -143,8 +142,11 @@ def unpack(repo_dir, out, slug=None, source_name=None, bank=None, boxes=True,
     emitter = Emitter(baked, pages, language, report, boxes=boxes)
     for page in pages:
         html = emitter.page_html(page)
-        with open(project.source(page.name + ".html"), "w",
-                  encoding="utf-8") as fh:
+        # Through no link, as every file below: the folder may be a
+        # project unpacked into again, where a run's sandboxed programs
+        # could have left one.
+        with projectpaths.open_below(project.top(), project.source(page.name + ".html"),
+                                     encoding="utf-8") as fh:
             fh.write(serialize(html))
     result.pages = len(pages)
     result.boxes = emitter.boxed
@@ -153,7 +155,7 @@ def unpack(repo_dir, out, slug=None, source_name=None, bank=None, boxes=True,
     result.merged_example = emitter.merged_example
     result.kind_alone = emitter.kind_alone
     result.title_alone = emitter.title_alone
-    result.media = copy_media(asm, project.sources(), notes)
+    result.media = copy_media(asm, project.sources(), notes, top=project.top())
     source = "unpack-cnx.py from " + (source_name or os.path.basename(
         os.path.abspath(repo_dir))) + f" ({book.slug})"
     is_openstax = bool(book.style)
@@ -175,16 +177,12 @@ def unpack(repo_dir, out, slug=None, source_name=None, bank=None, boxes=True,
     (result.prefilled, result.summaries, result.empty_summaries,
      result.summaries_read_out) = write_captions(
          out, emitter.tables, report, captions=placed.sidecar("table-captions.csv"),
-         listing=project.report("cnx-table-summaries.csv"))
+         listing=project.report("cnx-table-summaries.csv"), top=project.top())
     result.layout_tables = sum(1 for t in emitter.tables if t[4])
     if not result.baked and book.style:
         notes.append(("book", "style-not-baked",
                       f"style {book.style!r} has no recipe here yet; numbered "
                       "within each page, nothing moved"))
     result.notes = notes
-    with open(project.report("unpack-report.csv"), "w", newline="",
-              encoding=sidecars.CSV_ENCODING) as fh:
-        writer = sidecars.csv_writer(fh)
-        writer.writerow(["Where", "Check", "Detail"])
-        writer.writerows(notes)
+    write_report(project.report("unpack-report.csv"), notes, project.top())
     return result

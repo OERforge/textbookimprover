@@ -44,6 +44,7 @@ import unicodedata
 
 import alttext
 import licenses
+import projectpaths
 import sidecars
 
 from .emit import TEXT_FIXES, symbol_counts, symbol_report
@@ -298,7 +299,11 @@ def openstax_conversion(source, figure_word="Figure", table_word="Table",
     return "\n".join(lines) + "\n"
 
 
-def copy_media(asm, out, notes):
+def copy_media(asm, out, notes, top=None):
+    """The book's media copied below out. Under top, the project's
+    folder, each is written through no link (projectpaths.open_below), as
+    the other unpackers write: a run's sandboxed programs may have left
+    one in a project unpacked into again."""
     copied = 0
     for rel, source in sorted(asm.media.items()):
         parts = rel.split("/")
@@ -308,7 +313,12 @@ def copy_media(asm, out, notes):
             raise ValueError(f"{rel!r} isn't a path inside the book")
         dest = os.path.join(out, *parts)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.copyfile(source, dest)
+        if top is None:
+            shutil.copyfile(source, dest)
+        else:
+            with open(source, "rb") as src, \
+                    projectpaths.open_below(top, dest, "wb") as fh:
+                shutil.copyfileobj(src, fh)
         copied += 1
     for rel, module in sorted(asm.missing_media.items()):
         notes.append((module, "media-missing",
@@ -439,7 +449,7 @@ def reads_out(summary, rows=()):
     return repeats(summary, rows)
 
 
-def write_captions(out, tables, report=None, captions=None, listing=None):
+def write_captions(out, tables, report=None, captions=None, listing=None, top=None):
     """table-captions.csv, prefilled where a table's caption is its label
     alone, or it has none, and the source has a summary that says
     something; not for a layout table, which needs none. A summary that
@@ -449,7 +459,8 @@ def write_captions(out, tables, report=None, captions=None, listing=None):
     out. `tables` is the emitter's: (page, label, caption text, summary,
     layout, the words of its body's cells by row, place, excerpt). Returns
     (prefilled, summaries, summaries that say nothing, drafted summaries
-    that read their tables out)."""
+    that read their tables out). Under top, the project's folder, both
+    are written through no link (projectpaths.open_below)."""
     prefilled = empty = read_out = 0
     rows = []
     summaries = []
@@ -495,16 +506,19 @@ def write_captions(out, tables, report=None, captions=None, listing=None):
         captions = os.path.join(out, "table-captions.csv")
     if listing is None:
         listing = os.path.join(out, "cnx-table-summaries.csv")
+    def opened(path):
+        if top is None:
+            return open(path, "w", newline="", encoding=sidecars.CSV_ENCODING)
+        return projectpaths.open_below(top, path, newline="",
+                                       encoding=sidecars.CSV_ENCODING)
     if rows and captions:
-        with open(captions, "w", newline="",
-                  encoding=sidecars.CSV_ENCODING) as fh:
+        with opened(captions) as fh:
             writer = sidecars.csv_writer(fh)
             writer.writerow(["Label", "Description", "Source", "Excerpt",
                              "Drafted by", "Reviewed"])
             writer.writerows(rows)
     if summaries:
-        with open(listing, "w",
-                  newline="", encoding=sidecars.CSV_ENCODING) as fh:
+        with opened(listing) as fh:
             writer = sidecars.csv_writer(fh)
             writer.writerow(["Page", "Label", "Caption", "Summary", "Reads out"])
             writer.writerows(summaries)

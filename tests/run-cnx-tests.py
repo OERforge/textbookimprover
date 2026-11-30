@@ -3987,6 +3987,52 @@ def case_outside_repository(work):
     ]
 
 
+def case_report_links(work):
+    """A project unpacked into again, its sources emptied, where a run's
+    sandboxed program has left links in place of the unpacker's reports in
+    output/: the unpacker stops at the link, saying so, and writes nothing
+    through either, the table summaries' listing or the report."""
+    repo = os.path.join(work, "osbooks-trade")
+    build_trade(repo)
+    out = os.path.join(work, "relinked")
+    first = unpack(repo, out, "--book", "tiny-trade")
+    sources = laidout.projectpaths.of(out).sources()
+    shutil.rmtree(sources)
+    os.makedirs(sources)
+    mine = {}
+    for name in ("unpack-report.csv", "cnx-table-summaries.csv"):
+        mine[name] = os.path.join(work, "persons-own-" + name)
+        write(mine[name], "A FILE OF THE PERSON'S OWN\n")
+        os.remove(place(out, name))
+        os.symlink(mine[name], place(out, name))
+    again = unpack(os.path.join(out, "upstream", "osbooks-trade"), out,
+                   "--book", "tiny-trade")
+    # The listing, written first, stopped that run; now the report alone.
+    shutil.rmtree(sources)
+    os.makedirs(sources)
+    os.remove(place(out, "cnx-table-summaries.csv"))
+    report_alone = unpack(os.path.join(out, "upstream", "osbooks-trade"), out,
+                          "--book", "tiny-trade")
+
+    def kept():
+        for path in mine.values():
+            with open(path, encoding="utf-8") as fh:
+                if fh.read() != "A FILE OF THE PERSON'S OWN\n":
+                    return False
+        return True
+    return [
+        ("the first unpacking writes both reports",
+         lambda: first.returncode == 0),
+        ("unpacked again with the reports links, it stops, naming a link",
+         lambda: again.returncode != 0 and "is a link" in again.stderr),
+        ("with the report's link alone, it stops at that one",
+         lambda: report_alone.returncode != 0
+         and "unpack-report.csv is a link" in report_alone.stderr),
+        ("neither file the links lead to is written",
+         lambda: kept()),
+    ]
+
+
 # Fetches the exercise bank's open_url with servers of the suite's own on
 # this machine: prints, as JSON, what each case gave and what each server
 # was sent.
@@ -4097,6 +4143,7 @@ CASES = [
     ("the bank asked again for newer exercises", case_bank_update),
     ("what a repository names outside itself", case_outside_repository),
     ("the bank's fetches, checked", case_guarded_fetch),
+    ("the reports, written through no link", case_report_links),
     ("util/fetch-exercises.py, for books and for a list", case_fetch_exercises),
     ("the bank's TeX, in LaTeX's forms", case_texforms),
     ("the bank's decorative pictures, as the pages show them",
