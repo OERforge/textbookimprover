@@ -36,12 +36,15 @@ import htmlremediate  # noqa: E402
 import mdremediate  # noqa: E402
 import pptxparse  # noqa: E402
 import pptxremediate  # noqa: E402
+import projectpaths  # noqa: E402
 import sidecars  # noqa: E402
 
 DECORATIVE = "[decorative]"
 
 
 def main(argv=None):
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.show_messages()
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("files", nargs="+",
                     help="Word files, HTML pages, Markdown files, and PowerPoint decks")

@@ -107,6 +107,7 @@ import bookcontents                                  # noqa: E402
 import decksave                                      # noqa: E402
 import names                                         # noqa: E402
 import oerconfig                                     # noqa: E402
+import projectpaths                                  # noqa: E402
 
 SETTINGS_FILES = ("project.yaml", "conversion.yaml", "packaging.yaml")
 LEGACY_NAME = "imsmanifest.yaml"
@@ -1251,6 +1252,8 @@ def _is_master(path):
 
 
 def main(argv=None):
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.show_messages()
     parser = argparse.ArgumentParser(
         description="Move a book into the layout the next release reads: each part's "
                     "sources in src/<part>/, its sidecars in sidecars/<part>/.")

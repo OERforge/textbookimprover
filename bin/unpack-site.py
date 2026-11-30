@@ -84,6 +84,8 @@ def split_titles(titles):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.show_messages()
     parser = argparse.ArgumentParser(
         description="Unpack pages saved from the web into HTML sources or "
                     "an offline copy, every reference pointing at what is "

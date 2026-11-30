@@ -161,6 +161,10 @@ Deleting the `.json` files costs nothing; the next run regenerates them.
 
 An `.md` file with the same name as a `.docx` is what version 0.1 left behind; the run names it and otherwise ignores it. So are pages a version before 0.5 wrote beside the sources, which now go to `html/`. The run won't delete files you may want.
 
+## What a run says
+
+Every message, from a run, from the tools it starts, or from a tool you run by hand, shows a control character in what it prints (a file's name, a page's words, a program's own output it passes on) as its escape: `\x1b` for the escape character, `‮` for a right-to-left override, and a tab and a line break as they are. A book's names can hold such characters, and a terminal acts on some, coloring the screen, setting its title, or, in some terminals, putting text on the clipboard, while the bidirectional ones show the letters after them in another order. So a command the run echoes (`+ pandoc ...`) shows a name with one as the escape, not as the program was given it. The files `split-pages.py`, `build-epub.py`, and `build-pdf.py` list on standard output, a line each, for the run to read, are written as they are.
+
 ## Exit codes
 
 | Code | Meaning |

@@ -92,11 +92,14 @@ import outputcheck  # noqa: E402
 import pdfcheck  # noqa: E402
 import pptxcheck  # noqa: E402
 import pptxparse  # noqa: E402
+import projectpaths  # noqa: E402
 import findings as findings_lib  # noqa: E402
 import wcag  # noqa: E402
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.show_messages()
     parser = argparse.ArgumentParser(
         description="Check the pages, EPUBs, PDFs, and PowerPoint files a run wrote.")
     parser.add_argument("pages", nargs="*", help="HTML pages to check")

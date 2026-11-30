@@ -83,6 +83,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import projectpaths  # noqa: E402
 import sidecars  # noqa: E402
 import tablecensus as tc  # noqa: E402
 
@@ -471,6 +472,8 @@ def remove_if_present(path):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.show_messages()
     ap = argparse.ArgumentParser(
         description="Table-headers pre-pass: keys, guesses, sidecar, report.")
     ap.add_argument("files", nargs="+", help=".docx files")

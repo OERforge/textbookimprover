@@ -212,6 +212,11 @@ def validate(path, quiet=False):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown);
+    # build-cartridge.py, which imports this, has its own.
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+    import projectpaths
+    projectpaths.show_messages()
     parser = argparse.ArgumentParser(
         description="Validate an IMS Common Cartridge 1.1 manifest.")
     parser.add_argument("manifest", nargs="?", default="imsmanifest.xml")

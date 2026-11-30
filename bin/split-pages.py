@@ -88,6 +88,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 from bookcontents import slugify, stem_title, PIECE_SEPARATOR  # noqa: E402
 from bookassembly import formula_texts  # noqa: E402
+import projectpaths  # noqa: E402
 import sidecars  # noqa: E402
 
 INTERMEDIATE = ".filtered.json"
@@ -574,6 +575,9 @@ def interleave(text):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown);
+    # standard output is the files written, a line each, read as they are.
+    projectpaths.show_messages(stdout=False)
     parser = argparse.ArgumentParser(
         description="Cut filtered intermediates into one page per heading.")
     parser.add_argument("files", nargs="+", help="<page>.filtered.json")

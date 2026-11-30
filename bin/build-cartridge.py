@@ -952,6 +952,8 @@ def build_day(environ=None):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.show_messages()
     parser = argparse.ArgumentParser(
         description="Build an IMS Common Cartridge manifest from HTML pages.")
     parser.add_argument("--pages", default=None,

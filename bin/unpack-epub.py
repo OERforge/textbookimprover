@@ -83,6 +83,8 @@ def page_names(package):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.show_messages()
     parser = argparse.ArgumentParser(
         description="Unpack an EPUB into HTML sources, its media, and a "
                     "project.yaml with the book's metadata and contents.")

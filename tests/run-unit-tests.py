@@ -1025,6 +1025,82 @@ def check_project_paths():
     ]
 
 
+# The tools in util/ that read a project's or a book's files, and so show
+# what they print of them as messages do.
+MESSAGES_SHOWN_UTIL = ("manifest-to-yaml.py", "migrate-config.py", "move-to-src.py",
+                       "remediate.py", "round-trip-decks.py")
+# The programs whose standard output is the files they wrote, a line each,
+# which the run that started them reads.
+PATHS_ON_STDOUT = ("build-epub.py", "build-pdf.py", "split-pages.py")
+
+
+def check_messages_shown():
+    """projectpaths.shown and show_messages: every message shows a control
+    character as its escape, where standard output the run reads keeps its
+    bytes, and every program asks for it first thing. A name in the tests
+    holds the escape for reverse video, which does nothing but color the
+    text it reaches."""
+    paths = load(os.path.join(ROOT, "lib", "projectpaths.py"), "projectpaths")
+    work = scratch("messages-shown-")
+    reverse = "\x1b[7m"
+    # A program that writes a message to each stream; given an argument, it
+    # says its standard output is the files it wrote.
+    with open(os.path.join(work, "says.py"), "w", encoding="utf-8") as fh:
+        fh.write("import sys\nsys.path.insert(0, %r)\nimport projectpaths\n"
+                 "projectpaths.show_messages(stdout=len(sys.argv) < 2)\n"
+                 "print('out: ' + chr(27) + '[7mone.md')\n"
+                 "print('err: ' + chr(27) + '[7mone.md, ' + chr(0x202e) + 'dm.eno', "
+                 "file=sys.stderr)\n"
+                 "raise SystemExit('stops: ' + chr(27) + '[7m')\n"
+                 % os.path.join(ROOT, "lib"))
+    ran = {how: subprocess.run([sys.executable, os.path.join(work, "says.py")] + extra,
+                               capture_output=True, text=True)
+           for how, extra in (("messages", []), ("paths", ["paths"]))}
+    first = {}
+    for folder, names in (("bin", sorted(os.listdir(os.path.join(ROOT, "bin")))),
+                          ("util", MESSAGES_SHOWN_UTIL)):
+        for name in names:
+            if not name.endswith(".py"):
+                continue
+            if not os.path.isfile(os.path.join(ROOT, folder, name)):
+                first[folder + "/" + name] = False       # renamed or gone
+                continue
+            with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
+                text = fh.read()
+            if '__name__ == "__main__"' not in text:
+                continue
+            main = re.search(r"^def main\([^)]*\):\n((?:    [^\n]*\n){1,7})", text, re.M)
+            asked = "projectpaths.show_messages(stdout=False)" if name in PATHS_ON_STDOUT \
+                else "projectpaths.show_messages()"
+            first[folder + "/" + name] = bool(main) and asked in main.group(1)
+    return [
+        ("a control character but a tab and a line break is shown as its escape: C0, DEL, "
+         "C1, the bidirectional embeddings, overrides, and isolates, the line and paragraph "
+         "separators, and a file name's undecodable byte; other text as it is",
+         lambda: paths.shown(reverse + "a\x9b\r\x7f\tb\n") == "\\x1b[7ma\\x9b\\x0d\\x7f\tb\n"
+         and paths.shown("\u202ex\u202a\u2066\u2069\u2028\u2029") ==
+         "\\u202ex\\u202a\\u2066\\u2069\\u2028\\u2029"
+         and paths.shown(os.fsdecode(b"a\x9bb.md")) == "a\\udc9bb.md"
+         and paths.shown("caf\u00e9 \u05e9\u05dc\u05d5\u05dd \U0001f600 \u00a0") ==
+         "caf\u00e9 \u05e9\u05dc\u05d5\u05dd \U0001f600 \u00a0"),
+        ("a program's messages, on standard error and standard output, and the one it "
+         "stops with, show it so",
+         lambda: ran["messages"].stdout == "out: \\x1b[7mone.md\n"
+         and ran["messages"].stderr == "err: \\x1b[7mone.md, \\u202edm.eno\nstops: \\x1b[7m\n"
+         or fail(repr(ran["messages"]))),
+        ("a program whose standard output the run reads as the files it wrote keeps that "
+         "output's bytes, and its messages are shown so",
+         lambda: ran["paths"].stdout == "out: " + reverse + "one.md\n"
+         and ran["paths"].stderr.startswith("err: \\x1b[7mone.md")
+         or fail(repr(ran["paths"]))),
+        ("every program in bin/, and each tool in util/ that reads a project's files, asks "
+         "for it first thing; split-pages.py, build-epub.py, and build-pdf.py for messages "
+         "only on standard error",
+         lambda: "bin/convert.py" in first and all(first.values())
+         or fail(str(sorted(name for name, ok in first.items() if not ok)))),
+    ]
+
+
 def _raises(call):
     try:
         call()
@@ -11101,6 +11177,7 @@ GROUPS = [
     ("a target's stamp, the five digests of what it's built from", check_stamps),
     ("util/move-to-src.py, on each layout today's books use", check_move_to_src),
     ("lib/projectpaths.py, where a project's files are", check_project_paths),
+    ("every message, a control character shown as its escape", check_messages_shown),
     ("a report's rows", check_report_rows),
     ("cells a spreadsheet would take for formulas, written and read", check_formula_cells),
     ("alt text's rules, and their findings", check_alt_text_rules),

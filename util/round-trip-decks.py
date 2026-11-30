@@ -47,6 +47,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 import deckcompare      # noqa: E402
 import pptxremediate    # noqa: E402
+import projectpaths     # noqa: E402
 import sidecars         # noqa: E402
 from names import safe_stem     # noqa: E402
 
@@ -100,6 +101,8 @@ def trip(source, work):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.show_messages()
     parser = argparse.ArgumentParser(
         description="Convert a folder's PowerPoint decks to Markdown and back, and compare "
                     "each with its trip.")

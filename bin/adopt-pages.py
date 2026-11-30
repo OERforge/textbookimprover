@@ -138,6 +138,8 @@ def rename_contents(node, names):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.show_messages()
     parser = argparse.ArgumentParser(
         description="Take a converted book's pages as the sources of a new "
                     "one: pieces renamed without '--', links rewritten, "

@@ -73,6 +73,7 @@ import outputcheck  # noqa: E402
 import pdfcheck  # noqa: E402
 import pptxcheck  # noqa: E402
 import pptxparse  # noqa: E402
+import projectpaths  # noqa: E402
 import sourcecheck  # noqa: E402
 import tablecensus  # noqa: E402
 import wcag as wcag_lib  # noqa: E402
@@ -315,6 +316,8 @@ def audit_pages(files, validators, verbose, version, level, best_practice, exper
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.show_messages()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("paths", nargs="+")
     parser.add_argument("-o", "--output", help="directory for audit.csv, "

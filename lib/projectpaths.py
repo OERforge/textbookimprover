@@ -42,6 +42,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import os
+import re
+import sys
 import tempfile
 
 PROJECT_NAME = "project.yaml"
@@ -205,6 +207,66 @@ def argument(path):
     notes.md as a Lua program."""
     path = os.fspath(path)
     return os.path.join(os.curdir, path) if path.startswith("-") else path
+
+
+# -- messages ----------------------------------------------------------------
+#
+# A book's file names and words reach a run's messages: a page's name in
+# the trace line, a picture's in the line that says it's missing, and a
+# program's own output the run passes on. A terminal acts on control
+# characters, so every message shows them as escapes.
+
+# C0 but a tab and a line break, DEL, and C1; the bidirectional
+# embeddings, overrides, and isolates, which reorder the text after them
+# on a screen; the line and paragraph separators; and the surrogates
+# Python reads a file name's undecodable bytes as, which a stream would
+# write back as those bytes (0x9b is C1's control sequence introducer) or
+# stop on.
+_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f  ‪-‮⁦-⁩"
+                       "\ud800-\udfff]")
+
+
+def _escape(match):
+    code = ord(match.group())
+    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+
+def shown(text):
+    """text as a message shows it: each control character but a tab and a
+    line break written as its escape (an escape character as \\x1b, a
+    right-to-left override as \\u202e, a file name's undecodable byte 0x9b
+    as \\udc9b), so that a file's name, a page's
+    words, or a program's output can't move the cursor, color the screen,
+    set a terminal's title, reach a terminal that lets a sequence fill the
+    clipboard, or show its letters in another order than they're in."""
+    return _CONTROLS.sub(_escape, text)
+
+
+class _Messages:
+    """A stream of messages, each control character as its escape (shown)."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text):
+        return self._stream.write(shown(text))
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def show_messages(stdout=True):
+    """Have every message this program writes show a control character as
+    its escape (shown). What's written to standard error is a message, and
+    so is what's written to standard output unless stdout says otherwise:
+    a tool whose standard output is read by the run that started it (the
+    files split-pages.py, build-epub.py, and build-pdf.py wrote, a line
+    each) writes whole paths there, which are read as they are. Every
+    program a person or a front end runs calls this first."""
+    for name in ("stderr",) + (("stdout",) if stdout else ()):
+        stream = getattr(sys, name)
+        if stream is not None and not isinstance(stream, _Messages):
+            setattr(sys, name, _Messages(stream))
 
 
 # -- temporary files ---------------------------------------------------------
