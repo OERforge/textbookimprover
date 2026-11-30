@@ -19,7 +19,7 @@ person can judge it before the book goes out.
   in its name tree or attached to the document, a page, a tag, or any
   other object (/AF) (but a formula's MathML and TeX source, as LaTeX's
   tagging attaches them, and a file LaTeX attaches whose bytes are a
-  known release's, KNOWN_FILES), forms (XFA among them), and launch, submit, import, and
+  known release's, lib/known-attachments.yaml), forms (XFA among them), and launch, submit, import, and
   remote-go-to actions (but a link to another PDF beside it, LOCAL_PDF),
   rich media, movies, sounds, and 3D.
 - **HTML pages and SVG pictures**, and any file a server serves as
@@ -442,32 +442,29 @@ def _kept_file(spec, formulas):
 TEX_SOURCE_FILE = re.compile(r"tag-AFfile\d{1,9}\.tex\Z")
 TEX_SOURCE = "/application/x-tex"
 
-# Files LaTeX attaches, known by their bytes: the SHA-256 of what each
-# release attached, with its name, type, relationship, and where it
-# hangs. tagpdf, from 0.99o, attaches two style files to the document,
-# for HTML derived from the PDF, which a processor puts in the derived
-# page's head as they are; the PDF management code attaches a note to a
-# PDF/A-4f document with nothing else attached, which that standard asks
-# for. A file of one of these names with other bytes, a type, or a place
-# is counted and taken out as any other: a book's preamble can attach
-# its own file under any name (tagpdf's css-list-add).
-KNOWN_FILES = {
-    # latex-list-css.html, tagpdf 0.99o to 1.0j (2025-03 to 2026-11)
-    "43a504a4da4670c366024160ae8f24691211a45e9c7c69dc91191d49808b25fd":
-        ("latex-list-css.html", "/text/html", "/Supplement", "document"),
-    # latex-align-css.html, tagpdf 0.99o (2025-03)
-    "10be1d823d323ef448ae5f77edf4f316c6bb1eba3cd67c4eadda1f262ba14747":
-        ("latex-align-css.html", "/text/html", "/Supplement", "document"),
-    # latex-align-css.html, tagpdf 0.99p to 0.99y (2025-03 to 2025-11)
-    "aec6383e13f97b4c55dd0124a2ef1dfe1cc5d93f9aae945b90ec4eaaaf130e9a":
-        ("latex-align-css.html", "/text/html", "/Supplement", "document"),
-    # latex-align-css.html, tagpdf 1.0a to 1.0j (2026-04 to 2026-11)
-    "0efd0177c895dbfafc22db2036230551b195b5e85f8fd4f0261f4b5f3a1c906b":
-        ("latex-align-css.html", "/text/html", "/Supplement", "document"),
-    # pdf-A4f.txt, pdfmanagement 0.97d (2026-10)
-    "d5d3eb523b8fd8c91d3e34d1a1ae031dc6238559f371898e90ab5cc5d5ddf3a2":
-        ("pdf-A4f.txt", "/text/plain", "/Unspecified", "names"),
-}
+# Files LaTeX attaches, known by their bytes: lib/known-attachments.yaml,
+# which lib/knownattachments.py reads and util/known-attachments.py adds
+# to, as {digest: (name, type, relationship, place)}, read once a run
+# (known_files). tagpdf, from 0.99o, attaches two style files to the
+# document, for HTML derived from the PDF, which a processor puts in the
+# derived page's head as they are; the PDF management code attaches a
+# note to a PDF/A-4f document with nothing else attached, which that
+# standard asks for. A file of one of these names with other bytes, a
+# type, or a place is counted and taken out as any other: a book's
+# preamble can attach its own file under any name (tagpdf's
+# css-list-add).
+KNOWN_FILES = {}
+
+
+def known_files():
+    """KNOWN_FILES, read from the list the first time it's asked for;
+    knownattachments.Problem where the list doesn't read as one."""
+    if not KNOWN_FILES:
+        import knownattachments
+        KNOWN_FILES.update(knownattachments.table(knownattachments.read()))
+    return KNOWN_FILES
+
+
 # The most of a known file that's read: each is under 2 KB.
 KNOWN_LIMIT = 64 * 1024
 
@@ -515,7 +512,7 @@ def _is_tex_source(spec):
 
 def _is_known_file(spec, place):
     """Whether a file spec is one LaTeX attaches whose every embedded
-    file's bytes are a known release's (KNOWN_FILES), under that file's
+    file's bytes are a known release's (known_files), under that file's
     name, type, and relationship, where it hangs: place, "document" (the
     catalog's /AF) or "names" (the name tree)."""
     import hashlib
@@ -524,7 +521,7 @@ def _is_known_file(spec, place):
         return False
     names, streams = found
     for kind, data in streams:
-        known = KNOWN_FILES.get(hashlib.sha256(data).hexdigest())
+        known = known_files().get(hashlib.sha256(data).hexdigest())
         if known is None or known[3] != place or kind != known[1] \
                 or str(spec.get("/AFRelationship", "")) != known[2] \
                 or any(name != known[0] for name in names):

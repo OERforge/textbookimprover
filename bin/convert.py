@@ -9487,6 +9487,16 @@ def main():
             "same out of; give one. Nothing was converted.")
     ACTIVE = "refuse" if args.no_active_content else "strip" if args.strip_active_content \
         else None
+    # The list of files LaTeX attaches that the checks keep, read once
+    # here, where a list that doesn't read stops the run before anything
+    # is built, not in the middle of a check (lib/knownattachments.py).
+    import activecontent
+    import knownattachments
+    try:
+        activecontent.known_files()
+    except knownattachments.Problem as exc:
+        die(f"The list of files LaTeX attaches to a PDF doesn't read: {exc}. "
+            "Nothing was converted.")
     if ACTIVE:
         os.environ[pagefooter.ACTIVE_VARIABLE] = ACTIVE
     else:

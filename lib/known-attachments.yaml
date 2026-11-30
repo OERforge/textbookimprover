@@ -1,0 +1,53 @@
+# Files LaTeX attaches to a PDF that --no-active-content and
+# --strip-active-content keep, each known by the SHA-256 of its bytes
+# (lib/knownattachments.py reads this file; docs/layout.md says what the
+# options keep and why).
+#
+# tagpdf, from 0.99o, attaches two style files to the document (the
+# catalog's /AF), for HTML derived from the PDF, which a processor puts
+# in the derived page's head as they are. The PDF management code
+# attaches a note to a PDF/A-4f document with nothing else attached
+# (in the name tree), since that standard asks for at least one file. A
+# file of one of these names with other bytes, another type or
+# relationship, or in another place is counted and taken out as any
+# other: a book's preamble can attach a file of its own under any name.
+#
+# util/known-attachments.py adds an entry for each file the installed
+# LaTeX attaches that isn't here yet. An entry is never taken out, so a
+# PDF built with an older LaTeX keeps its files too.
+#
+# Each entry: sha256, the digest of the file's bytes; name, its file
+# name; type, its MIME type; relationship, its AFRelationship; place,
+# "document" (the catalog's /AF) or "names" (the name tree); and from,
+# the releases it was seen in, for people to read.
+files:
+  - sha256: 43a504a4da4670c366024160ae8f24691211a45e9c7c69dc91191d49808b25fd
+    name: "latex-list-css.html"
+    type: "text/html"
+    relationship: Supplement
+    place: document
+    from: "tagpdf 0.99o to 1.0j (2025-03 to 2026-11)"
+  - sha256: 10be1d823d323ef448ae5f77edf4f316c6bb1eba3cd67c4eadda1f262ba14747
+    name: "latex-align-css.html"
+    type: "text/html"
+    relationship: Supplement
+    place: document
+    from: "tagpdf 0.99o (2025-03)"
+  - sha256: aec6383e13f97b4c55dd0124a2ef1dfe1cc5d93f9aae945b90ec4eaaaf130e9a
+    name: "latex-align-css.html"
+    type: "text/html"
+    relationship: Supplement
+    place: document
+    from: "tagpdf 0.99p to 0.99y (2025-03 to 2025-11)"
+  - sha256: 0efd0177c895dbfafc22db2036230551b195b5e85f8fd4f0261f4b5f3a1c906b
+    name: "latex-align-css.html"
+    type: "text/html"
+    relationship: Supplement
+    place: document
+    from: "tagpdf 1.0a to 1.0j (2026-04 to 2026-11)"
+  - sha256: d5d3eb523b8fd8c91d3e34d1a1ae031dc6238559f371898e90ab5cc5d5ddf3a2
+    name: "pdf-A4f.txt"
+    type: "text/plain"
+    relationship: Unspecified
+    place: names
+    from: "pdfmanagement 0.97d (2026-10)"

@@ -16943,12 +16943,106 @@ def check_active_formats():
     ]
 
 
+def check_known_attachments():
+    """lib/knownattachments.py: TextbookImprover's list of the files
+    LaTeX attaches reads, and is what activecontent keeps; a list with a
+    bad entry, a digest twice, no list of files, or no YAML is refused,
+    naming the file and the entry; adding keeps the list's text and
+    comments, adds a digest once, writes a name or a type that YAML
+    would read as something else as text, and refuses a list whose text
+    doesn't end with its files, leaving it as it was."""
+    import activecontent
+    import knownattachments as known
+    work = scratch("known-attachments-")
+    shipped = known.read()
+    entry = {"sha256": "ab" * 32, "name": "true", "type": "text/plain",
+             "relationship": "Supplement", "place": "document", "from": "a test: of quoting"}
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def refusal(text):
+        try:
+            known.read(write("bad.yaml", text))
+        except known.Problem as exc:
+            return str(exc)
+        return ""
+    good = "".join(line for line in open(known.PATH, encoding="utf-8"))
+    bad_digest = refusal(good.replace(shipped[1]["sha256"], "0" * 63, 1))
+    twice = refusal(good + known.entry_text(dict(shipped[0])))
+    stranger = refusal(good.replace("    place: names", "    place: names\n    url: x", 1))
+    no_list = refusal("files: none\n")
+    no_yaml = refusal("files: [\n")
+    copy = write("list.yaml", good + "# a comment the person wrote\n")
+    added = known.append([entry], copy)
+    again = known.append([entry], copy)
+    after = known.read(copy)
+    text = open(copy, encoding="utf-8").read()
+    trailing = write("trailing.yaml", good + "other:\n  - 1\n")
+    before = open(trailing, encoding="utf-8").read()
+    try:
+        known.append([dict(entry, sha256="cd" * 32)], trailing)
+        ended = ""
+    except known.Problem as exc:
+        ended = str(exc)
+    try:
+        known.entry_text(dict(entry, name='x"\nplace: names'))
+        injected = ""
+    except known.Problem as exc:
+        injected = str(exc)
+    saved_path = known.PATH
+    saved_files = dict(activecontent.known_files())
+    try:
+        known.PATH = write("broken.yaml", "files: [\n")
+        activecontent.KNOWN_FILES.clear()
+        try:
+            activecontent.known_files()
+            broken = ""
+        except known.Problem as exc:
+            broken = str(exc)
+    finally:
+        known.PATH = saved_path
+        activecontent.KNOWN_FILES.clear()
+        activecontent.KNOWN_FILES.update(saved_files)
+    return [
+        ("the shipped list reads, and is what activecontent keeps",
+         lambda: len(shipped) >= 5 and activecontent.known_files() == known.table(shipped)
+         and {e["name"] for e in shipped} >= {"latex-list-css.html", "latex-align-css.html",
+                                              "pdf-A4f.txt"}
+         or fail(repr(shipped))),
+        ("a bad digest, a digest twice, a key the list doesn't take, no list, and no YAML "
+         "are each refused, naming the file and the entry",
+         lambda: "file 2: its sha256 isn't 64" in bad_digest
+         and "has a digest an earlier entry has" in twice
+         and "keys the list doesn't take: url" in stranger
+         and "no list of files" in no_list and "isn't YAML" in no_yaml
+         and all("bad.yaml" in said for said in (bad_digest, twice, no_list))
+         or fail(repr((bad_digest, twice, stranger, no_list, no_yaml)))),
+        ("adding keeps the list's text and comments, adds a digest once, and writes a name "
+         "YAML would read as a boolean as text",
+         lambda: [e["sha256"] for e in added] == ["ab" * 32] and again == []
+         and text.startswith(good + "# a comment the person wrote\n")
+         and after[-1]["name"] == "true" and after[-1]["from"] == "a test: of quoting"
+         and len(after) == len(shipped) + 1 or fail(repr((added, again, after[-1])))),
+        ("a list whose text ends with another key is refused, and left as it was",
+         lambda: "doesn't end with its list of files" in ended
+         and open(trailing, encoding="utf-8").read() == before or fail(ended)),
+        ("an entry whose name would write another key is refused",
+         lambda: "its name isn't a plain file name" in injected or fail(injected)),
+        ("a list that doesn't read stops activecontent's first reading of it",
+         lambda: "broken.yaml isn't YAML" in broken or fail(broken)),
+    ]
+
+
 def check_attached_files():
     """lib/activecontent.py on files attached to a PDF through an
     object's /AF and not listed in its name tree: a formula's MathML and
     its TeX source on the formula's tag kept, as LaTeX's tagging attaches
     them; a file of a known release's bytes on the document kept
-    (KNOWN_FILES), the same bytes under another name, or another file
+    (lib/known-attachments.yaml), the same bytes under another name, or another file
     there, counted and taken out; a file on a page or a tag counted and
     taken out, with what's kept beside it; and the style files of the
     TeX installation the run uses, where kpsewhich finds them, among the
@@ -16995,7 +17089,7 @@ def check_attached_files():
         with pikepdf.open(io.BytesIO(data)) as doc:
             holders = [doc.Root, doc.pages[0].obj, doc.Root.StructTreeRoot.K]
             return [[str(spec.UF) for spec in holder.get("/AF", [])] for holder in holders]
-    saved = dict(activecontent.KNOWN_FILES)
+    saved = dict(activecontent.known_files())
     activecontent.KNOWN_FILES[digest] = ("latex-list-css.html", "/text/html", "/Supplement",
                                          "document")
     try:
@@ -17044,9 +17138,9 @@ def check_attached_files():
          lambda: unknown == [("attached files", 1, "attached to the document")]
          or fail(repr(unknown))),
         ("the TeX installation's style files are among the known ones",
-         lambda: (all(activecontent.KNOWN_FILES.get(d, ("",))[0] == name
+         lambda: (all(activecontent.known_files().get(d, ("",))[0] == name
                       for name, d in installed.items()) or fail(
-                          "add these to KNOWN_FILES, with the tagpdf release: "
+                          "the list doesn't have them; python3 util/known-attachments.py adds them: "
                           + repr(installed))) if installed
          else skipped("tagpdf's style files: no TeX installation with them here")),
     ]
@@ -17113,6 +17207,8 @@ GROUPS = [
      check_active_built),
     ("lib/activecontent.py, raw blocks of every format, and markup by what it is",
      check_active_formats),
+    ("lib/knownattachments.py, the files LaTeX attaches that the checks keep",
+     check_known_attachments),
     ("lib/activecontent.py, files attached to a PDF through /AF", check_attached_files),
     ("lib/projectpaths.py, links in output/ the run's own work could follow",
      check_output_links),

@@ -11352,6 +11352,65 @@ def case_no_contents(work):
     ]
 
 
+def case_known_attachments(work):
+    """util/known-attachments.py, with the installed LuaLaTeX: every file
+    LaTeX attaches to a tagged PDF/A-4f document of one line is in
+    TextbookImprover's list of the files both active-content options keep
+    (lib/known-attachments.yaml), so a LaTeX release that changes one,
+    tagpdf's style files or the PDF management code's PDF/A-4f note,
+    fails here until it's added; and, given a copy of the list without
+    the ones it attaches today, it adds them and nothing else, its
+    --check then saying there's nothing to add."""
+    why = why_no_tex("no lualatex for the files LaTeX attaches", "lualatex")
+    if why:
+        return [("the files LaTeX attaches are in the list", lambda: skip(why))]
+    tool = os.path.join(ROOT, "util", "known-attachments.py")
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import knownattachments
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def tool_run(*options):
+        return subprocess.run([sys.executable, tool, *options], capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+    shipped = tool_run("--check")
+    with open(knownattachments.PATH, encoding="utf-8") as fh:
+        text = fh.read()
+    lines = shipped.stdout.splitlines()
+    new = [line.split(":")[0].strip() for line in lines if ": new," in line]
+    # Each file's line ends with its digest.
+    attached = [line.rsplit(" ", 1)[-1] for line in lines
+                if line.startswith("  ") and (": listed, " in line or ": new, " in line)]
+    # The copy without the files today's LaTeX attaches, the rest kept.
+    entries = knownattachments.read()
+    found = [entry for entry in entries if entry["sha256"] in attached]
+    os.makedirs(work, exist_ok=True)
+    copy = place(work, "list.yaml")
+    for entry in found:
+        start = text.index("  - sha256: " + entry["sha256"])
+        end = text.find("  - sha256: ", start + 1)
+        text = text[:start] + (text[end:] if end >= 0 else "")
+    with open(copy, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    adding = tool_run("--list", copy)
+    after = tool_run("--list", copy, "--check")
+    added = knownattachments.read(copy)
+    return [
+        ("every file the installed LaTeX attaches is in the list",
+         lambda: shipped.returncode == 0 and "Nothing to add." in shipped.stdout
+         and len(attached) >= 2 or fail(shipped.stdout + shipped.stderr
+                                        + ("\nadd them with: python3 util/known-attachments.py"
+                                           if new else ""))),
+        ("given a list without them, it adds them once, and then has nothing to add",
+         lambda: adding.returncode == 0 and f"Added {len(found)} file(s)" in adding.stdout
+         and after.returncode == 0 and "Nothing to add." in after.stdout
+         and sorted(entry["sha256"] for entry in added)
+         == sorted(entry["sha256"] for entry in entries)
+         or fail(adding.stdout + adding.stderr + after.stdout)),
+    ]
+
+
 CASES = [("a LaTeX book", case_book),
          ("a LaTeX book laid out with src/book/", case_tree_layout),
          ("two masters", case_masters),
@@ -11413,7 +11472,9 @@ CASES = [("a LaTeX book", case_book),
          ("a biblatex book's PDF from its pages, with a list of figures", case_cited_pdf),
          ("floats, classes, and titles as LaTeX has them", case_floats),
          ("a book set with packages tagging can't take", case_unsupported),
-         ("no contents page", case_no_contents)]
+         ("no contents page", case_no_contents),
+         ("the files LaTeX attaches, in the active-content checks' list",
+          case_known_attachments)]
 
 
 # The longest cases, started first when they run side by side.
