@@ -409,10 +409,10 @@ RUNS = []
 RUN_TAIL = 15
 
 
-def convert(work, env=None):
+def convert(work, env=None, options=()):
     began = time.monotonic()
     done = subprocess.run(
-        ["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"], cwd=work,
+        ["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet", *options], cwd=work,
         capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
     RUNS.append((os.path.basename(work), done.returncode, time.monotonic() - began,
                  (done.stdout + done.stderr).splitlines()[-RUN_TAIL:]))
@@ -5238,8 +5238,8 @@ def case_book_pdf_seeded(work):
     the seed the Pandoc route's is (latexbuild.latexmk_seed_rc), so what
     LuaTeX's random numbers make, tagpdf's namespace among them, comes out
     the same. The book draws a random number into its text, and its own
-    .latexmkrc sets the LuaLaTeX command and code to run before the book,
-    both of which the seed keeps."""
+    .latexmkrc, read with --latexmkrc, sets the LuaLaTeX command and code
+    to run before the book, both of which the seed keeps."""
     label = ("a LaTeX book's PDF from its own LaTeX, built twice under SOURCE_DATE_EPOCH, "
              "is the same file, a random number in its text")
     why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
@@ -5260,7 +5260,7 @@ def case_book_pdf_seeded(work):
     for _ in range(2):
         for made in ("pdf", "rendered"):
             shutil.rmtree(os.path.join(book, made), ignore_errors=True)
-        done = convert(book, env=env)
+        done = convert(book, env=env, options=["--latexmkrc"])
         path = os.path.join(book, "pdf", "book.pdf")
         with open(path, "rb") if os.path.exists(path) else open(os.devnull, "rb") as fh:
             built.append((done.returncode, fh.read()))
@@ -7014,8 +7014,9 @@ def case_line_measure(work):
 
 def case_pdf_copy(work):
     """The PDF target's copy of the book's folder: a link the book makes
-    to a folder beside it still finds it, the book's .latexmkrc is kept
-    and doesn't move the PDF, and what LaTeX couldn't resolve is named."""
+    to a folder beside it still finds it, the book's .latexmkrc is read
+    only with --latexmkrc, and then doesn't move the PDF, and what LaTeX
+    couldn't resolve is named."""
     why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
     if why:
         return [("the PDF build's copy of the book keeps its links and .latexmkrc",
@@ -7041,7 +7042,9 @@ def case_pdf_copy(work):
         fh.write("Image,Alt\nfigs/a.png,A blue square\n")
     with open(os.path.join(book, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  pdf:\n    format: pdf\n")
-    result = convert(book)
+    unread = convert(book)
+    unread_said = unread.stdout + unread.stderr
+    result = convert(book, options=["--latexmkrc"])
     said = result.stdout + result.stderr
     pdf = os.path.join(book, "pdf", "book.pdf")
 
@@ -7066,8 +7069,12 @@ def case_pdf_copy(work):
             walk(doc.Root.StructTreeRoot)
         return alts == ["A blue square"]
     return [
-        ("the book's .latexmkrc is kept, and the PDF is built where it's looked for, "
-         "whatever that says",
+        ("without --latexmkrc the book's .latexmkrc isn't read, so the package it finds "
+         "isn't found, and the run says so",
+         lambda: unread.returncode != 0 and ".latexmkrc isn't read" in unread_said
+         and "--latexmkrc builds the book with it" in unread_said),
+        ("with it, the book's .latexmkrc is kept, and the PDF is built where it's looked "
+         "for, whatever that says",
          lambda: result.returncode == 0 and os.path.exists(pdf)
          and (not shutil.which("pdftotext") or "FROM THE STYLE" in subprocess.run(
              ["pdftotext", pdf, "-"], capture_output=True, text=True).stdout)),
@@ -7076,6 +7083,72 @@ def case_pdf_copy(work):
         ("what LaTeX couldn't resolve is named",
          lambda: "couldn't resolve 1 reference(s) and 1 citation(s)" in said
          and "nope" in said and "cited nobody" in said),
+    ]
+
+
+def case_latexmk_rc_files(work):
+    """latexmk reads no rc file the run didn't give it: a latexmkrc beside
+    a master in a folder of the book's, which latexmk would run as Perl
+    from the folder it builds in, is read only with --latexmkrc, as is one
+    beside a master in a folder the book links to beside it, which the
+    copy leaves where it is; and a user's own isn't read either. Each rc
+    file only prints a line and stops latexmk."""
+    why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
+    if why:
+        return [("latexmk reads only the rc files the run gives it", lambda: skip(why))]
+    master = ("\\documentclass{article}\n\\title{Notes}\n\\begin{document}\n"
+              "Some notes.\n\\end{document}\n")
+    config = ("defaults:\n  latex:\n    main: ch/notes.tex\n"
+              "targets:\n  pdf:\n    format: pdf\n")
+
+    def rc(path, whose):
+        with open(path, "w") as fh:
+            fh.write(f"die \"{whose} RC FILE RAN\\n\";\n")
+
+    book = os.path.join(work, "book")
+    os.makedirs(os.path.join(book, "ch"))
+    with open(os.path.join(book, "ch", "notes.tex"), "w", encoding="utf-8") as fh:
+        fh.write(master)
+    rc(os.path.join(book, "ch", "latexmkrc"), "THE BOOK'S")
+    with open(os.path.join(book, "conversion.yaml"), "w") as fh:
+        fh.write(config)
+    # The user's own, where latexmk looks for it first.
+    mine = os.path.join(work, "config")
+    os.makedirs(os.path.join(mine, "latexmk"))
+    rc(os.path.join(mine, "latexmk", "latexmkrc"), "THE USER'S")
+    unread = convert(book, env=dict(os.environ, XDG_CONFIG_HOME=mine))
+    unread_said = unread.stdout + unread.stderr
+    built = os.path.exists(os.path.join(book, "pdf", "book.pdf"))
+    read = convert(book, options=["--latexmkrc"])
+    read_said = read.stdout + read.stderr
+
+    # The master's folder a link to one beside the book.
+    linked = os.path.join(work, "linked")
+    os.makedirs(os.path.join(work, "shared", "ch"))
+    os.makedirs(linked)
+    with open(os.path.join(work, "shared", "ch", "notes.tex"), "w", encoding="utf-8") as fh:
+        fh.write(master)
+    rc(os.path.join(work, "shared", "ch", "latexmkrc"), "THE LINKED FOLDER'S")
+    os.symlink(os.path.join("..", "shared", "ch"), os.path.join(linked, "ch"))
+    with open(os.path.join(linked, "conversion.yaml"), "w") as fh:
+        fh.write(config)
+    through = convert(linked)
+    through_said = through.stdout + through.stderr
+    return [
+        ("a latexmkrc beside a master in a folder of the book's isn't read without "
+         "--latexmkrc, and the run says so",
+         lambda: unread.returncode == 0 and "THE BOOK'S RC FILE RAN" not in unread_said
+         and "ch/latexmkrc isn't read" in unread_said),
+        ("nor is the user's own, and the master is built",
+         lambda: built and "THE USER'S RC FILE RAN" not in unread_said),
+        ("with --latexmkrc, the book's latexmkrc is read",
+         lambda: read.returncode != 0 and "THE BOOK'S RC FILE RAN" in read_said),
+        ("a latexmkrc beside a master in a folder the book links to beside it isn't read "
+         "either, and the run says so",
+         lambda: through.returncode == 0
+         and "THE LINKED FOLDER'S RC FILE RAN" not in through_said
+         and "ch/latexmkrc isn't read" in through_said
+         and os.path.exists(os.path.join(linked, "pdf", "book.pdf"))),
     ]
 
 
@@ -11136,6 +11209,7 @@ CASES = [("a LaTeX book", case_book), ("two masters", case_masters),
           case_caption_notes),
          ("the AAA page's measure of its lines", case_line_measure),
          ("the PDF build's copy of the book", case_pdf_copy),
+         ("the rc files latexmk reads", case_latexmk_rc_files),
          ("the book's other masters", case_other_masters),
          ("calls of the book's macros for an image, as the review found them",
           case_review_macros),

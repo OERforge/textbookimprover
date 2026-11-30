@@ -1274,6 +1274,10 @@ LATEX_COLORS = []
 # own layout, set or not, where any other has the default page.
 LATEX_LAYOUT = {}
 LATEX_BOOK = []
+# A LaTeX book's latexmk settings, which latexmk reads from the folder it
+# runs in and runs as Perl: read only with --latexmkrc (LATEXMKRC).
+LATEXMKRC_NAMES = (".latexmkrc", "latexmkrc")
+LATEXMKRC = False
 # A PDF figure written with its fonts embedded (latexbuild.embed_figure_fonts),
 # by its path in the book, for the next copy that needs it.
 EMBEDDED_FIGURES = {}
@@ -4807,6 +4811,19 @@ def pdf_env():
     return env
 
 
+def latexmkrc_files(folder, others=(), outputs=()):
+    """The latexmkrc files under folder, by their paths from it, but in
+    the folders named others or those outputs holds: latexmk runs one as
+    Perl, in whichever folder it builds a master from."""
+    found = []
+    for here, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if d not in others
+                         and os.path.abspath(os.path.join(here, d)) not in outputs)
+        found += sorted(os.path.relpath(os.path.join(here, n), folder).replace(os.sep, "/")
+                        for n in files if n in LATEXMKRC_NAMES)
+    return found
+
+
 def latex_book_pdf(target, base, latex_parts, paths, work, language, project, targets):
     """A LaTeX book's PDF, built by LaTeX from the book's own files
     (pdf.from: book): the book's folder copied, the files its master
@@ -4845,9 +4862,18 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         os.path.abspath(P(base).media(latexsource.RENDERED))}
 
     # A version control folder and an operating system's own files aren't
-    # the book's; a .latexmkrc is, with what the book's build needs.
+    # the book's to build from, and neither is a latexmkrc, in any folder,
+    # which latexmk runs as Perl, unless --latexmkrc says the book's own is
+    # wanted; latexmk is given -norc besides, so it reads none of the rc
+    # files it would look for.
+    others = (".git", ".hg", ".svn", ".DS_Store", "__MACOSX")
+    rc = latexmkrc_files(P(base).sources(), others, outputs)
+    if rc and not LATEXMKRC:
+        say(f"NOTE: {rc[0]} isn't read: latexmk would run it as a program. "
+            "--latexmkrc builds the book with it, for a book of your own.")
+
     def leave_out(directory, names):
-        return [n for n in names if n in (".git", ".hg", ".svn", ".DS_Store", "__MACOSX")
+        return [n for n in names if n in others or (n in LATEXMKRC_NAMES and not LATEXMKRC)
                 or os.path.abspath(os.path.join(directory, n)) in outputs]
     shutil.copytree(P(base).sources(), build, ignore=leave_out, symlinks=True)
     # A link the book makes to something beside it (figs -> ../shared/figs)
@@ -4925,9 +4951,22 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         folder = os.path.join(build, os.path.dirname(master))
         # The PDF and the log where they're looked for, whatever the book's
         # .latexmkrc says ($out_dir); the command line wins over it.
-        command = ["latexmk", "-lualatex", "-outdir=.", "-auxdir=.",
-                   "-interaction=nonstopmode", "-halt-on-error", "-file-line-error",
-                   "-r", seed_rc, projectpaths.argument(os.path.basename(master))]
+        # -norc, so latexmk reads no rc file of its own finding (the book's,
+        # the user's, or the system's), only those -r names. With
+        # --latexmkrc, the book's own beside the master, the one latexmk
+        # would have found there, is read first, where latexmk would have
+        # read it, so the options after it win over it as they did.
+        own = [n for n in LATEXMKRC_NAMES if os.path.isfile(os.path.join(folder, n))]
+        if own and not LATEXMKRC:
+            # Only in a folder the book links to beside it, which the copy
+            # leaves where it is: the copy has no latexmkrc of its own.
+            beside = os.path.join(os.path.dirname(master), own[0]).replace(os.sep, "/")
+            say(f"NOTE: {beside} isn't read: latexmk would run it as a program. "
+                "--latexmkrc builds the book with it, for a book of your own.")
+        command = (["latexmk", "-norc"] + (["-r", own[0]] if LATEXMKRC and own else [])
+                   + ["-lualatex", "-outdir=.", "-auxdir=.",
+                      "-interaction=nonstopmode", "-halt-on-error", "-file-line-error",
+                      "-r", seed_rc, projectpaths.argument(os.path.basename(master))])
         if TRACE:
             say("+ (in a copy of the book) " + " ".join(shell_quote(c) for c in command))
         result = subprocess.run(command, cwd=folder, capture_output=True, text=True,
@@ -6840,7 +6879,7 @@ def write_bare_links(rows_file, report, sidecar):
 # --------------------------------------------------------------------------
 
 def main():
-    global TRACE, DECK_RUN, PPTX_RUN, DECK_MATH, MATH_KEEP_PAGES
+    global TRACE, DECK_RUN, PPTX_RUN, DECK_MATH, MATH_KEEP_PAGES, LATEXMKRC
     parser = argparse.ArgumentParser(
         description="Convert the .docx files here, one output per target.",
         epilog="Anything else is passed to build-cartridge.py: --zip, "
@@ -6874,8 +6913,13 @@ def main():
                         help="with --wcag, a note for each element axe-core names and each "
                              "check veraPDF failed, where each rule's are otherwise counted "
                              "in one (check-output.py --verbose)")
+    parser.add_argument("--latexmkrc", action="store_true",
+                        help="build a LaTeX book's own PDF with the book's .latexmkrc or "
+                             "latexmkrc, which latexmk runs as Perl: for a book of your own, "
+                             "never one from elsewhere")
     args, passthrough = parser.parse_known_args()
     TRACE = not args.quiet
+    LATEXMKRC = args.latexmkrc
     if args.verbose and not args.wcag:
         import pdfcheck
         say(pdfcheck.WCAG_ALONE)
