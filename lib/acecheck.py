@@ -338,13 +338,16 @@ def readable(command, epub):
     the programs on the path and what the environment's tools name, the
     browser among them (PUPPETEER_EXECUTABLE_PATH, PLAYWRIGHT_BROWSERS_PATH);
     Ace's own install, the node_modules its command is in, else its
-    command's folder, or the one above a bin, and its interpreter's; and
-    the person's fonts."""
+    command's folder, or the one above a bin but where that holds a
+    temporary folder others write in (projectpaths'
+    shared_temporary_folders), and its interpreter's; and the person's
+    fonts. apart_shown leaves out any that is such a folder or holds one."""
     found = [os.path.realpath(epub)] + sandbox.program_folders() \
         + sandbox.named_folders(sandbox.kept_environment()) \
         + sandbox.home_shown(os.path.realpath(os.path.expanduser("~"))) \
         + ["/var/cache/fontconfig"]
     home = os.path.realpath(os.path.expanduser("~"))
+    temporary = projectpaths.shared_temporary_folders()
     parts = list(command)
     for part in command:
         try:
@@ -363,8 +366,9 @@ def readable(command, epub):
             found.append(real[:real.index(marker) + len(marker) - 1])
         folder = os.path.dirname(real)
         above = os.path.dirname(folder)
-        found.append(above if os.path.basename(folder) == "bin" and above not in (home, os.sep)
-                     else folder)
+        whole = os.path.basename(folder) == "bin" and above not in (home, os.sep) \
+            and not any(t == above or t.startswith(above + os.sep) for t in temporary)
+        found.append(above if whole else folder)
     return sandbox.apart_shown(found)
 
 

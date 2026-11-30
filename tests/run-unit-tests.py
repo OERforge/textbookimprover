@@ -15581,9 +15581,12 @@ def check_ace_placement():
     shows (acecheck.readable, sandbox.apart_shown): the EPUB, Ace's
     node_modules, its command's folder or the one above a bin, and its
     interpreter's, never the root, the home folder or a folder holding
-    it, nor a folder inside another shown; and the browser's variable
-    kept inside, for Ace in a run's sandbox."""
+    it, a temporary folder others write in or a folder holding one (only
+    the bin/ where the install above it holds the person's TMPDIR), nor
+    a folder inside another shown; and the browser's variable kept
+    inside, for Ace in a run's sandbox."""
     import acecheck
+    import projectpaths
     import sandbox
     work = scratch("ace-placement-")
     home = os.path.realpath(os.path.expanduser("~"))
@@ -15637,6 +15640,23 @@ def check_ace_placement():
     os.makedirs(inner)
     pruned = sandbox.apart_shown([os.sep, home, os.path.dirname(home), work, inner,
                                   "/usr/lib", os.path.join(work, "missing")])
+    setups = os.path.join(work, "setups")
+    os.makedirs(os.path.join(setups, "bin"))
+    os.makedirs(os.path.join(setups, "tmp"))
+    held = os.path.join(setups, "bin", "ace")
+    with open(held, "w", encoding="utf-8") as fh:
+        fh.write(f"#!{interpreter} -I\n")
+    saved_tmp = os.environ.get(projectpaths.PERSON_TMPDIR)
+    os.environ[projectpaths.PERSON_TMPDIR] = os.path.join(setups, "tmp")
+    try:
+        held_shown = acecheck.readable([held], book)
+        held_pruned = sandbox.apart_shown([setups, os.path.join(setups, "tmp"),
+                                           os.path.join(setups, "bin"), "/tmp", "/var/tmp"])
+    finally:
+        if saved_tmp is None:
+            os.environ.pop(projectpaths.PERSON_TMPDIR, None)
+        else:
+            os.environ[projectpaths.PERSON_TMPDIR] = saved_tmp
     return [
         ("the variable alone isn't believed, outside a run's sandbox",
          lambda: said_bwrap is None and said_landlock is None and said_none is None
@@ -15671,6 +15691,13 @@ def check_ace_placement():
         ("never the root, the home folder or one holding it, a system folder, one missing, or "
          "one inside another shown",
          lambda: pruned == [os.path.realpath(work)] or fail(repr(pruned))),
+        ("where the install above a command's bin holds the person's temporary folder, only "
+         "the bin is shown, and never that folder, /tmp, /var/tmp, or a folder holding one",
+         lambda: os.path.realpath(os.path.join(setups, "bin")) in held_shown
+         and not [p for p in held_shown if p == os.path.realpath(setups)
+                  or p.startswith(os.path.realpath(os.path.join(setups, "tmp")))]
+         and held_pruned == [os.path.realpath(os.path.join(setups, "bin"))]
+         or fail(repr((held_shown, held_pruned)))),
         ("the browser's variable is kept inside a run's sandbox, and named where it's shown",
          lambda: "PUPPETEER_EXECUTABLE_PATH" in sandbox.KEPT
          and "PUPPETEER_EXECUTABLE_PATH" in sandbox.NAMING or fail("not kept")),

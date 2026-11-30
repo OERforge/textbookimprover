@@ -633,15 +633,20 @@ def apart_shown(paths, home=None):
     """The real paths of paths that exist, to be shown read-only to a
     program run apart, besides /usr and /etc's: none the root, the home
     folder, or a folder holding it, whose binding would undo the empty
-    home folder, nor one inside another shown."""
+    home folder; none a temporary folder others write in, or a folder
+    holding one (projectpaths' shared_temporary_folders), where what
+    another program left could be read, as shown leaves them out; nor
+    one inside another shown."""
     home = os.path.realpath(home or os.path.expanduser("~"))
+    temporary = projectpaths.shared_temporary_folders()
     found = []
     for path in paths:
         if not path or not os.path.exists(path):
             continue
         real = os.path.realpath(path)
         if real == os.sep or _under(home, real) or _under(real, "/usr") \
-                or _under(real, "/etc") or _under(real, "/proc") or _under(real, "/dev"):
+                or _under(real, "/etc") or _under(real, "/proc") or _under(real, "/dev") \
+                or any(_under(t, real) for t in temporary):
             continue
         if real not in found:
             found.append(real)
