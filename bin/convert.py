@@ -1017,6 +1017,23 @@ def book_sources(base):
                   and os.path.basename(p).lower() not in REPOSITORY_FILES)
 
 
+def named_as_options(base):
+    """The sources at the top of the part's folder, and the LaTeX masters
+    anywhere in it (latex.main), whose names begin with "-": the run
+    stops on them before anything is read. A program reads such a name
+    as one of its options, so Pandoc took a master named
+    --lua-filter=notes.tex for an order to run notes.tex as a Lua
+    program. Every name the run gives a program itself is ./NAME where it
+    begins with "-" (projectpaths.argument), but a master's goes on from
+    latexmk to the programs it runs, BibTeX's and makeindex's among
+    them."""
+    import deckrun
+    found = [name for name in book_sources(base) + deckrun.deck_sources(base, saved=False)
+             + decksave.other_decks(base) if name.startswith("-")]
+    return found + [master for master in latex_masters(base, quiet=True)
+                    if os.path.basename(master).startswith("-") and master not in found]
+
+
 def slides_run(base, decks, targets, project, paths, reports, args, first, archive=True,
                math=None):
     """A folder of PowerPoint decks: each checked, the decisions it needs
@@ -3127,7 +3144,8 @@ def read_latex_to_json(base, masters, env, work, titles=None):
             counts[key] = counts.get(key, 0) + n
         out = os.path.join(work, f"latex-book-{index}.json")
         done = run([*pandocrun.PANDOC, "-f", "latex", "-t", "json",
-                    os.path.relpath(prep["master"], prep["copy"]), "-o", out,
+                    projectpaths.argument(os.path.relpath(prep["master"], prep["copy"])),
+                    "-o", out,
                     "--lua-filter=" + LATEX_FILTER], env=env, cwd=prep["copy"], check=False,
                    capture=True)
         # What Pandoc says, as it says it: its warnings, and where it stops.
@@ -9790,6 +9808,15 @@ def main():
     global FIX_NAMES
     FIX_NAMES = bool(first["media.fix_names"])
     #                           which the configuration keeps out of targets
+    # A source a program would take for one of its options, before any is
+    # read (named_as_options).
+    option_like = named_as_options(base)
+    if option_like:
+        die("A source's name can't begin with a hyphen (-), since the programs a run starts, "
+            "Pandoc and latexmk among them, would read it as one of their options and "
+            "not as a file. Rename " + ", ".join(option_like) + ", and any setting that "
+            "names " + ("it" if len(option_like) == 1 else "them") + ", and run again. "
+            "Nothing was converted.")
     # Two source targets write the same copies unless they differ in the one
     # setting of their own; nothing breaks, but one of them is wasted work.
     seen_sources = {}

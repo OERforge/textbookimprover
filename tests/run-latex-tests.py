@@ -7205,23 +7205,23 @@ def case_line_measure(work):
 def case_latexmk_rc_files(work):
     """latexmk reads no rc file the run didn't give it: a latexmkrc
     beside a master in a folder of the book's, which latexmk would run as
-    Perl from the folder it builds in, is read only with --latexmkrc; and
-    a master whose name begins with - is built, not taken for an
-    option."""
+    Perl from the folder it builds in, is read only with --latexmkrc. (A
+    master whose name begins with - stops the run before latexmk:
+    run-convert-tests.py's case_option_names.)"""
     why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
     if why:
         return [("latexmk reads only the rc files the run gives it", lambda: skip(why))]
     book = place(work, "book")
     project(book)
     os.makedirs(place(book, "ch"))
-    with open(place(book, "ch", "-notes.tex"), "w", encoding="utf-8") as fh:
+    with open(place(book, "ch", "notes.tex"), "w", encoding="utf-8") as fh:
         fh.write("\\documentclass{article}\n\\title{Notes}\n\\begin{document}\n"
                  "Some notes.\n\\end{document}\n")
     # Perl latexmk runs as it reads the file: the build stops if it's read.
     with open(place(book, "ch", "latexmkrc"), "w") as fh:
         fh.write("die \"THE BOOK'S RC FILE RAN\\n\";\n")
     with open(place(book, "conversion.yaml"), "w") as fh:
-        fh.write("defaults:\n  latex:\n    main: ch/-notes.tex\n"
+        fh.write("defaults:\n  latex:\n    main: ch/notes.tex\n"
                  "targets:\n  pdf:\n    format: pdf\n")
     unread = convert(book)
     unread_said = unread.stdout + unread.stderr
@@ -7232,7 +7232,7 @@ def case_latexmk_rc_files(work):
          "--latexmkrc, and the run says so",
          lambda: unread.returncode == 0 and "THE BOOK'S RC FILE RAN" not in unread_said
          and "src/book/ch/latexmkrc isn't read" in unread_said),
-        ("and a master whose name begins with - is built",
+        ("and the master is built",
          lambda: os.path.exists(place(book, "pdf", "book.pdf"))),
         ("with --latexmkrc, that latexmkrc is read",
          lambda: read.returncode != 0 and "THE BOOK'S RC FILE RAN" in read_said),

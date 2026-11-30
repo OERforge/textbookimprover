@@ -40,6 +40,7 @@ from urllib.parse import unquote
 
 import alttext
 import pandocrun
+import projectpaths
 from findings import Finding
 
 EXTERNAL = ("http://", "https://", "mailto:", "tel:", "#", "//")
@@ -48,8 +49,8 @@ EXTERNAL = ("http://", "https://", "mailto:", "tel:", "#", "//")
 def read(path, kind):
     """Pandoc's JSON of a source, with no filter."""
     reader = "docx" if kind == "source-docx" else "markdown"
-    result = subprocess.run([*pandocrun.PANDOC, "-f", reader, "-t", "json", path],
-                            capture_output=True, text=True)
+    result = subprocess.run([*pandocrun.PANDOC, "-f", reader, "-t", "json",
+                             projectpaths.argument(path)], capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip()[:300])
     doc = json.loads(result.stdout)

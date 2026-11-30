@@ -146,8 +146,8 @@ class Project:
 
     def source_arg(self, *names, part=None):
         """A source as a program run in run_dir names it: its path from
-        that folder."""
-        return os.path.relpath(self.source(*names, part=part), self.run_dir(part))
+        that folder, as ./NAME where it would begin with "-" (argument)."""
+        return argument(os.path.relpath(self.source(*names, part=part), self.run_dir(part)))
 
     def sidecar(self, value, part=None):
         """A part's sidecar, by the name its setting gives."""
@@ -965,6 +965,15 @@ def forget(folder):
     for: for the run that lays a project out itself, by making its parts'
     folders, after it had asked."""
     _KNOWN.pop(folder, None)
+
+
+def argument(path):
+    """A path as a program is given it: one that begins with "-" as
+    ./path, which no program reads as one of its options. Pandoc took a
+    page named --lua-filter=notes.md, given bare, for an order to run
+    notes.md as a Lua program."""
+    path = os.fspath(path)
+    return os.path.join(os.curdir, path) if path.startswith("-") else path
 
 
 # -- a target built beside its folder ----------------------------------------

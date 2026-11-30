@@ -213,6 +213,62 @@ def case_names(work):
     ]
 
 
+OPTION_LUA = 'io.stderr:write("lua filter ran: success\\n")\n'
+OPTION_MASTER = ("\\documentclass{article}\n\\begin{document}\nDummy text.\n\n"
+                 "\\input{hello}\n\\end{document}\n")
+
+
+def case_option_names(work):
+    """A source whose name begins with "-" stops the run before anything
+    is read: given bare, Pandoc took a LaTeX master named
+    --lua-filter=hello.tex for an order to run hello.tex as a Lua
+    program, which here only writes a line. So does a page named so, and
+    a master latex.main names in a folder; a file of another kind named
+    so doesn't."""
+    def book(name, files, config="targets:\n  html:\n    format: html\n"):
+        folder = place(work, name)
+        for path, text in files.items():
+            os.makedirs(os.path.dirname(place(folder, path)), exist_ok=True)
+            with open(place(folder, path), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        # Laid out before the settings are written, so that a folder
+        # latex.main names goes with the sources.
+        laidout.settled(folder)
+        return convert(folder, config, fixtures=())
+    markdown = book("markdown", {"--lua-filter=notes.md": "# Page\n\nA line.\n",
+                                 "notes.md": OPTION_LUA})
+    latex = book("latex", {"--lua-filter=hello.tex": OPTION_MASTER, "hello.tex": OPTION_LUA})
+    # A file of the book's at the top, so that the folder is a book's.
+    named = book("named", {"chapters/-book.tex": OPTION_MASTER, "chapters/hello.tex": "Hello.\n",
+                           "macros.tex": "% Dummy macros.\n"},
+                 "defaults:\n  latex:\n    main:\n      - \"chapters/-book.tex\"\n"
+                 "targets:\n  html:\n    format: html\n")
+    other = book("other", {"-notes.txt": "A note.\n", "page.md": "# Page\n\nA line.\n"})
+    refused = "A source's name can't begin with a hyphen (-)"
+
+    def fail(message):
+        print("        " + message[:2000])
+        return False
+    return [
+        ("a page named --lua-filter=notes.md stops the run, naming it, and no Lua runs",
+         lambda: markdown.returncode != 0
+         and refused in markdown.stderr and "Rename --lua-filter=notes.md," in markdown.stderr
+         and "lua filter ran" not in markdown.stdout + markdown.stderr
+         and not exists(place(work, "markdown"), "html") or fail(markdown.stdout + markdown.stderr)),
+        ("so does a LaTeX master named --lua-filter=hello.tex, which the run finds itself",
+         lambda: latex.returncode != 0
+         and refused in latex.stderr and "Rename --lua-filter=hello.tex," in latex.stderr
+         and "lua filter ran" not in latex.stdout + latex.stderr
+         or fail(latex.stdout + latex.stderr)),
+        ("and one latex.main names in a folder, whose name reaches latexmk alone",
+         lambda: named.returncode != 0 and refused in named.stderr
+         and "Rename chapters/-book.tex," in named.stderr or fail(named.stderr)),
+        ("a file that isn't a source may begin with \"-\"",
+         lambda: other.returncode == 0 and exists(place(work, "other"), "html", "page.html")
+         or fail(other.stderr)),
+    ]
+
+
 def case_bare(work):
     """No configuration at all: one page per document, in html/."""
     result = convert(work, config=None, project=False)
@@ -16068,6 +16124,7 @@ def case_own_files(work):
 CASES = [
     ("a bare directory", case_bare),
     ("names that would write outside the book", case_names),
+    ("a source whose name begins with \"-\"", case_option_names),
     ("the output check, with --quick and without", case_quick),
     ("where the book is named", case_book_name),
     ("a page contents doesn't list, and --include-all-html", case_include_all_html),
