@@ -3,12 +3,20 @@ progress.py -- a suite's output as a line of letters, for run-all.sh.
 
 Read on standard input, a suite's lines become one letter a check as
 each comes: P for one that passed, S for one skipped, F for one that
-failed or a case that stopped with an error. When the suite ends, the
-letters' line ends too, and under it come the lines a person needs:
-each failed check's own line, whatever the suite printed about it (an
-indented line, or a traceback), and what the suite printed after its
-last check, which is its count of what passed or failed. A case's
-heading and a passed check's line aren't shown.
+failed or a case that stopped with an error. A skip line that stands
+for several checks ("skip  12 checks of ...") is that many letters, as
+run-all.sh counts it. When the suite ends, the letters' line ends too,
+and under it come the lines a person needs: each failed check's own
+line, whatever the suite printed about it (an indented line, or a
+traceback), anything the suite printed after its last check, and then
+the count, in one form for every suite:
+
+    60 passed, 0 failed, 0 skipped
+
+The suites word their own last lines each in its own way ("all unit
+checks passed", "3 check(s) failed across 12 case(s)"), and those lines
+are left out for the count. A case's heading and a passed check's line
+aren't shown either.
 
     python3 tests/run-unit-tests.py | python3 tests/progress.py
 
@@ -44,6 +52,17 @@ WIDTH = 72
 # "skip: ...".
 CHECK = re.compile(r"\s*(ok|skip|FAIL|ERROR)\b")
 SKIP = re.compile(r"\s*skip\b|.*\bskip: ")
+SEVERAL = re.compile(r"\s*skip +([0-9]+) checks ")
+
+# A suite's own last line, in the forms the suites have: all passed, or
+# how many failed. The count below takes its place. One that says checks
+# failed is left out only when a failed check's line was seen, so that a
+# suite never has its failure hidden by a count of lines that missed it.
+ALL_PASSED = re.compile(r"all (\d+ )?\S.* (passed|are portable to Python [0-9.]+)"
+                        r"( \(\d+ skipped\))?\.?$")
+SOME_FAILED = re.compile(r"\d+ (check\(s\) )?failed( across \d+ case\(s\))?\.?$"
+                         r"|\d+ of \d+ \S.* failed\.$")
+COUNTED = re.compile(r"\d+ passed, \d+ failed$")
 
 
 def letter(line):
@@ -63,14 +82,18 @@ def show(lines, out):
     since = []         # the lines since the last check that aren't kept yet
     traceback = False  # in a traceback, whose lines aren't all indented
     letters = 0
+    counts = {"P": 0, "F": 0, "S": 0}
     for line in lines:
         line = line.rstrip("\n")
         what = letter(line)
         if what:
-            out.write(what)
-            letters += 1
-            if letters % WIDTH == 0:
-                out.write("\n")
+            several = SEVERAL.match(line) if what == "S" else None
+            for _ in range(max(int(several.group(1)), 1) if several else 1):
+                out.write(what)
+                letters += 1
+                counts[what] += 1
+                if letters % WIDTH == 0:
+                    out.write("\n")
             out.flush()
             if what == "F":
                 kept.append(line)
@@ -87,12 +110,16 @@ def show(lines, out):
             since.append((len(kept), line))
     if letters % WIDTH:
         out.write("\n")
-    # What followed the last check is the suite's own summary: its lines
-    # go back where they were among the kept ones.
+    # What followed the last check goes back where it was among the kept
+    # lines, but for the suite's own count.
     for place, line in reversed(since):
+        if (ALL_PASSED.match(line) or COUNTED.match(line)
+                or (counts["F"] and SOME_FAILED.match(line))):
+            continue
         kept.insert(place, line)
     for line in kept:
         out.write(line + "\n")
+    out.write("%d passed, %d failed, %d skipped\n" % (counts["P"], counts["F"], counts["S"]))
     out.flush()
 
 

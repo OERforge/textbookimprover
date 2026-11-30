@@ -333,9 +333,8 @@ def main():
             problems.append((files[0], 0, f"Python {label} failed: "
                              + (last[-1] if last else "no message")))
     else:
-        print(f"No Python {MINIMUM[0]}.{MINIMUM[1]} interpreter installed, "
-              "so scanning the source instead.")
-        print("  This is a heuristic; a real interpreter is the authority.")
+        print(f"  skip  compiling with Python {MINIMUM[0]}.{MINIMUM[1]}, which isn't "
+              "installed; the source is scanned instead, which is a heuristic")
 
     for path in files:
         tree, problem = syntax_tree(path)
@@ -359,6 +358,7 @@ def main():
               f"supports Python {MINIMUM[0]}.{MINIMUM[1]} and later, and "
               "runs without warnings on the newest.")
         return 1
+    print(f"  ok    {len(files)} file(s), " + ("compiled" if interpreter else "scanned"))
     print(f"\nall {len(files)} file(s) are portable to Python "
           f"{MINIMUM[0]}.{MINIMUM[1]}")
     return 0

@@ -15971,8 +15971,8 @@ def check_run_all():
     time in turn, in the list's order, beside the ones that take -j, on a
     folder of slots one fewer than -j, the last added when the suites in
     turn are done; each suite's lines under its own heading in the list's
-    order, a letter a check, with a failed check's lines and the suite's
-    own count under them, and every line with --verbose; -j handed to
+    order, a letter a check, with a failed check's lines and one form of
+    count under them, and every line with --verbose; -j handed to
     the suites that take it, every suite run though one fails, the
     failed suite named with its FAIL line and a skip counted at the end;
     in turn with -j 1, started as sh; and a -j that isn't a number
@@ -16016,7 +16016,7 @@ def check_run_all():
                 "    print('        what it got')\n"
                 "    print('another case')\n"
                 "    print('  ok    and went on')\n"
-                "print('\\n1 check failed' if failing else '\\nall its checks passed')\n"
+                "print('\\n1 check(s) failed' if failing else '\\nall its checks passed')\n"
                 "if name == 'run-pdf-tests.py':\n"
                 "    while slots and len(os.listdir(slots)) < 3 and time.monotonic() < start + 20:\n"
                 "        time.sleep(0.05)\n"
@@ -16083,7 +16083,7 @@ def check_run_all():
     def letters(output):
         """What's under each suite's heading, to the blank line that ends it."""
         return dict(re.findall(r"^=== (\S+)[^\n]*\n(.*?)\n(?=\n)", output, re.M | re.S))
-    passed = "P\nall its checks passed"
+    passed = "P\n1 passed, 0 failed, 0 skipped"
 
     def as_letters(text):
         """tests/progress.py's own showing of a suite's lines."""
@@ -16095,16 +16095,22 @@ def check_run_all():
         progress.show(io.StringIO(text), out)
         return progress.WIDTH, out.getvalue()
     width, many = as_letters("ok    one\n" * 100 + "\n100 passed, 0 failed\n")
+    _, missed = as_letters("  ok    one\n\n1 check(s) failed across 2 case(s)\n")
+    _, noted = as_letters("  skip  no tool\n  ok    one\n\nall archive checks passed (1 skipped)\n")
     _, mixed = as_letters("a case\n  ok    one\n  ok    skip: for want of a parser\n"
                           "  skip  7 checks of a thing\nTraceback (most recent call last):\n"
                           "  File \"x.py\", line 1\nKeyError: 'k'\n"
                           "  ERROR another case: stopped by signal 9\nits heading\n"
                           "  ok    two\n\nOutput left in /tmp/x\n\n1 check(s) failed\n")
-    _, silent = as_letters("Compiling 3 file(s).\n\nall 3 file(s) are portable\n")
+    _, silent = as_letters("Compiling 3 file(s).\n\nall 3 file(s) are portable to Python 3.9\n")
+    # The settings pages' check is given a check's line by run-all.sh.
+    settled = "PP\n2 passed, 0 failed, 0 skipped"
     side_expected = dict({name: passed for name in names},
-                         **{"run-cnx-tests.py": "PS\nall its checks passed",
+                         **{"settings-reference.py": settled,
+                            "run-cnx-tests.py": "P" + "S" * 12 + "\n1 passed, 0 failed, 12 skipped",
                             "run-epub-tests.py": "PFP\n  FAIL  run-epub-tests.py found something\n"
-                                                 "        what it got\n1 check failed"})
+                                                 "        what it got\n"
+                                                 "2 passed, 1 failed, 0 skipped"})
     return [
         ("run-all.sh lists every suite here, the ones that share the run's workers among "
          "their cases as the ones that do",
@@ -16136,21 +16142,28 @@ def check_run_all():
          "side and in turn",
          lambda: headings(wordy.stdout) == names
          and under_its_own(wordy.stdout) == [(name, name) for name in names]
-         and "another case\n  ok    and went on\n\n1 check failed\n" in wordy.stdout
+         and "another case\n  ok    and went on\n\n1 check(s) failed\n" in wordy.stdout
          and wordy.returncode == 1 and wordy_turn.returncode == 0
          and under_its_own(wordy_turn.stdout) == [(name, name) for name in names]
          and wordy_turn.stdout.count("\nall its checks passed\n") == len(names)
          or fail("got: " + wordy.stdout + wordy_turn.stdout)),
-        ("the letters are 72 to a line; a passed check named as a skip is an S and a case's "
-         "error an F; a traceback is kept whole, a heading isn't, and everything after the "
-         "last check is; and a suite with no checks is shown as it is",
-         lambda: many == "P" * width + "\n" + "P" * (100 - width) + "\n100 passed, 0 failed\n"
+        ("the letters are 72 to a line; a passed check named as a skip is an S, a skip of "
+         "seven checks seven, and a case's error an F; a traceback is kept whole, a heading "
+         "isn't, and what follows the last check is, but for the suite's own count; the count "
+         "is in one form, for a suite with no checks too; and a suite that says a check failed "
+         "where no failed check was seen keeps its saying so",
+         lambda: many == ("P" * width + "\n" + "P" * (100 - width)
+                          + "\n100 passed, 0 failed, 0 skipped\n")
          and width == 72
-         and mixed == "PSSFP\nTraceback (most recent call last):\n  File \"x.py\", line 1\n"
+         and mixed == "PS" + "S" * 7 + "FP\nTraceback (most recent call last):\n"
+                      "  File \"x.py\", line 1\n"
                       "KeyError: 'k'\n  ERROR another case: stopped by signal 9\n"
-                      "Output left in /tmp/x\n1 check(s) failed\n"
-         and silent == "Compiling 3 file(s).\nall 3 file(s) are portable\n"
-         or fail(f"got: {many!r}, {mixed!r}, {silent!r}")),
+                      "Output left in /tmp/x\n2 passed, 1 failed, 8 skipped\n"
+         and silent == "Compiling 3 file(s).\n0 passed, 0 failed, 0 skipped\n"
+         and missed == ("P\n1 check(s) failed across 2 case(s)\n"
+                        "1 passed, 0 failed, 0 skipped\n")
+         and noted == "SP\n1 passed, 0 failed, 1 skipped\n"
+         or fail(f"got: {many!r}, {mixed!r}, {silent!r}, {missed!r}, {noted!r}")),
         ("-j goes to the suites that take it, and --check to the settings pages' check",
          lambda: all(side_given[name] == (["-j", "3"] if name in cases else
                                           ["--check"] if name == "settings-reference.py"
@@ -16167,7 +16180,8 @@ def check_run_all():
         ("with -j 1, started as sh, the suites run in turn, in the same order, and pass",
          lambda: turn.returncode == 0 and turn_most["all"] == 1
          and "side by side" not in turn.stdout and headings(turn.stdout) == names
-         and letters(turn.stdout) == {name: passed for name in names}
+         and letters(turn.stdout) == dict({name: passed for name in names},
+                                          **{"settings-reference.py": settled})
          and turn.stdout.rstrip().endswith("All suites passed.")
          and all(turn_given[name] == ["-j", "1"] for name in cases)
          or fail(f"got: {turn.returncode}, {turn_most} at once, " + turn.stdout + turn.stderr)),

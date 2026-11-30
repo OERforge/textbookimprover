@@ -25,8 +25,8 @@
 #
 # Under a suite's heading is a letter for each of its checks as it ends,
 # P for one that passed, S for one skipped, F for one that failed, and
-# then the suite's own count, with the lines of any check that failed
-# (tests/progress.py). --verbose prints every line the suite does. Either
+# then the lines of any check that failed and the count, in one form for
+# every suite: "60 passed, 0 failed, 0 skipped" (tests/progress.py). --verbose prints every line the suite does. Either
 # way the run ends with the failed and skipped checks listed.
 #
 # WHAT EACH ONE COVERS (docs/testing.md says more)
@@ -258,6 +258,22 @@ command_of () {
   fi
 }
 
+# Run what command_of set. The settings pages' check prints nothing when
+# the pages are current, so it's given a check's line here, to be counted
+# and listed as any suite's is.
+run_command () {
+  local script="$1" status=0
+  "${command[@]}" || status=$?
+  if [ "$script" = settings-reference.py ]; then
+    if [ "$status" -eq 0 ]; then
+      echo "  ok    the settings pages are current"
+    else
+      echo "  FAIL  the settings pages aren't current (python3 util/settings-reference.py writes them)"
+    fi
+  fi
+  return "$status"
+}
+
 # How a suite's output is shown: every line with --verbose, and without
 # it a letter a check and the lines worth keeping (progress.py). The -u
 # above is for this: a suite's lines come as it prints them, not when its
@@ -273,13 +289,6 @@ show () {
 # What a suite's output and exit status add to the summary at the end.
 account () {
   local script="$1" status="$2" output="$3"
-  if [ "$script" = settings-reference.py ]; then
-    if [ "$status" -ne 0 ]; then
-      failures=$((failures + 1))
-      failed="$failed $script"
-    fi
-    return
-  fi
   # A check skipped for want of a tool or a library passes, and a summary
   # that says only "passed" hides it, so the skips are listed at the end.
   grep -E '^ *skip\b|\bskip: ' "$output" \
@@ -307,7 +316,7 @@ if [ "$jobs" -eq 1 ]; then
   for i in "${!names[@]}"; do
     heading "${names[$i]}"
     command_of "${names[$i]}" "${kinds[$i]}"
-    "${command[@]}" 2>&1 | tee "$outs/output" | show
+    run_command "${names[$i]}" 2>&1 | tee "$outs/output" | show
     account "${names[$i]}" "${PIPESTATUS[0]}" "$outs/output"
   done
 else
@@ -330,7 +339,7 @@ else
   # and leaves its exit status beside it when it ends.
   start () {
     command_of "${names[$1]}" "${kinds[$1]}" "$here/parallel.py"
-    "${command[@]}" > "$outs/$1.output" 2>&1
+    run_command "${names[$1]}" > "$outs/$1.output" 2>&1
     # Said to no one once the run is stopped and its folder gone.
     { echo "$?" > "$outs/$1.status"; } 2>/dev/null
   }
