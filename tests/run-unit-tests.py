@@ -978,7 +978,25 @@ def check_project_paths():
                     found[folder + "/" + name] = mine
     wrong = ("import tempfile\nx = os.path.join(base, 'epub')\nrun(c, cwd=base)\n"
              "for name in os.listdir(args.dir):\n    pass\ny = P(base).source('a.md')\n")
+    # A page whose name is one of Pandoc's options, and the file it names,
+    # whose Lua only writes a line.
+    options = scratch("option-names-")
+    for name, text in (("--lua-filter=notes.md", "# Page\n\nA line.\n"),
+                       ("notes.md", 'io.stderr:write("lua filter ran: success\\n")\n')):
+        with open(os.path.join(options, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    read = subprocess.run(["pandoc", "-f", "markdown", "-t", "plain",
+                           paths.argument("--lua-filter=notes.md")], cwd=options,
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL) \
+        if shutil.which("pandoc") else None
     return [
+        ("a name that begins with \"-\" is given to a program as ./NAME, and Pandoc reads "
+         "it so as a file, not as an option",
+         lambda: paths.argument("--lua-filter=notes.md") == os.path.join(".", "--lua-filter=notes.md")
+         and paths.argument("a.md") == "a.md" and paths.argument("sub/-a.md") == "sub/-a.md"
+         and paths.argument("/tmp/-a.md") == "/tmp/-a.md"
+         and (read is None or "Page" in read.stdout and "lua filter ran" not in read.stderr)
+         or fail(str(read))),
         ("today's layout: the settings, a part's sources, sidecars, reports, and "
          "intermediates in the project's folder, a target's folder beside them",
          lambda: here.project_file() == "./project.yaml"

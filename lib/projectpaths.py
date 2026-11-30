@@ -198,6 +198,15 @@ def of(folder="."):
     return _KNOWN[folder]
 
 
+def argument(path):
+    """A path as a program is given it: one that begins with "-" as
+    ./path, which no program reads as one of its options. Pandoc took a
+    page named --lua-filter=notes.md, given bare, for an order to run
+    notes.md as a Lua program."""
+    path = os.fspath(path)
+    return os.path.join(os.curdir, path) if path.startswith("-") else path
+
+
 # -- temporary files ---------------------------------------------------------
 #
 # Every temporary folder and file a script makes is made here, with
