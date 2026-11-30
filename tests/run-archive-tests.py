@@ -13,8 +13,9 @@ Pandoc, and replicating one a sandbox (bubblewrap or Landlock), which
 the replication case skips without. Where bagit-python is installed, it checks the bags packing
 makes and makes one for extracting; where rocrate-validator is, with its
 cache warmed (rocrate-validator cache warm, which needs the network
-once), it checks the crates against RO-Crate 1.3. Each skips without
-them; docs/installation.md (Requirements) says how to install both.
+once), it checks the crates against RO-Crate 1.3, and a crate of a
+build against Process Run Crate 0.6 where it knows it (0.14.0 on).
+Each skips without them; docs/installation.md (Requirements) says how to install both.
 
 Copyright 2026 Robert Szarka
 
@@ -162,22 +163,30 @@ def bagit_valid(folder):
         return False
 
 
-def validator(folder):
-    """rocrate-validator's verdict on the crate in folder, against RO-Crate
-    1.3, or None (a skip) where it isn't installed or can't reach the
-    contexts it checks with."""
+def validator(folder, profile="ro-crate-1.3", rules="RO-Crate 1.3"):
+    """rocrate-validator's verdict on the crate in folder, against a
+    profile it knows (RO-Crate 1.3 unless told), or None (a skip) where it
+    isn't installed, doesn't know the profile, or can't reach the contexts
+    it checks with."""
     tool = shutil.which("rocrate-validator")
     if not tool:
         return skip("rocrate-validator not installed (docs/installation.md, Requirements); "
-                    "the crate isn't checked against RO-Crate 1.3's rules")
-    done = subprocess.run([tool, "-y", "--disable-color", "validate", "-p", "ro-crate-1.3",
+                    f"the crate isn't checked against {rules}'s rules")
+    if profile != "ro-crate-1.3":
+        listing = subprocess.run([tool, "--disable-color", "profiles", "list"],
+                                 capture_output=True, text=True, timeout=600,
+                                 env=dict(os.environ, COLUMNS="250"))
+        if profile not in listing.stdout:
+            return skip(f"this rocrate-validator doesn't know {rules} (0.14.0 and later do); "
+                        f"the crate isn't checked against its rules by it")
+    done = subprocess.run([tool, "-y", "--disable-color", "validate", "-p", profile,
                            "--skip-availability-check", folder],
                           capture_output=True, text=True, timeout=600)
     said = done.stdout + done.stderr
     if "ProxyError" in said or "ConnectionError" in said or "Max retries" in said:
         return skip("rocrate-validator can't fetch RO-Crate's context here (rocrate-validator "
                     "cache warm, with the network, fills its cache); the crate isn't checked "
-                    "against RO-Crate 1.3's rules")
+                    f"against {rules}'s rules")
     if done.returncode != 0:
         print("    " + "\n    ".join(said.strip().splitlines()[-15:]))
     return done.returncode == 0
@@ -856,6 +865,8 @@ def case_outputs(work):
         unzip(archive, unpacked)
     checked = run("unpack-project.py", "--check", archive) if archive else None
     verdict = validator(os.path.join(unpacked, top, "data")) if archive else False
+    run_verdict = (validator(os.path.join(unpacked, top, "data"), "process-run-crate-0.6",
+                             "Process Run Crate 0.6") if archive else False)
     # Without --built-by, no agent.
     anyone = _built(os.path.join(work, "anyone"))
     run("pack-project.py", "-d", anyone, "--with-outputs", env=epoch_env())
@@ -942,6 +953,8 @@ def case_outputs(work):
          and listed(epub.get("accessibilityFeature")) or fail(repr(epub))),
         ("rocrate-validator finds its crate valid RO-Crate 1.3",
          lambda: verdict is not False or fail("rocrate-validator found problems")),
+        ("and valid Process Run Crate 0.6, where it knows that profile",
+         lambda: run_verdict is not False or fail("rocrate-validator found problems")),
         ("--built-by without --with-outputs, an output changed since the build, and a "
          "project with no build are each refused, packing nothing",
          lambda: alone.returncode != 0 and "--with-outputs" in alone.stderr
