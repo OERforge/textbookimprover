@@ -131,6 +131,8 @@ echo "<digest>  <file>" | sha256sum -c -
 
 Each digest was computed from the file as it was downloaded on 2026-11-29. The digests of the two packages from the npm registry, the Nu checker and reveal.js, were compared with the registry's own. epubcheck's, TinyTeX's, Noto Sans Math's, and those of veraPDF's installer and modules were the same on an earlier download; Pandoc's and nvm's were computed from that one download. Two installers are checked against their projects' signatures: veraPDF's, as well as against a digest, and TeX Live's, which changes daily and so has no digest here. A signature check needs `gpg` and `gpgv` (`sudo apt install gnupg gpgv`), and each begins by checking that the downloaded key is the project's, by its fingerprint.
 
+Where the commands need a place for a download, they make one with `mktemp -d` and use it as `$D` or as the current folder. `mktemp -d` makes a new, empty folder that only you can read and write, under a name chosen at random. A fixed name in `/tmp` is open to anyone else who uses the machine: they could make a file of that name first, or replace it between the check and the command that unpacks or runs it. Each folder stays after its commands have run, and can be deleted then.
+
 A digest is one file's. A command changed to download another release has no digest here, so take that release's from its project: the npm registry gives a package's as `dist.integrity` at `https://registry.npmjs.org/<package>/<version>`, a SHA-512 in base64, which `openssl dgst -sha512 -binary <file> | base64 -w0` computes for a downloaded file.
 
 ## Requirements
@@ -177,14 +179,15 @@ Every run [checks its output](checking.md) with nothing but Python. Two validato
 sudo apt install openjdk-21-jre-headless       # Java 21, about 50 MB
 
 mkdir -p ~/tools
-curl -L -o /tmp/epubcheck.zip https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip
-echo "33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  /tmp/epubcheck.zip" | sha256sum -c -
-unzip -o /tmp/epubcheck.zip -d ~/tools          # gives ~/tools/epubcheck-5.4.0/epubcheck.jar
+D=$(mktemp -d)
+curl -L -o "$D/epubcheck.zip" https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip
+echo "33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  $D/epubcheck.zip" | sha256sum -c -
+unzip -o "$D/epubcheck.zip" -d ~/tools          # gives ~/tools/epubcheck-5.4.0/epubcheck.jar
 
-curl -L -o /tmp/vnu-jar.tgz https://registry.npmjs.org/vnu-jar/-/vnu-jar-26.11.20.tgz
-echo "ebd60284d4c918754d4e21204db6ac46fb59108313ea69d6cbf93e009e616e45  /tmp/vnu-jar.tgz" | sha256sum -c -
+curl -L -o "$D/vnu-jar.tgz" https://registry.npmjs.org/vnu-jar/-/vnu-jar-26.11.20.tgz
+echo "ebd60284d4c918754d4e21204db6ac46fb59108313ea69d6cbf93e009e616e45  $D/vnu-jar.tgz" | sha256sum -c -
 mkdir -p ~/tools/vnu-26.11.20
-tar xzf /tmp/vnu-jar.tgz -C ~/tools/vnu-26.11.20 --strip-components=3 package/build/dist/vnu.jar    # gives ~/tools/vnu-26.11.20/vnu.jar
+tar xzf "$D/vnu-jar.tgz" -C ~/tools/vnu-26.11.20 --strip-components=3 package/build/dist/vnu.jar    # gives ~/tools/vnu-26.11.20/vnu.jar
 ```
 
 The Nu checker's jar is taken from the checker's package in the npm registry, [`vnu-jar`](https://www.npmjs.com/package/vnu-jar), which keeps each release as one file; unpacking it needs no Node.js. The `latest` jar among the checker's [GitHub releases](https://github.com/validator/validator/releases) is replaced as the checker is rebuilt, so no digest holds for it.
@@ -228,9 +231,10 @@ lualatex --version | head -1
 - **TinyTeX**, which is what's tested here: a small TeX Live in your home folder, which you add packages to as you need them, without `sudo`. Use this bundle, the one the command below downloads: TinyTeX's own install script installs a smaller one, TinyTeX-1, which lacks much a book is likely to load.
 
   ```bash
-  curl -L -o /tmp/TinyTeX.tar.xz https://github.com/rstudio/tinytex-releases/releases/download/v2026.11/TinyTeX-linux-x86_64-v2026.11.tar.xz
-  echo "50e68059058db770a28bcca44d5a323cb57fc10d470017c858404aafeaac9dd7  /tmp/TinyTeX.tar.xz" | sha256sum -c -
-  tar xJf /tmp/TinyTeX.tar.xz -C ~          # gives ~/.TinyTeX
+  D=$(mktemp -d)
+  curl -L -o "$D/TinyTeX.tar.xz" https://github.com/rstudio/tinytex-releases/releases/download/v2026.11/TinyTeX-linux-x86_64-v2026.11.tar.xz
+  echo "50e68059058db770a28bcca44d5a323cb57fc10d470017c858404aafeaac9dd7  $D/TinyTeX.tar.xz" | sha256sum -c -
+  tar xJf "$D/TinyTeX.tar.xz" -C ~       # gives ~/.TinyTeX
   export PATH="$HOME/.TinyTeX/bin/x86_64-linux:$PATH"    # and add this line to ~/.bashrc
   tlmgr update --self --all
   lualatex --version | head -1
@@ -239,7 +243,7 @@ lualatex --version | head -1
 - **TeX Live 2026 from its own installer**, [as the TeX Live project describes it](https://tug.org/texlive/quickinstall.html): everything in TeX Live, several gigabytes, so it needs none of the packages below. It goes in `/usr/local/texlive`, which the second line makes yours first, so that you install it as yourself, as the TeX Live project recommends, and its `tlmgr` needs no `sudo`, as TinyTeX's doesn't. The download and installation can take an hour or more.
 
   ```bash
-  cd /tmp
+  cd "$(mktemp -d)"
   sudo mkdir -p /usr/local/texlive && sudo chown -R "$USER" /usr/local/texlive
   for f in install-tl-unx.tar.gz install-tl-unx.tar.gz.sha512 install-tl-unx.tar.gz.sha512.asc; do
       curl -L -O "https://mirror.ctan.org/systems/texlive/tlnet/$f"
@@ -247,7 +251,7 @@ lualatex --version | head -1
   curl -L -o texlive.asc https://tug.org/texlive/files/texlive.asc
   [ "$(gpg --show-keys --with-colons texlive.asc | grep -A1 '^pub:' | grep '^fpr:')" = "fpr:::::::::C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC:" ] && echo "key: OK" || echo "key: FAILED"
   gpg --yes --dearmor -o texlive.gpg texlive.asc
-  gpgv --keyring /tmp/texlive.gpg install-tl-unx.tar.gz.sha512.asc install-tl-unx.tar.gz.sha512
+  gpgv --keyring ./texlive.gpg install-tl-unx.tar.gz.sha512.asc install-tl-unx.tar.gz.sha512
   sha512sum -c install-tl-unx.tar.gz.sha512
   zcat < install-tl-unx.tar.gz | tar xf -
   cd install-tl-*
@@ -369,24 +373,23 @@ What's verified here: with TinyTeX 2026 (luaotfload 3.29) on Ubuntu 24.04, `font
 [veraPDF](https://verapdf.org) checks a PDF against PDF/UA and PDF/A. When it's installed, the output check runs it on every PDF a run builds, and the [audit](auditing.md) on every PDF it's given. It's Java, like the other validators, and installs from its own site. The commands download release 1.30.4's installer and veraPDF's signature of it, and check the installer three ways before it's unpacked: against its digest; `key: OK`, which says the downloaded file holds one key, whose fingerprint is the one [veraPDF's documentation](https://docs.verapdf.org/install/) gives; and `Good signature` from `gpgv`. Go on to `unzip` only if all three passed:
 
 ```bash
-cd /tmp
+cd "$(mktemp -d)"
 curl -L -o verapdf.zip https://software.verapdf.org/releases/1.30/verapdf-greenfield-1.30.4-installer.zip
 curl -L -o verapdf.zip.asc https://software.verapdf.org/releases/1.30/verapdf-greenfield-1.30.4-installer.zip.asc
 echo "04415ef3f149526a3048b9889723e81320ddf013bd891bcc7f0f297f3eadcc23  verapdf.zip" | sha256sum -c -
 curl -L -o verapdf-key.asc https://software.verapdf.org/keys/KEY
 [ "$(gpg --show-keys --with-colons verapdf-key.asc | grep -A1 '^pub:' | grep '^fpr:')" = "fpr:::::::::13DD102B4DD69354D12DE5A83184863278B17FE7:" ] && echo "key: OK" || echo "key: FAILED"
 gpg --yes --dearmor -o verapdf-key.gpg verapdf-key.asc
-gpgv --keyring /tmp/verapdf-key.gpg verapdf.zip.asc verapdf.zip
-rm -rf /tmp/verapdf
-unzip -o verapdf.zip -d /tmp/verapdf
-java -DINSTALL_PATH="$HOME/tools/verapdf" -jar /tmp/verapdf/verapdf-greenfield-1.30.4/verapdf-izpack-installer-1.30.4.jar -options-system
+gpgv --keyring ./verapdf-key.gpg verapdf.zip.asc verapdf.zip
+unzip verapdf.zip -d verapdf
+java -DINSTALL_PATH="$HOME/tools/verapdf" -jar verapdf/verapdf-greenfield-1.30.4/verapdf-izpack-installer-1.30.4.jar -options-system
 export VERAPDF="$HOME/tools/verapdf/verapdf"    # and add this line to ~/.bashrc
 "$VERAPDF" --version
 ```
 
 The run finds it through `VERAPDF` or as `verapdf` on the path. veraPDF chooses its profiles from what the file claims: for a PDF claiming PDF/UA-2 and PDF/A-4f, veraPDF 1.30 applies PDF/UA-2 with Tagged PDF, PDF/A-4f, and both WTPDF 1.0 profiles.
 
-**Upgrading.** Run the same commands with the new release's version in the two addresses and in the installer's path. The [releases folder](https://software.verapdf.org/releases/) has each release's installer and its signature, in a folder per minor version (`1.30/verapdf-greenfield-1.30.4-installer.zip`). The digest above is 1.30.4's alone, so leave the `sha256sum` line out for another release; the signature is the check that remains. The installer, given the folder it installed into, replaces the old version there, keeping veraPDF's settings (its `config` folder); `VERAPDF` needn't change, since the path is the same. The `rm -rf` removes an installer unpacked earlier. The installer also empties `bin` as it goes, files it didn't put there included, so nothing of your own belongs in it.
+**Upgrading.** Run the same commands with the new release's version in the two addresses and in the installer's path. The [releases folder](https://software.verapdf.org/releases/) has each release's installer and its signature, in a folder per minor version (`1.30/verapdf-greenfield-1.30.4-installer.zip`). The digest above is 1.30.4's alone, so leave the `sha256sum` line out for another release; the signature is the check that remains. The installer, given the folder it installed into, replaces the old version there, keeping veraPDF's settings (its `config` folder); `VERAPDF` needn't change, since the path is the same. The installer also empties `bin` as it goes, files it didn't put there included, so nothing of your own belongs in it.
 
 ## Optional: veraPDF's WCAG modules
 
@@ -526,8 +529,9 @@ With `--wcag`, the output check and the audit run DAISY's [Ace](https://daisy.gi
 **Node, from nvm.** [nvm](https://github.com/nvm-sh/nvm) keeps Node in your home folder, where `npm install -g` can write without `sudo`, and it's what Microsoft's [guide to Node.js on WSL](https://learn.microsoft.com/en-us/windows/dev-environment/javascript/nodejs-on-wsl) recommends. Its installer is a script, which [its README](https://github.com/nvm-sh/nvm#install-script) pipes from `curl` into `bash`. The commands below download release v0.41.0's script to a file instead, check the file, and run it only if the check passes. The check covers the script alone, not what the script and nvm then download. nvm publishes no checksum for the script, so for a later release than v0.41.0 the digest below doesn't apply, and the script is yours to read before it's run:
 
 ```bash
-curl -L -o /tmp/nvm-install.sh https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh
-echo "045932fe05f0d4247c946f2ec0ec4026dbfd8ce88a5f67ea28d8ea833227f48b  /tmp/nvm-install.sh" | sha256sum -c - && bash /tmp/nvm-install.sh
+D=$(mktemp -d)
+curl -L -o "$D/nvm-install.sh" https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh
+echo "045932fe05f0d4247c946f2ec0ec4026dbfd8ce88a5f67ea28d8ea833227f48b  $D/nvm-install.sh" | sha256sum -c - && bash "$D/nvm-install.sh"
 ```
 
 That puts nvm in `~/.nvm` and adds the lines that load it to `~/.bashrc`. Open a new terminal (or run `source ~/.bashrc` in this one); `command -v nvm` then says `nvm`. Install Node's current long-term-support release, Node 26 since October 2026, and check it:
