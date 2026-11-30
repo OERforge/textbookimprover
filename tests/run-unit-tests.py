@@ -2637,22 +2637,32 @@ def check_limits():
             elif mode == "files":
                 # A file past the limit, written by a shell the run starts,
                 # and the processes' limit what the person has plus the
-                # margin, which a shell reads too. The person's other
-                # processes start and end meanwhile (the suites beside this
-                # one), so the count is taken before and after.
+                # run's own margin, which a shell reads too. The person's
+                # other processes start and end meanwhile (the suites beside
+                # this one, a browser's or a JVM's hundreds of threads at
+                # once), so the count is taken before and after, and the
+                # margin is the run's, so that a start refused here would be
+                # refused a run too.
                 before = limits.tasks_now()
-                limits.Limits(None, None, machine=8 << 30, file_size=1 << 20,
-                              processes=50).apply()
+                limits.Limits(None, None, machine=8 << 30, file_size=1 << 20).apply()
                 big = os.path.join(sys.argv[3], "too-big.bin")
-                done = subprocess.run(["sh", "-c", 'head -c 3000000 /dev/zero > "$0"; '
-                                       'echo $?', big], capture_output=True, text=True)
-                child = subprocess.run([sys.executable, "-c", "import resource; print("
-                                        "resource.getrlimit(resource.RLIMIT_NPROC)[0])"],
-                                       capture_output=True, text=True)
+                try:
+                    done = subprocess.run(["sh", "-c", 'head -c 3000000 /dev/zero > "$0"; '
+                                           'echo $?', big], capture_output=True, text=True)
+                    child = subprocess.run([sys.executable, "-c", "import resource; print("
+                                            "resource.getrlimit(resource.RLIMIT_NPROC)[0])"],
+                                           capture_output=True, text=True)
+                except BlockingIOError:
+                    print(json.dumps({"refused": "a program couldn't be started under the "
+                                      "limit", "before": before,
+                                      "own": resource.getrlimit(resource.RLIMIT_NPROC)[0],
+                                      "counted": limits.tasks_now()}))
+                    sys.exit(0)
                 print(json.dumps({"size": os.path.getsize(big),
                                   "status": done.stdout.strip(),
                                   "processes": child.stdout.strip(),
                                   "own": resource.getrlimit(resource.RLIMIT_NPROC)[0],
+                                  "margin": limits.DEFAULT_PROCESS_MARGIN,
                                   "before": before, "counted": limits.tasks_now()}))
             else:
                 limits.Limits(None, 1, machine=8 << 30).apply()
@@ -2755,11 +2765,14 @@ def check_limits():
         ("and the processes' limit is what the person had when it was set and the margin, "
          "which the programs it starts inherit",
          lambda: files.get("processes") == str(files.get("own"))
-         and 50 < files.get("own", 0)
-         and min(files.get("before", 0), files.get("counted", 0)) - 20
-         <= files.get("own", 0) - 50
-         <= max(files.get("before", 0), files.get("counted", 0)) + 20
-         or fail(repr(files))),
+         and files.get("margin", 0) < files.get("own", 0)
+         and min(files.get("before", 0), files.get("counted", 0)) - 200
+         <= files.get("own", 0) - files.get("margin", 0)
+         <= max(files.get("before", 0), files.get("counted", 0)) + 200
+         or fail(repr(files) + ("; more processes or threads of this user than the margin "
+                                "started between the count and the start, or some aren't "
+                                "in this /proc (another WSL distribution's, say)"
+                                if "refused" in files else ""))),
         ("a program a file too large stopped is said so; 0 is no limit for either, and a "
          "count that isn't a number refused",
          lambda: "--max-file-size" in file_why and given_limits.file_size is None
