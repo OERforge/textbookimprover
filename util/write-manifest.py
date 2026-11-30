@@ -38,9 +38,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import oerconfig  # noqa: E402
 import projectarchive  # noqa: E402
+import projectpaths  # noqa: E402
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
     parser = argparse.ArgumentParser(
         description="Write a project's manifest, ti-archive.yaml, recording its inputs "
                     "under its identifier and version.")

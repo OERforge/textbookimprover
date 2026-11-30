@@ -1436,6 +1436,8 @@ def build(paths, name, resolved, keep, intermediates=None):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
     parser = argparse.ArgumentParser(
         description="Assemble the filtered intermediates into an EPUB3.")
     parser.add_argument("-d", "--dir", default=".",

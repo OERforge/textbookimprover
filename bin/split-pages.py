@@ -575,6 +575,8 @@ def interleave(text):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
     parser = argparse.ArgumentParser(
         description="Cut filtered intermediates into one page per heading.")
     parser.add_argument("files", nargs="+", help="<page>.filtered.json")

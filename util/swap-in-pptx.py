@@ -236,6 +236,8 @@ class Swap:
 
 
 def main(argv=None):
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
     parser = argparse.ArgumentParser(
         description="Make the PowerPoint file a run saved from a deck in another format "
                     "(.odp, .ppt) the deck itself, in src/<part>/, the original moved to "

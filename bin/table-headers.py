@@ -472,6 +472,8 @@ def remove_if_present(path):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
     ap = argparse.ArgumentParser(
         description="Table-headers pre-pass: keys, guesses, sidecar, report.")
     ap.add_argument("files", nargs="+", help=".docx files")

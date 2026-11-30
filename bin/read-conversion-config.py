@@ -64,6 +64,8 @@ LEGACY_NAME = "imsmanifest.yaml"
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
     parser = argparse.ArgumentParser(
         description=f"Write {SAMPLE_NAME}: every conversion setting with its "
                     "description.")

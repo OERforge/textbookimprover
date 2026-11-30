@@ -1312,6 +1312,8 @@ def _is_master(path):
 
 
 def main(argv=None):
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
     parser = argparse.ArgumentParser(
         description="Move a book kept in one folder into a project: each part's "
                     "sources in src/<part>/, its sidecars in sidecars/<part>/.")

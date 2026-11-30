@@ -9561,7 +9561,10 @@ def check_named_from_project():
     """projectpaths.name_from_project: a program's messages name a file of
     the project's by its path from the project's folder, a command it
     echoes and any other path as they are, and the programs it starts are
-    told the folder."""
+    told the folder; and every message, with a folder or without one,
+    shows a control character as its escape, where standard output the
+    run reads keeps its bytes. A name in the tests holds the escape for
+    reverse video, which does nothing but color the text it reaches."""
     work = tempfile.mkdtemp(prefix="named-from-")
     project = os.path.join(work, "book")
     os.makedirs(os.path.join(project, "src", "book"))
@@ -9584,6 +9587,9 @@ def check_named_from_project():
             "print('+ pandoc ' + os.path.join(root, 'a.json'))\n"
             "print('to stderr, ' + os.path.join(root, 'src', 'book', 'a.md'), "
             "file=sys.stderr)\n"
+            "print('shown: ' + chr(27) + '[7m, ' + chr(0x9b) + ', ' + chr(13) + ', ' + chr(127) "
+            "+ ', a' + chr(9) + 'tab', file=sys.stderr)\n"
+            "print('+ pandoc ' + os.path.join(root, chr(27) + '[7mone.md'))\n"
             "sys.stdout.flush()\n"
             "subprocess.run([sys.executable, %r, "
             "os.path.join(root, 'sidecars', 'book', 's.csv')])\n"
@@ -9598,6 +9604,15 @@ def check_named_from_project():
                  for one in [env] + [dict(env, TEXTBOOKIMPROVER_NAMED_FROM=value)
                                      for value in (os.sep, "book",
                                                    os.path.join(work, "missing"))]]
+    # A program with no folder: its messages shown so all the same, its
+    # standard output, which a run may read, as it was.
+    with open(os.path.join(work, "plain.py"), "w", encoding="utf-8") as fh:
+        fh.write("import sys\nsys.path.insert(0, %r)\nimport projectpaths\n"
+                 "projectpaths.name_from_project()\n"
+                 "print('plain: ' + chr(27) + '[7m')\n"
+                 "print('plain says: ' + chr(27) + '[7m', file=sys.stderr)\n" % lib)
+    plain = subprocess.run([sys.executable, os.path.join(work, "plain.py")],
+                           capture_output=True, text=True, env=env)
     lines = ran.stdout.splitlines()
     users = {}
     for name in ("convert.py", "build-pdf.py", "build-epub.py", "build-cartridge.py",
@@ -9605,6 +9620,17 @@ def check_named_from_project():
                  "split-pages.py"):
         with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
             users[name] = "projectpaths.name_from_project(" in fh.read()
+    # Every program in bin/ asks for it first thing, before any message.
+    first = {}
+    for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
+        if not name.endswith(".py"):
+            continue
+        with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
+            text = fh.read()
+        if '__name__ == "__main__"' not in text:
+            continue
+        main = re.search(r"^def main\([^)]*\):\n((?:    [^\n]*\n){1,6})", text, re.M)
+        first[name] = bool(main) and "projectpaths.name_from_project()" in main.group(1)
     with open(os.path.join(ROOT, "lib", "unpacking.py"), encoding="utf-8") as fh:
         users["unpacking.py"] = "projectpaths.name_from_project(" in fh.read()
     shutil.rmtree(work, ignore_errors=True)
@@ -9623,9 +9649,9 @@ def check_named_from_project():
         ("a program it starts is told the folder, and names the project's files so in its "
          "messages; its standard output, which the run may read as the files it wrote, "
          "keeps whole paths unless it asks otherwise",
-         lambda: ran.stderr.splitlines()[1:]
+         lambda: ran.stderr.splitlines()[2:]
          == ["child says: " + os.path.join("sidecars", "book", "s.csv")]
-         and lines[4] == "child: " + os.path.join(project, "sidecars", "book", "s.csv")),
+         and lines[5] == "child: " + os.path.join(project, "sidecars", "book", "s.csv")),
         ("with no folder given or told, and with one that's the file system's root, not "
          "a whole path, or missing, paths are printed as they are",
          lambda: len(odd_roots) == 4
@@ -9633,6 +9659,18 @@ def check_named_from_project():
                  for out in odd_roots)),
         ("the run, the builders, and the tools a run starts each ask for it",
          lambda: all(users.values())),
+        ("a control character in a message is shown as its escape: the escape character, "
+         "one of the C1 range, a carriage return, and DEL, a tab kept",
+         lambda: ran.stderr.splitlines()[1:2]
+         == ["shown: \\x1b[7m, \\x9b, \\x0d, \\x7f, a\ttab"]),
+        ("and in a command the run echoes, its path kept",
+         lambda: lines[4] == "+ pandoc " + os.path.join(project, "\\x1b[7mone.md")),
+        ("with no folder given or told, messages are shown so, and standard output the run "
+         "may read keeps its bytes",
+         lambda: plain.stderr == "plain says: \\x1b[7m\n"
+         and plain.stdout == "plain: \x1b[7m\n"),
+        ("every program in bin/ asks for it before anything else",
+         lambda: len(first) >= 18 and all(first.values())),
     ]
 
 

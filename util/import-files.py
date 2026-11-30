@@ -682,6 +682,8 @@ def plaintext(chain):
 
 
 def main(argv=None):
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
     parser = argparse.ArgumentParser(
         description="Bring what a part's pages name into the part: names that don't name "
                     "their files as every reader would, a file named outside the part, and "

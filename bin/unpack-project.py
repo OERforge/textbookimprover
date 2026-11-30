@@ -223,6 +223,8 @@ def replicate_build(path, label, dest):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
     parser = argparse.ArgumentParser(
         description="Check and extract a project archive, or any BagIt bag or RO-Crate.")
     parser.add_argument("archive", help="a .tiproj, a zipped or tarred bag, or a bag's folder")

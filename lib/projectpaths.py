@@ -599,12 +599,30 @@ def not_a_project(folder):
 NAMED_FROM = "TEXTBOOKIMPROVER_NAMED_FROM"
 
 
-class _NamedFromProject:
-    """A stream that prints a file of the project's by its path from the
+# A control character a message would carry: every one but a tab and a
+# line break, DEL, and the C1 range, which some terminals act on too.
+_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def shown(text):
+    """text as a message shows it: each control character but a tab and a
+    line break written as its escape (an escape character as \\x1b), so
+    that a file's name, a page's words, or a program's output can't move
+    the cursor, color the screen, set a terminal's title, or reach a
+    terminal that lets a sequence fill the clipboard."""
+    return _CONTROLS.sub(lambda match: f"\\x{ord(match.group()):02x}", text)
+
+
+class _Messages:
+    """A stream of messages: a control character as its escape (shown),
+    and, once named, a file of the project's by its path from the
     project's folder (name_from_project)."""
 
-    def __init__(self, stream, roots):
+    def __init__(self, stream):
         self._stream = stream
+        self._inside = None
+
+    def name_from(self, roots):
         # A path of the project's: the folder, a separator, and a name
         # after it. The folder itself, and a folder merely beginning with
         # its name, are left as they are.
@@ -614,9 +632,9 @@ class _NamedFromProject:
     def write(self, text):
         # A command a run echoes ("+ pandoc ...") is run in another
         # folder, and is printed as it was run.
-        if not text.startswith("+ "):
+        if self._inside is not None and not text.startswith("+ "):
             text = self._inside.sub("", text)
-        return self._stream.write(text)
+        return self._stream.write(shown(text))
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
@@ -636,7 +654,19 @@ def name_from_project(root=None, stdout=False):
     left as it is unless stdout says it holds messages too: a tool whose
     standard output is read by the run that started it (the files
     split-pages.py, build-epub.py, and build-pdf.py wrote, a line each)
-    writes whole paths there, which are read from another folder."""
+    writes whole paths there, which are read from another folder.
+
+    Every message, with a project's folder or without one, shows a
+    control character as its escape (shown): a book's file names and
+    words reach the messages, and a terminal acts on such characters, so
+    every program a person or a front end runs calls this first."""
+    streams = []
+    for name in ("stderr",) + (("stdout",) if stdout else ()):
+        stream = getattr(sys, name)
+        if stream is not None and not isinstance(stream, _Messages):
+            setattr(sys, name, _Messages(stream))
+        if getattr(sys, name) is not None:
+            streams.append(getattr(sys, name))
     if root is not None:
         os.environ[NAMED_FROM] = os.path.abspath(root)
     root = os.environ.get(NAMED_FROM, "")
@@ -645,10 +675,8 @@ def name_from_project(root=None, stdout=False):
     roots = sorted({os.path.abspath(root), os.path.realpath(root)}, key=len, reverse=True)
     if any(os.path.dirname(one) == one for one in roots):   # the file system's root
         return
-    for name in ("stderr",) + (("stdout",) if stdout else ()):
-        stream = getattr(sys, name)
-        if stream is not None and not isinstance(stream, _NamedFromProject):
-            setattr(sys, name, _NamedFromProject(stream, roots))
+    for stream in streams:
+        stream.name_from(roots)
 
 
 # The file in output/ that says a run made the folder, and what it holds:
