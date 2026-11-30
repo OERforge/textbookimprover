@@ -15971,17 +15971,19 @@ def check_run_all():
     time in turn, in the list's order, beside the ones that take -j, on a
     folder of slots one fewer than -j, the last added when the suites in
     turn are done; each suite's lines under its own heading in the list's
-    order, -j handed to the suites that take it, every suite run though
-    one fails, the failed suite named with its FAIL line and a skip
-    counted at the end; in turn with -j 1, started as sh; and a -j that
-    isn't a number refused."""
+    order, a letter a check, with a failed check's lines and the suite's
+    own count under them, and every line with --verbose; -j handed to
+    the suites that take it, every suite run though one fails, the
+    failed suite named with its FAIL line and a skip counted at the end;
+    in turn with -j 1, started as sh; and a -j that isn't a number
+    refused."""
     if shutil.which("bash") is None:
         return [("run-all.sh runs the suites side by side",
                  lambda: print("  skip  no bash to run run-all.sh with") or True)]
     work = scratch()
     for folder in ("tests", "util", "bin"):
         os.makedirs(os.path.join(work, folder))
-    for name in ("run-all.sh", "parallel.py"):
+    for name in ("run-all.sh", "parallel.py", "progress.py"):
         shutil.copy(os.path.join(HERE, name), os.path.join(work, "tests"))
     with open(os.path.join(HERE, "run-all.sh"), encoding="utf-8") as fh:
         listed = re.findall(r"^ *suite (\S+\.py)( cases)?$", fh.read(), re.M)
@@ -16003,6 +16005,7 @@ def check_run_all():
                 "        fh.write(json.dumps([name, what, time.time(), sys.argv[1:]]) + '\\n')\n"
                 "slots = os.environ.get('OER_TEST_SLOTS')\n"
                 "note('start %d' % len(os.listdir(slots)) if slots else 'start')\n"
+                "print('a case of its own')\n"
                 "print('  ok    ' + name + ' ran', flush=True)\n"
                 "time.sleep(float(os.environ['STAND_IN_SLEEP']))\n"
                 "if name == os.environ.get('STAND_IN_SKIP'):\n"
@@ -16010,6 +16013,10 @@ def check_run_all():
                 "failing = name == os.environ.get('STAND_IN_FAIL')\n"
                 "if failing:\n"
                 "    print('  FAIL  ' + name + ' found something')\n"
+                "    print('        what it got')\n"
+                "    print('another case')\n"
+                "    print('  ok    and went on')\n"
+                "print('\\n1 check failed' if failing else '\\nall its checks passed')\n"
                 "if name == 'run-pdf-tests.py':\n"
                 "    while slots and len(os.listdir(slots)) < 3 and time.monotonic() < start + 20:\n"
                 "        time.sleep(0.05)\n"
@@ -16058,6 +16065,9 @@ def check_run_all():
                                           STAND_IN_SKIP="run-cnx-tests.py")
     shell = "sh" if shutil.which("sh") else "bash"
     turn, turn_most, turn_given, turn_events = run_all(shell, "-j1", STAND_IN_SLEEP="0.01")
+    wordy = run_all("bash", "-j", "3", "--verbose", STAND_IN_SLEEP="0.01",
+                    STAND_IN_FAIL="run-epub-tests.py")[0]
+    wordy_turn = run_all("bash", "-j1", "-v", STAND_IN_SLEEP="0.01")[0]
     whole = [name for name in names if name not in cases]
     refused = subprocess.run(["bash", os.path.join(work, "tests", "run-all.sh"), "-j", "two"],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -16066,8 +16076,35 @@ def check_run_all():
         return re.findall(r"^=== (\S+)", output, re.M)
 
     def under_its_own(output):
-        """Each suite's line right under its own heading."""
-        return re.findall(r"^=== (\S+)[^\n]*\n  ok    (\S+) ran$", output, re.M)
+        """Each suite's line right under its own heading and its case's."""
+        return re.findall(r"^=== (\S+)[^\n]*\na case of its own\n  ok    (\S+) ran$",
+                          output, re.M)
+
+    def letters(output):
+        """What's under each suite's heading, to the blank line that ends it."""
+        return dict(re.findall(r"^=== (\S+)[^\n]*\n(.*?)\n(?=\n)", output, re.M | re.S))
+    passed = "P\nall its checks passed"
+
+    def as_letters(text):
+        """tests/progress.py's own showing of a suite's lines."""
+        spec = importlib.util.spec_from_file_location("progress",
+                                                      os.path.join(HERE, "progress.py"))
+        progress = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(progress)
+        out = io.StringIO()
+        progress.show(io.StringIO(text), out)
+        return progress.WIDTH, out.getvalue()
+    width, many = as_letters("ok    one\n" * 100 + "\n100 passed, 0 failed\n")
+    _, mixed = as_letters("a case\n  ok    one\n  ok    skip: for want of a parser\n"
+                          "  skip  7 checks of a thing\nTraceback (most recent call last):\n"
+                          "  File \"x.py\", line 1\nKeyError: 'k'\n"
+                          "  ERROR another case: stopped by signal 9\nits heading\n"
+                          "  ok    two\n\nOutput left in /tmp/x\n\n1 check(s) failed\n")
+    _, silent = as_letters("Compiling 3 file(s).\n\nall 3 file(s) are portable\n")
+    side_expected = dict({name: passed for name in names},
+                         **{"run-cnx-tests.py": "PS\nall its checks passed",
+                            "run-epub-tests.py": "PFP\n  FAIL  run-epub-tests.py found something\n"
+                                                 "        what it got\n1 check failed"})
     return [
         ("run-all.sh lists every suite here, the ones that share the run's workers among "
          "their cases as the ones that do",
@@ -16090,10 +16127,30 @@ def check_run_all():
          == "end 3"
          and not [what for name, what, _, _ in turn_events if what not in ("start", "end")]
          or fail(f"got: {[e[:2] for e in side_events if e[0] in cases]}")),
-        ("each suite's lines are under its own heading, in the list's order",
-         lambda: headings(side.stdout) == names
-         and under_its_own(side.stdout) == [(name, name) for name in names]
+        ("under each suite's heading, in the list's order, are a letter for each check, a "
+         "failed check's lines, and the suite's own count, and no passed check's line or "
+         "case's heading",
+         lambda: headings(side.stdout) == names and letters(side.stdout) == side_expected
          or fail("got: " + side.stdout)),
+        ("with --verbose each suite's lines are under its own heading, every one, side by "
+         "side and in turn",
+         lambda: headings(wordy.stdout) == names
+         and under_its_own(wordy.stdout) == [(name, name) for name in names]
+         and "another case\n  ok    and went on\n\n1 check failed\n" in wordy.stdout
+         and wordy.returncode == 1 and wordy_turn.returncode == 0
+         and under_its_own(wordy_turn.stdout) == [(name, name) for name in names]
+         and wordy_turn.stdout.count("\nall its checks passed\n") == len(names)
+         or fail("got: " + wordy.stdout + wordy_turn.stdout)),
+        ("the letters are 72 to a line; a passed check named as a skip is an S and a case's "
+         "error an F; a traceback is kept whole, a heading isn't, and everything after the "
+         "last check is; and a suite with no checks is shown as it is",
+         lambda: many == "P" * width + "\n" + "P" * (100 - width) + "\n100 passed, 0 failed\n"
+         and width == 72
+         and mixed == "PSSFP\nTraceback (most recent call last):\n  File \"x.py\", line 1\n"
+                      "KeyError: 'k'\n  ERROR another case: stopped by signal 9\n"
+                      "Output left in /tmp/x\n1 check(s) failed\n"
+         and silent == "Compiling 3 file(s).\nall 3 file(s) are portable\n"
+         or fail(f"got: {many!r}, {mixed!r}, {silent!r}")),
         ("-j goes to the suites that take it, and --check to the settings pages' check",
          lambda: all(side_given[name] == (["-j", "3"] if name in cases else
                                           ["--check"] if name == "settings-reference.py"
@@ -16110,7 +16167,7 @@ def check_run_all():
         ("with -j 1, started as sh, the suites run in turn, in the same order, and pass",
          lambda: turn.returncode == 0 and turn_most["all"] == 1
          and "side by side" not in turn.stdout and headings(turn.stdout) == names
-         and under_its_own(turn.stdout) == [(name, name) for name in names]
+         and letters(turn.stdout) == {name: passed for name in names}
          and turn.stdout.rstrip().endswith("All suites passed.")
          and all(turn_given[name] == ["-j", "1"] for name in cases)
          or fail(f"got: {turn.returncode}, {turn_most} at once, " + turn.stdout + turn.stderr)),

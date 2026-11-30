@@ -4,6 +4,7 @@
 #
 #     bash tests/run-all.sh          # side by side, on half the processors
 #     bash tests/run-all.sh -j 4     # four things at a time; -j 1, one at a time
+#     bash tests/run-all.sh --verbose  # a line for every check, not a letter
 #     PATH="$PWD/tests/pandoc39:$PATH" bash tests/run-all.sh
 #                                    # as Pandoc 3.9 would (tests/pandoc39/pandoc)
 #
@@ -18,9 +19,15 @@
 # can run side by side (convert, EPUB, LaTeX, decks) and the PDF suite,
 # which builds its books so: a case or a book holds one of the other
 # workers while it runs (tests/parallel.py), and of them all once the
-# suites run in turn are done. Each suite's output is printed whole, in
-# the order below, the suite being waited for as it comes. With -j 1
-# every suite runs in turn, each printing as it goes.
+# suites run in turn are done. Each suite's output is printed in the
+# order below, the suite being waited for as it comes. With -j 1 every
+# suite runs in turn, each printing as it goes.
+#
+# Under a suite's heading is a letter for each of its checks as it ends,
+# P for one that passed, S for one skipped, F for one that failed, and
+# then the suite's own count, with the lines of any check that failed
+# (tests/progress.py). --verbose prints every line the suite does. Either
+# way the run ends with the failed and skipped checks listed.
 #
 # WHAT EACH ONE COVERS (docs/testing.md says more)
 #
@@ -123,15 +130,19 @@ TEXTBOOKIMPROVER_ISBN_RANGES="$(cd "$(dirname "$0")" && pwd)/fixtures/isbn-range
 export TEXTBOOKIMPROVER_ISBN_RANGES
 
 usage () {
-  echo "usage: bash tests/run-all.sh [-j N]   (N things at once; default half the processors)"
+  echo "usage: bash tests/run-all.sh [-j N] [-v|--verbose]"
+  echo "  -j N           N things at once (default: half the processors)"
+  echo "  -v, --verbose  a line for every check, where there's a letter (P, S, or F) without it"
 }
 
 jobs=""
+verbose=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -j|--jobs) [ $# -gt 1 ] || { usage >&2; exit 2; }; jobs="$2"; shift 2 ;;
     -j*) jobs="${1#-j}"; shift ;;
     --jobs=*) jobs="${1#--jobs=}"; shift ;;
+    -v|--verbose) verbose=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -239,11 +250,23 @@ command_of () {
   local script="$1" kind="$2"
   shift 2
   if [ "$script" = settings-reference.py ]; then
-    command=(python3 "$@" "$here/../util/settings-reference.py" --check)
+    command=(python3 -u "$@" "$here/../util/settings-reference.py" --check)
   elif [ "$kind" = cases ]; then
-    command=(python3 "$@" "$here/$script" -j "$jobs")
+    command=(python3 -u "$@" "$here/$script" -j "$jobs")
   else
-    command=(python3 "$@" "$here/$script")
+    command=(python3 -u "$@" "$here/$script")
+  fi
+}
+
+# How a suite's output is shown: every line with --verbose, and without
+# it a letter a check and the lines worth keeping (progress.py). The -u
+# above is for this: a suite's lines come as it prints them, not when its
+# buffer fills.
+show () {
+  if [ -n "$verbose" ]; then
+    cat
+  else
+    python3 "$here/progress.py"
   fi
 }
 
@@ -284,7 +307,7 @@ if [ "$jobs" -eq 1 ]; then
   for i in "${!names[@]}"; do
     heading "${names[$i]}"
     command_of "${names[$i]}" "${kinds[$i]}"
-    "${command[@]}" 2>&1 | tee "$outs/output"
+    "${command[@]}" 2>&1 | tee "$outs/output" | show
     account "${names[$i]}" "${PIPESTATUS[0]}" "$outs/output"
   done
 else
@@ -339,24 +362,26 @@ else
   # written so far, as it comes, and the rest of it once it ends.
   for i in "${!names[@]}"; do
     heading "${names[$i]}"
-    shown=0
-    # Until it says how it ended, or what was running it is gone.
-    until [ -s "$outs/$i.status" ] || ! kill -0 "${running[$i]}" 2>/dev/null; do
-      if [ -f "$outs/$i.output" ]; then
-        size="$(wc -c < "$outs/$i.output")"
-        if [ "$size" -gt "$shown" ]; then
-          tail -c "+$((shown + 1))" "$outs/$i.output" | head -c "$((size - shown))"
-          shown="$size"
+    {
+      shown=0
+      # Until it says how it ended, or what was running it is gone.
+      until [ -s "$outs/$i.status" ] || ! kill -0 "${running[$i]}" 2>/dev/null; do
+        if [ -f "$outs/$i.output" ]; then
+          size="$(wc -c < "$outs/$i.output")"
+          if [ "$size" -gt "$shown" ]; then
+            tail -c "+$((shown + 1))" "$outs/$i.output" | head -c "$((size - shown))"
+            shown="$size"
+          fi
         fi
+        sleep 0.5
+      done
+      if [ ! -s "$outs/$i.status" ]; then
+        # Stopped from outside before it could say how it ended.
+        echo "  ERROR ${names[$i]} was stopped before it ended" >> "$outs/$i.output"
+        echo 1 > "$outs/$i.status"
       fi
-      sleep 0.5
-    done
-    if [ ! -s "$outs/$i.status" ]; then
-      # Stopped from outside before it could say how it ended.
-      echo "  ERROR ${names[$i]} was stopped before it ended" >> "$outs/$i.output"
-      echo 1 > "$outs/$i.status"
-    fi
-    tail -c "+$((shown + 1))" "$outs/$i.output"
+      tail -c "+$((shown + 1))" "$outs/$i.output"
+    } | show
     account "${names[$i]}" "$(cat "$outs/$i.status")" "$outs/$i.output"
   done
   wait
