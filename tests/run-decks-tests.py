@@ -2747,6 +2747,35 @@ def case_languages(work):
     return checks
 
 
+def artifact_spaces(path):
+    """[(page index, baseline, left)] for each space a PDF's pages show in
+    an artifact's marked content in a slide's foot, below its footnotes,
+    its baseline under 12 points (pdftext.glyph_boxes): ltx-talk's footer
+    had one where the slide's last paragraph ended in text, which a
+    checker read as a space the slide's text began with. A step's
+    repeated text is an artifact higher up, its spaces with it."""
+    if not os.path.exists(path):
+        return []
+    tagged = pdftext.glyph_boxes(path, artifacts=False)
+    found = []
+    for box in pdftext.glyph_boxes(path):
+        if box in tagged:
+            tagged.remove(box)
+        elif box[4].isspace() and box[1] < 12:
+            found.append((box[0], box[1], round(box[2], 2)))
+    return found
+
+
+def no_artifact_spaces(paths):
+    """Whether no PDF of paths shows a space outside its text
+    (artifact_spaces), naming each that does and where."""
+    found = {os.path.basename(p): artifact_spaces(p) for p in paths}
+    found = {name: spaces for name, spaces in found.items() if spaces}
+    if found:
+        raise AssertionError(repr(found))
+    return True
+
+
 def item_rows(path):
     """The lines of ITEM_CODE's PDF holding its list's items, from the top,
     each its glyphs' characters without spaces in the order drawn, and
@@ -2817,6 +2846,8 @@ def case_pdf(work):
              "langs.pdf", "more.pdf", "nested.pdf", "odd.pdf", "sectioned.pdf",
              "shaded-notes.pdf", "subsections.pdf", "term-notes.pdf", "untitled.pdf"]
          and "Wrote 14 PDF(s)" in out and "still changing" not in out),
+        ("no space shown in a slide's foot",
+         lambda: no_artifact_spaces(built())),
         ("a slide's title is an H1, or an H2 in a section, and a section's an H1",
          lambda: levels(flat) == [1, 1, 1, 1] and levels(sectioned) == [1, 2, 2, 1, 2]),
         ("a slide before the first section is an H1, as a section is, and bookmarked"

@@ -2925,7 +2925,12 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
 % space already, so a heading read "1.1  Sets", two spaces: before tagpdf
 % writes a page (pre_shipout_filter), a \pdffakespace's glue, of no width,
 % that follows a marked space with nothing between them is marked as no
-% space (tagpdf's interwordspaceOff), so tagpdf writes the one. pdfTeX
+% space (tagpdf's interwordspaceOff), so tagpdf writes the one. None of
+% this runs while LaTeX builds a page (build/page/reset, in the page's
+% group): a running head's or foot's paragraph is no Span of the text's,
+% and ltx-talk's footer, a paragraph of nothing, opened with a space, an
+% artifact at every foot of a slide whose last paragraph ended in text,
+% which a checker read as a space the slide's text began with. pdfTeX
 % stops on \pdffakespace in a DVI ("not allowed in DVI mode"), which LaTeX
 % 2026-11-01's templates call in a heading (a \part's, measured
 % 2026-11-10), so with DVI output, as the document begins, it's nothing.
@@ -3233,6 +3238,7 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
     \bool_new:N \g__oer_heading_space_bool
     \int_new:N \g__oer_heading_struct_int
     \tl_new:N \g__oer_para_struct_tl
+    \bool_new:N \l__oer_page_build_bool
     \cs_new_protected:Npn \__oer_heading_end:
       {
         \bool_gset_false:N \g__oer_heading_space_bool
@@ -3298,8 +3304,12 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
             { \cs_if_exist_p:c { c@g__tag_struct_abs_int } }
           }
           {
-            \AddToHook { para / end } [ oer / heading ] { \__oer_heading_end: }
-            \AddToHook { para / begin } [ oer / heading ] { \__oer_heading_begin: }
+            \AddToHook { build / page / reset } [ oer / heading ]
+              { \bool_set_true:N \l__oer_page_build_bool }
+            \AddToHook { para / end } [ oer / heading ]
+              { \bool_if:NF \l__oer_page_build_bool { \__oer_heading_end: } }
+            \AddToHook { para / begin } [ oer / heading ]
+              { \bool_if:NF \l__oer_page_build_bool { \__oer_heading_begin: } }
             \DeclareHookRule { para / begin } { oer / heading } { after } { tagpdf }
           }
         \bool_lazy_and:nnT
