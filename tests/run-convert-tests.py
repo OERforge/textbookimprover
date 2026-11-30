@@ -4408,6 +4408,16 @@ def case_stamps(work):
     shutil.rmtree(stamps_folder)
     os.symlink(elsewhere, stamps_folder)
     stamps_linked = build(folder=copy)
+    # output/packages as a link, with a package's folder a stopped run
+    # would have left to put back: the run stops, and the folder isn't
+    # moved to where the link leads.
+    os.remove(stamps_folder)
+    packages_folder = os.path.join(copy, "output", "packages")
+    if os.path.isdir(packages_folder):
+        shutil.rmtree(packages_folder)
+    os.symlink(elsewhere, packages_folder)
+    write("output/work/replaced/packages/planted/planted.txt", "planted\n", copy)
+    packages_linked = build(folder=copy)
     return [
         ("a first run builds every target and the package, a second nothing, and says so",
          lambda: summary(first) == (0, ["epub", "handout", "html"], [], "built")
@@ -4477,6 +4487,14 @@ def case_stamps(work):
          lambda: stamps_linked[0].returncode != 0 and "is a link or a file" in
          stamps_linked[0].stderr and sorted(os.listdir(elsewhere)) == ["keep.txt"]
          or fail(stamps_linked[0].stderr[-300:] + str(os.listdir(elsewhere)))),
+        ("output/packages as a link stops the run, and a package's folder waiting to be put "
+         "back isn't moved to where the link leads",
+         lambda: packages_linked[0].returncode != 0
+         and os.path.join("output", "packages") + " is a link" in packages_linked[0].stderr
+         and sorted(os.listdir(elsewhere)) == ["keep.txt"]
+         and os.path.isfile(os.path.join(copy, "output", "work", "replaced", "packages",
+                                         "planted", "planted.txt"))
+         or fail(packages_linked[0].stderr[-300:] + str(os.listdir(elsewhere)))),
     ]
 
 

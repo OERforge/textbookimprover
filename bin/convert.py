@@ -736,6 +736,10 @@ class Target:
         (projectpaths.put_in_place), and written, the files the build
         named in it, as they're named there."""
         built = os.path.abspath(self.output_dir)
+        if os.path.lexists(built) and projectpaths.builds_beside():
+            # What's stripped and checked here, outside the sandbox, is
+            # the folder the build wrote and no link put where it was.
+            projectpaths.own_folder(self.base, built)
         if os.path.isdir(built) and STRIP is not None:
             strip_target(self, built)
         if os.path.isdir(built) and ACTIVE == "strip":

@@ -407,8 +407,8 @@ class Tree(Project):
         run stopped between the two is put right by the next (settle).
         Nothing was built (no folder in staging): nothing is done."""
         folder = str(output_dir or name)
-        return _swap(self._in(*STAGING, folder), self.target_place(name, output_dir),
-                     self._in(*REPLACED, folder))
+        return _swap(self.root, self._in(*STAGING, folder),
+                     self.target_place(name, output_dir), self._in(*REPLACED, folder))
 
     def _package(self, package=None):
         """The package no file names is the book's cartridge, or another
@@ -422,7 +422,8 @@ class Tree(Project):
         """A package's folder as this run built it put in the place of
         the one an earlier run left, as a target's is (put_in_place)."""
         package = self._package(package)
-        return _swap(self._in(*PACKAGE_STAGING, package), self._in("output", "packages", package),
+        return _swap(self.root, self._in(*PACKAGE_STAGING, package),
+                     self._in("output", "packages", package),
                      self._in(*REPLACED, "packages", package))
 
     def package_file(self, name, package=None):
@@ -791,9 +792,12 @@ def open_below(top, path, mode="w", **options):
 def refused_link(folder, parts=()):
     """The first of a project's own folders that is a link, as a message,
     or None: src/, sidecars/, output/, originals/, and upstream/, a part's
-    folder in each of the first two, output/work/, and under it tmp/,
-    staging/ and replaced/ and their folders for targets and packages."""
-    names = list(OWN_FOLDERS) + [os.path.join("output", "work")] + [
+    folder in each of the first two, output/packages/ and
+    output/reports/, output/work/, and under it tmp/, staging/ and
+    replaced/ and their folders for targets and packages."""
+    names = list(OWN_FOLDERS) + [os.path.join("output", "packages"),
+                                 os.path.join("output", "reports"),
+                                 os.path.join("output", "work")] + [
         os.path.join("output", "work", *below)
         for below in (("tmp",), ("staging",), ("staging", "targets"), ("staging", "packages"),
                       ("replaced",), ("replaced", "packages"))]
@@ -1017,11 +1021,49 @@ def placed(path):
     return path
 
 
-def _swap(built, place, kept):
+def linked_above(root, path, itself=False):
+    """The first folder from root down to the one that holds path that
+    is a link, or None; with itself, path too. root is the project's
+    folder, which may be reached through a link of the person's own."""
+    root, path = os.path.abspath(root), os.path.abspath(path)
+    below = os.path.relpath(path if itself else os.path.dirname(path), root)
+    here = root
+    for name in below.split(os.sep):
+        if name in ("", os.curdir):
+            continue
+        here = os.path.join(here, name)
+        if os.path.islink(here):
+            return here
+    return None
+
+
+def own_folder(root, path, itself=True, nothing="Nothing more was built."):
+    """Stop where path, a place in the project that a run moves, writes,
+    or deletes outside the sandbox, is reached through a link: the run
+    would do so wherever the link leads, out of the project too. What a
+    build writes into output/ is written inside the sandbox, by programs
+    run on the book's own files, so a link there is the book's to make,
+    and it's looked for each time, not once as the run begins."""
+    link = linked_above(root, path, itself)
+    if link:
+        raise Refused(f"{link} is a link (to {os.readlink(link)}), where a run keeps a "
+                      "folder of its own: the run would write or delete wherever it leads. "
+                      f"Delete the link and run this again. {nothing}")
+    return path
+
+
+def _swap(root, built, place, kept):
     """built put in place's stead by two renames, what was there held in
     kept between them and then deleted; place. Nothing where nothing was
-    built, or the process doesn't build beside."""
-    if not _BESIDE[0] or not os.path.isdir(built) or os.path.islink(built):
+    built, or the process doesn't build beside. No folder that holds any
+    of the three, from the project's folder down, may be a link, nor
+    built itself (own_folder)."""
+    if not _BESIDE[0] or not os.path.lexists(built):
+        return place
+    own_folder(root, built)
+    for path in (place, kept):
+        own_folder(root, path, itself=False)
+    if not os.path.isdir(built):
         return place
     try:
         _delete(kept)
@@ -1077,6 +1119,11 @@ def settle(folder):
         for name in sorted(os.listdir(held)):
             was = os.path.join(held, name)
             place = project.top(*place_in, name)
+            # A folder is put back, or deleted, only where no link leads
+            # there: output/packages as a link would have it moved to
+            # wherever the link leads.
+            for path in (was, place):
+                own_folder(project.root, path, itself=False, nothing="Nothing was converted.")
             if PART_NAME.match(name) and len(name) <= 64 and os.path.isdir(was) \
                     and not os.path.islink(was) and not os.path.lexists(place) \
                     and (place_in != ("output",) or name not in OUTPUT_OWN):

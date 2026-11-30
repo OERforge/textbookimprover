@@ -5479,7 +5479,8 @@ def check_project_paths():
                  os.path.join("output", "work", "staging", "targets"),
                  os.path.join("output", "work", "staging", "packages"),
                  os.path.join("output", "work", "replaced"),
-                 os.path.join("output", "work", "replaced", "packages")):
+                 os.path.join("output", "work", "replaced", "packages"),
+                 os.path.join("output", "packages"), os.path.join("output", "reports")):
         os.makedirs(os.path.dirname(os.path.join(links, name)), exist_ok=True)
         os.symlink(os.path.join(links, "elsewhere"), os.path.join(links, name))
         linked[name] = paths.refused_link(links, ["book", "slides"]) or ""
@@ -5602,6 +5603,44 @@ def check_project_paths():
         swap.put_in_place("html")
         over_link = (os.path.islink(os.path.join(swapped, "output", "html")),
                      tree_of("output", "html"), tree_of("src"))
+        # A link where a run moves or deletes a folder outside the
+        # sandbox, each leading to a folder that isn't the project's.
+        outside = scratch("project-paths-outside-")
+
+        def at_link(*names):
+            path = os.path.join(swapped, *names)
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.symlink(outside, path)
+            return path
+        # output/packages, with a package's folder to put back there, and
+        # one built to put in place.
+        packages = at_link("output", "packages")
+        put("x", "output", "work", "replaced", "packages", "dummypkg", "x.txt")
+        settle_stops = _stops(lambda: paths.settle(swapped), paths.Refused)
+        put("new", swap.package_file("imsmanifest.xml", "second"))
+        package_stops = _stops(lambda: swap.put_package_in_place("second"), paths.Refused)
+        nothing_out = os.listdir(outside)
+        os.remove(packages)
+        paths.settle(swapped)
+        # output/work/replaced, made a link after the run began: what the
+        # swap deletes there isn't the folder the link leads to.
+        put("keep", outside, "html", "keep.txt")
+        replaced = at_link("output", "work", "replaced")
+        put("newest", swap.target_dir("html"), "a.html")
+        replaced_stops = _stops(lambda: swap.put_in_place("html"), paths.Refused)
+        os.remove(replaced)
+        # The folder a target was built in, a link itself.
+        built_link = at_link("output", "work", "staging", "targets", "html")
+        built_stops = _stops(lambda: swap.put_in_place("html"), paths.Refused)
+        own_stops = _stops(lambda: paths.own_folder(swapped, built_link), paths.Refused)
+        os.remove(built_link)
+        outside_kept = (sorted(os.listdir(outside)), tree_of(outside),
+                        tree_of("output", "html"))
+        no_link_above = (paths.linked_above(swapped, swap.target_dir("html"), True),
+                         paths.own_folder(swapped, swap.target_dir("html"))
+                         == swap.target_dir("html"))
     finally:
         paths.build_beside(swapped, False)
     flat_beside = (paths.build_beside(work), paths.of(work).target_dir("html"),
@@ -5713,7 +5752,7 @@ def check_project_paths():
          "sidecars/ and a part's in it, output/, originals/, upstream/, and under "
          "output/work/ tmp/, staging/, staging/targets/, and replaced/), and a project "
          "with none isn't",
-         lambda: no_link is None and len(linked) == 12
+         lambda: no_link is None and len(linked) == 14
          and all(os.path.join(links, name) + " is a link" in why
                  for name, why in linked.items())),
         ("a package's pages are the first html target its includes names, from whichever "
@@ -5767,6 +5806,15 @@ def check_project_paths():
         ("a target's folder that is a link is replaced itself, what it leads to left "
          "alone",
          lambda: over_link == (False, ["a.html"], [os.path.join("book", "kept.md")])),
+        ("a link at output/packages stops a run from putting a package's folder back there, "
+         "or one it built in place, and nothing is moved to where the link leads; a link "
+         "made of output/work/replaced, or of the folder a target was built in, stops the "
+         "target being put in place, the folder it leads to and the target's own left as "
+         "they were; and a folder no link leads to is taken",
+         lambda: settle_stops and package_stops and nothing_out == []
+         and replaced_stops and built_stops and own_stops
+         and outside_kept == (["html"], [os.path.join("html", "keep.txt")], ["a.html"])
+         and no_link_above == (None, True)),
         ("today's layout builds a target in its folder, with nothing to swap or put right",
          lambda: flat_beside == (False, os.path.join(work, "html"),
                                  os.path.join(work, "html"), [])),
