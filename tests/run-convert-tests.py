@@ -2299,6 +2299,127 @@ def case_active_content_pages(work):
     ]
 
 
+def case_active_content_built(work):
+    """--no-active-content and --strip-active-content on what the run
+    builds (lib/activecontent.py's check_folder and strip_folder): a
+    page's raw LaTeX link to a run: address and its link to a file:
+    address, which LaTeX writes as a launch action and a link to another
+    file, stopping the first once the PDF is built, naming them, its
+    outcome report and the build record saying so, the PDF not put in
+    place; a formula's MathML and a link to a handout beside the book
+    stopping nothing; and the second, the formula's MathML left in the
+    PDF unwarned of, the link to the handout kept as its address and
+    said so, and the SVG in the Word file taken out of, warned of and in
+    the report."""
+    import csv
+    import zipfile
+    import pikepdf
+    import yaml
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; the run's own PDF under the active-content "
+              "options isn't checked")
+        return []
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    handout = pikepdf.new()
+    handout.add_blank_page()
+    handout.save(os.path.join(sources, "handout.pdf"))
+    page = os.path.join(sources, "one.md")
+    words = "# One\n\nA formula $E = mc^2$ and the [handout](handout.pdf).\n"
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write(words + "\nA [file](file:///etc/passwd).\n\n```{=latex}\n"
+                 "\\href{run:/bin/true}{Run}\n```\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: A Book\n  language: en\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  pdf:\n    format: pdf\n  docx:\n    format: docx\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+    outcome = os.path.join(work, "output", "reports", "book", "active-content-outcome.csv")
+
+    def outcome_rows():
+        if not os.path.exists(outcome):
+            return []
+        with open(outcome, encoding="utf-8-sig", newline="") as fh:
+            return list(csv.reader(fh))
+
+    def recorded():
+        path = os.path.join(work, "output", "ti-build.yaml")
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8") as fh:
+            return (yaml.safe_load(fh) or {}).get("active content") or []
+
+    def built(folder, suffix):
+        folder = os.path.join(work, "output", folder)
+        names = sorted(n for n in os.listdir(folder) if n.endswith(suffix)) \
+            if os.path.isdir(folder) else []
+        return os.path.join(folder, names[0]) if names else None
+    refused = run("--no-active-content")
+    refused_outcome, refused_record = outcome_rows(), recorded()
+    refused_pdf = built("pdf", ".pdf")
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write(words)
+    plain = run("--no-active-content")
+    plain_outcome = outcome_rows()
+    with open(os.path.join(sources, "drawing.svg"), "w", encoding="utf-8") as fh:
+        fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+                 '<script>alert(1)</script><rect width="10" height="10"/></svg>')
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write(words + "\n![A square.](drawing.svg)\n")
+    stripped = run("--strip-active-content")
+    said = stripped.stdout + stripped.stderr
+    stripped_outcome = outcome_rows()
+    formulas, links = [], []
+    if built("pdf", ".pdf"):
+        with pikepdf.open(built("pdf", ".pdf")) as done:
+            names = done.Root.get("/Names", {})
+            if "/EmbeddedFiles" in names:
+                formulas = [str(spec.get("/UF", ""))
+                            for spec in list(names.EmbeddedFiles.Names)[1::2]]
+            links = [str(a.A.get("/S")) + " " + str(a.A.get("/URI", ""))
+                     for p in done.pages for a in p.get("/Annots", [])
+                     if "/A" in a and str(a.A.get("/S")) != "/GoTo"]
+    svgs = []
+    if built("docx", ".docx"):
+        with zipfile.ZipFile(built("docx", ".docx")) as z:
+            svgs = [z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".svg")]
+    return [
+        ("--no-active-content stops once the PDF is built, for the launch action and the "
+         "link to a file: address, naming the PDF, and doesn't put it in place",
+         lambda: refused.returncode != 0 and "--no-active-content: 1 of pdf's files hold"
+         in refused.stderr and "Launch actions" in refused.stderr
+         and "GoToR actions" in refused.stderr and "pdf wasn't put in place." in refused.stderr
+         and refused_pdf is None or fail(refused.stderr[-800:])),
+        ("its outcome report and the build record say it stopped the run, and for what",
+         lambda: sorted(r[1] for r in refused_outcome[1:]) == ["GoToR actions",
+                                                                "Launch actions"]
+         and all(r[0].startswith("pdf: ") and r[0].endswith(".pdf") and r[2:] == [
+             "1", "", "stopped the run"] for r in refused_outcome[1:])
+         and len(refused_record) == 1 and refused_record[0]["stopped the run"] == "yes"
+         or fail(repr((refused_outcome, refused_record)))),
+        ("a formula's MathML and a link to a handout beside the book stop nothing",
+         lambda: plain.returncode == 0 and plain_outcome == []
+         or fail(repr(plain_outcome) + plain.stderr[-800:])),
+        ("--strip-active-content leaves the formula's MathML in the PDF, unwarned of, and "
+         "keeps the link to the handout as its address",
+         lambda: stripped.returncode == 0 and formulas and all(
+             f.endswith(".xml") for f in formulas) and "attached files" not in said
+         and "/URI handout.pdf" in links and [r[1] for r in stripped_outcome
+                                              if r[0].startswith("pdf:")]
+         == ["links to another PDF, kept as links to its address"]
+         or fail(repr((formulas, links, stripped_outcome)) + said[-800:])),
+        ("and takes the script out of the SVG in the Word file, warned of and in the report",
+         lambda: svgs and not any("<script" in svg for svg in svgs)
+         and all("<rect" in svg for svg in svgs)
+         and "WARNING: --strip-active-content: scripts (1) in docx's" in said
+         and any(r[0].startswith("docx: ") and r[0].endswith(".svg") and r[1] == "scripts"
+                 for r in stripped_outcome)
+         or fail(repr((svgs, stripped_outcome)) + said[-1500:])),
+    ]
+
 def case_metadata_strip(work):
     """A photograph's metadata taken out of every output, its source left
     alone (project.strip_metadata): the HTML target's copy, the EPUB's,
@@ -15962,6 +16083,7 @@ CASES = [
     ("a part's own files stripped with --strip-sources", case_strip_sources),
     ("what the part's files can do besides be read, listed", case_active_content),
     ("what a book's pages hold that can run, refused or stripped", case_active_content_pages),
+    ("what the run builds that can run, refused or stripped", case_active_content_built),
     ("a license page by page", case_page_licenses),
     ("a colophon, the book's credits and how a copy was made", case_colophon),
     ("a title page and a verso", case_title_page_and_verso),

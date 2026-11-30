@@ -1226,7 +1226,8 @@ def check_activecontent():
     actions.Root.OpenAction = pikepdf.Dictionary({"/S": pikepdf.Name("/JavaScript"),
                                                   "/JS": pikepdf.String("app.alert(1)")})
     actions.Root.Names = pikepdf.Dictionary({"/EmbeddedFiles": pikepdf.Dictionary(
-        {"/Names": pikepdf.Array([])})})
+        {"/Names": pikepdf.Array([pikepdf.String("a"), actions.make_indirect(
+            pikepdf.Dictionary(Type=pikepdf.Name.Filespec, F=pikepdf.String("a.exe")))])})})
     actions.pages[0].obj.Annots = actions.make_indirect(pikepdf.Array([actions.make_indirect(
         pikepdf.Dictionary({"/Type": pikepdf.Name("/Annot"), "/Subtype": pikepdf.Name("/Link"),
                             "/Rect": [0, 0, 10, 10], "/A": pikepdf.Dictionary(
@@ -16590,6 +16591,159 @@ def check_active_files():
     ]
 
 
+def check_active_built():
+    """lib/activecontent.py on what a run builds: a formula's MathML, as
+    LaTeX's tagging attaches it through a structure element's /AF and the
+    name tree, neither counted nor taken out, a file attached beside it
+    counted and taken out with the MathML kept, and one that's MathML in
+    name alone counted; a link to another PDF as the tagging writes it, a
+    file spec, kept as its address, one to a full path, to a URL's file
+    system, and a launch action not; pdf(local_links=True) counting the
+    rest and not it; and check_folder, for --no-active-content, finding
+    a PDF's actions, an SVG's script, and an SVG's in a Word file, a
+    PowerPoint file, and an EPUB, not a plain one's, one that can't be
+    read said, and no link followed; and strip_file stripping a
+    PowerPoint file's SVG member, its other members and their order kept."""
+    import io
+    import zipfile
+    import activecontent
+    import pikepdf
+    work = scratch("active-built-")
+
+    def attach(doc, name, subtype, body=b"<math/>"):
+        stream = pikepdf.Stream(doc, body)
+        stream.Type = pikepdf.Name.EmbeddedFile
+        stream.Subtype = pikepdf.Name(subtype)
+        return doc.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.Filespec, F=pikepdf.String(name), UF=pikepdf.String(name),
+            AFRelationship=pikepdf.Name.Supplement, EF=pikepdf.Dictionary(F=stream)))
+
+    def tagged(extra=None, name="mathml-1.xml"):
+        doc = pikepdf.new()
+        doc.add_blank_page()
+        spec = attach(doc, name, "/application/mathml+xml")
+        formula = doc.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.StructElem, S=pikepdf.Name.Formula, AF=pikepdf.Array([spec])))
+        doc.Root.StructTreeRoot = doc.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.StructTreeRoot, K=formula))
+        entries = [pikepdf.String("l3ef0001"), spec]
+        if extra:
+            entries += [pikepdf.String("l3ef0002"), attach(doc, extra, "/application/x-exe",
+                                                           b"MZ")]
+        doc.Root.Names = pikepdf.Dictionary(EmbeddedFiles=pikepdf.Dictionary(
+            Names=pikepdf.Array(entries)))
+        out = io.BytesIO()
+        doc.save(out)
+        return out.getvalue()
+    formula, mixed, spoof = tagged(), tagged("tool.exe"), tagged(name="run.exe")
+    new_mixed, mixed_rows, _ = activecontent.strip_pdf_bytes(mixed)
+    with pikepdf.open(io.BytesIO(new_mixed)) as done:
+        tree = done.Root.get("/Names", {}).get("/EmbeddedFiles", {})
+        kept = [str(k) for k in list(tree.get("/Names", []))[::2]]
+        still = "/AF" in done.Root.StructTreeRoot.K
+
+    links = pikepdf.new()
+    links.add_blank_page()
+    spec = lambda name, **more: pikepdf.Dictionary(
+        Type=pikepdf.Name.Filespec, F=pikepdf.String(name), UF=pikepdf.String(name), **more)
+    link = lambda action: pikepdf.Dictionary(Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Link,
+                                             Rect=[0, 0, 10, 10], A=action)
+    links.pages[0].Annots = links.make_indirect(pikepdf.Array([
+        link(pikepdf.Dictionary(S=pikepdf.Name.GoToR, F=spec("handout.pdf"),
+                                D=[0, pikepdf.Name.Fit])),
+        link(pikepdf.Dictionary(S=pikepdf.Name.GoToR, F=spec("///etc/passwd.pdf"),
+                                D=[0, pikepdf.Name.Fit])),
+        link(pikepdf.Dictionary(S=pikepdf.Name.GoToR, F=spec("handout.pdf",
+                                                             FS=pikepdf.Name.URL),
+                                D=[0, pikepdf.Name.Fit])),
+        link(pikepdf.Dictionary(S=pikepdf.Name.Launch, F=pikepdf.String("/bin/true")))]))
+    buffer = io.BytesIO()
+    links.save(buffer)
+    link_bytes = buffer.getvalue()
+    new_links, link_rows, _ = activecontent.strip_pdf_bytes(link_bytes)
+    with pikepdf.open(io.BytesIO(new_links)) as done:
+        addresses = [(str(a.A.get("/S")), str(a.A.get("/URI", ""))) if "/A" in a else ("", "")
+                     for a in done.pages[0].Annots]
+
+    folder = os.path.join(work, "built")
+    os.makedirs(os.path.join(folder, "media"))
+    with open(os.path.join(folder, "book.pdf"), "wb") as fh:
+        fh.write(link_bytes)
+    with open(os.path.join(folder, "formula.pdf"), "wb") as fh:
+        fh.write(formula)
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><script>alert(1)'
+           '</script><rect width="1" height="1"/></svg>')
+    plain_svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>'
+    with open(os.path.join(folder, "media", "drawing.svg"), "w", encoding="utf-8") as fh:
+        fh.write(svg)
+    with zipfile.ZipFile(os.path.join(folder, "deck.pptx"), "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("ppt/media/image1.svg", svg, compress_type=zipfile.ZIP_DEFLATED)
+        z.writestr("ppt/slides/slide1.xml", "<p:sld/>")
+    with zipfile.ZipFile(os.path.join(folder, "book.docx"), "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/media/rId9.svg", plain_svg)
+    with zipfile.ZipFile(os.path.join(folder, "book.epub"), "w") as z:
+        z.writestr("mimetype", "application/epub+zip")
+        z.writestr("EPUB/media/drawing.svg", svg)
+    with open(os.path.join(folder, "broken.docx"), "wb") as fh:
+        fh.write(b"not a zip")
+    os.symlink(os.path.join(folder, "media"), os.path.join(folder, "linked"))
+    found = activecontent.check_folder(folder)
+    before = {}
+    with zipfile.ZipFile(os.path.join(folder, "deck.pptx")) as z:
+        before = {i.filename: z.read(i) for i in z.infolist()}
+    taken, left = activecontent.strip_file(os.path.join(folder, "deck.pptx"))
+    with zipfile.ZipFile(os.path.join(folder, "deck.pptx")) as z:
+        after = [(i.filename, z.read(i)) for i in z.infolist()]
+    return [
+        ("a formula's MathML, through a structure element's /AF and the name tree, is "
+         "neither counted nor taken out",
+         lambda: activecontent.pdf(io.BytesIO(formula)) == []
+         and activecontent.strip_pdf_bytes(formula) == (formula, [], None)
+         or fail(repr(activecontent.pdf(io.BytesIO(formula))))),
+        ("a file attached beside it is counted and taken out, the MathML kept in the tree "
+         "and on its element",
+         lambda: ("", "attached files", 1, "in the name tree") in activecontent.pdf(
+             io.BytesIO(mixed)) and mixed_rows == [("attached files", 1, "in the name tree")]
+         and kept == ["l3ef0001"] and still and activecontent.pdf(io.BytesIO(new_mixed)) == []
+         or fail(repr((mixed_rows, kept, still)))),
+        ("a file that's MathML in its type alone, named run.exe, is counted",
+         lambda: ("", "attached files", 1, "in the name tree")
+         in activecontent.pdf(io.BytesIO(spoof)) or fail(repr(activecontent.pdf(
+             io.BytesIO(spoof))))),
+        ("a link to another PDF as the tagging writes it is kept as its address; a full "
+         "path's, a URL file system's, and a launch go",
+         lambda: addresses == [("/URI", "handout.pdf"), ("", ""), ("", ""), ("", "")]
+         and ("links to another PDF, kept as links to its address", 1, "") in link_rows
+         and ("GoToR actions", 2, "") in link_rows and ("Launch actions", 1, "") in link_rows
+         or fail(repr((addresses, link_rows)))),
+        ("pdf(local_links=True) counts the rest and not the link to another PDF",
+         lambda: sorted(activecontent.pdf(io.BytesIO(link_bytes), local_links=True))
+         == [("", "GoToR actions", 2, ""), ("", "Launch actions", 1, "")]
+         and ("", "GoToR actions", 3, "") in activecontent.pdf(io.BytesIO(link_bytes))
+         or fail(repr(activecontent.pdf(io.BytesIO(link_bytes), local_links=True)))),
+        ("check_folder finds a PDF's actions, an SVG's script, and one in a PowerPoint "
+         "file and an EPUB, says one it can't read, and follows no link",
+         lambda: sorted(found) == [
+             ("book.epub", "EPUB/media/drawing.svg", "scripts", 1, "written inline"),
+             ("book.pdf", "", "GoToR actions", 2, ""),
+             ("book.pdf", "", "Launch actions", 1, ""),
+             ("broken.docx", "", "not read (BadZipFile)", 1, ""),
+             ("deck.pptx", "ppt/media/image1.svg", "scripts", 1, "written inline"),
+             ("media/drawing.svg", "", "scripts", 1, "written inline")]
+         or fail(repr(found))),
+        ("strip_file strips a PowerPoint file's SVG, its other members as they were and in "
+         "their order",
+         lambda: [name for name, _ in after] == list(before)
+         and b"<script" not in dict(after)["ppt/media/image1.svg"]
+         and b"<rect" in dict(after)["ppt/media/image1.svg"]
+         and all(data == before[name] for name, data in after
+                 if name != "ppt/media/image1.svg")
+         and taken == [("ppt/media/image1.svg", "scripts", 1, "written inline")] and not left
+         or fail(repr((after, taken, left)))),
+    ]
+
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
@@ -16621,6 +16775,8 @@ GROUPS = [
     ("lib/activecontent.py, what --strip-active-content takes out", check_active_markup),
     ("lib/activecontent.py, what --strip-active-content takes out of an SVG and a PDF",
      check_active_files),
+    ("lib/activecontent.py, a built target's formulas, links, and Office files' SVGs",
+     check_active_built),
     ("lib/limits.py, what each program a run starts may use", check_limits),
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
     ("lib/projectarchive.py, a project's manifest and the identity check",

@@ -582,12 +582,40 @@ def run(command, env=None, cwd=None, check=True, capture=False):
     return result
 
 
+def refuse_active_target(target, folder):
+    """Under --no-active-content, the SVGs and PDFs in a target's folder
+    as this run built it, as files and inside its EPUBs and Word and
+    PowerPoint files (lib/activecontent.py's check_folder), checked before
+    it's put in place: the run's own PDFs, where a page's raw LaTeX, or a
+    link to a run: or file: address, which LaTeX writes as an action, can
+    put what the pages' check doesn't see. What can run in any stops the
+    run, recorded (note_active), the folder not put in place."""
+    import activecontent
+    rows = activecontent.check_folder(folder)
+    if not rows:
+        return
+    for where, member, what, count, example in rows:
+        note_active(f"{target.name}: {where}" + (f", {member}" if member else ""),
+                    [(what, count, example)], stopped=True)
+    named = sorted({where + (f" ({member})" if member else "") for where, member, *_ in rows})
+    kinds = []
+    for _, _, what, _, _ in rows:
+        if what not in kinds:
+            kinds.append(what)
+    die(f"--no-active-content: {len(named)} of {target.name}'s files hold what can run as "
+        "they're read (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
+        + (", ..." if len(named) > 6 else "") + ". A page's raw LaTeX can put it in a PDF the "
+        "run makes, and so can a link to a run: or file: address, which LaTeX writes as an "
+        f"action: take it out of the page's source. {target.name} wasn't put in place.")
+
+
 def strip_active_target(target, folder):
     """Under --strip-active-content, what can run taken out of the SVGs
     and PDFs in a target's folder as this run built it, as files and
-    inside its EPUBs (lib/activecontent.py's strip_folder): an author's
-    copies, and the run's own PDFs, which a page's raw LaTeX can give a
-    script. Said kind by kind and recorded (note_active); one that can't
+    inside its EPUBs and Word and PowerPoint files (lib/activecontent.py's
+    strip_folder): an author's copies, the SVGs Pandoc puts in a Word or
+    PowerPoint file, and the run's own PDFs, which a page's raw LaTeX can
+    give a script. Said kind by kind and recorded (note_active); one that can't
     be stripped stops the run, the folder not put in place."""
     import activecontent
     taken, left = activecontent.strip_folder(folder)
@@ -712,6 +740,8 @@ class Target:
             strip_target(self, built)
         if os.path.isdir(built) and ACTIVE == "strip":
             strip_active_target(self, built)
+        elif os.path.isdir(built) and ACTIVE == "refuse":
+            refuse_active_target(self, built)
         # Built, and so swapped in: its stamp is recorded once the part's
         # run has succeeded (record_stamps), never for a folder an
         # earlier run left.
@@ -9297,12 +9327,15 @@ def main():
     parser.add_argument("--no-active-content", action="store_true",
                         help="stop where the book holds what can run in a reader's "
                              "browser or a document's reader: a script, an event handler, a "
-                             "frame's own page, a script's address, or any file the "
-                             "active-content report lists. For a book from elsewhere")
+                             "frame's own page, a script's address, any file the "
+                             "active-content report lists, or an SVG or a PDF in a target "
+                             "once it's built, the run's own PDFs among them. For a book from "
+                             "elsewhere")
     parser.add_argument("--strip-active-content", action="store_true",
                         help="take what can run out of the pages, the header and footer, "
                              "and the template the run writes, and out of each target's "
-                             "copies of the SVGs and PDFs, a WARNING saying what was done "
+                             "SVGs and PDFs, inside its EPUB, Word, and PowerPoint files "
+                             "too, a WARNING saying what was done "
                              "with each kind, and stop for a file it copies as it is that "
                              "holds what it can't take out (an Office file, a deck, one in "
                              "the pass-through folder). For a book from elsewhere")

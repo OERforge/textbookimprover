@@ -14,9 +14,10 @@ person can judge it before the book goes out.
 - **OpenDocument files:** macros (Basic/, Scripts/), event listeners,
   embedded objects other than a chart, and applets, plug-ins, and frames.
 - **PDFs** (pikepdf): an action on opening other than going to a page,
-  document and page actions, JavaScript, attached files, forms (XFA
-  among them), and launch, submit, import, and remote-go-to actions,
-  rich media, movies, sounds, and 3D.
+  document and page actions, JavaScript, attached files (but a
+  formula's MathML, as LaTeX's tagging attaches it), forms (XFA among
+  them), and launch, submit, import, and remote-go-to actions, rich
+  media, movies, sounds, and 3D.
 - **HTML pages and SVG pictures:** scripts, event handlers, javascript:
   and other script addresses, embedded frames, objects, and applets,
   forms, a refresh that sends the reader elsewhere, an SVG animation that
@@ -217,8 +218,11 @@ def odf(path):
     return found.rows()
 
 
-def pdf(path):
-    """A PDF's active parts: path, a PDF's name or a file object."""
+def pdf(path, local_links=False):
+    """A PDF's active parts: path, a PDF's name or a file object.
+    local_links: a link to another PDF beside it (LOCAL_PDF) isn't one,
+    as strip_pdf_bytes keeps it; the run's own PDFs are checked so
+    (check_folder), where a page's link to a handout is one."""
     import pikepdf
     found = _Finding()
     with pikepdf.open(path) as doc:
@@ -235,7 +239,10 @@ def pdf(path):
             if "/JavaScript" in names:
                 found.add("JavaScript", "named scripts")
             if "/EmbeddedFiles" in names:
-                found.add("attached files", "in the name tree")
+                formulas = _formula_files(doc)
+                entries, whole = _name_entries(names.EmbeddedFiles)
+                if not whole or any(not _kept_file(spec, formulas) for _, spec in entries):
+                    found.add("attached files", "in the name tree")
         if "/AcroForm" in root and isinstance(root.AcroForm, pikepdf.Dictionary):
             form = root.AcroForm
             found.add("a form", "with XFA" if "/XFA" in form
@@ -254,7 +261,7 @@ def pdf(path):
                 seen += 1
                 if isinstance(here, pikepdf.Dictionary):
                     _pdf_dictionary(here, found, here is obj and obj.is_indirect
-                                    and obj.objgen == root.objgen)
+                                    and obj.objgen == root.objgen, local_links)
                     # keys(), not values(), which pikepdf 9 lacks
                     children = [here[key] for key in here.keys()]
                 elif isinstance(here, pikepdf.Array):
@@ -268,15 +275,88 @@ def pdf(path):
     return found.rows()
 
 
-def _pdf_dictionary(obj, found, is_root):
+def _pdf_dictionary(obj, found, is_root, local_links=False):
     kind = str(obj.get("/S", ""))
-    if kind in PDF_ACTIONS:
+    if kind in PDF_ACTIONS and not (local_links and _local_link(obj)):
         found.add(f"{kind[1:]} actions")
     subtype = str(obj.get("/Subtype", ""))
     if subtype in PDF_ANNOTATIONS:
         found.add(f"{subtype[1:]} annotations")
     if "/AA" in obj and not is_root:
         found.add("actions on a page, a field, or an annotation")
+
+
+# A formula's MathML as LaTeX's tagging attaches it: a file spec a
+# structure element's /AF names, listed in the name tree too, its file's
+# type MathML and its name a plain one ending .xml, which the tagging
+# gives a formula for assistive technology. Another attached file, or
+# one under another name or type, is counted and taken out as any other.
+FORMULA_FILE = re.compile(r"[\w.-]{1,100}\.xml\Z")
+MATHML = "/application/mathml+xml"
+
+
+def _formula_files(doc):
+    """The objects (objgen) of the file specs that are a formula's MathML."""
+    import pikepdf
+    kept = set()
+    for obj in doc.objects:
+        if not isinstance(obj, pikepdf.Dictionary) or str(obj.get("/Type", "")) != "/StructElem":
+            continue
+        specs = obj.get("/AF")
+        if isinstance(specs, pikepdf.Dictionary):
+            specs = [specs]
+        if not isinstance(specs, (pikepdf.Array, list)):
+            continue
+        for spec in list(specs)[:100]:
+            if _is_formula_file(spec):
+                kept.add(spec.objgen)
+    return kept
+
+
+def _is_formula_file(spec):
+    import pikepdf
+    if not isinstance(spec, pikepdf.Dictionary) or not spec.is_indirect \
+            or any(key in spec for key in ("/FS", "/RF", "/Thumb")):
+        return False
+    names = [spec.get(key) for key in ("/F", "/UF", "/DOS", "/Mac", "/Unix") if key in spec]
+    files = spec.get("/EF")
+    if not names or not isinstance(files, pikepdf.Dictionary) or not files.keys():
+        return False
+    return all(isinstance(name, pikepdf.String) and FORMULA_FILE.match(str(name))
+               for name in names) \
+        and all(isinstance(files[key], pikepdf.Stream)
+                and str(files[key].stream_dict.get("/Subtype", "")) == MATHML
+                for key in files.keys())
+
+
+def _name_entries(tree, depth=0):
+    """([(key, value)], whole) of a name tree: whole, False where it's
+    one the reading doesn't follow all of (too deep, too many, or not a
+    tree)."""
+    import pikepdf
+    if not isinstance(tree, pikepdf.Dictionary) or depth > 8:
+        return [], False
+    entries, whole = [], True
+    flat = tree.get("/Names")
+    if flat is not None:
+        if not isinstance(flat, pikepdf.Array) or len(flat) % 2 or len(flat) > 20000:
+            return [], False
+        entries += [(flat[i], flat[i + 1]) for i in range(0, len(flat), 2)]
+    kids = tree.get("/Kids")
+    if kids is not None:
+        if not isinstance(kids, pikepdf.Array) or len(kids) > 1000:
+            return entries, False
+        for kid in kids:
+            more, all_read = _name_entries(kid, depth + 1)
+            entries += more
+            whole = whole and all_read
+    return entries, whole
+
+
+def _kept_file(spec, formulas):
+    import pikepdf
+    return isinstance(spec, pikepdf.Dictionary) and spec.is_indirect \
+        and spec.objgen in formulas
 
 
 # Elements whose start and end tags go, what they hold kept as text (a
@@ -729,10 +809,11 @@ def strip_page(doc):
 # What --strip-active-content takes out of a file a target copies as it
 # is: an SVG's markup (clean_html), and a PDF's scripts and actions
 # (strip_pdf_bytes), in each target's own copy and the copies inside an
-# EPUB or another zip it writes. What's left is checked again, and what
-# can't be taken out stops the run (strip_file's left).
+# EPUB, a Word file, or a PowerPoint file it writes. What's left is
+# checked again, and what can't be taken out stops the run (strip_file's
+# left). --no-active-content checks the same (check_folder).
 STRIPPED_FILES = (".svg", ".pdf")
-STRIPPED_ZIPS = (".epub",)
+STRIPPED_ZIPS = (".epub", ".docx", ".pptx")
 
 
 def strip_svg_bytes(data):
@@ -765,11 +846,23 @@ LOCAL_PDF = re.compile(r"(?![\s./\\])(?!.*(?:\.\./|\\|:))[^\x00-\x1f]{1,400}\.pd
 
 
 def _local_link(action):
-    """A GoToR action's file, where it's one LOCAL_PDF takes, or None."""
+    """A GoToR action's file, where it's one LOCAL_PDF takes, or None: a
+    name, or a file spec (as LaTeX's tagging writes one) whose every name
+    is, with no file system of its own (a URL's), no file in it, and no
+    related files."""
     import pikepdf
-    if str(action.get("/S", "")) != "/GoToR":
+    if not isinstance(action, pikepdf.Dictionary) or str(action.get("/S", "")) != "/GoToR":
         return None
     target = action.get("/F")
+    if isinstance(target, pikepdf.Dictionary):
+        if any(key in target for key in ("/FS", "/EF", "/RF")):
+            return None
+        names = [target.get(key) for key in ("/UF", "/F", "/DOS", "/Mac", "/Unix")
+                 if key in target]
+        if not names or not all(isinstance(name, pikepdf.String) for name in names) \
+                or len({str(name) for name in names}) != 1:
+            return None
+        target = names[0]
     if isinstance(target, pikepdf.String) and LOCAL_PDF.match(str(target)):
         return str(target)
     return None
@@ -781,10 +874,10 @@ def strip_pdf_bytes(data):
     page, the document's, a page's, a field's, and an annotation's
     actions (/AA), every action PDF_ACTIONS names wherever it's put (a
     link's, an outline entry's, the next of another's), the named scripts
-    and attached files, the form (its fields' looks kept, as annotations
-    that do nothing), and the annotations PDF_ANNOTATIONS names (media,
-    3D, attached files). Its pages, links to a page or an address, and
-    outline kept. One that's encrypted or signed, whose signature this
+    and attached files (a formula's MathML kept, _formula_files), the
+    form (its fields' looks kept, as annotations that do nothing), and
+    the annotations PDF_ANNOTATIONS names (media, 3D, attached files).
+    Its pages, links to a page or an address, and outline kept. One that's encrypted or signed, whose signature this
     would break, is left, and why."""
     import io
     import pikepdf
@@ -806,10 +899,24 @@ def strip_pdf_bytes(data):
             del root["/OpenAction"]
         names = root.get("/Names")
         if isinstance(names, pikepdf.Dictionary):
-            for key, what in (("/JavaScript", "JavaScript"), ("/EmbeddedFiles", "attached files")):
-                if key in names:
-                    found.add(what, "in the name tree")
-                    del names[key]
+            if "/JavaScript" in names:
+                found.add("JavaScript", "in the name tree")
+                del names["/JavaScript"]
+            if "/EmbeddedFiles" in names:
+                # A formula's MathML (_formula_files) kept, the rest taken
+                # out, a tree that can't be read whole taken out whole.
+                formulas = _formula_files(doc)
+                entries, whole = _name_entries(names.EmbeddedFiles)
+                kept = [(key, spec) for key, spec in entries if _kept_file(spec, formulas)] \
+                    if whole else []
+                if len(kept) != len(entries) or not whole:
+                    found.add("attached files", "in the name tree")
+                    if kept:
+                        kept.sort(key=lambda entry: bytes(entry[0]))
+                        names.EmbeddedFiles = pikepdf.Dictionary(Names=pikepdf.Array(
+                            [part for entry in kept for part in entry]))
+                    else:
+                        del names["/EmbeddedFiles"]
         if "/AcroForm" in root:
             found.add("a form", "")
             del root["/AcroForm"]
@@ -869,11 +976,69 @@ def strip_pdf_bytes(data):
 
 
 def _left_in(name, data):
-    """What check still finds in a stripped file's bytes, [(what, count,
-    example)]."""
+    """What check still finds in a stripped file's bytes, or a PDF's path,
+    [(what, count, example)], a link to another PDF beside it kept."""
     import io
-    rows = markup_bytes(data) if name.lower().endswith(".svg") else pdf(io.BytesIO(data))
+    rows = markup_bytes(data) if name.lower().endswith(".svg") \
+        else pdf(data if isinstance(data, str) else io.BytesIO(data), local_links=True)
     return [(what, count, example) for _, what, count, example in rows]
+
+
+def _found_in(name, data):
+    """_left_in, for a file the run checks and doesn't strip: one that
+    can't be read is a finding."""
+    try:
+        return _left_in(name, data)
+    except ImportError:
+        return [("pikepdf, which reads a PDF, isn't installed", 1, "")]
+    except Exception as exc:
+        return [("encrypted, which the check can't read" if type(exc).__name__
+                 == "PasswordError" else f"not read ({type(exc).__name__})", 1, "")]
+
+
+def check_folder(folder):
+    """What can run in the SVGs and PDFs under folder, no link followed,
+    as files and inside its EPUBs and Word and PowerPoint files
+    (STRIPPED_ZIPS), as strip_folder would find it, a link to another PDF
+    beside it not counted: [(the file's path from folder, the member or
+    "", what, count, example)]. For --no-active-content, the run's own
+    PDFs among them, where a page's raw LaTeX, or its link to a run: or
+    file: address, can put an action."""
+    import os
+    rows = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            lower = name.lower()
+            if os.path.islink(path) or not os.path.isfile(path) \
+                    or not lower.endswith(STRIPPED_FILES + STRIPPED_ZIPS):
+                continue
+            where = os.path.relpath(path, folder).replace(os.sep, "/")
+            if lower.endswith(".pdf"):
+                rows += [(where, "") + row for row in _found_in(name, path)]
+                continue
+            if lower.endswith(".svg"):
+                with open(path, "rb") as fh:
+                    data = fh.read(READ_LIMIT + 1)
+                rows += [(where, "") + row for row in _found_in(name, data)]
+                continue
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    infos = archive.infolist()
+                    if len(infos) > MEMBERS_LIMIT:
+                        rows.append((where, "", "too many members to check", len(infos), ""))
+                        continue
+                    for info in infos:
+                        if info.is_dir() or not info.filename.lower().endswith(STRIPPED_FILES):
+                            continue
+                        data = _read_member(archive, info)
+                        found = [("too big to check", 1, "")] if data is None \
+                            else _found_in(info.filename, data)
+                        rows += [(where, info.filename) + row for row in found]
+            except (zipfile.BadZipFile, OSError) as exc:
+                rows.append((where, "", f"not read ({type(exc).__name__})", 1, ""))
+    return rows
 
 
 def _strip_bytes(name, data):
@@ -902,8 +1067,9 @@ def _strip_bytes(name, data):
 
 def strip_file(path):
     """A file a target copies as it is, stripped in place: an SVG or a PDF
-    (STRIPPED_FILES), or each such member of an EPUB or another zip
-    (STRIPPED_ZIPS), every other member and each member's entry kept.
+    (STRIPPED_FILES), or each such member of an EPUB, a Word file, or a
+    PowerPoint file (STRIPPED_ZIPS), every other member and each member's
+    entry kept.
     [(the member or "", what, count, example)] taken out, and [(the
     member or "", why)] for each that holds what can run and can't be
     stripped, which is left as it was."""
