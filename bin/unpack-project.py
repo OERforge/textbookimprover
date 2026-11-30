@@ -118,15 +118,21 @@ def _listed(paths):
     return shown + (f", and {len(paths) - 8} more" if len(paths) > 8 else "")
 
 
-def replicate_build(path, label, dest):
+def replicate_build(path, label, dest, differences=None):
     """--replicate: the archive at path extracted into dest (or a folder
     in the current one, deleted after), built again from its record, and
-    compared with it. The exit status, as the module's description says."""
+    compared with it; of an archive with outputs, each output that
+    differs left in differences (<archive>-differences in the current
+    folder) as the archive holds it and as built again. The exit status,
+    as the module's description says."""
     keep = dest is not None
-    work = None
+    # A folder of the run's own beside the build, for the archive's
+    # outputs while the build makes its own; deleted after.
+    work = projectpaths.mkdtemp(prefix=".replicating-", dir=os.path.dirname(
+        os.path.abspath(dest)) if keep else os.getcwd())
     if not keep:
-        work = projectpaths.mkdtemp(prefix=".replicating-", dir=os.getcwd())
         dest = os.path.join(work, "project")
+    stem = os.path.splitext(os.path.basename(path.rstrip(os.sep)))[0] or "archive"
     try:
         try:
             checked, made_at = archives.extract(path, dest)
@@ -151,6 +157,33 @@ def replicate_build(path, label, dest):
                   "Nothing was built.", file=sys.stderr)
             return 2
         kept, left, notes = replicate.options(old, made_at)
+        archived = None
+        output = projectpaths.of(made_at).run_output()
+        if os.path.isdir(output) and not os.path.islink(output):
+            where = os.path.abspath(differences or stem + "-differences")
+            if os.path.lexists(where):
+                print(f"{replicate.printable(where)} is there already, where the outputs that "
+                      "differ would be left; give --differences another folder. Nothing was "
+                      "built.", file=sys.stderr)
+                return 2
+            # The archive's outputs set aside, so the build makes its own
+            # and the two can be compared.
+            archived = os.path.join(work, "archived")
+            shutil.move(output, archived)
+        elif differences:
+            notes.append("--differences: the archive holds no outputs, only their hashes in "
+                         "its record, so no copies of the outputs that differ are left")
+        # A build made before the project's first packing had no manifest
+        # at its top, and the colophon says whether there was one: the
+        # archive's is set aside while it's built again, as the record has it.
+        said_inputs = old.get("inputs") if isinstance(old.get("inputs"), dict) else {}
+        manifest_at = projectpaths.of(made_at).top(archives.projectarchive.NAME)
+        hidden = None
+        if str(said_inputs.get("manifest")) == "none" and os.path.isfile(manifest_at):
+            hidden = os.path.join(work, archives.projectarchive.NAME)
+            shutil.move(manifest_at, hidden)
+            notes.append(f"the recorded build had no {archives.projectarchive.NAME} at the "
+                         "project's top, so the archive's is set aside while it's built again")
         changes, env_notes = replicate.environment(old)
         when = replicate.moment(old)
         env = dict(os.environ)
@@ -173,11 +206,16 @@ def replicate_build(path, label, dest):
         for note in notes + env_notes:
             print(f"NOTE: {note}.")
         sys.stdout.flush()
-        done = subprocess.run([sys.executable, os.path.join(HERE, "convert.py"), "-d", made_at]
-                              + kept, env=env, stdin=subprocess.DEVNULL)
+        try:
+            done = subprocess.run([sys.executable, os.path.join(HERE, "convert.py"), "-d",
+                                   made_at] + kept, env=env, stdin=subprocess.DEVNULL)
+        finally:
+            if hidden:
+                shutil.move(hidden, manifest_at)
         new_path = os.path.join(projectpaths.of(made_at).run_output(), buildrecord.NAME)
         new = _record(os.path.dirname(new_path), buildrecord.NAME) \
             if os.path.isfile(new_path) else None
+        differ = []
         if new is not None:
             differ = replicate.software_differences(old, new)
             if not differ:
@@ -194,8 +232,20 @@ def replicate_build(path, label, dest):
             return 2
         found = replicate.compare_outputs(old, new)
         built = {k: [p for p in v if not replicate.is_report(p)] for k, v in found.items()}
+        aside = []
+        if archived and differ:
+            # With newer software the colophon, which names it, differs:
+            # set aside, what else differs is what the software changed.
+            held = _held(archived)
+            aside = [p for p in built["different"] if p.startswith("output/")
+                     and p.split("/", 1)[1] in held and replicate.colophon_only(
+                         _in(archived, p, True), _in(made_at, p))]
+            built["different"] = [p for p in built["different"] if p not in aside]
         reports = sum(1 for k in ("different", "missing", "new") for p in found[k]
                       if replicate.is_report(p))
+        if aside:
+            print(f"Different only in the colophon, which names the software: "
+                  f"{_listed(aside)}.")
         if built["different"]:
             print(f"Different from the record's: {_listed(built['different'])}.")
         if built["missing"]:
@@ -206,7 +256,13 @@ def replicate_build(path, label, dest):
             print(f"{reports} of the run's reports differ from the record's, are new, or are "
                   "missing; they say how a run went, the checkers' versions among it, and "
                   "aren't compared.")
-        same = len(built["same"])
+        if archived and (built["different"] or built["missing"] or aside):
+            copied = _leave_differences(archived, made_at, where, built["different"]
+                                        + built["missing"] + aside)
+            print(f"The archive's copy and the rebuilt copy of each output that differs are in "
+                  f"{replicate.printable(where)}/ (archived/ and rebuilt/, {copied} file(s)); "
+                  "util/compare-output.py says how two pages differ.")
+        same = len(built["same"]) + len(aside)
         if built["different"] or built["missing"]:
             print(f"Replicated in part: {same} of the "
                   f"{same + len(built['different']) + len(built['missing'])} output(s) the "
@@ -215,11 +271,56 @@ def replicate_build(path, label, dest):
                      else "; give -o to keep the build and see how it differs") + ".")
             return 1
         print(f"Replicated: each of the {same} output(s) the record lists, the reports aside, "
-              "came out the same.")
+              "came out the same" + (", but for the colophon, which names the software"
+                                     if aside else "") + ".")
         return 0
     finally:
-        if work:
-            shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _in(top, path, set_aside=False):
+    """An output's file, for its path from the project's folder
+    (output/...): under top, the project's folder, or, set_aside, the
+    folder the archive's output/ was moved to."""
+    if set_aside and path.startswith("output/"):
+        path = path.split("/", 1)[1]
+    return os.path.join(top, *path.split("/"))
+
+
+def _held(top):
+    """The paths, from the folder top, of the files under it, through no
+    link: what the archive's output/ held, set aside."""
+    found = set()
+    for here, dirs, names in os.walk(top):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))]
+        for name in names:
+            if not os.path.islink(os.path.join(here, name)):
+                found.add(os.path.relpath(os.path.join(here, name), top).replace(os.sep, "/"))
+    return found
+
+
+def _leave_differences(archived, made_at, where, paths):
+    """Copy each output in paths, as the archive holds it (archived) and as
+    built again (made_at), into where/archived/ and where/rebuilt/, at its
+    path below output/. Only an output the archive's output/ holds is
+    copied, since a record's paths are the archive's to give, and a file
+    that isn't there, or is a link, is passed over. The number of files
+    copied."""
+    copied = 0
+    held = _held(archived)
+    for path in sorted(set(paths)):
+        below = path.split("/", 1)[1] if path.startswith("output/") else path
+        if below not in held:
+            continue
+        for source, side in ((_in(archived, path, True), "archived"),
+                             (_in(made_at, path), "rebuilt")):
+            if os.path.islink(source) or not os.path.isfile(source):
+                continue
+            target = os.path.join(where, side, *below.split("/"))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copyfile(source, target, follow_symlinks=False)
+            copied += 1
+    return copied
 
 
 def main():
@@ -235,13 +336,22 @@ def main():
     parser.add_argument("--replicate", action="store_true",
                         help="build a project archive again from its build record, and say "
                              "whether each output came out the same (-o keeps the build)")
+    parser.add_argument("--differences", metavar="FOLDER", default=None,
+                        help="with --replicate, of an archive with outputs: where to leave "
+                             "the archive's copy and the rebuilt copy of each output that "
+                             "differs (<archive>-differences, here)")
     args = parser.parse_args()
     label = os.path.basename(os.path.abspath(args.archive).rstrip(os.sep))
     if args.check and args.replicate:
         print("--check and --replicate: give one.", file=sys.stderr)
         return 2
+    if args.differences and not args.replicate:
+        print("--differences is where --replicate leaves the outputs that differ; give it with "
+              "--replicate.", file=sys.stderr)
+        return 2
     if args.replicate:
-        return replicate_build(os.path.abspath(args.archive), label, args.output)
+        return replicate_build(os.path.abspath(args.archive), label, args.output,
+                               args.differences)
     if args.check:
         work = projectpaths.mkdtemp(prefix="checking-")
         try:
@@ -259,7 +369,11 @@ def main():
         return 1
     report(checked, label)
     shown = os.path.relpath(made)
-    if checked.kind == "project":
+    if checked.kind == "project" and os.path.isdir(os.path.join(made, "output")):
+        print(f"Extracted into {shown}/, the project as it was packed, with its build's outputs "
+              f"in {shown}/output/, which a run won't write over: move that folder away, then "
+              f"python3 bin/convert.py -d {shown} builds it.")
+    elif checked.kind == "project":
         print(f"Extracted into {shown}/, the project as it was packed: python3 bin/convert.py "
               f"-d {shown} builds it.")
     else:

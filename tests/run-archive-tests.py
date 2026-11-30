@@ -794,6 +794,319 @@ def case_replicate(work):
     ]
 
 
+OUTPUTS_PROJECT = PROJECT + """  contents:
+    - page: 01-Intro
+    - page: 02-markets
+    - generate: colophon
+"""
+TARGETS = "targets:\n  html: {format: html}\n  epub: {format: epub3}\n"
+
+
+def _built(folder):
+    """A book with a colophon, its pages and EPUB built."""
+    book(folder, OUTPUTS_PROJECT)
+    write(os.path.join(folder, "conversion.yaml"), TARGETS)
+    run("convert.py", "-d", folder, env=epoch_env())
+    return folder
+
+
+def _outputs_changed(folder, path, software=False):
+    """An output of folder's build changed after it, and the record made to
+    give its new hash, as a build of other software would have made it;
+    software: the record's TextbookImprover digest another too."""
+    full = os.path.join(folder, *path.split("/"))
+    with open(full, "a", encoding="utf-8") as fh:
+        fh.write("<!-- built by other software -->\n")
+    _edit_record(folder, lambda m: (
+        m["outputs"].update({path: digest(full)}),
+        m["textbookimprover"].update({"digest": "0" * 64}) if software else None))
+
+
+def case_outputs(work):
+    """pack-project.py --with-outputs: the build's outputs and reports,
+    each the file its record lists, outside the inputs digest, never the
+    run's own work or the marker; a crate that describes the build as a
+    Process Run Crate, naming who ran it only when given, with the EPUB's
+    accessibility claims; refused where an output isn't the build's;
+    extracted with its outputs; and replicated, each output that differs
+    left as the archive holds it and as built again, the colophon set
+    aside where the software differs."""
+    import sandbox
+    os.makedirs(work)
+    plain = _built(os.path.join(work, "plain"))
+    run("pack-project.py", "-d", plain, "-o", os.path.join(work, "source.tiproj"),
+        env=epoch_env())
+    packed = run("pack-project.py", "-d", plain, "--with-outputs", "--built-by", "Ann Lee",
+                 env=epoch_env())
+    archive = archive_of(plain)
+    top = "plain-1.2"
+    names = members(archive) if archive else []
+    import yaml
+    manifest = yaml.safe_load(member(archive, f"{top}/data/ti-archive.yaml").decode("utf-8")) \
+        if archive else {}
+    source = yaml.safe_load(member(os.path.join(work, "source.tiproj"),
+                                   f"{top}/data/ti-archive.yaml").decode("utf-8"))
+    roles = {f["path"]: f["role"] for f in manifest.get("files", [])}
+    graph = graph_of(archive, top) if archive else {}
+    action = graph.get("#build", {})
+    tool = graph.get((action.get("instrument") or {}).get("@id"), {})
+    epub = graph.get("output/epub/org.example.econ.epub", {})
+    unpacked = os.path.join(work, "unpacked")
+    if archive:
+        unzip(archive, unpacked)
+    checked = run("unpack-project.py", "--check", archive) if archive else None
+    verdict = validator(os.path.join(unpacked, top, "data")) if archive else False
+    # Without --built-by, no agent.
+    anyone = _built(os.path.join(work, "anyone"))
+    run("pack-project.py", "-d", anyone, "--with-outputs", env=epoch_env())
+    anyone_graph = graph_of(archive_of(anyone), "anyone-1.2") if archive_of(anyone) else {}
+    # Refused: --built-by alone; an output changed since the build; no record.
+    alone = run("pack-project.py", "-d", plain, "--built-by", "Ann Lee", "-o",
+                os.path.join(work, "alone.tiproj"), env=epoch_env())
+    changed = _built(os.path.join(work, "changed"))
+    with open(os.path.join(changed, "output", "html", "01-Intro.html"), "a") as fh:
+        fh.write("<!-- edited -->")
+    edited = run("pack-project.py", "-d", changed, "--with-outputs", env=epoch_env())
+    unbuilt = book(os.path.join(work, "unbuilt"))
+    no_record = run("pack-project.py", "-d", unbuilt, "--with-outputs", env=epoch_env())
+    # A forged archive: its outputs, and no record of the build that made them.
+    forged = os.path.join(work, "forged.tiproj")
+    if archive:
+        _repack(archive, forged + ".1", lambda n, d: None if n is None or n.endswith(
+            "/data/ti-build.yaml") else (n, d))
+        _repack(forged + ".1", forged, lambda n, d: _rehash(n, d, top, forged + ".1"))
+    forged_check = run("unpack-project.py", "--check", forged) if archive else None
+    # A forged record listing an output outside output/, which a replication
+    # would otherwise copy from, or to.
+    escaping = os.path.join(work, "escaping.tiproj")
+    if archive:
+        record = yaml.safe_load(member(archive, f"{top}/data/ti-build.yaml").decode("utf-8"))
+        record["outputs"]["output/../../escaped.html"] = "0" * 64
+        changed_record = buildrecord.text(record).encode("utf-8")
+        _repack(archive, escaping + ".1", lambda n, d: None if n is None else (
+            (n, changed_record) if n.endswith("/data/ti-build.yaml") else (n, d)))
+        _repack(escaping + ".1", escaping, lambda n, d: _rehash(n, d, top, escaping + ".1"))
+    escaping_check = run("unpack-project.py", "--check", escaping) if archive else None
+    escaping_again = run("unpack-project.py", "--replicate", escaping, cwd=work) \
+        if archive else None
+    left_after_escaping = os.listdir(work)
+    # Extracted: its outputs in output/, with a word.
+    extracted = run("unpack-project.py", archive, "-o", os.path.join(work, "extracted")) \
+        if archive else None
+    results = [
+        ("an archive with outputs holds the build's outputs and reports, with the role output, "
+         "and not the run's own work, the marker, or an archive",
+         lambda: packed.returncode == 0 and roles.get("output/html/01-Intro.html") == "output"
+         and roles.get("output/epub/org.example.econ.epub") == "output"
+         and roles.get("output/reports/book/metadata-stripped.csv") == "output"
+         and not any(p.startswith(("output/work/", "output/archives/")) or "/." in p
+                     for p in roles)
+         and f"{top}/data/output/html/colophon.html" in names
+         or fail(packed.stdout + packed.stderr + repr(sorted(roles)))),
+        ("its inputs digest is a source archive's of the same project",
+         lambda: manifest["digests"]["inputs"] == source["digests"]["inputs"]
+         and manifest["digests"]["archive"] != source["digests"]["archive"]
+         or fail(repr((manifest.get("digests"), source.get("digests"))))),
+        ("it's a valid project archive",
+         lambda: checked.returncode == 0 or fail(checked.stdout + checked.stderr)),
+        ("its crate conforms to Process Run Crate 0.6, whose profile it describes, and "
+         "mentions one CreateAction",
+         lambda: graph["./"].get("conformsTo") == {"@id": crate.PROCESS}
+         and "Profile" in listed(graph.get(crate.PROCESS, {}).get("@type"))
+         and graph["./"].get("mentions") == {"@id": "#build"}
+         and action.get("@type") == "CreateAction" or fail(repr((graph["./"], action)))),
+        ("TextbookImprover is its instrument, by its commit, version, and repository, the "
+         "programs it ran its requirements, each with an absolute @id and a version",
+         lambda: tool.get("@type") == "SoftwareApplication"
+         and tool.get("url") == crate.REPOSITORY and tool.get("version")
+         and all(graph[r["@id"]].get("version") and r["@id"].startswith("https://")
+                 for r in listed(tool.get("softwareRequirements"))
+                 if r["@id"] in ("https://pandoc.org/", "https://pypi.org/project/PyYAML/"
+                                 + graph.get(r["@id"], {}).get("version", "") + "/"))
+         and any(r["@id"] == "https://pandoc.org/"
+                 for r in listed(tool.get("softwareRequirements")))
+         or fail(repr(tool))),
+        ("the action's object is the inputs the run read, its result the outputs, its end "
+         "the record's moment, and its agent who --built-by named",
+         lambda: {"@id": "project.yaml"} in listed(action.get("object"))
+         and {"@id": "src/book/01%20Intro.md"} in listed(action.get("object"))
+         and {"@id": "output/html/01-Intro.html"} in listed(action.get("result"))
+         and action.get("endTime") == "2025-11-24T16:00:00+00:00"
+         and graph.get((action.get("agent") or {}).get("@id"), {}).get("name") == "Ann Lee"
+         and "--no-sandbox" in action.get("description", "") or fail(repr(action))),
+        ("without --built-by the action names no agent",
+         lambda: anyone_graph and "agent" not in anyone_graph.get("#build", {})
+         or fail(repr(anyone_graph.get("#build")))),
+        ("the EPUB's entity carries its accessibility claims",
+         lambda: epub.get("accessMode") == "textual" and epub.get("accessibilityHazard")
+         and listed(epub.get("accessibilityFeature")) or fail(repr(epub))),
+        ("rocrate-validator finds its crate valid RO-Crate 1.3",
+         lambda: verdict is not False or fail("rocrate-validator found problems")),
+        ("--built-by without --with-outputs, an output changed since the build, and a "
+         "project with no build are each refused, packing nothing",
+         lambda: alone.returncode != 0 and "--with-outputs" in alone.stderr
+         and edited.returncode != 0 and "output/html/01-Intro.html" in edited.stderr
+         and "isn't the file the build made" in edited.stderr
+         and no_record.returncode != 0 and "no build record" in no_record.stderr
+         and archive_of(changed) is None and archive_of(unbuilt) is None
+         or fail(alone.stderr + edited.stderr + no_record.stderr)),
+        ("a forged archive holding outputs and no record of their build isn't valid",
+         lambda: forged_check.returncode == 1 and "no build record of that build" in
+         forged_check.stdout or fail(forged_check.stdout + forged_check.stderr)),
+        ("a forged record listing an output outside output/ isn't valid, and nothing is "
+         "built or copied from it",
+         lambda: escaping_check.returncode == 1 and "under output/" in escaping_check.stdout
+         and escaping_again.returncode == 2 and not os.path.exists(os.path.join(
+             os.path.dirname(work), "escaped.html"))
+         and not any(n.endswith("-differences") or n.startswith(".replicating-")
+                     for n in left_after_escaping)
+         or fail(escaping_check.stdout + escaping_again.stderr)),
+        ("extracted, its outputs are in output/, and it says a run won't write over them",
+         lambda: extracted.returncode == 0 and os.path.isfile(os.path.join(
+             work, "extracted", "output", "html", "01-Intro.html"))
+         and "won't write over" in extracted.stdout or fail(extracted.stdout + extracted.stderr)),
+    ]
+    if sandbox.available()[0] is None:
+        return results + [("an archive with outputs replicated",
+                           lambda: skip("no sandbox here (bubblewrap or Landlock), which a "
+                                        "replication always runs in"))]
+    again = os.path.join(work, "again")
+    os.makedirs(again)
+    same = run("unpack-project.py", "--replicate", archive, cwd=again, env=epoch_env())
+    left_after_same = os.listdir(again)
+    # An output the archive holds as other software built it.
+    other = _built(os.path.join(work, "other"))
+    _outputs_changed(other, "output/html/01-Intro.html")
+    run("pack-project.py", "-d", other, "--with-outputs", env=epoch_env())
+    there = os.path.join(work, "there")
+    os.makedirs(os.path.join(there, "other-1.2-differences"))
+    blocked = run("unpack-project.py", "--replicate", archive_of(other), cwd=there,
+                  env=epoch_env())
+    differs = run("unpack-project.py", "--replicate", archive_of(other), cwd=again,
+                  env=epoch_env())
+    found = os.path.join(again, "other-1.2-differences")
+    # Newer software: the colophon differs, and is set aside.
+    newer = _built(os.path.join(work, "newer"))
+    _outputs_changed(newer, "output/html/colophon.html", software=True)
+    run("pack-project.py", "-d", newer, "--with-outputs", env=epoch_env())
+    colophon = run("unpack-project.py", "--replicate", archive_of(newer), "--differences",
+                   os.path.join(work, "newer-differences"), cwd=again, env=epoch_env())
+    return results + [
+        ("replicated, each output the same, and no copies left",
+         lambda: same.returncode == 0 and "Replicated: each of the" in same.stdout
+         and left_after_same == []
+         or fail(same.stdout[-1500:] + same.stderr[-800:])),
+        ("an output that differs is left as the archive holds it and as built again, and the "
+         "run ends 1",
+         lambda: differs.returncode == 1 and "output/html/01-Intro.html" in differs.stdout
+         and "built by other software" in read(os.path.join(found, "archived", "html",
+                                                            "01-Intro.html"))
+         and "built by other software" not in read(os.path.join(found, "rebuilt", "html",
+                                                                "01-Intro.html"))
+         and sorted(os.listdir(found)) == ["archived", "rebuilt"]
+         or fail(differs.stdout[-1500:] + differs.stderr[-800:])),
+        ("a folder for the differences that's there already stops it before anything is built",
+         lambda: blocked.returncode == 2 and "is there already" in blocked.stderr
+         and "--differences" in blocked.stderr and not any(
+             n.startswith(".replicating-") for n in os.listdir(there))
+         or fail(blocked.stdout + blocked.stderr)),
+        ("with other software the colophon, which names it, is set aside, and the run ends 0",
+         lambda: colophon.returncode == 0
+         and "Different only in the colophon" in colophon.stdout
+         and "output/html/colophon.html" in colophon.stdout
+         and "but for the colophon" in colophon.stdout
+         and os.path.isfile(os.path.join(work, "newer-differences", "archived", "html",
+                                         "colophon.html"))
+         or fail(colophon.stdout[-1500:] + colophon.stderr[-800:])),
+    ]
+
+
+def case_toc_stub(work):
+    """pack-project.py --toc-stub: a stub of the outline a build ordered
+    pages by, packed in its place, checked by its own hash in the shared
+    record, and replicated as the outline was; refused beside --toc, for
+    another file, and where no build read an outline."""
+    import sandbox
+    os.makedirs(work)
+    outlined = book(os.path.join(work, "outlined"))
+    source = os.path.join(work, "outline.md")
+    write(source, "# Markets\n\nx\n\n# Intro\n\ny\n")
+    original = os.path.join(outlined, "outline.epub")
+    subprocess.run(["pandoc", source, "-o", original, "--metadata", "title=Outline"],
+                   check=True)
+    run("convert.py", "-d", outlined, "--toc", "outline.epub", env=epoch_env())
+    kept_outside = os.path.join(work, "outline.epub")
+    shutil.move(original, kept_outside)        # the original kept outside the project
+    both = run("pack-project.py", "-d", outlined, "--toc", kept_outside, "--toc-stub",
+               kept_outside, env=epoch_env())
+    other = os.path.join(work, "other.epub")
+    subprocess.run(["pandoc", source, "-o", other, "--metadata", "title=Other"], check=True)
+    wrong = run("pack-project.py", "-d", outlined, "--toc-stub", other, env=epoch_env())
+    packed = run("pack-project.py", "-d", outlined, "--toc-stub", kept_outside,
+                 env=epoch_env())
+    archive = archive_of(outlined)
+    top = "outlined-1.2"
+    record = _packed_record(archive, top) if archive else {}
+    toc = ((record.get("packages built") or {}).get("cartridge") or {}).get("toc") or {}
+    stub = member(archive, f"{top}/data/ti-outline.epub") if archive else b""
+    checked = run("unpack-project.py", "--check", archive) if archive else None
+    graph = graph_of(archive, top) if archive else {}
+    # A forged stub: another file in the stub's place.
+    forged = os.path.join(work, "forged.tiproj")
+    if archive:
+        with open(other, "rb") as fh:
+            replacement = fh.read()
+        _repack(archive, forged, lambda n, d: None if n is None else (
+            (n, replacement) if n == f"{top}/data/ti-outline.epub"
+            else _rehash(n, d, top, archive) if "manifest-" in n
+            else (n, d)))
+        _repack(forged, forged + ".2", lambda n, d: _rehash(n, d, top, forged))
+    forged_check = run("unpack-project.py", "--check", forged + ".2") if archive else None
+    plain = book(os.path.join(work, "plain"))
+    run("convert.py", "-d", plain, env=epoch_env())
+    unread = run("pack-project.py", "-d", plain, "--toc-stub", kept_outside, env=epoch_env())
+    results = [
+        ("--toc and --toc-stub together, and a stub of a file that isn't the outline read, "
+         "are refused",
+         lambda: both.returncode != 0 and "give one" in both.stderr
+         and wrong.returncode != 0 and "isn't the outline" in wrong.stderr
+         or fail(both.stderr + wrong.stderr)),
+        ("the archive holds a stub of the outline, as ti-outline.epub, its navigation alone",
+         lambda: packed.returncode == 0 and "a stub of the outline" in packed.stdout
+         and stub and hashlib.sha256(stub).hexdigest() != digest(kept_outside)
+         and b"<p>x</p>" not in stub or fail(packed.stdout + packed.stderr)),
+        ("the shared record names the outline the build read and the stub's hash",
+         lambda: toc.get("file") == "ti-outline.epub"
+         and toc.get("sha256") == digest(kept_outside)
+         and toc.get("stub") == hashlib.sha256(stub).hexdigest() or fail(repr(toc))),
+        ("it's a valid project archive, and its crate says the file is a stub",
+         lambda: checked.returncode == 0
+         and "stub" in graph.get("ti-outline.epub", {}).get("description", "")
+         or fail(checked.stdout + checked.stderr)),
+        ("another file in the stub's place isn't valid",
+         lambda: forged_check.returncode == 1 and "isn't the outline" in forged_check.stdout
+         or fail(forged_check.stdout + forged_check.stderr)),
+        ("--toc-stub where no build read an outline is refused",
+         lambda: unread.returncode != 0 and "no package's build ordered pages" in unread.stderr
+         or fail(unread.stderr)),
+    ]
+    if sandbox.available()[0] is None:
+        return results + [("a build made again from a stub",
+                           lambda: skip("no sandbox here (bubblewrap or Landlock), which a "
+                                        "replication always runs in"))]
+    again = run("unpack-project.py", "--replicate", archive, "-o", "stub-again", cwd=work,
+                env=epoch_env())
+    order = read(os.path.join(work, "stub-again", "output", "packages", "cartridge",
+                              "imsmanifest.xml")) if again.returncode == 0 else ""
+    return results + [
+        ("replicated from the stub, the pages in the outline's order, each output the same",
+         lambda: again.returncode == 0 and "--toc ti-outline.epub" in again.stdout
+         and "Replicated: each of the" in again.stdout
+         and order.find("02-markets") < order.find("01-Intro")
+         or fail(again.stdout[-1500:] + again.stderr[-800:])),
+    ]
+
+
 RESTRICTED = PROJECT.replace("""    data: {kind: files, title: The survey's responses, license: CC0-1.0}
 """, """    data: {kind: files, title: The survey's responses, license: CC0-1.0}
     bank: {kind: book, license: All rights reserved}
@@ -1255,6 +1568,8 @@ CASES = [
     ("where it writes", case_output_path),
     ("build record", case_build_record),
     ("replicate", case_replicate),
+    ("outputs", case_outputs),
+    ("outline stub", case_toc_stub),
     ("restricted part", case_restricted_part),
     ("upstream", case_upstream),
     ("files only", case_files_only),

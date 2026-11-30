@@ -3288,9 +3288,9 @@ def check_projectarchive():
          lambda: "listed twice" in refused(lambda m: m["files"].append(dict(m["files"][0])))
          and "64 hexadecimal" in refused(lambda m: m["files"][0].update(sha256="nope"))
          and "64 hexadecimal" in refused(lambda m: m["files"][0].update(text=["x"]))
-         and "role isn't" in refused(lambda m: m["files"][0].update(role="output"))
+         and "role isn't" in refused(lambda m: m["files"][0].update(role="made"))
          and "no sha256" in refused(lambda m: m["files"][0].pop("sha256"))
-         or fail(refused(lambda m: m["files"][0].update(role="output")))),
+         or fail(refused(lambda m: m["files"][0].update(role="made")))),
         ("the manifest names the format's version and the program that wrote it, by name "
          "and version, and one another program wrote reads",
          lambda: a["format"] == "textbookimprover-archive/1"
@@ -4242,6 +4242,175 @@ def check_buildrecord():
         ("the record's new file is made afresh where a link was left there",
          lambda: kept == "kept" and written == "new" and not os.path.islink(target)
          and not os.path.lexists(target + ".new") or fail(repr((kept, written)))),
+    ]
+
+
+def check_outline_stub():
+    """lib/outlinestub.py: a PDF's stub with its page count and sizes, its
+    bookmarks nested and pointing at the same pages, and no text; an
+    EPUB's with its navigation alone; each the same outline as its
+    original's and the same bytes made twice; a PDF with no bookmarks and
+    a file that's neither refused. lib/replicate.py's colophon_only, and
+    buildrecord's stub hash in a shared record and among the outline
+    hashes an archive's outline may have."""
+    import io
+    import zipfile
+    import buildrecord
+    import outlinestub
+    import replicate
+    try:
+        import pikepdf
+        import pypdf  # noqa: F401
+    except ImportError as error:
+        missing = error.name
+        return [("a stub of a PDF's or an EPUB's outline",
+                 lambda: print(f"  skip  no {missing} to write and read a PDF") or True)]
+    work = scratch("outline-stub-")
+    pdf_path = os.path.join(work, "book.pdf")
+    made = pikepdf.new()
+    for size in ((612, 792), (612, 792), (595, 842)):
+        made.add_blank_page(page_size=size)
+    made.pages[1].Contents = made.make_stream(b"BT /F1 12 Tf 72 700 Td (Secret) Tj ET")
+    with made.open_outline() as outline:
+        part = pikepdf.OutlineItem("Part One", 0)
+        part.children.append(pikepdf.OutlineItem("Markets", 1))
+        part.children.append(pikepdf.OutlineItem("Prices \u00e9", 2))
+        outline.root.append(part)
+        outline.root.append(pikepdf.OutlineItem("Part Two", 2))
+    made.save(pdf_path)
+    plain = os.path.join(work, "plain.pdf")
+    bare = pikepdf.new()
+    bare.add_blank_page()
+    bare.save(plain)
+    pdf_stub = outlinestub.stub(pdf_path)
+    with pikepdf.open(io.BytesIO(pdf_stub)) as opened:
+        sizes = [tuple(float(v) for v in page.mediabox)[2:] for page in opened.pages]
+        texts = [b"Secret" in page.obj.get("/Contents").read_bytes()
+                 if page.obj.get("/Contents") is not None else False for page in opened.pages]
+    epub_path = os.path.join(work, "book.epub")
+    nav = (b'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" '
+           b'xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>'
+           b'<li><a href="ch1.xhtml">One</a><ol><li><a href="ch1.xhtml#a">One A</a></li></ol>'
+           b'</li><li><a href="ch2.xhtml">Two</a></li></ol></nav></body></html>')
+    opf = (b'<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" '
+           b'unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+           b'<dc:identifier id="id">x</dc:identifier><dc:title>T</dc:title>'
+           b'<dc:language>en</dc:language></metadata><manifest>'
+           b'<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" '
+           b'properties="nav"/><item id="c1" href="ch1.xhtml" '
+           b'media-type="application/xhtml+xml"/><item id="c2" href="ch2.xhtml" '
+           b'media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/>'
+           b'<itemref idref="c2"/></spine></package>')
+    with zipfile.ZipFile(epub_path, "w") as z:
+        z.writestr("mimetype", "application/epub+zip")
+        z.writestr("META-INF/container.xml",
+                   '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:'
+                   'opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/'
+                   'content.opf" media-type="application/oebps-package+xml"/></rootfiles>'
+                   '</container>')
+        z.writestr("OEBPS/content.opf", opf)
+        z.writestr("OEBPS/nav.xhtml", nav)
+        z.writestr("OEBPS/ch1.xhtml", "<html>The book's own words</html>")
+        z.writestr("OEBPS/ch2.xhtml", "<html>More of them</html>")
+    epub_stub = outlinestub.stub(epub_path)
+    with zipfile.ZipFile(io.BytesIO(epub_stub)) as z:
+        stub_names = z.namelist()
+        words = any(b"own words" in z.read(n) for n in stub_names)
+        package = z.read("OEBPS/content.opf").decode("utf-8")
+    listed_items = sorted(re.findall(r'<(?:\w+:)?item [^>]*\bid="([^"]+)"', package))
+    # Packing packs a stub only where it reads as the original's outline.
+    import archives
+    other_epub = os.path.join(work, "other.epub")
+    with zipfile.ZipFile(epub_path) as z, zipfile.ZipFile(other_epub, "w") as out:
+        for name in z.namelist():
+            body = z.read(name)
+            out.writestr(name, body.replace(b">Two<", b">Three<") if name.endswith("nav.xhtml")
+                         else body)
+    other_stub = outlinestub.stub(other_epub)
+    real_stub = outlinestub.stub
+    try:
+        outlinestub.stub = lambda path: other_stub
+        try:
+            archives._stub_of(epub_path, ".epub")
+            unchecked = "packed"
+        except archives.Stop as error:
+            unchecked = str(error)
+    finally:
+        outlinestub.stub = real_stub
+
+    def refused(path):
+        try:
+            outlinestub.stub(path)
+        except outlinestub.Unreadable as error:
+            return str(error)
+        return None
+    notes = os.path.join(work, "notes.epub")
+    with open(notes, "w", encoding="utf-8") as fh:
+        fh.write("not a zip")
+    # colophon_only: pages and EPUBs that differ in the colophon alone, or not.
+    def page(name, text):
+        path = os.path.join(work, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def book(name, colophon, chapter):
+        path = os.path.join(work, name)
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("EPUB/text/ch001.xhtml", chapter)
+            z.writestr("EPUB/text/ch002.xhtml",
+                       f'<section role="doc-colophon">{colophon}</section>')
+        return path
+    colophons = [
+        replicate.colophon_only(page("c1.html", '<div class="oer-colophon">TI 1</div>'),
+                                page("c2.html", '<div class="oer-colophon">TI 2</div>')),
+        replicate.colophon_only(page("p1.html", "<p>one</p>"), page("p2.html", "<p>two</p>")),
+        replicate.colophon_only(book("a.epub", "TI 1", "Intro"), book("b.epub", "TI 2", "Intro")),
+        replicate.colophon_only(book("c.epub", "TI 1", "Intro"), book("d.epub", "TI 2", "Other")),
+        replicate.colophon_only(book("e.epub", "TI 1", "Intro"), notes),
+        replicate.colophon_only(pdf_path, plain)]
+    record = {"packages built": {"cartridge": {
+        "toc": {"file": "/home/ann/book.pdf", "sha256": "a" * 64},
+        "placed": {"ordered from the outline": "3"}}},
+        "run": {"command": ["convert.py", "--toc", "/home/ann/book.pdf"]}}
+    shared = buildrecord.shareable(record, work, "/home/ann",
+                                   ("cartridge", "ti-outline.pdf", "b" * 64))
+    toc = shared["packages built"]["cartridge"]["toc"]
+    return [
+        ("a PDF's stub has its pages, each its size, its bookmarks as nested, each at its "
+         "page, and none of its text",
+         lambda: sizes == [(612.0, 792.0), (612.0, 792.0), (595.0, 842.0)] and not any(texts)
+         and outlinestub.outline_of(pdf_stub, ".pdf") == outlinestub.outline(pdf_path)
+         == [(0, "Part One"), (1, "Markets"), (1, "Prices \u00e9"), (0, "Part Two")]
+         or fail(repr((sizes, texts, outlinestub.outline_of(pdf_stub, ".pdf"))))),
+        ("a PDF's stub's bookmarks point at the pages the original's do",
+         lambda: [p for _, _, p in outlinestub._pdf_entries(io.BytesIO(pdf_stub))[0]]
+         == [0, 1, 2, 2] or fail(repr(outlinestub._pdf_entries(io.BytesIO(pdf_stub))[0]))),
+        ("an EPUB's stub holds its container, package, and navigation alone, and the same "
+         "outline",
+         lambda: stub_names == ["mimetype", "META-INF/container.xml", "OEBPS/content.opf",
+                                "OEBPS/nav.xhtml"] and not words
+         and outlinestub.outline_of(epub_stub, ".epub") == outlinestub.outline(epub_path)
+         == [(0, "One"), (1, "One A"), (0, "Two")] and listed_items == ["nav"]
+         or fail(repr((stub_names, listed_items, outlinestub.outline_of(epub_stub, ".epub"))))),
+        ("a stub that doesn't read as the original's outline isn't packed",
+         lambda: "doesn't read as the same outline" in unchecked or fail(unchecked)),
+        ("each stub is the same bytes made twice",
+         lambda: outlinestub.stub(pdf_path) == pdf_stub and outlinestub.stub(epub_path)
+         == epub_stub),
+        ("a PDF with no bookmarks, a file that isn't a zip, and one that's neither is refused",
+         lambda: "no bookmarks" in (refused(plain) or "") and "EPUB" in (refused(notes) or "")
+         and "isn't a PDF or an EPUB" in (refused(os.path.join(work, "c1.html")) or "")
+         or fail(repr((refused(plain), refused(notes))))),
+        ("an output that differs in its colophon alone is told: a page, and an EPUB whose "
+         "differing member is the colophon's; not another page, chapter, file, or a PDF",
+         lambda: colophons == [True, False, True, False, False, False] or fail(repr(colophons))),
+        ("a shared record names the outline packed and a stub's hash, which is among the "
+         "hashes an archive's outline may have",
+         lambda: toc == {"file": "ti-outline.pdf", "sha256": "a" * 64, "stub": "b" * 64}
+         and shared["run"]["command"] == ["convert.py", "--toc", "ti-outline.pdf"]
+         and buildrecord.outline_hashes(shared) == {"a" * 64, "b" * 64}
+         or fail(repr((toc, shared["run"]["command"])))),
     ]
 
 
@@ -17519,6 +17688,8 @@ GROUPS = [
      check_record_checkers),
     ("lib/replicate.py, what replicating a build takes from its record, and how it compares",
      check_replicate),
+    ("lib/outlinestub.py, a stub of the outline a build read; an output that differs only in "
+     "its colophon", check_outline_stub),
     ("util/move-to-src.py, on each layout today's books use", check_move_to_src),
     ("lib/projectpaths.py, where a project's files are", check_project_paths),
     ("a report's rows", check_report_rows),

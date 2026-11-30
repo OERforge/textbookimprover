@@ -43,10 +43,21 @@ Packed after a build, an archive holds the build's record, `ti-build.yaml`, besi
 Packing stops where the record is of a build the project's settings don't describe:
 
 - **LaTeX read outside the project** under `--allow-read` or `--allow-read-anyway`: the archive can't hold what it read, so build again without it.
-- **Pages ordered by the outline `--toc` read:** pack with `--toc` naming the same file, whose SHA-256 must be the one the record gives. It's packed as `ti-outline.pdf` or `ti-outline.epub`, beside the record, which names it so, and the archive is checked by that hash. An outline among the project's own files, unchanged, needs no option.
+- **Pages ordered by the outline `--toc` read:** pack with `--toc` naming the same file, whose SHA-256 must be the one the record gives. It's packed as `ti-outline.pdf` or `ti-outline.epub`, beside the record, which names it so, and the archive is checked by that hash. Or pack with `--toc-stub` naming the same file, for an outline that's large or isn't yours to pass on: it packs a stub made from it under the same name, holding the outline alone, which orders the pages the same. A PDF's stub has as many blank pages as the original, each its size, and the same bookmarks, each pointing at the same page; an EPUB's has its container, its navigation document and `toc.ncx` as they are, and a package document naming only those two. The stub is packed only where it reads as the same outline as the original, and the record names the stub's SHA-256 beside the original's, so the archive is checked by the stub's hash, with Python alone. A stub of a PDF needs pypdf and pikepdf, which a build of one needs already. An outline among the project's own files, unchanged, needs no option.
 - **Pages placed by `--include-all-html`:** pack with `--include-all-html`, which says the archive is of a build made so; the record's command line carries it.
 
-The way around either of the last two is to adopt the order the build wrote to `project-sample.yaml` in `output/reports/` as the project's `contents`, and build again. `--toc` or `--include-all-html` where no build used it stops packing too.
+The way around either of the last two is to adopt the order the build wrote to `project-sample.yaml` in `output/reports/` as the project's `contents`, and build again. `--toc`, `--toc-stub`, or `--include-all-html` where no build used it stops packing too, and so do `--toc` and `--toc-stub` together.
+
+## An archive with outputs
+
+    python3 bin/pack-project.py -d econ --with-outputs
+    python3 bin/pack-project.py -d econ --with-outputs --built-by "Ann Lee"
+
+packs the build's outputs and its reports too, so a library or a reader has copies to open without building the book. Each is a file the build record lists, under `output/` at its path, with the role `output` in the manifest, outside the inputs digest, so its inputs digest is a source archive's of the same project; never the run's own work (`output/work/`), the archives packing wrote (`output/archives/`), or a name starting with a dot (the marker a run leaves in `output/`). It needs the build's record to pack, as `--require-record` does, and stops where an output isn't there or isn't the file the build made, its SHA-256 no longer the record's: build again, then pack.
+
+Its crate describes the build as one run, as [Process Run Crate](https://w3id.org/ro/wfrun/process/0.6) 0.6 has it: the root conforms to that profile, and mentions a `CreateAction` whose instrument is TextbookImprover, by its version, its commit, and its repository, with the programs and Python packages the record names as its requirements, each by its version; whose object is the inputs the run read; whose result is the outputs and reports; and whose end is the record's moment. It names who ran the build only when `--built-by` gives a name, never from the computer's user name. Each EPUB's entity carries the accessibility claims its package document makes (`accessMode`, `accessibilityFeature`, `accessibilityHazard`, `accessibilitySummary`, and the rest).
+
+Checking an archive with outputs holds each output to the record: listed in its outputs with the same SHA-256, under `output/`, and outside `output/work/` and `output/archives/`; and an archive with outputs and no record isn't valid, nor is one whose record lists an output at a path outside `output/`. Extracted, its outputs are in the working folder's `output/`, which a run won't write over, having no marker of a run's: move that folder away before you build.
 
 ## What packing refuses
 
@@ -88,6 +99,7 @@ An archive is data someone else made, so nothing is written until every name in 
 
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj            # builds it in a folder deleted after
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj -o again   # builds it in ./again/, and keeps it
+    python3 bin/unpack-project.py --replicate econ-1.2.tiproj --differences diffs   # copies of what differs in ./diffs/
 
 builds a project archive again from the build record it holds and says whether each output came out the same. It extracts the archive as extracting does, refusing what extracting refuses, into the folder `-o` names or a new one in the current folder that's deleted after, and runs `convert.py` there with:
 
@@ -97,11 +109,14 @@ builds a project archive again from the build record it holds and says whether e
 
 An archive may be someone else's, so its record is read as data, never as a command. Every other option it names is left out, and named, without its value: one that loosens what a run may do (`--no-sandbox`, `--allow-read`, `--allow-read-anyway`, `--allow-remote-pictures`, `--sandbox-env`, `--sandbox-read`, `--latexmkrc`), one that changes the project (`--strip-sources`, `--clean`, `--new-version` and its kin), a limit, or a path. A record of a build in which LaTeX read outside the project (`--allow-read`) is refused, since the archive can't hold what it read, as packing refuses one. The run is always in the sandbox ([The sandbox](layout.md#the-sandbox)). What the record says reaches your terminal with its control characters replaced.
 
+A build made before the project was first packed had no manifest at its top, and the colophon says whether there was one, so where the record says there was none, the archive's manifest is set aside while it's built again, and put back after. An archive packed with `--toc-stub` is built from its stub, which orders the pages as the outline did.
+
 It then says how the software differs from what the record names (TextbookImprover, Python and its packages, the HTML parser, the programs, Pandoc's data files, and LaTeX), value by value, and compares each output's SHA-256 with the record's: those that differ, those not built again, and those built that the record doesn't list. The run's reports, in `output/reports/`, say how a run went, the checkers' versions among it, so they're counted and not compared. It exits 0 when every other output came out the same, 1 when one differs or wasn't built, and 2 when the build couldn't be made again: an archive with no record (one packed without a build, or whose build failed), one that isn't valid, a record of a build that read outside the project, or a run that failed. A replication needs what building the book needs: Pandoc, and LaTeX for a PDF, at the versions the record names for the same bytes.
+
+An archive with outputs holds the outputs themselves, not only their hashes, so a replication of one sets them aside while it builds and then leaves the archive's copy and the rebuilt copy of each output that differs, or wasn't built again, in a folder of their own: `<archive>-differences/` in the current folder, or the one `--differences` names, with `archived/` and `rebuilt/` in it, each at the output's path below `output/`. `util/compare-output.py` says how two pages differ by what carries meaning rather than byte for byte. A folder of that name that's there already stops the replication before anything is built. Where the software differs from the record's, the colophon, which names it, differs too: a page that's the colophon's, and an EPUB whose only differing members are the colophon's page, are named as differing only there, and don't count as differing, so what differs besides is what the new software changed. A PDF and a Word file hold the colophon among their other pages, so they aren't set aside. This is the way to try a new release of Pandoc or TextbookImprover against an old archive.
 
 ## Not built yet
 
-- An archive with the outputs and the run's reports, whose crate describes the build as a [Process Run Crate](https://w3id.org/ro/wfrun/process/0.6), a replication leaving the outputs that differ in a folder it names; and `--toc-stub`, packing a stub of the outline in place of the outline itself.
 - An archive that lists files by address without holding them (`fetch.txt`), and fetching them.
 - `convert.py` given an archive's path in place of a folder.
 - Comparing and merging two archives.

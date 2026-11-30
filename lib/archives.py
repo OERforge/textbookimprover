@@ -73,9 +73,23 @@ and a note says why. A build in which LaTeX read outside the project
 (--allow-read) stops packing, since the archive can't hold what it read;
 one whose pages the outline --toc read placed is packed only with --toc
 naming that outline, packed as ti-outline.pdf or ti-outline.epub, its
-hash the record's, unless the outline is among the project's files; and
-one whose pages --include-all-html placed only with --include-all-html
-(settled decisions 28, 33, and 50).
+hash the record's, or with --toc-stub naming it, packed as a stub of it
+(lib/outlinestub.py) under the same name, only where the stub reads as
+the same outline, the record's copy naming the stub's hash, unless the
+outline is among the project's files; and one whose pages
+--include-all-html placed only with --include-all-html (settled
+decisions 28, 33, and 50).
+
+AN ARCHIVE WITH OUTPUTS
+
+With with_outputs (--with-outputs), the archive holds the build's
+outputs and reports too: each file the record lists among its outputs,
+at its path under output/, with the role output, outside every digest
+but the archive's; never output/work/, output/archives/, or a name
+starting with a dot. It needs the record packed, and stops where an
+output isn't there or isn't the file the build made. Its crate describes
+the build as a Process Run Crate (lib/crate.py), naming who ran it only
+with built_by (--built-by).
 
 CHECKING AND EXTRACTING
 
@@ -85,8 +99,11 @@ manifest where data/ has one, each file it says the archive holds there
 with the hash it gives, nothing in data/ it doesn't list, and nothing
 packing never writes there (a name starting with a dot, which a program
 run in the folder may take for its own settings, or output/ or
-originals/); its build record, where it has one, of the inputs its
-manifest gives, and its outline the one the record's build read; and the
+originals/), but the outputs an archive with outputs holds, each the
+file its record lists, under output/ and outside output/work/ and
+output/archives/; its build record, where it has one, of the inputs its
+manifest gives, naming no output outside output/, and its outline the
+one the record's build read, or the stub the record names; and the
 crate, where there is one, or a crate without a bag, at the folder's top
 or one folder down. extract() makes a working folder of a project
 archive, its data/ folder, and of any other bag the bag whole, refusing
@@ -137,6 +154,10 @@ WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"{n}{i}" for n in ("COM", "L
                                                     for i in range(1, 10)}
 NOT_ON_WINDOWS = re.compile(r'[<>:"|?*\\\x00-\x1f\x7f]')
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+UNSHOWN = re.compile(r"[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]")
+# Where a build's outputs are that an archive with outputs never holds:
+# the run's own work, and the archives packing wrote, which no build made.
+NOT_PACKED_OUTPUTS = ("output/work/", "output/archives/")
 # How many names a stop's message gives.
 NAMED = 5
 
@@ -263,11 +284,25 @@ project:
 
 
 def pack(root, target=None, include_restricted=False, with_upstream=False,
-         environ=None, toc=None, include_all_html=False, require_record=False):
+         environ=None, toc=None, include_all_html=False, require_record=False,
+         toc_stub=None, with_outputs=False, built_by=None):
     """Pack the project at root as a project archive (this module's
     description), at target or output/archives/<name>-<version>.tiproj.
     require_record: stop where the build record would be left out, not
-    pack without it. Returns Packed; raises Stop where packing refuses."""
+    pack without it. toc_stub: the outline --toc read, packed as a stub of
+    it (outlinestub). with_outputs: an archive with outputs, holding the
+    build's outputs and reports, whose crate describes the build as a
+    Process Run Crate; built_by, the name it gives as who ran the build.
+    Returns Packed; raises Stop where packing refuses."""
+    if toc and toc_stub:
+        raise Stop("--toc and --toc-stub each pack the outline a build read; give one. "
+                   "Nothing was packed.")
+    if built_by is not None and not with_outputs:
+        raise Stop("--built-by names who ran the build an archive with outputs describes; "
+                   "give it with --with-outputs. Nothing was packed.")
+    if built_by is not None and (not str(built_by).strip() or UNSHOWN.search(str(built_by))):
+        raise Stop("--built-by names a person or an organization, in words with no control "
+                   "character. Nothing was packed.")
     root = os.path.abspath(root)
     paths = projectpaths.of(root)
     if not isinstance(paths, projectpaths.Tree):
@@ -405,20 +440,31 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     crate_parts = {name: (kind, parts_settings.get(name) or {})
                    for name, kind in parts_.items() if name not in left_out}
     files_only = bool(crate_parts) and all(kind == "files" for kind, _ in crate_parts.values())
-    record, outline, record_notes = _record_to_pack(root, paths, archived, now, held, toc,
-                                                    include_all_html, require_record)
+    record, outline, record_notes, made = _record_to_pack(
+        root, paths, archived, now, held, toc, include_all_html, require_record, toc_stub,
+        with_outputs)
     notes.extend(record_notes)
-    described = [dict(f) for f in held] + [
-        {"path": projectarchive.NAME, "size": "0", "role": "manifest"}]
+    run = None
+    if with_outputs:
+        outputs = _outputs_to_pack(root, made)
+        kept_files.extend(outputs)
+        held.extend(outputs)
+        archived["files"] = kept_files
+        archived["digests"] = projectarchive.digests(kept_files)
+        run = _run_described(root, made, held, outputs, built_by)
+        notes.append(f"It holds the build's {len(outputs)} output(s) and report(s), and its "
+                     "crate describes the build as a Process Run Crate.")
+    described = [dict(f) for f in held]
     if record is not None:
         described.append({"path": buildrecord.NAME, "size": str(len(record)),
                           "role": "build record"})
     if outline is not None:
-        described.append({"path": outline[0], "size": str(os.path.getsize(outline[1])),
-                          "role": "outline"})
+        described.append({"path": outline["name"], "size": str(outline["size"]),
+                          "role": "outline stub" if outline["stub"] else "outline"})
     manifest_text = projectarchive.dump(archived).encode("utf-8")
-    described[-1]["size"] = str(len(manifest_text))
-    graph = crate.build(project, described, crate_parts, day, files_only=files_only)
+    described.append({"path": projectarchive.NAME, "size": str(len(manifest_text)),
+                      "role": "manifest"})
+    graph = crate.build(project, described, crate_parts, day, files_only=files_only, run=run)
     for entity in graph["@graph"]:
         if entity.get("@id") == crate.file_id(projectarchive.NAME):
             entity["description"] = ("TextbookImprover's manifest of the project: its files, "
@@ -433,7 +479,7 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     if record is not None:
         payload.append((buildrecord.NAME, record))
     if outline is not None:
-        payload.append(outline[:2])
+        payload.append((outline["name"], outline["data"]))
     info = [("Source-Organization", _organization(project)),
             ("External-Identifier", identifier),
             ("External-Description", f"{project.get('title') or 'Untitled'}, version {version}"),
@@ -443,8 +489,8 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     except bags.Refused as error:
         raise Stop(f"{error}. Nothing was packed.")
     changed = [f["path"] for f in held if hashed[f["path"]][1]["sha256"] != f["sha256"]]
-    if outline is not None and hashed[outline[0]][1]["sha256"] != outline[2]:
-        changed.append(toc)
+    if outline is not None and hashed[outline["name"]][1]["sha256"] != outline["sha256"]:
+        changed.append(toc or toc_stub)
     if changed:
         os.remove(target)
         raise Stop(f"{_listed(changed)} changed while it was being packed. Pack again once "
@@ -468,9 +514,11 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
 
 
 def _record_to_pack(root, paths, archived, now, held, toc, include_all_html,
-                    require_record=False):
-    """(the build record's text to pack or None, (the outline's name in the
-    archive, its path, its SHA-256 as recorded) or None, notes) for the record output/ holds. It's
+                    require_record=False, toc_stub=None, with_outputs=False):
+    """(the build record's text to pack or None, the outline to pack or
+    None, notes, the record as read or None) for the record output/ holds.
+    The outline is {"name": its name in the archive, "data": its path or,
+    for a stub, its bytes, "size", "sha256": what's packed, "stub"}. It's
     packed, as a copy made to travel (buildrecord.shareable), where it's of
     a run that ended well and of the inputs the archive holds; otherwise
     left out, and a note says why. Raises Stop where it's packed and the
@@ -479,15 +527,20 @@ def _record_to_pack(root, paths, archived, now, held, toc, include_all_html,
     placed by the outline --toc read, without --toc naming that outline
     or the outline among what the archive holds; or pages placed by
     --include-all-html, without --include-all-html. With require_record
-    (--require-record), a record that would be left out stops packing."""
+    (--require-record), toc_stub (--toc-stub), or with_outputs
+    (--with-outputs), a record that would be left out stops packing."""
     path = os.path.join(paths.run_output(), buildrecord.NAME)
     given = []
     if toc:
         given.append("--toc")
+    if toc_stub:
+        given.append("--toc-stub")
     if include_all_html:
         given.append("--include-all-html")
     if require_record:
         given.append("--require-record")
+    if with_outputs:
+        given.append("--with-outputs")
     unused = (f"{' and '.join(given)} {'is' if len(given) == 1 else 'are'} for packing a "
               "build with its record, and ") if given else ""
     if len(given) > 2:
@@ -497,21 +550,21 @@ def _record_to_pack(root, paths, archived, now, held, toc, include_all_html,
         if given:
             raise Stop(f"{unused}output/ holds no build record ({buildrecord.NAME}). Nothing "
                        "was packed.")
-        return None, None, []
+        return None, None, [], None
     left = "output/" + buildrecord.NAME + " wasn't packed: "
     try:
         made = projectarchive.read_yaml(path, "a build record")
     except projectarchive.Problem as error:
-        if require_record:
+        if given:
             raise Stop(f"{unused}the build record in output/ can't be read ({error}). Nothing "
                        "was packed.") from None
-        return None, None, [left + f"it can't be read ({error})."]
+        return None, None, [left + f"it can't be read ({error})."], None
     if not isinstance(made, dict) or made.get("record") != buildrecord.FORMAT:
-        if require_record:
+        if given:
             raise Stop(f"{unused}the build record in output/ isn't one this version of "
                        "TextbookImprover writes; build again to pack one. Nothing was packed.")
         return None, None, [left + "it isn't a record this version of TextbookImprover "
-                            "writes; build again to pack one."]
+                            "writes; build again to pack one."], None
     run_ = made.get("run") if isinstance(made.get("run"), dict) else {}
     said = made.get("inputs") if isinstance(made.get("inputs"), dict) else {}
     why = None
@@ -527,7 +580,7 @@ def _record_to_pack(root, paths, archived, now, held, toc, include_all_html,
         if given:
             raise Stop(f"{unused}the build record in output/ won't be packed: {why} Nothing "
                        "was packed.")
-        return None, None, [left + why]
+        return None, None, [left + why], None
     if buildrecord.allowed_reads(made):
         raise Stop(f"The build output/{buildrecord.NAME} records was made with --allow-read "
                    "or --allow-read-anyway, so LaTeX read files outside the project, which an "
@@ -541,20 +594,28 @@ def _record_to_pack(root, paths, archived, now, held, toc, include_all_html,
             inside = recorded.get("file")
             if isinstance(inside, str) and held_hashes.get(inside) == recorded.get("sha256"):
                 pass
-            elif toc:
-                ending = os.path.splitext(toc)[1].lower()
+            elif toc or toc_stub:
+                option, given_path = ("--toc", toc) if toc else ("--toc-stub", toc_stub)
+                ending = os.path.splitext(given_path)[1].lower()
                 if ending not in (".pdf", ".epub"):
-                    raise Stop(f"--toc names {toc}, which isn't a PDF or an EPUB, the outlines "
-                               "a build reads. Nothing was packed.")
-                if not os.path.isfile(toc) or buildrecord.digest(toc) != recorded.get("sha256"):
-                    raise Stop(f"--toc names {toc}, which isn't the outline package {package}'s "
-                               "build read: its SHA-256 isn't the one the build record gives. "
-                               "Give that file. Nothing was packed.")
-                outline = (OUTLINE + ending, os.path.realpath(toc), recorded["sha256"])
+                    raise Stop(f"{option} names {given_path}, which isn't a PDF or an EPUB, the "
+                               "outlines a build reads. Nothing was packed.")
+                if not os.path.isfile(given_path) \
+                        or buildrecord.digest(given_path) != recorded.get("sha256"):
+                    raise Stop(f"{option} names {given_path}, which isn't the outline package "
+                               f"{package}'s build read: its SHA-256 isn't the one the build "
+                               "record gives. Give that file. Nothing was packed.")
+                if toc:
+                    outline = {"name": OUTLINE + ending, "data": os.path.realpath(toc),
+                               "size": os.path.getsize(toc), "sha256": recorded["sha256"],
+                               "stub": False}
+                else:
+                    outline = _stub_of(toc_stub, ending)
             else:
                 needs.append(f"package {package}'s build ordered {from_outline} page(s) from "
                              "the outline --toc read; pack with --toc naming that file, so "
-                             "the archive holds it")
+                             "the archive holds it, or with --toc-stub naming it, so the "
+                             "archive holds its outline alone")
         if by_all and not include_all_html:
             needs.append(f"package {package}'s build placed {by_all} page(s) with "
                          "--include-all-html; pack with --include-all-html, which says the "
@@ -564,21 +625,145 @@ def _record_to_pack(root, paths, archived, now, held, toc, include_all_html,
                    "settings describe:\n  " + "\n  ".join(needs) + "\nOr give contents the "
                    "order the build wrote to project-sample.yaml in output/reports/ and build "
                    "again. Nothing was packed.")
-    if toc and outline is None:
-        raise Stop("--toc names an outline, and no package's build ordered pages from one, or "
-                   "its outline is among the project's files already. Nothing was packed.")
+    if (toc or toc_stub) and outline is None:
+        raise Stop(f"{'--toc' if toc else '--toc-stub'} names an outline, and no package's "
+                   "build ordered pages from one, or its outline is among the project's files "
+                   "already. Nothing was packed.")
     if include_all_html and not any(by_all for _, _, by_all in
                                     buildrecord.placed_by_options(made).values()):
         raise Stop("--include-all-html says a build placed pages with it, and no package's "
                    "build did. Nothing was packed.")
     package_of = next((name for name, (count, _, _) in buildrecord.placed_by_options(
         made).items() if count), None)
-    copy = buildrecord.shareable(made, root, os.path.expanduser("~"),
-                                 (package_of, outline[0]) if outline else None)
+    copy = buildrecord.shareable(
+        made, root, os.path.expanduser("~"),
+        (package_of, outline["name"], outline["sha256"] if outline["stub"] else None)
+        if outline else None)
     said = ["It holds the build's record, output/" + buildrecord.NAME + ", as a copy made to "
-            "travel" + (f", and the outline the build read, as {outline[0]}" if outline else "")
-            + "."]
-    return buildrecord.text(copy).encode("utf-8"), outline, said
+            "travel" + ((f", and a stub of the outline the build read, as {outline['name']}"
+                         if outline["stub"] else
+                         f", and the outline the build read, as {outline['name']}")
+                        if outline else "") + "."]
+    return buildrecord.text(copy).encode("utf-8"), outline, said, copy
+
+
+def _outputs_to_pack(root, made):
+    """The manifest's entries for an archive with outputs: each file the
+    build record lists among its outputs, with the role output, but those
+    under a name starting with a dot (the marker a run leaves in output/)
+    and those packing never holds (NOT_PACKED_OUTPUTS). Raises Stop where
+    one isn't there as a file, or isn't the file the build made."""
+    listed = made.get("outputs") if isinstance(made.get("outputs"), dict) else {}
+    entries, gone, changed = [], [], []
+    for path, recorded in sorted(listed.items()):
+        if not isinstance(path, str) or not path.startswith("output/") \
+                or path.startswith(NOT_PACKED_OUTPUTS) or _dot_name(path):
+            continue
+        full = os.path.join(root, *path.split("/"))
+        if os.path.islink(full) or not os.path.isfile(full):
+            gone.append(path)
+            continue
+        if _sha256(full) != recorded:
+            changed.append(path)
+            continue
+        entries.append(collections.OrderedDict([
+            ("path", path), ("size", str(os.path.getsize(full))), ("sha256", recorded),
+            ("role", projectarchive.OUTPUT_ROLE)]))
+    if gone or changed:
+        said = []
+        if gone:
+            said.append(f"{_listed(gone)} isn't there")
+        if changed:
+            said.append(f"{_listed(changed)} isn't the file the build made")
+        raise Stop("--with-outputs packs the outputs the build record lists, and "
+                   + "; ".join(said) + ". Build again, then pack. Nothing was packed.")
+    if not entries:
+        raise Stop("--with-outputs packs the outputs the build record lists, and it lists "
+                   "none. Nothing was packed.")
+    problems = portable_problems([e["path"] for e in entries])
+    if problems:
+        raise Stop("The build's outputs can't all be packed:\n  " + "\n  ".join(problems)
+                   + "\nNothing was packed.")
+    return entries
+
+
+def _run_described(root, made, held, outputs, built_by):
+    """What the crate says of the build an archive with outputs holds
+    (crate.build's run): from the record's shared copy, which names no
+    path outside the project, the inputs the run read, its outputs and
+    reports, who ran it where packing was told, and each EPUB's
+    accessibility claims, read from its package document."""
+    run_ = made.get("run") if isinstance(made.get("run"), dict) else {}
+    command = run_.get("command") if isinstance(run_.get("command"), list) else []
+    claims = {}
+    for entry in outputs:
+        if entry["path"].lower().endswith(".epub"):
+            found = _accessibility(os.path.join(root, *entry["path"].split("/")))
+            if found:
+                claims[entry["path"]] = found
+    return {"end": str(run_.get("moment, UTC") or ""),
+            "command": [str(c) for c in command],
+            "textbookimprover": made.get("textbookimprover") or {},
+            "python": made.get("python") or {},
+            "packages": made.get("packages") or {},
+            "tools": made.get("tools") or {},
+            "inputs": [f["path"] for f in held if f["role"] in projectarchive.INPUT_ROLES],
+            "outputs": [e["path"] for e in outputs],
+            "built by": built_by.strip() if built_by else None,
+            "accessibility": claims}
+
+
+# The accessibility properties an EPUB's package document gives that the
+# crate repeats on its entity: schema.org's, as EPUB Accessibility uses them.
+ACCESSIBILITY = ("accessMode", "accessModeSufficient", "accessibilityFeature",
+                 "accessibilityHazard", "accessibilitySummary", "accessibilityAPI",
+                 "accessibilityControl")
+
+
+def _accessibility(path):
+    """{schema.org property: [values]} from the EPUB at path's package
+    document, for the properties in ACCESSIBILITY; {} where it can't be
+    read."""
+    import xml.etree.ElementTree as ET
+    found = collections.OrderedDict()
+    try:
+        with zipfile.ZipFile(path) as z:
+            container = ET.fromstring(z.read("META-INF/container.xml"))
+            rootfile = next((e for e in container.iter() if e.tag.endswith("rootfile")), None)
+            opf = ET.fromstring(z.read(rootfile.get("full-path")))
+    except (OSError, KeyError, AttributeError, TypeError, zipfile.BadZipFile, ET.ParseError):
+        return {}
+    for meta in opf.iter():
+        if not meta.tag.endswith("}meta"):
+            continue
+        name = (meta.get("property") or "")
+        if name.startswith("schema:") and name[7:] in ACCESSIBILITY \
+                and " ".join((meta.text or "").split()):
+            found.setdefault(name[7:], []).append(" ".join(meta.text.split()))
+    return found
+
+
+def _stub_of(original, ending):
+    """The outline to pack for --toc-stub: a stub of original
+    (outlinestub), packed only where its outline is the original's.
+    Raises Stop where it can't be made or read the same."""
+    try:
+        import outlinestub
+        data = outlinestub.stub(original)
+        same = outlinestub.outline_of(data, ending) == outlinestub.outline(original)
+    except ImportError as error:
+        raise Stop(f"--toc-stub needs {error.name} to make a stub of a "
+                   f"{ending[1:].upper()}: install it (docs/installation.md), or pack with "
+                   "--toc and the outline itself. Nothing was packed.") from None
+    except outlinestub.Unreadable as error:
+        raise Stop(f"--toc-stub names {original}, of which no stub could be made: {error}. "
+                   "Nothing was packed.") from None
+    if not same:
+        raise Stop(f"The stub made of {original} doesn't read as the same outline, so it "
+                   "wouldn't order the pages as the build did; pack with --toc and the outline "
+                   "itself. Nothing was packed.")
+    return {"name": OUTLINE + ending, "data": data, "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "stub": True}
 
 
 def _settle_target(root, paths, target, stem):
@@ -717,7 +902,10 @@ def check(folder):
                                 "program run in the folder may take for its own settings (Git's "
                                 "can name a command to run)")
             problems.extend(_record_problems(data, manifest, held))
-            runs = sorted(p for p in held | listed if p.split("/", 1)[0] in inputs.NOT_INCLUDED)
+            outputs = {e["path"] for e in manifest["files"]
+                       if e.get("role") == projectarchive.OUTPUT_ROLE}
+            runs = sorted(p for p in held | listed if p.split("/", 1)[0] in inputs.NOT_INCLUDED
+                          and p not in outputs)
             if runs:
                 problems.append(f"it holds {_listed(runs)}, in a folder runs write "
                                 f"({' or '.join(f'{n}/' for n in inputs.NOT_INCLUDED)}), which "
@@ -745,10 +933,20 @@ def _record_problems(data, manifest, held):
     build read."""
     problems = []
     outlines = [n for n in OUTLINE_NAMES if n in held]
+    outputs = {e["path"]: e.get("sha256") for e in manifest["files"]
+               if e.get("role") == projectarchive.OUTPUT_ROLE}
+    misplaced = sorted(p for p in outputs if not p.startswith("output/")
+                       or p.startswith(NOT_PACKED_OUTPUTS))
+    if misplaced:
+        problems.append(f"its manifest lists {_listed(misplaced)} as a build's output, "
+                        "outside output/ or in a folder of output/ packing never holds "
+                        f"({', '.join(NOT_PACKED_OUTPUTS)})")
     if buildrecord.NAME not in held:
         if outlines:
             problems.append(f"it holds {outlines[0]}, an outline a build read, and no build "
                             "record of that build")
+        if outputs:
+            problems.append("it holds a build's outputs, and no build record of that build")
         return problems
     try:
         made = projectarchive.read_yaml(os.path.join(data, buildrecord.NAME), "a build record")
@@ -762,11 +960,24 @@ def _record_problems(data, manifest, held):
     if buildrecord.allowed_reads(made):
         problems.append(f"its {buildrecord.NAME} is of a build --allow-read let read outside "
                         "the project, which an archive can't hold")
-    read_by = {str((outline or {}).get("sha256")) for count, outline, _ in
-               buildrecord.placed_by_options(made).values() if count and outline}
+    read_by = buildrecord.outline_hashes(made)
     for name in outlines:
         if _sha256(os.path.join(data, name)) not in read_by:
             problems.append(f"its {name} isn't the outline its build record says was read")
+    made_outputs = made.get("outputs") if isinstance(made.get("outputs"), dict) else {}
+    # A path that leads out of output/ (a replication copies the outputs
+    # that differ by these); its characters are made printable where shown.
+    odd = sorted(str(p) for p in made_outputs if not (
+        isinstance(p, str) and p.startswith("output/") and "\\" not in p and "\x00" not in p
+        and all(n not in ("", ".", "..") for n in p.split("/"))))
+    if odd:
+        problems.append(f"its {buildrecord.NAME} lists "
+                        f"{_listed([projectarchive.shown(p) for p in odd])} as an output, at "
+                        "a path that isn't one from the project's folder under output/")
+    unmade = sorted(p for p, sha in outputs.items() if made_outputs.get(p) != sha)
+    if unmade:
+        problems.append(f"its manifest lists {_listed(unmade)} as an output its build record "
+                        "doesn't list as that build's")
     return problems
 
 

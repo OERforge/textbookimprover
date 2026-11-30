@@ -119,9 +119,7 @@ def options(made, root):
     command = run_.get("command")
     if not isinstance(command, list) or not command or command[0] != "convert.py":
         return [], [], ["the record has no command line to take options from"]
-    placed = buildrecord.placed_by_options(made)
-    outlines = {str(outline.get("sha256")) for count, outline, _ in placed.values()
-                if count and isinstance(outline, dict)}
+    outlines = buildrecord.outline_hashes(made)
     kept, left, notes = [], [], []
     args = [str(arg) for arg in command[1:]]
     i = 0
@@ -255,6 +253,50 @@ def compare_outputs(old, new):
             found["different"].append(path)
     found["new"] = sorted(p for p in now if p not in then)
     return found
+
+
+# How a page TextbookImprover writes marks the colophon: the HTML target's
+# page, and the EPUB's chapter (bookcontents' doc-colophon role).
+COLOPHON_MARKS = (b'class="oer-colophon"', b'role="doc-colophon"')
+PAGE_ENDINGS = (".html", ".htm", ".xhtml")
+# The most of a file's bytes, or of an EPUB's member's, read to tell
+# whether it's the colophon's.
+MOST_READ = 64 << 20
+
+
+def _marked(data):
+    return any(mark in data for mark in COLOPHON_MARKS)
+
+
+def colophon_only(archived, rebuilt):
+    """Whether two copies of an output differ only in the colophon, which
+    names the software that built it: a page that's the colophon's, or an
+    EPUB whose members that differ are each the colophon's page. False
+    for any other output, the PDF and the Word file among them, which
+    hold the colophon among their other pages."""
+    name = archived.lower()
+    try:
+        if name.endswith(PAGE_ENDINGS):
+            with open(archived, "rb") as a, open(rebuilt, "rb") as b:
+                return _marked(a.read(MOST_READ)) and _marked(b.read(MOST_READ))
+        if name.endswith(".epub"):
+            import zipfile
+            with zipfile.ZipFile(archived) as a, zipfile.ZipFile(rebuilt) as b:
+                names = set(a.namelist()) | set(b.namelist())
+                differ = []
+                for member in sorted(names):
+                    if member not in a.namelist() or member not in b.namelist():
+                        return False
+                    one, two = a.getinfo(member), b.getinfo(member)
+                    if one.file_size > MOST_READ or two.file_size > MOST_READ:
+                        return False
+                    first, second = a.read(member), b.read(member)
+                    if first != second:
+                        differ.append((first, second))
+                return bool(differ) and all(_marked(x) and _marked(y) for x, y in differ)
+    except Exception:          # a file gone, or a damaged zip (BadZipFile and others)
+        return False
+    return False
 
 
 def is_report(path):

@@ -662,6 +662,18 @@ def placed_by_options(made):
     return found
 
 
+def outline_hashes(made):
+    """The SHA-256 an outline packed beside the record may have: of each
+    outline a package's build ordered pages by, as read, and of the stub
+    packed in its place (pack-project.py --toc-stub), which orders them
+    the same."""
+    found = set()
+    for count, outline, _ in placed_by_options(made).values():
+        if count and isinstance(outline, dict):
+            found.update(str(outline[key]) for key in ("sha256", "stub") if outline.get(key))
+    return found
+
+
 def _count(value):
     return int(value) if isinstance(value, str) and value.isdigit() else 0
 
@@ -689,10 +701,11 @@ def shareable(made, root, home, outline=None):
     system's own folders (SYSTEM_FOLDERS: a TeX tree's, the fonts
     installed for everyone) as it is, and any other not named; the folders
     --sandbox-read named counted and not named, in the command line too;
-    and, where outline is
-    (the package's name, the name the archive gives the outline it packs),
-    that package's outline by that name. The software digest is the
-    same, since it holds no path."""
+    and, where outline is (the package's name, the name the archive gives
+    the outline it packs, and the SHA-256 of the stub packed in its place,
+    or None where it's the outline itself), that package's outline by that
+    name, a stub's hash as its "stub". The software digest is the same,
+    since it holds no path."""
     root = os.path.realpath(root)
     home = os.path.realpath(home) if home else ""
 
@@ -729,11 +742,13 @@ def shareable(made, root, home, outline=None):
         if isinstance(sandbox, dict) and sandbox.get("read"):
             sandbox["read"] = f"{len(sandbox['read'])} folder(s), not named in a shared copy"
     if outline:
-        package, name = outline
+        package, name, stub = (tuple(outline) + (None,))[:3]
         said = (copy.get("packages built") or {}).get(package) or {}
         if isinstance(said.get("toc"), dict):
             given = said["toc"].get("file")
             said["toc"]["file"] = name
+            if stub:
+                said["toc"]["stub"] = stub
             command = (copy.get("run") or {}).get("command")
             if isinstance(command, list):
                 copy["run"]["command"] = [

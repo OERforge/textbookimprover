@@ -35,7 +35,9 @@ copied or zipped. The digests are over these roles:
   sources, sidecars, config (settings and named), and upstream, each
             by the hash inputs uses, to say at a glance what changed
   archive   every file listed, as stored, those project.include names
-            (extra) among them
+            (extra) among them, and in an archive with outputs, the
+            build's outputs (output, a role only an archive's manifest
+            gives; lib/archives.py)
 
 THE IDENTITY CHECK
 
@@ -119,6 +121,11 @@ TEXT_ENDINGS = (".md", ".markdown", ".html", ".htm", ".xhtml", ".tex", ".ltx", "
                 ".css", ".txt")
 TEXT_ROLES = ("settings", "source", "sidecar", "named")
 INPUT_ROLES = ("settings", "source", "sidecar", "named")
+# A role only an archive's manifest gives, never a project's: a file a
+# build made, which an archive with outputs holds (lib/archives.py),
+# outside every digest but the archive's.
+OUTPUT_ROLE = "output"
+ARCHIVE_ROLES = (OUTPUT_ROLE,)
 DIGEST_ROLES = collections.OrderedDict([
     ("inputs", INPUT_ROLES), ("files", ("files",)), ("sources", ("source",)),
     ("sidecars", ("sidecar",)), ("config", ("settings", "named")),
@@ -459,8 +466,9 @@ def read(root, path=None):
         for key in ("sha256", "text"):
             if key in entry and not (isinstance(entry[key], str) and HEX.fullmatch(entry[key])):
                 raise Problem(f"{shown(path)}'s {key} isn't 64 hexadecimal digits")
-        if entry.get("role") not in inputs.ROLES:
-            raise Problem(f"{shown(path)}'s role isn't one of " + ", ".join(inputs.ROLES))
+        if entry.get("role") not in inputs.ROLES + ARCHIVE_ROLES:
+            raise Problem(f"{shown(path)}'s role isn't one of "
+                          + ", ".join(inputs.ROLES + ARCHIVE_ROLES))
     # Its digests are its list's: the check compares the run's files with
     # the list, so a digest that says otherwise is a damaged manifest.
     for name, value in digests(files).items():

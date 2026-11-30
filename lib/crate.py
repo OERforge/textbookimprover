@@ -93,6 +93,31 @@ ROLE_LINES = {
                      "its versions, and each output's hash, to replicate the build by."),
     "outline": ("The outline the build ordered pages by (--toc), which the project's "
                 "settings don't give."),
+    "outline stub": ("A stub of the outline the build ordered pages by (--toc), which the "
+                     "project's settings don't give: its outline alone, which orders them the "
+                     "same."),
+    "output": "A file the build made, at its path in the project's output/.",
+    "report": "One of the build's reports: what TextbookImprover's checks found.",
+    "manifest": ("TextbookImprover's manifest of the project: its files, their hashes and "
+                 "roles, and the release they make."),
+}
+# The profile an archive with outputs conforms to beyond RO-Crate: one run,
+# a Process Run Crate.
+PROCESS = "https://w3id.org/ro/wfrun/process/0.6"
+REPOSITORY = "https://github.com/OERforge/textbookimprover"
+# Where the programs and packages a build record names are described, for
+# the crate's entities of TextbookImprover's requirements.
+TOOL_PAGES = {
+    "pandoc": "https://pandoc.org/", "luatex": "https://www.luatex.org/",
+    "pdftex": "https://www.tug.org/applications/pdftex/", "texlive": "https://tug.org/texlive/",
+    "bibtex": "https://www.ctan.org/pkg/bibtex", "epstopdf": "https://www.ctan.org/pkg/epstopdf",
+    "kpsewhich": "https://www.tug.org/kpathsea/", "gs": "https://www.ghostscript.com/",
+    "libreoffice": "https://www.libreoffice.org/", "pdftocairo": "https://poppler.freedesktop.org/",
+    "pdfseparate": "https://poppler.freedesktop.org/",
+    "rsvg-convert": "https://gitlab.gnome.org/GNOME/librsvg",
+    "epubcheck": "https://www.w3.org/publishing/epubcheck/",
+    "verapdf": "https://verapdf.org/", "vnu": "https://validator.github.io/validator/",
+    "python": "https://www.python.org/",
 }
 # Kinds of file the system's table may not know.
 TYPES = {".md": "text/markdown", ".markdown": "text/markdown", ".yaml": "application/yaml",
@@ -331,11 +356,12 @@ def _education(graph, root, education):
         root["about"] = subjects
 
 
-def build(project, files, parts, day, files_only=False, status="Published"):
+def build(project, files, parts, day, files_only=False, status="Published", run=None):
     """The crate as a dict: project, the settled project settings; files,
     the archive's manifest's files it holds (path, size, role, part);
     parts, {name: (kind, its settings' block)}; day, the release's day
-    (YYYY-MM-DD)."""
+    (YYYY-MM-DD); run, for an archive with outputs, what describes the
+    build as a Process Run Crate (_run)."""
     graph = _Graph()
     graph.add({"@id": NAME, "@type": "CreativeWork", "conformsTo": {"@id": CONFORMS},
                "about": {"@id": "./"}})
@@ -501,8 +527,11 @@ def build(project, files, parts, day, files_only=False, status="Published"):
         datasets[name] = dataset
     for entry in files:
         path = entry["path"]
+        role = entry.get("role")
+        if role == "output" and path.startswith("output/reports/"):
+            role = "report"
         one = {"@id": file_id(path), "@type": "File", "name": path.rsplit("/", 1)[-1],
-               "description": ROLE_LINES.get(entry.get("role"), "A file of the project's."),
+               "description": ROLE_LINES.get(role, "A file of the project's."),
                "encodingFormat": media_type(path), "contentSize": str(entry["size"])}
         part = entry.get("part")
         block = parts.get(part, (None, {}))[1] if part else {}
@@ -514,6 +543,8 @@ def build(project, files, parts, day, files_only=False, status="Published"):
             root["hasPart"].append(graph.add(one))
     for dataset in datasets.values():
         root["hasPart"].append(graph.add(dataset))
+    if run:
+        _run(graph, root, run)
     # A list of one is given as its value, as RO-Crate 1.3 recommends.
     for entity in graph.entities.values():
         for key, value in list(entity.items()):
@@ -521,6 +552,87 @@ def build(project, files, parts, day, files_only=False, status="Published"):
                 entity[key] = value[0]
     return collections.OrderedDict([("@context", CONTEXT),
                                     ("@graph", list(graph.entities.values()))])
+
+
+def _run(graph, root, run):
+    """The build an archive with outputs holds, as Process Run Crate
+    describes one run: a CreateAction the root mentions, TextbookImprover
+    its instrument with the programs and packages the record names as its
+    requirements, the inputs the run read its object, the outputs and
+    reports its result, its end the record's moment, and its agent only
+    where packing was given one; each EPUB's accessibility claims on its
+    entity."""
+    graph.add({"@id": PROCESS, "@type": ["CreativeWork", "Profile"],
+               "name": "Process Run Crate", "version": PROCESS.rsplit("/", 1)[-1]})
+    root["conformsTo"] = {"@id": PROCESS}
+    made = run.get("textbookimprover") if isinstance(run.get("textbookimprover"), dict) else {}
+    commit = _text(made.get("commit"))
+    version = _text(made.get("version")) or "unknown"
+    requirements = []
+    for group, page in (("tools", None), ("packages", "https://pypi.org/project/")):
+        for name, value in sorted((run.get(group) or {}).items()):
+            name, value = _text(name), _text(value)
+            if not name or not value:
+                continue
+            url = TOOL_PAGES.get(name.lower()) or (page + name + "/" if page else "")
+            # An absolute @id, as Process Run Crate recommends: a package's
+            # release page, a program's own page (named, where two share
+            # one), or a local one for a program it has none for.
+            if page and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", value):
+                ident = url + value + "/"
+            elif url:
+                ident = url + ("#" + name if sum(1 for v in TOOL_PAGES.values()
+                                                  if v == url) > 1 else "")
+            else:
+                ident = graph.local(group[:-1], name)
+            # version, not softwareVersion: RO-Crate 1.3 asks for it, and
+            # Process Run Crate takes either.
+            entity = {"@id": ident, "@type": "SoftwareApplication", "name": name,
+                      "version": _shown(value)}
+            if url:
+                entity["url"] = url
+            requirements.append(graph.add(entity))
+    python = run.get("python") if isinstance(run.get("python"), dict) else {}
+    if _text(python.get("version")):
+        requirements.append(graph.add({
+            "@id": TOOL_PAGES["python"], "@type": "SoftwareApplication",
+            "name": _text(python.get("implementation")) or "Python",
+            "version": _text(python["version"]), "url": TOOL_PAGES["python"]}))
+    tool = {"@id": f"{REPOSITORY}/commit/{commit}" if re.fullmatch(r"[0-9a-f]{40}", commit)
+            else REPOSITORY, "@type": "SoftwareApplication", "name": "TextbookImprover",
+            "url": REPOSITORY, "version": version,
+            "description": "Converts and checks open textbooks"
+            + (f"; this build's commit {commit}" if commit else "")
+            + ("; with changes not committed" if _text(made.get("changed")) == "yes" else "")
+            + "."}
+    if requirements:
+        tool["softwareRequirements"] = requirements
+    graph.add(tool)
+    end = _text(run.get("end"))
+    action = {"@id": "#build", "@type": "CreateAction",
+              "name": f"The build of {root.get('name')}"
+                      + (f", version {root['version']}" if root.get("version") else ""),
+              "description": "TextbookImprover's run: "
+                             + _shown(" ".join(run.get("command") or ["convert.py"]), 500),
+              "instrument": {"@id": tool["@id"]}}
+    # Only a build that ended well is packed, so no actionStatus: its
+    # absence says it completed. The end as ISO 8601 with its offset.
+    if end:
+        action["endTime"] = end[:-1] + "+00:00" if end.endswith("Z") else end
+    if run.get("inputs"):
+        action["object"] = [{"@id": file_id(p)} for p in run["inputs"]]
+    if run.get("outputs"):
+        action["result"] = [{"@id": file_id(p)} for p in run["outputs"]]
+    if _text(run.get("built by")):
+        action["agent"] = graph.add({"@id": "#built-by", "@type": "Person",
+                                     "name": _text(run["built by"])})
+    root["mentions"] = graph.add(action)
+    for path, claims in (run.get("accessibility") or {}).items():
+        entity = graph.entities.get(file_id(path))
+        if entity is None:
+            continue
+        for key, values in claims.items():
+            entity[key] = values if len(values) > 1 else values[0]
 
 
 def text(made):

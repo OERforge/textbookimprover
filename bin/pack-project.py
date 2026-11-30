@@ -9,6 +9,8 @@ TextbookImprover's manifest and an RO-Crate describing it
     python3 bin/pack-project.py -d PROJECT -o ~/archives/econ-1.2.tiproj
     python3 bin/pack-project.py -d PROJECT --with-upstream --include-restricted
     python3 bin/pack-project.py -d PROJECT --toc textbook.pdf
+    python3 bin/pack-project.py -d PROJECT --toc-stub textbook.pdf
+    python3 bin/pack-project.py -d PROJECT --with-outputs --built-by "Ann Lee"
 
 It writes output/archives/<folder>-<version>.tiproj, or the file -o
 names outside the project (a name with no extension given .tiproj), and
@@ -18,11 +20,17 @@ archive holds the build's record, output/ti-build.yaml, as a copy made
 to travel (paths from the project's folder or from ~/). A build whose
 pages an outline (--toc) or --include-all-html placed isn't one the
 settings describe, and is packed only with the same option, --toc
-naming the outline to pack. --require-record stops where the record
-would be left out, for an archive that must hold one. It leaves a copy of the archive's manifest,
-ti-archive.yaml, at the project's top, which later runs compare the
-project with. It reads the project's files and builds nothing; Python and
-PyYAML are all it needs.
+naming the outline to pack, or --toc-stub naming it to pack a stub of it
+(its outline alone, checked to read the same). --require-record stops
+where the record would be left out, for an archive that must hold one.
+--with-outputs makes an archive with outputs: the build's outputs and
+reports too, each the file its record lists, and a crate that describes
+the build as a Process Run Crate, naming who ran it only with
+--built-by. It leaves a copy of the archive's manifest, ti-archive.yaml,
+at the project's top, which later runs compare the project with. It
+reads the project's files and builds nothing; Python and PyYAML are all
+it needs, but for --toc-stub's stub of a PDF, which needs pypdf and
+pikepdf.
 
 Copyright 2026 Robert Szarka
 
@@ -70,6 +78,17 @@ def main():
                         help="the outline (a PDF or an EPUB) a build ordered pages by with "
                              "--toc, packed beside its build record, its SHA-256 the one the "
                              "record gives")
+    parser.add_argument("--toc-stub", metavar="FILE", default=None,
+                        help="as --toc, but pack a stub of the outline: as many blank pages "
+                             "and the same bookmarks for a PDF, its navigation alone for an "
+                             "EPUB, packed only where it reads as the same outline")
+    parser.add_argument("--with-outputs", action="store_true",
+                        help="an archive with outputs: pack the build's outputs and reports "
+                             "too, as its record lists them, and describe the build in the "
+                             "crate as a Process Run Crate")
+    parser.add_argument("--built-by", metavar="NAME", default=None,
+                        help="with --with-outputs, who ran the build, which the crate names "
+                             "only when given")
     parser.add_argument("--include-all-html", action="store_true",
                         help="say the archive is of a build that placed pages with "
                              "--include-all-html, as its record does")
@@ -91,7 +110,8 @@ def main():
         packed = archives.pack(root, args.output, include_restricted=args.include_restricted,
                                with_upstream=args.with_upstream, toc=args.toc,
                                include_all_html=args.include_all_html,
-                               require_record=args.require_record)
+                               require_record=args.require_record, toc_stub=args.toc_stub,
+                               with_outputs=args.with_outputs, built_by=args.built_by)
     except (archives.Stop, projectpaths.Refused) as error:
         sys.exit(str(error))
     for warning in packed.warnings:
