@@ -16943,6 +16943,115 @@ def check_active_formats():
     ]
 
 
+def check_attached_files():
+    """lib/activecontent.py on files attached to a PDF through an
+    object's /AF and not listed in its name tree: a formula's MathML and
+    its TeX source on the formula's tag kept, as LaTeX's tagging attaches
+    them; a file of a known release's bytes on the document kept
+    (KNOWN_FILES), the same bytes under another name, or another file
+    there, counted and taken out; a file on a page or a tag counted and
+    taken out, with what's kept beside it; and the style files of the
+    TeX installation the run uses, where kpsewhich finds them, among the
+    known ones."""
+    import hashlib
+    import io
+    import activecontent
+    import pikepdf
+    mathml = b'<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>'
+    style = b"<style>\nli { list-style-type: none; }\n</style>\n"
+    digest = hashlib.sha256(style).hexdigest()
+
+    def attach(doc, name, subtype, body, relationship="/Supplement"):
+        stream = pikepdf.Stream(doc, body)
+        stream.Type = pikepdf.Name.EmbeddedFile
+        stream.Subtype = pikepdf.Name(subtype)
+        return doc.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.Filespec, F=pikepdf.String(name), UF=pikepdf.String(name),
+            AFRelationship=pikepdf.Name(relationship), EF=pikepdf.Dictionary(F=stream)))
+
+    def tagged(tex="tag-AFfile1.tex", css="latex-list-css.html", page=False, tag=False):
+        doc = pikepdf.new()
+        doc.add_blank_page()
+        files = [attach(doc, "mathml-1.xml", "/application/mathml+xml", mathml),
+                 attach(doc, tex, "/application/x-tex", b"$x$", "/Source")]
+        if tag:
+            files.append(attach(doc, "extra.html", "/text/html", b"<p>more</p>"))
+        formula = doc.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.StructElem, S=pikepdf.Name.Formula, AF=pikepdf.Array(files)))
+        doc.Root.StructTreeRoot = doc.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.StructTreeRoot, K=formula))
+        doc.Root.AF = pikepdf.Array([attach(doc, css, "/text/html", style)])
+        if page:
+            doc.pages[0].obj.AF = pikepdf.Array([attach(doc, "page.js", "/text/javascript",
+                                                        b"alert(1)")])
+        out = io.BytesIO()
+        doc.save(out)
+        return out.getvalue()
+
+    def rows(data):
+        return [row[1:] for row in activecontent.pdf(io.BytesIO(data))]
+
+    def left(data):
+        with pikepdf.open(io.BytesIO(data)) as doc:
+            holders = [doc.Root, doc.pages[0].obj, doc.Root.StructTreeRoot.K]
+            return [[str(spec.UF) for spec in holder.get("/AF", [])] for holder in holders]
+    saved = dict(activecontent.KNOWN_FILES)
+    activecontent.KNOWN_FILES[digest] = ("latex-list-css.html", "/text/html", "/Supplement",
+                                         "document")
+    try:
+        plain, renamed, tex_named = tagged(), tagged(css="evil.html"), tagged(tex="x.tex")
+        planted = tagged(page=True, tag=True)
+        found = {name: rows(data) for name, data in
+                 (("plain", plain), ("renamed", renamed), ("tex_named", tex_named),
+                  ("planted", planted))}
+        stripped = activecontent.strip_pdf_bytes(planted)
+        after = left(stripped[0]), rows(stripped[0])
+        renamed_after = left(activecontent.strip_pdf_bytes(renamed)[0])
+        plain_taken = activecontent.strip_pdf_bytes(plain)[1]
+    finally:
+        activecontent.KNOWN_FILES.clear()
+        activecontent.KNOWN_FILES.update(saved)
+    unknown = rows(plain)
+    installed = {}
+    kpsewhich = shutil.which("kpsewhich")
+    for name in ("latex-list-css.html", "latex-align-css.html"):
+        if kpsewhich:
+            path = subprocess.run([kpsewhich, name], capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL).stdout.strip()
+            if path:
+                with open(path, "rb") as fh:
+                    installed[name] = hashlib.sha256(fh.read()).hexdigest()
+
+    def skipped(why):
+        print("  skip  " + why)
+        return True
+    return [
+        ("a formula's MathML and TeX source on its tag, and a known file on the document, "
+         "aren't counted or taken out",
+         lambda: found["plain"] == [] and plain_taken == []
+         or fail(repr((found["plain"], plain_taken)))),
+        ("the known file's bytes under another name are counted and taken out",
+         lambda: found["renamed"] == [("attached files", 1, "attached to the document")]
+         and renamed_after[0] == [] or fail(repr((found["renamed"], renamed_after)))),
+        ("a TeX source under a name the tagging doesn't give is counted",
+         lambda: found["tex_named"] == [("attached files", 1, "attached to a tag")]
+         or fail(repr(found["tex_named"]))),
+        ("a page's and a tag's other file counted and taken out, the rest kept",
+         lambda: [row[:2] for row in found["planted"]] == [("attached files", 2)]
+         and after == ([["latex-list-css.html"], [], ["mathml-1.xml", "tag-AFfile1.tex"]],
+                       []) or fail(repr((found["planted"], after)))),
+        ("a style file whose bytes no known release has is counted",
+         lambda: unknown == [("attached files", 1, "attached to the document")]
+         or fail(repr(unknown))),
+        ("the TeX installation's style files are among the known ones",
+         lambda: (all(activecontent.KNOWN_FILES.get(d, ("",))[0] == name
+                      for name, d in installed.items()) or fail(
+                          "add these to KNOWN_FILES, with the tagpdf release: "
+                          + repr(installed))) if installed
+         else skipped("tagpdf's style files: no TeX installation with them here")),
+    ]
+
+
 def check_output_links():
     """lib/projectpaths.py's outward_link: a link in a project's output/
     that leads out of the project, which the run's own work there,
@@ -17004,6 +17113,7 @@ GROUPS = [
      check_active_built),
     ("lib/activecontent.py, raw blocks of every format, and markup by what it is",
      check_active_formats),
+    ("lib/activecontent.py, files attached to a PDF through /AF", check_attached_files),
     ("lib/projectpaths.py, links in output/ the run's own work could follow",
      check_output_links),
     ("lib/limits.py, what each program a run starts may use", check_limits),

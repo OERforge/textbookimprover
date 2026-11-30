@@ -2363,7 +2363,7 @@ def case_active_content_built(work):
     outcome report and the build record saying so, the PDF not put in
     place; a formula's MathML and a link to a handout beside the book
     stopping nothing; and the second, the formula's MathML left in the
-    PDF unwarned of, the link to the handout kept as its address and
+    PDF unwarned of, and every file LaTeX attached through /AF, the link to the handout kept as its address and
     said so, and the SVG in the Word file taken out of, warned of and in
     the report."""
     import csv
@@ -2407,6 +2407,16 @@ def case_active_content_built(work):
         with open(path, encoding="utf-8") as fh:
             return (yaml.safe_load(fh) or {}).get("active content") or []
 
+    def attached(path):
+        # Every file an object's /AF names, as LaTeX's tagging attaches
+        # a formula's MathML and TeX source and its style files.
+        if not path:
+            return []
+        with pikepdf.open(path) as done:
+            return sorted(str(spec.get("/UF", "")) for obj in done.objects
+                          if isinstance(obj, pikepdf.Dictionary) and "/AF" in obj
+                          for spec in obj.AF)
+
     def built(folder, suffix):
         folder = os.path.join(work, "output", folder)
         names = sorted(n for n in os.listdir(folder) if n.endswith(suffix)) \
@@ -2419,6 +2429,7 @@ def case_active_content_built(work):
         fh.write(words)
     plain = run("--no-active-content")
     plain_outcome = outcome_rows()
+    plain_attached = attached(built("pdf", ".pdf"))
     with open(os.path.join(sources, "drawing.svg"), "w", encoding="utf-8") as fh:
         fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
                  '<script>alert(1)</script><rect width="10" height="10"/></svg>')
@@ -2437,6 +2448,7 @@ def case_active_content_built(work):
             links = [str(a.A.get("/S")) + " " + str(a.A.get("/URI", ""))
                      for p in done.pages for a in p.get("/Annots", [])
                      if "/A" in a and str(a.A.get("/S")) != "/GoTo"]
+    stripped_attached = attached(built("pdf", ".pdf"))
     svgs = []
     if built("docx", ".docx"):
         with zipfile.ZipFile(built("docx", ".docx")) as z:
@@ -2466,6 +2478,10 @@ def case_active_content_built(work):
                                               if r[0].startswith("pdf:")]
          == ["links to another PDF, kept as links to its address"]
          or fail(repr((formulas, links, stripped_outcome)) + said[-800:])),
+        ("and every file LaTeX attached through /AF, the tagging's style files among them "
+         "where it attaches them",
+         lambda: "mathml-1.xml" in plain_attached and stripped_attached == plain_attached
+         or fail(repr((plain_attached, stripped_attached)))),
         ("and takes the script out of the SVG in the Word file, warned of and in the report",
          lambda: svgs and not any("<script" in svg for svg in svgs)
          and all("<rect" in svg for svg in svgs)

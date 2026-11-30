@@ -15,9 +15,11 @@ person can judge it before the book goes out.
 - **OpenDocument files:** macros (Basic/, Scripts/), event listeners,
   embedded objects other than a chart, and applets, plug-ins, and frames.
 - **PDFs** (pikepdf): an action on opening other than going to a page,
-  document and page actions, JavaScript, attached files (but a
-  formula's MathML, as LaTeX's tagging attaches it, holding MathML
-  alone), forms (XFA among them), and launch, submit, import, and
+  document and page actions, JavaScript, attached files, whether listed
+  in its name tree or attached to the document, a page, a tag, or any
+  other object (/AF) (but a formula's MathML and TeX source, as LaTeX's
+  tagging attaches them, and a file LaTeX attaches whose bytes are a
+  known release's, KNOWN_FILES), forms (XFA among them), and launch, submit, import, and
   remote-go-to actions (but a link to another PDF beside it, LOCAL_PDF),
   rich media, movies, sounds, and 3D.
 - **HTML pages and SVG pictures**, and any file a server serves as
@@ -264,6 +266,7 @@ def pdf(path, local_links=False):
     (check_folder), where a page's link to a handout is one."""
     import pikepdf
     found = _Finding()
+    counted = set()          # attached files counted, by their object
     with pikepdf.open(path) as doc:
         root = doc.Root
         if "/OpenAction" in root:
@@ -280,8 +283,11 @@ def pdf(path, local_links=False):
             if "/EmbeddedFiles" in names:
                 formulas = _formula_files(doc)
                 entries, whole = _name_entries(names.EmbeddedFiles)
-                if not whole or any(not _kept_file(spec, formulas) for _, spec in entries):
+                gone = [spec for _, spec in entries if not _kept_file(spec, formulas)]
+                if not whole or gone:
                     found.add("attached files", "in the name tree")
+                counted.update(spec.objgen for spec in gone
+                               if isinstance(spec, pikepdf.Object) and spec.is_indirect)
         if "/AcroForm" in root and isinstance(root.AcroForm, pikepdf.Dictionary):
             form = root.AcroForm
             found.add("a form", "with XFA" if "/XFA" in form
@@ -300,7 +306,7 @@ def pdf(path, local_links=False):
                 seen += 1
                 if isinstance(here, pikepdf.Dictionary):
                     _pdf_dictionary(here, found, here is obj and obj.is_indirect
-                                    and obj.objgen == root.objgen, local_links)
+                                    and obj.objgen == root.objgen, local_links, counted)
                     # keys(), not values(), which pikepdf 9 lacks
                     children = [here[key] for key in here.keys()]
                 elif isinstance(here, pikepdf.Array):
@@ -314,7 +320,9 @@ def pdf(path, local_links=False):
     return found.rows()
 
 
-def _pdf_dictionary(obj, found, is_root, local_links=False):
+def _pdf_dictionary(obj, found, is_root, local_links=False, counted=None):
+    if "/AF" in obj:
+        _attached(obj, is_root, found, set() if counted is None else counted)
     kind = str(obj.get("/S", ""))
     if kind in PDF_ACTIONS and not (local_links and _local_link(obj)):
         found.add(f"{kind[1:]} actions")
@@ -420,9 +428,160 @@ def _name_entries(tree, depth=0):
 
 
 def _kept_file(spec, formulas):
+    """Whether a file the name tree lists is kept: a formula's MathML
+    (formulas, _formula_files) or a known file LaTeX lists there."""
     import pikepdf
     return isinstance(spec, pikepdf.Dictionary) and spec.is_indirect \
-        and spec.objgen in formulas
+        and (spec.objgen in formulas or _is_known_file(spec, "names"))
+
+
+# A formula's TeX source, as LaTeX's tagging attaches it beside the
+# MathML: on the formula's tag alone, not in the name tree, its type
+# TeX's, its relationship Source, its name the one tagging gives it, and
+# nothing in it the markup check finds.
+TEX_SOURCE_FILE = re.compile(r"tag-AFfile\d{1,9}\.tex\Z")
+TEX_SOURCE = "/application/x-tex"
+
+# Files LaTeX attaches, known by their bytes: the SHA-256 of what each
+# release attached, with its name, type, relationship, and where it
+# hangs. tagpdf, from 0.99o, attaches two style files to the document,
+# for HTML derived from the PDF, which a processor puts in the derived
+# page's head as they are; the PDF management code attaches a note to a
+# PDF/A-4f document with nothing else attached, which that standard asks
+# for. A file of one of these names with other bytes, a type, or a place
+# is counted and taken out as any other: a book's preamble can attach
+# its own file under any name (tagpdf's css-list-add).
+KNOWN_FILES = {
+    # latex-list-css.html, tagpdf 0.99o to 1.0j (2025-03 to 2026-11)
+    "43a504a4da4670c366024160ae8f24691211a45e9c7c69dc91191d49808b25fd":
+        ("latex-list-css.html", "/text/html", "/Supplement", "document"),
+    # latex-align-css.html, tagpdf 0.99o (2025-03)
+    "10be1d823d323ef448ae5f77edf4f316c6bb1eba3cd67c4eadda1f262ba14747":
+        ("latex-align-css.html", "/text/html", "/Supplement", "document"),
+    # latex-align-css.html, tagpdf 0.99p to 0.99y (2025-03 to 2025-11)
+    "aec6383e13f97b4c55dd0124a2ef1dfe1cc5d93f9aae945b90ec4eaaaf130e9a":
+        ("latex-align-css.html", "/text/html", "/Supplement", "document"),
+    # latex-align-css.html, tagpdf 1.0a to 1.0j (2026-04 to 2026-11)
+    "0efd0177c895dbfafc22db2036230551b195b5e85f8fd4f0261f4b5f3a1c906b":
+        ("latex-align-css.html", "/text/html", "/Supplement", "document"),
+    # pdf-A4f.txt, pdfmanagement 0.97d (2026-10)
+    "d5d3eb523b8fd8c91d3e34d1a1ae031dc6238559f371898e90ab5cc5d5ddf3a2":
+        ("pdf-A4f.txt", "/text/plain", "/Unspecified", "names"),
+}
+# The most of a known file that's read: each is under 2 KB.
+KNOWN_LIMIT = 64 * 1024
+
+
+def _spec_files(spec, limit):
+    """[(names, [(type, bytes)])] of a plain file spec: an indirect one
+    with no file system, related files, or thumbnail, its names strings,
+    its embedded files streams each read to limit; None for any other."""
+    import pikepdf
+    if not isinstance(spec, pikepdf.Dictionary) or not spec.is_indirect \
+            or any(key in spec for key in ("/FS", "/RF", "/Thumb")):
+        return None
+    names = [spec.get(key) for key in ("/F", "/UF", "/DOS", "/Mac", "/Unix") if key in spec]
+    files = spec.get("/EF")
+    if not names or not all(isinstance(name, pikepdf.String) for name in names) \
+            or not isinstance(files, pikepdf.Dictionary) or not files.keys():
+        return None
+    streams = []
+    for key in files.keys():
+        stream = files[key]
+        if not isinstance(stream, pikepdf.Stream):
+            return None
+        try:
+            if int(stream.stream_dict.get("/Length", 0)) > 4 * limit:
+                return None
+            data = stream.read_bytes()
+        except Exception:
+            return None
+        if len(data) > limit:
+            return None
+        streams.append((str(stream.stream_dict.get("/Subtype", "")), data))
+    return [str(name) for name in names], streams
+
+
+def _is_tex_source(spec):
+    """Whether a tag's attached file is a formula's TeX source as LaTeX's
+    tagging attaches it (TEX_SOURCE_FILE)."""
+    found = _spec_files(spec, FORMULA_LIMIT)
+    if found is None or str(spec.get("/AFRelationship", "")) != "/Source":
+        return False
+    names, streams = found
+    return all(TEX_SOURCE_FILE.match(name) for name in names) \
+        and all(kind == TEX_SOURCE and markup_bytes(data) == [] for kind, data in streams)
+
+
+def _is_known_file(spec, place):
+    """Whether a file spec is one LaTeX attaches whose every embedded
+    file's bytes are a known release's (KNOWN_FILES), under that file's
+    name, type, and relationship, where it hangs: place, "document" (the
+    catalog's /AF) or "names" (the name tree)."""
+    import hashlib
+    found = _spec_files(spec, KNOWN_LIMIT)
+    if found is None:
+        return False
+    names, streams = found
+    for kind, data in streams:
+        known = KNOWN_FILES.get(hashlib.sha256(data).hexdigest())
+        if known is None or known[3] != place or kind != known[1] \
+                or str(spec.get("/AFRelationship", "")) != known[2] \
+                or any(name != known[0] for name in names):
+            return False
+    return True
+
+
+def _af_specs(value):
+    """The file specs an /AF value names, or None where it's neither an
+    array nor a dictionary, or names more than 100."""
+    import pikepdf
+    if isinstance(value, pikepdf.Dictionary):
+        return [value]
+    if isinstance(value, pikepdf.Array) and len(value) <= 100:
+        return list(value)
+    return None
+
+
+def _kept_af(holder, spec, is_root):
+    """Whether a file an object's /AF names is kept: on a tag, a
+    formula's MathML or TeX source; on the document, a known file
+    (_is_known_file); none elsewhere."""
+    if str(holder.get("/Type", "")) == "/StructElem":
+        return _is_formula_file(spec) or _is_tex_source(spec)
+    if is_root:
+        return _is_known_file(spec, "document")
+    return False
+
+
+def _attached(holder, is_root, found, counted):
+    """The files holder's /AF names that are kept (_kept_af), each other
+    one counted in found once in the PDF, wherever it's named (counted,
+    the objects already counted, the name tree's among them); None
+    where /AF is one that isn't read (_af_specs), counted as one."""
+    specs = _af_specs(holder.get("/AF"))
+    if specs is None:
+        found.add("attached files", _af_place(holder, is_root))
+        return None
+    kept = []
+    for spec in specs:
+        if _kept_af(holder, spec, is_root):
+            kept.append(spec)
+            continue
+        key = spec.objgen if spec.is_indirect else None
+        if key is None or key not in counted:
+            found.add("attached files", _af_place(holder, is_root))
+            if key is not None:
+                counted.add(key)
+    return kept
+
+
+def _af_place(holder, is_root):
+    if is_root:
+        return "attached to the document"
+    kind = str(holder.get("/Type", ""))
+    return {"/StructElem": "attached to a tag", "/Page": "attached to a page",
+            "/Annot": "attached to an annotation"}.get(kind, "attached to an object")
 
 
 # Elements whose start and end tags go, what they hold kept as text (a
@@ -1101,7 +1260,9 @@ def strip_pdf_bytes(data):
     page, the document's, a page's, a field's, and an annotation's
     actions (/AA), every action PDF_ACTIONS names wherever it's put (a
     link's, an outline entry's, the next of another's), the named scripts
-    and attached files (a formula's MathML kept, _formula_files), the
+    and attached files, the name tree's and those an object's /AF
+    names (a formula's MathML and TeX source and a known file kept,
+    _kept_file and _kept_af), the
     form (its fields' looks kept, as annotations that do nothing), and
     the annotations PDF_ANNOTATIONS names (media, 3D, attached files).
     Its pages, links to a page or an address, and outline kept. One
@@ -1110,6 +1271,7 @@ def strip_pdf_bytes(data):
     import io
     import pikepdf
     found = _Finding()
+    counted = set()          # attached files counted, by their object
     with pikepdf.open(io.BytesIO(data)) as doc:
         if doc.is_encrypted:
             return data, [], "encrypted, which the run can't strip"
@@ -1131,12 +1293,16 @@ def strip_pdf_bytes(data):
                 found.add("JavaScript", "in the name tree")
                 del names["/JavaScript"]
             if "/EmbeddedFiles" in names:
-                # A formula's MathML (_formula_files) kept, the rest taken
-                # out, a tree that can't be read whole taken out whole.
+                # A formula's MathML (_formula_files) and a known file
+                # (_kept_file) kept, the rest taken out, a tree that can't
+                # be read whole taken out whole.
                 formulas = _formula_files(doc)
                 entries, whole = _name_entries(names.EmbeddedFiles)
                 kept = [(key, spec) for key, spec in entries if _kept_file(spec, formulas)] \
                     if whole else []
+                counted.update(spec.objgen for _, spec in entries
+                               if isinstance(spec, pikepdf.Object) and spec.is_indirect
+                               and not _kept_file(spec, formulas))
                 if len(kept) != len(entries) or not whole:
                     found.add("attached files", "in the name tree")
                     if kept:
@@ -1164,6 +1330,15 @@ def strip_pdf_bytes(data):
                     if "/AA" in here:
                         found.add("actions on a page, a field, or an annotation")
                         del here["/AA"]
+                    if "/AF" in here:
+                        is_root = here is obj and obj.is_indirect and obj.objgen == root.objgen
+                        specs = _af_specs(here.get("/AF"))
+                        kept = _attached(here, is_root, found, counted)
+                        if kept is None or len(kept) != len(specs):
+                            if kept:
+                                here.AF = pikepdf.Array(kept)
+                            else:
+                                del here["/AF"]
                     for key in list(here.keys()):
                         value = here[key]
                         if _pdf_action(value) and _local_link(value):
