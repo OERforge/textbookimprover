@@ -16833,6 +16833,92 @@ with zipfile.ZipFile(os.path.join(out, name), "w") as z:
     ]
 
 
+def check_active_browser():
+    """lib/activecontent.py's browser_findings, markup read as a browser
+    reads it (html5lib): a <style> inside <svg> or <math>, and nested in
+    MathML's <mi> and <annotation-xml>, from which an <img> breaks out
+    live, and a CDATA section outside them, each found by clean_html and
+    taken out whole, with the CDATA form named; an SVG's <style> of plain
+    rules, and a CDATA section inside an SVG, left as they are; a linked
+    file served as a page read so, one served as XML not; which names a
+    browser reads as a page; a formula's MathML with a <style> not kept;
+    and, without html5lib, markup a finding."""
+    import io
+    import activecontent
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return [("markup read as a browser reads it",
+                 lambda: print("  skip  no html5lib") or True)]
+    forms = [
+        '<svg><style><img src="p.png" onerror="x(1)"></style></svg>',
+        '<math><style><img src="p.png" onerror="x(2)"></style></math>',
+        '<math><mi><svg><style><img src="p.png" onerror="x(3)"></style></svg></mi></math>',
+        '<math><annotation-xml encoding="text/html"><svg><style><img src="p.png" '
+        'onerror="x(4)"></style></svg></annotation-xml></math>',
+        '<![CDATA[><img src="p.png" onerror="x(5)">]]>']
+    cleaned = [activecontent.clean_html(f) for f in forms]
+    kept = ['<svg viewBox="0 0 2 2"><style>.a{fill:red}</style><rect class="a"/></svg>',
+            '<svg><desc><![CDATA[ a<b ]]></desc></svg>', '<p>Words.</p>']
+    page = ("<!DOCTYPE html><html><body><p>x</p>" + forms[1] + "</body></html>").encode()
+    names = [activecontent.served_as_html(n) for n in
+             ("a.html", "a.shtml", "a.SHTM", "notes", "a.svg", "a.svgz", "a.xhtml", "a.xml")]
+    import pikepdf
+
+    holder = pikepdf.new()          # kept, so its streams can be read
+
+    def formula(body):
+        return holder.make_stream(body)
+    formulas = [activecontent._is_mathml(formula(
+        b'<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>')),
+        activecontent._is_mathml(formula(
+            b'<math xmlns="http://www.w3.org/1998/Math/MathML"><style>mi{color:red}</style>'
+            b'<mi>x</mi></math>')),
+        activecontent._is_mathml(formula(
+            b'<m:math xmlns:m="http://www.w3.org/1998/Math/MathML"><m:style/><m:mi>x</m:mi>'
+            b'</m:math>'))]
+    real_import = __builtins__["__import__"] if isinstance(__builtins__, dict) \
+        else __builtins__.__import__
+
+    def without_html5lib(name, *args, **kwargs):
+        if name == "html5lib":
+            raise ImportError("no html5lib")
+        return real_import(name, *args, **kwargs)
+    import builtins
+    builtins.__import__ = without_html5lib
+    try:
+        missing = activecontent.clean_html("<p>Words.</p>")
+    finally:
+        builtins.__import__ = real_import
+    return [
+        ("each form a browser reads otherwise is found, its handler named, and the fragment "
+         "taken out whole",
+         lambda: all(rows and text == "" for text, rows in cleaned)
+         and all(any(what == "event handlers" for what, _, _ in rows) for _, rows in cleaned)
+         or fail(repr(cleaned))),
+        ("the CDATA form is named as what a browser ends at the first >",
+         lambda: cleaned[4][1][0][0] == activecontent.CDATA_OUTSIDE or fail(repr(cleaned[4]))),
+        ("an SVG's <style> of plain rules, a CDATA section inside an SVG, and plain markup "
+         "are left as they are",
+         lambda: [activecontent.clean_html(k) for k in kept] == [(k, []) for k in kept]
+         or fail(repr([activecontent.clean_html(k) for k in kept]))),
+        ("a file served as a page is read as a browser reads it, one served as XML isn't",
+         lambda: activecontent.markup_bytes(page, html=True)
+         == [("", "event handlers", 1, "onerror on <img>")]
+         and activecontent.markup_bytes(page, html=False) == []
+         or fail(repr(activecontent.markup_bytes(page, html=True)))),
+        ("a page's name, .shtml, and a name nothing knows are read as pages, an SVG's, "
+         "XHTML's, and XML's not",
+         lambda: names == [True, True, True, True, False, False, False, False]
+         or fail(repr(names))),
+        ("a formula's MathML with a <style>, under a prefix too, isn't kept",
+         lambda: formulas == [True, False, False] or fail(repr(formulas))),
+        ("without html5lib, markup is a finding, and the fragment goes",
+         lambda: missing == ("", [(activecontent.NO_BROWSER_PARSER, 1, "")])
+         or fail(repr(missing))),
+    ]
+
+
 def check_active_markup():
     """lib/activecontent.py's clean_html and strip_page, what
     --strip-active-content takes out: a handler, a script and what it
@@ -16985,7 +17071,7 @@ def check_active_files():
         ("an SVG's script goes and the rest is as it was; one in UTF-16, which the check "
          "reads, and one declaring entities are left, saying why",
          lambda: drawing == svg.replace("<script>alert(1)</script>", "")
-         and "not UTF-8" in why("wide.svg") and "couldn't be told" in why("entities.svg")
+         and "not UTF-8" in why("wide.svg") and "couldn't be taken out" in why("entities.svg")
          and ("", "scripts", 1, "written inline") in activecontent.check(
              os.path.join(work, "wide.svg"))
          or fail(repr((drawing, results)))),
@@ -17645,6 +17731,7 @@ GROUPS = [
     ("lib/sourcestrip.py, a part's own files stripped", check_sourcestrip),
     ("lib/activecontent.py, what a file can do besides be read", check_activecontent),
     ("lib/activecontent.py, what --strip-active-content takes out", check_active_markup),
+    ("lib/activecontent.py, markup read as a browser reads it", check_active_browser),
     ("lib/activecontent.py, what --strip-active-content takes out of an SVG and a PDF",
      check_active_files),
     ("lib/activecontent.py, a built target's formulas, links, and Office files' SVGs",

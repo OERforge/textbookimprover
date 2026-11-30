@@ -29,6 +29,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
+import base64
 import csv
 import html as html_lib
 import glob
@@ -2490,6 +2491,108 @@ def case_active_content_built(work):
                  for r in stripped_outcome)
          or fail(repr((svgs, stripped_outcome)) + said[-1500:])),
     ]
+
+BROWSER_FORMS = {
+    "svg-style": '<svg><style><img src="pic.png" onerror="mark(1)"></style></svg>',
+    "math-style": '<math><style><img src="pic.png" onerror="mark(2)"></style></math>',
+    "nested": '<math><mi><svg><style><img src="pic.png" onerror="mark(3)"></style></svg>'
+              '</mi></math>',
+    "annotation": '<math><annotation-xml encoding="text/html"><svg><style>'
+                  '<img src="pic.png" onerror="mark(4)"></style></svg></annotation-xml></math>',
+    "cdata": '<![CDATA[><img src="pic.png" onerror="mark(5)">]]>',
+}
+PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwAB"
+                         "BAEAwS2OUAAAAABJRU5ErkJggg==")
+
+
+def _live_handlers(folder):
+    """The event handlers html5lib, which reads a page as a browser does,
+    finds on any element of the pages under folder, as (file, attribute)."""
+    import html5lib
+    found = []
+    for root, _, names in os.walk(folder):
+        for name in sorted(names):
+            if name.lower().endswith((".html", ".htm", ".shtml")):
+                with open(os.path.join(root, name), encoding="utf-8", errors="replace") as fh:
+                    tree = html5lib.parse(fh.read(), treebuilder="etree",
+                                          namespaceHTMLElements=False)
+                found += [(name, k) for e in tree.iter() if isinstance(e.tag, str)
+                          for k in e.attrib if str(k).lower().startswith("on")]
+    return found
+
+
+def case_active_content_browser(work):
+    """--no-active-content and --strip-active-content on markup a browser
+    reads otherwise than Python's HTMLParser: a <style> inside <svg> or
+    <math>, which a browser parses as markup, from which an <img> breaks
+    out live, and a CDATA section outside them, which a browser ends at
+    the first >. Each form in a page's fenced raw block is refused, and
+    stripped with nothing a browser would run left in the pages; a
+    linked .shtml file holding one is refused, and stops the strip, not
+    copied as it is."""
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return [("markup a browser reads otherwise",
+                 lambda: print("  skip  no html5lib, which reads a page as a browser does")
+                 or True)]
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    with open(os.path.join(sources, "pic.png"), "wb") as fh:
+        fh.write(PIXEL)
+    page = "# One\n\nBefore.\n\n![A dot](pic.png)\n\n" + "".join(
+        f"```{{=html}}\n{form}\n```\n\nAfter {name}.\n\n" for name, form in BROWSER_FORMS.items())
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write(page)
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.browser\n  title: A Book\n"
+                 "  language: en\n  license: CC-BY-4.0\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+    plain = run()
+    plain_live = _live_handlers(os.path.join(work, "output", "html"))
+    refused = run("--no-active-content")
+    stripped = run("--strip-active-content")
+    stripped_live = _live_handlers(os.path.join(work, "output", "html"))
+    with open(os.path.join(work, "output", "html", "one.html"), encoding="utf-8") as fh:
+        stripped_page = fh.read()
+    # A linked page served as HTML, holding one of the forms.
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nSee [the notes](notes.shtml).\n")
+    with open(os.path.join(sources, "notes.shtml"), "w", encoding="utf-8") as fh:
+        fh.write("<!DOCTYPE html><html><body><p>Notes.</p>" + BROWSER_FORMS["math-style"]
+                 + "</body></html>")
+    linked_refused = run("--no-active-content")
+    linked_stripped = run("--strip-active-content")
+    copied = os.path.join(work, "output", "html", "files", "notes.shtml")
+    return [
+        ("built without either option, each form holds a handler a browser would run",
+         lambda: plain.returncode == 0 and len(plain_live) >= 4
+         or fail(repr(plain_live) + plain.stderr[-800:])),
+        ("--no-active-content refuses the page, naming its event handlers and the CDATA form, "
+         "and builds nothing",
+         lambda: refused.returncode != 0 and "event handlers" in refused.stdout + refused.stderr
+         and "CDATA sections outside SVG or MathML" in refused.stdout + refused.stderr
+         or fail(refused.stdout[-1500:] + refused.stderr[-1500:])),
+        ("--strip-active-content leaves nothing a browser would run in the pages, the page's "
+         "words kept",
+         lambda: stripped.returncode == 0 and stripped_live == []
+         and "After cdata." in stripped_page and "Before." in stripped_page
+         or fail(repr(stripped_live) + stripped.stdout[-1000:] + stripped.stderr[-1000:])),
+        ("a linked .shtml holding one is refused, and stops the strip, never copied as it is",
+         lambda: linked_refused.returncode != 0 and "notes.shtml" in linked_refused.stdout
+         + linked_refused.stderr
+         and linked_stripped.returncode != 0 and "notes.shtml" in linked_stripped.stdout
+         + linked_stripped.stderr
+         and not (os.path.isfile(copied) and _live_handlers(os.path.dirname(copied)))
+         or fail(linked_refused.stderr[-800:] + linked_stripped.stdout[-800:]
+                 + linked_stripped.stderr[-800:])),
+    ]
+
 
 def case_active_content_kinds(work):
     """--no-active-content and --strip-active-content on what reaches a
@@ -16386,6 +16489,8 @@ CASES = [
     ("what the run builds that can run, refused or stripped", case_active_content_built),
     ("raw blocks and linked markup past a page's HTML, refused or stripped",
      case_active_content_kinds),
+    ("markup a browser reads otherwise than the check's parser, refused or stripped",
+     case_active_content_browser),
     ("a PDF/A-4f note a part's PDF holds, kept or replaced", case_pdfa4f_notes),
     ("a license page by page", case_page_licenses),
     ("a colophon, the book's credits and how a copy was made", case_colophon),

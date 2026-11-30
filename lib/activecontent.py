@@ -408,7 +408,11 @@ def _is_mathml(stream):
     root = MATHML_ROOT.match(data)
     if not root or root.group(1) != root.group(2):
         return False
-    return markup_bytes(data) == []
+    # Presentation MathML has no need of a <style>, which a browser reads
+    # as markup inside <math> where a processor puts the formula in a page.
+    if re.search(rb"<(?:[\w.-]+:)?style\b", data, re.I):
+        return False
+    return markup_bytes(data, html=True) == []
 
 
 def _name_entries(tree, depth=0):
@@ -733,6 +737,32 @@ def _active_attribute(tag, name, value):
     return None
 
 
+def _tag_findings(found, tag, attrs):
+    """What a start tag holds that can run, added to found: tag its name,
+    attrs its (name, value) pairs."""
+    tag = _local(tag)
+    if tag == "script":
+        src = dict(attrs).get("src")
+        found.add("scripts", _cut(src) if src else "written inline")
+    elif tag in ("iframe", "frame", "object", "embed", "applet", "portal", "frameset"):
+        found.add(f"embedded {tag} elements", _cut(dict(attrs).get("src")
+                                                   or dict(attrs).get("data") or ""))
+    elif tag == "form":
+        found.add("forms", _cut(dict(attrs).get("action") or ""))
+    elif tag == "foreignobject":
+        found.add("foreignObject elements, which can hold a page's markup")
+    elif tag in ("set", "animate") and _local(dict(attrs).get("attributename")) == "href":
+        found.add("animations that set a link")
+    elif tag == "meta" and (dict(attrs).get("http-equiv") or "").lower() == "refresh" \
+            and "url" in (dict(attrs).get("content") or "").lower():
+        found.add("a refresh that sends the reader elsewhere",
+                  _cut(dict(attrs).get("content") or ""))
+    for name, value in attrs:
+        said = _active_attribute(tag, name, value)
+        if said and said[0] != "frames' own pages (srcdoc)":
+            found.add(*said)
+
+
 class _Markup(HTMLParser):
     """A page's or an SVG's active parts, by its tags and attributes."""
 
@@ -741,34 +771,89 @@ class _Markup(HTMLParser):
         self.found = _Finding()
 
     def handle_starttag(self, tag, attrs):
-        found = self.found
-        tag = _local(tag)
-        if tag == "script":
-            src = dict(attrs).get("src")
-            found.add("scripts", _cut(src) if src else "written inline")
-        elif tag in ("iframe", "frame", "object", "embed", "applet", "portal", "frameset"):
-            found.add(f"embedded {tag} elements", _cut(dict(attrs).get("src")
-                                                       or dict(attrs).get("data") or ""))
-        elif tag == "form":
-            found.add("forms", _cut(dict(attrs).get("action") or ""))
-        elif tag == "foreignobject":
-            found.add("foreignObject elements, which can hold a page's markup")
-        elif tag in ("set", "animate") and _local(dict(attrs).get("attributename")) == "href":
-            found.add("animations that set a link")
-        elif tag == "meta" and (dict(attrs).get("http-equiv") or "").lower() == "refresh" \
-                and "url" in (dict(attrs).get("content") or "").lower():
-            found.add("a refresh that sends the reader elsewhere",
-                      _cut(dict(attrs).get("content") or ""))
-        for name, value in attrs:
-            said = _active_attribute(tag, name, value)
-            if said and said[0] != "frames' own pages (srcdoc)":
-                found.add(*said)
+        _tag_findings(self.found, tag, attrs)
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
 
     def unknown_decl(self, data):
         pass
+
+
+# Where a browser reads markup otherwise than Python's HTMLParser, which
+# the module's other checks use: html5lib, which follows the HTML
+# standard's parsing algorithm, builds the tree a browser builds.
+FOREIGN = ("http://www.w3.org/2000/svg", "http://www.w3.org/1998/Math/MathML")
+CDATA_OUTSIDE = ("CDATA sections outside SVG or MathML, which a browser reads as a comment "
+                 "that ends at the first >")
+FOREIGN_STYLE = "markup inside an SVG's or MathML's <style>, which a browser reads as markup"
+NO_BROWSER_PARSER = ("markup this check can't read as a browser does, html5lib not being "
+                     "installed (python3-html5lib)")
+
+
+def _name_of(name):
+    """An element's or an attribute's name from html5lib's tree, its
+    namespace ({...}) taken off: _local's form."""
+    name = str(name)
+    return _local(name.split("}", 1)[1] if name.startswith("{") else name)
+
+
+def browser_findings(text, fragment=True):
+    """_Finding of what text holds that can run as a browser reads it, an
+    HTML fragment (a page's raw block) or, not fragment, a page: html5lib's
+    tree walked with the rules _Markup applies to tags and attributes,
+    and two forms a browser reads otherwise than HTMLParser does, each a
+    finding of its own: a CDATA section outside SVG or MathML, and markup
+    inside an SVG's or MathML's <style>. Without html5lib, markup is a
+    finding, so that neither option passes what it can't read so."""
+    found = _Finding()
+    try:
+        import html5lib
+    except ImportError:
+        found.add(NO_BROWSER_PARSER)
+        return found
+    try:
+        tree = (html5lib.parseFragment if fragment else html5lib.parse)(
+            text, treebuilder="etree", namespaceHTMLElements=False)
+    except Exception:          # html5lib raises little; anything is said, not a traceback
+        found.add("markup that couldn't be read whole")
+        return found
+    for element in tree.iter():
+        tag = element.tag
+        if not isinstance(tag, str):            # a comment, or a processing instruction
+            if (element.text or "").startswith("[CDATA["):
+                found.add(CDATA_OUTSIDE)
+            continue
+        if tag == "DOCUMENT_FRAGMENT":
+            continue
+        name = _name_of(tag)
+        space = tag[1:].split("}", 1)[0] if tag.startswith("{") else ""
+        if name == "style" and space in FOREIGN and (
+                len(element) or "<" in "".join(element.itertext())):
+            found.add(FOREIGN_STYLE)
+        _tag_findings(found, name, [(_name_of(k), v) for k, v in element.attrib.items()])
+    return found
+
+
+def _merged(rows, found):
+    """rows, [(inside, what, count, example)], with what found has that they
+    don't name, so a form only a browser's reading shows is added and
+    what both see is counted once."""
+    named = {what for _, what, _, _ in rows}
+    return rows + [row for row in found.rows() if row[1] not in named]
+
+
+# The names a server serves as XML (an SVG, XHTML, XML), whose parser
+# reads none of the forms browser_findings is for as a browser reads a
+# page: every other markup is read as a page too.
+XML_SERVED = (".svg", ".svgz", ".xhtml", ".xht", ".xml", ".xsl", ".xslt")
+
+
+def served_as_html(name):
+    """Whether a browser handed a file of this name reads it as a page:
+    any name a server serves as XML aside, a page's, .shtml, and a name
+    nothing here knows, which a browser sniffs."""
+    return not (name or "").lower().endswith(XML_SERVED)
 
 
 def _markup_text(data):
@@ -790,11 +875,13 @@ def _markup_text(data):
 def markup(path):
     """An HTML page's or an SVG's active parts."""
     with open(path, "rb") as fh:
-        return markup_bytes(fh.read(READ_LIMIT + 1))
+        return markup_bytes(fh.read(READ_LIMIT + 1), served_as_html(path))
 
 
-def markup_bytes(data):
-    """markup, for a page's or an SVG's bytes."""
+def markup_bytes(data, html=False):
+    """markup, for a page's or an SVG's bytes; html, where a browser reads
+    them as a page (served_as_html), read as it reads them too
+    (browser_findings)."""
     if len(data) > READ_LIMIT:
         return [("", "too big to check", 1, "")]
     text = _markup_text(data)
@@ -808,7 +895,8 @@ def markup_bytes(data):
         parser.close()
     except (AssertionError, ValueError):
         parser.found.add("markup that couldn't be read whole")
-    return parser.found.rows()
+    rows = parser.found.rows()
+    return _merged(rows, browser_findings(text, fragment=False)) if html else rows
 
 
 def _gunzip(data):
@@ -876,7 +964,7 @@ def check(path):
             with open(path, "rb") as fh:
                 inner = _gunzip(fh.read(READ_LIMIT + 1))
             return [("", "compressed markup too big or broken to check", 1, "")] \
-                if inner is None else markup_bytes(inner)
+                if inner is None else markup_bytes(inner, served_as_html(path))
         with open(path, "rb") as fh:
             head = fh.read(8)
         if lower.endswith(OLD_OFFICE_EXTENSIONS) or head == OLE:
@@ -1121,10 +1209,18 @@ def clean_html(text):
     except (AssertionError, ValueError):
         cleaner.found.add("markup that couldn't be read whole")
         return "", [(what, count, example) for _, what, count, example in cleaner.found.rows()]
-    rows = [(what, count, example) for _, what, count, example in cleaner.found.rows()]
+    rows = [(what, count, example) for _, what, count, example in
+            _merged(cleaner.found.rows(), browser_findings(text))]
     if any(what.startswith("declared entities") for what, _, _ in rows):
         return "", rows    # what a declaration holds is cut where the parser can't say
-    return ("".join(cleaner.out), rows) if rows else (text, [])
+    if not rows:
+        return text, []
+    cleaned = "".join(cleaner.out)
+    # What a browser would still find live in it goes whole: the cleaner
+    # reads the fragment as HTMLParser does, not as a browser does.
+    if cleaned.strip() and browser_findings(cleaned):
+        return "", rows
+    return cleaned, rows
 
 
 def _page_walk(node, found, strip):
@@ -1319,7 +1415,8 @@ def strip_svg_bytes(data):
     """(bytes, [(what, count, example)], why left): an SVG's bytes with
     what can run in it taken out, UTF-8 or ASCII, the rest as it was;
     one that can't be, the same bytes and why: in another encoding, or
-    taken out whole, which would leave no picture."""
+    taken out whole, which would leave nothing of it (markup a browser
+    would still find live once cleaned, clean_html, among it)."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -1328,7 +1425,8 @@ def strip_svg_bytes(data):
     if not rows:
         return data, [], None
     if not cleaned.strip():
-        return data, rows, "what can run in it couldn't be told from the picture"
+        return data, rows, ("what can run in it couldn't be taken out apart from the rest, "
+                            "as a browser would read it")
     return cleaned.encode("utf-8"), rows, None
 
 
@@ -1520,9 +1618,9 @@ def _left_in(name, data, kind=None):
     if kind == "gzip":
         inner = _gunzip(data)
         rows = [("", "compressed markup too big or broken to check", 1, "")] if inner is None \
-            else markup_bytes(inner)
+            else markup_bytes(inner, served_as_html(name))
     elif kind == "markup":
-        rows = markup_bytes(data)
+        rows = markup_bytes(data, served_as_html(name))
     elif kind == "unread":
         rows = [("", UNREAD_EXTENSIONS.get(os.path.splitext(name.lower())[1],
                                            UNREAD_EXTENSIONS[".mht"]), 1, "")]
