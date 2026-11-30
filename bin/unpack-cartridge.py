@@ -41,7 +41,7 @@ try:
     import cartridgesource as cs
     import epubsource
     from unpacking import (contents_tree, outside_folder, project_yaml,
-                           write_file, write_report, summarize)
+                           write_file, write_report, summarize, zip_problem)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -70,6 +70,9 @@ def main():
     if os.path.exists(out) and os.listdir(out):
         sys.exit(f"{out} exists and is not empty; unpacking would mix two "
                  "books. Name another directory with -o.")
+    problem = zip_problem(args.cartridge)
+    if problem:
+        sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
     if not cs.is_cartridge(args.cartridge):
         sys.exit(f"{args.cartridge} isn't a Common Cartridge: no "
                  "imsmanifest.xml of one in it.")

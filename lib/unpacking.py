@@ -158,6 +158,51 @@ def write_file(out, relative, data):
     return dest
 
 
+# What an unpacker takes from an archive: generous for a book, and short
+# of filling a disk or the memory. A zip's member may expand MOST_RATIO
+# times its stored size, once it's past RATIO_FROM.
+MOST_FILES = 200000
+MOST_BYTES = 16 << 30
+MOST_RATIO = 1000
+RATIO_FROM = 1 << 20
+
+
+def over_limits(label, files, total):
+    """Why an archive of files files and total bytes in all is more than
+    an unpacker takes (MOST_FILES, MOST_BYTES), or None."""
+    if files > MOST_FILES:
+        return f"{label} holds more than {MOST_FILES} files"
+    if total > MOST_BYTES:
+        return f"{label} holds more than {MOST_BYTES >> 30} GB"
+    return None
+
+
+def zip_problem(path):
+    """Why the zip at path is refused before an unpacker reads a member,
+    or None: more files or bytes than over_limits takes, or a member that
+    expands more than MOST_RATIO times, past RATIO_FROM. Python's zipfile
+    reads no more of a member than the size its entry gives, so these are
+    what the zip says of its members, checked before any is read. A file
+    that isn't a zip that can be read is None, left for the unpacker to
+    say so."""
+    import zipfile
+    label = os.path.basename(path)
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = [info for info in archive.infolist() if not info.is_dir()]
+    except (OSError, zipfile.BadZipFile):
+        return None
+    problem = over_limits(label, len(members), sum(info.file_size for info in members))
+    if problem:
+        return problem
+    for info in members:
+        if info.file_size > RATIO_FROM \
+                and info.file_size > MOST_RATIO * max(info.compress_size, 1):
+            return (f"{label} holds {info.filename}, which expands more than "
+                    f"{MOST_RATIO} times")
+    return None
+
+
 def write_report(path, notes):
     with open(path, "w", newline="", encoding=sidecars.CSV_ENCODING) as fh:
         writer = sidecars.csv_writer(fh)

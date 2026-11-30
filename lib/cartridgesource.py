@@ -45,9 +45,9 @@ def is_cartridge(path):
     if not zipfile.is_zipfile(path):
         return False
     try:
-        with zipfile.ZipFile(path) as archive:
-            head = archive.read("imsmanifest.xml")[:6000].decode(
-                "utf-8", "replace")
+        with zipfile.ZipFile(path) as archive, archive.open("imsmanifest.xml") as fh:
+            # Only the head: a run asks this of any zip in a book's folder.
+            head = fh.read(6000).decode("utf-8", "replace")
     except (KeyError, zipfile.BadZipFile):
         return False
     return "imsccv1p" in head or "/imscc/" in head or \

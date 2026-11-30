@@ -11004,6 +11004,80 @@ def check_unpacker_paths():
     ]
 
 
+def check_unpacker_limits():
+    """How much an unpacker takes from an archive: no more files or bytes
+    than unpacking.MOST_FILES and MOST_BYTES, and no zip member that
+    expands more than MOST_RATIO times, each told from the archive's own
+    entries before a member is read; a run's zip and tar stop before
+    anything is written. Checked with lower limits than the real ones, on
+    small archives of plain text."""
+    import io
+    import tarfile
+    import zipfile
+    import unpacking
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_unpacker_limits")
+    convert.say = lambda text: None
+    work = scratch("unpacker-limits-")
+    few = os.path.join(work, "few.zip")
+    with zipfile.ZipFile(few, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in range(3):
+            z.writestr(f"book/ch{n}.md", f"# Chapter {n}\n")
+    long_text = os.path.join(work, "long.zip")
+    with zipfile.ZipFile(long_text, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("book/long.md", "a" * (64 << 10))
+    tar_path = os.path.join(work, "few.tar.gz")
+    with tarfile.open(tar_path, "w:gz") as t:
+        for n in range(3):
+            data = f"# Chapter {n}\n".encode()
+            info = tarfile.TarInfo(f"book/ch{n}.md")
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    not_zip = os.path.join(work, "notes.txt")
+    with open(not_zip, "w", encoding="utf-8") as fh:
+        fh.write("not an archive\n")
+    results = {"default": [unpacking.zip_problem(p) for p in (few, long_text, not_zip)]}
+    results["bytes"] = unpacking.over_limits("big.zip", 1, unpacking.MOST_BYTES + 1)
+
+    def stopped(extract, path, into):
+        os.makedirs(into)
+        try:
+            extract(path, into)
+            return None
+        except SystemExit:
+            return os.listdir(into)
+    saved = unpacking.MOST_FILES, unpacking.MOST_RATIO, unpacking.RATIO_FROM
+    unpacking.MOST_FILES, unpacking.MOST_RATIO, unpacking.RATIO_FROM = 2, 10, 1 << 10
+    try:
+        results["files"] = unpacking.zip_problem(few)
+        results["ratio"] = unpacking.zip_problem(long_text)
+        results["zip"] = stopped(convert.extract_zip, few, os.path.join(work, "zip-out"))
+        results["tar"] = stopped(convert.extract_tar, tar_path, os.path.join(work, "tar-out"))
+    finally:
+        unpacking.MOST_FILES, unpacking.MOST_RATIO, unpacking.RATIO_FROM = saved
+    os.makedirs(os.path.join(work, "tar-whole"))
+    convert.extract_tar(tar_path, os.path.join(work, "tar-whole"))
+    results["whole"] = sorted(os.listdir(os.path.join(work, "tar-whole")))
+    return [
+        ("at the real limits, small archives and a file that isn't one are taken",
+         lambda: results["default"] == [None, None, None] or fail(str(results["default"]))),
+        ("more files than the limit are refused, by the zip's entries",
+         lambda: "holds more than 2 files" in (results["files"] or "")
+         or fail(str(results["files"]))),
+        ("and more bytes in all",
+         lambda: "more than 16 GB" in (results["bytes"] or "") or fail(str(results["bytes"]))),
+        ("a member that expands more than the limit is refused, by name",
+         lambda: "book/long.md" in (results["ratio"] or "")
+         and "10 times" in results["ratio"] or fail(str(results["ratio"]))),
+        ("a run's zip over the limit stops before anything is written",
+         lambda: results["zip"] == [] or fail(str(results["zip"]))),
+        ("and a tar, as its headers say so",
+         lambda: results["tar"] == [] or fail(str(results["tar"]))),
+        ("a tar within the limit is written whole",
+         lambda: results["whole"] == ["ch0.md", "ch1.md", "ch2.md"]
+         or fail(str(results["whole"]))),
+    ]
+
+
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
@@ -11135,6 +11209,7 @@ GROUPS = [
     ("the workers a run's suites share", check_shared_workers),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
     ("where an unpacker writes what an archive names", check_unpacker_paths),
+    ("how much an unpacker takes from an archive", check_unpacker_limits),
 ]
 
 

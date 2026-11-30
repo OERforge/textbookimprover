@@ -50,7 +50,7 @@ P = projectpaths.of
 try:
     import epubsource
     from unpacking import (contents_tree, outside_folder, project_yaml,
-                           write_file, write_report, summarize)
+                           write_file, write_report, summarize, zip_problem)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -96,6 +96,9 @@ def main():
                  "books. Name another directory with -o.")
     os.makedirs(out, exist_ok=True)
 
+    problem = zip_problem(args.epub)
+    if problem:
+        sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
     package = epubsource.Package(args.epub)
     names = page_names(package)
     notes = []                           # (where, check, detail)
