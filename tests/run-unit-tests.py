@@ -1038,8 +1038,10 @@ def check_sourcestrip():
     def photo(rgb):
         exif = Image.Exif()
         exif[0x0112], exif[0x8298] = 1, "CC BY 4.0 Ana"
-        exif.get_ifd(0x8769)[0xA431] = "SN98765"
-        exif.get_ifd(0x8825)[1] = "N"
+        # The sub-blocks given whole: Pillow 10.2 (Ubuntu 24.04's) writes
+        # none filled through get_ifd().
+        exif[0x8769] = {0xA431: "SN98765"}
+        exif[0x8825] = {1: "N"}
         held = io.BytesIO()
         Image.new("RGB", (16, 12), rgb).save(held, "JPEG", exif=exif.tobytes(), quality=95)
         return held.getvalue()
@@ -1354,10 +1356,11 @@ def check_metastrip():
                        (0x0132, "2026:01:02 03:04:05"), (0x8298, "CC BY 4.0 Ana"),
                        (0x011A, 300), (0x011B, 300), (0x0128, 2)):
         exif[tag] = value
-    sub = exif.get_ifd(0x8769)
-    sub[0x9003], sub[0xA431], sub[0xA001] = "2026:01:02 03:04:05", "SN12345", 1
-    gps = exif.get_ifd(0x8825)
-    gps[1], gps[2], gps[3], gps[4] = "N", (40.0, 26.0, 46.0), "W", (79.0, 58.0, 56.0)
+    # The sub-blocks given whole: Pillow 10.2 (Ubuntu 24.04's) writes none
+    # filled through get_ifd().
+    sub = {0x9003: "2026:01:02 03:04:05", 0xA431: "SN12345", 0xA001: 1}
+    gps = {1: "N", 2: (40.0, 26.0, 46.0), 3: "W", 4: (79.0, 58.0, 56.0)}
+    exif[0x8769], exif[0x8825] = sub, gps
     held = io.BytesIO()
     picture.save(held, "JPEG", exif=exif.tobytes(), quality=90)
     plain = held.getvalue()

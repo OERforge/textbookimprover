@@ -1853,9 +1853,10 @@ def case_strip_sources(work):
     os.makedirs(sources)
     exif = Image.Exif()
     exif[0x0112], exif[0x010F] = 1, "Canon"
-    exif.get_ifd(0x8769)[0xA431] = "SN98765"
-    gps = exif.get_ifd(0x8825)
-    gps[1], gps[2] = "N", (40.0, 26.0, 46.0)
+    # The sub-blocks given whole: Pillow 10.2 (Ubuntu 24.04's) writes none
+    # filled through get_ifd().
+    exif[0x8769] = {0xA431: "SN98765"}
+    exif[0x8825] = {1: "N", 2: (40.0, 26.0, 46.0)}
     held = io.BytesIO()
     Image.new("RGB", (24, 16), (10, 120, 200)).save(held, "JPEG", exif=exif.tobytes(), quality=92)
     photo = held.getvalue()
@@ -2327,9 +2328,10 @@ def case_metadata_strip(work):
     picture = Image.new("RGB", (48, 32), (10, 120, 200))
     exif = Image.Exif()
     exif[0x010F], exif[0x0112], exif[0x8298] = "Canon", 1, "CC BY 4.0 Ana"
-    exif.get_ifd(0x8769)[0xA431] = "SN98765"
-    gps = exif.get_ifd(0x8825)
-    gps[1], gps[2] = "N", (40.0, 26.0, 46.0)
+    # The sub-blocks given whole: Pillow 10.2 (Ubuntu 24.04's) writes none
+    # filled through get_ifd().
+    exif[0x8769] = {0xA431: "SN98765"}
+    exif[0x8825] = {1: "N", 2: (40.0, 26.0, 46.0)}
     held = io.BytesIO()
     picture.save(held, "JPEG", exif=exif.tobytes(), quality=92)
     source = held.getvalue()
@@ -2710,7 +2712,9 @@ def case_colophon(work):
         text = " ".join(" ".join(pdftext.marked_text(pdf).values()).split())
         with pikepdf.open(pdf) as document:
             for each in document.pages:
-                for font in (each.Resources.get("/Font") or {}).values():
+                # keys(), not values(), which pikepdf 8 and 9 lack
+                fonts = each.Resources.get("/Font") or {}
+                for font in [fonts[key] for key in fonts.keys()]:
                     base = str(font.get("/BaseFont", ""))
                     faces.add(base.split("+")[-1].split("-")[0].lstrip("/"))
     line = re.search(r"Set with LuaLaTeX from (TeX Live [^ ]+) in (.*?)\.", text)
