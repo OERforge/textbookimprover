@@ -6,6 +6,10 @@ Versions are two-part and pre-1.0: breaking changes may land in any of them unti
 
 ## [Unreleased]
 
+## [0.11] - 2026-11-30
+
+Security fixes, mostly, for anyone who converts a book they didn't make. A source whose name begins with a hyphen is no longer read by Pandoc as one of its options, which let two files in a book's folder run a program as the person converting. An EPUB, a cartridge, a Jekyll site, and OpenStax's CNXML are unpacked without writing or reading outside their own folders, and an archive is held to limits of size and count. A LaTeX book's `.latexmkrc` is read only when `--latexmkrc` asks for it. A control character in a file's name is shown as its escape in a run's messages. And the installation page checks each download before it's unpacked or run. Three of these stop a run that 0.10 made: a source whose name begins with a hyphen, an archive past the limits, and a LaTeX book that needs its `.latexmkrc`, which now wants the option (under Breaking). With them come fixes for TeX Live's packages of November 2026 (ltx-talk 0.6.14, l3kernel, and the tagging status list), photographs turned by their EXIF orientation, and the first pieces of the next release's layout: its settings, read and checked, and `util/move-to-src.py`, whose `--dry-run` shows what moving a book would do.
+
 **This version converts with no sandbox, so convert a book from someone else with care.** A run starts Pandoc, LuaLaTeX, and the other programs it uses as you, and a book's LaTeX, Lua, and pictures can make them read any file you can and fetch from the network: a Markdown page's raw LaTeX that read a file outside the book with Lua's `io.lines` printed its text into the PDF. Convert a book you didn't make in an account, a container, or a virtual machine that holds nothing you'd mind it reading. The next release is planned to convert in a sandbox ([the roadmap](ROADMAP.md#next-a-projects-layout-and-what-it-makes-safe)).
 
 ### Breaking
@@ -922,7 +926,8 @@ Sidecar files need no migration, and can now be moved out of the book's director
 
 First release. DOCX to accessible HTML via Markdown, with a Pandoc filter handling figures, tables, alt text, and captions; sidecar CSV files for decisions a script can't make; and an IMS Common Cartridge builder.
 
-[Unreleased]: https://github.com/OERforge/textbookimprover/compare/v0.10...HEAD
+[Unreleased]: https://github.com/OERforge/textbookimprover/compare/v0.11...HEAD
+[0.11]: https://github.com/OERforge/textbookimprover/compare/v0.10...v0.11
 [0.10]: https://github.com/OERforge/textbookimprover/compare/v0.9...v0.10
 [0.9]: https://github.com/OERforge/textbookimprover/compare/v0.8...v0.9
 [0.8]: https://github.com/OERforge/textbookimprover/compare/v0.7...v0.8
