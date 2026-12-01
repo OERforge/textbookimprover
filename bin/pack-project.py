@@ -57,11 +57,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import archives  # noqa: E402
 import bags  # noqa: E402
 import projectpaths  # noqa: E402
+import tiversion  # noqa: E402
 
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
+    # A SOURCE_DATE_EPOCH that names no moment stops it here, before anything
+    # is written (tiversion.epoch).
+    tiversion.epoch()
     parser = argparse.ArgumentParser(
         description="Pack a project as a project archive (.tiproj): a BagIt bag holding the "
                     "project's files, its manifest, and an RO-Crate.")

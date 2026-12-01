@@ -341,6 +341,12 @@ def case_pack_refusals(work):
     os.makedirs(os.path.join(nothing, "src", "book"))
     write(os.path.join(nothing, "src", "book", "a.md"), "# A\n")
     sample = run("pack-project.py", "-d", nothing)
+    # A moment that names none stops it before it reads the project: no
+    # project-sample.yaml written where there's no project.yaml.
+    undated = os.path.join(work, "undated")
+    os.makedirs(os.path.join(undated, "src", "book"))
+    write(os.path.join(undated, "src", "book", "a.md"), "# A\n")
+    soon = run("pack-project.py", "-d", undated, env=epoch_env(SOURCE_DATE_EPOCH="soon"))
     # A release changed under its version, then given a new one.
     folder = book(os.path.join(work, "changed"))
     first = run("pack-project.py", "-d", folder, env=epoch_env())
@@ -384,6 +390,10 @@ def case_pack_refusals(work):
         ("a project with no project.yaml is refused, and given project-sample.yaml",
          lambda: sample.returncode != 0 and "project-sample.yaml" in sample.stderr
          and os.path.isfile(os.path.join(nothing, "project-sample.yaml"))),
+        ("a SOURCE_DATE_EPOCH that names no moment stops it before it reads the project, "
+         "writing nothing",
+         lambda: soon.returncode != 0 and "SOURCE_DATE_EPOCH is 'soon'" in soon.stderr
+         and sorted(os.listdir(undated)) == ["src"]),
         ("inputs changed under the version its manifest records are refused, naming the "
          "file and --new-version",
          lambda: first.returncode == 0 and changed.returncode != 0
