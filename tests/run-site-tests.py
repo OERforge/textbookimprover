@@ -539,6 +539,9 @@ def case_warc_limits(work):
                       + b"x" * 400 + b"\r\n\r\n")
     no_length = write("length.warc", b"WARC/1.1\r\nWARC-Type: response\r\n"
                       b"Content-Length: -5\r\n\r\n")
+    # A gzipped WARC cut off halfway, as a download that stopped leaves one.
+    whole_gzip = gz.compress(plain(page, html, b"<p>x</p>"))
+    cut_short = write("cut.warc.gz", whole_gzip[:len(whole_gzip) // 2])
 
     def said(paths):
         try:
@@ -579,6 +582,8 @@ def case_warc_limits(work):
         (bags.MOST_RATIO, bags.RATIO_FROM, bags.MOST_BYTES, bags.MOST_FILES,
          sitesource.LONGEST_LINE) = limits
     odd_length = said([no_length])
+    cut = said([cut_short])
+    cut_stopped = unpacked(cut_short, os.path.join(work, "cut-book"))
     return [
         ("within the limits, a gzipped WARC, a WACZ of it, and a response's gzipped content "
          "are read, and a response of a byte a chunk is read whole",
@@ -600,8 +605,16 @@ def case_warc_limits(work):
          and too_many == "TooMuch: many.warc holds more than 2 files"),
         ("a header line past the longest, and a Content-Length that isn't a count, aren't "
          "a WARC's",
-         lambda: too_long == "ValueError: not a WARC record: a line longer than 256 bytes"
-         and odd_length == "ValueError: not a WARC record: a Content-Length of '-5'"),
+         lambda: too_long == "Unreadable: long.warc can't be read as a web archive: not a "
+         "WARC record: a line longer than 256 bytes"
+         and odd_length == "Unreadable: length.warc can't be read as a web archive: not a "
+         "WARC record: a Content-Length of '-5'"),
+        ("a gzipped WARC cut short can't be read, named, and unpack-site.py stops on it "
+         "with nothing unpacked, where it had ended in a traceback",
+         lambda: cut.startswith("Unreadable: cut.warc.gz can't be read as a web archive: ")
+         and cut_stopped.startswith("cut.warc.gz can't be read as a web archive: ")
+         and cut_stopped.endswith(". Nothing was unpacked.")
+         and not os.path.exists(os.path.join(work, "cut-book"))),
     ]
 
 

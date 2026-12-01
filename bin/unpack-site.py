@@ -125,6 +125,8 @@ def main():
         # A web archive's records are counted as they're read, held to
         # the limits a zip is held to here.
         sys.exit(f"{exc}, more than an unpacker takes. Nothing was unpacked.")
+    except sitesource.Unreadable as exc:
+        sys.exit(f"{exc}. Nothing was unpacked.")
     if not site.pages:
         sys.exit("No saved pages found.")
     placed = Placed(out, args.part, args.inputs[0] if len(args.inputs) == 1 else None,

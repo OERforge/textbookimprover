@@ -431,6 +431,24 @@ class TooMuch(ValueError):
     names the file and the limit, as unpacking.over_limits says of a zip."""
 
 
+class Unreadable(ValueError):
+    """A file taken for a web archive whose records can't be read: its gzip
+    cut short or broken, a WACZ member that isn't what its zip says, or a
+    record that isn't one. What it says names the file."""
+
+
+def _readable(records, path):
+    """records, a WARC's (_warc_records), with an error reading them raised
+    as Unreadable, naming the file at path; TooMuch passed on as it is."""
+    try:
+        yield from records
+    except TooMuch:
+        raise
+    except (EOFError, OSError, zlib.error, zipfile.BadZipFile, ValueError) as exc:
+        raise Unreadable(f"{os.path.basename(path)} can't be read as a web archive: "
+                         f"{exc}") from None
+
+
 class _Budget:
     """What a web archive may expand to as its records are read, the
     limits a project archive's zip is held to (unpacking.over_limits): no
@@ -643,7 +661,7 @@ def load_warc(paths):
         budget = _Budget(os.path.basename(path))
         for name, stream in _warc_streams(path, budget):
             with stream:
-                for headers, block in _warc_records(stream):
+                for headers, block in _readable(_warc_records(stream), path):
                     kind_of_record = headers.get("warc-type")
                     if kind_of_record not in ("response", "revisit"):
                         continue
