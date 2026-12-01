@@ -60,6 +60,21 @@ lists and compares the lists. Its digests must be those of its own list
 of files, and its paths printable. What it records is said in a
 message only made printable and cut short (shown).
 
+LINEAGE
+
+An archive's manifest gives the releases its project came from, nearest
+first, as lineage: each one's relation to the release after it
+(revision, a version raised under the same identifier; adaptation or
+new-work, as project.based_on says of an original), its identifier,
+version, title, and day where known, and its inputs digest, which tells
+it from any other set of inputs released under the same name. Packing
+writes it (lineage): from the manifest at the project's top, which names
+the release packed before, and from project.based_on where that names
+originals the manifest doesn't. Comparing two archives finds in it
+whether one came from the other, or both from a third
+(lib/compareprojects.py). An older manifest has none, and reads as one
+with no lineage.
+
 THE FORMAT'S VERSION
 
 A manifest says which format it's in, textbookimprover-archive/N, and
@@ -132,6 +147,14 @@ DIGEST_ROLES = collections.OrderedDict([
     ("upstream", ("upstream",)),
 ])
 HEX = re.compile(r"[0-9a-f]{64}")
+DIGEST_FORM = re.compile(r"sha256:[0-9a-f]{64}")
+# A lineage's relations, the keys an entry may give, and how many entries
+# a manifest's lineage may hold: a release a week for twenty years, and
+# its originals.
+LINEAGE_RELATIONS = ("revision", "adaptation", "new-work")
+LINEAGE_KEYS = ("relation", "identifier", "version", "title", "published", "inputs")
+MOST_LINEAGE = 1000
+LONGEST_LINEAGE_TEXT = 2000
 CHUNK = 1 << 20
 # How many changed files a stop's message names before the report.
 NAMED = 3
@@ -469,6 +492,9 @@ def read(root, path=None):
         if entry.get("role") not in inputs.ROLES + ARCHIVE_ROLES:
             raise Problem(f"{shown(path)}'s role isn't one of "
                           + ", ".join(inputs.ROLES + ARCHIVE_ROLES))
+    lineage_problem = _lineage_problem(made.get("lineage", []))
+    if lineage_problem:
+        raise Problem(lineage_problem)
     # Its digests are its list's: the check compares the run's files with
     # the list, so a digest that says otherwise is a damaged manifest.
     for name, value in digests(files).items():
@@ -477,6 +503,107 @@ def read(root, path=None):
         if said.get(name) != value:
             raise Problem(f"its digest {name} isn't that of its own list of files")
     return made
+
+
+def _lineage_problem(lineage):
+    """What's wrong with a manifest's lineage, or None."""
+    if not isinstance(lineage, list) or len(lineage) > MOST_LINEAGE:
+        return f"its lineage isn't a list of at most {MOST_LINEAGE}"
+    for number, entry in enumerate(lineage, 1):
+        where = f"lineage entry {number}"
+        if not isinstance(entry, dict):
+            return f"{where} isn't a mapping"
+        if entry.get("relation") not in LINEAGE_RELATIONS:
+            return f"{where}'s relation isn't one of " + ", ".join(LINEAGE_RELATIONS)
+        for key in LINEAGE_KEYS:
+            value = entry.get(key, "")
+            if not isinstance(value, str) or len(value) > LONGEST_LINEAGE_TEXT \
+                    or not value.isprintable():
+                return f"{where}'s {key} isn't printable text"
+        if entry.get("inputs") and not DIGEST_FORM.fullmatch(entry["inputs"]):
+            return f"{where}'s inputs isn't sha256: and 64 hexadecimal digits"
+        if not (entry.get("identifier") or entry.get("inputs")):
+            return f"{where} gives neither an identifier nor an inputs digest"
+    return None
+
+
+def release_entry(made, relation):
+    """A lineage entry for the release the manifest made records."""
+    project = made.get("project") or {}
+    out = collections.OrderedDict(relation=relation)
+    for key in ("identifier", "version", "title", "published"):
+        value = project.get(key)
+        if isinstance(value, str) and value:
+            out[key] = value
+    out["inputs"] = made["digests"]["inputs"]
+    return out
+
+
+def _plain_text(value):
+    return value if isinstance(value, str) and value.isprintable() else ""
+
+
+def from_based_on(based_on, depth=0):
+    """Lineage entries for the originals project.based_on names, each
+    before its own originals: its relation (adaptation unless it says
+    new-work), identifier, version, title, and inputs digest where
+    given. Entries that give neither an identifier nor a digest, which
+    nothing could match, are left out."""
+    out = []
+    if depth > 8 or not isinstance(based_on, list):
+        return out
+    for original in based_on:
+        if not isinstance(original, dict):
+            continue
+        entry = collections.OrderedDict(
+            relation="new-work" if original.get("relation") == "new-work" else "adaptation")
+        for key in ("identifier", "version", "title"):
+            value = _plain_text(original.get(key))
+            if value:
+                entry[key] = value[:LONGEST_LINEAGE_TEXT]
+        digest_ = original.get("inputs")
+        if isinstance(digest_, str) and DIGEST_FORM.fullmatch(digest_):
+            entry["inputs"] = digest_
+        if entry.get("identifier") or entry.get("inputs"):
+            out.append(entry)
+        out.extend(from_based_on(original.get("based_on"), depth + 1))
+    return out
+
+
+def _same_release(one, other):
+    """Whether two lineage entries name one release: by the inputs digest
+    where both give one, else by identifier and version."""
+    if one.get("inputs") and other.get("inputs"):
+        return one["inputs"] == other["inputs"]
+    return bool(one.get("identifier")) and (one.get("identifier"), one.get("version")) == (
+        other.get("identifier"), other.get("version"))
+
+
+def lineage(kept, now, state):
+    """The lineage packing writes into the manifest of a release of now,
+    given the manifest at the project's top (kept, or None) and what
+    check() found (state): the release packed before, as a revision of
+    it or an adaptation, before its own lineage; then the originals
+    project.based_on names that aren't in it already."""
+    based_on = from_based_on((now.get("project") or {}).get("based_on"))
+    if kept is None or state == "none":
+        chain = []
+    elif state == "release":
+        chain = list(kept.get("lineage") or [])
+    else:
+        relation = "revision"
+        if state == "adaptation":
+            relation = "adaptation"
+            kept_id = (kept.get("project") or {}).get("identifier")
+            for entry in based_on:
+                if entry.get("identifier") == kept_id:
+                    relation = entry["relation"]
+                    break
+        chain = [release_entry(kept, relation)] + list(kept.get("lineage") or [])
+    for entry in based_on:
+        if not any(_same_release(entry, known) for known in chain):
+            chain.append(entry)
+    return chain[:MOST_LINEAGE]
 
 
 def changed_files(kept, now):

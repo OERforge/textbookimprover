@@ -1620,6 +1620,153 @@ def case_python_alone(work):
     ]
 
 
+def _version(folder, version):
+    """project.yaml, 1.2's, given another version."""
+    write(os.path.join(folder, "project.yaml"),
+          PROJECT.replace('version: "1.2"', f'version: "{version}"'))
+
+
+def _lineage_of(path):
+    import yaml
+    with zipfile.ZipFile(path) as z:
+        name = [n for n in z.namelist() if n.endswith("/data/ti-archive.yaml")][0]
+        return yaml.safe_load(z.read(name)) or {}
+
+
+def case_compare(work):
+    """compare-projects.py: two releases, an archive and a folder, an
+    adaptation, two releases from one, and what it refuses; the lineage
+    packing writes, which says how they're related."""
+    folder = book(os.path.join(work, "econ"))
+    alt = os.path.join(folder, "sidecars", "book", "image-alt.csv")
+    write(alt, "Image,Alt\npic/a.png,A red square\npic/b.png,A blue circle\n"
+               "pic/e.png,Plain\npic/f.png,A sum\n")
+    first = os.path.join(work, "econ-1.2.tiproj")
+    packed_a = run("pack-project.py", "-d", folder, "-o", first, env=epoch_env())
+    # The next release: settings, a sidecar's rows, a page, a new page, and
+    # a file whose line ends alone changed.
+    _version(folder, "1.3")
+    write(alt, "Image,Alt\npic/a.png,A red square on white\npic/c.png,[decorative]\n"
+               "pic/e.png,\x1b[31mRed\x1b[0m\npic/f.png,=1+2\n")
+    write(os.path.join(folder, "src", "book", "02-markets.md"),
+          "# Markets\n\nSupply and demand.\n\nMore.\n")
+    write(os.path.join(folder, "src", "book", "03-trade.md"), "# Trade\n")
+    write(os.path.join(folder, "notes", "adapting.txt"), "Notes for adapters.\r\n")
+    second = os.path.join(work, "econ-1.3.tiproj")
+    packed_b = run("pack-project.py", "-d", folder, "-o", second, env=epoch_env())
+    lineage_b = _lineage_of(second).get("lineage") if packed_b.returncode == 0 else None
+    inputs_a = _lineage_of(first).get("digests", {}).get("inputs") \
+        if packed_a.returncode == 0 else None
+    report = os.path.join(work, "changes.csv")
+    compared = run("compare-projects.py", first, second, "--report", report,
+                   "--diff", "src/book/02-markets.md")
+    rows = []
+    if os.path.isfile(report):
+        import csv
+        with open(report, encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+    same = run("compare-projects.py", second, folder)
+    write(os.path.join(folder, "src", "book", "01 Intro.md"), "# Intro\n\nHello again.\n")
+    edited = run("compare-projects.py", second, folder)
+    write(os.path.join(folder, "src", "book", "01 Intro.md"), "# Intro\n\nHello, **world**.\n")
+    # An adaptation of 1.3, its original in based_on with 1.3's inputs.
+    adapted = os.path.join(work, "adapted")
+    shutil.copytree(folder, adapted)
+    inputs_b = _lineage_of(second).get("digests", {}).get("inputs") \
+        if packed_b.returncode == 0 else ""
+    write(os.path.join(adapted, "project.yaml"), PROJECT.replace(
+        'version: "1.2"', 'version: "1.0"').replace(
+        "identifier: org.example.econ", "identifier: org.example.econ-local") + (
+        "  based_on:\n    - title: Principles of Economics\n"
+        "      identifier: org.example.econ\n      version: \"1.3\"\n"
+        f"      inputs: \"{inputs_b}\"\n"))
+    third = os.path.join(work, "econ-local-1.0.tiproj")
+    packed_c = run("pack-project.py", "-d", adapted, "-o", third, env=epoch_env())
+    across = run("compare-projects.py", first, third)
+    # Another release from 1.2: extracted, changed, released as 1.2.1.
+    fork = os.path.join(work, "fork")
+    extracted = run("unpack-project.py", first, "-o", fork)
+    _version(fork, "1.2.1")
+    write(os.path.join(fork, "src", "book", "02-markets.md"), "# Markets\n\nDemand.\n")
+    fourth = os.path.join(work, "econ-1.2.1.tiproj")
+    packed_d = run("pack-project.py", "-d", fork, "-o", fourth, env=epoch_env())
+    siblings = run("compare-projects.py", second, fourth)
+    # What it refuses: an archive changed after packing, a folder that's
+    # no project's, and a path that isn't there.
+    broken = os.path.join(work, "broken.tiproj")
+    if os.path.isfile(first):
+        with zipfile.ZipFile(first) as source, zipfile.ZipFile(broken, "w") as out:
+            for info in source.infolist():
+                data = source.read(info.filename)
+                if info.filename.endswith("02-markets.md"):
+                    data += b"tampered\n"
+                out.writestr(info, data)
+    tampered = run("compare-projects.py", broken, second)
+    os.makedirs(os.path.join(work, "plain"))
+    plain = run("compare-projects.py", os.path.join(work, "plain"), second)
+    missing = run("compare-projects.py", os.path.join(work, "nothing.tiproj"), second)
+    for done in (packed_a, packed_b, packed_c, packed_d, extracted):
+        if done.returncode != 0:
+            print("    " + (done.stderr or done.stdout).strip().replace("\n", "\n    "))
+    said = compared.stdout
+
+    def row(change, key="", field=""):
+        return [r for r in rows if r["change"] == change and r["key"] == key
+                and r["field"] == field]
+    return [
+        ("packing a new version writes a lineage naming the release before, by its inputs",
+         lambda: isinstance(lineage_b, list) and len(lineage_b) == 1
+         and lineage_b[0].get("relation") == "revision"
+         and lineage_b[0].get("version") == "1.2" and lineage_b[0].get("inputs") == inputs_a
+         or fail(lineage_b)),
+        ("compare-projects.py says the second came from the first, a revision, and exits 1",
+         lambda: compared.returncode == 1 and "came from econ-1.2.tiproj: a revision of it"
+         in said or fail(said + compared.stderr)),
+        ("it says the version, a sidecar's rows changed, removed, and added, by their keys",
+         lambda: 'project.version: "1.2" → "1.3"' in said
+         and 'row pic/a.png: Alt "A red square" → "A red square on white"' in said
+         and "row removed pic/b.png" in said and "row added pic/c.png" in said
+         or fail(said)),
+        ("a page's lines added and removed, a page added, and line ends alone said as such",
+         lambda: "src/book/02-markets.md (source, book): 3 line(s) added, 1 removed" in said
+         and "added    src/book/03-trade.md" in said
+         and "notes/adapting.txt (extra): only its line ends" in said or fail(said)),
+        ("--diff gives the page's lines",
+         lambda: "-Supply.\n+Supply and demand." in said or fail(said)),
+        ("a cell's escape sequence is shown as its escape, never sent to the terminal",
+         lambda: "\x1b" not in said and "\\x1b[31mRed" in said or fail(repr(said))),
+        ("--report has every difference, a formula-like cell guarded and the escape as it is",
+         lambda: row("row changed", "pic/a.png", "Alt")
+         and row("row changed", "pic/a.png", "Alt")[0]["after"] == "A red square on white"
+         and row("row changed", "pic/f.png", "Alt")[0]["after"] == "'=1+2"
+         and row("row changed", "pic/e.png", "Alt")[0]["after"] == "\x1b[31mRed\x1b[0m"
+         and any(r["path"] == "src/book/03-trade.md" and r["change"] == "added" for r in rows)
+         or fail(rows)),
+        ("an archive and the folder it was packed from hold the same inputs: exit 0",
+         lambda: same.returncode == 0 and "They hold the same inputs" in same.stdout
+         and "Nothing differs" in same.stdout or fail(same.stdout + same.stderr)),
+        ("the folder changed since: said so, and the page that changed",
+         lambda: edited.returncode == 1 and "came from econ-1.3.tiproj: changed since it was "
+         "packed" in edited.stdout and "src/book/01 Intro.md" in edited.stdout
+         or fail(edited.stdout + edited.stderr)),
+        ("an adaptation of the second, compared with the first: a revision, then an adaptation",
+         lambda: across.returncode == 1 and "came from econ-1.2.tiproj: a revision, then an "
+         "adaptation (2 steps)" in across.stdout
+         and 'project.identifier: "org.example.econ" → "org.example.econ-local"'
+         in across.stdout or fail(across.stdout + across.stderr)),
+        ("two releases from the first: both came from it",
+         lambda: siblings.returncode == 1 and "Both came from org.example.econ version 1.2"
+         in siblings.stdout or fail(siblings.stdout + siblings.stderr)),
+        ("an archive changed after packing is refused, naming its problem, exit 2",
+         lambda: tampered.returncode == 2 and "isn't a valid project archive" in tampered.stderr
+         and "02-markets.md" in tampered.stderr or fail(tampered.stderr + tampered.stdout)),
+        ("a folder that's no project's, and a path that isn't there, exit 2",
+         lambda: plain.returncode == 2 and "neither a project's" in plain.stderr
+         and missing.returncode == 2 and "isn't there" in missing.stderr
+         or fail(plain.stderr + missing.stderr)),
+    ]
+
+
 CASES = [
     ("pack and extract", case_pack_and_extract),
     ("pack refusals", case_pack_refusals),
@@ -1633,6 +1780,7 @@ CASES = [
     ("files only", case_files_only),
     ("crate metadata", case_crate_metadata),
     ("unsafe archives", case_unsafe_archives),
+    ("compare", case_compare),
     ("Python alone", case_python_alone),
 ]
 

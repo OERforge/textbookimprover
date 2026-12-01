@@ -271,6 +271,8 @@ Packing a project writes the manifest, into the archive and as a copy at the top
 
 Beside the identifier, version, title, and license, a manifest records what an adaptation credits the book with, where the settings give it: the authors, adapters, editors, publisher, copyright line, DOI, address, and `based_on`. A manifest without them, as `util/write-manifest.py` wrote before, reads as before.
 
+A manifest packing writes gives, as `lineage`, the releases the project came from, nearest first, each by its identifier, version, title, day, and inputs digest, and whether the next was a revision of it, an adaptation, or a new work based on it ([Packing](archives.md#packing)). `compare-projects.py` reads it to say how two versions are related. A manifest without it reads as before, and one whose lineage isn't of its form isn't read.
+
 A manifest is read as data the project's sender wrote: one larger than 16 MB, that isn't a file or is a link, that uses a YAML anchor or alias or is nested too deep, that names a path outside the project's folder, not printable or not in NFC, or a file twice, or whose digests aren't those of its own list of files stops the run, saying why. A run never opens a path the manifest names: it hashes the files its own inventory lists and compares the two lists. A message names what the manifest records only made printable and cut short.
 
 ## A new version, or an adaptation

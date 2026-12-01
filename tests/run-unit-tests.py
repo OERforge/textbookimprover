@@ -3416,6 +3416,182 @@ def check_projectarchive():
     ]
 
 
+def check_compare_projects():
+    """lib/projectarchive.py's lineage and lib/compareprojects.py: the
+    lineage packing writes for a revision, an adaptation, the same release
+    again, and a first release with originals in based_on; a manifest's
+    lineage refused for a relation there isn't, a value that isn't
+    printable text, a digest that isn't one, an entry that names nothing,
+    and too many; how two releases are related; a sidecar's rows by their
+    key, several columns' for math-keep.csv and page-names.csv, a header
+    repeated partway and a mark at a line's start passed over, and rows
+    sharing a key compared together; a settings file's keys by dotted
+    name; and the report's cells guarded and cut short."""
+    import types
+    import compareprojects
+    import projectarchive
+
+    def made(identifier, version, inputs, lineage=None, title="A Book", based_on=None):
+        project = {"identifier": identifier, "version": version, "title": title,
+                   "published": "2026-01-01"}
+        if based_on is not None:
+            project["based_on"] = based_on
+        out = {"project": project, "digests": {"inputs": "sha256:" + inputs * 64}}
+        if lineage is not None:
+            out["lineage"] = lineage
+        return out
+    one = made("org.a", "1.0", "1")
+    two = made("org.a", "1.1", "2")
+    revised = projectarchive.lineage(one, two, "revision")
+    again = projectarchive.lineage(dict(two, lineage=revised), two, "release")
+    original = {"title": "A Book", "identifier": "org.a", "version": "1.1",
+                "inputs": "sha256:" + "2" * 64, "relation": "new-work",
+                "based_on": [{"title": "Older", "identifier": "org.z"}]}
+    adapted_now = made("org.b", "1.0", "3", based_on=[original])
+    adapted = projectarchive.lineage(dict(two, lineage=revised), adapted_now, "adaptation")
+    first = projectarchive.lineage(None, adapted_now, "none")
+
+    def problem(lineage):
+        return projectarchive._lineage_problem(lineage) or "read"
+    good = {"relation": "revision", "identifier": "org.a", "version": "1.0",
+            "inputs": "sha256:" + "1" * 64}
+    problems = [problem([dict(good, relation="fork")]), problem([dict(good, title="a\x1bb")]),
+                problem([dict(good, inputs="sha256:xyz")]),
+                problem([{"relation": "revision", "title": "Nothing"}]),
+                problem([good] * (projectarchive.MOST_LINEAGE + 1)), problem("revision"),
+                problem([dict(good, version=1.0)]), problem([good, dict(good, inputs="")])]
+
+    def side(label, manifest, lineage):
+        return types.SimpleNamespace(label=label, manifest=manifest, lineage=lineage)
+    three = made("org.a", "1.2", "4")
+    sides = {"one": side("one", one, []), "two": side("two", two, revised),
+             "b": side("b", adapted_now, adapted),
+             "three": side("three", three, projectarchive.lineage(one, three, "revision")),
+             "other": side("other", made("org.c", "1.0", "5"), []),
+             "same": side("same", made("org.a", "1.0", "6"), [])}
+    rel = compareprojects.relation
+    relations = [rel(sides["one"], sides["two"]), rel(sides["two"], sides["one"]),
+                 rel(sides["one"], sides["b"]), rel(sides["two"], sides["three"]),
+                 rel(sides["one"], sides["other"]), rel(sides["one"], sides["same"]),
+                 rel(sides["one"], side("one again", one, []))]
+
+    def rows(text, name="image-alt.csv"):
+        return compareprojects._sidecar_rows(text.encode("utf-8"), name)
+    alt = rows("﻿Image,Alt\na.png,Red\n﻿Image,Alt\nb.png,'=1+2\n\n")
+    math = rows("Kind,Page,Before\nequation,p1,x\nequation,p2,x\n", "math-keep.csv")
+    pages = rows("source,parents,heading,position,name\ns,,H,1,one\ns,,H,2,two\n",
+                 "page-names.csv")
+
+    def changes(old, new, name="image-alt.csv"):
+        entry = {"path": f"sidecars/book/{name}", "role": "sidecar", "part": "book"}
+        return compareprojects._sidecar_changes(entry, old.encode("utf-8"),
+                                                new.encode("utf-8"))
+    paired = changes("Image,Alt\na.png,Red\na.png,Blue\n", "Image,Alt\na.png,Red\n")
+    renamed = changes("Image,Alt\na.png,Red\n", "Image,Alt,Drafted by\na.png,Red,TI\n")
+    flat = compareprojects._flat({"project": {"title": "T", "parts": {"book": {"kind": "book"}}},
+                                  "targets": []})
+    long_cell = compareprojects._cell("x" * (compareprojects.LONGEST_CELL + 5))
+    moved = compareprojects._line_counts(b"a\nb\nc\n", b"c\na\nb\nd\nd\n")
+    halves_old = "".join(f"l{i}\n" for i in range(20000)).encode()
+    halves_new = ("".join(f"l{i}\n" for i in range(0, 20000, 2))
+                  + "".join(f"m{i}\n" for i in range(10000))).encode()
+    began = time.monotonic()
+    halves = compareprojects._line_counts(halves_old, halves_new)
+    took = time.monotonic() - began
+    work = scratch("compare-")
+    outside = os.path.join(work, "outside")
+    os.makedirs(outside)
+    with open(os.path.join(outside, "secret.md"), "w") as fh:
+        fh.write("secret\n")
+    os.makedirs(os.path.join(work, "project"))
+    os.symlink(outside, os.path.join(work, "project", "src"))
+    with open(os.path.join(work, "project", "own.md"), "w") as fh:
+        fh.write("own\n")
+    folder_side = types.SimpleNamespace(folder=os.path.join(work, "project"))
+    through_link = compareprojects._read(folder_side, {"path": "src/secret.md"})
+    own = compareprojects._read(folder_side, {"path": "own.md"})
+    sides_for_diff = [types.SimpleNamespace(
+        label=label, folder=os.path.join(work, label),
+        manifest={"files": [{"path": "long.md", "sha256": "0" * 64, "text": "0" * 64}]})
+        for label in ("old", "new")]
+    for number, side_ in enumerate(sides_for_diff):
+        os.makedirs(side_.folder)
+        with open(os.path.join(side_.folder, "long.md"), "w") as fh:
+            fh.write("".join(f"{number} {i}\n" for i in range(compareprojects.DIFF_LINES + 1)))
+    long_diff = compareprojects.diff(*sides_for_diff, "long.md")
+    kept_root = os.path.join(work, "kept")
+    os.makedirs(kept_root)
+    written = {"format": projectarchive.FORMAT, "book": ".",
+               "project": {"identifier": "org.a", "version": "1.1"},
+               "lineage": [dict(good, relation="fork")], "files": []}
+    written["digests"] = projectarchive.digests([])
+    projectarchive.write(kept_root, written)
+    try:
+        projectarchive.read(kept_root)
+        read_said = "read"
+    except projectarchive.Problem as error:
+        read_said = str(error)
+    return [
+        ("a revision's lineage names the release before, by its inputs digest",
+         lambda: revised == [{"relation": "revision", "identifier": "org.a", "version": "1.0",
+                              "title": "A Book", "published": "2026-01-01",
+                              "inputs": "sha256:" + "1" * 64}]),
+        ("the same release packed again keeps its lineage",
+         lambda: again == revised),
+        ("an adaptation names the release before as based_on says (a new work), then its "
+         "lineage, then based_on's originals not in it",
+         lambda: [e["relation"] for e in adapted] == ["new-work", "revision", "adaptation"]
+         and adapted[0]["identifier"] == "org.a" and adapted[2]["identifier"] == "org.z"),
+        ("a first release with originals in based_on: each, then its originals",
+         lambda: [(e["relation"], e["identifier"]) for e in first]
+         == [("new-work", "org.a"), ("adaptation", "org.z")]),
+        ("a lineage refused for a relation there isn't, text that isn't printable, a digest "
+         "that isn't one, an entry naming nothing, too many, and not a list",
+         lambda: ["relation isn't" in problems[0], "title isn't printable" in problems[1],
+                  "inputs isn't sha256" in problems[2], "neither an identifier" in problems[3],
+                  "at most" in problems[4], "at most" in problems[5],
+                  "version isn't printable" in problems[6], problems[7] == "read"]
+         == [True] * 8 or print(problems)),
+        ("relations: a revision, either way round; two steps; both from a third; neither; "
+         "the same name with other inputs; the same inputs",
+         lambda: [relations[0] == "two came from one: a revision of it.",
+                  relations[1] == "two came from one: a revision of it.",
+                  relations[2] == "b came from one: a revision, then a new work (2 steps).",
+                  relations[3] == "Both came from org.a version 1.0, by their lineage.",
+                  relations[4].startswith("Neither's lineage"),
+                  "one isn't the release it names" in relations[5],
+                  relations[6].startswith("They hold the same inputs, under the same")]
+         == [True] * 7 or print(relations)),
+        ("a sidecar's rows by their first column, a repeated header and a line's mark passed "
+         "over, a guarded cell read back",
+         lambda: alt is not None and list(alt[1]) == ["a.png", "b.png"]
+         and alt[1]["b.png"][0]["Alt"] == "=1+2"),
+        ("math-keep.csv's rows by three columns, page-names.csv's by four",
+         lambda: list(math[1]) == ["equation | p1 | x", "equation | p2 | x"]
+         and list(pages[1]) == ["s |  | H | 1", "s |  | H | 2"]),
+        ("rows sharing a key compared together, and a column added said, its rows changed",
+         lambda: [c.change for c in paired] == ["rows changed"]
+         and "2 row(s) with this key, now 1" in paired[0].note
+         and [c.change for c in renamed] == ["columns changed", "row changed"]
+         and renamed[1].field == "Drafted by" and renamed[1].after == "TI"),
+        ("a settings file's mappings by dotted name, a list a value",
+         lambda: dict(flat) == {"project.title": "T", "project.parts.book.kind": "book",
+                                "targets": []}),
+        ("a report's cell cut short",
+         lambda: len(long_cell) == compareprojects.LONGEST_CELL and long_cell.endswith("…")),
+        ("lines counted as one text has more of a line than the other, a moved line neither",
+         lambda: moved == (2, 0)),
+        ("20,000 lines, every other kept, counted in under a second",
+         lambda: halves == (10000, 10000) and took < 1 or print(halves, took)),
+        ("a file whose folder leads out of a project's folder isn't read; one inside is",
+         lambda: through_link is None and own == b"own\n"),
+        ("--diff refuses a file longer than it lines up quickly",
+         lambda: long_diff is None),
+        ("a manifest whose lineage isn't of its form isn't read",
+         lambda: "lineage entry 1's relation" in read_said or print(read_said)),
+    ]
+
+
 def check_audience():
     """lib/bookcontents.py: an audience in contents, one name or a list,
     kept in AUDIENCES' order; a group's handed to its pages, a page's own
@@ -17881,6 +18057,8 @@ GROUPS = [
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
     ("lib/projectarchive.py, a project's manifest and the identity check",
      check_projectarchive),
+    ("lib/compareprojects.py, what differs between two versions of a project",
+     check_compare_projects),
     ("lib/bookcontents.py, a page's or group's audience", check_audience),
     ("lib/bookcontents.py, a numbered group's opening page", check_opening_page),
     ("lib/bookcontents.py, an edition for an audience", check_edition),

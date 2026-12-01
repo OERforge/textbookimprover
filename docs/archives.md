@@ -1,6 +1,6 @@
 # Project archives
 
-A project archive is a whole project in one file: its settings, each part's sources and sidecars, the files its settings name, its parts of files, and the files `project.include` names, with a manifest of them and a description that libraries and repositories can read. `bin/pack-project.py` makes one, and `bin/unpack-project.py` checks one and makes a working folder of it again. Both need Python and PyYAML alone, so they run on a machine with no Pandoc or TeX.
+A project archive is a whole project in one file: its settings, each part's sources and sidecars, the files its settings name, its parts of files, and the files `project.include` names, with a manifest of them and a description that libraries and repositories can read. `bin/pack-project.py` makes one, `bin/unpack-project.py` checks one and makes a working folder of it again, and `bin/compare-projects.py` says what differs between two. Each needs Python and PyYAML alone, so they run on a machine with no Pandoc or TeX.
 
 An archive is a [BagIt](https://www.rfc-editor.org/rfc/rfc8493) bag, zipped, whose `data/` folder holds an [RO-Crate](https://w3id.org/ro/crate/1.3): the standards libraries and repositories use to check and describe what they receive. Its extension is `.tiproj`; a file holding one is one whatever it's named.
 
@@ -33,6 +33,8 @@ This writes `econ/output/archives/econ-1.2.tiproj`, named after the project's fo
 **`project.include`** names files that travel with the project and that no run reads: a README, a `LICENSE.txt`, a `CITATION.cff`, notes for adapters. Each entry is a path from the project's top, to a file or to a folder whose files it means, or a pattern (`notes/*.txt`, `**/*.cff`: `*`, `?`, and `[...]` within a name, `**` for any folders). Nothing in `output/` or `originals/` is reached, and no name a run passes over. The manifest lists each with the role `extra`, outside the inputs digest, so correcting one changes no release. A path that isn't there stops packing; a pattern that matches nothing doesn't.
 
 **The release's day,** `project.published` where it's set, else the day the version was first packed, which the manifest at the top keeps for the next packing (`SOURCE_DATE_EPOCH`'s day, where that's set, in place of today), dates the crate, `bag-info.txt`'s `Bagging-Date`, and every member of the zip at midnight UTC. So the same release packed again, on any day, is the same bytes.
+
+**The releases it came from.** The manifest an archive holds gives, as `lineage`, the releases before it, nearest first: each one's identifier, version, title, day, and inputs digest, and how the next came from it, `revision` (a version raised under the same identifier) or `adaptation` or `new-work` (as `project.based_on` says of an original). Packing takes it from the manifest at the project's top, which names the release packed or extracted before, and adds the originals `based_on` names that aren't in it already. It changes no digest, and an archive packed before it was written has none. [Comparing two versions](#comparing-two-versions) reads it.
 
 ## The build record in an archive
 
@@ -116,10 +118,30 @@ It then says how the software differs from what the record names (TextbookImprov
 
 An archive with outputs holds the outputs themselves, not only their hashes, so a replication of one sets them aside while it builds and then leaves the archive's copy and the rebuilt copy of each output that differs, or wasn't built again, in a folder of their own: `<archive>-differences/` in the current folder, or the one `--differences` names, with `archived/` and `rebuilt/` in it, each at the output's path below `output/`. `util/compare-output.py` says how two pages differ by what carries meaning rather than byte for byte. A folder of that name that's there already stops the replication before anything is built. Where the software differs from the record's, the colophon, which names it, differs too: a page that's the colophon's, and an EPUB whose only differing members are the colophon's page, are named as differing only there, and don't count as differing, so what differs besides is what the new software changed. A PDF and a Word file hold the colophon among their other pages, so they aren't set aside. This is the way to try a new release of Pandoc or TextbookImprover against an old archive.
 
+## Comparing two versions
+
+    python3 bin/compare-projects.py econ-1.2.tiproj econ-1.3.tiproj
+    python3 bin/compare-projects.py econ-1.2.tiproj ~/books/econ            # an archive and a folder
+    python3 bin/compare-projects.py --report changes.csv econ-1.2.tiproj econ-1.3.tiproj
+    python3 bin/compare-projects.py --diff src/book/ch1.md econ-1.2.tiproj econ-1.3.tiproj
+
+says what differs between two versions of a project: two archives, an archive and a project's folder, or two folders. It first names the release each holds and how the two are related, by their lineage: one came from the other (a revision of it, an adaptation of it, or several steps, each named), both came from a third release, or neither lineage says. A folder is seen as packing would see it, its manifest made as it is now and its lineage from the manifest at its top, so a folder changed since it was packed or extracted is said to be, and only what TextbookImprover reads of it counts: a stray file or `output/` isn't compared.
+
+Then each file that differs, by its path, among the inputs, the parts of files, the files `project.include` names, and an archive's outputs, with its role and part: added, removed, or changed. A file read as text is compared by its text, so one whose line ends or byte-order mark alone changed is said to differ only so. Inside a changed file:
+
+- **A sidecar,** row by row, each row known by its key: the first column (an image's path, a table's key, a link's address), or the first three in `math-keep.csv` and the first four in `page-names.csv`. A row added, removed, or changed, and a changed row's columns, each with its value before and after; rows that share a key are compared together. A header row repeated partway, as appending a report leaves one, isn't a row.
+- **A settings file,** key by key, a mapping's keys as dotted names (`project.title`, `html.css`), and a list, `contents` among them, as one value.
+- **Other text,** by how many lines were added and removed, a line counted as added where the new text has it more often than the old, so a line moved counts as neither; `--diff` and the file's path shows the lines, as `diff -u` would, for a file of up to 5,000 lines, since lining up longer ones can take minutes.
+- **Anything else,** by its size and hash. So is a file an archive records and doesn't hold, an upstream file packed without `--with-upstream`.
+
+Two archives' build records and outlines are compared by their hashes, an archive with outputs' outputs as files. `--report` writes every difference to a CSV, a row each, with its path, role, part, what changed, the row's key or the setting's name, the column, and the value before and after, each cell a spreadsheet would take for a formula written with an apostrophe before it ([Sidecars](sidecars.md#sidecar-files)). It exits 0 when nothing differs, 1 when something does, and 2 when one side can't be compared.
+
+Either side may be someone else's. An archive is unpacked and checked as `unpack-project.py --check` checks it, and one that isn't valid is refused, naming what's wrong, with nothing compared; nothing in it is run, and nothing it names is opened but the files it holds. A settings file is read as the manifest is, with no YAML anchor or alias, and one that can't be is compared by its lines. A file over 8 MB and a sidecar of more than 200,000 rows are compared by their hashes alone. What reaches your terminal has its control characters written as escapes; the report holds each value as it is, cut at 2,000 characters.
+
 ## Not built yet
 
 - An archive that lists files by address without holding them (`fetch.txt`), and fetching them.
 - `convert.py` given an archive's path in place of a folder.
-- Comparing and merging two archives.
+- Merging two versions of a project, which comparing them is the first part of.
 - A part's upstream file packed in place of the part's folder where the folder is what the file unpacks to.
 - A signature over the bag.

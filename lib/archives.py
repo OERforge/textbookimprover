@@ -431,8 +431,12 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         raise Stop("The project's files can't all be packed:\n  " + "\n  ".join(problems)
                    + "\nRename them, and the settings that name them. Nothing was packed.")
     day = release_day(project, kept, environ)
-    archived = collections.OrderedDict(now)
-    archived["project"] = collections.OrderedDict(now["project"], published=day)
+    archived = collections.OrderedDict()
+    for key, value in now.items():
+        archived[key] = value
+        if key == "project":
+            archived["project"] = collections.OrderedDict(value, published=day)
+            archived["lineage"] = projectarchive.lineage(kept, now, said.state)
     archived["files"] = kept_files
     archived["digests"] = projectarchive.digests(kept_files)
     os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -495,8 +499,8 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         os.remove(target)
         raise Stop(f"{_listed(changed)} changed while it was being packed. Pack again once "
                    "nothing is writing to the project. Nothing was packed.")
-    top = collections.OrderedDict(now)
-    top["project"] = archived["project"]
+    top = collections.OrderedDict(archived)
+    top["files"], top["digests"] = now["files"], now["digests"]
     projectarchive.write(root, top)
     if restricted_notes and include_restricted:
         notes.append("Packed with --include-restricted, so it holds what isn't openly licensed: "
