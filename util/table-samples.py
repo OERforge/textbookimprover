@@ -52,6 +52,7 @@ import xml.etree.ElementTree as ET
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import projectpaths  # noqa: E402
 import tablecensus as tc  # noqa: E402
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -847,6 +848,8 @@ def build(picked, path, sources, compat="15", modes=None):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(
         description="Collect one real example of each table shape into a "
                     "single Word document.")

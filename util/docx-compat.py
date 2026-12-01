@@ -50,6 +50,9 @@ import sys
 import tempfile
 import zipfile
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import projectpaths  # noqa: E402
+
 SETTINGS_PART = "word/settings.xml"
 SETTINGS_TYPE = ("application/vnd.openxmlformats-officedocument."
                  "wordprocessingml.settings+xml")
@@ -209,6 +212,8 @@ def set_mode(path, mode, output=None):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(
         description="Read or set the Word compatibility mode of a .docx.")
     ap.add_argument("files", nargs="+")

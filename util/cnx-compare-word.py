@@ -50,6 +50,9 @@ from collections import Counter
 
 from lxml import etree, html as lxml_html
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import projectpaths  # noqa: E402
+
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 SKIP_STYLES = {"Title", "Author"}
@@ -198,6 +201,8 @@ def unmatched(ours, theirs):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("pages", help="the directory unpack-cnx.py wrote")
     parser.add_argument("word", help="a directory of OpenStax's Word files")

@@ -57,6 +57,7 @@ import urllib.request
 from urllib.parse import quote, unquote
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import projectpaths  # noqa: E402
 import sidecars  # noqa: E402
 
 DOI_URL = re.compile(r"^(?:https?://)?(?:dx\.)?doi\.org/(10\.\S+)$", re.I)
@@ -99,6 +100,8 @@ def lookup(service, doi, wait, retries, timeout):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(
         description="Fill in shortDOIs for the DOIs in a bare-links sidecar.")
     ap.add_argument("sidecar", nargs="?", default="bare-links.csv",

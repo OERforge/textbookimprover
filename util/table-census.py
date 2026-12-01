@@ -62,6 +62,7 @@ from collections import Counter
 # than installed, so the project stays clone-and-run.
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import projectpaths  # noqa: E402
 from tablecensus import (q, all_tables, classify,  # noqa: E402
                          guess_table, nearby_label, book_files)
 import sidecars  # noqa: E402
@@ -146,7 +147,10 @@ def census(items, verbose=False):
                   file=sys.stderr)
 
 
-if __name__ == "__main__":
+def main():
+    # Every message shows a control character as its escape (projectpaths.shown);
+    # standard output is the CSV, whose lines end in a carriage return too.
+    projectpaths.name_from_project()
     if any(a in ("-h", "--help") for a in sys.argv[1:]):
         print(__doc__)
         sys.exit(0)
@@ -155,3 +159,7 @@ if __name__ == "__main__":
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     census(book_files(args), verbose="--verbose" in sys.argv)
+
+
+if __name__ == "__main__":
+    main()

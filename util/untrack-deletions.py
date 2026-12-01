@@ -42,10 +42,13 @@ import sys
 import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import projectpaths  # noqa: E402
 from wordrepairs import strike_run, strike_deletions as convert  # noqa: E402,F401
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser()
     parser.add_argument("docx")
     # Not required with --check: naming an output file that will never be

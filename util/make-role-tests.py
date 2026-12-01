@@ -55,8 +55,12 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import argparse
 import os
+import sys
 import zipfile
 from xml.sax.saxutils import escape
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import projectpaths  # noqa: E402
 
 IDENTIFIER = "cc-role-test"
 TITLE = "Role Test"
@@ -228,6 +232,8 @@ def build(out_dir, name, dot):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Build two cartridges for a test of what an LMS does with a "
                     "resource's roles.")

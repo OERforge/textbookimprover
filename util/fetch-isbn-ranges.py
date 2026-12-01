@@ -41,10 +41,13 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import projectpaths  # noqa: E402
 import isbnranges  # noqa: E402
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Fetch the International ISBN Agency's range message into the cache "
                     "convert.py checks a hyphenated ISBN against.")

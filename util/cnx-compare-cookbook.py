@@ -55,6 +55,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import projectpaths  # noqa: E402
 
 from cnx import compare as C  # noqa: E402
 from cnx.bake import bake  # noqa: E402
@@ -125,6 +126,8 @@ def compare(cookbook, sample, show=0):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Compare unpack-cnx.py's baking with cookbook's, on "
                     "cookbook's sample books.")

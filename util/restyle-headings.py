@@ -68,6 +68,7 @@ import sys
 import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import projectpaths  # noqa: E402
 from wordrepairs import (PARTS, PARA, PSTYLE, TEXT, TOC_SWITCH, STYLE_OPEN,  # noqa: E402,F401
                          STYLE_ATTR, STYLE_NAME, HEADING_ID, paragraph_styles,
                          count_styles, toc_mapping, map_from_levels, promote_map,
@@ -90,6 +91,8 @@ def read(path):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Report or rewrite the heading styles of a .docx.")
     parser.add_argument("file")

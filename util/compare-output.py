@@ -80,6 +80,9 @@ from collections import Counter, OrderedDict
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import projectpaths  # noqa: E402
+
 HTML_SUFFIXES = (".html", ".htm", ".xhtml")
 
 # src values that name something other than a file in this run. Kept in
@@ -901,6 +904,8 @@ def _report_csvs(before, after, args):
 # --------------------------------------------------------------------------
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Compare two conversion runs semantically.")
     parser.add_argument("baseline",

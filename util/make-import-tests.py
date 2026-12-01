@@ -51,7 +51,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import argparse
 import os
+import sys
 import zipfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import projectpaths  # noqa: E402
 
 IDENTIFIER = "cc-import-test"
 TITLE = "Test Book"
@@ -200,6 +204,8 @@ def build(out_dir, name, marker, wrapped, prefix, note):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Build three cartridges for an LMS re-import test.")
     parser.add_argument("-o", "--out-dir", default=".",

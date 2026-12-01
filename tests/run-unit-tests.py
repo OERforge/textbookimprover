@@ -9815,14 +9815,12 @@ def check_not_a_project():
     ]
 
 
-# The tools in util/ that read a project's or a book's files, and so show
-# what they print of them as messages do.
-MESSAGES_SHOWN_UTIL = ("check-inputs.py", "import-files.py", "manifest-to-yaml.py",
-                       "migrate-config.py", "move-to-src.py", "remediate.py",
-                       "round-trip-decks.py", "swap-in-pptx.py", "write-manifest.py")
 # The programs whose standard output is the files they wrote, a line each,
 # which the run that started them reads.
 PATHS_ON_STDOUT = ("build-epub.py", "build-pdf.py", "split-pages.py")
+# And those whose standard output is a CSV, whose lines end in a carriage
+# return and a line feed, which shown would write as "\x0d" and a line feed.
+CSV_ON_STDOUT = ("table-census.py",)
 
 
 def check_named_from_project():
@@ -9889,24 +9887,22 @@ def check_named_from_project():
                  "split-pages.py"):
         with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
             users[name] = "projectpaths.name_from_project(" in fh.read()
-    # Every program in bin/, and each tool in util/ that reads a project's
-    # files, asks for it first thing, before any message: on standard
-    # output too, but where that's the files it wrote, which a run reads.
+    # Every program in bin/ and util/ asks for it first thing, before any
+    # message: on standard output too, but where that's the files it wrote,
+    # which a run reads. A tool in util/ reads a person's files, a book's,
+    # or what it fetched, and prints of them.
     first = {}
-    for folder, names in (("bin", sorted(os.listdir(os.path.join(ROOT, "bin")))),
-                          ("util", MESSAGES_SHOWN_UTIL)):
-        for name in names:
+    for folder in ("bin", "util"):
+        for name in sorted(os.listdir(os.path.join(ROOT, folder))):
             if not name.endswith(".py"):
-                continue
-            if not os.path.isfile(os.path.join(ROOT, folder, name)):
-                first[folder + "/" + name] = False       # renamed or gone
                 continue
             with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
                 text = fh.read()
             if '__name__ == "__main__"' not in text:
                 continue
             main = re.search(r"^def main\([^)]*\):\n((?:    [^\n]*\n){1,7})", text, re.M)
-            asked = "projectpaths.name_from_project()" if name in PATHS_ON_STDOUT \
+            asked = "projectpaths.name_from_project()" \
+                if name in PATHS_ON_STDOUT + CSV_ON_STDOUT \
                 else "projectpaths.name_from_project(stdout=True)"
             first[folder + "/" + name] = bool(main) and asked in main.group(1)
     # A bidirectional embedding, override, or isolate in a file of the
@@ -9969,10 +9965,10 @@ def check_named_from_project():
          "may read keeps its bytes",
          lambda: plain.stderr == "plain says: \\x1b[7m\n"
          and plain.stdout == "plain: \x1b[7m\n"),
-        ("every program in bin/, and each tool in util/ that reads a project's files, asks "
-         "for it before anything else, for standard output too but in split-pages.py, "
-         "build-epub.py, and build-pdf.py, whose standard output is the files they wrote",
-         lambda: len(first) >= 27 and all(first.values())
+        ("every program in bin/ and util/ asks for it before anything else, for standard "
+         "output too but in split-pages.py, build-epub.py, and build-pdf.py, whose standard "
+         "output is the files they wrote, and table-census.py, whose standard output is a CSV",
+         lambda: len(first) >= 45 and all(first.values())
          or fail(str(sorted(name for name, ok in first.items() if not ok)))),
     ]
 

@@ -24,6 +24,9 @@ import sys
 import zipfile
 from collections import Counter
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import projectpaths  # noqa: E402
+
 
 def slim(data):
     """The .docx in data with word/document.xml alone, or None."""
@@ -38,6 +41,8 @@ def slim(data):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     if len(sys.argv) not in (2, 3) or sys.argv[1] in ("-h", "--help"):
         print(__doc__)
         return 2
