@@ -9756,6 +9756,13 @@ def main():
                                     decks_only=bool(decks or others) and not book_here,
                                     pptx_decks=bool(decks or (others and not markdown_here)),
                                     markdown_decks=bool(markdown_here))
+    # LuaLaTeX can't date a PDF by a moment past 2038 (latexbuild.late_moment).
+    import latexbuild
+    late = latexbuild.late_moment(MOMENT[0]) \
+        if any(target.format == "pdf" for target in targets) else None
+    if late:
+        say(f"WARNING: {late}.")
+        os.environ[latexbuild.DATE_SAID] = "1"
     # An audience that isn't one stops the run before anything is built:
     # a page meant for instructors alone would otherwise go to learners.
     from bookcontents import audience_problems

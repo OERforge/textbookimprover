@@ -839,6 +839,56 @@ def case_one_moment(work):
     ]
 
 
+def case_late_moment(work):
+    """A SOURCE_DATE_EPOCH that names no moment stops a run before anything
+    is converted; one past 2147483647, the last LuaLaTeX dates a PDF by,
+    builds, and a run with a PDF target says so once, its build-pdf.py
+    not again, where a run without one doesn't."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(moment):
+        env = dict(os.environ, SOURCE_DATE_EPOCH=moment)
+        env.pop("TEXTBOOKIMPROVER_RUN_EPOCH", None)
+        env.pop("TEXTBOOKIMPROVER_PDF_DATE_SAID", None)
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
+
+    write("project.yaml", "project:\n  identifier: org.example.late\n  title: Late\n"
+          "  contents:\n    - one\n")
+    write("conversion.yaml", "targets:\n  web:\n    format: html\n")
+    write("src/book/one.md", "# One\n\nA page.\n")
+    stopped = build("100000000000")
+    after_stop = os.path.isdir(os.path.join(work, "output", "web"))
+    plain = build("99999999999")
+    write("conversion.yaml", "targets:\n  web:\n    format: html\n  print:\n    format: pdf\n")
+    late = build("2147483648")
+    said = (late.stdout + late.stderr).count("the last moment LuaLaTeX dates a PDF by")
+    return [
+        ("a moment past 99999999999 stops the run, saying so, with nothing converted",
+         lambda: stopped.returncode != 0 and "SOURCE_DATE_EPOCH is '100000000000', which "
+         "names no moment" in stopped.stderr and "Nothing was converted." in stopped.stderr
+         and not after_stop or fail(stopped.stderr[-600:])),
+        ("99999999999 builds a book with no PDF target, and nothing is said of LuaLaTeX",
+         lambda: plain.returncode == 0 and "LuaLaTeX dates" not in plain.stdout + plain.stderr
+         or fail(plain.stderr[-600:])),
+        ("one past 2147483647 builds the PDF, and the run says once that LuaLaTeX can't "
+         "date it by that moment",
+         lambda: late.returncode == 0 and said == 1
+         and os.path.isfile(os.path.join(work, "output", "print", "org.example.late.pdf"))
+         or fail(repr(said) + " " + late.stderr[-800:]
+                 + repr(sorted(os.listdir(os.path.join(work, "output")))
+                        if os.path.isdir(os.path.join(work, "output")) else []))),
+    ]
+
+
 def case_build_record(work):
     """A run writes output/ti-build.yaml when it ends: every value a
     string; the moment, the command, the project, this copy, each stamp,
@@ -16475,6 +16525,7 @@ CASES = [
     ("a target's archive and a cartridge the same bytes when built again",
      case_archive_dates),
     ("one moment for a run's programs, and a second run building nothing", case_one_moment),
+    ("a moment that names none, and one LuaLaTeX can't date a PDF by", case_late_moment),
     ("the build record, of what a run built and with what", case_build_record),
     ("the build record, of what LaTeX built a PDF with", case_build_record_latex),
     ("the build record, of how a package's pages were placed", case_build_record_packages),

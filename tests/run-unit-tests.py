@@ -3145,6 +3145,9 @@ def check_tiversion():
            for value in ("253402300800", "100000000000", "soon", "-5", " 1700000000", "+5",
                          "1_700_000_000", "\u0661\u0667", "1700000000\n")}
     last = {"SOURCE_DATE_EPOCH": str(tiversion.MOST_EPOCH)}
+    import latexbuild
+    late_at, late_none = latexbuild.late_moment(2147483647), latexbuild.late_moment(None)
+    late_past = latexbuild.late_moment(2147483648)
     return [
         ("the person's SOURCE_DATE_EPOCH is the run's moment, untouched",
          lambda: given_moment == (1763251201, "SOURCE_DATE_EPOCH")
@@ -3165,6 +3168,11 @@ def check_tiversion():
          and tiversion.epoch({"SOURCE_DATE_EPOCH": ""}) is None and tiversion.epoch({}) is None
          and time.gmtime(tiversion.MOST_EPOCH).tm_year == 5138
          or fail(repr(odd))),
+        ("a moment past 2147483647, the last LuaLaTeX dates a PDF by, is warned of, and one "
+         "at it, or none, isn't",
+         lambda: late_at is None and late_none is None and late_past is not None
+         and "past 2147483647 (2038-01-19 03:14:07 UTC)" in late_past
+         or fail(repr((late_at, late_none, late_past)))),
         ("a stamp is given the person's moment, and none where the run set its own",
          lambda: tiversion.given_epoch(given) == "1763251201"
          and tiversion.given_epoch(unset) == "" and tiversion.given_epoch({}) == ""

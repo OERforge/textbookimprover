@@ -30,6 +30,29 @@ import pandocrun
 import projectpaths
 
 ENGINE = "lualatex"
+# The last moment LuaLaTeX dates a PDF by, 2038-01-19 03:14:07 UTC: LuaTeX
+# keeps SOURCE_DATE_EPOCH in a signed 32-bit int. Measured with LuaTeX
+# 1.24.0: up to here a PDF's dates follow it; from 2147483648 to 4294967295
+# they're the time it's built, and past that a moment wrapped around to an
+# earlier year (99999999999 gives 2008-07-11).
+LATEST_PDF_DATE = 2147483647
+# Set where a run has warned of that, so the build-pdf.py it starts doesn't
+# warn again; passed into the sandbox with the run's other TEXTBOOKIMPROVER_
+# variables.
+DATE_SAID = "TEXTBOOKIMPROVER_PDF_DATE_SAID"
+
+
+def late_moment(seconds):
+    """A warning's words where seconds, the moment a build is dated by, is
+    past the last LuaLaTeX dates a PDF by (LATEST_PDF_DATE); None where it
+    isn't, or where there's none."""
+    if seconds is None or seconds <= LATEST_PDF_DATE:
+        return None
+    return (f"SOURCE_DATE_EPOCH is {seconds}, past {LATEST_PDF_DATE} (2038-01-19 03:14:07 "
+            "UTC), the last moment LuaLaTeX dates a PDF by: a PDF it builds is dated by the "
+            "time it's built, or by an earlier moment its count wraps around to, so it won't "
+            "come out the same in another build. The other outputs are dated by "
+            "SOURCE_DATE_EPOCH")
 # The oldest LaTeX release a tagged build is taken to. The tagging project
 # describes 2025-11-01 as usable in production for documents that keep to
 # packages supporting it, but measured with the suites (TeX Live 2025's

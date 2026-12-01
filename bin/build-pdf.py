@@ -2704,6 +2704,11 @@ def main():
     # A SOURCE_DATE_EPOCH that names no moment stops it here, before anything
     # is written (tiversion.epoch).
     tiversion.epoch()
+    # Run by hand, it says itself that LuaLaTeX can't date the PDF by a moment
+    # past 2038; a run that starts it has said so (latexbuild.late_moment).
+    late = latexbuild.late_moment(tiversion.epoch())
+    if late and not os.environ.get(latexbuild.DATE_SAID):
+        print(f"WARNING: {late}.", file=sys.stderr)
     parser = argparse.ArgumentParser(
         description="Assemble the filtered intermediates into a tagged PDF.")
     parser.add_argument("-d", "--dir", default=".",
