@@ -1,0 +1,1342 @@
+"""
+importpages -- chosen pages of another book taken into a part of this
+project, for bin/import-pages.py: a remix made an ordinary book of one
+folder.
+
+The other book is a project archive or a project's folder, someone
+else's. An archive is checked and extracted as unpack-project.py extracts
+one (a thin one completed only by the fetch step), into a folder of its
+own that's removed after; a folder is refused where one of its own
+folders is a link, as a run refuses it. Only a book's content is taken
+from it: the chosen pages, their variants, the files they name inside the
+part they're read from, and the files those files name (a stylesheet's
+pictures, an SVG's), never its settings, templates, filters, fonts, or
+sidecars as files, and no name beginning with a dot.
+
+Every page imported is named with the prefix (ch03 is P-ch03, its
+variant ch03.instructors P-ch03.instructors), and every file under a
+folder P/ at its own path (media/fig1.png is P/media/fig1.png), so
+nothing lands beside the project's own files. Each reference in an
+imported page is rewritten as it's copied: to its file's new place, to
+another imported page's new name, and a link to a page not imported is
+made its words. A file's own references aren't rewritten, since the
+files move together; one that leads to a page or out of the part refuses
+the import of that file. A page is read with Pandoc before and after,
+and the page as read after must be the page as read before with exactly
+those references changed: anything else, a reference left as it was or
+text changed that wasn't one, refuses the page. Markdown, HTML, and Word
+pages are imported; a LaTeX or an AsciiDoc page, whose \\input and
+include:: make it several files, is refused.
+
+The sidecars' rows for the imported pages come too, keyed for their new
+names (image-alt.csv by the picture's new path, table-captions.csv by the
+page's new name and the label, so that a "Table 2.1" row can't describe
+the project's own Table 2.1), each appended where the project's sidecar
+has no row of its key, and one that has reported. Settings are never
+changed: project-imported.yaml beside project.yaml proposes the book in
+based_on, the pages as a group at the end of contents where contents is
+declared, and their license where it isn't the project's. The plan is
+made whole before anything is written, and nothing is written where any
+of it is refused.
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import collections
+import copy
+import fnmatch
+import html
+import io
+import json
+import os
+import posixpath
+import re
+import shutil
+import subprocess
+import urllib.parse
+import zipfile
+
+import activecontent
+import archives
+import bags
+import compareprojects
+import licenses
+import lineage
+import oerconfig
+import pandocrun
+import people
+import projectarchive
+import projectpaths
+import proposal
+import renaming
+import sidecars
+import yamlsplice
+from projectpaths import Refused
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+MARKDOWN_READER = os.path.join(ROOT, "bin", "markdown-reader.lua")
+# How each kind of page is read, as a run reads it.
+READERS = {".md": MARKDOWN_READER, ".html": "html+raw_html", ".docx": "docx"}
+REFUSED_KINDS = {".tex": "a LaTeX source", ".adoc": "an AsciiDoc source",
+                 ".asciidoc": "an AsciiDoc source"}
+SOURCE_EXTENSIONS = tuple(READERS) + tuple(REFUSED_KINDS)
+REPOSITORY_FILES = ("readme.md", "license.md", "contributing.md", "changelog.md",
+                    "code_of_conduct.md", "security.md")
+# Files whose own references are followed, for the files they name.
+REFERRERS = (".css", ".svg", ".html", ".htm", ".xhtml")
+SIDECARS = ("image-alt.csv", "table-captions.csv", "table-headers.csv", "languages.csv",
+            "page-names.csv", "math-keep.csv", "bare-links.csv")
+PREFIX = re.compile(r"[a-z](?:[a-z0-9]|-(?=[a-z0-9]))*\Z")
+LONGEST_PREFIX = 40
+PANDOC_SECONDS = 300
+# A Word page's zip, held to the limits a bag's members are (lib/bags.py).
+DOCX_MOST = 1 << 30
+REPORT = "import-pages.csv"
+REPORT_COLUMNS = ("page", "what", "before", "after", "note")
+PROPOSAL = "project-imported.yaml"
+SCHEME = re.compile(r"^[a-zA-Z][\w+.-]*:")
+# Raw LaTeX that reads a file: never rewritten, so the page is refused.
+LATEX_READS = re.compile(r"\\(?:input|include|includegraphics|includepdf|lstinputlisting|"
+                         r"verbatiminput|import|subimport|InputIfFileExists|addbibresource|"
+                         r"bibliography)\b")
+# Front matter that names a file a run or Pandoc reads.
+FILE_KEYS = ("bibliography", "csl", "css", "cover-image", "epub-cover-image",
+             "include-in-header", "include-before-body", "include-after-body",
+             "reference-doc", "template", "citation-abbreviations")
+NAMING_KEYS = ("src", "href", "data", "poster")
+REMOVE = object()
+
+
+class Stop(Exception):
+    """The import can't go on; the message says why."""
+
+
+def prefix_problem(prefix):
+    """Why prefix can't name imported pages, or None."""
+    if not isinstance(prefix, str) or not PREFIX.match(prefix) \
+            or len(prefix) > LONGEST_PREFIX:
+        return (f"--prefix {projectpaths.shown(prefix)} isn't a prefix: a lowercase letter, then "
+                f"lowercase letters and digits, single hyphens between them, {LONGEST_PREFIX} "
+                "characters at most (econ, soc-3e)")
+    return None
+
+
+# ---------------------------------------------------------------------------
+# The other book
+# ---------------------------------------------------------------------------
+
+class Source:
+    """The other book, opened: top its folder (extracted, for an
+    archive), kept its manifest or None, project its settings, label how
+    a message names it. close() removes what was extracted."""
+
+    def __init__(self, top, kept, project, label, work=None):
+        self.top, self.kept, self.project, self.label, self.work = \
+            top, kept, project, label, work
+
+    def close(self):
+        if self.work:
+            shutil.rmtree(self.work, ignore_errors=True)
+            self.work = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def open_source(path, fetch=None):
+    """The book at path, an archive or a project's folder, opened as the
+    module's description has it. fetch(data, manifest), as
+    archives.extract takes it, completes a thin archive. Raises Stop."""
+    label = projectpaths.shown(path)
+    if os.path.isdir(path):
+        top = os.path.abspath(path)
+        if not projectpaths.is_tree(top):
+            raise Stop(f"{label} isn't a project laid out with a folder for each part under "
+                       "src/.")
+        why = projectpaths.refused_link(top)
+        if not why:
+            try:
+                parts = sorted(e.name for e in os.scandir(os.path.join(top, "src")))
+            except OSError:
+                parts = []
+            why = projectpaths.refused_link(top, parts)
+        if why:
+            raise Stop(f"{label}: {why}. Nothing was imported.")
+        try:
+            kept = projectarchive.read(top)
+        except projectarchive.Problem as error:
+            raise Stop(f"{label}'s {projectarchive.NAME} can't be read: {error}")
+        return Source(top, kept, _settings(top, label), label)
+    if not os.path.isfile(path):
+        raise Stop(f"{label} isn't there.")
+    work = projectpaths.mkdtemp(prefix="importing-")
+    try:
+        try:
+            checked, top = archives.extract(path, os.path.join(work, "book"), fetch=fetch,
+                                            outputs=False)
+        except archives.Stop as error:
+            raise Stop(f"{label}: {error}".replace("Nothing was extracted.",
+                                                   "Nothing was imported."))
+        if checked.kind != "project":
+            raise Stop(f"{label} isn't a project archive, so it has no pages to import.")
+        return Source(top, checked.manifest, _settings(top, label), label, work)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+
+
+def _settings(top, label):
+    try:
+        return projectarchive.settings(top)
+    except oerconfig.ConfigError as error:
+        raise Stop(f"{label}'s settings can't be read: {error}")
+
+
+def part_kind(project, part):
+    parts = project.get("parts") if isinstance(project, dict) else None
+    block = parts.get(part) if isinstance(parts, dict) else None
+    return str((block or {}).get("kind") or "book") if isinstance(block, dict) else "book"
+
+
+def passthrough(project):
+    value = str(project.get("passthrough", "_pt") or "").strip("/") \
+        if isinstance(project, dict) else "_pt"
+    return value if value and projectarchive._safe_path(value) and "/" not in value else ""
+
+
+def _plain_file(full):
+    return os.path.isfile(full) and not os.path.islink(full)
+
+
+class Pages:
+    """A part's pages: pages {stem: path from the part's folder}, the
+    pass-through folder's among them ("_pt/about.html"); variants {stem:
+    [path]} (ch03.instructors.md for ch03)."""
+
+    def __init__(self, folder, pt):
+        self.folder, self.pt = folder, pt
+        self.pages, self.variants = collections.OrderedDict(), collections.defaultdict(list)
+        top = []
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            names = []
+        for name in names:
+            if name.startswith(".") or name.lower() in REPOSITORY_FILES \
+                    or not name.lower().endswith(SOURCE_EXTENSIONS) \
+                    or not _plain_file(os.path.join(folder, name)):
+                continue
+            top.append(name)
+        stems = {os.path.splitext(n)[0] for n in top}
+        for name in top:
+            stem = os.path.splitext(name)[0]
+            first = stem.split(".", 1)[0]
+            if "." in stem and first in stems and first != stem:
+                self.variants[first].append(name)
+            else:
+                self.pages[stem] = name
+        if pt and os.path.isdir(os.path.join(folder, pt)) \
+                and not os.path.islink(os.path.join(folder, pt)):
+            for name in sorted(os.listdir(os.path.join(folder, pt))):
+                if name.startswith(".") or not name.lower().endswith((".html", ".md")) \
+                        or not _plain_file(os.path.join(folder, pt, name)):
+                    continue
+                stem = os.path.splitext(name)[0]
+                self.pages.setdefault(stem, f"{pt}/{name}")
+
+    def choose(self, names):
+        """The stems names choose, in the pages' order: a page's name, its
+        file's name, or a pattern (ch03-*). Every page where names is
+        empty. Raises Stop naming each that chooses nothing."""
+        if not names:
+            return list(self.pages)
+        chosen, unknown = set(), []
+        for name in names:
+            hit = set()
+            if any(c in name for c in "*?["):
+                hit = {s for s in self.pages if fnmatch.fnmatchcase(s, name)}
+            elif name in self.pages:
+                hit = {name}
+            else:
+                hit = {s for s, p in self.pages.items() if name in (p, posixpath.basename(p))}
+            if not hit:
+                unknown.append(name)
+            chosen |= hit
+        if unknown:
+            listed = ", ".join(projectpaths.shown(n) for n in unknown[:10])
+            raise Stop(f"No page of the part is named {listed}"
+                       + (f", and {len(unknown) - 10} more" if len(unknown) > 10 else "")
+                       + ". Nothing was imported.")
+        return [s for s in self.pages if s in chosen]
+
+
+# ---------------------------------------------------------------------------
+# Reading a page
+# ---------------------------------------------------------------------------
+
+def read_json(path, ext):
+    """A page read by Pandoc as a run reads it, in Pandoc's sandbox (it
+    reads the page and nothing else), as JSON. Raises Stop."""
+    path = os.path.abspath(path)
+    try:
+        done = subprocess.run([*pandocrun.PANDOC, "--sandbox", "-f", READERS[ext], "-t", "json",
+                               projectpaths.argument(path)], capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=PANDOC_SECONDS,
+                              cwd=os.path.dirname(path) or None)
+    except subprocess.TimeoutExpired:
+        raise Stop(f"Pandoc took longer than {PANDOC_SECONDS} seconds to read it")
+    except OSError as error:
+        raise Stop(f"Pandoc couldn't be started ({error.strerror or error})")
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise Stop("Pandoc couldn't read it" + (f" ({said[-1][:200]})" if said else ""))
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        raise Stop("Pandoc's reading of it isn't JSON")
+
+
+def _attr_of(node):
+    kind, content = node.get("t"), node.get("c")
+    if kind in ("Header",):
+        return content[1]
+    if kind in ("Image", "Link", "Span", "Div", "Code", "CodeBlock", "Table", "Figure"):
+        return content[0]
+    return None
+
+
+def raw_html(node):
+    return node.get("t") in ("RawBlock", "RawInline") and \
+        str(node["c"][0]).lower() in ("html", "html5", "html4")
+
+
+def raw_latex(node):
+    return node.get("t") in ("RawBlock", "RawInline") and \
+        str(node["c"][0]).lower() in ("latex", "tex", "context")
+
+
+# What markup names a file by: an element's src, href, data, and poster,
+# SVG's xlink:href, each candidate of a srcset, and a style's url().
+ATTRIBUTE = re.compile(r"""(\b(?:src|href|data|poster)\s*=\s*)("[^"]*"|'[^']*'|[^\s>"']+)""",
+                       re.I)
+SRCSET = re.compile(r"""(\bsrcset\s*=\s*)("[^"]*"|'[^']*')""", re.I)
+CSS_URL = re.compile(r"""(url\(\s*)("[^"]*"|'[^']*'|[^)\s"']*)(\s*\))""", re.I)
+ANCHOR_OPEN = re.compile(r"""^<a\b[^>]*?\bhref\s*=\s*("[^"]*"|'[^']*'|[^\s>"']+)[^>]*>$""", re.I)
+ANCHOR_CLOSE = re.compile(r"^</a\s*>$", re.I)
+
+
+def _unquote(value):
+    return value[1:-1] if value[:1] in "\"'" and value[-1:] == value[:1] else value
+
+
+def markup_refs(text, links=True):
+    """[(value, link)] of every reference in markup: an attribute's value
+    unescaped, as Pandoc's reader takes it; link where it's an href."""
+    found = []
+    for name, value in ATTRIBUTE.findall(text or ""):
+        found.append((html.unescape(_unquote(value)), "href" in name.lower()))
+    for _, value in SRCSET.findall(text or ""):
+        for candidate in html.unescape(_unquote(value)).split(","):
+            if candidate.strip():
+                found.append((candidate.strip().split()[0], False))
+    for _, value, _ in CSS_URL.findall(text or ""):
+        found.append((html.unescape(_unquote(value)), False))
+    return [(v, link) for v, link in found if v and (links or not link)]
+
+
+def rewrite_markup(text, change, removes=()):
+    """markup with each reference change(value, link) gives anew written
+    so, and each anchor whose href is in removes made its contents."""
+    def value_of(raw):
+        return html.unescape(_unquote(raw))
+
+    def written(raw, new):
+        quote = raw[:1] if raw[:1] in "\"'" else ""
+        escaped = html.escape(new, quote=False).replace('"', "&quot;") if quote != "'" \
+            else html.escape(new, quote=False).replace("'", "&#x27;")
+        return f"{quote}{escaped}{quote}"
+
+    if removes:
+        def unwrap(m):
+            return m.group(3) if value_of(m.group(2)) in removes else m.group(0)
+        # The words up to the anchor's end, never past another anchor's
+        # start, so that unclosed anchors can't make it quadratic.
+        text = re.sub(r"""(<a\b[^>]*?\bhref\s*=\s*)("[^"]*"|'[^']*'|[^\s>"']+)[^>]*>"""
+                      r"""((?:(?!</?a\b).)*)</a\s*>""", unwrap, text, flags=re.I | re.S)
+
+    def attribute(m):
+        old = value_of(m.group(2))
+        new = change(old, "href" in m.group(1).lower())
+        return m.group(0) if new in (None, old, REMOVE) else m.group(1) + written(m.group(2), new)
+
+    def srcset(m):
+        raw = m.group(2)
+        quote = raw[:1]
+        parts = []
+        for candidate in html.unescape(_unquote(raw)).split(","):
+            bits = candidate.strip().split(None, 1)
+            if not bits:
+                parts.append(candidate)
+                continue
+            new = change(bits[0], False)
+            if new not in (None, REMOVE):
+                bits[0] = new
+            parts.append(" ".join(bits))
+        joined = ", ".join(parts)
+        return m.group(1) + quote + html.escape(joined, quote=False).replace(quote, html.escape(
+            quote)) + quote if joined != html.unescape(_unquote(raw)) else m.group(0)
+
+    def url(m):
+        old = value_of(m.group(2))
+        new = change(old, False)
+        return m.group(0) if new in (None, old, REMOVE) else \
+            m.group(1) + written(m.group(2), new) + m.group(3)
+    text = ATTRIBUTE.sub(attribute, text)
+    text = SRCSET.sub(srcset, text)
+    return CSS_URL.sub(url, text)
+
+
+def page_refs(doc, docx=False):
+    """[(value, link)] of every reference in a page's JSON: a picture, a
+    link, what raw HTML and an element's attributes and style name. A Word
+    page's pictures are inside it, and aren't references."""
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            kind, content = node.get("t"), node.get("c")
+            try:
+                if kind == "Image" and not docx:
+                    found.append((content[2][0], False))
+                elif kind == "Link":
+                    found.append((content[2][0], True))
+                elif raw_html(node):
+                    found.extend(markup_refs(content[1]))
+                attr = _attr_of(node)
+                if attr and len(attr) > 2:
+                    for key, value in attr[2]:
+                        if key.lower() in NAMING_KEYS:
+                            found.append((value, key.lower() == "href"))
+                        elif key.lower() == "style":
+                            found.extend(markup_refs(f'style="{html.escape(value)}"'))
+            except (KeyError, IndexError, TypeError):
+                pass
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(doc.get("blocks"))
+    walk(doc.get("meta"))
+    return found
+
+
+def page_problems(doc):
+    """What in a page's JSON the import can't rewrite: raw LaTeX that
+    reads a file, front matter that names one."""
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if raw_latex(node) and LATEX_READS.search(str(node["c"][1])):
+                found.append("its raw LaTeX reads a file, which the import doesn't rewrite")
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(doc.get("blocks"))
+    walk(doc.get("meta"))
+    for key in FILE_KEYS:
+        if key in (doc.get("meta") or {}):
+            found.append(f"its front matter names a file ({key}), which the import doesn't "
+                         "rewrite")
+    return sorted(set(found))
+
+
+def expected(doc, change, removes, docx=False):
+    """The page's JSON as it should read once each reference is rewritten:
+    change(value, link) gives a new value, or REMOVE for a link made its
+    words."""
+    doc = copy.deepcopy(doc)
+
+    def inlines(items):
+        out, drop_close = [], 0
+        for node in items:
+            if isinstance(node, dict) and node.get("t") == "Link" \
+                    and change(node["c"][2][0], True) is REMOVE:
+                out.extend(inlines(node["c"][1]))
+                continue
+            if isinstance(node, dict) and node.get("t") == "RawInline" and raw_html(node):
+                opened = ANCHOR_OPEN.match(node["c"][1].strip())
+                if opened and html.unescape(_unquote(opened.group(1))) in removes:
+                    drop_close += 1
+                    continue
+                if drop_close and ANCHOR_CLOSE.match(node["c"][1].strip()):
+                    drop_close -= 1
+                    continue
+            out.append(walk(node))
+        return out
+
+    def walk(node):
+        if isinstance(node, list):
+            if node and all(isinstance(n, dict) and "t" in n for n in node):
+                return inlines(node)
+            return [walk(n) for n in node]
+        if not isinstance(node, dict):
+            return node
+        kind = node.get("t")
+        node = {k: (walk(v) if k == "c" else v) for k, v in node.items()}
+        content = node.get("c")
+        try:
+            if kind == "Image" and not docx:
+                new = change(content[2][0], False)
+                if new not in (None, REMOVE):
+                    content[2][0] = new
+            elif kind == "Link":
+                new = change(content[2][0], True)
+                if new not in (None, REMOVE):
+                    content[2][0] = new
+            elif raw_html(node):
+                content[1] = rewrite_markup(content[1], change, removes)
+            attr = _attr_of(node)
+            if attr and len(attr) > 2:
+                for pair in attr[2]:
+                    if pair[0].lower() in NAMING_KEYS:
+                        new = change(pair[1], pair[0].lower() == "href")
+                        if new not in (None, REMOVE):
+                            pair[1] = new
+                    elif pair[0].lower() == "style":
+                        pair[1] = html.unescape(rewrite_markup(
+                            f'style="{html.escape(pair[1])}"', change)[len('style="'):-1])
+        except (KeyError, IndexError, TypeError):
+            pass
+        return node
+    return {"blocks": walk(doc.get("blocks")), "meta": walk(doc.get("meta"))}
+
+
+def _forms(old, new):
+    """(written, rewritten) pairs: a value as Pandoc's reader gives it may
+    be written escaped as HTML, or with a space where it gives %20."""
+    pairs = [(old, new)]
+    if "&" in old:
+        pairs.append((html.escape(old, quote=False), html.escape(new, quote=False)))
+    if "%20" in old:
+        pairs.append((old.replace("%20", " "), new.replace("%20", " ")))
+    return pairs
+
+
+TEXT = r"((?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.)*\])*)"
+
+
+def rewrite_markdown(text, changes, removes):
+    """A Markdown page's text with each reference in changes {value: new}
+    rewritten where Markdown names a file or a page (a link's or a
+    picture's target, a reference's definition) and in its raw HTML, and
+    each link whose target is in removes made its words."""
+    for old in sorted(removes, key=len, reverse=True):
+        for form, _ in _forms(old, old):
+            text = re.sub(r"(?<!!)\[" + TEXT + r"\]\(\s*<?" + re.escape(form)
+                          + r""">?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)(?:\{[^{}\n]*\})?""",
+                          lambda m: m.group(1), text)
+    for old, new in sorted(changes.items(), key=lambda kv: len(kv[0]), reverse=True):
+        for form, renamed in _forms(old, new):
+            target = re.escape(form)
+            text = re.sub(r"(\]\(\s*<?)" + target + r"(?=>?(?:\s|\)))",
+                          lambda m, r=renamed: m.group(1) + r, text)
+            text = re.sub(r"(^[ ]{0,3}\[[^\]\n]+\]:[ \t]*<?)" + target + r"(?=>?(?:[ \t]|$))",
+                          lambda m, r=renamed: m.group(1) + r, text, flags=re.M)
+    return rewrite_markup(text, lambda v, link: changes.get(v), set(removes))
+
+
+def rewrite_html(text, changes, removes):
+    return rewrite_markup(text, lambda v, link: changes.get(v), set(removes))
+
+
+RELATIONSHIP = re.compile(r"<Relationship\b[^>]*?/?>", re.S)
+
+
+def rewrite_docx(data, change):
+    """A Word page's bytes with each link to a file outside it rewritten:
+    a relationship whose target leads out of the file, given its new
+    value, and a link to a page not imported unwrapped, its words kept.
+    Returns (bytes, problems). A picture linked from outside the file is a
+    problem: it isn't the page's to carry."""
+    problems = []
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        infos = zf.infolist()
+    except (zipfile.BadZipFile, OSError) as error:
+        return data, [f"it isn't a Word file ({error})"]
+    if sum(i.file_size for i in infos) > DOCX_MOST or any(
+            i.file_size > bags.RATIO_FROM
+            and i.file_size > bags.MOST_RATIO * max(i.compress_size, 1) for i in infos):
+        return data, [f"it would expand past {DOCX_MOST >> 30} GB, or a part of it more than "
+                      f"{bags.MOST_RATIO} times"]
+    # Only the relationships and the parts they belong to are read whole
+    # and changed; every other member is copied through as it streams.
+    members = {}
+    unwrap = collections.defaultdict(set)
+    for info in infos:
+        name = info.filename
+        if not re.match(r"word/_rels/[^/]+\.xml\.rels\Z", name):
+            continue
+        text = zf.read(info).decode("utf-8", "replace")
+        part = "word/" + name[len("word/_rels/"):-len(".rels")]
+
+        def relation(m):
+            attrs = dict(re.findall(r'(\w+)="([^"]*)"', m.group(0)))
+            if attrs.get("TargetMode") != "External":
+                return m.group(0)
+            target = html.unescape(attrs.get("Target", ""))
+            link = attrs.get("Type", "").endswith("/hyperlink")
+            new = change(target, link)
+            if not link and new is not None and not SCHEME.match(target):
+                problems.append(f"it links a picture or a file from outside itself "
+                                f"({projectpaths.shown(target)}), which isn't the page's to "
+                                "carry")
+                return m.group(0)
+            if new is REMOVE:
+                unwrap[part].add(attrs.get("Id", ""))
+                return m.group(0)
+            if new in (None, target):
+                return m.group(0)
+            return m.group(0).replace(f'Target="{attrs["Target"]}"',
+                                      f'Target="{html.escape(new)}"', 1)
+        new_text = RELATIONSHIP.sub(relation, text)
+        if new_text != text:
+            members[name] = new_text.encode("utf-8")
+    names = {i.filename for i in infos}
+    for part, ids in unwrap.items():
+        if part not in names:
+            continue
+        text = zf.read(part).decode("utf-8", "replace")
+        for rid in ids:
+            text = re.sub(r'<w:hyperlink\b[^>]*\br:id="' + re.escape(rid)
+                          + r'"[^>]*/>', "", text)
+            text = re.sub(r'<w:hyperlink\b[^>]*\br:id="' + re.escape(rid)
+                          + r'"[^>]*>(.*?)</w:hyperlink>', lambda m: m.group(1), text,
+                          flags=re.S)
+        members[part] = text.encode("utf-8")
+    if not members:
+        return data, problems
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as written:
+        for info in infos:
+            made = zipfile.ZipInfo(info.filename, info.date_time)
+            made.compress_type = info.compress_type
+            made.external_attr = info.external_attr
+            if info.filename in members:
+                written.writestr(made, members[info.filename])
+            else:
+                with zf.open(info) as source, written.open(made, "w") as dest:
+                    shutil.copyfileobj(source, dest, 1 << 20)
+    return out.getvalue(), problems
+
+
+# ---------------------------------------------------------------------------
+# The plan
+# ---------------------------------------------------------------------------
+
+class Plan:
+    """What an import would do, made whole before anything is written:
+    files {path from the project's top: bytes}; refused [(page, why)];
+    rows, the report's; appends {sidecar's path: (header, rows, new)};
+    proposal, project-imported.yaml's text (or None); notes, for the
+    person; active {page: [(what, count, example)]}."""
+
+    def __init__(self):
+        self.files = collections.OrderedDict()
+        self.refused, self.rows, self.notes = [], [], []
+        self.appends = collections.OrderedDict()
+        self.proposal = None
+        self.active = collections.OrderedDict()
+        self.pages, self.copied = [], []
+
+
+class _Context:
+    def __init__(self, source_part, dest_part, pages, chosen, prefix, src_pt, dest_pt):
+        self.source_part, self.dest_part = source_part, dest_part
+        self.pages, self.chosen, self.prefix = pages, set(chosen), prefix
+        self.src_pt, self.dest_pt = src_pt, dest_pt
+        # Each file a page or another file names: its path from the part's
+        # folder, with the page or file that first named it.
+        self.files = collections.OrderedDict()
+
+    def page_dest(self, rel):
+        folder, name = posixpath.split(rel)
+        if folder == self.src_pt and folder:
+            folder = self.dest_pt
+        return posixpath.join(folder, f"{self.prefix}-{name}")
+
+    def file_dest(self, rel):
+        return f"{self.prefix}/{rel}"
+
+    def page_of(self, real):
+        """The stem a path from the part's folder names as a page, or None:
+        the page's file, or its name with .html or .md, as pages link."""
+        for stem, rel in self.pages.pages.items():
+            if real == rel:
+                return stem
+        folder, name = posixpath.split(real)
+        stem, ext = posixpath.splitext(name)
+        if ext.lower() in (".html", ".md", ".docx", ".htm", "") and stem in self.pages.pages \
+                and posixpath.dirname(self.pages.pages[stem]) == folder:
+            return stem
+        return None
+
+    def resolve(self, value, referrer, dest_referrer, link):
+        """(new value, or REMOVE, or None for as it is; a problem or None)
+        for a reference in the file at referrer (a path from the source
+        part's folder), which will be at dest_referrer."""
+        if value.strip().lower().startswith("file:"):
+            return None, (f"it names {projectpaths.shown(value)}, a file on a computer, by a "
+                          "file: address")
+        if not value or SCHEME.match(value) or value.startswith(("//", "#")):
+            return None, None
+        if "\\" in value:
+            return None, (f"it names {projectpaths.shown(value)} with a backslash, which the "
+                          "import doesn't rewrite")
+        path, suffix = re.match(r"([^#?]*)(.*)", value, re.S).groups()
+        if not path:
+            return None, None
+        if path.startswith("/"):
+            return None, f"it names {projectpaths.shown(value)} by a full path"
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(referrer), path))
+        if joined == ".." or joined.startswith("../") or joined == ".":
+            return None, (f"it names {projectpaths.shown(value)}, which leads out of the part's "
+                          "folder")
+        real = urllib.parse.unquote(joined)
+        start = posixpath.dirname(dest_referrer) or "."
+        stem = self.page_of(real)
+        if stem is not None:
+            if not link:
+                return None, f"it shows a page ({projectpaths.shown(value)}) as a picture or file"
+            if stem not in self.chosen:
+                return REMOVE, None
+            name = posixpath.basename(joined)
+            new_place = posixpath.join(posixpath.dirname(self.page_dest(self.pages.pages[stem])),
+                                       f"{self.prefix}-{name}")
+            return posixpath.relpath(new_place, start) + suffix, None
+        if any(n.startswith(".") for n in real.split("/")) or not projectarchive._safe_path(real) \
+                or not _plain_file(os.path.join(self.pages.folder, *real.split("/"))):
+            return None, (f"it names {projectpaths.shown(value)}, which isn't one of the part's "
+                          "files")
+        self.files.setdefault(real, referrer)
+        return posixpath.relpath(self.file_dest(joined), start) + suffix, None
+
+
+def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=False):
+    """The import of chosen (stems of source's part source_part) into
+    dest_part of the project at dest_top, prefixed, as a Plan. Raises
+    Stop where the projects or the parts can't be used."""
+    out = Plan()
+    src_folder = os.path.join(source.top, "src", source_part)
+    pages = Pages(src_folder, passthrough(source.project))
+    dest_project = _settings(dest_top, projectpaths.shown(dest_top))
+    dest_pt = passthrough(dest_project) or "_pt"
+    ctx = _Context(source_part, dest_part, pages, chosen, prefix, pages.pt, dest_pt)
+    out.pages = list(chosen)
+    theirs = licenses.one_line(source.project.get("license"))
+    if lineage.no_derivatives(theirs):
+        raise Stop(f"{source.label} is under {theirs}, a NoDerivatives license, which doesn't "
+                   "allow sharing an adaptation of it, and a book with its pages in is one. "
+                   "(This is a reading of the license, not legal advice.)")
+    for stem, own in nd_pages(source.project, chosen):
+        out.refused.append((pages.pages[stem], f"the other book's licenses: entry puts it under "
+                            f"{own}, a NoDerivatives license, which doesn't allow sharing an "
+                            "adaptation of it (a reading of the license, not legal advice)"))
+    if out.refused:
+        return out
+    dest_sources = f"src/{dest_part}"
+    texts = {}
+    names_for = {}
+    for stem in chosen:
+        for rel in [pages.pages[stem]] + list(pages.variants.get(stem, ())):
+            ext = posixpath.splitext(rel)[1].lower()
+            names_for[rel] = stem
+            if ext in REFUSED_KINDS:
+                out.refused.append((rel, f"it's {REFUSED_KINDS[ext]}, whose \\input or "
+                                    "include:: make it several files; the import takes "
+                                    "Markdown, HTML, and Word pages"))
+                continue
+            full = os.path.join(src_folder, *rel.split("/"))
+            try:
+                data = renaming.read_below(src_folder, rel)
+            except Refused as error:
+                out.refused.append((rel, str(error)))
+                continue
+            try:
+                before = read_json(full, ext)
+            except Stop as error:
+                out.refused.append((rel, str(error)))
+                continue
+            problems = page_problems(before)
+            if problems:
+                out.refused.append((rel, "; ".join(problems)))
+                continue
+            dest_rel = ctx.page_dest(rel)
+            found, changes, removes = [], {}, set()
+            for value, link in page_refs(before, docx=ext == ".docx"):
+                new, problem = ctx.resolve(value, rel, dest_rel, link)
+                if problem:
+                    found.append(problem)
+                elif new is REMOVE:
+                    removes.add(value)
+                elif new is not None and new != value:
+                    changes[value] = new
+            if found:
+                out.refused.append((rel, "; ".join(sorted(set(found))[:3])))
+                continue
+            rows = active_rows(before)
+            if rows:
+                out.active[rel] = rows
+                if no_active:
+                    out.refused.append((rel, "it holds what can run in a reader's browser "
+                                        "(--no-active-content): " + ", ".join(
+                                            f"{what} ({count})" for what, count, _ in rows[:3])))
+                    continue
+
+            def change(v, link, changes=changes, removes=removes):
+                return REMOVE if v in removes else changes.get(v)
+            if ext == ".docx":
+                after_bytes, problems = rewrite_docx(data, change)
+                if problems:
+                    out.refused.append((rel, "; ".join(problems[:3])))
+                    continue
+            elif ext == ".md":
+                after_bytes = rewrite_markdown(data.decode("utf-8", "surrogateescape"),
+                                               changes, removes).encode("utf-8",
+                                                                        "surrogateescape")
+            else:
+                after_bytes = rewrite_html(data.decode("utf-8", "surrogateescape"),
+                                           changes, removes).encode("utf-8", "surrogateescape")
+            problem = _check(before, after_bytes, ext, change, removes)
+            if problem:
+                out.refused.append((rel, problem))
+                continue
+            out.files[f"{dest_sources}/{dest_rel}"] = after_bytes
+            texts[rel] = before
+            out.rows.append((rel, "page imported", rel, dest_rel, ""))
+            for old, new in sorted(changes.items()):
+                out.rows.append((rel, "reference rewritten", old, new, ""))
+            for old in sorted(removes):
+                out.rows.append((rel, "link made its words", old, "",
+                                 "a link to a page not imported"))
+            for what, count, example in rows:
+                out.rows.append((rel, "active content", what, str(count), example))
+    # The files the pages name, and the files those name, until none is new.
+    queue = list(ctx.files)
+    done = set()
+    while queue:
+        real = queue.pop(0)
+        if real in done:
+            continue
+        done.add(real)
+        try:
+            data = renaming.read_below(src_folder, real)
+        except Refused as error:
+            out.refused.append((real, str(error)))
+            continue
+        out.files[f"{dest_sources}/{ctx.file_dest(real)}"] = data
+        out.copied.append(real)
+        out.rows.append((ctx.files.get(real, ""), "file copied", real, ctx.file_dest(real), ""))
+        if real.lower().endswith(REFERRERS):
+            text = data.decode("utf-8", "replace")
+            for value, link in markup_refs(text):
+                if not value or SCHEME.match(value) or value.startswith(("//", "#")):
+                    continue
+                written = re.match(r"([^#?]*)", value).group(1)
+                if not written:
+                    continue
+                joined = posixpath.normpath(posixpath.join(posixpath.dirname(real), written))
+                if not (joined == ".." or joined.startswith("../")) and \
+                        ctx.page_of(urllib.parse.unquote(joined)) is not None:
+                    out.refused.append((real, f"it names a page ({projectpaths.shown(value)}), "
+                                        "which moves apart from it"))
+                    continue
+                before_files = set(ctx.files)
+                _, problem = ctx.resolve(value, real, ctx.file_dest(real), link)
+                if problem:
+                    out.refused.append((real, problem))
+                    continue
+                queue.extend(f for f in ctx.files if f not in before_files)
+    if out.refused:
+        return out
+    _plan_sidecars(out, source, dest_top, ctx, texts, names_for)
+    _plan_proposal(out, source, dest_top, dest_project, ctx)
+    return out
+
+
+def nd_pages(project, chosen):
+    """[(stem, license)] for each chosen page a licenses: entry puts under
+    a NoDerivatives license."""
+    found = []
+    for own in project.get("licenses") or []:
+        if not isinstance(own, dict) or not lineage.no_derivatives(own.get("license")):
+            continue
+        patterns = own.get("pages") or []
+        patterns = [patterns] if isinstance(patterns, str) else patterns
+        for stem in chosen:
+            if any(fnmatch.fnmatchcase(stem, str(p)) for p in patterns) \
+                    and stem not in (s for s, _ in found):
+                found.append((stem, licenses.one_line(own.get("license"))))
+    return found
+
+
+def active_rows(doc):
+    try:
+        return activecontent.page_rows(doc)
+    except Exception:  # noqa: BLE001 -- a report, never a reason to stop reading
+        return []
+
+
+def _check(before, after_bytes, ext, change, removes):
+    """Why the rewritten page isn't the page with exactly its references
+    changed, as Pandoc reads both, or None."""
+    work = projectpaths.mkdtemp(prefix="import-check-")
+    try:
+        path = os.path.join(work, "page" + ext)
+        with open(path, "wb") as fh:
+            fh.write(after_bytes)
+        try:
+            after = read_json(path, ext)
+        except Stop as error:
+            return f"rewritten, it can't be read back: {error}"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    wanted = expected(before, change, removes, docx=ext == ".docx")
+    if json.dumps(_joined(wanted), sort_keys=True) != json.dumps(_joined(
+            {"blocks": after.get("blocks"), "meta": after.get("meta")}), sort_keys=True):
+        return ("its references couldn't all be rewritten exactly, so the page as rewritten "
+                "isn't the page with only its references changed (a reference written in a "
+                "form the import doesn't rewrite, such as a reference link to a page not "
+                "imported, or text that looks like one); edit it in the other book, or leave "
+                "it out")
+    return None
+
+
+def _joined(node):
+    """node with neighboring words joined, as Pandoc joins them once a
+    link between them is gone ("trade" and "," read back as "trade,")."""
+    if isinstance(node, list):
+        out = []
+        for item in (_joined(n) for n in node):
+            if isinstance(item, dict) and item.get("t") == "Str" and out \
+                    and isinstance(out[-1], dict) and out[-1].get("t") == "Str":
+                out[-1] = {"t": "Str", "c": out[-1]["c"] + item["c"]}
+            else:
+                out.append(item)
+        return out
+    if isinstance(node, dict):
+        return {k: _joined(v) for k, v in node.items()}
+    return node
+
+
+# ---------------------------------------------------------------------------
+# Sidecars
+# ---------------------------------------------------------------------------
+
+def _read_csv(path):
+    with sidecars.opened(path) as fh:
+        rows = list(sidecars.csv_rows(fh))
+    if not rows:
+        return [], []
+    header, body = rows[0], []
+    first = (header[0] if header else "").strip().lower()
+    for row in rows[1:]:
+        if row and first and row[0].strip().lower() == first:
+            continue
+        if any(cell.strip() for cell in row):
+            body.append(row)
+    return header, body
+
+
+def _plan_sidecars(out, source, dest_top, ctx, texts, names_for):
+    src_dir = os.path.join(source.top, "sidecars", ctx.source_part)
+    dest_dir = os.path.join(dest_top, "sidecars", ctx.dest_part)
+    stems = {}
+    kinds = {}
+    for stem in ctx.chosen:
+        for rel in [ctx.pages.pages[stem]] + list(ctx.pages.variants.get(stem, ())):
+            own = posixpath.splitext(posixpath.basename(rel))[0]
+            stems[own] = f"{ctx.prefix}-{own}"
+            kinds[own] = posixpath.splitext(rel)[1].lower()
+    files = {}
+    for real in out.copied:
+        files[os.path.splitext(real)[0]] = real
+
+    def page_name(value):
+        v = (value or "").strip()
+        if v in stems:
+            return stems[v]
+        for stem in ctx.chosen:
+            for rel in [ctx.pages.pages[stem]] + list(ctx.pages.variants.get(stem, ())):
+                if v in (rel, posixpath.basename(rel)):
+                    return ctx.page_dest(rel) if "/" in v else posixpath.basename(
+                        ctx.page_dest(rel))
+        return None
+
+    def picture(key):
+        k = key.strip()
+        head, _, rest = k.partition("/")
+        if rest and head in stems:
+            if kinds.get(head) == ".docx":
+                return f"{stems[head]}/{rest}"
+            if os.path.splitext(urllib.parse.unquote(rest))[0] in files or \
+                    urllib.parse.unquote(rest) in out.copied:
+                return f"{ctx.prefix}/{rest}"
+            return None
+        plain = urllib.parse.unquote(k)
+        if plain.startswith("media/"):
+            # A run keys every media/ picture by its page's name
+            # (sidecars.page_media_key): a row without one never applied.
+            return None
+        if plain in out.copied or os.path.splitext(plain)[0] in files:
+            return f"{ctx.prefix}/{k}"
+        return None
+    words = {}
+    for rel, doc in texts.items():
+        own = posixpath.splitext(posixpath.basename(rel))[0]
+        words[own] = "".join(_strings(doc))
+    linked = set()
+    for doc in texts.values():
+        linked |= {v for v, link in page_refs(doc) if link}
+    for name in SIDECARS:
+        path = os.path.join(src_dir, name)
+        if not _plain_file(path):
+            continue
+        unread = sidecars.unreadable(path)
+        if unread:
+            out.notes.append(f"The other book's {name} isn't read: {unread}")
+            continue
+        header, body = _read_csv(path)
+        if not header:
+            continue
+        lower = [h.strip().lower() for h in header]
+
+        def col(row, label):
+            return row[lower.index(label)] if label in lower and lower.index(label) < len(row) \
+                else ""
+
+        def put(row, label, value):
+            if label in lower:
+                while len(row) <= lower.index(label):
+                    row.append("")
+                row[lower.index(label)] = value
+        rows = []
+        for row in body:
+            row = list(row)
+            key = row[0] if row else ""
+            made = []
+            if name == "image-alt.csv":
+                new = picture(key)
+                if new:
+                    row[0] = new
+                    made.append(row)
+            elif name == "table-captions.csv":
+                if "#" in key:
+                    head, rest = key.split("#", 1)
+                    if head in stems:
+                        row[0] = f"{stems[head]}#{rest}"
+                        made.append(row)
+                else:
+                    for own, text in sorted(words.items()):
+                        if key.strip() and re.search(r"(?<!\w)" + re.escape(key.strip())
+                                                     + r"(?!\w)", text):
+                            made.append([f"{stems[own]}#{key.strip()}"] + row[1:])
+            elif name in ("table-headers.csv",):
+                named = page_name(col(row, "source"))
+                if named:
+                    put(row, "source", named)
+                    made.append(row)
+            elif name in ("languages.csv", "page-names.csv"):
+                named = page_name(key)
+                if named:
+                    row[0] = named
+                    made.append(row)
+            elif name == "math-keep.csv":
+                page = row[1].strip() if len(row) > 1 else ""
+                if not page:
+                    for stem in sorted(ctx.chosen):
+                        made.append([row[0], f"{ctx.prefix}-{stem}"] + row[2:])
+                elif page in stems:
+                    row[1] = stems[page]
+                    made.append(row)
+            elif name == "bare-links.csv":
+                if key.strip() in linked:
+                    made.append(row)
+            for new_row in made:
+                if name in ("image-alt.csv", "bare-links.csv"):
+                    named = page_name(col(new_row, "source"))
+                    if named:
+                        put(new_row, "source", named)
+                rows.append(new_row)
+        if rows:
+            _plan_append(out, dest_top, dest_dir, name, header, rows)
+
+
+def _strings(node):
+    if isinstance(node, dict):
+        if node.get("t") == "Str":
+            yield node.get("c", "")
+        elif node.get("t") in ("Space", "SoftBreak", "LineBreak"):
+            yield " "
+        else:
+            for value in node.values():
+                yield from _strings(value)
+            if node.get("t") in ("Para", "Plain", "Header", "LineBlock"):
+                yield "\n"
+    elif isinstance(node, list):
+        for value in node:
+            yield from _strings(value)
+
+
+def _plan_append(out, dest_top, dest_dir, name, header, rows):
+    width = min(compareprojects.KEY_COLUMNS.get(name, 1), len(header))
+    path = os.path.join(dest_dir, name)
+    lower = [h.strip().lower() for h in header]
+    mine_header, mine = [], []
+    if os.path.lexists(path):
+        if not _plain_file(path):
+            out.notes.append(f"sidecars/{os.path.basename(dest_dir)}/{name} is a link or isn't "
+                             "a file, so its rows from the other book aren't added")
+            return
+        unread = sidecars.unreadable(path)
+        if unread:
+            out.notes.append(f"sidecars/{os.path.basename(dest_dir)}/{name} isn't read, so "
+                             f"its rows from the other book aren't added: {unread}")
+            return
+        mine_header, mine = _read_csv(path)
+    target = mine_header or header
+    target_lower = [h.strip().lower() for h in target]
+    if target_lower[:1] != lower[:1]:
+        out.notes.append(f"sidecars/{os.path.basename(dest_dir)}/{name}'s first column isn't "
+                         f"the other book's ({target[0]} and {header[0]}), so its rows aren't "
+                         "added")
+        return
+    keys = {tuple(c.strip() for c in row[:width]) for row in mine}
+    added, seen = [], set()
+    for row in rows:
+        key = tuple(c.strip() for c in row[:width])
+        if key in keys:
+            out.rows.append(("", "sidecar row kept as it was", name, " / ".join(key),
+                             "the project's own row has the key; the other book's isn't added"))
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        aligned = [row[lower.index(h)] if h in lower and lower.index(h) < len(row) else ""
+                   for h in target_lower]
+        added.append(aligned)
+        out.rows.append(("", "sidecar row added", name, " / ".join(key), ""))
+    if added:
+        out.appends[path] = (target, added, not mine_header)
+
+
+# ---------------------------------------------------------------------------
+# The proposal
+# ---------------------------------------------------------------------------
+
+def _plan_proposal(out, source, dest_top, dest_project, ctx):
+    try:
+        text = renaming.read_below(dest_top, projectpaths.PROJECT_NAME, 1 << 20).decode(
+            "utf-8")
+        document = oerconfig.safe_load(text) or {}
+    except (Refused, UnicodeDecodeError, oerconfig.ConfigError) as error:
+        out.notes.append(f"{projectpaths.PROJECT_NAME} can't be read ({error}), so nothing is "
+                         "proposed: add the book to based_on, the pages to contents, and "
+                         "their license by hand.")
+        return
+    project = document.get("project") if isinstance(document, dict) else None
+    if not isinstance(project, dict):
+        out.notes.append(f"{projectpaths.PROJECT_NAME} has no project: block, so nothing is "
+                         "proposed.")
+        return
+    changes = []
+    try:
+        entry, said = proposal.original(source.top, source.kept, source.project)
+    except proposal.Refused as error:
+        entry, said = None, ""
+        out.notes.append(f"The other book can't be credited in based_on: {error}")
+    if entry:
+        listed = list(project.get("based_on") or [])
+        if not any(isinstance(e, dict) and e.get("identifier") == entry.get("identifier")
+                   and e.get("version") == entry.get("version") for e in listed):
+            changes.append((("project", "based_on"), listed + [entry]))
+        if said:
+            out.notes.append("based_on:" + said)
+        for problem in lineage.license_problems(
+                {"license": dest_project.get("license"), "based_on": [entry]}):
+            out.notes.append(problem + ". (A reading of the license, not legal advice.)")
+    order = _contents_order(source.project, ctx)
+    new_names = [f"{ctx.prefix}-{stem}" for stem in order
+                 if not ctx.pages.pages[stem].startswith(f"{ctx.pages.pt}/") or not ctx.pages.pt]
+    parts = project.get("parts") if isinstance(project.get("parts"), dict) else {}
+    block = parts.get(ctx.dest_part) if isinstance(parts.get(ctx.dest_part), dict) else {}
+    title = str(source.project.get("title") or source.label)
+    group = {"title": title, "items": new_names}
+    if new_names:
+        if block.get("contents"):
+            changes.append((("project", "parts", ctx.dest_part, "contents"),
+                            list(block["contents"]) + [group]))
+        elif project.get("contents"):
+            changes.append((("project", "contents"), list(project["contents"]) + [group]))
+        else:
+            out.notes.append("The project's contents aren't declared, so the run guesses the "
+                             "order, the imported pages among the rest.")
+    licenses_ = list(project.get("licenses") or [])
+    added = _license_entries(source, ctx, dest_project)
+    if added:
+        changes.append((("project", "licenses"), licenses_ + added))
+    if not changes:
+        return
+    try:
+        out.proposal = yamlsplice.edit(text, changes)
+    except yamlsplice.Unspliced as why:
+        import yaml
+        made = copy.deepcopy(document)
+        try:
+            for keys, value in changes:
+                yamlsplice._apply(made, keys, value)
+        except yamlsplice.Unspliced as still:
+            out.notes.append(f"Nothing is proposed, since {projectpaths.PROJECT_NAME}'s "
+                             f"{still}: add the book to based_on, the pages to contents, and "
+                             "their license by hand.")
+            return
+        out.proposal = yaml.safe_dump(made, sort_keys=False, allow_unicode=True, width=1000)
+        out.notes.append(f"{PROPOSAL} is written afresh, without {projectpaths.PROJECT_NAME}'s "
+                         f"comments, since {why}.")
+
+
+def _contents_order(project, ctx):
+    order = []
+
+    def walk(node):
+        if isinstance(node, str):
+            if node in ctx.chosen and node not in order:
+                order.append(node)
+        elif isinstance(node, list):
+            for n in node:
+                walk(n)
+        elif isinstance(node, dict):
+            if node.get("page") in ctx.chosen and node["page"] not in order:
+                order.append(node["page"])
+            walk(node.get("items"))
+    parts = project.get("parts") if isinstance(project.get("parts"), dict) else {}
+    block = parts.get(ctx.source_part) if isinstance(parts.get(ctx.source_part), dict) else {}
+    walk(block.get("contents") or project.get("contents"))
+    return order + [s for s in ctx.pages.pages if s in ctx.chosen and s not in order]
+
+
+def _license_entries(source, ctx, dest_project):
+    entries = []
+    names = [f"{ctx.prefix}-{stem}" for stem in ctx.pages.pages if stem in ctx.chosen]
+    theirs = str(source.project.get("license") or "")
+    if theirs and theirs != str(dest_project.get("license") or ""):
+        entry = collections.OrderedDict(pages=names)
+        entry["title"] = str(source.project.get("title") or "")
+        people_ = source.project.get("authors") or source.project.get("publisher")
+        named = people.names(people_ if isinstance(people_, list) else [people_]) \
+            if people_ else []
+        if named:
+            # An entry's author is text (licenses.tasl_parts), never a
+            # person's block with an ORCID.
+            entry["author"] = named
+        address = source.project.get("doi") or source.project.get("url")
+        if address:
+            entry["source"] = (f"https://doi.org/{address}" if source.project.get("doi")
+                               and not str(address).startswith("http") else str(address))
+        entry["license"] = theirs
+        entries.append({k: v for k, v in entry.items() if v not in ("", None, [])})
+    for own in source.project.get("licenses") or []:
+        if not isinstance(own, dict):
+            continue
+        patterns = own.get("pages") or []
+        if isinstance(patterns, str):
+            patterns = [patterns]
+        matched = [f"{ctx.prefix}-{stem}" for stem in ctx.pages.pages if stem in ctx.chosen
+                   and any(fnmatch.fnmatchcase(stem, str(p)) for p in patterns)]
+        if matched:
+            copied = dict(own)
+            copied["pages"] = matched
+            entries.append(copied)
+    return entries
+
+
+# ---------------------------------------------------------------------------
+# Writing
+# ---------------------------------------------------------------------------
+
+def existing_prefix(dest_top, dest_part, prefix, dest_pt):
+    """A file or folder of the part's already named with the prefix, or
+    None."""
+    for folder in (os.path.join(dest_top, "src", dest_part),
+                   os.path.join(dest_top, "src", dest_part, dest_pt)):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            key = renaming._key(name)
+            if key == renaming._key(prefix) or key.startswith(renaming._key(prefix + "-")):
+                return os.path.join(folder, name)
+    return None
+
+
+def write(out, dest_top, dest_part):
+    """Write a Plan: the files, then the sidecars' rows, the proposal,
+    and the report. Raises Refused, writing nothing, where any file's path
+    is refused (renaming.NewFiles)."""
+    planned = renaming.NewFiles(dest_top)
+    for path, data in out.files.items():
+        planned.add(path, data)
+    planned.write("Nothing was imported.")
+    for path, (header, rows, new) in out.appends.items():
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        buffer = io.StringIO(newline="")
+        writer = sidecars.csv_writer(buffer, lineterminator="\n")
+        if new:
+            buffer.write(sidecars.BOM)
+            writer.writerow(header)
+        else:
+            existing = renaming.read_below(os.path.dirname(path), os.path.basename(path))
+            if existing and not existing.endswith(b"\n"):
+                buffer.write("\n")
+        for row in rows:
+            writer.writerow(row)
+        with projectpaths.open_below(dest_top, path, "a+", encoding="utf-8",
+                                     newline="") as fh:
+            fh.write(buffer.getvalue())
+    if out.proposal is not None:
+        with projectpaths.open_below(dest_top, os.path.join(dest_top, PROPOSAL),
+                                     encoding="utf-8") as fh:
+            fh.write(out.proposal)
+    report = os.path.join(dest_top, "output", "reports", dest_part, REPORT)
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    buffer = io.StringIO(newline="")
+    buffer.write(sidecars.BOM)
+    writer = sidecars.csv_writer(buffer, lineterminator="\n")
+    writer.writerow(REPORT_COLUMNS)
+    for row in out.rows:
+        writer.writerow(row)
+    with projectpaths.open_below(dest_top, report, encoding="utf-8", newline="") as fh:
+        fh.write(buffer.getvalue())
+    return report

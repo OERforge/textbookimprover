@@ -927,16 +927,19 @@ local function description_for(label, fallback_key)
   if table_descriptions == nil then
     table_descriptions = load_sidecar(CAPTION_FILE)
   end
-  -- A variant's own rows first, its file's name before its label
-  -- (ch03.instructors#Table 3.2) or its place (ch03.instructors#table-2);
-  -- then the page's: the label, which names the table in every file, and
-  -- the place of the page's table with the same cells.
+  -- The file's own row by its name and the table's label first
+  -- (2-practice#Table 2.1, ch03.instructors#Table 3.2), which describes
+  -- that file's table and no other's of the same label, as pages
+  -- imported from another book are given theirs. Then a variant's by its
+  -- place (ch03.instructors#table-2), and the page's: the label, which
+  -- names the table in every file, and the place of the page's table
+  -- with the same cells.
   local keys = {}
   local function add(key)
     if key ~= nil and key ~= '' then keys[#keys + 1] = key end
   end
+  if label ~= nil and label ~= fallback_key then add(file_stem() .. '#' .. label) end
   if reading_variant() then
-    if label ~= nil and label ~= fallback_key then add(file_stem() .. '#' .. label) end
     add(fallback_key)
     add(label)
     add(fallback_key and shared_position[fallback_key])

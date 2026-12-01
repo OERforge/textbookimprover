@@ -3736,6 +3736,170 @@ def check_convert_archive_arguments():
     ]
 
 
+def check_import_pages():
+    """lib/importpages.py, chosen pages of another book taken into a
+    part: the prefix, the pages names choose, a page's references
+    rewritten where Markdown and HTML name a file (a name with a space,
+    an escaped one, a srcset, a style's url()) and a link made its words,
+    a Word page's links in its relationships and the limit on its zip,
+    where a reference leads, and the page as it should read back, its
+    neighboring words joined; a page of unclosed anchors read in time."""
+    import tempfile
+    import time
+    import importpages as ip
+    work = tempfile.mkdtemp(prefix="import-pages-")
+    part = os.path.join(work, "book")
+    os.makedirs(os.path.join(part, "media"))
+    os.makedirs(os.path.join(part, "_pt"))
+    for name in ("ch1.md", "ch1.instructors.md", "ch2.html", "ch3-a.md", "ch3-b.md",
+                 "readme.md", "media/a b.png", "media/x&y.png", "_pt/about.html"):
+        with open(os.path.join(part, name), "w") as fh:
+            fh.write("x")
+    os.symlink(os.path.join(part, "ch2.html"), os.path.join(part, "linked.md"))
+    pages = ip.Pages(part, "_pt")
+    try:
+        pages.choose(["ch1", "nope", "ch9*"])
+        unknown = ""
+    except ip.Stop as why:
+        unknown = str(why)
+    ctx = ip._Context("book", "book", pages, ["ch1", "ch2"], "econ", "_pt", "_pt")
+    resolved = {value: ctx.resolve(value, "ch1.md", "econ-ch1.md", link)
+                for value, link in (("media/a%20b.png", False), ("ch2.html#d", True),
+                                    ("ch3-a.md", True), ("../out.png", False),
+                                    ("/etc/passwd", False), ("https://x.org/a", True),
+                                    ("FILE:///etc/passwd", True),
+                                    ("#top", True), ("media/none.png", False),
+                                    ("linked.md", False), ("ch2.html", False))}
+    from_pt = ctx.resolve("../media/a%20b.png", "_pt/about.html", "_pt/econ-about.html", False)
+    md = ("[d](ch2.html#d \"Demand\") and [t](ch3-a.md){.x} and ![p](<media/a b.png>)\n\n"
+          "[r]: media/x&y.png\n\n<img src=\"media/a%20b.png\" srcset=\"media/x&amp;y.png 2x\">\n"
+          "<a href='ch3-a.md'>trade</a> <span style=\"background: url('media/x&amp;y.png')\">"
+          "</span>\n")
+    changes = {"ch2.html#d": "econ-ch2.html#d", "media/a%20b.png": "econ/media/a%20b.png",
+               "media/x&y.png": "econ/media/x&y.png", "media/a b.png": "econ/media/a b.png"}
+    rewritten = ip.rewrite_markdown(md, changes, {"ch3-a.md"})
+    unclosed = "<p>" + '<a href="ch3-a.md">x ' * 20000 + "</p>"
+    started = time.monotonic()
+    ip.rewrite_html(unclosed, {}, {"ch3-a.md"})
+    seconds = time.monotonic() - started
+    import io
+    import zipfile
+
+    def docx(rels, body, extra=()):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("word/document.xml", body)
+            z.writestr("word/_rels/document.xml.rels", rels)
+            for name, data in extra:
+                z.writestr(name, data)
+        return out.getvalue()
+    rels = ('<Relationships><Relationship Id="rId1" Type="x/hyperlink" Target="ch1.md" '
+            'TargetMode="External"/><Relationship Id="rId2" Type="x/hyperlink" '
+            'Target="ch3-a.md" TargetMode="External"/><Relationship Id="rId3" '
+            'Type="x/hyperlink" Target="https://x.org/" TargetMode="External"/>'
+            '</Relationships>')
+    body = ('<w:p><w:hyperlink r:id="rId1"><w:r><w:t>one</w:t></w:r></w:hyperlink>'
+            '<w:hyperlink r:id="rId2"><w:r><w:t>trade</w:t></w:r></w:hyperlink></w:p>')
+    change = {"ch1.md": "econ-ch1.md", "ch3-a.md": ip.REMOVE}.get
+    word, word_problems = ip.rewrite_docx(docx(rels, body), lambda v, link: change(v))
+    with zipfile.ZipFile(io.BytesIO(word)) as z:
+        word_rels = z.read("word/_rels/document.xml.rels").decode()
+        word_body = z.read("word/document.xml").decode()
+    picture_rels = rels.replace('Type="x/hyperlink" Target="ch1.md"',
+                                'Type="x/image" Target="media/a b.png"')
+    _, picture_problems = ip.rewrite_docx(docx(picture_rels, body),
+                                          lambda v, link: "econ/" + v)
+    _, bomb = ip.rewrite_docx(docx(rels, body, [("word/media/big.bin", b"\0" * (1 << 21))]),
+                              lambda v, link: None)
+    # The sidecars' rows for the imported pages, a variant's by its own name.
+    other = os.path.join(work, "other")
+    os.makedirs(os.path.join(other, "sidecars", "book"))
+    with open(os.path.join(other, "sidecars", "book", "languages.csv"), "w") as fh:
+        fh.write("source,language\nch1,fr\nch1.instructors,de\nch3-a,es\n")
+    with open(os.path.join(other, "sidecars", "book", "math-keep.csv"), "w") as fh:
+        fh.write("Kind,Page,Before\nformula,,x^2\n")
+    planned = ip.Plan()
+    ip._plan_sidecars(planned, ip.Source(other, None, {}, "other"), os.path.join(work, "mine"),
+                      ctx, {}, {})
+    rows = {os.path.basename(path): body for path, (_, body, _) in planned.appends.items()}
+    shutil.rmtree(work, ignore_errors=True)
+    doc = {"blocks": [{"t": "Para", "c": [
+        {"t": "Str", "c": "See"}, {"t": "Space"},
+        {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "trade"}], ["ch3-a.md", ""]]},
+        {"t": "Str", "c": ","}, {"t": "Space"},
+        {"t": "RawInline", "c": ["html", '<a href="ch3-a.md">']}, {"t": "Str", "c": "more"},
+        {"t": "RawInline", "c": ["html", "</a>"]},
+        {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "d"}], ["ch2.html#d", ""]]}]}],
+        "meta": {}}
+    wanted = ip._joined(ip.expected(doc, lambda v, link: ip.REMOVE if v == "ch3-a.md" else
+                                    {"ch2.html#d": "econ-ch2.html#d"}.get(v), {"ch3-a.md"}))
+    return [
+        ("a prefix: a lowercase letter, then letters, digits, and single hyphens",
+         lambda: ip.prefix_problem("econ") is None and ip.prefix_problem("soc-3e") is None
+         and all(ip.prefix_problem(p) for p in ("Econ", "3e", "e--c", "econ-", "e_c", "",
+                                                "a" * 41, "e/c"))),
+        ("pages: the top level's and the pass-through folder's, a variant under its page, a "
+         "repository file and a link not pages",
+         lambda: list(pages.pages) == ["ch1", "ch2", "ch3-a", "ch3-b", "about"]
+         and pages.variants["ch1"] == ["ch1.instructors.md"]
+         and pages.pages["about"] == "_pt/about.html"),
+        ("names choose pages by name, file name, and pattern, in the pages' order; each that "
+         "chooses none is listed",
+         lambda: pages.choose(["ch3-*", "ch2.html", "ch1"]) == ["ch1", "ch2", "ch3-a", "ch3-b"]
+         and pages.choose([]) == list(pages.pages)
+         and "nope" in unknown and "ch9*" in unknown and "ch1," not in unknown),
+        ("a reference resolved: a file's under the prefix, an imported page's new name with "
+         "its fragment, one not imported removed, an address and a fragment left alone",
+         lambda: resolved["media/a%20b.png"] == ("econ/media/a%20b.png", None)
+         and resolved["ch2.html#d"] == ("econ-ch2.html#d", None)
+         and resolved["ch3-a.md"] == (ip.REMOVE, None)
+         and resolved["https://x.org/a"] == (None, None) and resolved["#top"] == (None, None)
+         and from_pt == ("../econ/media/a%20b.png", None) or fail(repr(resolved))),
+        ("refused: a reference leading out of the part, a full path, a file: address, a file "
+         "that isn't there or is a link, a page shown as a picture",
+         lambda: "leads out" in resolved["../out.png"][1]
+         and "full path" in resolved["/etc/passwd"][1]
+         and "file: address" in resolved["FILE:///etc/passwd"][1]
+         and "isn't one of the part's files" in resolved["media/none.png"][1]
+         and "isn't one of the part's files" in resolved["linked.md"][1]
+         and "as a picture" in resolved["ch2.html"][1]),
+        ("Markdown rewritten where it names a file: a title kept, <a b.png>, a reference's "
+         "definition, raw HTML escaped and in a srcset and a style's url(); links to a page "
+         "not imported made their words, attributes and all",
+         lambda: '[d](econ-ch2.html#d "Demand")' in rewritten and " and t and " in rewritten
+         and "![p](<econ/media/a b.png>)" in rewritten
+         and "[r]: econ/media/x&y.png" in rewritten
+         and 'src="econ/media/a%20b.png"' in rewritten
+         and 'srcset="econ/media/x&amp;y.png 2x"' in rewritten
+         and "url('econ/media/x&amp;y.png')" in rewritten
+         and ">trade<" not in rewritten and "\ntrade <span" in rewritten or fail(rewritten)),
+        ("a page of 20,000 unclosed anchors to a page not imported read in under 5 seconds",
+         lambda: seconds < 5 or fail(f"{seconds:.1f} seconds")),
+        ("a Word page: a link's target rewritten, one to a page not imported unwrapped with "
+         "its words kept, an address left alone",
+         lambda: not word_problems and 'Target="econ-ch1.md"' in word_rels
+         and 'Target="https://x.org/"' in word_rels
+         and '<w:hyperlink r:id="rId1">' in word_body and 'r:id="rId2"' not in word_body
+         and "<w:t>trade</w:t>" in word_body or fail(word_rels + word_body)),
+        ("a Word page linking a picture from outside itself, or past the zip's limit: "
+         "refused",
+         lambda: picture_problems and "isn't the page's to carry" in picture_problems[0]
+         and bomb and "expand past" in bomb[0] or fail(repr((picture_problems, bomb)))),
+        ("sidecar rows for the imported pages alone, a variant's by its own new name, a row "
+         "for every page given to each imported page",
+         lambda: rows.get("languages.csv") == [["econ-ch1", "fr"], ["econ-ch1.instructors", "de"]]
+         and rows.get("math-keep.csv") == [["formula", "econ-ch1", "x^2"],
+                                           ["formula", "econ-ch2", "x^2"]] or fail(repr(rows))),
+        ("the page as it should read back: a link and a raw anchor to a page not imported "
+         "made their words, joined to their neighbors; another link renamed",
+         lambda: wanted["blocks"][0]["c"] == [
+             {"t": "Str", "c": "See"}, {"t": "Space"}, {"t": "Str", "c": "trade,"},
+             {"t": "Space"}, {"t": "Str", "c": "more"},
+             {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "d"}],
+                                 ["econ-ch2.html#d", ""]]}] or fail(repr(wanted))),
+    ]
+
+
 def check_fetch_settings():
     """lib/fetchsettings.py, project.fetch: each kind of entry read, and
     what each refuses (a path outside src/ and upstream/, a folder at a
@@ -18784,6 +18948,8 @@ GROUPS = [
     ("lib/fetchnet.py, where a fetch may go, and git held to it", check_fetch_addresses),
     ("lib/renaming.py, pages given new names and the files written for them",
      check_renaming),
+    ("lib/importpages.py, chosen pages of another book taken into a part",
+     check_import_pages),
     ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",
      check_fetch_settings),
     ("convert.py given an archive: its path first, and the options that extract it",

@@ -2478,6 +2478,275 @@ def case_merge(work):
     ]
 
 
+def case_import(work):
+    """import-pages.py: chosen pages of another book, from its archive,
+    taken into a project's part with a prefix, their references
+    rewritten and their files with them, the sidecars' rows appended and
+    settings proposed; a build of the result; and what it refuses: a
+    reference leading out of the pages or the part, a file naming a page,
+    a reference it can't rewrite exactly, a LaTeX page, a NoDerivatives
+    book, a prefix in use, a part's folder that's a link, and a page
+    holding a script where that's refused."""
+    env = epoch_env()
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 16
+    other = os.path.join(work, "econ")
+    write(os.path.join(other, "project.yaml"), PROJECT.replace(
+        "  parts:\n", "  contents: [ch1, ch2, ch3, ch4, scripted]\n  parts:\n"))
+    src = os.path.join(other, "src", "book")
+    write(os.path.join(src, "ch1.md"),
+          "# Supply\n\nSee [demand](ch2.html#d), [trade](ch3.md), and "
+          "[the web](https://example.org/).\n\n![A curve](media/a.png)\n\n"
+          "<img src=\"media/b.png\" alt=\"Bees\">\n\n![A diagram](media/d.svg)\n\nTable 1.1\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\n"
+          "<https://example.org/data>\n")
+    write(os.path.join(src, "ch2.html"),
+          "<html><head><title>Demand</title></head><body><h1 id=\"d\">Demand</h1><p>"
+          "<img src=\"media/c.png\" alt=\"C\"> Back to <a href=\"ch1.md\">supply</a>, on to "
+          "<a href=\"ch3.md\">trade</a>.</p></body></html>\n")
+    write(os.path.join(src, "ch3.md"), "# Trade\n\nNot imported.\n")
+    write(os.path.join(src, "scripted.html"),
+          "<html><body><h1>Quiz</h1><script>alert(1)</script></body></html>\n")
+    write(os.path.join(src, "outward.md"), "# Out\n\n![x](../../secret.png)\n")
+    write(os.path.join(src, "reflink.md"), "# Ref\n\nSee [trade][t].\n\n[t]: ch3.md\n")
+    write(os.path.join(src, "naming.md"), "# Naming\n\n<link rel=\"stylesheet\" "
+          "href=\"styles/bad.css\">\n")
+    write(os.path.join(src, "styles", "bad.css"), "a { background: url(../ch3.md); }\n")
+    write(os.path.join(src, "eqs.tex"), "\\section{Equations}\n")
+    for name in ("a", "b", "c", "bg"):
+        with open(_made(os.path.join(src, "media", name + ".png")), "wb") as fh:
+            fh.write(png + name.encode())
+    write(os.path.join(src, "media", "d.svg"),
+          "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
+          "width=\"2\" height=\"2\"><image xlink:href=\"bg.png\" width=\"1\" height=\"1\"/>"
+          "</svg>\n")
+    subprocess.run(["pandoc", "-o", os.path.join(src, "ch4.docx")], check=True, text=True,
+                   input="# Elasticity\n\nSee [supply](ch1.md) and [trade](ch3.md).\n")
+    write(os.path.join(other, "sidecars", "book", "image-alt.csv"),
+          "Image,Alt\nch1/media/a,A supply curve\nch3/media/z,Not imported\n")
+    write(os.path.join(other, "sidecars", "book", "table-captions.csv"),
+          "Key,Description\nTable 1.1,Prices and quantities\n")
+    write(os.path.join(other, "sidecars", "book", "bare-links.csv"),
+          "URL,Replacement,Title\nhttps://example.org/data,Their data,\n")
+    write(os.path.join(other, "README.md"), "Read me.\n")
+    write(os.path.join(other, "notes", "adapting.txt"), "Notes for adapters.\n")
+    archive = os.path.join(work, "econ-1.2.tiproj")
+    packed = run("pack-project.py", "-d", other, "-o", archive, env=env)
+
+    def mine(name):
+        folder = os.path.join(work, name)
+        write(os.path.join(folder, "project.yaml"),
+              "# My remix\nproject:\n  identifier: org.example.mine\n  title: My Remix\n"
+              "  version: \"1.0\"\n  license: CC-BY-SA-4.0\n  contents:\n    - intro\n")
+        write(os.path.join(folder, "conversion.yaml"), "targets:\n  html: {format: html}\n")
+        write(os.path.join(folder, "src", "book", "intro.md"),
+              "# Intro\n\n![Mine](media/b.png)\n\nTable 1.1\n\n| a | b |\n|---|---|\n| 3 | 4 |"
+              "\n\n<https://example.org/data>\n")
+        with open(_made(os.path.join(folder, "src", "book", "media", "b.png")), "wb") as fh:
+            fh.write(png + b"mine")
+        write(os.path.join(folder, "sidecars", "book", "table-captions.csv"),
+              "Key,Description\nTable 1.1,My own table\n")
+        write(os.path.join(folder, "sidecars", "book", "bare-links.csv"),
+              "URL,Replacement,Title\nhttps://example.org/data,My data,\n")
+        return folder
+
+    def imp(*arguments, stdin=None):
+        return subprocess.run([sys.executable, os.path.join(BIN, "import-pages.py"),
+                               *arguments], capture_output=True, text=True, input=stdin)
+
+    def files(folder):
+        return sorted(os.path.relpath(os.path.join(d, f), folder)
+                      for d, _, names in os.walk(folder) for f in names)
+    chosen = ["--pages", "ch1", "ch2.html", "ch4"]
+    listed_folder = mine("listed")
+    before = files(listed_folder)
+    listed = imp(archive, "-d", listed_folder, "--prefix", "econ", *chosen, "--list")
+    folder = mine("mine")
+    done = imp(archive, "-d", folder, "--prefix", "econ", *chosen)
+    page = lambda name: read(os.path.join(folder, "src", "book", name))  # noqa: E731
+    with zipfile.ZipFile(os.path.join(folder, "src", "book", "econ-ch4.docx")) as z:
+        rels = z.read("word/_rels/document.xml.rels").decode()
+        body = z.read("word/document.xml").decode()
+    report = read(os.path.join(folder, "output", "reports", "book", "import-pages.csv"))
+    proposed = yaml.safe_load(read(os.path.join(folder, "project-imported.yaml")))["project"]
+    again = imp(archive, "-d", folder, "--prefix", "econ", "--pages", "ch3")
+    # The result built: each Table 1.1 its own book's caption, the
+    # imported picture its alt text, the links to the new names.
+    shutil.copy(os.path.join(folder, "project-imported.yaml"),
+                os.path.join(folder, "project.yaml"))
+    built = run("convert.py", "-d", folder)
+    out = os.path.join(folder, "output", "html")
+    built_page = lambda name: read(os.path.join(out, name)) \
+        if os.path.isfile(os.path.join(out, name)) else ""  # noqa: E731
+    # Standard input, a pattern, and a comment.
+    piped_folder = mine("piped")
+    piped = imp(archive, "-d", piped_folder, "--prefix", "e2", "--pages-from", "-",
+                stdin="# the ones on supply and demand\nch[12]\n\n")
+    refusals = {}
+    for name, arguments in (
+            ("outward", ["--pages", "outward"]), ("reflink", ["--pages", "reflink"]),
+            ("naming", ["--pages", "naming"]), ("latex", ["--pages", "eqs"]),
+            ("unknown", ["--pages", "ch1", "nope", "ch9*"]),
+            ("scripted", ["--pages", "scripted", "--no-active-content"])):
+        target = mine("refused-" + name)
+        refusals[name] = (imp(archive, "-d", target, "--prefix", "econ", *arguments),
+                          files(target) == before)
+    scripted_folder = mine("scripted")
+    scripted = imp(archive, "-d", scripted_folder, "--prefix", "econ", "--pages", "scripted")
+    bad_prefix = imp(archive, "-d", mine("bad-prefix"), "--prefix", "Econ--", "--pages", "ch1")
+    nd = os.path.join(work, "nd")
+    shutil.copytree(other, nd)
+    write(os.path.join(nd, "project.yaml"), read(os.path.join(nd, "project.yaml")).replace(
+        "license: CC-BY-4.0", "license: CC-BY-ND-4.0"))
+    nd_target = mine("nd-target")
+    no_derivatives = imp(nd, "-d", nd_target, "--prefix", "econ", "--pages", "ch1")
+    # A part's folder that's a link, in this project and in the other book.
+    linked = mine("linked")
+    real = os.path.join(work, "linked-real")
+    shutil.move(os.path.join(linked, "src", "book"), real)
+    os.symlink(real, os.path.join(linked, "src", "book"))
+    to_link = imp(archive, "-d", linked, "--prefix", "econ", "--pages", "ch1")
+    linked_other = os.path.join(work, "linked-other")
+    shutil.copytree(other, linked_other)
+    shutil.move(os.path.join(linked_other, "src", "book"), os.path.join(work, "other-real"))
+    os.symlink(os.path.join(work, "other-real"), os.path.join(linked_other, "src", "book"))
+    from_link_target = mine("from-link")
+    from_link = imp(linked_other, "-d", from_link_target, "--prefix", "econ", "--pages", "ch1")
+    return [
+        ("the other book packed", lambda: packed.returncode == 0 or fail(packed.stderr)),
+        ("--list says what it would do and writes nothing",
+         lambda: listed.returncode == 0 and "would be imported" in listed.stdout
+         and "reference rewritten: media/a.png -> econ/media/a.png" in listed.stdout
+         and files(listed_folder) == before or fail(listed.stdout + listed.stderr)),
+        ("pages named with the prefix, their files under it, the part's own untouched",
+         lambda: done.returncode == 0 and all(os.path.isfile(os.path.join(
+             folder, "src", "book", n)) for n in (
+             "econ-ch1.md", "econ-ch2.html", "econ-ch4.docx", "econ/media/a.png",
+             "econ/media/b.png", "econ/media/c.png", "econ/media/d.svg", "econ/media/bg.png"))
+         and not os.path.exists(os.path.join(folder, "src", "book", "econ-ch3.md"))
+         and not os.path.exists(os.path.join(folder, "src", "book", "econ", "media", "z.png"))
+         or fail(done.stdout + done.stderr)),
+        ("imported media sharing a name with the project's: both kept, each as it was",
+         lambda: open(os.path.join(folder, "src", "book", "media", "b.png"), "rb").read()
+         .endswith(b"mine") and open(os.path.join(folder, "src", "book", "econ", "media",
+                                                   "b.png"), "rb").read().endswith(b"b")),
+        ("references rewritten: a picture's, raw HTML's, a page's with its fragment, "
+         "an address left as it is, a link to a page not imported made its words",
+         lambda: "](econ/media/a.png)" in page("econ-ch1.md")
+         and 'src="econ/media/b.png"' in page("econ-ch1.md")
+         and "](econ/media/d.svg)" in page("econ-ch1.md")
+         and "](econ-ch2.html#d)" in page("econ-ch1.md")
+         and "](https://example.org/)" in page("econ-ch1.md")
+         and "[trade]" not in page("econ-ch1.md") and ", trade, and" in page("econ-ch1.md")
+         and 'href="econ-ch1.md"' in page("econ-ch2.html")
+         and "on to trade." in page("econ-ch2.html")
+         or fail(page("econ-ch1.md") + page("econ-ch2.html"))),
+        ("a Word page: a link rewritten in its relationships, one to a page not imported "
+         "unwrapped, its words kept",
+         lambda: 'Target="econ-ch1.md"' in rels and "ch3.md" not in body + rels.replace(
+             'Target="ch3.md"', "") and "trade" in body or fail(rels)),
+        ("an SVG's own references kept, the files they name brought",
+         lambda: 'xlink:href="bg.png"' in page("econ/media/d.svg")
+         and os.path.isfile(os.path.join(folder, "src", "book", "econ", "media", "bg.png"))),
+        ("the report lists each page, reference, link made its words, and file",
+         lambda: "page imported,ch1.md,econ-ch1.md" in report
+         and "reference rewritten,media/a.png,econ/media/a.png" in report
+         and "link made its words,ch3.md" in report
+         and "file copied,media/bg.png,econ/media/bg.png" in report or fail(report)),
+        ("sidecar rows re-keyed and appended; a content-keyed row the project has kept as "
+         "it was, and named",
+         lambda: read(os.path.join(folder, "sidecars", "book", "image-alt.csv")).count(
+             "econ/media/a,A supply curve") == 1
+         and "Not imported" not in read(os.path.join(folder, "sidecars", "book",
+                                                     "image-alt.csv"))
+         and "Table 1.1,My own table\necon-ch1#Table 1.1,Prices and quantities\n" in read(
+             os.path.join(folder, "sidecars", "book", "table-captions.csv"))
+         and "My data" in read(os.path.join(folder, "sidecars", "book", "bare-links.csv"))
+         and "Their data" not in read(os.path.join(folder, "sidecars", "book",
+                                                   "bare-links.csv"))
+         and "sidecar row kept as it was,bare-links.csv,https://example.org/data" in report
+         or fail(report)),
+        ("project.yaml unchanged; project-imported.yaml proposes the book in based_on, the "
+         "pages in contents, and their license, and keeps the comment",
+         lambda: read(os.path.join(work, "listed", "project.yaml")).startswith("# My remix")
+         and read(os.path.join(folder, "project-imported.yaml")).startswith("# My remix")
+         and proposed["based_on"][0]["identifier"] == "org.example.econ"
+         and proposed["based_on"][0]["version"] == "1.2"
+         and str(proposed["based_on"][0].get("inputs", "")).startswith("sha256:")
+         and proposed["contents"][-1] == {"title": "Principles of Economics",
+                                          "items": ["econ-ch1", "econ-ch2", "econ-ch4"]}
+         and proposed["licenses"][0]["license"] == "CC-BY-4.0"
+         and proposed["licenses"][0]["pages"] == ["econ-ch1", "econ-ch2", "econ-ch4"]
+         or fail(repr(proposed))),
+        ("a prefix the part already uses: refused, nothing written",
+         lambda: again.returncode == 1 and "named with the prefix" in again.stderr
+         and not os.path.exists(os.path.join(folder, "src", "book", "econ-ch3.md"))
+         or fail(again.stderr)),
+        ("the result built: each Table 1.1 its own book's caption, the picture its alt text, "
+         "the links to the new pages",
+         lambda: built.returncode == 0
+         and "Prices and quantities" in built_page("econ-ch1.html")
+         and "My own table" not in built_page("econ-ch1.html")
+         and "My own table" in built_page("intro.html")
+         and 'alt="A supply curve"' in built_page("econ-ch1.html")
+         and 'href="econ-ch2.html#d"' in built_page("econ-ch1.html")
+         or fail(built.stdout[-3000:] + built.stderr[-3000:])),
+        ("--pages-from -: names from standard input, a pattern, a comment passed over",
+         lambda: piped.returncode == 0 and os.path.isfile(os.path.join(
+             piped_folder, "src", "book", "e2-ch1.md")) and os.path.isfile(os.path.join(
+                 piped_folder, "src", "book", "e2-ch2.html"))
+         and not os.path.exists(os.path.join(piped_folder, "src", "book", "e2-ch3.md"))
+         or fail(piped.stdout + piped.stderr)),
+        ("a reference leading out of the part: the page refused, nothing written",
+         lambda: refusals["outward"][0].returncode == 1 and refusals["outward"][1]
+         and "leads out of the part" in refusals["outward"][0].stderr
+         and "secret" in refusals["outward"][0].stderr or fail(refusals["outward"][0].stderr)),
+        ("a reference link to a page not imported, which isn't rewritten exactly: refused",
+         lambda: refusals["reflink"][0].returncode == 1 and refusals["reflink"][1]
+         and "couldn't all be rewritten exactly" in refusals["reflink"][0].stderr
+         or fail(refusals["reflink"][0].stderr)),
+        ("a stylesheet naming a page: refused, nothing written",
+         lambda: refusals["naming"][0].returncode == 1 and refusals["naming"][1]
+         and "styles/bad.css" in refusals["naming"][0].stderr
+         and "moves apart from it" in refusals["naming"][0].stderr
+         or fail(refusals["naming"][0].stderr)),
+        ("a LaTeX page: refused",
+         lambda: refusals["latex"][0].returncode == 1 and refusals["latex"][1]
+         and "a LaTeX source" in refusals["latex"][0].stderr
+         or fail(refusals["latex"][0].stderr)),
+        ("names that choose no page: each listed, nothing written",
+         lambda: refusals["unknown"][0].returncode == 1 and refusals["unknown"][1]
+         and "nope" in refusals["unknown"][0].stderr and "ch9*" in refusals["unknown"][0].stderr
+         or fail(refusals["unknown"][0].stderr)),
+        ("a page holding a script: imported, named, and in the report; refused with "
+         "--no-active-content",
+         lambda: scripted.returncode == 0 and "WARNING: scripted.html holds" in scripted.stdout
+         and "active content" in read(os.path.join(scripted_folder, "output", "reports",
+                                                   "book", "import-pages.csv"))
+         and refusals["scripted"][0].returncode == 1 and refusals["scripted"][1]
+         and "--no-active-content" in refusals["scripted"][0].stderr
+         or fail(scripted.stdout + scripted.stderr + refusals["scripted"][0].stderr)),
+        ("a prefix that isn't one: refused, exit 2",
+         lambda: bad_prefix.returncode == 2 and "isn't a prefix" in bad_prefix.stderr
+         or fail(bad_prefix.stderr)),
+        ("a NoDerivatives book: refused, exit 2, nothing written",
+         lambda: no_derivatives.returncode == 2 and "NoDerivatives" in no_derivatives.stderr
+         and not os.path.exists(os.path.join(nd_target, "src", "book", "econ-ch1.md"))
+         or fail(no_derivatives.stderr)),
+        ("a link at src/<part>, in this project or the other book: refused, nothing written "
+         "through it",
+         lambda: to_link.returncode == 1 and "where a project keeps a folder of its own"
+         in to_link.stderr
+         and not os.path.exists(os.path.join(real, "econ-ch1.md"))
+         and from_link.returncode == 2 and "is a link" in from_link.stderr
+         and not os.path.exists(os.path.join(from_link_target, "src", "book", "econ-ch1.md"))
+         or fail(to_link.stderr + from_link.stderr)),
+    ]
+
+
+def _made(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return path
+
+
 CASES = [
     ("pack and extract", case_pack_and_extract),
     ("pack refusals", case_pack_refusals),
@@ -2493,6 +2762,7 @@ CASES = [
     ("unsafe archives", case_unsafe_archives),
     ("compare", case_compare),
     ("merge", case_merge),
+    ("import", case_import),
     ("thin", case_thin),
     ("fetch", case_fetch_project),
     ("convert.py given an archive", case_convert_archive),

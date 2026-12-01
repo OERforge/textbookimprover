@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""
+import-pages.py -- take chosen pages of another book into a part of this
+project, each named with a prefix, the files they name with them.
+
+    python3 bin/import-pages.py econ-3e.tiproj -d mybook --prefix econ --pages ch03 ch04
+    python3 bin/import-pages.py econ-3e.tiproj -d mybook --prefix econ --pages-from pages.txt
+    grep supply pages.txt | python3 bin/import-pages.py ../econ -d mybook --prefix econ --pages-from -
+
+SOURCE is the other book: a project archive or a project's folder. Its
+part (--from-part, book by default) gives the pages; this project's part
+(--part, book by default) takes them. --pages names pages, by their
+names (ch03) or their files' (ch03.md), or by a pattern (ch03-*);
+--pages-from FILE reads more from a file, one a line, blank lines and
+lines beginning with # passed over, and - reads them from standard
+input. With neither, every page of the part is imported.
+
+Page ch03 becomes P-ch03, its variants with it, and every file a page
+names goes under the folder P/ at its own path. Each page's references
+are rewritten as it's copied, a link to a page not imported made its
+words, and the page is read back with Pandoc to check that only its
+references changed (lib/importpages.py). Markdown, HTML, and Word pages
+are imported; a LaTeX or an AsciiDoc page is refused.
+
+The sidecars' rows for the imported pages are appended to the part's
+sidecars, keyed for their new names, where the part's sidecar has no row
+of that key. project.yaml isn't changed: project-imported.yaml beside it
+proposes the book in based_on, the pages at the end of contents, and
+their license. What was done is in output/reports/<part>/import-pages.csv.
+
+--list says what would be done and writes nothing. --fetch completes a
+thin archive first, as unpack-project.py --fetch does (--store,
+--insecure-urls, and --no-sandbox as it takes them).
+--no-active-content refuses a page holding what can run in a reader's
+browser, which is otherwise imported and named.
+
+Nothing is written until every page, file, and path has been checked;
+anything refused stops it with nothing written. Exits 0 when the pages
+were imported (or, with --list, could be), 1 when anything was refused,
+and 2 when the command line, a project, or a part can't be used.
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+
+import importpages  # noqa: E402
+import projectpaths  # noqa: E402
+
+shown = projectpaths.shown
+
+
+def names_from(path):
+    """The page names a file (or standard input, for -) lists."""
+    if path == "-":
+        lines = sys.stdin.read().splitlines()
+    else:
+        with open(path, encoding="utf-8-sig") as fh:
+            lines = fh.read().splitlines()
+    return [line.strip() for line in lines
+            if line.strip() and not line.strip().startswith("#")]
+
+
+def fetcher(args):
+    """What completes a thin archive, as unpack-project.py --fetch does,
+    or None without --fetch."""
+    if not args.fetch:
+        return None
+    import archives
+    import fetching
+    store = os.path.abspath(args.store) if args.store else None
+
+    def fetch(data, manifest):
+        wanted = fetching.wanted(data, manifest)
+        for line in fetching.plan_lines(wanted, store, args.insecure_urls):
+            print(line)
+        try:
+            fetching.complete(data, wanted, store=store, sandboxed=not args.no_sandbox,
+                              insecure=args.insecure_urls)
+        except fetching.Stop as error:
+            raise archives.Stop(str(error))
+        print(f"Fetched and checked {len(wanted)} file(s).")
+    return fetch
+
+
+def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
+    parser = argparse.ArgumentParser(
+        allow_abbrev=False,
+        description="Take chosen pages of another book into a part of this project, each "
+                    "named with a prefix, the files they name with them.")
+    parser.add_argument("source", metavar="SOURCE",
+                        help="the other book: a project archive or a project's folder")
+    parser.add_argument("-d", "--dir", default=".", help="this project's folder (.)")
+    parser.add_argument("--prefix", required=True, metavar="P",
+                        help="what the imported pages' names begin with (P-ch03), and the "
+                             "folder their files go under (P/)")
+    parser.add_argument("--from-part", default="book", metavar="NAME",
+                        help="the other book's part the pages are taken from (book)")
+    parser.add_argument("--part", default="book", metavar="NAME",
+                        help="this project's part the pages go into (book)")
+    parser.add_argument("--pages", nargs="+", default=[], metavar="NAME",
+                        help="the pages to import, by name, file name, or pattern (ch03-*)")
+    parser.add_argument("--pages-from", metavar="FILE",
+                        help="a file listing pages to import, one a line; - reads standard "
+                             "input")
+    parser.add_argument("--list", action="store_true",
+                        help="say what would be done, and write nothing")
+    parser.add_argument("--fetch", action="store_true",
+                        help="complete a thin archive first, fetching what it lists by URL")
+    parser.add_argument("--store", metavar="FOLDER",
+                        help="where fetched files are kept by hash (with --fetch)")
+    parser.add_argument("--insecure-urls", action="store_true",
+                        help="take http: addresses and certificates that aren't valid (with "
+                             "--fetch); each file is still checked")
+    parser.add_argument("--no-sandbox", action="store_true",
+                        help="fetch where neither bubblewrap nor Landlock can keep the "
+                             "download apart (with --fetch)")
+    parser.add_argument("--no-active-content", action="store_true",
+                        help="refuse a page holding what can run in a reader's browser")
+    args = parser.parse_args()
+    if (args.store or args.insecure_urls or args.no_sandbox) and not args.fetch:
+        print("--store, --insecure-urls, and --no-sandbox are --fetch's. Nothing was "
+              "imported.", file=sys.stderr)
+        return 2
+    why = importpages.prefix_problem(args.prefix)
+    for part in (args.part, args.from_part):
+        if not projectpaths.PART_NAME.match(part):
+            why = why or (f"{shown(part)} isn't a part's name: a lowercase letter, then "
+                          "lowercase letters, digits, - and _")
+    if why:
+        print(f"{why}. Nothing was imported.", file=sys.stderr)
+        return 2
+    names = list(args.pages)
+    if args.pages_from:
+        try:
+            names += names_from(args.pages_from)
+        except (OSError, UnicodeDecodeError) as error:
+            print(f"{shown(args.pages_from)} can't be read ({error}). Nothing was imported.",
+                  file=sys.stderr)
+            return 2
+        if not names:
+            print(f"{shown(args.pages_from)} names no page. Nothing was imported.",
+                  file=sys.stderr)
+            return 2
+
+    # This project: what a run checks before it writes (projectpaths.by_hand).
+    given = args.dir
+    if not os.path.isdir(given):
+        print(f"{shown(given)} isn't a folder. Nothing was imported.", file=sys.stderr)
+        return 2
+    top = os.path.realpath(projectpaths.of(given).top())
+    if not projectpaths.is_tree(top):
+        print(f"{shown(top)} isn't a project laid out with a folder for each part under src/. "
+              "Nothing was imported.", file=sys.stderr)
+        return 2
+    why = projectpaths.refused_root(top)
+    if why:
+        print(f"{shown(top)} can't be a project's folder: {why}. Nothing was imported.",
+              file=sys.stderr)
+        return 2
+    why = projectpaths.refused_link(top, [args.part]) or projectpaths.outward_link(top)
+    if why:
+        print(f"{why}. Nothing was imported.", file=sys.stderr)
+        return 1
+
+    try:
+        source = importpages.open_source(args.source, fetcher(args))
+    except importpages.Stop as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    with source:
+        try:
+            dest_project = importpages._settings(top, shown(top))
+        except importpages.Stop as error:
+            print(f"{error}. Nothing was imported.", file=sys.stderr)
+            return 2
+        for project, part, whose in ((source.project, args.from_part, source.label),
+                                     (dest_project, args.part, "this project")):
+            if importpages.part_kind(project, part) != "book":
+                print(f"The part {shown(part)} of {whose} isn't a book's (project.parts: kind "
+                      "slides); pages are imported from a book's part into a book's. Nothing "
+                      "was imported.", file=sys.stderr)
+                return 2
+        folder = os.path.join(source.top, "src", args.from_part)
+        if not os.path.isdir(folder) or os.path.islink(folder):
+            print(f"{source.label} has no part {shown(args.from_part)} (src/"
+                  f"{shown(args.from_part)}/). Nothing was imported.", file=sys.stderr)
+            return 2
+        pages = importpages.Pages(folder, importpages.passthrough(source.project))
+        try:
+            chosen = pages.choose(names)
+        except importpages.Stop as error:
+            print(str(error), file=sys.stderr)
+            return 1
+        if not chosen:
+            print(f"The part {shown(args.from_part)} of {source.label} has no page. Nothing was "
+                  "imported.", file=sys.stderr)
+            return 1
+        dest_pt = importpages.passthrough(dest_project) or "_pt"
+        there = importpages.existing_prefix(top, args.part, args.prefix, dest_pt)
+        if there:
+            print(f"{shown(os.path.relpath(there, top))} is named with the prefix "
+                  f"{shown(args.prefix)} already: an import never mixes its pages with a "
+                  "part's own. Choose another prefix. Nothing was imported.", file=sys.stderr)
+            return 1
+        try:
+            made = importpages.plan(source, top, args.from_part, args.part, chosen,
+                                    args.prefix, no_active=args.no_active_content)
+        except importpages.Stop as error:
+            print(f"{error}. Nothing was imported.", file=sys.stderr)
+            return 2
+    if made.refused:
+        for what, why in made.refused:
+            print(f"ERROR: {shown(what)}: {why}.", file=sys.stderr)
+        print(f"{len(made.refused)} page(s) or file(s) can't be imported, as above. Leave them "
+              "out with --pages, or put them right in the other book. Nothing was imported.",
+              file=sys.stderr)
+        return 1
+    for rel, rows in made.active.items():
+        print(f"WARNING: {shown(rel)} holds what can run in a reader's browser: "
+              + ", ".join(f"{what} ({count})" for what, count, _ in rows)
+              + ". Build with --no-active-content or --strip-active-content to keep it from "
+              "readers, or import with --no-active-content to refuse it.")
+    pages_count = sum(1 for r in made.rows if r[1] == "page imported")
+    files_count = len(made.copied)
+    rewritten = sum(1 for r in made.rows if r[1] == "reference rewritten")
+    unlinked = sum(1 for r in made.rows if r[1] == "link made its words")
+    rows_added = sum(len(rows) for _, rows, _ in made.appends.values())
+    print(f"{pages_count} page(s) and {files_count} file(s) from {source.label}"
+          + (" would be" if args.list else "") + f" imported as {shown(args.prefix)}-…, "
+          f"{rewritten} reference(s) rewritten, {unlinked} link(s) to pages not imported made "
+          f"their words, {rows_added} sidecar row(s) added.")
+    for note in made.notes:
+        print(f"NOTE: {note}")
+    if args.list:
+        for rel, what, before, after, note in made.rows:
+            print(f"  {shown(rel)}: {what}: {shown(before)}"
+                  + (f" -> {shown(after)}" if after else "") + (f" ({note})" if note else ""))
+        if made.proposal is not None:
+            print(f"{importpages.PROPOSAL} would be written beside project.yaml.")
+        return 0
+    try:
+        projectpaths.claim_output(top, "Nothing was imported.")
+        projectpaths.lock(top, "Nothing was imported.")
+        report = importpages.write(made, top, args.part)
+    except projectpaths.Refused as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    print(f"Written: {shown(os.path.relpath(report, top))}, what was done.")
+    if made.proposal is not None:
+        print(f"{importpages.PROPOSAL} is project.yaml with the book in based_on, the pages "
+              "in contents, and their license where it isn't the project's: look it over, "
+              "and put it in place of project.yaml.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

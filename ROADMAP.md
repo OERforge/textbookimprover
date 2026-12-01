@@ -16,6 +16,8 @@ First comes the next release's work, on a project's layout and what it makes saf
 
 **Packing a project whole**, to hand on or keep: its upstream files where its sources still match them and its sources where they don't, its settings and sidecars, a record of the build, and each part's license, with a license per page later; a part that isn't openly licensed left out unless asked for; the book's record of itself, with what settings take now and no output has a place for (`place`, `contact`, a funder's award, `metadata_license`, a target's `url`); and the metadata in the outputs, and in the sources when asked, stripped to a level the project sets.
 
+**A remix of several books**, as one book of one folder rather than a book that reads several: chosen pages of another book taken into a part under a prefix, their references rewritten and their sidecar rows with them (done, `import-pages.py`); pages from several books in one step, and slides from another project's decks, later.
+
 ## 1. PDF, and Word output
 
 **Both shipped in 0.8** ([PDF](docs/formats.md#pdf), [Word output](docs/formats.md#word-output)), and a `source` target writes the same remediation into an author's own Word and Markdown files ([Source](docs/formats.md#source)). Three things LaTeX's tagging code doesn't do yet are repaired after it, each to be retired when it does: a longtable caption retagged as the table's Caption, the empty repeated head taken out of the table (latex3/tagging-project#1583), and empty paragraph elements removed (#1622). What's left, by who has to act:
