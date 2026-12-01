@@ -41,10 +41,13 @@ THE RULES
   - git (a repository's commit) is given https: alone (http: too with
     insecure), no redirect, no hook, no submodule, no credential helper,
     no configuration of the system's or the person's, and a host checked
-    as above on the addresses its name gives (git connects itself, so the
-    address connected to isn't checked again); it fetches the one commit
-    by its full hash, depth 1, and a commit holding a submodule or a link
-    below within is refused. No file it writes is larger than most.
+    as above on the addresses its name gives; git connects itself, so it's
+    held to those addresses (http.curloptResolve, Git 2.37 or later, and
+    not through a proxy, which looks the name up itself), the address
+    connected to not checked again. It fetches the one commit by its full
+    hash, depth 1, within read as a path alone, and a commit holding a
+    submodule or a link below within is refused. No file it writes is
+    larger than most.
 
 Copyright 2026 Robert Szarka
 
@@ -84,18 +87,35 @@ class Refused(Exception):
     """A fetch the rules don't allow, or one that failed."""
 
 
+# IPv6 addresses that reach the IPv4 address in their last 32 bits, which
+# is what's judged: IPv4-mapped (::ffff:0:0/96); IPv4-compatible (::/96,
+# deprecated, :: and ::1 among them); and NAT64's well-known prefix
+# (64:ff9b::/96), which a NAT64 gateway carries to that IPv4 address,
+# though IANA lists the prefix as global.
+CARRY_IPV4 = tuple(ipaddress.ip_network(n) for n in ("::ffff:0:0/96", "::/96", "64:ff9b::/96"))
+# Refused whatever a Python's tables say of them, since each can reach an
+# address behind it: NAT64's prefix for local use, 6to4, and Teredo.
+NEVER = tuple(ipaddress.ip_network(n) for n in ("64:ff9b:1::/48", "2002::/16", "2001::/32"))
+
+
 def public(address, allowed=()):
     """Whether an address is on the public internet (not this machine, its
     network, a link-local, multicast, or reserved one), or in one of
-    allowed's networks."""
+    allowed's networks. An IPv6 address that carries an IPv4 one
+    (CARRY_IPV4) is judged by that. The fetch step's rule, and every
+    other fetch's in TextbookImprover."""
     try:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
         return False
-    if getattr(ip, "ipv4_mapped", None):
-        ip = ip.ipv4_mapped
     if any(ip.version == net.version and ip in net for net in allowed):
         return True
+    if ip.version == 6 and any(ip in net for net in CARRY_IPV4):
+        ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if any(net.version == 4 and ip in net for net in allowed):
+            return True
+    if any(ip.version == net.version and ip in net for net in NEVER):
+        return False
     return ip.is_global and not ip.is_multicast
 
 
@@ -227,19 +247,48 @@ def _git_environment():
     env = {k: v for k, v in os.environ.items()
            if k in ("PATH", "HOME", "LANG", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR")
            or k.lower() in ("https_proxy", "http_proxy", "no_proxy", "all_proxy")}
+    # GIT_LITERAL_PATHSPECS: within is a path and nothing more, read the
+    # same way by ls-tree, which checks it, and archive, which writes it.
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
-               GIT_ASKPASS="", SSH_ASKPASS="", GIT_PROTOCOL_FROM_USER="0", LC_ALL="C")
+               GIT_ASKPASS="", SSH_ASKPASS="", GIT_PROTOCOL_FROM_USER="0", LC_ALL="C",
+               GIT_LITERAL_PATHSPECS="1")
     if os.environ.get("SSL_CERT_FILE"):
         env["GIT_SSL_CAINFO"] = os.environ["SSL_CERT_FILE"]
     return env
 
 
-def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), deadline=None):
+# The first Git that takes http.curloptResolve, which holds it to the
+# addresses checked.
+PINNED_GIT = (2, 37)
+
+
+def _git_version():
+    """Git's version as a tuple of numbers, or () where it can't be told."""
+    import subprocess
+    try:
+        said = subprocess.run(["git", "--version"], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, env=_git_environment(),
+                              timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ()
+    found = re.search(r"(\d+)\.(\d+)", said)
+    return tuple(int(n) for n in found.groups()) if found else ()
+
+
+def _pin(host, port, addresses):
+    """http.curloptResolve's value holding git to addresses for host."""
+    return f"{host}:{port}:" + ",".join(f"[{a}]" if ":" in a else a for a in sorted(addresses))
+
+
+def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), deadline=None,
+            notes=None):
     """What the commit holds below within (a folder's path ending in /,
     or nothing), from the repository at url, written to out, a file open
     for writing, as a tar. Raises Refused as get does, and where git
     can't, the commit isn't one, or it holds a submodule or a link below
-    within."""
+    within. git is held to the addresses checked (http.curloptResolve),
+    where it isn't given a proxy and takes the setting (PINNED_GIT);
+    where it doesn't, notes, a dict, is given "unpinned", its version."""
     import resource
     import subprocess
     schemes = ("https", "http") if insecure else ("https",)
@@ -268,6 +317,22 @@ def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), de
     config = list(GIT_CONFIG) + (["-c", "protocol.http.allow=always", "-c",
                                   "http.sslVerify=false"] if insecure else [])
     env = _git_environment()
+    # git looks the name up again to connect, and an answer that changed
+    # since the check could lead it elsewhere: it's held to the addresses
+    # checked. Through a proxy, the proxy looks the name up, so there's
+    # nothing here to hold it to; a host given as an address is that one.
+    try:
+        ipaddress.ip_address(host)
+        literal = True
+    except ValueError:
+        literal = False
+    if addresses and not proxy and not literal:
+        version = _git_version()
+        if version >= PINNED_GIT:
+            port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+            config += ["-c", "http.curloptResolve=" + _pin(host, port, addresses)]
+        elif notes is not None:
+            notes["unpinned"] = ".".join(map(str, version)) or "unknown"
 
     def limited():
         resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
@@ -317,7 +382,7 @@ def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), de
                           "git doesn't fetch with it")
         if mode == b"120000":
             raise Refused(f"the commit holds a link, {_printable(name)}, which isn't taken")
-    git(["-C", repo, "archive", "--format=tar", commit] + ([within] if within else []),
+    git(["-C", repo, "archive", "--format=tar", commit] + (["--", within] if within else []),
         stdout=out)
     out.flush()
     return os.fstat(out.fileno()).st_size
@@ -348,7 +413,7 @@ def main(argv):
     for number, fetch in enumerate(spec["fetches"]):
         most = min(int(fetch["most"]), left)
         path = os.path.join(into, f"{number}.part")
-        chain = []
+        chain, notes = [], {}
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         try:
             with os.fdopen(os.open(path, flags, 0o600), "wb") as out:
@@ -356,7 +421,7 @@ def main(argv):
                     chain.append(fetch["url"])
                     size = git_get(fetch["url"], fetch["commit"], fetch.get("within", ""),
                                    os.path.join(into, f"{number}.git"), out, most, insecure,
-                                   allowed, deadline)
+                                   allowed, deadline, notes)
                     sha256 = None
                 else:
                     size, sha256 = get(fetch["url"], out, most, insecure, allowed, timeout,
@@ -369,7 +434,7 @@ def main(argv):
                   "chain": chain})
             return 1
         left -= size
-        _say({"n": number, "size": size, "sha256": sha256, "chain": chain})
+        _say(dict({"n": number, "size": size, "sha256": sha256, "chain": chain}, **notes))
     return 0
 
 

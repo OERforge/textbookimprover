@@ -160,9 +160,11 @@ def entries(project):
             problems.append(f"{what}'s repository isn't an https: address.")
             continue
         within = _within(block.get("within"))
-        if within is None:
+        if within is None or (kind == "repository" and projectarchive.dashed(within)):
             problems.append(f"{what}'s within isn't a folder's path inside the archive or "
-                            "repository, with no '..'.")
+                            "repository, with no '..'"
+                            + (" and, in a repository, no name beginning with -" if kind ==
+                               "repository" else "") + ".")
             continue
         commit = block.get("commit")
         if kind == "repository" and not (isinstance(commit, str) and COMMIT_RE.match(commit)):

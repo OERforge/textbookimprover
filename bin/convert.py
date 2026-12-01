@@ -9395,6 +9395,21 @@ def given_archive(arguments):
     return arguments[0] if arguments and not arguments[0].startswith("-") else None
 
 
+def archive_option_started(arguments):
+    """(the argument, the options it starts, joined by "or") for the first
+    argument that is the start of an option extracting an archive (--fet
+    for --fetch), or None: the parser takes options only in full, and
+    such a start is a mistake, never build-cartridge.py's."""
+    for argument in arguments:
+        name = argument.split("=", 1)[0]
+        if not name.startswith("--") or len(name) < 3:
+            continue
+        started = [o for o in ARCHIVE_FLAGS + ARCHIVE_VALUED if o != name and o.startswith(name)]
+        if started:
+            return argument, " or ".join(sorted(started))
+    return None
+
+
 def without_archive_options(arguments):
     """A command line's arguments less the options that only say how an
     archive is extracted, for the run in the folder it's extracted into."""
@@ -9467,7 +9482,12 @@ def main():
     global TRACE, DECK_RUN, PPTX_RUN, DECK_MATH, MATH_KEEP_PAGES
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
+    # Options only in full: what this parser doesn't know is passed to
+    # build-cartridge.py, so an abbreviation it took (--check for
+    # --check-only, --fet for --fetch) would never reach it, or would be
+    # taken here and still given to the runs this one starts.
     parser = argparse.ArgumentParser(
+        allow_abbrev=False,
         usage="%(prog)s [ARCHIVE] [options]",
         description="Convert the .docx files here, one output per target; or, given a "
                     "project archive first (ARCHIVE), extract it into a folder of its own "
@@ -9722,6 +9742,10 @@ def main():
     ranges = os.environ.get(isbnranges.VARIABLE, "")
     if ranges.strip() and ranges.strip().lower() != "off":
         os.environ[isbnranges.VARIABLE] = os.path.abspath(ranges)
+    shortened = archive_option_started(passthrough)
+    if shortened:
+        die(f"{projectpaths.shown(shortened[0])} isn't an option; give {shortened[1]} in "
+            "full. Nothing was converted.")
     stray = [a for a in passthrough if not a.startswith("-") and a.lower().endswith(
         (".tiproj", ".tiproj.zip"))]
     if archive is None and stray:

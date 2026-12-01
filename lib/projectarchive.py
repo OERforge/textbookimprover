@@ -416,6 +416,13 @@ def _safe_path(path):
             and not path.startswith("/") and all(n not in ("", ".", "..") for n in names))
 
 
+def dashed(path):
+    """Whether a name in path, a member or a within, begins with -: git
+    reads a repository's path as one, and a program may take such a name
+    for an option, so a repository's is refused."""
+    return isinstance(path, str) and any(n.startswith("-") for n in path.split("/"))
+
+
 def url_problem(url):
     """Why url can't be an address a manifest lists a file by, or None: an
     http: or https: address in printable ASCII with no space, LONGEST_URL
@@ -469,6 +476,9 @@ def _fetched_problem(entry, path, seen_urls):
                                    and url.lower().startswith("https://")):
         return (f"{shown(path)}'s commit isn't a commit's full hash (40 or 64 lowercase hex "
                 "digits) of a repository's file, with its member and an https: address")
+    if commit is not None and dashed(member):
+        return (f"{shown(path)}'s member has a name beginning with -, which git could take "
+                "for an option")
     size = entry.get("size")
     if not (isinstance(size, str) and size.isascii() and size.isdigit() and len(size) <= 15):
         return f"{shown(path)} is listed by URL with no size in bytes"

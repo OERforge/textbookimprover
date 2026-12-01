@@ -1970,6 +1970,7 @@ def case_convert_archive(work):
     into = convert(packed.path, "--into", "elsewhere")
     with_d = convert(packed.path, "-d", folder)
     fetch_alone = convert("-d", folder, "--fetch")
+    shortened = convert(packed.path, "--into", "short", "--fet")
     after = subprocess.run([sys.executable, os.path.join(BIN, "convert.py"), "--quick",
                             packed.path], capture_output=True, text=True, cwd=work)
     outputs_run = convert(with_outputs.path, "--into", "from-outputs")
@@ -2031,13 +2032,16 @@ def case_convert_archive(work):
          and into.returncode == 0
          and os.path.isfile(os.path.join(work, "elsewhere", "output", "html", "01-Intro.html"))
          or fail(again.stdout + again.stderr + into.stderr[-500:])),
-        ("-d beside an archive, --fetch without one, and an archive given after an option "
-         "refused",
+        ("-d beside an archive, --fetch without one, an archive given after an option, and "
+         "an option's start (--fet) refused, nothing extracted",
          lambda: with_d.returncode != 0 and "one or the other" in with_d.stdout + with_d.stderr
+         and shortened.returncode != 0 and "give --fetch in full" in shortened.stderr
+         and not os.path.exists(os.path.join(work, "short"))
          and fetch_alone.returncode != 0 and "fetch-project.py" in fetch_alone.stdout
          + fetch_alone.stderr
          and after.returncode != 0 and "give it first" in after.stdout + after.stderr
-         or fail(with_d.stdout + fetch_alone.stdout + after.stdout + after.stderr)),
+         or fail(with_d.stdout + fetch_alone.stdout + shortened.stderr + after.stdout
+                 + after.stderr)),
         ("an archive with outputs is built without extracting them, and says so",
          lambda: outputs_run.returncode == 0 and "weren't extracted" in outputs_run.stderr
          and "01-Intro.html" in outputs_built
@@ -2366,6 +2370,24 @@ def case_merge(work):
     no_output = run("compare-projects.py", "--merge", ours, theirs)
     inside = run("compare-projects.py", "--merge", ours, theirs, "--base", base,
                  "-o", os.path.join(ours, "merged"))
+    # A folder side whose src/ is a link out of it: refused, the names in
+    # the folder it leads to never listed. A page that is a link: named,
+    # never written.
+    away = os.path.join(work, "away")
+    led = os.path.join(work, "led")
+    shutil.copytree(folder, led)
+    shutil.move(os.path.join(led, "src"), away)
+    write(os.path.join(away, "book", "secret-notes.md"), "# Not the book's\n")
+    os.symlink(away, os.path.join(led, "src"))
+    led_compared = run("compare-projects.py", base, led)
+    led_merged = run("compare-projects.py", "--merge", base, led, "-o",
+                     os.path.join(work, "led-merged"))
+    linking = os.path.join(work, "linking")
+    shutil.copytree(folder, linking)
+    write(os.path.join(work, "outside.md"), "# Outside\n")
+    os.symlink(os.path.join(work, "outside.md"), page(linking, "04-linked.md"))
+    link_merged = os.path.join(work, "link-merged")
+    linked_page = run("compare-projects.py", "--merge", base, linking, "-o", link_merged)
     for done in packed:
         if done.returncode != 0:
             print("    " + (done.stderr or done.stdout).strip().replace("\n", "\n    "))
@@ -2441,6 +2463,18 @@ def case_merge(work):
          and no_output.returncode == 2 and inside.returncode == 2
          and not os.path.exists(os.path.join(ours, "merged"))
          or fail(same_path.stderr + not_empty.stderr + no_output.stderr + inside.stderr)),
+        ("a folder whose src/ is a link is refused, compared or merged, and nothing in "
+         "the folder it leads to is named",
+         lambda: led_compared.returncode == 2 and led_merged.returncode == 2
+         and "can't be compared" in led_compared.stderr and "is a link" in led_compared.stderr
+         and "secret-notes" not in led_compared.stdout + led_compared.stderr
+         and not os.path.exists(os.path.join(work, "led-merged"))
+         or fail(led_compared.stdout + led_compared.stderr + led_merged.stderr)),
+        ("a page that is a link is named as one, and not written",
+         lambda: linked_page.returncode == 0
+         and "a link in the side it's taken from: src/book/04-linked.md" in linked_page.stdout
+         and not os.path.lexists(page(link_merged, "04-linked.md"))
+         or fail(linked_page.stdout + linked_page.stderr)),
     ]
 
 

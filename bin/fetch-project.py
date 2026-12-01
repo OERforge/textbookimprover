@@ -32,10 +32,14 @@ commit, and a later fetch of the same commit does nothing.
 the fetch step's does (lib/fetching.py, lib/fetchnet.py): https: alone,
 no private address, limits, in a sandbox; --insecure-urls and
 --no-sandbox as unpack-project.py takes them. A repository is fetched
-with git, which has to be installed.
+with git, which has to be installed. Before anything is fetched, it
+makes the checks a run makes before it writes (projectpaths.by_hand's
+links among them), since it's run before a run.
 
-Exits 0 when every file is there, 1 when a fetch failed or a proposal was
-written, and 2 when the settings or the command line can't be used.
+Exits 0 when every file is there, 1 when a fetch failed, a proposal was
+written, or a link stands where the project keeps a folder of its own,
+and 2 when the settings, the project's folder, or the command line can't
+be used.
 
 Copyright 2026 Robert Szarka
 
@@ -265,6 +269,24 @@ def fetch_wholes(top, found, options):
     return laid
 
 
+def _fetched_work(top):
+    """output/work/fetched/, made where it isn't, and checked to be that
+    folder itself: a link at it or above it would have the folder a
+    part's repository replaces be one elsewhere, deleted and written."""
+    work = os.path.join(top, *FETCHED)
+    for depth in range(1, len(FETCHED) + 1):
+        here = os.path.join(top, *FETCHED[:depth])
+        if os.path.islink(here):
+            raise fetching.Stop(f"{here} is a link, where a project keeps "
+                                "a folder of its own. Nothing was fetched.")
+        if not os.path.isdir(here):
+            os.mkdir(here)
+    if os.path.realpath(work) != os.path.join(os.path.realpath(top), *FETCHED):
+        raise fetching.Stop(f"{work} isn't inside the project. Nothing "
+                            "was fetched.")
+    return work
+
+
 def fetch_repositories(top, found, options):
     """Fetch each repository a part's from names into
     output/work/fetched/<part>/, with its record."""
@@ -275,8 +297,7 @@ def fetch_repositories(top, found, options):
         whole = fetching.Whole(address, "repository", commit, "", **options)
         fresh = None
         try:
-            work = os.path.join(top, *FETCHED)
-            os.makedirs(work, exist_ok=True)
+            work = _fetched_work(top)
             fresh = projectpaths.mkdtemp(prefix=f".{part}-", dir=work)
             # Laid out from what git wrote, not kept in the store: a later
             # commit is fetched again by git whatever the store holds.
@@ -331,6 +352,25 @@ def main():
         return 2
     top = os.path.realpath(projectpaths.of(given).top())
     store = os.path.abspath(args.store) if args.store else fetching.default_store()
+    # What a run checks before it writes anything (projectpaths.by_hand),
+    # since this is run before a run: a link at one of the project's own
+    # folders, or one under output/ that leads out, which a project from
+    # elsewhere or code in an earlier run's sandbox could leave, would
+    # have what's fetched be written, and a folder deleted, wherever it
+    # leads.
+    why = projectpaths.refused_root(top)
+    if why:
+        print(f"{top} can't be a project's folder: {why}. Nothing was fetched.",
+              file=sys.stderr)
+        return 2
+    try:
+        parts = sorted(entry.name for entry in os.scandir(os.path.join(top, "src")))
+    except OSError:
+        parts = []
+    why = projectpaths.refused_link(top, parts) or projectpaths.outward_link(top)
+    if why:
+        print(f"{why}. Nothing was fetched.", file=sys.stderr)
+        return 1
     try:
         project = projectarchive.settings(top)
         manifest = projectarchive.read(top)

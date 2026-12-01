@@ -76,7 +76,6 @@ import datetime
 import hashlib
 import html
 import http.client
-import ipaddress
 import os
 import re
 import shutil
@@ -90,6 +89,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 
+import fetchnet                                      # noqa: E402
 import filekinds                                     # noqa: E402
 import projectpaths                                  # noqa: E402
 from names import by_url, case_match                 # noqa: E402
@@ -568,14 +568,9 @@ class Import:
 
 def public(address):
     """Whether an address is on the public internet: not this machine,
-    its network, a link-local, multicast, or reserved one."""
-    try:
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
-    except ValueError:
-        return False
-    if getattr(ip, "ipv4_mapped", None):
-        ip = ip.ipv4_mapped
-    return ip.is_global and not ip.is_multicast
+    its network, a link-local, multicast, or reserved one. The fetch
+    step's rule (fetchnet.public), shared by every fetch."""
+    return fetchnet.public(address)
 
 
 def checked_connection(secure, allowed):

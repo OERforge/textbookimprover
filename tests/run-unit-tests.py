@@ -3725,6 +3725,14 @@ def check_convert_archive_arguments():
         ("--fetch, --store, --insecure-urls, and --into taken out, each value with its "
          "option, and every other option kept as it was",
          lambda: kept == ["-d", "/x/econ", "--toc", "book.pdf", "--quick"] or fail(kept)),
+        ("the start of one of those options is caught, and nothing else is",
+         lambda: convert.archive_option_started(["--quick", "--fet"]) == ("--fet", "--fetch")
+         and convert.archive_option_started(["--sto=/s"]) == ("--sto=/s", "--store")
+         and convert.archive_option_started(["--in", "x"])
+         == ("--in", "--insecure-urls or --into")
+         and convert.archive_option_started(
+             ["--fetch", "--toc", "a.pdf", "--check", "--include-all-html", "-", "--"]) is None
+         or fail(convert.archive_option_started(["--in", "x"]))),
     ]
 
 
@@ -3858,6 +3866,149 @@ def check_fetch_settings():
          and "quotes" in " ".join(as_number)
          and "cnx or the jekyll" in " ".join(from_problems(commit, "epub"))
          or fail((from_problems("main"), as_number))),
+    ]
+
+
+def check_fetch_addresses():
+    """lib/fetchnet.py's rules for where a fetch may go: an IPv6 address
+    that carries an IPv4 one (NAT64's well-known prefix, IPv4-compatible,
+    IPv4-mapped) judged by that, 6to4, Teredo, and NAT64's local prefix
+    refused, the same rule in the CNX exercises' fetch and
+    util/import-files.py; git held to the addresses its host was checked
+    at; a within or a member with a name beginning with - refused in a
+    repository's, and git reading within as a path alone."""
+    import ipaddress
+    import socket
+    import tarfile
+    import tempfile
+    import fetchnet
+    import fetchsettings
+    import projectarchive
+    sys.path.insert(0, HERE)
+    import httpsserver
+    from cnx import exercises
+    spec = importlib.util.spec_from_file_location(
+        "import_files_addresses", os.path.join(ROOT, "util", "import-files.py"))
+    import_files = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(import_files)
+    public = fetchnet.public
+    refused = ["64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::a00:1", "::127.0.0.1",
+               "::a00:1", "::", "::1", "::ffff:10.0.0.1", "64:ff9b:1::808:808",
+               "2002:808:808::1", "2001:0:808:808::1", "fe80::1%eth0"]
+    taken = ["64:ff9b::808:808", "::ffff:8.8.8.8", "2606:4700::1111", "93.184.216.34"]
+    judged = {a: (public(a), exercises.public(a), import_files.public(a))
+              for a in refused + taken}
+    loopback = [ipaddress.ip_network("127.0.0.0/8")]
+    allowed_mapped = public("64:ff9b::7f00:1", loopback) and public("::ffff:127.0.0.1",
+                                                                     loopback)
+    commit = "a" * 40
+    dashed_within = fetchsettings.entries({"fetch": [{
+        "folder": "upstream/site/", "repository": "https://example.org/s.git",
+        "commit": commit, "within": "--prefix=zz/"}]})[1]
+    dashed_archive = fetchsettings.entries({"fetch": [{
+        "folder": "src/data/", "archive": "https://example.org/d.zip",
+        "within": "-data/"}]})[1]
+    entry = {"path": "src/book/a.md", "sha256": "1" * 64, "size": "10", "role": "source",
+             "held": "no", "url": "https://example.org/s.git", "commit": commit}
+    dashed_member = projectarchive._fetched_problem(
+        dict(entry, member="--prefix=zz/a.md"), "src/book/a.md", {})
+    plain_member = projectarchive._fetched_problem(
+        dict(entry, member="docs/a.md"), "src/book/a.md", {})
+    checks = [
+        ("an IPv6 address carrying a private or loopback IPv4 one is refused, and 6to4, "
+         "Teredo, and NAT64's local prefix, by the fetch step, the CNX exercises' fetch, "
+         "and util/import-files.py alike",
+         lambda: all(judged[a] == (False, False, False) for a in refused)
+         or fail({a: judged[a] for a in refused if judged[a] != (False, False, False)})),
+        ("one carrying a public IPv4 address, and a public IPv6 one, is taken",
+         lambda: all(judged[a] == (True, True, True) for a in taken)
+         or fail({a: judged[a] for a in taken})),
+        ("the suites' own allowed network is taken through a carried IPv4 address too",
+         lambda: allowed_mapped or fail(allowed_mapped)),
+        ("a repository's within or member with a name beginning with - is refused; an "
+         "archive's within isn't held to that, and a plain member is taken",
+         lambda: "beginning with -" in " ".join(dashed_within) and dashed_archive == []
+         and "beginning with -" in (dashed_member or "") and plain_member is None
+         or fail((dashed_within, dashed_archive, dashed_member, plain_member))),
+    ]
+    if shutil.which("git") is None:
+        return checks + [("git held to the addresses checked (skipped: git not found)",
+                          lambda: True)]
+    work = tempfile.mkdtemp(prefix="fetch-addresses-")
+    repo = os.path.join(work, "repo")
+    os.makedirs(os.path.join(repo, "--prefix=zz"))
+    git = ["git", "-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.org"]
+    subprocess.run(git + ["init", "-q"], check=True)
+    for name in ("--prefix=zz/a.md", "b.md"):
+        with open(os.path.join(repo, *name.split("/")), "w") as fh:
+            fh.write(name + "\n")
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "one"], check=True)
+    head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    server = httpsserver.start(os.path.join(work, "empty"), os.path.join(work, "tls"))
+    if server is None:
+        return checks + [("git held to the addresses checked (skipped: openssl isn't on "
+                          "the path, so no server)", lambda: True)]
+    server.repositories["/repo.git"] = os.path.join(repo, ".git")
+    url = f"https://localhost:{server.port}/repo.git"
+    nets = loopback + [ipaddress.ip_network("fd00::/8")]
+    looked_up = socket.getaddrinfo
+    saved = dict(os.environ)
+    os.environ.clear()
+    os.environ.update(server.env(saved))
+
+    def get(name, answer=None, within="", notes=None):
+        """git_get's tar's names, or its refusal; answer, the address the
+        check is given for localhost, where git's own lookup finds
+        127.0.0.1, which the server listens on."""
+        if answer:
+            family = socket.AF_INET6 if ":" in answer else socket.AF_INET
+            socket.getaddrinfo = lambda host, port, **_: [
+                (family, socket.SOCK_STREAM, 6, "", (answer, port))]
+        try:
+            with open(os.path.join(work, name + ".tar"), "wb") as out:
+                fetchnet.git_get(url, head, within, os.path.join(work, name + ".git"), out,
+                                 1 << 20, False, nets, None, {} if notes is None else notes)
+            with tarfile.open(os.path.join(work, name + ".tar")) as tar:
+                return sorted(m.name for m in tar.getmembers() if m.isfile())
+        except fetchnet.Refused as why:
+            return str(why)
+        finally:
+            socket.getaddrinfo = looked_up
+    try:
+        whole = get("whole")
+        pinned_elsewhere = get("elsewhere", "127.0.0.2")
+        pinned_v6 = get("v6", "fd00::1")
+        dashed = get("dashed", within="--prefix=zz/")
+        version, older = fetchnet._git_version, {}
+        fetchnet._git_version = lambda: (2, 34, 1)
+        try:
+            unpinned = get("older", "127.0.0.2", notes=older)
+        finally:
+            fetchnet._git_version = version
+        pinnable = fetchnet._git_version() >= fetchnet.PINNED_GIT
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+        server.stop()
+        shutil.rmtree(work, ignore_errors=True)
+    return checks + [
+        ("git fetches by a host's name where the check and git's own lookup agree",
+         lambda: whole == ["--prefix=zz/a.md", "b.md"] or fail(whole)),
+        ("git is held to the address checked, an IPv4 or an IPv6 one, not the one its own "
+         "lookup would find" if pinnable else
+         "git is held to the address checked (skipped: this Git is older than 2.37)",
+         lambda: not pinnable or ("couldn't fetch the commit" in str(pinned_elsewhere)
+                                  and "couldn't fetch the commit" in str(pinned_v6))
+         or fail((pinned_elsewhere, pinned_v6))),
+        ("a within that begins with - is a path to git, never an option: only the files "
+         "below it",
+         lambda: dashed == ["--prefix=zz/a.md"] or fail(dashed)),
+        ("a Git too old to be held to them fetches as before, and says its version, for "
+         "the note",
+         lambda: unpinned == ["--prefix=zz/a.md", "b.md"]
+         and older == {"unpinned": "2.34.1"} or fail((unpinned, older))),
     ]
 
 
@@ -18535,6 +18686,7 @@ GROUPS = [
      check_compare_projects),
     ("lib/mergeprojects.py, two versions of a project merged", check_merge_projects),
     ("lib/fetching.py, the fetch step: files a thin archive lists by URL", check_fetching),
+    ("lib/fetchnet.py, where a fetch may go, and git held to it", check_fetch_addresses),
     ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",
      check_fetch_settings),
     ("convert.py given an archive: its path first, and the options that extract it",

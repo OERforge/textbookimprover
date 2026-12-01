@@ -183,6 +183,17 @@ class Opened:
         if not os.path.isdir(os.path.join(path, "src")):
             raise Stop(f"{self.label} is a folder, but neither a project's (it has no src/) "
                        "nor a bag's (it has no bagit.txt).")
+        # A link at one of the project's own folders would have its files
+        # listed, and their names and hashes read, from wherever it leads.
+        why = projectpaths.refused_link(path)
+        if not why:
+            try:
+                parts = sorted(e.name for e in os.scandir(os.path.join(path, "src")))
+            except OSError:
+                parts = []
+            why = projectpaths.refused_link(path, parts)
+        if why:
+            raise Stop(f"{self.label} can't be compared: {why}.")
         self.kind = "folder"
         self.folder = path
         try:

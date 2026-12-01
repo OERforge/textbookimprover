@@ -667,7 +667,7 @@ def merge(ours, theirs, base, dest):
         raise Stop(f"The merged project would hold a {MERGE_FOLDER}/ of its own, where the "
                    "copies of what conflicts go; rename it in OURS first. Nothing was written.")
     # Every file opened, and the paths checked, before anything is written.
-    sources, unheld, listed_by_url = collections.OrderedDict(), [], []
+    sources, unheld, listed_by_url, linked = collections.OrderedDict(), [], [], []
     tables = [(side, _table(side.manifest)) for side in (ours, theirs, base) if side is not None]
     for path, source in plan.items():
         opened = source if isinstance(source, bytes) else _opened(*source)
@@ -682,7 +682,8 @@ def merge(ours, theirs, base, dest):
                     if opened is not None:
                         break
         if opened is None:
-            (listed_by_url if not isinstance(source, bytes) and "url" in source[1]
+            (linked if not isinstance(source, bytes) and "link" in source[1]
+             else listed_by_url if not isinstance(source, bytes) and "url" in source[1]
              else unheld).append(path)
             continue
         sources[path] = opened
@@ -724,6 +725,11 @@ def merge(ours, theirs, base, dest):
         notes.append(f"Not written, held by neither side: {listed}"
                      + (f", and {len(unheld) - 5} more" if len(unheld) > 5 else "")
                      + " (an upstream file packed without --with-upstream)")
+    if linked:
+        listed = ", ".join(projectarchive.shown(p) for p in linked[:5])
+        notes.append(f"Not written, a link in the side it's taken from: {listed}"
+                     + (f", and {len(linked) - 5} more" if len(linked) > 5 else "")
+                     + " (no link is followed or copied; put the file itself there)")
     if listed_by_url:
         listed = ", ".join(projectarchive.shown(p) for p in listed_by_url[:5])
         notes.append(f"Not written, listed by URL and held by neither side: {listed}"

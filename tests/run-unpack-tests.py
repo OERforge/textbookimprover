@@ -1062,6 +1062,24 @@ def case_from_address(work):
     redirected = fetch(project("redirected", "moved", commit))
     refused = {name: fetch(project(name + "-proj", name, at, "        unpacker: jekyll\n"))
                for name, at in (("linked", linked), ("sub", sub), ("lfs", lfs))}
+    # A project from elsewhere whose output/work/fetched is a link out of
+    # it: stopped before anything is fetched, the folder it leads to as
+    # it was.
+    elsewhere = os.path.join(work, "elsewhere")
+    os.makedirs(os.path.join(elsewhere, "book"))
+    with open(os.path.join(elsewhere, "book", "keep.txt"), "w") as fh:
+        fh.write("Someone's own file.\n")
+    with open(os.path.join(elsewhere, "book.yaml"), "w") as fh:
+        fh.write("mine: true\n")
+    elsewhere_before = listing(elsewhere)
+    led = project("led", "site", commit)
+    os.makedirs(os.path.join(led, "output", "work"))
+    with open(os.path.join(led, "output", ".textbookimprover"), "w") as fh:
+        fh.write("Made by a run.\n")
+    os.symlink(elsewhere, os.path.join(led, "output", "work", "fetched"))
+    asked = len(server.asked)
+    led_out = fetch(led)
+    led_asked = len(server.asked)
     server.stop()
     return [
         ("a run doesn't fetch: it stops, naming fetch-project.py, and unpacks nothing",
@@ -1105,6 +1123,11 @@ def case_from_address(work):
          and not os.path.exists(os.path.join(work, "redirected", "output", "work", "fetched",
                                              "book"))
          or fail(redirected[1])),
+        ("a link at output/work/fetched is refused before anything is fetched, and the "
+         "folder it leads to is left as it was",
+         lambda: led_out[0] == 1 and "output/work/fetched is a link" in led_out[1]
+         and "Nothing was fetched" in led_out[1] and listing(elsewhere) == elsewhere_before
+         and asked == led_asked or fail(led_out[1] + str(listing(elsewhere)))),
         ("a commit holding a link, a submodule, or Git LFS's pointer is refused, and "
          "nothing is laid out",
          lambda: all(done[0] == 1 for done in refused.values())

@@ -335,6 +335,12 @@ def _download(fetches, work, environ, sandboxed, insecure, allowed):
             raise Stop(f"{shown_url(url)} couldn't be fetched: {why}. Nothing was laid out.")
     if code != 0:
         raise Stop(f"The download ended with {code}. Nothing was laid out.")
+    unpinned = sorted({str(line["unpinned"]) for line in said.values() if "unpinned" in line})
+    if unpinned:
+        print(f"NOTE: Git {projectarchive.shown(unpinned[0], 20)} can't be held to the "
+              "addresses its host was checked at, as Git 2.37 or later can, so a name whose "
+              "answer changed after the check could lead it to another address. A newer Git "
+              "closes that.", file=sys.stderr)
     return [os.path.join(incoming, f"{n}.part") for n in range(len(fetches))]
 
 
