@@ -8,6 +8,7 @@ any BagIt bag, zipped, tarred, or as a folder, and any RO-Crate.
     python3 bin/unpack-project.py --check econ-1.2.tiproj    # checks it, extracts nothing
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj           # builds it again
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj -o again  # and keeps ./again/
+    python3 bin/unpack-project.py --replicate --no-active-content econ-1.2.tiproj
 
 A project archive becomes a working folder, the project as it was packed,
 which convert.py builds; any other bag is extracted whole, still a bag.
@@ -29,7 +30,11 @@ command line that change what a build writes and loosen nothing
 (lib/replicate.py), and says how the software differs from what's
 recorded and whether each output the record lists came out the same.
 The archive may be someone else's, so every other option the record
-names is left out, and named. Exits 0 when every output came out the
+names is left out, and named; and --no-active-content adds that option
+to the build, so that one whose pages, files, or template hold what can
+run in a reader's browser is refused, where the record's own build
+didn't refuse it. It changes nothing a build writes, so the outputs are
+compared as before. Exits 0 when every output came out the
 same, the run's reports aside, which say how a run went, 1 when one
 differs or is missing, and 2 when the build couldn't be made again: no
 record, an archive that isn't valid, a record of a build in which LaTeX
@@ -118,13 +123,14 @@ def _listed(paths):
     return shown + (f", and {len(paths) - 8} more" if len(paths) > 8 else "")
 
 
-def replicate_build(path, label, dest, differences=None):
+def replicate_build(path, label, dest, differences=None, refuse_active=False):
     """--replicate: the archive at path extracted into dest (or a folder
     in the current one, deleted after), built again from its record, and
     compared with it; of an archive with outputs, each output that
     differs left in differences (<archive>-differences in the current
-    folder) as the archive holds it and as built again. The exit status,
-    as the module's description says."""
+    folder) as the archive holds it and as built again; refuse_active,
+    --no-active-content added to the build. The exit status, as the
+    module's description says."""
     keep = dest is not None
     # A folder of the run's own beside the build, for the archive's
     # outputs while the build makes its own; deleted after.
@@ -157,6 +163,14 @@ def replicate_build(path, label, dest, differences=None):
                   "Nothing was built.", file=sys.stderr)
             return 2
         kept, left, notes = replicate.options(old, made_at)
+        if refuse_active and "--strip-active-content" in kept:
+            # The two options can't be given together, and the record's
+            # build took what can run out of the pages and files.
+            notes.append("--no-active-content wasn't added: the recorded build was made with "
+                         "--strip-active-content, which takes what can run in a reader's "
+                         "browser out of the pages and files")
+        elif refuse_active and "--no-active-content" not in kept:
+            kept.append("--no-active-content")
         archived = None
         output = projectpaths.of(made_at).run_output()
         if os.path.isdir(output) and not os.path.islink(output):
@@ -340,10 +354,18 @@ def main():
                         help="with --replicate, of an archive with outputs: where to leave "
                              "the archive's copy and the rebuilt copy of each output that "
                              "differs (<archive>-differences, here)")
+    parser.add_argument("--no-active-content", action="store_true",
+                        help="with --replicate: build it with --no-active-content, refusing "
+                             "one whose pages, files, or template hold what can run in a "
+                             "reader's browser, since an archive may be someone else's")
     args = parser.parse_args()
     label = os.path.basename(os.path.abspath(args.archive).rstrip(os.sep))
     if args.check and args.replicate:
         print("--check and --replicate: give one.", file=sys.stderr)
+        return 2
+    if args.no_active_content and not args.replicate:
+        print("--no-active-content is for the build --replicate makes; give it with "
+              "--replicate.", file=sys.stderr)
         return 2
     if args.differences and not args.replicate:
         print("--differences is where --replicate leaves the outputs that differ; give it with "
@@ -351,7 +373,7 @@ def main():
         return 2
     if args.replicate:
         return replicate_build(os.path.abspath(args.archive), label, args.output,
-                               args.differences)
+                               args.differences, args.no_active_content)
     if args.check:
         work = projectpaths.mkdtemp(prefix="checking-")
         try:

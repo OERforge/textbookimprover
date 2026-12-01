@@ -684,7 +684,9 @@ def case_replicate(work):
     the same; an outline's order kept; a record whose outputs or options
     aren't this build's, with the options that loosen what a run may do
     left out and named, and the record's text kept off the terminal as it
-    is; and an archive with no record, refused."""
+    is; an archive with no record, refused; and with --no-active-content,
+    a build made again only where nothing in it can run in a reader's
+    browser."""
     import sandbox
     if sandbox.available()[0] is None:
         return [("a build made again from an archive",
@@ -748,6 +750,21 @@ def case_replicate(work):
     run("pack-project.py", "-d", unbuilt, env=epoch_env())
     no_record = replicated(archive_of(unbuilt))
     both = replicated(archive, "--check")
+    # --no-active-content: the plain build made again with it, and a build
+    # whose page holds a script (one that only logs a word), packed without
+    # it, refused with it.
+    refusing = replicated(archive, "--no-active-content", "-o", "refusing")
+    scripted = book(os.path.join(work, "scripted"))
+    write(os.path.join(scripted, "src", "book", "02-markets.md"),
+          "# Markets\n\nSupply.\n\n```{=html}\n<script>console.log('success')</script>\n```\n")
+    run("convert.py", "-d", scripted, env=epoch_env())
+    run("pack-project.py", "-d", scripted, env=epoch_env())
+    scripted_archive = archive_of(scripted)
+    scripted_open = replicated(scripted_archive, "-o", "scripted-open") \
+        if scripted_archive else None
+    scripted_refused = replicated(scripted_archive, "--no-active-content", "-o",
+                                  "scripted-refused") if scripted_archive else None
+    alone = run("unpack-project.py", "--no-active-content", archive, cwd=work)
     said = differs.stdout + differs.stderr
     return [
         ("a build is made again from its archive, at the record's moment, in the sandbox, "
@@ -800,6 +817,24 @@ def case_replicate(work):
          or fail(no_record.stderr)),
         ("--check and --replicate together are refused",
          lambda: both.returncode == 2 and "give one" in both.stderr or fail(both.stderr)),
+        ("--no-active-content builds again with that option, and each output of a book with "
+         "nothing that can run comes out the same",
+         lambda: refusing.returncode == 0 and "--no-active-content" in refusing.stdout.split(
+             "Replicating")[1].splitlines()[0] and "Replicated: each of the" in refusing.stdout
+         or fail(refusing.stdout[-1500:] + refusing.stderr[-800:])),
+        ("a build whose page holds a script is made again without it, and refused with it, "
+         "ending 2",
+         lambda: scripted_open is not None and scripted_open.returncode == 0
+         and scripted_refused.returncode == 2
+         and "couldn't be made again" in scripted_refused.stderr
+         and not os.path.exists(os.path.join(work, "scripted-refused", "output", "html",
+                                             "02-markets.html"))
+         or fail(repr(scripted_open and (scripted_open.returncode,
+                                         scripted_refused.stdout[-800:],
+                                         scripted_refused.stderr[-1200:])))),
+        ("--no-active-content without --replicate is refused",
+         lambda: alone.returncode == 2 and "give it with --replicate" in alone.stderr
+         or fail(alone.stderr)),
     ]
 
 

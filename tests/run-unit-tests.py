@@ -4534,7 +4534,8 @@ def check_replicate():
         "OER_PDF_VIA": "latex", "OER_MEASURES": "a;rm -rf ~", "REVEALJS_DIR": "/srv/reveal",
         "TZ": "America/New_York", "HOME": "/root"}})
     bad_zone = replicate.environment({"environment": {"TZ": "../../etc/x"}})[0]
-    moments = [replicate.moment({"run": {"moment": m}}) for m in ("1764000000", "17x", "")]
+    moments = [replicate.moment({"run": {"moment": m}})
+               for m in ("1764000000", "17x", "", "99999999999", "100000000000", " 1764000000")]
     outside = [replicate.read_outside(m) for m in (
         {"parts": {"book": {"allow_read": ["/opt/tex"]}}},
         {"run": {"command": ["convert.py", "--allow-read-anyway=/srv/x"]}},
@@ -4580,8 +4581,9 @@ def check_replicate():
         ("a build that let LaTeX read outside the project is known by a part's folders or "
          "either option",
          lambda: outside == [True, True, False] or fail(repr(outside))),
-        ("the moment is taken only as digits",
-         lambda: moments == ["1764000000", None, None] or fail(repr(moments))),
+        ("the moment is taken only as digits, and no later than a run takes (99999999999)",
+         lambda: moments == ["1764000000", None, None, "99999999999", None, None]
+         or fail(repr(moments))),
         ("the software's differences are by place, the platform not among them, and printable",
          lambda: differ == [("tools.?]0;t", "(none)", "1"), ("tools.pandoc", "3.9", "3.9.1"),
                             ("tools.qpdf", "11", "(none)")] or fail(repr(differ))),

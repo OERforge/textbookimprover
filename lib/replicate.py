@@ -69,7 +69,6 @@ PART_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 # A value a variable standing for a setting may have to be passed again.
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.,:+-]{0,63}\Z")
 ZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]{0,30}(/[A-Za-z0-9_+-]{1,30}){0,2}\Z")
-DIGITS = re.compile(r"[0-9]{1,12}\Z")
 # What software_differences compares: the record's sections that name
 # the software a run used.
 SOFTWARE = ("textbookimprover", "python", "packages", "html parser", "tools", "pandoc data",
@@ -204,10 +203,12 @@ def environment(made):
 
 def moment(made):
     """The recorded build's moment, as SOURCE_DATE_EPOCH takes it, or None
-    where the record gives none that reads as one."""
+    where the record gives none that a run takes (tiversion.epoch_problem:
+    digits alone, no more than tiversion.MOST_EPOCH)."""
+    import tiversion
     run_ = made.get("run") if isinstance(made.get("run"), dict) else {}
     value = str(run_.get("moment", ""))
-    return value if DIGITS.match(value) else None
+    return None if tiversion.epoch_problem(value) else value
 
 
 def _flat(value, prefix=""):
