@@ -222,7 +222,7 @@ def argument(path):
 # Python reads a file name's undecodable bytes as, which a stream would
 # write back as those bytes (0x9b is C1's control sequence introducer) or
 # stop on.
-_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f  ‪-‮⁦-⁩"
+_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069"
                        "\ud800-\udfff]")
 
 

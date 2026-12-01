@@ -1073,7 +1073,27 @@ def check_messages_shown():
             asked = "projectpaths.show_messages(stdout=False)" if name in PATHS_ON_STDOUT \
                 else "projectpaths.show_messages()"
             first[folder + "/" + name] = bool(main) and asked in main.group(1)
+    # A bidirectional embedding, override, or isolate in a file of the
+    # code or the docs shows the text after it in another order than a
+    # program reads it; one that's meant is written as its escape.
+    hidden = []
+    for folder in ("bin", "lib", "util", "tests", "docs"):
+        for where, _dirs, names in os.walk(os.path.join(ROOT, folder)):
+            for name in names:
+                if not name.endswith((".py", ".lua", ".md", ".sh", ".yaml", ".txt", ".css",
+                                      ".html", ".tex", ".js", ".json", ".xml", ".xsl")):
+                    continue
+                try:
+                    with open(os.path.join(where, name), encoding="utf-8") as fh:
+                        text = fh.read()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                if re.search("[\u202a-\u202e\u2066-\u2069]", text):
+                    hidden.append(os.path.relpath(os.path.join(where, name), ROOT))
     return [
+        ("no file of the code or the docs holds a bidirectional embedding, override, or "
+         "isolate but as its escape",
+         lambda: not hidden or fail(str(sorted(hidden)))),
         ("a control character but a tab and a line break is shown as its escape: C0, DEL, "
          "C1, the bidirectional embeddings, overrides, and isolates, the line and paragraph "
          "separators, and a file name's undecodable byte; other text as it is",
