@@ -143,14 +143,14 @@ NO_SCROLL_VIEW = "\n        scrollActivationWidth: null,"
 # isn't a setting is refused (start_settings).
 START_TOKEN = re.compile(r"""
     (?P<space>[ \t\r\n]+)
-  | (?P<comment>//[^\r\n<>  ]*)
+  | (?P<comment>//[^\r\n<>\u2028\u2029]*)
   | (?P<open>Reveal\.initialize\(\{)
   | (?P<close>\}\);)
   | (?P<key>[A-Za-z][A-Za-z0-9]*)[ \t]*:
   | (?P<value>true|false|null
       | -?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?
-      | '[^'\\\r\n<>`\x00-\x1f\x7f  ]*'
-      | "[^"\\\r\n<>`\x00-\x1f\x7f  ]*")
+      | '[^'\\\r\n<>`\x00-\x1f\x7f\u2028\u2029]*'
+      | "[^"\\\r\n<>`\x00-\x1f\x7f\u2028\u2029]*")
   | (?P<plugin>RevealNotes|RevealSearch|RevealZoom)
   | (?P<comma>,)
   | (?P<lbracket>\[)

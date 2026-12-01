@@ -154,7 +154,7 @@ WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"{n}{i}" for n in ("COM", "L
                                                     for i in range(1, 10)}
 NOT_ON_WINDOWS = re.compile(r'[<>:"|?*\\\x00-\x1f\x7f]')
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
-UNSHOWN = re.compile(r"[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]")
+UNSHOWN = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 # Where a build's outputs are that an archive with outputs never holds:
 # the run's own work, and the archives packing wrote, which no build made.
 NOT_PACKED_OUTPUTS = ("output/work/", "output/archives/")

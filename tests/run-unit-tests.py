@@ -9907,10 +9907,30 @@ def check_named_from_project():
             asked = "projectpaths.name_from_project()" if name in PATHS_ON_STDOUT \
                 else "projectpaths.name_from_project(stdout=True)"
             first[folder + "/" + name] = bool(main) and asked in main.group(1)
+    # A bidirectional embedding, override, or isolate in a file of the
+    # code or the docs shows the text after it in another order than a
+    # program reads it; one that's meant is written as its escape.
+    hidden = []
+    for folder in ("bin", "lib", "util", "tests", "docs"):
+        for where, _dirs, names in os.walk(os.path.join(ROOT, folder)):
+            for name in names:
+                if not name.endswith((".py", ".lua", ".md", ".sh", ".yaml", ".txt", ".css",
+                                      ".html", ".tex", ".js", ".json", ".xml", ".xsl")):
+                    continue
+                try:
+                    with open(os.path.join(where, name), encoding="utf-8") as fh:
+                        text = fh.read()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                if re.search("[\u202a-\u202e\u2066-\u2069]", text):
+                    hidden.append(os.path.relpath(os.path.join(where, name), ROOT))
     with open(os.path.join(ROOT, "lib", "unpacking.py"), encoding="utf-8") as fh:
         users["unpacking.py"] = "projectpaths.name_from_project(" in fh.read()
     shutil.rmtree(work, ignore_errors=True)
     return [
+        ("no file of the code or the docs holds a bidirectional embedding, override, or "
+         "isolate but as its escape",
+         lambda: not hidden or fail(str(sorted(hidden)))),
         ("a file of the project's is named from the project's folder, on both streams",
          lambda: lines[0] == "Wrote " + os.path.join("output", "reports", "book", "x.csv") + "."
          and ran.stderr.splitlines()[:1]
