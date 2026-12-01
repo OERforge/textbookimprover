@@ -13300,6 +13300,7 @@ def case_docx_target(work):
                  'See [the data](https://example.org/data "The data, as a CSV file").[^1]\n\n'
                  "![A navy bar standing for the chart](assets/chart.png)\n\n![](assets/rule.png)\n\n"
                  "![Chart of the data](assets/chart.png){#fig-chart}\n\nAs [the chart](#fig-chart) shows.\n\n"
+                 "A [key term]{#term-00001} in the text.\n\n"
                  "- one\n- two, first paragraph\n\n  two, second paragraph\n- three\n\nThen code:\n\n"
                  "- alpha\n- beta\n\n  ```\n  code in beta\n  ```\n- gamma\n\n"
                  "> Outer quote.\n>\n> ```\n> quoted code\n> ```\n>\n> > Inner quote.\n> >\n> > Inner, second paragraph.\n\n> A second quote, right after.\n\nAfter the quotes.\n\n"
@@ -13320,6 +13321,8 @@ def case_docx_target(work):
                  "<tr><th>Parts</th><td>4</td><td>5</td></tr></tbody></table>"
                  '<p>See <a href="one.html#_foundations">foundations</a> and '
                  '<a href="one.html#an-identifier-well-past-the-forty-characters-word-allows">the long one</a>.</p>'
+                 '<p>See <a href="one.html#term-00001">the key term</a> and '
+                 '<a href="three.html#img-map">the map</a>.</p>'
                  "</body></html>")
     with open(place(work, "three.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>Three</title></head><body><h1>Three</h1>'
@@ -13327,6 +13330,8 @@ def case_docx_target(work):
                  '<figure><img src="assets/chart.png" alt="Before"><img src="assets/chart.png" alt="After">'
                  "<figcaption>Before and after</figcaption></figure>"
                  '<figure><img src="assets/rule.png" alt=""></figure>'
+                 '<figure id="fig-map"><img src="assets/chart.png" alt="A map" id="img-map">'
+                 "<figcaption>Map of the region</figcaption></figure>"
                  "<blockquote><p>Try these:</p><ul><li>sorting</li><li>reversing</li></ul></blockquote>"
                  "<blockquote><ul><li><ul><li>a list that opens with a list</li></ul></li></ul></blockquote>"
                  "<table><caption>Addresses used</caption><thead><tr><th>Name</th><th>IP address</th></tr></thead>"
@@ -13433,6 +13438,13 @@ def case_docx_target(work):
          and 'id="_foundations"' in one_back
          and 'id="an-identifier-well-past-the-forty-characters-word-allows"' in one_back
          and 'href="#_foundations"' in one_back),
+        ("a hyphenated id only another page links to, Word's hidden bookmark, reads back "
+         "as it was, and the link lands, a picture's in a figure among them",
+         lambda: 'id="term-00001"' in one_back and 'href="one.html#term-00001"' in two_back
+         and 'id="img-map"' in three_back and 'href="three.html#img-map"' in two_back),
+        ("a figure whose picture has an id reads back as a figure with its caption",
+         lambda: re.search(r"<figure\b[^>]*>(?:(?!</figure>).)*<figcaption[^>]*>(?:(?!</figcaption>).)*"
+                           r"Map of the\s+region", three_back, re.S)),
         ("so a link from another page still lands on it",
          lambda: all(f'href="one.html#{i}"' in two_back and f'id="{i}"' in one_back
                      for i in ("_foundations",

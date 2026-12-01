@@ -140,11 +140,14 @@ def move_bookmarks_into_paragraphs(xml):
 # else (Parse.hs, isCaptionable). A bookmark moved in there, as Pandoc's
 # own writer places one before every figure with an id, costs the figure
 # its caption; in the caption, it keeps the figure's id beside it. The
-# zero-width runs that keep adjacent bookmarks apart move with them.
+# zero-width runs that keep adjacent bookmarks apart move with them. From
+# 3.12 the writer puts the bookmark's end inside the picture's paragraph,
+# after the drawing, where it stays: the reader ignores an end.
 CAPTIONED_DRAWING = re.compile(
     r'(<w:p>\s*(?:<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)?\s*)'
     r'((?:<w:bookmarkStart\b[^>]*/>\s*|' + re.escape(ZWSP_RUN) + r'\s*)+)'
-    r'(<w:r>(?:(?!</w:p>).)*?<w:drawing>(?:(?!</w:p>).)*?</w:drawing>\s*</w:r>\s*</w:p>\s*'
+    r'(<w:r>(?:(?!</w:p>).)*?<w:drawing>(?:(?!</w:p>).)*?</w:drawing>\s*</w:r>\s*'
+    r'(?:<w:bookmarkEnd\b[^>]*/>\s*)*</w:p>\s*'
     r'(?:<w:bookmarkEnd\b[^>]*/>\s*)*)'
     r'(<w:p>\s*<w:pPr>(?:(?!</w:pPr>).)*<w:pStyle w:val="(?:Caption|ImageCaption|TableCaption)"'
     r'(?:(?!</w:pPr>).)*</w:pPr>)', re.S)
@@ -161,15 +164,21 @@ BOOKMARK_NAME = re.compile(r'<w:bookmarkStart\b[^>]*\bw:name="([^"]+)"')
 ANCHOR_LINK = re.compile(r'<w:hyperlink\b[^>]*\bw:anchor="([^"]+)"')
 
 
-def keep_unlinked_bookmarks(xml):
+def keep_unlinked_bookmarks(xml, own=()):
     """A paragraph of empty links to every bookmark the document defines
     but never links to itself. Pandoc's reader keeps a bookmark's anchor
     only when a link in the same document points at it
     (removeOrphanAnchors, Readers/Docx.hs); a bookmark that another file
     links to -- an index term, a cross-chapter reference -- is deleted.
-    The filter removes the empty links again. Returns (xml, count)."""
+    The filter removes the empty links again. Returns (xml, count).
+    A name starting with an underscore is one Word hides, its own
+    (_GoBack, _Toc…) and left alone, unless own names it: a Word target's
+    file lists the names it gave its ids (docxtarget.ID_MAP_PART), and
+    Pandoc 3.12's writer starts every one with an underscore (#11845), so
+    without the list no bookmark of such a file would survive reading."""
+    own = set(own)
     defined = [n for n in dict.fromkeys(BOOKMARK_NAME.findall(xml))
-               if not n.startswith("_")]
+               if not n.startswith("_") or n in own]
     linked = set(ANCHOR_LINK.findall(xml))
     unlinked = [n for n in defined if n not in linked]
     if not unlinked:
@@ -1111,12 +1120,18 @@ def id_map(docx_path):
     """{bookmark name: id} from the map a Word target writes into its
     file (docxtarget.ID_MAP_PART), or {} for any other file."""
     with zipfile.ZipFile(docx_path) as z:
-        for name in z.namelist():
-            if name.startswith("customXml/") and name.endswith(".xml"):
-                data = z.read(name).decode("utf-8", "replace")
-                if holds_id_map(data):
-                    return {html.unescape(b): html.unescape(n) for b, n in re.findall(
-                        r'<id bookmark="([^"]*)" name="([^"]*)"\s*/>', data)}
+        return _id_map({name: z.read(name) for name in z.namelist()
+                        if name.startswith("customXml/") and name.endswith(".xml")})
+
+
+def _id_map(parts):
+    """id_map's entries from a package's parts, {name: bytes}."""
+    for name, data in parts.items():
+        if name.startswith("customXml/") and name.endswith(".xml"):
+            data = data.decode("utf-8", "replace")
+            if holds_id_map(data):
+                return {html.unescape(b): html.unescape(n) for b, n in re.findall(
+                    r'<id bookmark="([^"]*)" name="([^"]*)"\s*/>', data)}
     return {}
 
 
@@ -1699,7 +1714,7 @@ def repaired_copy(source, destination, headings="keep", deletions="accept", note
                 if numbering and quoted:
                     text, _ = mark_quoted_lists(text, docxtarget.level_indents(numbering),
                                                 docxtarget.level_indents(numbering, blank=True))
-                text, _ = keep_unlinked_bookmarks(text)
+                text, _ = keep_unlinked_bookmarks(text, _id_map(parts))
                 text, _ = join_continuations(text, blank)
                 text, _ = bar_accents(text)
                 text, _ = math_paragraphs(text)

@@ -7385,6 +7385,12 @@ def check_docx_repair():
                '</w:hyperlink></w:body></w:document>' % W)
     fixed_heading, _ = docxrepair.move_bookmarks_into_paragraphs(heading)
     kept, count = docxrepair.keep_unlinked_bookmarks(xml)
+    hidden = ('<w:document xmlns:w="%s"><w:body><w:p>'
+              '<w:bookmarkStart w:id="1" w:name="_e6c94682446bf7dee93581c8a2face52aa0b72b"/>'
+              '<w:bookmarkStart w:id="2" w:name="_Toc12"/>'
+              '<w:r><w:t>term</w:t></w:r></w:p></w:body></w:document>' % W)
+    own_kept, own_count = docxrepair.keep_unlinked_bookmarks(
+        hidden, {"_e6c94682446bf7dee93581c8a2face52aa0b72b": "term-00001"})
     return [
         ("a bookmark before a heading gets a paragraph of its own",
          lambda: '<w:p><w:r><w:t>&#8203;</w:t></w:r>'
@@ -7421,6 +7427,10 @@ def check_docx_repair():
         ("bookmarks no link in the document points at get a keeper link",
          lambda: count == 2 and 'w:anchor="fs-one"' in kept
          and 'w:anchor="fs-tbl"' in kept),
+        ("a hidden bookmark the Word target lists as its own gets one, Word's own beside it none",
+         lambda: own_count == 1
+         and 'w:anchor="_e6c94682446bf7dee93581c8a2face52aa0b72b"' in own_kept
+         and 'w:anchor="_Toc12"' not in own_kept),
         ("a bookmark already linked, or Word's own, gets none",
          lambda: 'w:anchor="_GoBack"' not in kept
          and docxrepair.keep_unlinked_bookmarks(heading)[1] == 0),
