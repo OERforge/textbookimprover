@@ -1575,20 +1575,6 @@ def case_unsafe_archives(work):
     ]
 
 
-# unpack-project.py run as given, but for the fetch step taking the
-# suite's own server on 127.0.0.1, which no command line can.
-LOOPBACK_DRIVER = r"""
-import os, runpy, sys
-sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
-import fetching
-complete = fetching.complete
-fetching.complete = lambda *a, **k: complete(*a, **dict(k, allowed=["127.0.0.0/8"]))
-script = sys.argv[2]
-sys.argv = [script] + sys.argv[3:]
-runpy.run_path(script, run_name="__main__")
-"""
-
-
 def case_thin(work):
     """A thin archive: a file at a URL and two files of a zip at a URL
     left out, listed in its manifest and fetch.txt; checked as such;
@@ -1638,7 +1624,7 @@ def case_thin(work):
                   os.path.join(work, "refused"), env=env)
 
     def driven(*arguments):
-        return subprocess.run([sys.executable, "-c", LOOPBACK_DRIVER, ROOT,
+        return subprocess.run([sys.executable, "-c", httpsserver.LOOPBACK_DRIVER, ROOT,
                                os.path.join(BIN, "unpack-project.py")] + list(arguments),
                               capture_output=True, text=True, env=env)
     out = os.path.join(work, "out")
@@ -1742,6 +1728,194 @@ script = sys.argv[2]
 sys.argv = [script] + sys.argv[3:]
 runpy.run_path(script, run_name="__main__")
 """
+
+
+def _git_repository(folder, files):
+    """A Git repository holding files {path: text}: its commit's hash."""
+    os.makedirs(folder)
+    git = ["git", "-C", folder, "-c", "user.name=T", "-c", "user.email=t@example.org"]
+    subprocess.run(git + ["init", "-q"], check=True)
+    for path, text in files.items():
+        write(os.path.join(folder, *path.split("/")), text)
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "one"], check=True)
+    return subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def case_fetch_project(work):
+    """project.fetch: a file at a URL, an archive's files, and a
+    repository's commit. pack-project.py --thin lists what it covers by
+    address, checking first that each address serves the project's file;
+    the archive extracted with --fetch is the project packed whole;
+    fetch-project.py fills a copy lacking those files, the same again;
+    an address that no longer serves its file stops packing; and an entry
+    with nothing to check against is fetched once, laid out nowhere, and
+    its hash proposed."""
+    sys.path.insert(0, HERE)
+    import fetchsettings
+    import httpsserver
+    if shutil.which("git") is None:
+        return [("project.fetch, packed thin and fetched",
+                 lambda: skip("git isn't on the path (docs/installation.md, Requirements)"))]
+    site = os.path.join(work, "site")
+    intro = "# Intro\n\nHello, **world**.\n"
+    markets = "# Markets\n\nSupply.\n"
+    responses = "id,answer\n1,yes\n"
+    write(os.path.join(site, "intro.md"), intro)
+    with zipfile.ZipFile(os.path.join(site, "pages.zip"), "w") as z:
+        z.writestr("book/01 Intro.md", "the zip's own, which the file's entry before it wins over\n")
+        z.writestr("book/02-markets.md", markets)
+        z.writestr("README", "outside within: never laid out\n")
+    commit = _git_repository(os.path.join(work, "data"), {"responses.csv": responses})
+    server = httpsserver.start(site, os.path.join(work, "tls"))
+    if server is None:
+        return [("project.fetch, packed thin and fetched",
+                 lambda: skip("openssl isn't on the path, so the suite has no HTTPS server "
+                              "to fetch from"))]
+    server.repositories["/data.git"] = os.path.join(work, "data", ".git")
+    digest = fetchsettings.contents_digest({
+        "01 Intro.md": hashlib.sha256(b"the zip's own, which the file's entry before it wins "
+                                      b"over\n").hexdigest(),
+        "02-markets.md": hashlib.sha256(markets.encode()).hexdigest()})
+    intro_url, pages_url, data_url = (server.url("intro.md"), server.url("pages.zip"),
+                                      server.url("data.git"))
+    fetch = f"""  fetch:
+    - path: src/book/01 Intro.md
+      url: {intro_url}
+      sha256: {hashlib.sha256(intro.encode()).hexdigest()}
+    - folder: src/book/
+      archive: {pages_url}
+      within: book/
+      digest: "{digest}"
+    - folder: src/data/
+      repository: {data_url}
+      commit: "{commit}"
+"""
+    folder = book(os.path.join(work, "econ"), PROJECT.replace("  parts:\n", fetch + "  parts:\n"))
+    env = server.env(epoch_env())
+    store = os.path.join(work, "store")
+
+    def driven(script, *arguments):
+        return subprocess.run([sys.executable, "-c", httpsserver.LOOPBACK_DRIVER, ROOT,
+                               os.path.join(BIN, script)] + list(arguments),
+                              capture_output=True, text=True, env=env)
+    full = archives.pack(folder, os.path.join(work, "full.tiproj"), environ=epoch_env())
+    thin_path = os.path.join(work, "thin.tiproj")
+    packed = driven("pack-project.py", "-d", folder, "--thin", "--store", store, "-o", thin_path)
+    manifest = {}
+    if os.path.isfile(thin_path):
+        with zipfile.ZipFile(thin_path) as z:
+            manifest = {e["path"]: e for e in yaml.safe_load(
+                z.read("econ-1.2/data/ti-archive.yaml"))["files"]}
+    out = os.path.join(work, "out")
+    extracted = driven("unpack-project.py", "--fetch", "--store", store, thin_path, "-o", out)
+    compared = run("compare-projects.py", full.path, out, env=env)
+    lacking = os.path.join(work, "lacking")
+    shutil.copytree(folder, lacking, ignore=shutil.ignore_patterns("output"))
+    for path in ("src/book/01 Intro.md", "src/book/02-markets.md", "src/data/responses.csv"):
+        os.remove(os.path.join(lacking, *path.split("/")))
+    filled = driven("fetch-project.py", "-d", lacking, "--store", os.path.join(work, "store2"))
+    filled_compared = run("compare-projects.py", full.path, lacking, env=env)
+    again = driven("fetch-project.py", "-d", lacking, "--store", os.path.join(work, "store2"))
+    # The same with no manifest at the project's top: each entry fetched
+    # whole, the archive's files checked by its digest; then again from
+    # the store's listing of them, asking the server nothing.
+    whole = os.path.join(work, "whole")
+    shutil.copytree(lacking, whole, ignore=shutil.ignore_patterns("output"))
+    for path in ("src/book/01 Intro.md", "src/book/02-markets.md", "src/data/responses.csv",
+                 "ti-archive.yaml"):
+        os.remove(os.path.join(whole, *path.split("/")))
+    whole_filled = driven("fetch-project.py", "-d", whole, "--store", os.path.join(work, "s5"))
+    whole_compared = run("compare-projects.py", full.path, whole, env=env)
+    os.remove(os.path.join(whole, "src", "book", "02-markets.md"))
+    asked_before = len(server.asked)
+    from_listing = driven("fetch-project.py", "-d", whole, "--store", os.path.join(work, "s5"))
+    asked_after = len(server.asked)
+    # An archive's digest that isn't what it holds: nothing of it laid out.
+    # No manifest at the project's top, whose hashes would be taken first.
+    wrong_digest = os.path.join(work, "wrong-digest")
+    shutil.copytree(lacking, wrong_digest, ignore=shutil.ignore_patterns("output"))
+    for path in ("src/book/02-markets.md", "src/data/responses.csv", "ti-archive.yaml"):
+        os.remove(os.path.join(wrong_digest, *path.split("/")))
+    write(os.path.join(wrong_digest, "project.yaml"),
+          read(os.path.join(wrong_digest, "project.yaml")).replace(digest, "sha256:" + "0" * 64))
+    differs = driven("fetch-project.py", "-d", wrong_digest, "--store", os.path.join(work, "s4"))
+    # The same size, so the hash and not the size is what finds it.
+    write(os.path.join(site, "intro.md"), intro.replace("world", "WORLD"))
+    moved = driven("pack-project.py", "-d", folder, "--thin", "--store", store, "-o",
+                   os.path.join(work, "moved.tiproj"))
+    unchecked = driven("pack-project.py", "-d", folder, "--thin", "--thin-unchecked", "-o",
+                       os.path.join(work, "unchecked.tiproj"))
+    plain = run("pack-project.py", "-d", folder, "--store", store, "-o",
+                os.path.join(work, "plain.tiproj"), env=env)
+    # A file no manifest lists, its entry giving no hash.
+    unpinned = os.path.join(work, "unpinned")
+    shutil.copytree(lacking, unpinned)
+    yaml_then = read(os.path.join(unpinned, "project.yaml"))
+    write(os.path.join(unpinned, "project.yaml"), yaml_then.replace("  parts:\n", (
+        "    - path: src/data/more.csv\n"
+        f"      url: {server.url('more.csv')}\n  parts:\n")))
+    write(os.path.join(site, "more.csv"), responses)
+    proposed = driven("fetch-project.py", "-d", unpinned, "--store", os.path.join(work, "s3"))
+    proposal = os.path.join(unpinned, "project-fetched.yaml")
+    proposal_text = read(proposal) if os.path.isfile(proposal) else ""
+    server.stop()
+    for done in (packed, extracted, filled):
+        if done.returncode != 0:
+            print("    " + (done.stdout + done.stderr).strip().replace("\n", "\n    "))
+    return [
+        ("packed --thin: each file project.fetch covers listed by its address, the first "
+         "entry covering it winning, the repository's by its commit; each checked first",
+         lambda: packed.returncode == 0
+         and "Each of the 3 file(s) is the one its address serves" in packed.stdout
+         and manifest.get("src/book/01 Intro.md", {}).get("url") == server.url("intro.md")
+         and manifest.get("src/book/02-markets.md", {}).get("member") == "book/02-markets.md"
+         and manifest.get("src/data/responses.csv", {}).get("commit") == commit
+         and manifest.get("src/data/responses.csv", {}).get("member") == "responses.csv"
+         and manifest.get("README.md", {}).get("held") != "no"
+         or fail(packed.stdout + packed.stderr + str(manifest))),
+        ("extracted with --fetch, by git for the repository's: the project packed whole",
+         lambda: extracted.returncode == 0 and compared.returncode == 0
+         or fail(compared.stdout + compared.stderr)),
+        ("fetch-project.py fills a copy lacking them: the project packed whole, nothing "
+         "outside an archive's within laid out",
+         lambda: filled.returncode == 0 and filled_compared.returncode == 0
+         and not os.path.exists(os.path.join(lacking, "src", "book", "README"))
+         or fail(filled.stdout + filled.stderr + filled_compared.stdout)),
+        ("fetched again, there's nothing to fetch",
+         lambda: again.returncode == 0 and "Nothing to fetch" in again.stdout
+         or fail(again.stdout + again.stderr)),
+        ("with no manifest, each entry fetched whole and laid out, the archive's files by "
+         "its digest: the files of the project packed whole",
+         lambda: whole_filled.returncode == 0 and "No file differs." in whole_compared.stdout
+         or fail(whole_filled.stdout + whole_filled.stderr + whole_compared.stdout)),
+        ("a file gone again is laid out from the store's listing of what was fetched, the "
+         "server asked nothing",
+         lambda: from_listing.returncode == 0 and asked_after == asked_before
+         and os.path.isfile(os.path.join(whole, "src", "book", "02-markets.md"))
+         or fail(from_listing.stdout + from_listing.stderr)),
+        ("an archive that doesn't hold what its digest says isn't taken: nothing of it "
+         "laid out",
+         lambda: differs.returncode == 1 and "by its digest" in differs.stderr
+         and not os.path.exists(os.path.join(wrong_digest, "src", "book", "02-markets.md"))
+         or fail(differs.stdout + differs.stderr)),
+        ("an address that no longer serves the project's file stops packing, nothing written",
+         lambda: moved.returncode != 0 and "hash differs" in moved.stderr
+         and "doesn't serve the project's file" in moved.stderr
+         and not os.path.exists(os.path.join(work, "moved.tiproj")) or fail(moved.stderr)),
+        ("--thin-unchecked packs without asking, and says so; --store without --thin is "
+         "refused",
+         lambda: unchecked.returncode == 0 and "weren't fetched" in unchecked.stdout
+         and plain.returncode == 2 or fail(unchecked.stderr + plain.stderr)),
+        ("an entry with nothing to check against is fetched once, laid out nowhere, and its "
+         "hash proposed beside project.yaml",
+         lambda: proposed.returncode == 1 and "project-fetched.yaml" in proposed.stdout
+         and "sha256: " + hashlib.sha256(responses.encode()).hexdigest() in proposal_text
+         and read(os.path.join(unpinned, "project.yaml")) != proposal_text
+         and not os.path.exists(os.path.join(unpinned, "src", "data", "more.csv"))
+         or fail(proposed.stdout + proposed.stderr + proposal_text)),
+    ]
 
 
 def case_python_alone(work):
@@ -2120,6 +2294,7 @@ CASES = [
     ("compare", case_compare),
     ("merge", case_merge),
     ("thin", case_thin),
+    ("fetch", case_fetch_project),
     ("Python alone", case_python_alone),
 ]
 

@@ -12,9 +12,11 @@ lib/fetchnet.py, run in a sandbox of its own.
 WHAT A THIN ARCHIVE LISTS
 
 A manifest entry with held: "no" and a url is a file the archive leaves
-out (lib/projectarchive.py): a file at a URL, its url alone, or a file
-of an archive at a URL, its url the archive's and member its path in
-that archive, a zip or a tar. Either has its size and SHA-256, and the
+out (lib/projectarchive.py): a file at a URL, its url alone; a file of
+an archive at a URL, its url the archive's and member its path in that
+archive, a zip or a tar; or a file of a repository at a commit, its url
+the repository's, commit the commit's full hash, and member its path
+there, fetched with git (lib/fetchnet.py, git_get). Either has its size and SHA-256, and the
 file taken is the one with that hash, or none: a file whose hash differs
 stops the fetch, with no way past it, since a different file at the same
 address is a different input. An archive at a URL is checked by what it
@@ -76,6 +78,7 @@ import collections
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -103,7 +106,12 @@ KEPT = ("PATH", "LANG", "LANGUAGE", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR",
         "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY",
         "all_proxy", "ALL_PROXY")
 
-Wanted = collections.namedtuple("Wanted", "path url member size sha256")
+Wanted = collections.namedtuple("Wanted", "path url member size sha256 commit",
+                                defaults=(None,))
+# A file whose first bytes are these is Git LFS's pointer to a file kept
+# elsewhere, which git doesn't fetch with the commit.
+LFS_POINTER = b"version https://git-lfs.github.com/spec/"
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class Stop(Exception):
@@ -131,7 +139,7 @@ def wanted(folder, manifest):
         if os.path.lexists(here):
             continue
         found.append(Wanted(entry["path"], entry["url"], entry.get("member"),
-                            int(entry["size"]), entry["sha256"]))
+                            int(entry["size"]), entry["sha256"], entry.get("commit")))
     return found
 
 
@@ -148,27 +156,33 @@ def plan_lines(wanted_, store=None, insecure=False):
     have = [w for w in wanted_ if os.path.isfile(_stored(store, w.sha256))]
     lacking = [w for w in wanted_ if w not in have]
     hosts = collections.OrderedDict()
-    archives = set()
     for want in lacking:
         host = hosts.setdefault(_host(want.url), [0, 0, set()])
         if want.member is None:
             host[0] += 1
-            host[1] += want.size
-        elif want.url not in archives:
-            archives.add(want.url)
-            host[2].add(want.url)
+            host[1] += want.size or 0
+            host.append(want.size is None)
+        else:
+            host[2].add((want.url, want.commit))
     lines = []
     if have:
         lines.append(f"{len(have)} of the {len(wanted_)} file(s) listed by URL are in the "
                      f"store already ({store}), and aren't fetched again.")
     if hosts:
         lines.append(f"Fetching {len(lacking)} file(s), from {len(hosts)} host(s):")
-        for host, (files, size, zips) in hosts.items():
+        for host, (files, size, zips, *unknown) in hosts.items():
             said = []
-            if files:
+            if any(unknown):
+                said.append(f"{files} file(s), each at most "
+                            f"{bags.human_size(MOST_ARCHIVE_BYTES)}")
+            elif files:
                 said.append(f"{files} file(s), {bags.human_size(size)}")
-            if zips:
-                said.append(f"{len(zips)} archive(s), each at most "
+            repositories = sum(1 for _, commit in zips if commit)
+            if len(zips) > repositories:
+                said.append(f"{len(zips) - repositories} archive(s), each at most "
+                            f"{bags.human_size(MOST_ARCHIVE_BYTES)}")
+            if repositories:
+                said.append(f"{repositories} repository commit(s), by git, each at most "
                             f"{bags.human_size(MOST_ARCHIVE_BYTES)}")
             lines.append(f"  {projectarchive.shown(host, 80)}: {'; '.join(said)}")
         lines.append("Each host sees this computer's address, and when it's asked.")
@@ -298,17 +312,20 @@ def _said(out):
 
 
 def _download(fetches, work, environ, sandboxed, insecure, allowed):
-    """fetches, [(url, most)], downloaded into work/incoming/: the path of
-    each, in order. Raises Stop at the first that can't be."""
+    """fetches, [{"url", "most", and for a repository "commit" and
+    "within"}], downloaded into work/incoming/: the path of each, in
+    order, a repository's a tar of its commit. Raises Stop at the first
+    that can't be."""
     incoming = os.path.join(work, "incoming")
     os.makedirs(incoming)
-    spec = {"fetches": [{"url": u, "most": m} for u, m in fetches],
+    spec = {"fetches": list(fetches),
             "into": os.path.realpath(incoming), "insecure": bool(insecure),
             "allowed": list(allowed), "timeout": TIMEOUT, "deadline": DEADLINE,
             "total": MOST_BYTES}
     code, out, err = _run_network_side(spec, work, environ, sandboxed, DEADLINE + 120)
     said = _said(out)
-    for number, (url, _) in enumerate(fetches):
+    for number, one in enumerate(fetches):
+        url = one["url"]
         line = said.get(number)
         if line is None or "error" in line:
             why = line["error"] if line else (
@@ -321,6 +338,28 @@ def _download(fetches, work, environ, sandboxed, insecure, allowed):
     return [os.path.join(incoming, f"{n}.part") for n in range(len(fetches))]
 
 
+def _not_lfs(path, shown_path):
+    """Stop where path is Git LFS's pointer, not the file."""
+    if os.path.getsize(path) <= 1024:
+        with open(path, "rb") as fh:
+            if fh.read(len(LFS_POINTER)) == LFS_POINTER:
+                raise Stop(f"{projectarchive.shown(shown_path)} is Git LFS's pointer to a file "
+                           "kept elsewhere, not the file; a repository that keeps files in LFS "
+                           "can't be fetched by git alone. Nothing was laid out.")
+
+
+def _unpacked(path, work, number, url):
+    """The archive or repository's tar at path unpacked by bags.unpack
+    into a folder of work's: its path."""
+    unpacked = os.path.join(work, f"unpacked-{number}")
+    try:
+        bags.unpack(path, unpacked)
+    except bags.Refused as error:
+        raise Stop(f"What {shown_url(url)} gave can't be unpacked: {error}. Nothing was laid "
+                   "out.")
+    return unpacked
+
+
 def _members(unpacked, wants, url):
     """{sha256: path in unpacked} for each want, a member of the archive at
     url unpacked into unpacked, checked by its hash. Raises Stop where one
@@ -331,27 +370,31 @@ def _members(unpacked, wants, url):
         here = os.path.join(unpacked, *member.split("/"))
         if os.path.islink(here) or not os.path.isfile(here):
             raise Stop(f"The archive at {shown_url(url)} doesn't hold "
-                       f"{projectarchive.shown(want.member)}, which {projectarchive.shown(want.path)} "
-                       "is listed as. Nothing was laid out.")
+                       f"{projectarchive.shown(want.member)}, which "
+                       f"{projectarchive.shown(want.path)} is listed as. Nothing was laid out.")
         size, sha256 = _hash(here)
         if sha256 != want.sha256:
             raise Stop(f"{projectarchive.shown(want.member)}, in the archive at "
                        f"{shown_url(url)}, isn't the file {projectarchive.shown(want.path)} is "
                        "listed as: its hash differs, so it's a different file, which isn't "
                        "taken. Nothing was laid out.")
+        if want.commit:
+            _not_lfs(here, want.member)
         found[sha256] = here
     return found
 
 
-def fetch(wanted_, store=None, environ=None, sandboxed=True, insecure=False, allowed=()):
-    """Bring each of wanted_ into the store, fetching what it lacks,
-    each checked by its hash (the module's description). allowed:
-    networks taken beside the public internet, for the suites' own server
-    alone. Raises Stop; what was kept in the store stays, each file under
-    its own hash."""
+def fetch(wanted_, store=None, environ=None, sandboxed=True, insecure=False, allowed=(),
+          again=False):
+    """Bring each of wanted_ into the store, fetching what it lacks (each,
+    with again: packing's check that each address serves its file), each
+    checked by its hash (the module's description). allowed: networks
+    taken beside the public internet, for the suites' own server alone.
+    Raises Stop; what was kept in the store stays, each file under its
+    own hash."""
     environ = dict(os.environ if environ is None else environ)
     store = store or default_store(environ)
-    lacking = [w for w in wanted_ if not os.path.isfile(_stored(store, w.sha256))]
+    lacking = [w for w in wanted_ if again or not os.path.isfile(_stored(store, w.sha256))]
     if not lacking:
         return
     singles = collections.OrderedDict()
@@ -360,12 +403,15 @@ def fetch(wanted_, store=None, environ=None, sandboxed=True, insecure=False, all
         if want.member is None:
             singles.setdefault(want.url, want)
         else:
-            archives.setdefault(want.url, []).append(want)
-    if sum(w.size for w in lacking) > MOST_BYTES:
+            archives.setdefault((want.url, want.commit), []).append(want)
+    if sum(w.size or 0 for w in lacking) > MOST_BYTES:
         raise Stop(f"The files listed by URL come to more than {MOST_BYTES >> 30} GB. Nothing "
                    "was fetched.")
-    fetches = [(url, want.size) for url, want in singles.items()] \
-        + [(url, MOST_ARCHIVE_BYTES) for url in archives]
+    fetches = [{"url": url, "most": want.size if want.size is not None
+                else MOST_ARCHIVE_BYTES} for url, want in singles.items()] \
+        + [dict({"url": url, "most": MOST_ARCHIVE_BYTES},
+                **({"commit": commit, "within": _common_folder(wants)} if commit else {}))
+           for (url, commit), wants in archives.items()]
     os.makedirs(os.path.join(store, "incoming"), exist_ok=True)
     work = projectpaths.mkdtemp(prefix="fetch-", dir=os.path.join(store, "incoming"))
     try:
@@ -378,14 +424,8 @@ def fetch(wanted_, store=None, environ=None, sandboxed=True, insecure=False, all
                            "is listed as: its hash differs, so it's a different file, which "
                            "isn't taken. Nothing was laid out.")
             kept.append((path, sha256))
-        for number, (url, wants) in enumerate(archives.items()):
-            path = paths[len(singles) + number]
-            unpacked = os.path.join(work, f"unpacked-{number}")
-            try:
-                bags.unpack(path, unpacked)
-            except bags.Refused as error:
-                raise Stop(f"The archive at {shown_url(url)} can't be unpacked: {error}. "
-                           "Nothing was laid out.")
+        for number, ((url, _), wants) in enumerate(archives.items()):
+            unpacked = _unpacked(paths[len(singles) + number], work, number, url)
             kept.extend((p, s) for s, p in _members(unpacked, wants, url).items())
         for path, sha256 in kept:
             _keep(store, path, sha256)
@@ -393,9 +433,87 @@ def fetch(wanted_, store=None, environ=None, sandboxed=True, insecure=False, all
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _common_folder(wants):
+    """The deepest folder holding every want's member, ending in /, or
+    nothing: what git_get takes of a commit."""
+    folders = [w.member.split("/")[:-1] for w in wants]
+    common = folders[0]
+    for names in folders[1:]:
+        same = 0
+        while same < min(len(common), len(names)) and common[same] == names[same]:
+            same += 1
+        common = common[:same]
+    return "/".join(common) + "/" if common else ""
+
+
+class Whole:
+    """What one source gives whole, for a project of one's own that no
+    manifest lists the files of (bin/fetch-project.py): a file at a URL,
+    an archive at a URL, or a repository's commit below within; files,
+    {path in it: (path here, size, sha256)} (a file at a URL's path is
+    ""). Fetched into the store's incoming/; close() takes it away."""
+
+    def __init__(self, url, kind, commit=None, within="", store=None, environ=None,
+                 sandboxed=True, insecure=False, allowed=()):
+        environ = dict(os.environ if environ is None else environ)
+        store = store or default_store(environ)
+        os.makedirs(os.path.join(store, "incoming"), exist_ok=True)
+        self.work = projectpaths.mkdtemp(prefix="fetch-", dir=os.path.join(store, "incoming"))
+        self.files = {}
+        try:
+            one = {"url": url, "most": MOST_ARCHIVE_BYTES}
+            if kind == "repository":
+                one.update(commit=commit, within=within)
+            path = _download([one], self.work, environ, sandboxed, insecure, allowed)[0]
+            if kind == "file":
+                size, sha256 = _hash(path)
+                self.files[""] = (path, size, sha256)
+                return
+            unpacked = _unpacked(path, self.work, 0, url)
+            for folder, _, names in os.walk(unpacked):
+                for name in names:
+                    here = os.path.join(folder, name)
+                    inside = os.path.relpath(here, unpacked).replace(os.sep, "/")
+                    if not inside.startswith(within):
+                        continue
+                    if kind == "repository":
+                        _not_lfs(here, inside)
+                    size, sha256 = _hash(here)
+                    self.files[projectarchive.nfc(inside)] = (here, size, sha256)
+        except BaseException:
+            self.close()
+            raise
+
+    def keep(self, store, inside):
+        """Copy the file at inside into the store under its hash."""
+        here, _, sha256 = self.files[inside]
+        dest = _stored(store, sha256)
+        if not os.path.isfile(dest):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copyfile(here, dest + ".part")
+            os.replace(dest + ".part", dest)
+        return sha256
+
+    def lay_out(self, folder, paths):
+        """Copy each file it holds at inside into folder at path, for each
+        (inside, path) of paths, as lay_out does from the store."""
+        top = os.path.realpath(folder)
+        for inside, path in paths:
+            here, _, sha256 = self.files[inside]
+            if not _copied(here, _made_below(top, path), sha256):
+                raise Stop(f"{projectarchive.shown(path)} changed after it was fetched. "
+                           "Nothing more was laid out.")
+
+    def close(self):
+        shutil.rmtree(self.work, ignore_errors=True)
+
+
 def _made_below(top, path):
     """The folders of path below top made, through no link: a link on the
-    way stops it."""
+    way stops it, and so does a path that would lead out of top."""
+    if not projectarchive._safe_path(path):
+        raise Stop(f"{projectarchive.shown(path)} isn't a path inside the project. Nothing more "
+                   "was laid out.")
     here = top
     for name in path.split("/")[:-1]:
         here = os.path.join(here, name)
@@ -406,6 +524,69 @@ def _made_below(top, path):
         if not os.path.isdir(here):
             os.mkdir(here)
     return os.path.join(top, *path.split("/"))
+
+
+def _listing_path(store, kind, url, commit, digest, within):
+    key = json.dumps([kind, url, commit or "", digest or "", within])
+    return os.path.join(store, "listings",
+                        hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json")
+
+
+def keep_listing(store, kind, url, commit, digest, within, files):
+    """Keep in the store what a source fetched whole held below within,
+    {path in it: (size, sha256)}, by what pins it: a repository's commit
+    or an archive's digest. A later fetch takes the files from the store
+    by it, and asks the host only for what the store lacks."""
+    if not (commit or digest):
+        return
+    path = _listing_path(store, kind, url, commit, digest, within)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".part", "w", encoding="utf-8") as fh:
+        json.dump({"kind": kind, "url": url, "commit": commit, "digest": digest,
+                   "within": within, "files": {k: list(v) for k, v in files.items()}},
+                  fh, sort_keys=True)
+    os.replace(path + ".part", path)
+
+
+def listing(store, kind, url, commit, digest, within, contents_digest=None):
+    """What keep_listing kept for the same source, {path in it: (size,
+    sha256)}, or None. An archive's is taken only when its digest,
+    worked out again by contents_digest over the paths below within, is
+    the one asked for; the store is this computer's own, as git's is."""
+    path = _listing_path(store, kind, url, commit, digest, within)
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            said = json.load(fh)
+        files = {str(k): (int(v[0]), str(v[1])) for k, v in said["files"].items()}
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+    if [said.get(k) for k in ("kind", "url", "commit", "digest", "within")] \
+            != [kind, url, commit, digest, within] \
+            or any(not k.startswith(within) or not projectarchive._safe_path(k)
+                   or not SHA256.fullmatch(v[1]) for k, v in files.items()):
+        return None
+    if digest and (contents_digest is None or contents_digest(
+            {k[len(within):]: v[1] for k, v in files.items()}) != digest):
+        return None
+    return files
+
+
+def _copied(source, dest, sha256):
+    """Copy source to dest, a new file a link can't stand in for, checking
+    its hash as it's copied: whether it was sha256 (if not, dest is taken
+    away)."""
+    one = hashlib.sha256()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    with open(source, "rb") as fh, os.fdopen(os.open(dest, flags, 0o644), "wb") as out:
+        for block in iter(lambda: fh.read(CHUNK), b""):
+            one.update(block)
+            out.write(block)
+    if one.hexdigest() != sha256:
+        os.remove(dest)
+        return False
+    return True
 
 
 def lay_out(folder, wanted_, store=None, environ=None):
@@ -421,15 +602,7 @@ def lay_out(folder, wanted_, store=None, environ=None):
         if os.path.islink(source) or not os.path.isfile(source):
             raise Stop(f"{projectarchive.shown(want.path)} isn't in the store. Nothing more "
                        "was laid out.")
-        dest = _made_below(top, want.path)
-        one = hashlib.sha256()
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-        with open(source, "rb") as fh, os.fdopen(os.open(dest, flags, 0o644), "wb") as out:
-            for block in iter(lambda: fh.read(CHUNK), b""):
-                one.update(block)
-                out.write(block)
-        if one.hexdigest() != want.sha256:
-            os.remove(dest)
+        if not _copied(source, _made_below(top, want.path), want.sha256):
             os.remove(source)
             raise Stop(f"The store's copy of {projectarchive.shown(want.path)} has changed "
                        "since it was fetched, and was taken out of the store; fetch again. "

@@ -11,6 +11,7 @@ TextbookImprover's manifest and an RO-Crate describing it
     python3 bin/pack-project.py -d PROJECT --toc textbook.pdf
     python3 bin/pack-project.py -d PROJECT --toc-stub textbook.pdf
     python3 bin/pack-project.py -d PROJECT --with-outputs --built-by "Ann Lee"
+    python3 bin/pack-project.py -d PROJECT --thin
 
 It writes output/archives/<folder>-<version>.tiproj, or the file -o
 names outside the project (a name with no extension given .tiproj), and
@@ -26,7 +27,11 @@ where the record would be left out, for an archive that must hold one.
 --with-outputs makes an archive with outputs: the build's outputs and
 reports too, each the file its record lists, and a crate that describes
 the build as a Process Run Crate, naming who ran it only with
---built-by. It leaves a copy of the archive's manifest, ti-archive.yaml,
+--built-by. --thin makes a thin archive: each file project.fetch says
+where to fetch from is left out and listed by its address, and fetched
+first through the fetch step's store to see that the address serves
+that very file (lib/fetching.py; --thin-unchecked skips that, for a
+machine without the network). It leaves a copy of the archive's manifest, ti-archive.yaml,
 at the project's top, which later runs compare the project with. It
 reads the project's files and builds nothing; Python and PyYAML are all
 it needs, but for --toc-stub's stub of a PDF, which needs pypdf and
@@ -56,8 +61,62 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import archives  # noqa: E402
 import bags  # noqa: E402
+import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
 import tiversion  # noqa: E402
+
+
+def thin_options(root, args):
+    """archives.pack's thin and check_thin for --thin: the files
+    project.fetch covers, each by its address, and a check that fetches
+    each through the store, comparing its hash with the project's file."""
+    import fetching
+    import fetchsettings
+    import oerconfig
+    try:
+        project = projectarchive.settings(root)
+    except oerconfig.ConfigError as error:
+        raise archives.Stop(f"{error}\nNothing was packed.")
+    entries, problems = fetchsettings.entries(project)
+    if problems:
+        raise archives.Stop("\n".join(problems) + "\nNothing was packed.")
+    if not entries:
+        raise archives.Stop("--thin leaves out what project.fetch says where to fetch from, "
+                            "and the project has no project.fetch (docs/archives.md, \"A thin "
+                            "archive\"). Nothing was packed.")
+
+    def thin(paths):
+        found = {}
+        for path in paths:
+            where = fetchsettings.covering(entries, path)
+            if where is not None:
+                found[path] = tuple(where)
+        if not found:
+            raise archives.Stop("No file the archive records is one project.fetch covers, so "
+                                "--thin would leave nothing out. Nothing was packed.")
+        return found
+
+    def check(listed):
+        if args.thin_unchecked:
+            print(f"NOTE: --thin-unchecked: the {len(listed)} address(es) weren't fetched to see "
+                  "that each serves its file.")
+            return
+        wanted = [fetching.Wanted(e["path"], e["url"], e.get("member"), int(e["size"]),
+                                  e["sha256"], e.get("commit")) for e in listed]
+        print("Checking that each address serves its file:")
+        for line in fetching.plan_lines(wanted, os.devnull, args.insecure_urls):
+            print(line)
+        try:
+            fetching.fetch(wanted, store=args.store, sandboxed=not args.no_sandbox,
+                           insecure=args.insecure_urls, again=True)
+        except fetching.Stop as error:
+            raise archives.Stop(str(error).replace("Nothing was laid out.", "")
+                                + "So the archive would list an address that doesn't serve "
+                                "the project's file. Nothing was packed.")
+        print(f"Each of the {len(wanted)} file(s) is the one its address serves.")
+    if args.store:
+        args.store = os.path.abspath(args.store)
+    return thin, check
 
 
 def main():
@@ -103,7 +162,28 @@ def main():
     parser.add_argument("--include-restricted", action="store_true",
                         help="pack what isn't openly licensed too: a copy of your own, not "
                              "one to share")
+    parser.add_argument("--thin", action="store_true",
+                        help="leave out what project.fetch says where to fetch from, listing "
+                             "each file by its address, checked first")
+    parser.add_argument("--thin-unchecked", action="store_true",
+                        help="with --thin: don't fetch each file first to see that its address "
+                             "serves it")
+    parser.add_argument("--store", metavar="FOLDER", default=None,
+                        help="with --thin: where fetched files are kept by hash "
+                             "(~/.cache/textbookimprover/fetched)")
+    parser.add_argument("--insecure-urls", action="store_true",
+                        help="with --thin: take http: addresses and certificates that aren't "
+                             "valid when checking; each file is still checked by its hash")
+    parser.add_argument("--no-sandbox", action="store_true",
+                        help="with --thin: check where neither bubblewrap nor Landlock can keep "
+                             "the download from the rest of the computer")
     args = parser.parse_args()
+    for given, name in ((args.thin_unchecked, "--thin-unchecked"), (args.store, "--store"),
+                        (args.insecure_urls, "--insecure-urls"),
+                        (args.no_sandbox, "--no-sandbox")):
+        if given and not args.thin:
+            print(f"{name} is for --thin; give it with --thin.", file=sys.stderr)
+            return 2
     root = args.dir
     if not os.path.isdir(root):
         sys.exit(f"{root} isn't a folder. Nothing was packed.")
@@ -111,11 +191,15 @@ def main():
         if isinstance(projectpaths.of(root), projectpaths.Tree):
             projectpaths.claim_output(root, "Nothing was packed.")
             projectpaths.lock(root, "Nothing was packed.")
+        thin = check_thin = None
+        if args.thin:
+            thin, check_thin = thin_options(root, args)
         packed = archives.pack(root, args.output, include_restricted=args.include_restricted,
                                with_upstream=args.with_upstream, toc=args.toc,
                                include_all_html=args.include_all_html,
                                require_record=args.require_record, toc_stub=args.toc_stub,
-                               with_outputs=args.with_outputs, built_by=args.built_by)
+                               with_outputs=args.with_outputs, built_by=args.built_by,
+                               thin=thin, check_thin=check_thin)
     except (archives.Stop, projectpaths.Refused) as error:
         sys.exit(str(error))
     for warning in packed.warnings:

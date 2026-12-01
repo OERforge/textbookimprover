@@ -76,6 +76,14 @@ def unusual(node):
     if node.path == "parts":
         return {"no": {"kind": "files", "from": "sub dir/file, with comma.zip",
                        "license": "1.10"}}
+    if node.path == "fetch":
+        # Where the project's files are fetched from: a path with a comma,
+        # an address with one, and a hash and a commit YAML would read as
+        # numbers.
+        return [{"path": "src/no/a, b.md", "url": "https://example.edu/a,b?no=1.10",
+                 "sha256": "0" * 64},
+                {"folder": "upstream/no/", "repository": "https://example.edu/r.git",
+                 "commit": "1" * 40, "within": "1.10/"}]
     if kind == "bool":
         return not bool(node.default)
     if kind == "int":

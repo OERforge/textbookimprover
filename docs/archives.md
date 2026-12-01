@@ -119,6 +119,54 @@ What's fetched is kept by its hash in a store, `~/.cache/textbookimprover/fetche
 
 `--replicate --fetch` replicates a thin archive's build, fetching its files first.
 
+### Where a project's files are fetched from
+
+`project.fetch` in `project.yaml` says where a project's files can be fetched from, one entry for a file or a folder under `src/` or `upstream/`, never a setting or a sidecar:
+
+```yaml
+project:
+  fetch:
+    - path: src/book/media/cover.jpg              # a file at a URL
+      url: https://example.org/econ/cover.jpg
+    - folder: src/book/media/                     # a folder at a base address
+      url: https://example.org/econ/media/
+    - folder: src/data/                           # a folder of a zip or tar at a URL
+      archive: https://example.org/econ-data-1.2.zip
+      within: data/
+    - folder: upstream/econ/                      # a folder of a Git repository's commit
+      repository: https://github.com/OWNER/REPO.git
+      commit: "0123456789abcdef0123456789abcdef01234567"
+      within: modules/
+```
+
+A file under a folder is at the folder's address with its path below the folder added, percent-encoded; in an archive or a repository, at `within` and its path below the folder. The first entry that covers a file is the one used. A repository is given by its `https:` address and a commit's full hash, 40 or 64 hex digits as `git log` shows it, quoted so that YAML reads it as text; a branch or a tag names whatever it's moved to, so neither is taken. Git follows no redirect here, and GitLab redirects a repository's address without `.git` at its end, so give it with `.git`.
+
+**Packing thin.** `pack-project.py --thin` packs an archive that lists each file `project.fetch` covers by its address, in its manifest and `fetch.txt`, and holds the rest. A file of a repository is listed by the repository's address, its `member`, and the commit. Before writing anything, packing fetches each address, through the store, and compares what it serves with the project's file; one that doesn't serve it stops packing, since the archive would list an address no one could complete it from. `--thin-unchecked` packs without asking, and says so; `--store`, `--insecure-urls`, and `--no-sandbox` are the fetch step's, and need `--thin`.
+
+**Fetching for a project of one's own.** A project kept without some of its files, say in a repository of its own that doesn't hold the pictures, has them fetched by
+
+    python3 bin/fetch-project.py -d econ
+    python3 bin/fetch-project.py -d econ --list     # says what it would fetch, and fetches nothing
+
+which says first whom it will ask, as `--fetch` does, then fetches each file the project lacks and lays it in at its path, never over one it has. Each is taken by a hash it already has: the one the manifest at the project's top gives it; an entry's own `sha256`; for an archive's files, the entry's `digest`, the SHA-256 of a line `<sha256>  <path>` for each file below `within`, sorted by path; or for a repository's, its commit. A folder at a base address takes its files' names from the manifest, since a web server lists none. An entry with nothing to check against is fetched once and laid out nowhere: `fetch-project.py` writes `project-fetched.yaml` beside `project.yaml`, the same settings with each such entry's `sha256` or `digest` added, and exits 1; look it over, put it in place of `project.yaml`, and fetch again. What an archive or a repository held is kept in the store by its digest or commit, so a file gone again is laid out from the store without asking the host. It exits 0 when every file is there, 1 when a fetch failed or a proposal was written, and 2 when the settings or the command line can't be used.
+
+**A part fetched from a repository.** A part's `from` may name a Git repository's address and commit in place of a file:
+
+```yaml
+project:
+  parts:
+    book:
+      kind: book
+      from:
+        address: https://github.com/openstax/osbooks-introduction-sociology.git
+        commit: "ab8839c5c5340cb4dffbc310699da450549deb20"
+        unpacker: cnx
+```
+
+`fetch-project.py` fetches the commit into `output/work/fetched/book/`, with a record beside it, `output/work/fetched/book.yaml`, naming the address and commit; a later fetch of the same commit asks nothing, and one of another commit replaces it. A run never fetches: it unpacks the part from that folder as it unpacks a part's upstream folder, its unpacker told from the files where `unpacker` isn't given (`cnx` or `jekyll`), and where the folder isn't the commit named, the run stops, naming `fetch-project.py`, unless the part's folder holds its sources already, as one extracted from an archive does.
+
+**A repository** is fetched by Git itself, which has to be installed ([Installation](installation.md#requirements)): the one commit alone (`git fetch --depth 1`), with no tags, by `https:` alone, following no redirect, with no credential asked for or sent, the user's and the system's Git settings not read, and no hook run, in the same sandbox as any download. Its host is checked as any is, but only by the addresses its name gives, since Git makes the connection itself. A commit holding a link, a submodule, whose files Git doesn't fetch with it, or Git LFS's pointer to a file kept elsewhere in place of the file is refused, and nothing of it is laid out; a repository that keeps its files in LFS can't be fetched by Git alone. Its files are then written out of Git (`git archive`) and unpacked under extracting's rules and limits, as an archive at a URL is.
+
 ## Replicating a build
 
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj            # builds it in a folder deleted after
@@ -181,7 +229,6 @@ Each file, by its path, among the inputs, the parts of files, the files `project
 
 ## Not built yet
 
-- Packing a thin archive from the command line, and the settings that say where a project's files can be fetched from; fetching for a project of one's own, and a part's `from` that names an address and a commit.
 - `ftp:` addresses, with `--insecure-urls`.
 - `convert.py` given an archive's path in place of a folder.
 - A part's upstream file packed in place of the part's folder where the folder is what the file unpacks to.

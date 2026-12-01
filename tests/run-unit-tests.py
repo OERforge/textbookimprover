@@ -3708,6 +3708,139 @@ def check_merge_projects():
     ]
 
 
+def check_fetch_settings():
+    """lib/fetchsettings.py, project.fetch: each kind of entry read, and
+    what each refuses (a path outside src/ and upstream/, a folder at a
+    base address not ending in /, a repository by http: or a short or
+    moving commit, a within leading out, a key it doesn't take); the
+    first entry covering a path winning; a folder's file's address
+    percent-encoded; the digest over an archive's files; a listing kept
+    in the store taken back only for the same source and digest; and a
+    part's from naming a repository needing a commit's full hash, quoted
+    where YAML would read it as a number."""
+    import tempfile
+    import fetching
+    import fetchsettings
+    import oerconfig
+    commit = "a" * 40
+
+    def read(*listed):
+        return fetchsettings.entries({"fetch": list(listed)})
+    good, good_problems = read(
+        {"path": "src/book/one.md", "url": "https://example.org/one.md", "sha256": "0" * 64},
+        {"folder": "src/book/", "url": "https://example.org/pages/"},
+        {"folder": "src/data", "archive": "https://example.org/d.zip", "within": "data"},
+        {"folder": "upstream/site/", "repository": "https://example.org/s.git",
+         "commit": commit, "within": "docs/"})
+    refused = {name: read(block)[1] for name, block in {
+        "outside": {"path": "sidecars/book/x.csv", "url": "https://example.org/x"},
+        "top": {"path": "project.yaml", "url": "https://example.org/x"},
+        "climbing": {"folder": "src/../../etc/", "url": "https://example.org/"},
+        "dotted": {"path": "src/.git/config", "url": "https://example.org/x"},
+        "no slash": {"folder": "src/book/", "url": "https://example.org/pages"},
+        "http git": {"folder": "src/b/", "repository": "http://example.org/s.git",
+                     "commit": commit},
+        "short": {"folder": "src/b/", "repository": "https://example.org/s.git",
+                  "commit": "abc1234"},
+        "branch": {"folder": "src/b/", "repository": "https://example.org/s.git",
+                   "commit": "main"},
+        "out of within": {"folder": "src/b/", "archive": "https://example.org/a.zip",
+                          "within": "../x"},
+        "unknown key": {"path": "src/b/x", "url": "https://example.org/x", "branch": "main"},
+        "no url": {"path": "src/b/x"},
+    }.items()}
+    first_wins, _ = read({"path": "src/book/one.md", "url": "https://a.example/one.md"},
+                         {"folder": "src/book/", "archive": "https://b.example/b.zip",
+                          "within": "book/"})
+    shown = [fetchsettings.covering(first_wins, p) for p in (
+        "src/book/one.md", "src/book/two words.md", "src/other.md")]
+    folder_source = fetchsettings.source(good[1], "src/book/a b#c.md")
+    repository_source = fetchsettings.source(good[3], "upstream/site/x/y.md")
+    digest = fetchsettings.contents_digest({"b": "1" * 64, "a": "2" * 64})
+    expected = "sha256:" + __import__("hashlib").sha256(
+        f"{'2' * 64}  a\n{'1' * 64}  b\n".encode()).hexdigest()
+    store = tempfile.mkdtemp(prefix="listing-")
+    files = {"book/a.md": (3, "2" * 64), "book/b.md": (4, "1" * 64)}
+    listed_digest = fetchsettings.contents_digest({"a.md": "2" * 64, "b.md": "1" * 64})
+    fetching.keep_listing(store, "archive", "https://e.example/a.zip", None, listed_digest,
+                          "book/", files)
+    fetching.keep_listing(store, "repository", "https://e.example/r.git", commit, None, "",
+                          {"x": (1, "3" * 64)})
+    back = fetching.listing(store, "archive", "https://e.example/a.zip", None, listed_digest,
+                            "book/", fetchsettings.contents_digest)
+    other_digest = fetching.listing(store, "archive", "https://e.example/a.zip", None,
+                                    "sha256:" + "f" * 64, "book/",
+                                    fetchsettings.contents_digest)
+    other_url = fetching.listing(store, "archive", "https://e.example/b.zip", None,
+                                 listed_digest, "book/", fetchsettings.contents_digest)
+    by_commit = fetching.listing(store, "repository", "https://e.example/r.git", commit, None,
+                                 "")
+    # A listing changed in the store no longer gives the digest asked for.
+    for name in os.listdir(os.path.join(store, "listings")):
+        path = os.path.join(store, "listings", name)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text.replace("2" * 64, "4" * 64))
+    tampered = fetching.listing(store, "archive", "https://e.example/a.zip", None,
+                                listed_digest, "book/", fetchsettings.contents_digest)
+    # One whose path would climb out of the project is never taken, with
+    # nothing to check it against but the commit.
+    fetching.keep_listing(store, "repository", "https://e.example/r.git", commit, None, "",
+                          {"../../outside": (1, "3" * 64)})
+    climbing = fetching.listing(store, "repository", "https://e.example/r.git", commit,
+                                None, "")
+    shutil.rmtree(store, ignore_errors=True)
+
+    def from_problems(commit_value, unpacker=None):
+        block = {"address": "https://example.org/s.git", "commit": commit_value}
+        if unpacker:
+            block["unpacker"] = unpacker
+        return oerconfig.from_problems(block, "project.parts.book.from")
+    as_number = from_problems(int("1" * 40))
+    return [
+        ("a file, a folder at a base address, an archive's, and a repository's entry read, "
+         "folders and within ending in /",
+         lambda: good_problems == []
+         and [(e.kind, e.where, e.within) for e in good] == [
+             ("file", "src/book/one.md", ""), ("folder", "src/book/", ""),
+             ("archive", "src/data/", "data/"), ("repository", "upstream/site/", "docs/")]
+         and good[3].commit == commit and good[0].sha256 == "0" * 64
+         or fail(good_problems)),
+        ("each refused, naming its entry: outside src/ and upstream/, a dotted or climbing "
+         "path, a base address without /, git by http:, a short or moving commit, a within "
+         "leading out, a key it doesn't take, no address",
+         lambda: all(len(p) == 1 and "entry 1" in p[0] for p in refused.values())
+         and "full hash" in refused["short"][0] and "full hash" in refused["branch"][0]
+         and "ends in /" in refused["no slash"][0]
+         and "branch" in refused["unknown key"][0]
+         or fail(refused)),
+        ("the first entry covering a path wins; a path none covers has none",
+         lambda: shown[0] == ("https://a.example/one.md", None, None)
+         and shown[1] == ("https://b.example/b.zip", "book/two words.md", None)
+         and shown[2] is None or fail(shown)),
+        ("a folder's file's address percent-encoded; a repository's file is a member at "
+         "the commit, within before it",
+         lambda: folder_source.url == "https://example.org/pages/a%20b%23c.md"
+         and repository_source == ("https://example.org/s.git", "docs/x/y.md", commit)
+         or fail((folder_source, repository_source))),
+        ("the digest is SHA-256 over each file's hash and path, sorted by path",
+         lambda: digest == expected or fail(digest)),
+        ("a listing kept in the store is taken back for the same source and digest or "
+         "commit, and not for another, nor once changed, nor one with a path leading out",
+         lambda: back == files and other_digest is None and other_url is None
+         and by_commit == {"x": (1, "3" * 64)} and tampered is None and climbing is None
+         or fail((back, other_digest, other_url, by_commit, tampered, climbing))),
+        ("a part's from naming a repository takes a commit's full hash alone, quoted where "
+         "YAML reads it as a number, and the cnx or jekyll unpacker",
+         lambda: from_problems(commit) == [] and from_problems("b" * 64, "cnx") == []
+         and "full hash" in " ".join(from_problems("main"))
+         and "quotes" in " ".join(as_number)
+         and "cnx or the jekyll" in " ".join(from_problems(commit, "epub"))
+         or fail((from_problems("main"), as_number))),
+    ]
+
+
 def check_fetching():
     """lib/fetching.py and lib/fetchnet.py, the fetch step: an address a
     manifest may list a file by, and an entry listed so (a book's content
@@ -18382,6 +18515,8 @@ GROUPS = [
      check_compare_projects),
     ("lib/mergeprojects.py, two versions of a project merged", check_merge_projects),
     ("lib/fetching.py, the fetch step: files a thin archive lists by URL", check_fetching),
+    ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",
+     check_fetch_settings),
     ("lib/bookcontents.py, a page's or group's audience", check_audience),
     ("lib/bookcontents.py, a numbered group's opening page", check_opening_page),
     ("lib/bookcontents.py, an edition for an audience", check_edition),

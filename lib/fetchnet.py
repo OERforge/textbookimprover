@@ -14,7 +14,10 @@ SPEC is a JSON file the fetch step writes:
 
 Each fetch is downloaded to into/<its number>.part, no more than most
 bytes and no more than total in all, and said on standard output as a
-line of JSON, {"n": 0, "size": 20101, "sha256": "…", "chain": [url, …]};
+line of JSON, {"n": 0, "size": 20101, "sha256": "…", "chain": [url, …]}.
+A fetch with a commit is a repository's: git fetches that commit alone
+into into/<its number>.git, a bare repository, and what the commit holds
+below within is written to into/<its number>.part as a tar (git_get);
 the first that can't be ends the run, said as {"n": 0, "error": "…"},
 with exit 1. Nothing is checked here against what the manifest says: the
 fetch step does that, outside the sandbox, before anything is kept.
@@ -34,7 +37,14 @@ THE RULES
     "127.0.0.0/8") is taken too: the suites' own server, never given by a
     command line;
   - each read waits at most timeout seconds, and the whole fetch at most
-    deadline.
+    deadline;
+  - git (a repository's commit) is given https: alone (http: too with
+    insecure), no redirect, no hook, no submodule, no credential helper,
+    no configuration of the system's or the person's, and a host checked
+    as above on the addresses its name gives (git connects itself, so the
+    address connected to isn't checked again); it fetches the one commit
+    by its full hash, depth 1, and a commit holding a submodule or a link
+    below within is refused. No file it writes is larger than most.
 
 Copyright 2026 Robert Szarka
 
@@ -57,6 +67,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import socket
 import ssl
 import sys
@@ -206,6 +217,112 @@ def get(url, out, most, insecure=False, allowed=(), timeout=60, deadline=None,
     raise Refused(f"it redirects more than {REDIRECTS} times")
 
 
+GIT_CONFIG = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+              "-c", "http.followRedirects=false", "-c", "core.hooksPath=/dev/null",
+              "-c", "fetch.recurseSubmodules=false", "-c", "credential.helper=",
+              "-c", "core.askPass=", "-c", "transfer.fsckObjects=true"]
+
+
+def _git_environment():
+    env = {k: v for k, v in os.environ.items()
+           if k in ("PATH", "HOME", "LANG", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR")
+           or k.lower() in ("https_proxy", "http_proxy", "no_proxy", "all_proxy")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
+               GIT_ASKPASS="", SSH_ASKPASS="", GIT_PROTOCOL_FROM_USER="0", LC_ALL="C")
+    if os.environ.get("SSL_CERT_FILE"):
+        env["GIT_SSL_CAINFO"] = os.environ["SSL_CERT_FILE"]
+    return env
+
+
+def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), deadline=None):
+    """What the commit holds below within (a folder's path ending in /,
+    or nothing), from the repository at url, written to out, a file open
+    for writing, as a tar. Raises Refused as get does, and where git
+    can't, the commit isn't one, or it holds a submodule or a link below
+    within."""
+    import resource
+    import subprocess
+    schemes = ("https", "http") if insecure else ("https",)
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme.lower() not in schemes:
+        raise Refused(f"it's a {parts.scheme or 'relative'}: address, and git is given "
+                      + " and ".join(s + ":" for s in schemes) + " alone")
+    if parts.username or parts.password:
+        raise Refused("its address holds a name or a password, which isn't sent")
+    host = parts.hostname
+    if not host:
+        raise Refused("its address has no host")
+    proxy = None if urllib.request.proxy_bypass(host) else urllib.request.getproxies().get(
+        parts.scheme.lower())
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(
+            host, parts.port or 443, type=socket.SOCK_STREAM)}
+    except socket.gaierror as error:
+        if not proxy:
+            raise Refused(f"its host {host} isn't found ({error.strerror or error})")
+        addresses = set()
+    refused = sorted(a for a in addresses if not public(a, allowed))
+    if refused:
+        raise Refused(f"its host {host} is at {refused[0]}, which isn't on the public "
+                      "internet")
+    config = list(GIT_CONFIG) + (["-c", "protocol.http.allow=always", "-c",
+                                  "http.sslVerify=false"] if insecure else [])
+    env = _git_environment()
+
+    def limited():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    def git(args, stdout=subprocess.PIPE):
+        left = None if deadline is None else max(1.0, deadline - time.monotonic())
+        try:
+            done = subprocess.run(["git"] + config + args, stdout=stdout,
+                                  stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=env,
+                                  timeout=left, preexec_fn=limited)
+        except subprocess.TimeoutExpired:
+            raise Refused("the fetch took longer than it's given")
+        except OSError as error:
+            raise Refused(f"git couldn't be started ({_printable(error)}); it's needed to "
+                          "fetch a repository")
+        if done.returncode != 0:
+            said = done.stderr.decode("utf-8", "replace").strip().splitlines()
+            doing = next((a for a in args if a in ("init", "fetch", "cat-file", "ls-tree",
+                                                    "archive")), "run")
+            raise Refused({"init": "git couldn't make a repository to fetch into",
+                           "fetch": "git couldn't fetch the commit",
+                           "cat-file": "git couldn't read the commit",
+                           "ls-tree": "git couldn't list the commit's files",
+                           "archive": "git couldn't write the commit's files"}.get(
+                               doing, "git couldn't run")
+                          + (f" ({_printable(said[-1])})" if said else "")
+                          + ("; git follows no redirect, so give the address it moves to "
+                             "(GitLab's ends in .git)" if said and re.search(
+                                 r"returned error: 30[1278]\b", said[-1]) else ""))
+        return done.stdout
+    form = ["--object-format=sha256"] if len(commit) == 64 else []
+    git(["init", "-q", "--bare"] + form + [repo])
+    git(["-C", repo, "fetch", "-q", "--depth", "1", "--no-tags", "--", url, commit])
+    kind = git(["-C", repo, "cat-file", "-t", commit]).decode("ascii", "replace").strip()
+    if kind != "commit":
+        raise Refused(f"{commit} is a {kind or 'nothing'} there, not a commit")
+    listed = git(["-C", repo, "ls-tree", "-r", "-z", "--full-tree", commit]
+                 + (["--", within] if within else []))
+    for item in listed.split(b"\0"):
+        if not item:
+            continue
+        mode, _, rest = item.partition(b" ")
+        name = rest.partition(b"\t")[2].decode("utf-8", "replace")
+        if mode == b"160000":
+            raise Refused(f"the commit holds a submodule, {_printable(name)}, whose files "
+                          "git doesn't fetch with it")
+        if mode == b"120000":
+            raise Refused(f"the commit holds a link, {_printable(name)}, which isn't taken")
+    git(["-C", repo, "archive", "--format=tar", commit] + ([within] if within else []),
+        stdout=out)
+    out.flush()
+    return os.fstat(out.fileno()).st_size
+
+
 def _printable(value, longest=200):
     text = "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(value))
     return text if len(text) <= longest else text[:longest - 1] + "…"
@@ -235,8 +352,15 @@ def main(argv):
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         try:
             with os.fdopen(os.open(path, flags, 0o600), "wb") as out:
-                size, sha256 = get(fetch["url"], out, most, insecure, allowed, timeout,
-                                   deadline, chain)
+                if fetch.get("commit"):
+                    chain.append(fetch["url"])
+                    size = git_get(fetch["url"], fetch["commit"], fetch.get("within", ""),
+                                   os.path.join(into, f"{number}.git"), out, most, insecure,
+                                   allowed, deadline)
+                    sha256 = None
+                else:
+                    size, sha256 = get(fetch["url"], out, most, insecure, allowed, timeout,
+                                       deadline, chain)
         except Refused as error:
             _say({"n": number, "error": str(error), "chain": chain})
             return 1

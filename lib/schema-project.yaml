@@ -646,8 +646,11 @@ keys:
       the file it's unpacked from, its from, as a path inside the project
       (upstream/book.zip) or as a block with file, unpacker (cartridge,
       cnx, epub, jekyll, site, or archive), and options, the unpacker's
-      options that change what it writes; and a license, when the part's
-      isn't the book's. A part's name is a lowercase letter, then
+      options that change what it writes, or as a block with the address
+      and commit of a Git repository (its full hash, quoted) and
+      unpacker (cnx or jekyll), which fetch-project.py fetches into
+      output/work/fetched/<part>/ and a run unpacks from there; and a
+      license, when the part's isn't the book's. A part's name is a lowercase letter, then
       lowercase letters, digits, - and _. In a project with a folder for
       each part under src/, a part's kind is what its run takes it for,
       and a project that names no parts has one, the folder src/ holds;
@@ -665,6 +668,23 @@ keys:
       longer matches it (convert.py --src-status lists how). A part's
       license is its run's in place of the project's, so its EPUB, its
       PDF, and a cartridge of its pages give it as their rights.
+
+  fetch:
+    type: opaque
+    default: []
+    description: >
+      Where the project's files can be fetched from, so that a thin
+      archive (pack-project.py --thin) lists them by address and a copy
+      of the project without them can fetch them (fetch-project.py): a
+      list of entries, each one file or folder under src/ or upstream/.
+      A file at a URL is path and url (and sha256 where no manifest gives
+      it); a folder at a base address is folder and url ending in /; a
+      folder from a zip or tar at a URL is folder, archive, and within,
+      the folder in it (and digest where no manifest gives the files'
+      hashes); a folder from a repository is folder, repository, commit
+      (its full hash), and within, fetched with git. The first entry
+      covering a file is the one used. A run never fetches
+      (docs/archives.md).
 
   include:
     type: list

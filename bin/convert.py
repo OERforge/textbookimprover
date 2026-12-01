@@ -1531,9 +1531,7 @@ def part_upstream(base, part):
         return None
     what = f"project.parts.{part}.from"
     if isinstance(named, dict) and "address" in named:
-        die(f"{what} names an address to fetch, which a run doesn't do yet: put the "
-            "repository's files in the project's upstream/ and name them with file. "
-            "Nothing was converted.")
+        return fetched_upstream(base, part, named, what)
     name = str(named.get("file") if isinstance(named, dict) else named)
     unpacker = named.get("unpacker") if isinstance(named, dict) else None
     options = named.get("options") if isinstance(named, dict) else None
@@ -1584,6 +1582,38 @@ def part_upstream(base, part):
                 f"which, as a block:\n\n      from:\n        file: {name}\n        unpacker: "
                 "cartridge    # or cnx, epub, jekyll, site, archive\n\nNothing was converted.")
     return name, real, str(unpacker), options
+
+
+def fetched_upstream(base, part, named, what):
+    """part_upstream for a from naming a repository's address and commit:
+    the commit's files as bin/fetch-project.py fetched them, in
+    output/work/fetched/<part>/. A run never fetches: where they aren't
+    there, the part's own folder is read as it is if it holds files (an
+    archive's), and otherwise the run stops, naming the fetch."""
+    import fetchsettings
+    problems = oerconfig.from_problems(named, what)
+    if problems:
+        die("\n".join(problems) + "\nNothing was unpacked or converted.")
+    top = os.path.realpath(P(base).top())
+    real = fetchsettings.fetched_folder(top, part)
+    name = os.path.relpath(real, top).replace(os.sep, "/")
+    unpacker = named.get("unpacker")
+    if not fetchsettings.repository_current(top, part, str(named["address"]),
+                                            str(named["commit"])):
+        held = os.listdir(P(base).sources(part)) if os.path.isdir(P(base).sources(part)) else []
+        if held:
+            return name, real, str(unpacker or ""), []
+        die(f"{what} names a repository's address and commit, which a run doesn't fetch: "
+            f"bin/fetch-project.py fetches the commit into {name}/, saying first from where. "
+            "Nothing was converted.")
+    if unpacker is None:
+        unpacker = ("cnx" if os.path.isfile(os.path.join(real, "META-INF", "books.xml"))
+                    else "jekyll" if os.path.isfile(os.path.join(real, "_config.yml"))
+                    else None)
+        if unpacker is None:
+            die(f"{what} names a repository, and what unpacks it can't be told from its "
+                "files: give unpacker (cnx or jekyll). Nothing was converted.")
+    return name, real, str(unpacker), []
 
 
 def run_unpacker(base, part, upstream, into=None):

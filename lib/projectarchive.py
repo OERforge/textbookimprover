@@ -20,7 +20,8 @@ manifest marks a file it records and doesn't hold held: "no", and gives
 the release's day as project.published. A thin archive's lists such a
 file by URL too, for the fetch step (lib/fetching.py): url, an https:
 or http: address, and member, the file's path in an archive at that
-address, where it's one of an archive's files; only a book's content
+address, where it's one of an archive's files, with commit, a commit's
+full hash, where the address is a repository's, fetched with git; only a book's content
 (FETCHED_ROLES) is listed so, and with its size.
 
 DIGESTS
@@ -166,6 +167,7 @@ CHUNK = 1 << 20
 # never settings, sidecars, or the files settings name; an address no
 # longer than LONGEST_URL, http: or https:.
 FETCHED_ROLES = ("source", "files", "upstream", "extra")
+COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 URL_SCHEMES = ("https", "http")
 LONGEST_URL = 2048
 # How many changed files a stop's message names before the report.
@@ -461,6 +463,12 @@ def _fetched_problem(entry, path, seen_urls):
     if member is not None and not (isinstance(member, str) and _safe_path(member)):
         return (f"{shown(path)}'s member isn't a path in an archive, printable, in NFC, "
                 "with / between names and no . or ..")
+    commit = entry.get("commit")
+    if commit is not None and not (member is not None and isinstance(commit, str)
+                                   and COMMIT_RE.match(commit)
+                                   and url.lower().startswith("https://")):
+        return (f"{shown(path)}'s commit isn't a commit's full hash (40 or 64 lowercase hex "
+                "digits) of a repository's file, with its member and an https: address")
     size = entry.get("size")
     if not (isinstance(size, str) and size.isascii() and size.isdigit() and len(size) <= 15):
         return f"{shown(path)} is listed by URL with no size in bytes"

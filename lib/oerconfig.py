@@ -1254,6 +1254,9 @@ def parts_problems(project, where):
             problem = _inside_path_problem(item, f"{where}: an entry of project.include")
             if problem:
                 problems.append(problem)
+    if project.get("fetch") not in (None, []):
+        import fetchsettings
+        problems.extend(f"{where}: {p}" for p in fetchsettings.entries(project)[1])
     return problems, warnings
 
 
@@ -1279,9 +1282,19 @@ def _from_problems(source, what):
         allowed = {"address", "commit", "unpacker"}
         if not str(source.get("address") or "").startswith("https://"):
             problems.append(f"{what} has an address that isn't an https:// one.")
-        if not str(source.get("commit") or "").strip():
+        if source.get("commit") is not None and not isinstance(source["commit"], str):
+            problems.append(f"{what} has a commit YAML reads as a number: put it in "
+                            "quotes, as commit: \"…\".")
+        elif not str(source.get("commit") or "").strip():
             problems.append(f"{what} names an address and no commit, which "
-                            "the upstream file is fetched at.")
+                            "the repository is fetched at.")
+        elif not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(source["commit"])):
+            problems.append(f"{what} has a commit that isn't a commit's full hash (40 "
+                            "or 64 hex digits, as git log shows it): a branch or a tag "
+                            "names whatever it's moved to.")
+        if source.get("unpacker") not in (None, "cnx", "jekyll"):
+            problems.append(f"{what} names a repository, which the cnx or the jekyll "
+                            f"unpacker unpacks, not the {source.get('unpacker')} one.")
     else:
         allowed = {"file", "unpacker", "options"}
         if source.get("file") is None:

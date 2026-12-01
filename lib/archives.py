@@ -285,7 +285,7 @@ project:
 
 def pack(root, target=None, include_restricted=False, with_upstream=False,
          environ=None, toc=None, include_all_html=False, require_record=False,
-         toc_stub=None, with_outputs=False, built_by=None, thin=None):
+         toc_stub=None, with_outputs=False, built_by=None, thin=None, check_thin=None):
     """Pack the project at root as a project archive (this module's
     description), at target or output/archives/<name>-<version>.tiproj.
     require_record: stop where the build record would be left out, not
@@ -293,9 +293,14 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     it (outlinestub). with_outputs: an archive with outputs, holding the
     build's outputs and reports, whose crate describes the build as a
     Process Run Crate; built_by, the name it gives as who ran the build.
-    thin, {path: (url, member or None)}: a thin archive, each of those
-    files left out and listed by URL (projectarchive.FETCHED_ROLES alone),
-    in fetch.txt and the manifest, for the fetch step (lib/fetching.py).
+    thin, {path: (url, member or None[, commit])}, or a function giving it
+    from the paths of what the archive records that may be listed so: a
+    thin archive, each of
+    those files left out and listed by URL (projectarchive.FETCHED_ROLES
+    alone), in fetch.txt and the manifest, for the fetch step
+    (lib/fetching.py); check_thin(entries), given the manifest's entries
+    listed so before anything is written, may raise Stop (pack-project.py
+    fetches each to see that its address serves it).
     Returns Packed; raises Stop where packing refuses."""
     if toc and toc_stub:
         raise Stop("--toc and --toc-stub each pack the outline a build read; give one. "
@@ -424,6 +429,9 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
                        "without --with-upstream, so nothing in the archive would build the "
                        "part. Run convert.py once, which unpacks it, or pack with "
                        "--with-upstream. Nothing was packed.")
+    if callable(thin):
+        thin = thin([f["path"] for f in kept_files if f.get("role")
+                     in projectarchive.FETCHED_ROLES])
     thin = dict(thin or {})
     by_path = {f["path"]: f for f in kept_files}
     absent = sorted(p for p in thin if p not in by_path)
@@ -431,7 +439,8 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         raise Stop(f"{_listed(absent)} is to be listed by URL, and isn't among what the "
                    "archive records. Nothing was packed.")
     seen_urls = {}
-    for path, (url, member) in sorted(thin.items()):
+    for path, given in sorted(thin.items()):
+        url, member, commit = (tuple(given) + (None,))[:3]
         entry = by_path[path]
         if entry.get("held") == "no":
             unheld.remove(path)
@@ -439,12 +448,16 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         entry["url"] = url
         if member is not None:
             entry["member"] = member
+        if commit is not None:
+            entry["commit"] = commit
         problem = projectarchive._fetched_problem(entry, path, seen_urls)
         if problem:
             raise Stop(f"{problem}. Nothing was packed.")
     held = [f for f in kept_files if f.get("held") != "no"]
     fetched = [(f["path"], f["url"], on_disk(f["path"])) for f in kept_files
                if f.get("held") == "no" and "url" in f]
+    if check_thin is not None and fetched:
+        check_thin([f for f in kept_files if f.get("held") == "no" and "url" in f])
     clash = [f["path"] for f in held if f["path"] in OWN]
     problems = portable_problems([f["path"] for f in held])
     if clash:

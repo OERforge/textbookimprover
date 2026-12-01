@@ -945,6 +945,179 @@ def case_from(work):
     ]
 
 
+def _repository(folder, files, links=(), submodule=None):
+    """A Git repository of files {path: text}, links {path: target}, and a
+    submodule at a path; the commit's hash."""
+    os.makedirs(folder)
+    git = ["git", "-C", folder, "-c", "user.name=T", "-c", "user.email=t@example.org"]
+    subprocess.run(git + ["init", "-q"], check=True)
+    for path, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(folder, path)) or folder, exist_ok=True)
+        with open(os.path.join(folder, path), "wb") as fh:
+            fh.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+    for path, target in dict(links).items():
+        os.symlink(target, os.path.join(folder, path))
+    subprocess.run(git + ["add", "-A"], check=True)
+    if submodule:
+        subprocess.run(git + ["update-index", "--add", "--cacheinfo",
+                              f"160000,{'1' * 40},{submodule}"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "one"], check=True)
+    return subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def case_from_address(work):
+    """A part whose from names a repository's address and commit: a run
+    never fetches it, and stops naming fetch-project.py, which fetches
+    the commit from the suite's server by git into the run's own
+    folder; the run unpacks it from there. A commit that isn't a full
+    hash, and one that holds a link, a submodule, or Git LFS's pointer,
+    are refused."""
+    sys.path.insert(0, HERE)
+    import httpsserver
+    if shutil.which("git") is None:
+        print("  skip  git not found (docs/installation.md, Requirements)")
+        return []
+    os.makedirs(work)
+    site = os.path.join(work, "site")
+    site_files = sorted(JEKYLL)
+    commit = _repository(site, JEKYLL)
+    linked = _repository(os.path.join(work, "linked"), {"_config.yml": "title: L\n"},
+                         links={"elsewhere": "/etc/hostname"})
+    sub = _repository(os.path.join(work, "sub"), {"_config.yml": "title: S\n"},
+                      submodule="vendor")
+    lfs = _repository(os.path.join(work, "lfs"), {
+        "_config.yml": "title: F\n",
+        "big.png": "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64
+                   + "\nsize 12345\n"})
+    server = httpsserver.start(os.path.join(work, "empty"), os.path.join(work, "tls"))
+    if server is None or shutil.which("pandoc") is None:
+        print("  skip  " + ("openssl isn't on the path, so the suite has no HTTPS server to "
+                            "fetch from" if server is None else "pandoc not found"))
+        return []
+    for name in ("site", "linked", "sub", "lfs"):
+        server.repositories[f"/{name}.git"] = os.path.join(work, name, ".git")
+    env = server.env(dict(os.environ))
+    store = os.path.join(work, "store")
+
+    def project(name, repository, at, unpacker=""):
+        folder = os.path.join(work, name)
+        os.makedirs(folder)
+        with open(os.path.join(folder, "project.yaml"), "w") as fh:
+            fh.write("project:\n  identifier: a-site\n  title: A Site\n  parts:\n"
+                     "    book:\n      kind: book\n      from:\n"
+                     f"        address: {server.url(repository + '.git')}\n"
+                     f"        commit: \"{at}\"\n" + unpacker)
+        with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+        return folder
+
+    def fetch(folder, *arguments):
+        done = subprocess.run([sys.executable, "-c", httpsserver.LOOPBACK_DRIVER, ROOT,
+                               os.path.join(BIN, "fetch-project.py"), "-d", folder,
+                               "--store", store, *arguments],
+                              capture_output=True, text=True, env=env,
+                              stdin=subprocess.DEVNULL)
+        return done.returncode, done.stdout + done.stderr
+
+    def convert(folder):
+        done = tool("convert.py", "-d", folder, "--quick", "--quiet")
+        return done.returncode, done.stdout + done.stderr
+
+    proj = project("proj", "site", commit)
+    unfetched = convert(proj)
+    unfetched_src = listing(os.path.join(proj, "src"))
+    listed = fetch(proj, "--list")
+    listed_left = os.path.exists(os.path.join(proj, "output", "work", "fetched"))
+    from_cli = subprocess.run(["python3", os.path.join(BIN, "fetch-project.py"), "-d", proj,
+                               "--store", store], capture_output=True, text=True, env=env,
+                              stdin=subprocess.DEVNULL)
+    fetched = fetch(proj)
+    fetched_folder = os.path.join(proj, "output", "work", "fetched", "book")
+    fetched_files = listing(fetched_folder)
+    record = read(proj, "output", "work", "fetched", "book.yaml") \
+        if os.path.exists(fetched_folder + ".yaml") else ""
+    again = fetch(proj)
+    built = convert(proj)
+    # A later commit named in place of the first is fetched in its place.
+    git = ["git", "-C", site, "-c", "user.name=T", "-c", "user.email=t@example.org"]
+    with open(os.path.join(site, "later.md"), "w") as fh:
+        fh.write("---\ntitle: Later\n---\n\nLater.\n")
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "two"], check=True)
+    later = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    with open(os.path.join(proj, "project.yaml"), encoding="utf-8") as fh:
+        settings_text = fh.read()
+    with open(os.path.join(proj, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write(settings_text.replace(commit, later))
+    moved_on = fetch(proj)
+    later_files = listing(fetched_folder)
+    later_record = read(proj, "output", "work", "fetched", "book.yaml")
+    short = convert(project("short", "site", commit[:12]))
+    missing = fetch(project("missing", "site", "0" * 40))
+    # git follows no redirect: one to the same server's repository refused.
+    server.redirects["/moved.git/info/refs?service=git-upload-pack"] = \
+        server.url("site.git/info/refs?service=git-upload-pack")
+    redirected = fetch(project("redirected", "moved", commit))
+    refused = {name: fetch(project(name + "-proj", name, at, "        unpacker: jekyll\n"))
+               for name, at in (("linked", linked), ("sub", sub), ("lfs", lfs))}
+    server.stop()
+    return [
+        ("a run doesn't fetch: it stops, naming fetch-project.py, and unpacks nothing",
+         lambda: unfetched[0] != 0 and "fetch-project.py" in unfetched[1]
+         and not unfetched_src or fail(unfetched[1])),
+        ("--list says the commit is fetched by git, and from where, and fetches nothing",
+         lambda: listed[0] == 0 and commit[:12] in listed[1] and "by git" in listed[1]
+         and "sees this computer's address" in listed[1] and not listed_left
+         or fail(listed[1])),
+        ("from the command line this machine's own address is refused",
+         lambda: from_cli.returncode == 1 and "isn't on the public internet" in from_cli.stderr
+         or fail(from_cli.stdout + from_cli.stderr)),
+        ("fetched into output/work/fetched/book/, the commit's files, without Git's own, "
+         "and a record of the address and commit beside it",
+         lambda: fetched[0] == 0
+         and fetched_files == site_files
+         and f"commit: {commit}" in record and "site.git" in record
+         or fail(fetched[1] + str(fetched_files))),
+        ("fetched again, the same commit is there already, and nothing is asked",
+         lambda: again[0] == 0 and "Nothing to fetch" in again[1] or fail(again[1])),
+        ("the run unpacks the part from what was fetched, its unpacker told from the files",
+         lambda: built[0] == 0
+         and os.path.exists(os.path.join(proj, "src", "book", "sec-page.md"))
+         and os.path.exists(os.path.join(proj, "output", "html", "sec-page.html"))
+         and "# unpacker: jekyll" in read(proj, "output", "work", "unpacked", "book.txt")
+         or fail(built[1])),
+        ("a later commit named in its place is fetched in place of the first, and the "
+         "record says so",
+         lambda: moved_on[0] == 0 and "later.md" in later_files
+         and f"commit: {later}" in later_record or fail(moved_on[1])),
+        ("a commit that isn't a full hash is refused, naming the setting",
+         lambda: short[0] != 0 and "full hash" in short[1]
+         and "project.parts.book.from" in short[1] or fail(short[1])),
+        ("a commit the server doesn't have fails, and nothing is laid out",
+         lambda: missing[0] == 1 and "couldn't fetch the commit" in missing[1]
+         and not os.path.exists(os.path.join(work, "missing", "output", "work", "fetched",
+                                             "book"))
+         or fail(missing[1])),
+        ("a repository's address that redirects isn't followed, and nothing is laid out",
+         lambda: redirected[0] == 1 and "couldn't fetch the commit" in redirected[1]
+         and not os.path.exists(os.path.join(work, "redirected", "output", "work", "fetched",
+                                             "book"))
+         or fail(redirected[1])),
+        ("a commit holding a link, a submodule, or Git LFS's pointer is refused, and "
+         "nothing is laid out",
+         lambda: all(done[0] == 1 for done in refused.values())
+         and "holds a link" in refused["linked"][1]
+         and "submodule" in refused["sub"][1]
+         and "Git LFS" in refused["lfs"][1]
+         and not any(os.path.exists(os.path.join(work, n + "-proj", "output", "work",
+                                                 "fetched", "book"))
+                     for n in refused)
+         or fail({n: d[1] for n, d in refused.items()})),
+    ]
+
+
 CASES = [
     ("unpacking", case_unpack),
     ("a file the manifest names beside the package", case_beside_package),
@@ -956,6 +1129,7 @@ CASES = [
     ("a Jekyll site with links in its folder", case_jekyll_links),
     ("an unpacker writing a part of a project", case_part),
     ("a run unpacking a part's upstream file", case_from),
+    ("a part fetched by its repository's address and commit", case_from_address),
 ]
 
 
