@@ -1,6 +1,6 @@
 # Project archives
 
-A project archive is a whole project in one file: its settings, each part's sources and sidecars, the files its settings name, its parts of files, and the files `project.include` names, with a manifest of them and a description that libraries and repositories can read. `bin/pack-project.py` makes one, `bin/unpack-project.py` checks one and makes a working folder of it again, and `bin/compare-projects.py` says what differs between two. Each needs Python and PyYAML alone, so they run on a machine with no Pandoc or TeX.
+A project archive is a whole project in one file: its settings, each part's sources and sidecars, the files its settings name, its parts of files, and the files `project.include` names, with a manifest of them and a description that libraries and repositories can read. `bin/pack-project.py` makes one, `bin/unpack-project.py` checks one and makes a working folder of it again, and `bin/compare-projects.py` says what differs between two and merges them. Each needs Python and PyYAML alone, so they run on a machine with no Pandoc or TeX.
 
 An archive is a [BagIt](https://www.rfc-editor.org/rfc/rfc8493) bag, zipped, whose `data/` folder holds an [RO-Crate](https://w3id.org/ro/crate/1.3): the standards libraries and repositories use to check and describe what they receive. Its extension is `.tiproj`; a file holding one is one whatever it's named.
 
@@ -138,10 +138,28 @@ Two archives' build records and outlines are compared by their hashes, an archiv
 
 Either side may be someone else's. An archive is unpacked and checked as `unpack-project.py --check` checks it, and one that isn't valid is refused, naming what's wrong, with nothing compared; nothing in it is run, and nothing it names is opened but the files it holds. A settings file is read as the manifest is, with no YAML anchor or alias, and one that can't be is compared by its lines. A file over 8 MB and a sidecar of more than 200,000 rows are compared by their hashes alone. What reaches your terminal has its control characters written as escapes; the report holds each value as it is, cut at 2,000 characters.
 
+## Merging two versions
+
+    python3 bin/compare-projects.py --merge ~/books/econ econ-1.3.tiproj --base econ-1.2.tiproj -o econ-merged
+    python3 bin/compare-projects.py --merge ~/books/econ econ-1.3.tiproj -o econ-merged    # without BASE
+
+merges two versions of a project into a new folder: the first, OURS, is yours, the one kept where the two conflict; the second, THEIRS, is merged into it; and `--base` names the release both came from, an archive or a folder, against which each change is told apart. Each may be an archive or a project's folder, seen by its manifest as comparing sees it. Nothing given is changed: the merge is written into the folder `-o` names, which mustn't be there or must be empty, and outside the sides.
+
+Each file, by its path, among the inputs, the parts of files, the files `project.include` names, and the upstream files:
+
+- **The same on both sides, or changed on one side alone** (added, changed, or removed) is taken from the side that changed it. A settings file THEIRS changed keeps OURS' `project.identifier`, `version`, `title`, and `based_on`, which name what the merged project is.
+- **Changed on both sides** is merged inside where its kind allows: a sidecar row by row, each row known by its key as comparing knows it; a settings file key by key, spliced into OURS' text so its comments stay, those four settings always OURS'; other text by lines, three ways, as `diff3` and `git merge-file` merge, for a file of up to 5,000 lines. Where one side changed a row, a setting, or a stretch of lines and the other didn't, the change is taken; where both changed it alike, it's taken once.
+- **A conflict**, a row, setting, or stretch of lines both sides changed differently, keeps OURS' side in place, and so does a Word file, a picture, or any file merged only as a whole that both changed, or one changed on one side and removed on the other. Nothing is marked in a source, since a run would build the markers into the book. The merged folder's `merge/` holds THEIRS' copy of each file with a conflict, and BASE's, and `merge/conflicts.csv` a row for each conflict, with its file, its row's key, setting, or lines, and each side's value; no run reads `merge/`, and packing doesn't hold it. Settle each, then delete `merge/`. It exits 0 where nothing conflicts and 1 where something does.
+
+**The merged folder's manifest** is OURS', so a run there finds inputs that aren't the release it names and stops until you give the project a new version (`convert.py --new-version`), as for any change. **An adaptation pulling in a new release of its original** (BASE the original's release the adaptation was made from, OURS the adaptation, THEIRS the original's newer release) has its `based_on` entry for BASE's release made THEIRS', its version, title, and inputs digest, so the verso and the crate credit the release it now follows. An upstream file packed without `--with-upstream` isn't held by either side, so it isn't written, and the merge says so.
+
+**Without `--base`,** nothing says which side changed what: a file, row, or setting only one side has is taken as added, never as removed by the other, so something one side deleted comes back; one both have that differs is a conflict; and text isn't merged by lines. The merge says it was made so. Where a folder given as OURS or THEIRS has a manifest at its top naming a release the other side came from too, as a folder extracted from that release does, its hashes say which side changed each file, so only a file both changed is merged two ways.
+
+**What it refuses,** exit 2, writing nothing: two sides given by one path, which is a slip; an `-o` that isn't an empty folder, or that lies inside a side; and a merged project that would hold a `merge/` of its own where there's a conflict to put there. Two sides that hold the same files aren't a slip: where OURS holds what BASE does, the merged folder is THEIRS as it is, its manifest too; where THEIRS does, or the two hold the same, it's OURS; and the merge says which.
+
 ## Not built yet
 
 - An archive that lists files by address without holding them (`fetch.txt`), and fetching them.
 - `convert.py` given an archive's path in place of a folder.
-- Merging two versions of a project, which comparing them is the first part of.
 - A part's upstream file packed in place of the part's folder where the folder is what the file unpacks to.
 - A signature over the bag.

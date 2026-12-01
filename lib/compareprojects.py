@@ -131,6 +131,7 @@ class Opened:
         self.work = None
         self.notes = []
         self.own = {}
+        self.kept = None
 
     def __enter__(self):
         try:
@@ -194,6 +195,7 @@ class Opened:
             kept = None
             self.notes.append(f"its {projectarchive.NAME} can't be read ({error}), so its "
                               "lineage isn't known")
+        self.kept = kept
         said = projectarchive.check(kept, now, carries=False)
         if said.state in ("changed", "draft"):
             # The release it was packed or extracted as, changed since.

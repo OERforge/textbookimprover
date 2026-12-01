@@ -8,6 +8,8 @@ folder, or two folders.
     python3 bin/compare-projects.py econ-1.2.tiproj ~/books/econ
     python3 bin/compare-projects.py --report changes.csv econ-1.2.tiproj econ-1.3.tiproj
     python3 bin/compare-projects.py --diff src/book/ch1.md econ-1.2.tiproj econ-1.3.tiproj
+    python3 bin/compare-projects.py --merge ~/books/econ econ-1.3.tiproj --base econ-1.2.tiproj \
+        -o econ-merged
 
 It says which release each names and how the two are related, by their
 manifests' lineage (one a revision or an adaptation of the other, or both
@@ -20,9 +22,19 @@ every difference to a CSV; --diff shows the lines of one text file that
 differ. What's compared, and how an archive someone else made is read,
 are in lib/compareprojects.py. Python and PyYAML are all it needs.
 
-Exits 0 when nothing differs, 1 when something does, and 2 when one side
-can't be compared: not there, not a valid project archive, or a folder
-whose settings can't be read.
+--merge writes the two merged into a new folder (-o, which must not be
+there or must be empty), the first, OURS, kept where the two conflict,
+and the second, THEIRS, merged into it: against --base, the release both
+came from, three ways, or without it, two ways, which takes what only
+one side has as added. Nothing given is changed. A conflict's copies are
+in the new folder's merge/, every conflict listed in merge/conflicts.csv
+(lib/mergeprojects.py).
+
+Exits 0 when nothing differs, or a merge has no conflict; 1 when
+something does, or a merge has one; and 2 when one side can't be
+compared or merged: not there, not a valid project archive, a folder
+whose settings can't be read, two sides given by one path, or -o a
+folder that isn't empty.
 
 Copyright 2026 Robert Szarka
 
@@ -47,6 +59,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import compareprojects  # noqa: E402
+import mergeprojects  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
 
@@ -64,7 +77,26 @@ def main():
     parser.add_argument("--diff", metavar="PATH", action="append", default=[],
                         help="show the lines that differ in this text file, by its path from "
                              "the project's folder (repeatable)")
+    parser.add_argument("--merge", action="store_true",
+                        help="merge the second (THEIRS) into the first (OURS), written to -o")
+    parser.add_argument("--base", metavar="PATH", default=None,
+                        help="with --merge: the release both came from, an archive or a folder")
+    parser.add_argument("-o", "--output", metavar="FOLDER", default=None,
+                        help="with --merge: the new folder to write the merged project into, "
+                             "which mustn't hold anything")
     args = parser.parse_args()
+    if args.merge:
+        if not args.output:
+            print("--merge writes a new folder: give it with -o.", file=sys.stderr)
+            return 2
+        if args.report or args.diff:
+            print("--report and --diff are for comparing; give them without --merge.",
+                  file=sys.stderr)
+            return 2
+        return merge(args)
+    if args.base or args.output:
+        print("--base and -o are for --merge; give them with it.", file=sys.stderr)
+        return 2
     labels = [os.path.basename(os.path.abspath(p).rstrip(os.sep)) for p in
               (args.first, args.second)]
     if labels[0] == labels[1]:
@@ -89,6 +121,27 @@ def main():
                 print(f"Every difference is in {written}.")
             return 1 if compareprojects.differs(found) else 0
     except compareprojects.Stop as error:
+        print(str(error), file=sys.stderr)
+        return 2
+
+
+def merge(args):
+    labels = ["OURS", "THEIRS", "BASE"]
+    try:
+        with compareprojects.Opened(args.first, labels[0]) as ours, \
+                compareprojects.Opened(args.second, labels[1]) as theirs:
+            base = compareprojects.Opened(args.base, labels[2]) if args.base else None
+            try:
+                if base is not None:
+                    base.__enter__()
+                done = mergeprojects.merge(ours, theirs, base, args.output)
+            finally:
+                if base is not None:
+                    base.close()
+            for line in mergeprojects.lines(done):
+                print(line)
+            return 1 if done.conflicts else 0
+    except (compareprojects.Stop, mergeprojects.Stop) as error:
         print(str(error), file=sys.stderr)
         return 2
 

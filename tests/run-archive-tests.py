@@ -1767,6 +1767,190 @@ def case_compare(work):
     ]
 
 
+def case_merge(work):
+    """compare-projects.py --merge: a release, a newer one, and a copy of
+    the first changed, merged three ways, cleanly and with conflicts; two
+    ways, with and without a folder's manifest to tell files by; a side
+    holding what BASE does; an adaptation pulling in its original's new
+    release; and what it refuses."""
+    env = epoch_env()
+    folder = book(os.path.join(work, "econ"))
+
+    def alt(root):
+        return os.path.join(root, "sidecars", "book", "image-alt.csv")
+
+    def page(root, name="02-markets.md"):
+        return os.path.join(root, "src", "book", name)
+
+    def edit(path, old, new):
+        write(path, read(path).replace(old, new))
+    write(alt(folder), "Image,Alt\npic/a.png,Red\npic/b.png,Blue\npic/c.png,Green\n")
+    write(page(folder), "# Markets\n\nOne.\n\nTwo.\n\nThree.\n\nFour.\n")
+    write(os.path.join(folder, "conversion.yaml"),
+          "# targets\ndefaults:\n  html:\n    toc_depth: 2   # the contents\n"
+          "targets:\n  html: {format: html}\n")
+    with open(os.path.join(folder, "src", "book", "chart.png"), "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\nbase")
+    base = os.path.join(work, "econ-1.2.tiproj")
+    packed = [run("pack-project.py", "-d", folder, "-o", base, env=env)]
+    # THEIRS, the next release: a row changed and one added, a line, a new
+    # page, a setting, and the picture.
+    theirs_folder = os.path.join(work, "theirs")
+    shutil.copytree(folder, theirs_folder)
+    _version(theirs_folder, "1.3")
+    write(alt(theirs_folder), "Image,Alt\npic/a.png,Red\npic/b.png,Blue sky\npic/c.png,Green\n"
+                              "pic/d.png,New\n")
+    write(page(theirs_folder), "# Markets\n\nOne.\n\nTwo, theirs.\n\nThree.\n\nFour.\n")
+    write(page(theirs_folder, "03-trade.md"), "# Trade\n")
+    edit(os.path.join(theirs_folder, "conversion.yaml"), "toc_depth: 2", "toc_depth: 3")
+    with open(os.path.join(theirs_folder, "src", "book", "chart.png"), "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\ntheirs")
+    theirs = os.path.join(work, "econ-1.3.tiproj")
+    packed.append(run("pack-project.py", "-d", theirs_folder, "-o", theirs, env=env))
+    # OURS, the first extracted and changed elsewhere: another row, another
+    # line, and a comment in the settings.
+    ours = os.path.join(work, "ours")
+    packed.append(run("unpack-project.py", base, "-o", ours))
+    write(alt(ours), "Image,Alt\npic/a.png,Red square\npic/b.png,Blue\npic/c.png,Green\n")
+    write(page(ours), "# Markets\n\nOne.\n\nTwo.\n\nThree.\n\nFour, ours.\n")
+    edit(os.path.join(ours, "conversion.yaml"), "# targets", "# targets, ours")
+    clean = os.path.join(work, "clean")
+    merged = run("compare-projects.py", "--merge", ours, theirs, "--base", base, "-o", clean)
+
+    def got(root, *names):
+        path = os.path.join(root, *names)
+        return read(path) if os.path.isfile(path) else ""
+    import yaml
+    kept = yaml.safe_load(got(clean, "ti-archive.yaml") or "{}") or {}
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import projectarchive
+    stops = projectarchive.check(projectarchive.read(clean), projectarchive.manifest(clean)) \
+        if kept else None
+    # Conflicts: OURS changes THEIRS' row and line too, and the picture.
+    write(alt(ours), "Image,Alt\npic/a.png,Red square\npic/b.png,\x1b[31mBlue ours\n"
+                     "pic/c.png,Green\n")
+    write(page(ours), "# Markets\n\nOne.\n\nTwo, ours.\n\nThree.\n\nFour, ours.\n")
+    with open(os.path.join(ours, "src", "book", "chart.png"), "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\nours")
+    torn = os.path.join(work, "torn")
+    conflicted = run("compare-projects.py", "--merge", ours, theirs, "--base", base, "-o", torn)
+    conflicts = got(torn, "merge", "conflicts.csv")
+    # Two ways: two archives, and a folder whose manifest names BASE.
+    two = os.path.join(work, "two")
+    two_way = run("compare-projects.py", "--merge", theirs, base, "-o", two)
+    hashed = os.path.join(work, "hashed")
+    by_hashes = run("compare-projects.py", "--merge", ours, theirs, "-o", hashed)
+    # A side holding what BASE does: the merged folder is the other.
+    ahead = os.path.join(work, "ahead")
+    forward = run("compare-projects.py", "--merge", base, theirs, "--base", folder, "-o", ahead)
+    # An adaptation of 1.2 pulling in 1.3.
+    adapted = os.path.join(work, "adapted")
+    packed.append(run("unpack-project.py", base, "-o", adapted))
+    inputs_base = (projectarchive.read(adapted) or {}).get("digests", {}).get("inputs", "") \
+        if os.path.isdir(adapted) else ""
+    write(os.path.join(adapted, "project.yaml"), PROJECT.replace(
+        'version: "1.2"', 'version: "1.0"').replace(
+        "identifier: org.example.econ", "identifier: org.example.econ-local") + (
+        "  based_on:\n    - title: Principles of Economics\n"
+        "      identifier: org.example.econ\n      version: \"1.2\"\n"
+        f"      inputs: \"{inputs_base}\"\n"))
+    pulled = os.path.join(work, "pulled")
+    pulling = run("compare-projects.py", "--merge", adapted, theirs, "--base", base, "-o", pulled)
+    pulled_settings = yaml.safe_load(got(pulled, "project.yaml") or "{}") or {}
+    original = ((pulled_settings.get("project") or {}).get("based_on") or [{}])[0]
+    inputs_theirs = ""
+    if os.path.isfile(theirs):
+        with zipfile.ZipFile(theirs) as z:
+            name = [n for n in z.namelist() if n.endswith("/data/ti-archive.yaml")][0]
+            inputs_theirs = (yaml.safe_load(z.read(name)) or {}).get("digests", {}).get("inputs")
+    # What it refuses.
+    same_path = run("compare-projects.py", "--merge", ours, theirs, "--base", ours,
+                    "-o", os.path.join(work, "never"))
+    os.makedirs(os.path.join(work, "full"))
+    write(os.path.join(work, "full", "x.txt"), "x")
+    not_empty = run("compare-projects.py", "--merge", ours, theirs, "--base", base,
+                    "-o", os.path.join(work, "full"))
+    no_output = run("compare-projects.py", "--merge", ours, theirs)
+    inside = run("compare-projects.py", "--merge", ours, theirs, "--base", base,
+                 "-o", os.path.join(ours, "merged"))
+    for done in packed:
+        if done.returncode != 0:
+            print("    " + (done.stderr or done.stdout).strip().replace("\n", "\n    "))
+    return [
+        ("a clean three-way merge: exit 0, and nothing conflicts",
+         lambda: merged.returncode == 0 and "Nothing conflicts" in merged.stdout
+         and not os.path.exists(os.path.join(clean, "merge")) or fail(merged.stdout
+                                                                      + merged.stderr)),
+        ("each side's rows merged by key, THEIRS' row added, OURS' and THEIRS' changes kept",
+         lambda: got(clean, "sidecars", "book", "image-alt.csv").lstrip("﻿")
+         == "Image,Alt\npic/a.png,Red square\npic/b.png,Blue sky\npic/c.png,Green\n"
+            "pic/d.png,New\n" or fail(got(clean, "sidecars", "book", "image-alt.csv"))),
+        ("a page's lines merged three ways, a new page and the picture taken from THEIRS",
+         lambda: got(clean, "src", "book", "02-markets.md")
+         == "# Markets\n\nOne.\n\nTwo, theirs.\n\nThree.\n\nFour, ours.\n"
+         and got(clean, "src", "book", "03-trade.md") == "# Trade\n"
+         and open(os.path.join(clean, "src", "book", "chart.png"), "rb").read().endswith(
+             b"theirs") or fail(got(clean, "src", "book", "02-markets.md"))),
+        ("settings merged by key into OURS' text, its comments kept, THEIRS' version not",
+         lambda: "# targets, ours" in got(clean, "conversion.yaml")
+         and "toc_depth: 3   # the contents" in got(clean, "conversion.yaml")
+         and 'version: "1.2"' in got(clean, "project.yaml")
+         or fail(got(clean, "conversion.yaml") + got(clean, "project.yaml"))),
+        ("its manifest OURS', so a run stops on it until it's given a new version",
+         lambda: (kept.get("project") or {}).get("version") == "1.2" and stops is not None
+         and stops.state == "changed" or fail((kept.get("project"), stops))),
+        ("conflicts: exit 1, OURS' side kept, THEIRS' non-conflicting change still taken",
+         lambda: conflicted.returncode == 1
+         and got(torn, "src", "book", "02-markets.md")
+         == "# Markets\n\nOne.\n\nTwo, ours.\n\nThree.\n\nFour, ours.\n"
+         and open(os.path.join(torn, "src", "book", "chart.png"), "rb").read().endswith(b"ours")
+         and "pic/d.png,New" in got(torn, "sidecars", "book", "image-alt.csv")
+         and "pic/b.png,\x1b[31mBlue ours" in got(torn, "sidecars", "book", "image-alt.csv")
+         or fail(conflicted.stdout + conflicted.stderr)),
+        ("merge/ holds THEIRS' and BASE's copies, and conflicts.csv each conflict",
+         lambda: got(torn, "merge", "theirs", "src", "book", "02-markets.md")
+         == read(page(theirs_folder))
+         and got(torn, "merge", "base", "src", "book", "02-markets.md") == read(page(folder))
+         and os.path.isfile(os.path.join(torn, "merge", "theirs", "src", "book", "chart.png"))
+         and "row,pic/b.png" in conflicts and "lines,line 5" in conflicts
+         and "src/book/chart.png" in conflicts or fail(conflicts)),
+        ("a conflicting cell's escape sequence shown as its escape",
+         lambda: "\x1b" not in conflicted.stdout and "\\x1b[31mBlue ours" in conflicted.stdout
+         or fail(repr(conflicted.stdout))),
+        ("two ways: what one side alone has kept, what both have and differs a conflict, "
+         "text not merged by lines, and it says so",
+         lambda: two_way.returncode == 1 and "Without BASE" in two_way.stdout
+         and got(two, "src", "book", "03-trade.md") == "# Trade\n"
+         and "src/book/02-markets.md: changed on both sides" in two_way.stdout
+         and not os.path.exists(os.path.join(two, "merge", "base"))
+         or fail(two_way.stdout + two_way.stderr)),
+        ("two ways from a folder whose manifest names BASE: a file one side changed taken by "
+         "the hashes",
+         lambda: by_hashes.returncode == 1 and "told by the hashes" in by_hashes.stdout
+         and got(hashed, "src", "book", "03-trade.md") == "# Trade\n"
+         and "toc_depth: 3" not in got(hashed, "conversion.yaml")
+         or fail(by_hashes.stdout + by_hashes.stderr)),
+        ("OURS holding what BASE does: the merged folder is THEIRS as it is, exit 0",
+         lambda: forward.returncode == 0 and "the merged folder is THEIRS as it is"
+         in forward.stdout and 'version: "1.3"' in got(ahead, "project.yaml")
+         or fail(forward.stdout + forward.stderr)),
+        ("an adaptation pulling in its original's new release: based_on names it",
+         lambda: pulling.returncode == 0 and original.get("version") == "1.3"
+         and original.get("inputs") == inputs_theirs
+         and (pulled_settings.get("project") or {}).get("identifier")
+         == "org.example.econ-local" or fail(pulling.stdout + pulling.stderr
+                                            + repr(original))),
+        ("one path as two sides, an -o that isn't empty or is inside a side, and no -o: "
+         "refused, exit 2",
+         lambda: same_path.returncode == 2 and "OURS and BASE are the same" in same_path.stderr
+         and not os.path.exists(os.path.join(work, "never"))
+         and not_empty.returncode == 2 and "isn't an empty folder" in not_empty.stderr
+         and no_output.returncode == 2 and inside.returncode == 2
+         and not os.path.exists(os.path.join(ours, "merged"))
+         or fail(same_path.stderr + not_empty.stderr + no_output.stderr + inside.stderr)),
+    ]
+
+
 CASES = [
     ("pack and extract", case_pack_and_extract),
     ("pack refusals", case_pack_refusals),
@@ -1781,6 +1965,7 @@ CASES = [
     ("crate metadata", case_crate_metadata),
     ("unsafe archives", case_unsafe_archives),
     ("compare", case_compare),
+    ("merge", case_merge),
     ("Python alone", case_python_alone),
 ]
 

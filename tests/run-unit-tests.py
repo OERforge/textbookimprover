@@ -3592,6 +3592,122 @@ def check_compare_projects():
     ]
 
 
+def check_merge_projects():
+    """lib/mergeprojects.py: lines merged three ways, a stretch one side
+    changed taken, one both changed alike taken once, one both changed
+    differently a conflict keeping ours', additions at either end, and an
+    empty base; which of three values to take, with BASE and without; a
+    sidecar merged by its rows' keys, a row both changed a conflict, a
+    header both changed refusing the file; a settings file merged by keys
+    into ours' text with its comments, a key both changed a conflict, the
+    project's identifier and version always ours', a value made a block
+    refusing the file; and a file one side changed told by a folder's
+    manifest without BASE."""
+    import types
+    import mergeprojects
+
+    def m3(base, ours, theirs):
+        return mergeprojects.merge3(base.split(), ours.split(), theirs.split())
+    clean = m3("a b c d e", "a B c d e", "a b c D e")
+    alike = m3("a b c", "a X c", "a X c")
+    torn = m3("a b c", "a X c", "a Y c")
+    ends = m3("b c", "a b c", "b c d")
+    empty = m3("", "x y", "x z")
+    three = mergeprojects._three
+    picks = [three(1, 1, 0, True), three(0, 2, 0, True), three(2, 0, 0, True),
+             three(1, 2, 0, True), three(None, 2, None, False), three(1, None, None, False),
+             three(1, 2, None, False), three(None, 2, 2, True)]
+    entry = {"path": "sidecars/book/image-alt.csv", "role": "sidecar", "part": "book"}
+
+    def rows(text):
+        return text.encode("utf-8")
+    side_base = rows("Image,Alt\na.png,Red\nb.png,Blue\nc.png,Green\n")
+    side_ours = rows("Image,Alt\na.png,Red square\nb.png,Blue\nc.png,Green\n")
+    side_theirs = rows("Image,Alt\na.png,Red\nb.png,Blue sky\nd.png,New\n")
+    sidecar = mergeprojects._merge_sidecar(entry["path"], entry, side_ours, side_theirs,
+                                           side_base)
+    both = mergeprojects._merge_sidecar(entry["path"], entry,
+                                        rows("Image,Alt\na.png,One\n"),
+                                        rows("Image,Alt\na.png,Two\n"),
+                                        rows("Image,Alt\na.png,Zero\n"))
+    headers = mergeprojects._merge_sidecar(entry["path"], entry,
+                                           rows("Image,Alt,Note\na.png,One,\n"),
+                                           rows("Image,Alt,Reviewed\na.png,One,\n"),
+                                           rows("Image,Alt\na.png,One\n"))
+    two_way = mergeprojects._merge_sidecar(entry["path"], entry, rows("Image,Alt\na.png,One\n"),
+                                           rows("Image,Alt\na.png,One\nb.png,Two\n"), None)
+    settings_entry = {"path": "conversion.yaml", "role": "settings"}
+    text = ("# ours\nproject:\n  identifier: org.a  # mine\n  version: '1.1'\ndefaults:\n"
+            "  html:\n    toc_depth: 2  # depth\n    css: a.css\n")
+    o = {"project": {"identifier": "org.a", "version": "1.1"},
+         "defaults": {"html": {"toc_depth": 2, "css": "a.css"}}}
+    z = {"project": {"identifier": "org.a", "version": "1.0"},
+         "defaults": {"html": {"toc_depth": 2, "css": "z.css"}}}
+    t = {"project": {"identifier": "org.b", "version": "2.0"},
+         "defaults": {"html": {"toc_depth": 3, "css": "t.css", "lang": "fr"}}}
+    settings = mergeprojects._merge_settings("conversion.yaml", settings_entry, o, t, z,
+                                             text.encode("utf-8"))
+    import yaml
+    merged_settings = yaml.safe_load(settings[0].decode("utf-8")) if settings else {}
+    blocked = mergeprojects._merge_settings(
+        "conversion.yaml", settings_entry, {"defaults": {"html": 1}},
+        {"defaults": {"html": {"css": "x"}}}, {"defaults": {"html": 1}},
+        b"defaults:\n  html: 1\n")
+    kept = {"project": {"identifier": "org.a", "version": "1.0", "published": "2026-01-01"},
+            "digests": {"inputs": "sha256:" + "1" * 64},
+            "files": [{"path": "src/book/a.md", "sha256": "1" * 64, "text": "1" * 64,
+                       "role": "source"}]}
+    folder_side = types.SimpleNamespace(kind="folder", kept=kept, lineage=[],
+                                        manifest={"project": {}, "digests": {
+                                            "inputs": "sha256:" + "2" * 64}})
+    archive_side = types.SimpleNamespace(
+        kind="archive", kept=None,
+        manifest={"project": {"identifier": "org.a", "version": "1.1"},
+                  "digests": {"inputs": "sha256:" + "3" * 64}},
+        lineage=[{"relation": "revision", "identifier": "org.a", "version": "1.0",
+                  "inputs": "sha256:" + "1" * 64}])
+    hashes, release = mergeprojects._hash_base(folder_side, archive_side)
+    stranger = types.SimpleNamespace(kind="archive", kept=None, lineage=[], manifest={
+        "project": {"identifier": "org.x"}, "digests": {"inputs": "sha256:" + "4" * 64}})
+    no_hashes, _ = mergeprojects._hash_base(folder_side, stranger)
+    return [
+        ("lines: each side's own stretch taken, the same change once, a conflict keeping "
+         "ours', additions at both ends, and an empty base",
+         lambda: clean == (["a", "B", "c", "D", "e"], []) and alike == (["a", "X", "c"], [])
+         and torn == (["a", "X", "c"], [(2, ["X"], ["Y"], ["b"])])
+         and ends == (["a", "b", "c", "d"], [])
+         and empty[0] == ["x", "y"] and len(empty[1]) == 1 or print(clean, torn, ends, empty)),
+        ("which of three values to take, with BASE and without",
+         lambda: picks == [("ours", None), ("theirs", None), ("ours", None),
+                           (None, "conflict"), ("theirs", None), ("ours", None),
+                           (None, "conflict"), ("ours", None)] or print(picks)),
+        ("a sidecar's rows merged by key, a row one side removed removed",
+         lambda: sidecar[1] == [] and sidecar[0].decode("utf-8").lstrip("﻿")
+         == "Image,Alt\na.png,Red square\nb.png,Blue sky\nd.png,New\n"
+         or print(sidecar)),
+        ("a row both changed differently a conflict, ours' kept; headers both changed refuse",
+         lambda: [c.kind for c in both[1]] == ["row"] and b"a.png,One" in both[0]
+         and headers is None),
+        ("two ways, a row on one side alone taken as added",
+         lambda: two_way[1] == [] and b"b.png,Two" in two_way[0]),
+        ("settings merged by key into ours' text, comments kept, a key both changed a "
+         "conflict, the identifier and version ours', a new key added",
+         lambda: settings is not None and "# ours" in settings[0].decode("utf-8")
+         and "# mine" in settings[0].decode("utf-8")
+         and merged_settings["project"] == {"identifier": "org.a", "version": "1.1"}
+         and merged_settings["defaults"]["html"] == {"toc_depth": 3, "css": "a.css",
+                                                     "lang": "fr"}
+         and [(c.kind, c.key) for c in settings[1]] == [("setting", "defaults.html.css")]
+         or print(settings)),
+        ("a value made a block refuses the file, which is then a conflict as a whole",
+         lambda: blocked is None),
+        ("without BASE, a folder's manifest naming a release the other side came from gives "
+         "its files' hashes; one naming none, none",
+         lambda: hashes is not None and "src/book/a.md" in hashes
+         and release.get("version") == "1.0" and no_hashes is None),
+    ]
+
+
 def check_audience():
     """lib/bookcontents.py: an audience in contents, one name or a list,
     kept in AUDIENCES' order; a group's handed to its pages, a page's own
@@ -18059,6 +18175,7 @@ GROUPS = [
      check_projectarchive),
     ("lib/compareprojects.py, what differs between two versions of a project",
      check_compare_projects),
+    ("lib/mergeprojects.py, two versions of a project merged", check_merge_projects),
     ("lib/bookcontents.py, a page's or group's audience", check_audience),
     ("lib/bookcontents.py, a numbered group's opening page", check_opening_page),
     ("lib/bookcontents.py, an edition for an audience", check_edition),
