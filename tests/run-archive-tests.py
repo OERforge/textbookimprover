@@ -43,6 +43,8 @@ import tarfile
 import tempfile
 import zipfile
 
+import yaml
+
 os.environ.pop("PANDOC_DATA_DIRS", None)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1573,6 +1575,157 @@ def case_unsafe_archives(work):
     ]
 
 
+# unpack-project.py run as given, but for the fetch step taking the
+# suite's own server on 127.0.0.1, which no command line can.
+LOOPBACK_DRIVER = r"""
+import os, runpy, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
+import fetching
+complete = fetching.complete
+fetching.complete = lambda *a, **k: complete(*a, **dict(k, allowed=["127.0.0.0/8"]))
+script = sys.argv[2]
+sys.argv = [script] + sys.argv[3:]
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+def case_thin(work):
+    """A thin archive: a file at a URL and two files of a zip at a URL
+    left out, listed in its manifest and fetch.txt; checked as such;
+    extracted only with --fetch, which refuses this machine's own address
+    from the command line; completed from the suite's server (taken by
+    the library alone), the same project as the archive packed whole; a
+    file changed on the server never taken; the store used again with the
+    server gone; a fetch.txt that differs from the manifest refused; and
+    a sidecar not listed by URL."""
+    sys.path.insert(0, HERE)
+    import httpsserver
+    folder = book(os.path.join(work, "econ"))
+    site = os.path.join(work, "site")
+    os.makedirs(site)
+    shutil.copy(os.path.join(folder, "src", "data", "responses.csv"),
+                os.path.join(site, "responses.csv"))
+    with zipfile.ZipFile(os.path.join(site, "pages.zip"), "w") as z:
+        for name in ("01 Intro.md", "02-markets.md"):
+            z.write(os.path.join(folder, "src", "book", name), "book/" + name)
+    server = httpsserver.start(site, os.path.join(work, "tls"))
+    if server is None:
+        return [("a thin archive packed, checked, and fetched",
+                 lambda: skip("openssl isn't on the path, so the suite has no HTTPS server "
+                              "to fetch from"))]
+    thin = {"src/data/responses.csv": (server.url("responses.csv"), None),
+            "src/book/01 Intro.md": (server.url("pages.zip"), "book/01 Intro.md"),
+            "src/book/02-markets.md": (server.url("pages.zip"), "book/02-markets.md")}
+    full = archives.pack(folder, os.path.join(work, "full.tiproj"), environ=epoch_env())
+    packed = archives.pack(folder, os.path.join(work, "thin.tiproj"), environ=epoch_env(),
+                           thin=thin)
+    top = "econ-1.2"
+    with zipfile.ZipFile(packed.path) as z:
+        names = z.namelist()
+        fetch_txt = z.read(f"{top}/fetch.txt").decode("utf-8")
+        manifest = z.read(f"{top}/data/ti-archive.yaml").decode("utf-8")
+    try:
+        archives.pack(folder, os.path.join(work, "sidecar.tiproj"), environ=epoch_env(),
+                      thin={"sidecars/book/bare-links.csv": (server.url("x.csv"), None)})
+        sidecar = None
+    except archives.Stop as error:
+        sidecar = str(error)
+    env = server.env(epoch_env())
+    store = os.path.join(work, "store")
+    checked = run("unpack-project.py", "--check", packed.path, env=env)
+    plain = run("unpack-project.py", packed.path, "-o", os.path.join(work, "plain"), env=env)
+    refused = run("unpack-project.py", "--fetch", "--store", store, packed.path, "-o",
+                  os.path.join(work, "refused"), env=env)
+
+    def driven(*arguments):
+        return subprocess.run([sys.executable, "-c", LOOPBACK_DRIVER, ROOT,
+                               os.path.join(BIN, "unpack-project.py")] + list(arguments),
+                              capture_output=True, text=True, env=env)
+    out = os.path.join(work, "out")
+    fetched = driven("--fetch", "--store", store, packed.path, "-o", out)
+    compared = run("compare-projects.py", full.path, out, env=env)
+    # The same size, so the hash and not the size is what finds it.
+    write(os.path.join(site, "responses.csv"), "id,answer\n1,no!\n")
+    changed = driven("--fetch", "--store", os.path.join(work, "store2"), packed.path, "-o",
+                     os.path.join(work, "changed"))
+
+    def wrong_fetch(data, manifest):
+        for entry in manifest["files"]:
+            if "url" in entry:
+                write(os.path.join(data, *entry["path"].split("/")), "not what was listed\n")
+    try:
+        archives.extract(packed.path, os.path.join(work, "wrong"), fetch=wrong_fetch)
+        wrong = None
+    except archives.Stop as error:
+        wrong = str(error)
+    server.stop()
+    again = driven("--fetch", "--store", store, packed.path, "-o", os.path.join(work, "again"))
+
+    def moved(name, data):
+        if name is None:
+            return []
+        if name == f"{top}/fetch.txt":
+            return name, data.replace(b"/responses.csv ", b"/other.csv ")
+        if name.startswith(f"{top}/tagmanifest-"):
+            return None
+        return name, data
+    elsewhere = run("unpack-project.py", "--check",
+                    _repack(packed.path, os.path.join(work, "elsewhere.tiproj"), moved), env=env)
+    merged_folder = os.path.join(work, "merged")
+    merged = run("compare-projects.py", "--merge", packed.path, full.path, "-o", merged_folder,
+                 env=env)
+    for done in (fetched, again):
+        if done.returncode != 0:
+            print("    " + (done.stdout + done.stderr).strip().replace("\n", "\n    "))
+    return [
+        ("packed thin: the three files left out, each a line of fetch.txt, and in the "
+         "manifest by URL, the zip's two by member",
+         lambda: not any("/data/src/data/" in n or "Intro.md" in n for n in names)
+         and fetch_txt.count(server.url("pages.zip")) == 2
+         and "responses.csv 16 data/src/data/responses.csv" in fetch_txt
+         and {e["path"]: (e.get("held"), e.get("url"), e.get("member"))
+              for e in yaml.safe_load(manifest)["files"]}["src/book/01 Intro.md"]
+         == ("no", server.url("pages.zip"), "book/01 Intro.md") or print(names, fetch_txt)),
+        ("a sidecar isn't listed by URL, a book's content alone",
+         lambda: sidecar is not None and "only a book's content" in sidecar or print(sidecar)),
+        ("--check: a valid project archive, said to be thin",
+         lambda: checked.returncode == 0 and "thin archive: 3" in checked.stdout
+         or print(checked.stdout, checked.stderr)),
+        ("extracting without --fetch refused, nothing written",
+         lambda: plain.returncode == 1 and "--fetch" in plain.stderr
+         and not os.path.exists(os.path.join(work, "plain"))),
+        ("--fetch from the command line refuses this machine's own address, nothing written",
+         lambda: refused.returncode == 1 and "isn't on the public internet" in refused.stderr
+         and not os.path.exists(os.path.join(work, "refused")) or print(refused.stderr)),
+        ("completed from the suite's server, saying first whom it asks and that each sees "
+         "this computer's address",
+         lambda: fetched.returncode == 0 and "Fetching 3 file(s), from 1 host(s)" in fetched.stdout
+         and "sees this computer's address" in fetched.stdout
+         and os.path.isfile(os.path.join(out, "src", "book", "01 Intro.md"))),
+        ("the project completed is the archive packed whole (compare-projects.py)",
+         lambda: compared.returncode == 0 or print(compared.stdout, compared.stderr)),
+        ("a file changed on the server isn't taken, nothing written",
+         lambda: changed.returncode == 1 and "hash differs" in changed.stderr
+         and not os.path.exists(os.path.join(work, "changed")) or print(changed.stderr)),
+        ("what a fetch lays out checked again with the whole project, a wrong file refused "
+         "and nothing extracted",
+         lambda: wrong is not None and "Once fetched" in wrong
+         and not os.path.exists(os.path.join(work, "wrong")) or print(wrong)),
+        ("the store used again with the server gone",
+         lambda: again.returncode == 0 and "in the store already" in again.stdout
+         and os.path.isfile(os.path.join(work, "again", "src", "data", "responses.csv"))),
+        ("merged, OURS a thin archive and THEIRS the same release whole: the files the thin "
+         "one lists by URL taken from THEIRS",
+         lambda: merged.returncode == 0 and os.path.isfile(
+             os.path.join(merged_folder, "src", "book", "01 Intro.md"))
+         and os.path.isfile(os.path.join(merged_folder, "src", "data", "responses.csv"))
+         or print(merged.stdout, merged.stderr)),
+        ("a fetch.txt naming another address than the manifest refused",
+         lambda: elsewhere.returncode == 1 and "another address" in elsewhere.stdout
+         or print(elsewhere.stdout)),
+    ]
+
+
 IMPORT_GUARD = r"""
 import importlib.abc, os, runpy, sys
 allowed = set(sys.stdlib_module_names) | {"yaml", "_yaml"}
@@ -1966,6 +2119,7 @@ CASES = [
     ("unsafe archives", case_unsafe_archives),
     ("compare", case_compare),
     ("merge", case_merge),
+    ("thin", case_thin),
     ("Python alone", case_python_alone),
 ]
 

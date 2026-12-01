@@ -9,6 +9,7 @@ any BagIt bag, zipped, tarred, or as a folder, and any RO-Crate.
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj           # builds it again
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj -o again  # and keeps ./again/
     python3 bin/unpack-project.py --replicate --no-active-content econ-1.2.tiproj
+    python3 bin/unpack-project.py --fetch econ-1.2.tiproj    # a thin archive, completed
 
 A project archive becomes a working folder, the project as it was packed,
 which convert.py builds; any other bag is extracted whole, still a bag.
@@ -19,6 +20,20 @@ are all it needs.
 
 Exits 0 when the archive is valid (and, without --check, extracted), 1
 when it isn't, and 2 when it can't be read as a bag or a crate at all.
+
+A thin project archive lists some of its files by URL instead of
+holding them, and is extracted only with --fetch, which says first which
+hosts it will ask, for how much, and that each sees this computer's
+address, then fetches each file into a store kept by hash
+(~/.cache/textbookimprover/fetched/, or --store), checks it by the hash
+the manifest gives, and lays it in at its path before the project is
+checked again whole and put in place: a file whose hash differs stops
+it, with no way past. The download runs in a sandbox with the network
+and one folder to write, https: alone and never to a private address
+(lib/fetching.py and lib/fetchnet.py); --insecure-urls takes http: and
+a certificate that isn't valid, and --no-sandbox fetches where neither
+bubblewrap nor Landlock can be used. Nothing of the archive is run, and
+nothing is fetched without --fetch.
 
 --replicate builds a project archive again from the build record it
 holds (ti-build.yaml, packed after a build): it extracts it into a
@@ -67,6 +82,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import archives  # noqa: E402
 import buildrecord  # noqa: E402
+import fetching  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
 import replicate  # noqa: E402
@@ -79,7 +95,10 @@ def report(checked, label):
     kind = KINDS[checked.kind]
     for warning in checked.warnings:
         print(f"WARNING: {warning}")
-    if checked.incomplete:
+    if checked.kind == "project" and checked.fetchable:
+        print(f"NOTE: it's a thin archive: {len(checked.fetchable)} of its files are listed "
+              "by URL, to be fetched (--fetch).")
+    elif checked.incomplete:
         print(f"NOTE: {len(checked.incomplete)} file(s) its fetch.txt lists aren't in it, so "
               "it's incomplete.")
     if checked.unheld:
@@ -123,7 +142,27 @@ def _listed(paths):
     return shown + (f", and {len(paths) - 8} more" if len(paths) > 8 else "")
 
 
-def replicate_build(path, label, dest, differences=None, refuse_active=False):
+def fetcher(args):
+    """The fetch archives.extract completes a thin archive with, as the
+    options give it, or None without --fetch: it says what it will ask of
+    whom, then fetches and lays out each file."""
+    if not args.fetch:
+        return None
+
+    def fetch(data, manifest):
+        wanted = fetching.wanted(data, manifest)
+        for line in fetching.plan_lines(wanted, args.store, args.insecure_urls):
+            print(line)
+        try:
+            fetching.complete(data, wanted, store=args.store, sandboxed=not args.no_sandbox,
+                              insecure=args.insecure_urls)
+        except fetching.Stop as error:
+            raise archives.Stop(str(error))
+        print(f"Fetched and checked {len(wanted)} file(s).")
+    return fetch
+
+
+def replicate_build(path, label, dest, differences=None, refuse_active=False, fetch=None):
     """--replicate: the archive at path extracted into dest (or a folder
     in the current one, deleted after), built again from its record, and
     compared with it; of an archive with outputs, each output that
@@ -141,7 +180,7 @@ def replicate_build(path, label, dest, differences=None, refuse_active=False):
     stem = os.path.splitext(os.path.basename(path.rstrip(os.sep)))[0] or "archive"
     try:
         try:
-            checked, made_at = archives.extract(path, dest)
+            checked, made_at = archives.extract(path, dest, fetch=fetch)
         except archives.Stop as error:
             print(f"{label}: {error}", file=sys.stderr)
             return 2
@@ -354,6 +393,18 @@ def main():
                         help="with --replicate, of an archive with outputs: where to leave "
                              "the archive's copy and the rebuilt copy of each output that "
                              "differs (<archive>-differences, here)")
+    parser.add_argument("--fetch", action="store_true",
+                        help="fetch what a thin archive lists by URL, saying from where first, "
+                             "each file checked by its hash")
+    parser.add_argument("--store", metavar="FOLDER", default=None,
+                        help="with --fetch: where fetched files are kept by hash "
+                             "(~/.cache/textbookimprover/fetched)")
+    parser.add_argument("--insecure-urls", action="store_true",
+                        help="with --fetch: take http: addresses and certificates that "
+                             "aren't valid; each file is still checked by its hash")
+    parser.add_argument("--no-sandbox", action="store_true",
+                        help="with --fetch: fetch where neither bubblewrap nor Landlock can "
+                             "keep the download from the rest of the computer")
     parser.add_argument("--no-active-content", action="store_true",
                         help="with --replicate: build it with --no-active-content, refusing "
                              "one whose pages, files, or template hold what can run in a "
@@ -371,9 +422,20 @@ def main():
         print("--differences is where --replicate leaves the outputs that differ; give it with "
               "--replicate.", file=sys.stderr)
         return 2
+    for given, name in ((args.store, "--store"), (args.insecure_urls, "--insecure-urls"),
+                        (args.no_sandbox, "--no-sandbox")):
+        if given and not args.fetch:
+            print(f"{name} is for what --fetch fetches; give it with --fetch.",
+                  file=sys.stderr)
+            return 2
+    if args.fetch and args.check:
+        print("--check and --fetch: --check fetches nothing; give one.", file=sys.stderr)
+        return 2
+    if args.store:
+        args.store = os.path.abspath(args.store)
     if args.replicate:
         return replicate_build(os.path.abspath(args.archive), label, args.output,
-                               args.differences, args.no_active_content)
+                               args.differences, args.no_active_content, fetcher(args))
     if args.check:
         work = projectpaths.mkdtemp(prefix="checking-")
         try:
@@ -385,7 +447,8 @@ def main():
             shutil.rmtree(work, ignore_errors=True)
         return 0 if report(checked, label) else 1
     try:
-        checked, made = archives.extract(os.path.abspath(args.archive), args.output)
+        checked, made = archives.extract(os.path.abspath(args.archive), args.output,
+                                         fetch=fetcher(args))
     except archives.Stop as error:
         print(f"{label}: {error}", file=sys.stderr)
         return 1

@@ -541,8 +541,11 @@ def build(project, files, parts, day, files_only=False, status="Published", run=
             datasets[part]["hasPart"].append(graph.add(one))
         else:
             root["hasPart"].append(graph.add(one))
+    # A files part whose files are all listed by URL (a thin archive's,
+    # lib/archives.py) has no folder in the crate to describe.
     for dataset in datasets.values():
-        root["hasPart"].append(graph.add(dataset))
+        if dataset["hasPart"]:
+            root["hasPart"].append(graph.add(dataset))
     if run:
         _run(graph, root, run)
     # A list of one is given as its value, as RO-Crate 1.3 recommends.

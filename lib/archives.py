@@ -170,7 +170,7 @@ class Stop(Exception):
 Packed = collections.namedtuple(
     "Packed", "path files size left_out unheld notes manifest warnings")
 Checked = collections.namedtuple(
-    "Checked", "kind root problems incomplete warnings manifest unheld")
+    "Checked", "kind root problems incomplete warnings manifest unheld fetchable")
 
 
 def _listed(paths):
@@ -285,7 +285,7 @@ project:
 
 def pack(root, target=None, include_restricted=False, with_upstream=False,
          environ=None, toc=None, include_all_html=False, require_record=False,
-         toc_stub=None, with_outputs=False, built_by=None):
+         toc_stub=None, with_outputs=False, built_by=None, thin=None):
     """Pack the project at root as a project archive (this module's
     description), at target or output/archives/<name>-<version>.tiproj.
     require_record: stop where the build record would be left out, not
@@ -293,6 +293,9 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     it (outlinestub). with_outputs: an archive with outputs, holding the
     build's outputs and reports, whose crate describes the build as a
     Process Run Crate; built_by, the name it gives as who ran the build.
+    thin, {path: (url, member or None)}: a thin archive, each of those
+    files left out and listed by URL (projectarchive.FETCHED_ROLES alone),
+    in fetch.txt and the manifest, for the fetch step (lib/fetching.py).
     Returns Packed; raises Stop where packing refuses."""
     if toc and toc_stub:
         raise Stop("--toc and --toc-stub each pack the outline a build read; give one. "
@@ -421,7 +424,27 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
                        "without --with-upstream, so nothing in the archive would build the "
                        "part. Run convert.py once, which unpacks it, or pack with "
                        "--with-upstream. Nothing was packed.")
+    thin = dict(thin or {})
+    by_path = {f["path"]: f for f in kept_files}
+    absent = sorted(p for p in thin if p not in by_path)
+    if absent:
+        raise Stop(f"{_listed(absent)} is to be listed by URL, and isn't among what the "
+                   "archive records. Nothing was packed.")
+    seen_urls = {}
+    for path, (url, member) in sorted(thin.items()):
+        entry = by_path[path]
+        if entry.get("held") == "no":
+            unheld.remove(path)
+        entry["held"] = "no"
+        entry["url"] = url
+        if member is not None:
+            entry["member"] = member
+        problem = projectarchive._fetched_problem(entry, path, seen_urls)
+        if problem:
+            raise Stop(f"{problem}. Nothing was packed.")
     held = [f for f in kept_files if f.get("held") != "no"]
+    fetched = [(f["path"], f["url"], on_disk(f["path"])) for f in kept_files
+               if f.get("held") == "no" and "url" in f]
     clash = [f["path"] for f in held if f["path"] in OWN]
     problems = portable_problems([f["path"] for f in held])
     if clash:
@@ -489,10 +512,13 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
             ("External-Description", f"{project.get('title') or 'Untitled'}, version {version}"),
             ("Bagging-Date", day), ("Bag-Software-Agent", projectarchive.WRITER)]
     try:
-        hashed = bags.write_zip(target, stem, payload, info, environ, _day_seconds(day))
+        hashed = bags.write_zip(target, stem, payload, info, environ, _day_seconds(day),
+                                fetched=fetched)
     except bags.Refused as error:
         raise Stop(f"{error}. Nothing was packed.")
     changed = [f["path"] for f in held if hashed[f["path"]][1]["sha256"] != f["sha256"]]
+    changed += [path for path, _, _ in fetched
+                if hashed[path][1]["sha256"] != by_path[path]["sha256"]]
     if outline is not None and hashed[outline["name"]][1]["sha256"] != outline["sha256"]:
         changed.append(toc or toc_stub)
     if changed:
@@ -511,6 +537,9 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     if unheld:
         notes.append(f"Not packed: {_listed(unheld)}, recorded in the manifest by name, size, "
                      "and hash; --with-upstream packs it.")
+    if fetched:
+        notes.append(f"A thin archive: {len(fetched)} file(s) listed by URL, not packed, "
+                     "which the fetch step fetches (unpack-project.py --fetch).")
     if not str(project.get("license") or "").strip() and include_restricted:
         notes.append("The project has no license, so its crate says none was given.")
     return Packed(target, len(held), os.path.getsize(target), sorted(left_out), unheld, notes,
@@ -851,9 +880,12 @@ def _crate_root(folder):
 
 def check(folder):
     """Checked(kind, root, problems, incomplete, warnings, manifest,
-    unheld) for what's in folder: kind is "project" (a bag holding
-    TextbookImprover's manifest), "bag", or "crate", and root the bag's
-    folder or the crate's. Raises Stop where folder holds neither."""
+    unheld, fetchable) for what's in folder: kind is "project" (a bag
+    holding TextbookImprover's manifest), "bag", or "crate", and root the
+    bag's folder or the crate's; unheld, the files a project archive's
+    manifest records and doesn't hold (an upstream file not packed);
+    fetchable, those a thin one lists by URL and doesn't hold yet. Raises
+    Stop where folder holds neither."""
     root = bags.bag_root(folder)
     if root is None:
         found = _crate_root(folder)
@@ -861,11 +893,11 @@ def check(folder):
             raise Stop("It's neither a BagIt bag (it has no bagit.txt) nor an RO-Crate (it "
                        f"has no {crate.NAME}).")
         said = crate.check(found)
-        return Checked("crate", found, list(said[0]), [], list(said[1]), None, [])
+        return Checked("crate", found, list(said[0]), [], list(said[1]), None, [], [])
     found = bags.check(root)
     problems, warnings = list(found.problems), list(found.warnings)
     data = os.path.join(root, "data")
-    manifest, unheld = None, []
+    manifest, unheld, fetchable = None, [], []
     kind = "bag"
     if os.path.isfile(os.path.join(data, projectarchive.NAME)) \
             or os.path.islink(os.path.join(data, projectarchive.NAME)):
@@ -881,9 +913,31 @@ def check(folder):
             stored = bags.payload_digests(root, "sha256")
             held = {p[5:] for p in found.payload}
             listed = set()
+            # A thin archive's files listed by URL: each in fetch.txt as the
+            # manifest lists it, and in the bag's manifest by its hash.
+            said_fetch = {p[5:]: (url, size) for url, size, p in found.fetch
+                          if p.startswith("data/")}
             for entry in manifest["files"]:
                 path = entry["path"]
                 listed.add(path)
+                if entry.get("held") == "no" and "url" in entry:
+                    said = said_fetch.pop(path, None)
+                    if said is None:
+                        problems.append(f"its manifest lists {projectarchive.shown(path)} by "
+                                        "URL, and its fetch.txt doesn't")
+                    elif said != (entry["url"], str(entry["size"])):
+                        problems.append(f"its fetch.txt lists {projectarchive.shown(path)} "
+                                        "at another address or size than its manifest does")
+                    if stored.get(path) != entry["sha256"]:
+                        problems.append(f"{projectarchive.shown(path)} has another hash in "
+                                        "manifest-sha256.txt than in its manifest")
+                    if path in held:
+                        if _sha256(os.path.join(data, *path.split("/"))) != entry["sha256"]:
+                            problems.append(f"{projectarchive.shown(path)} isn't the file "
+                                            "its manifest lists: its hash differs")
+                    else:
+                        fetchable.append(path)
+                    continue
                 if entry.get("held") == "no":
                     unheld.append(path)
                     continue
@@ -895,6 +949,11 @@ def check(folder):
                 if digest != entry["sha256"]:
                     problems.append(f"{projectarchive.shown(path)} isn't the file its manifest "
                                     "lists: its hash differs")
+            stray = sorted(said_fetch)
+            if stray:
+                problems.append(f"its fetch.txt lists {_listed(stray)}, which its manifest "
+                                "doesn't list by URL, and a project archive fetches only what "
+                                "its manifest does")
             extra = sorted(p for p in held if p not in listed and p not in OWN)
             if extra:
                 problems.append(f"data/ holds {_listed(extra)}, which its manifest doesn't "
@@ -926,7 +985,8 @@ def check(folder):
         warnings.extend(f"its crate: {w}" for w in said[1])
     elif kind == "project":
         warnings.append(f"it has no {crate.NAME}")
-    return Checked(kind, root, problems, list(found.incomplete), warnings, manifest, unheld)
+    return Checked(kind, root, problems, list(found.incomplete), warnings, manifest, unheld,
+                   fetchable)
 
 
 def _record_problems(data, manifest, held):
@@ -1010,11 +1070,14 @@ def opened(path, work):
         raise Stop(str(error) + ".")
 
 
-def extract(path, dest=None, cwd=None):
+def extract(path, dest=None, cwd=None, fetch=None):
     """The archive at path checked and extracted (this module's
     description), into dest or a folder named after its bag in cwd.
-    Returns (Checked, the folder made). Raises Stop, writing nothing,
-    where it can't be."""
+    A thin project archive (files listed by URL) is completed first by
+    fetch(data, manifest), which lays each into the folder data
+    (lib/fetching.py), and checked again whole; without fetch, it's
+    refused. Returns (Checked, the folder made). Raises Stop, writing
+    nothing, where it can't be."""
     if os.path.isdir(path):
         raise Stop(f"{path} is a folder already; --check checks one.")
     cwd = os.path.abspath(cwd or os.getcwd())
@@ -1034,9 +1097,18 @@ def extract(path, dest=None, cwd=None):
                        + "\n  ".join(checked.problems[:20])
                        + (f"\n  and {len(checked.problems) - 20} more" if len(checked.problems)
                           > 20 else "") + "\nNothing was extracted.")
-        if checked.incomplete and checked.kind == "project":
-            raise Stop(f"It lists {len(checked.incomplete)} file(s) in fetch.txt that it "
-                       "doesn't hold, and fetching them isn't built yet. Nothing was extracted.")
+        if checked.kind == "project" and (checked.fetchable or checked.incomplete):
+            if fetch is None:
+                raise Stop(f"It's a thin archive: {len(checked.fetchable)} of its files are "
+                           "listed by URL, to be fetched, and a project needs them all. "
+                           "--fetch fetches them, saying from where first. Nothing was "
+                           "extracted.")
+            fetch(os.path.join(checked.root, "data"), checked.manifest)
+            checked = check(folder)
+            if checked.problems or checked.incomplete or checked.fetchable:
+                raise Stop("Once fetched, it isn't a whole, valid project archive:\n  "
+                           + "\n  ".join((checked.problems or ["it still lacks files"])[:20])
+                           + "\nNothing was extracted.")
         name = os.path.basename(checked.root)
         if dest is None:
             if bags.name_problem(name) or "/" in name or name.startswith((".", "-")):

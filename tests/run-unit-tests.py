@@ -3708,6 +3708,211 @@ def check_merge_projects():
     ]
 
 
+def check_fetching():
+    """lib/fetching.py and lib/fetchnet.py, the fetch step: an address a
+    manifest may list a file by, and an entry listed so (a book's content
+    alone, not held, with a size, one address one file); which addresses
+    are on the public internet; a fetch from the suite's own server, its
+    redirects to a private address, to http:, and past five refused, a
+    name and password refused, a file past its size refused; a file
+    whose hash differs never taken, nor laid out; the store used again
+    with the server gone, a changed copy in it taken out; an archive at a
+    URL's member taken by its hash, a member missing or different a stop;
+    and the download, in its sandbox, not reading a file outside it or
+    writing one."""
+    import tempfile
+    import zipfile
+    import fetching
+    import fetchnet
+    import projectarchive
+    import sandbox
+    sys.path.insert(0, HERE)
+    import httpsserver
+    url_problem = projectarchive.url_problem
+    forms = [url_problem(u) for u in (
+        "https://example.org/a.png", "http://example.org:8080/a?b=c",
+        "ftp://example.org/a", "https://ann:pw@example.org/a", "https://example.org/a#x",
+        "https:///a", "https://example.org/a b", "https://exämple.org/a",
+        "https://example.org/" + "a" * 2100, 7)]
+    seen = {}
+
+    def entry(**changes):
+        base = {"path": "src/book/a.png", "sha256": "1" * 64, "size": "10", "role": "source",
+                "held": "no", "url": "https://example.org/a.png"}
+        base.update(changes)
+        return {k: v for k, v in base.items() if v is not None}
+    entries = [projectarchive._fetched_problem(entry(**c), "src/book/a.png", seen) for c in (
+        {}, {"role": "sidecar"}, {"role": "named"}, {"held": None},
+        {"member": "../x.png", "url": "https://example.org/b.zip"}, {"size": None},
+        {"sha256": "2" * 64}, {"member": "a.png"})]
+    public = fetchnet.public
+    addresses = [public(a) for a in ("93.184.216.34", "2606:4700::1111", "127.0.0.1", "::1",
+                                     "10.1.2.3", "192.168.0.1", "169.254.169.254", "fe80::1",
+                                     "::ffff:127.0.0.1", "224.0.0.1", "0.0.0.0", "not one")]
+    allowed = public("127.0.0.1", [__import__("ipaddress").ip_network("127.0.0.0/8")])
+    work = tempfile.mkdtemp(prefix="fetching-")
+    site = os.path.join(work, "site")
+    os.makedirs(site)
+    one = b"A picture's bytes.\n"
+    with open(os.path.join(site, "one.bin"), "wb") as fh:
+        fh.write(one)
+    with open(os.path.join(site, "big.bin"), "wb") as fh:
+        fh.write(b"x" * 5000)
+    with zipfile.ZipFile(os.path.join(site, "pages.zip"), "w") as z:
+        z.writestr("book/a.md", "# A\n")
+        z.writestr("book/b.md", "# B\n")
+    with zipfile.ZipFile(os.path.join(site, "climb.zip"), "w") as z:
+        z.writestr("../out.md", "# Out\n")
+    server = httpsserver.start(site, os.path.join(work, "tls"))
+    if server is None:
+        shutil.rmtree(work, ignore_errors=True)
+        return [("the fetch step's addresses and entries", lambda: True)] + [
+            (f"{n}  (skipped: openssl isn't on the path, so no server)", lambda: True)
+            for n in ("a fetch from the suite's own server",)]
+    nets = [__import__("ipaddress").ip_network(n) for n in httpsserver.ALLOWED]
+    env = server.env()
+    server.redirects["/to-metadata"] = "https://169.254.169.254/latest/"
+    server.redirects["/to-http"] = server.url("one.bin").replace("https:", "http:")
+    for n in range(7):
+        server.redirects[f"/loop{n}"] = server.url(f"loop{n + 1}")
+
+    def get(url, most=1 << 20, insecure=False):
+        saved = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(env)
+        try:
+            out = __import__("io").BytesIO()
+            return fetchnet.get(url, out, most, insecure, nets, 10)
+        except fetchnet.Refused as error:
+            return str(error)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+    got = get(server.url("one.bin"))
+    to_metadata = get(server.url("to-metadata"))
+    to_http = get(server.url("to-http"))
+    looping = get(server.url("loop0"))
+    with_name = get(server.url("one.bin").replace("https://", "https://ann:pw@"))
+    too_big = get(server.url("big.bin"), most=100)
+    sha = hashlib.sha256(one).hexdigest()
+    wanted = [fetching.Wanted("src/book/one.bin", server.url("one.bin"), None, len(one), sha)]
+    store = os.path.join(work, "store")
+    kind = sandbox.available()[0]
+
+    def complete(folder, wants, **more):
+        os.makedirs(folder, exist_ok=True)
+        try:
+            fetching.complete(folder, wants, store=more.pop("store", store), environ=env,
+                              allowed=httpsserver.ALLOWED, sandboxed=kind is not None, **more)
+            return None
+        except fetching.Stop as error:
+            return str(error)
+    wrong = [w._replace(sha256="2" * 64) for w in wanted]
+    wrong_said = complete(os.path.join(work, "wrong"), wrong)
+    wrong_laid = os.listdir(os.path.join(work, "wrong"))
+    fine = complete(os.path.join(work, "fine"), wanted)
+    fine_bytes = open(os.path.join(work, "fine", "src", "book", "one.bin"), "rb").read() \
+        if fine is None else None
+    pages = [fetching.Wanted("src/book/a.md", server.url("pages.zip"), "book/a.md", 4,
+                             hashlib.sha256(b"# A\n").hexdigest()),
+             fetching.Wanted("src/book/b.md", server.url("pages.zip"), "book/b.md", 4,
+                             hashlib.sha256(b"# B\n").hexdigest())]
+    zipped = complete(os.path.join(work, "zipped"), pages)
+    missing = complete(os.path.join(work, "missing"),
+                       [pages[0]._replace(member="book/c.md", sha256="3" * 64)])
+    differing = complete(os.path.join(work, "differing"),
+                         [pages[0]._replace(sha256="4" * 64)])
+    climbing = complete(os.path.join(work, "climbing"),
+                        [fetching.Wanted("src/book/out.md", server.url("climb.zip"), "out.md",
+                                         6, "5" * 64)])
+    oversized = complete(os.path.join(work, "oversized"),
+                         [fetching.Wanted("src/book/big.bin", server.url("big.bin"), None, 100,
+                                          "6" * 64)])
+    asked_before = len(server.asked)
+    server.stop()
+    again = complete(os.path.join(work, "again"), wanted + pages)
+    asked_after = len(server.asked)
+    stored = fetching._stored(store, sha)
+    with open(stored, "wb") as fh:
+        fh.write(b"changed in the store")
+    changed = complete(os.path.join(work, "changed"), wanted)
+    changed_gone = not os.path.exists(stored)
+    # The download's sandbox: a file outside it unread, nothing written
+    # outside (under bubblewrap the write lands in the sandbox's own /tmp,
+    # and is gone with it).
+    # The secret's folder on this Python's path, as a folder of the
+    # caller's own may be, which the download mustn't be shown.
+    secret_folder = os.path.join(work, "on-the-path")
+    os.makedirs(secret_folder)
+    secret = os.path.join(secret_folder, "secret.txt")
+    with open(secret, "w", encoding="utf-8") as fh:
+        fh.write("secret")
+    sys.path.append(secret_folder)
+    outside = os.path.join(work, "written.txt")
+    probe = ("import sys\n"
+             "try:\n    print(open(sys.argv[1]).read())\nexcept OSError:\n    print('unread')\n"
+             "try:\n    open(sys.argv[2], 'w').write('x')\nexcept OSError:\n    print('unwritten')\n")
+    probes = {}
+    for one_kind in ("bwrap", "landlock"):
+        if one_kind == "bwrap" and sandbox.bwrap_works() is not None \
+                or one_kind == "landlock" and not sandbox.landlock_version():
+            continue
+        real = sandbox.available
+        sandbox.available = lambda k=one_kind: (k, None)
+        probe_work = tempfile.mkdtemp(dir=work)
+        try:
+            done = fetching._run_network_side({}, probe_work, env, True, 60,
+                                              [os.path.realpath(sys.executable), "-I",
+                                               "-c", probe, secret,
+                                               outside])
+            probes[one_kind] = done[1].split()
+        finally:
+            sandbox.available = real
+    sys.path.remove(secret_folder)
+    shutil.rmtree(work, ignore_errors=True)
+    return [
+        ("an address a manifest may list a file by: https: or http:, no ftp:, name, password, "
+         "fragment, space, or other script, a host, not too long",
+         lambda: forms[:2] == [None, None] and all(forms[2:]) or print(forms)),
+        ("an entry listed by URL: a book's content alone, not held, with a size, one address "
+         "for one file, and not as a file and an archive both",
+         lambda: entries[0] is None and all(entries[1:]) or print(entries)),
+        ("the public internet's addresses taken; loopback, private, link-local, the cloud's "
+         "metadata address, multicast, and a mapped loopback refused; a network allowed",
+         lambda: addresses == [True, True] + [False] * 10 and allowed or print(addresses)),
+        ("a fetch from the suite's own server, its size and hash",
+         lambda: got == (len(one), sha) or print(got)),
+        ("a redirect to the cloud's metadata address, to http:, and the sixth refused",
+         lambda: "169.254.169.254" in str(to_metadata) and "http:" in str(to_http)
+         and "more than 5" in str(looping) or print(to_metadata, to_http, looping)),
+        ("a name and password in an address refused; a file past its size refused",
+         lambda: "name or a password" in str(with_name) and "more than" in str(too_big)
+         or print(with_name, too_big)),
+        ("a file past the size its entry gives stops the download",
+         lambda: "more than" in str(oversized) and "100" in str(oversized)
+         or print(oversized)),
+        ("a file whose hash differs isn't taken, and nothing is laid out",
+         lambda: "hash differs" in str(wrong_said) and wrong_laid == []
+         and not os.path.exists(fetching._stored(store, "2" * 64)) or print(wrong_said)),
+        ("the file laid out at its path, through the store"
+         + ("" if kind else " (unsandboxed: neither bubblewrap nor Landlock here)"),
+         lambda: fine is None and fine_bytes == one or print(fine)),
+        ("an archive at a URL: its members taken by hash; one missing, one different, and "
+         "one that climbs out a stop",
+         lambda: zipped is None and "doesn't hold" in str(missing)
+         and "hash differs" in str(differing) and "can't be unpacked" in str(climbing)
+         or print(zipped, missing, differing, climbing)),
+        ("the store used again, with the server gone; a changed copy in it taken out and a "
+         "stop",
+         lambda: again is None and asked_after == asked_before and "changed" in str(changed)
+         and changed_gone or print(again, changed)),
+        ("the download's sandbox, each that works here: a file outside it not read, nothing "
+         "written outside it",
+         lambda: all(said[:1] == ["unread"] for said in probes.values())
+         and not os.path.exists(outside) or print(probes)),
+    ]
+
+
 def check_audience():
     """lib/bookcontents.py: an audience in contents, one name or a list,
     kept in AUDIENCES' order; a group's handed to its pages, a page's own
@@ -18176,6 +18381,7 @@ GROUPS = [
     ("lib/compareprojects.py, what differs between two versions of a project",
      check_compare_projects),
     ("lib/mergeprojects.py, two versions of a project merged", check_merge_projects),
+    ("lib/fetching.py, the fetch step: files a thin archive lists by URL", check_fetching),
     ("lib/bookcontents.py, a page's or group's audience", check_audience),
     ("lib/bookcontents.py, a numbered group's opening page", check_opening_page),
     ("lib/bookcontents.py, an edition for an audience", check_edition),

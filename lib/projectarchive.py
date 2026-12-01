@@ -17,7 +17,11 @@ version the files are released under; and digests over them. Packing
 project's top, and extracting an archive leaves the archive's;
 util/write-manifest.py writes the copy without packing. An archive's
 manifest marks a file it records and doesn't hold held: "no", and gives
-the release's day as project.published.
+the release's day as project.published. A thin archive's lists such a
+file by URL too, for the fetch step (lib/fetching.py): url, an https:
+or http: address, and member, the file's path in an archive at that
+address, where it's one of an archive's files; only a book's content
+(FETCHED_ROLES) is listed so, and with its size.
 
 DIGESTS
 
@@ -108,6 +112,7 @@ import os
 import re
 import stat
 import unicodedata
+import urllib.parse
 
 import inputs
 import oerconfig
@@ -156,6 +161,13 @@ LINEAGE_KEYS = ("relation", "identifier", "version", "title", "published", "inpu
 MOST_LINEAGE = 1000
 LONGEST_LINEAGE_TEXT = 2000
 CHUNK = 1 << 20
+# A file a thin archive lists by URL (held: "no" with a url, and a member
+# where it's a file of an archive at that URL): only a book's content,
+# never settings, sidecars, or the files settings name; an address no
+# longer than LONGEST_URL, http: or https:.
+FETCHED_ROLES = ("source", "files", "upstream", "extra")
+URL_SCHEMES = ("https", "http")
+LONGEST_URL = 2048
 # How many changed files a stop's message names before the report.
 NAMED = 3
 
@@ -402,6 +414,64 @@ def _safe_path(path):
             and not path.startswith("/") and all(n not in ("", ".", "..") for n in names))
 
 
+def url_problem(url):
+    """Why url can't be an address a manifest lists a file by, or None: an
+    http: or https: address in printable ASCII with no space, LONGEST_URL
+    characters at most, with a host, no name or password, and no fragment.
+    Whether it may be fetched is the fetch step's (lib/fetching.py)."""
+    if not isinstance(url, str):
+        return "isn't text"
+    if len(url) > LONGEST_URL:
+        return f"is longer than {LONGEST_URL} characters"
+    if not url.isascii() or not url.isprintable() or " " in url:
+        return "isn't printable ASCII with no space"
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        return "can't be read as an address"
+    if parts.scheme.lower() not in URL_SCHEMES:
+        return "isn't an https: or http: address"
+    if not host:
+        return "has no host"
+    if parts.username is not None or parts.password is not None:
+        return "holds a name or a password"
+    if parts.fragment or url.endswith("#"):
+        return "has a fragment (#…), which no server is sent"
+    return None
+
+
+def _fetched_problem(entry, path, seen_urls):
+    """Why an entry listed by URL can't be, or None (FETCHED_ROLES,
+    url_problem); seen_urls, {url: (member or None, sha256)} of those met
+    before, so that one address doesn't stand for two different files,
+    or for a file and an archive."""
+    if entry.get("held") != "no":
+        return (f"{shown(path)} gives a url, and only a file the archive doesn't hold "
+                '(held: "no") is listed by one')
+    if entry.get("role") not in FETCHED_ROLES:
+        return (f"{shown(path)} is listed by URL, and only a book's content is ("
+                + ", ".join(FETCHED_ROLES) + "), never settings, sidecars, or the files "
+                "settings name")
+    url = entry.get("url")
+    problem = url_problem(url)
+    if problem:
+        return f"{shown(path)}'s url {problem}"
+    member = entry.get("member")
+    if member is not None and not (isinstance(member, str) and _safe_path(member)):
+        return (f"{shown(path)}'s member isn't a path in an archive, printable, in NFC, "
+                "with / between names and no . or ..")
+    size = entry.get("size")
+    if not (isinstance(size, str) and size.isascii() and size.isdigit() and len(size) <= 15):
+        return f"{shown(path)} is listed by URL with no size in bytes"
+    before = seen_urls.setdefault(url, (member, entry["sha256"]))
+    if (before[0] is None) != (member is None):
+        return f"{shown(url)} is listed both as a file and as an archive"
+    if member is None and before[1] != entry["sha256"]:
+        return f"{shown(url)} is listed for two different files"
+    return None
+
+
 def shown(value, longest=120):
     """A value a manifest gives, for a message: its characters that aren't
     printable written as escapes, cut to longest."""
@@ -472,7 +542,7 @@ def read(root, path=None):
     files = made.get("files")
     if not isinstance(files, list) or len(files) > MOST_FILES:
         raise Problem(f"its files aren't a list of at most {MOST_FILES}")
-    seen = set()
+    seen, seen_urls = set(), {}
     for number, entry in enumerate(files, 1):
         where = f"file {number}"
         if not isinstance(entry, dict):
@@ -492,6 +562,10 @@ def read(root, path=None):
         if entry.get("role") not in inputs.ROLES + ARCHIVE_ROLES:
             raise Problem(f"{shown(path)}'s role isn't one of "
                           + ", ".join(inputs.ROLES + ARCHIVE_ROLES))
+        if "url" in entry or "member" in entry:
+            problem = _fetched_problem(entry, path, seen_urls)
+            if problem:
+                raise Problem(problem)
     lineage_problem = _lineage_problem(made.get("lineage", []))
     if lineage_problem:
         raise Problem(lineage_problem)

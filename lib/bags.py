@@ -46,7 +46,9 @@ algorithm hashlib has, every file each names hashed and compared; every
 payload file in every payload manifest, and no manifest naming a file
 outside data/; Payload-Oxum where bag-info.txt gives it; and fetch.txt's
 files, which a bag may not hold yet, making it incomplete rather than
-invalid. A bag whose only manifests are MD5 or SHA-1 is said to be one.
+invalid; what fetch.txt lists is returned, each line's URL, size, and
+path, for a reader that knows how to complete the bag (a project
+archive's, lib/archives.py and lib/fetching.py). A bag whose only manifests are MD5 or SHA-1 is said to be one.
 A link in the folder is a problem, since what it leads to isn't the
 bag's.
 
@@ -106,7 +108,7 @@ class Refused(Exception):
     the message says why."""
 
 
-Found = collections.namedtuple("Found", "problems incomplete warnings info payload")
+Found = collections.namedtuple("Found", "problems incomplete warnings info payload fetch")
 
 
 def nfc(path):
@@ -161,21 +163,26 @@ def info_text(info):
     return "".join(lines)
 
 
-def write_zip(target, top, payload, info, environ=None, seconds=None):
+def write_zip(target, top, payload, info, environ=None, seconds=None, fetched=()):
     """The bag, as a zip at target: one folder, top, holding data/ with
     payload, [(path in data/, file's path or bytes)], and the tag files,
     bag-info.txt from info, [(label, value)], with Payload-Oxum and
-    Bag-Size added. Members dated by seconds where given, else as
-    archivedates dates them. Written through a new file beside target,
-    so a link at target is replaced and a half-written zip never left.
-    Returns {path in data/: (size, {algorithm: digest})}, each file
-    hashed as it was read for the zip."""
+    Bag-Size added. fetched, [(path in data/, URL, file's path or
+    bytes)], are files the bag lists and doesn't hold: hashed for its
+    manifests, counted in Payload-Oxum, and each a line of fetch.txt
+    (URL, size, path), as RFC 8493 has a bag leave a file to be fetched.
+    Members dated by seconds where given, else as archivedates dates
+    them. Written through a new file beside target, so a link at target
+    is replaced and a half-written zip never left. Returns {path in
+    data/: (size, {algorithm: digest})}, each file hashed as it was read
+    for the zip, a fetched file as it was read to be hashed."""
     if environ is None:
         environ = dict(os.environ)
     if seconds is not None:
         environ = dict(environ, SOURCE_DATE_EPOCH=str(int(seconds)))
     names = [nfc(path) for path, _ in payload]
-    if len(set(names)) != len(names):
+    left = [(nfc(path), url, source) for path, url, source in fetched]
+    if len(set(names + [n for n, _, _ in left])) != len(names) + len(left):
         raise Refused("two files of the payload have one name")
     folder = os.path.dirname(os.path.abspath(target))
     import projectpaths
@@ -203,6 +210,13 @@ def write_zip(target, top, payload, info, environ=None, seconds=None):
                             one.update(block)
                         out.write(block)
                 hashed[name] = (size, {n: one.hexdigest() for n, one in digests.items()})
+            fetch_lines = []
+            for name, url, source in sorted(left, key=lambda item: item[0].encode("utf-8")):
+                if isinstance(source, (bytes, bytearray)):
+                    hashed[name] = _hash_bytes(bytes(source))
+                else:
+                    hashed[name] = _hash_file(source)
+                fetch_lines.append(f"{url} {hashed[name][0]} {encode('data/' + name)}\n")
             octets = sum(size for size, _ in hashed.values())
             tags = collections.OrderedDict()
             tags["bagit.txt"] = (f"BagIt-Version: {BAGIT_VERSION}\n"
@@ -210,6 +224,8 @@ def write_zip(target, top, payload, info, environ=None, seconds=None):
             tags["bag-info.txt"] = info_text(
                 list(info) + [("Payload-Oxum", f"{octets}.{len(hashed)}"),
                               ("Bag-Size", human_size(octets))]).encode("utf-8")
+            if fetch_lines:
+                tags["fetch.txt"] = "".join(fetch_lines).encode("utf-8")
             for algorithm in WRITTEN:
                 tags[f"manifest-{algorithm}.txt"] = manifest_text(
                     {"data/" + p: d[algorithm] for p, (_, d) in hashed.items()}).encode("utf-8")
@@ -560,13 +576,18 @@ def check(root):
     present = set(files)
     if not os.path.isdir(os.path.join(root, "data")):
         problems.append("there's no data/ folder, which holds a bag's payload")
-    fetched = set()
+    fetched, fetch = set(), []
     if "fetch.txt" in present:
         said = _read_tag(os.path.join(root, "fetch.txt"), problems, "fetch.txt")
         for line in (said or "").splitlines():
             pieces = line.split(None, 2)
             if len(pieces) == 3:
-                fetched.add(nfc(decode(pieces[2])))
+                path = nfc(decode(pieces[2]))
+                fetched.add(path)
+                fetch.append((pieces[0], pieces[1], path))
+            elif line.strip():
+                problems.append(f"fetch.txt has a line that isn't a URL, a size, and a path: "
+                                f"{_shown(line)}")
     manifests = {}
     for name in sorted(present):
         found = re.fullmatch(r"(tag)?manifest-([a-z0-9]+)\.txt", name)
@@ -622,7 +643,7 @@ def check(root):
             problems.append(f"bag-info.txt's Payload-Oxum says {found.group(1)} bytes in "
                             f"{found.group(2)} files, and data/ holds {sizes} in "
                             f"{len(payload)}")
-    return Found(problems, sorted(set(incomplete)), warnings, info, payload)
+    return Found(problems, sorted(set(incomplete)), warnings, info, payload, fetch)
 
 
 def payload_digests(root, algorithm="sha256"):

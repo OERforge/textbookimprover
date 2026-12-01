@@ -543,10 +543,11 @@ class _PathBeneath(ctypes.Structure):
     _fields_ = [("allowed", ctypes.c_uint64), ("fd", ctypes.c_int32)]
 
 
-def landlock_restrict(readable, writable, sockets=(), project=()):
+def landlock_restrict(readable, writable, sockets=(), project=(), network=False):
     """Restrict this process, and every program it starts, to reading
     readable and writing writable, with no TCP where the kernel can refuse
-    it (version 4 on) and no reaching another process's abstract socket or
+    it (version 4 on; network leaves TCP as it is, for the fetch step's
+    downloads, lib/fetching.py) and no reaching another process's abstract socket or
     signalling one outside (version 6 on); in sockets, only making a
     socket and removing one (SOCKETS); and project read but not run.
     Nothing written can be run: a writable folder has every right but
@@ -559,7 +560,8 @@ def landlock_restrict(readable, writable, sockets=(), project=()):
         raise Unavailable("the kernel has no Landlock")
     libc = ctypes.CDLL(None, use_errno=True)
     handled = _handled(version)
-    attr = _Ruleset(handled, 3 if version >= 4 else 0, 3 if version >= 6 else 0)
+    attr = _Ruleset(handled, 3 if version >= 4 and not network else 0,
+                    3 if version >= 6 else 0)
     size = 24 if version >= 6 else 16 if version >= 4 else 8
     ruleset = libc.syscall(SYS_CREATE_RULESET, ctypes.byref(attr), ctypes.c_size_t(size),
                            ctypes.c_uint32(0))
@@ -653,14 +655,17 @@ def apart_shown(paths, home=None):
     return sorted(p for p in found if not any(q != p and _under(p, q) for q in found))
 
 
-def apart(command, readable, work, environment_inside, timeout):
+def apart(command, readable, work, environment_inside, timeout, network=False):
     """Run command, a list, in bubblewrap, apart from any project, and wait
     up to timeout seconds: a subprocess.CompletedProcess, its output
     captured as text. readable (apart_shown's) is shown read-only besides
     the system's; work, a folder of the caller's own, is the one place it
     can write, and where it starts, with HOME and TMPDIR inside it; it has
-    no network but its own localhost, and a session of its own. Raises
-    subprocess.TimeoutExpired after stopping what it started (stop)."""
+    no network but its own localhost, unless network (the fetch step's
+    downloads, lib/fetching.py), which shares the machine's and shows
+    what names are looked up by (NETWORK_ETC); and a session of its own.
+    Raises subprocess.TimeoutExpired after stopping what it started
+    (stop)."""
     work = os.path.realpath(work)
     home, tmp, etc = (os.path.join(work, n) for n in ("home", "tmp", "etc"))
     for folder in (home, tmp, etc):
@@ -670,9 +675,10 @@ def apart(command, readable, work, environment_inside, timeout):
     files = {"passwd": f"person:x:{uid}:{gid}::{home}:/bin/sh\n",
              "group": f"person:x:{gid}:\n",
              "hosts": "127.0.0.1 localhost\n::1 localhost\n"}
-    args = [shutil.which("bwrap"), "--unshare-all", "--die-with-parent", "--new-session",
-            "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr"] + system_links()
-    for path in etc_shown():
+    args = [shutil.which("bwrap"), "--unshare-all"] + (["--share-net"] if network else []) \
+        + ["--die-with-parent", "--new-session", "--cap-drop", "ALL",
+           "--ro-bind", "/usr", "/usr"] + system_links()
+    for path in etc_shown() + (network_etc() if network else []):
         args += ["--ro-bind", path, path]
     for name, text in files.items():
         path = os.path.join(etc, name)
@@ -700,6 +706,18 @@ def apart(command, readable, work, environment_inside, timeout):
         stop(process, "bwrap")
         raise
     return subprocess.CompletedProcess(process.args, process.returncode, out, err)
+
+
+# What of /etc names are looked up by, beside etc_shown's nsswitch.conf:
+# shown to a program given the network (apart's network, and Landlock's
+# for the fetch step). hosts is the sandbox's own, naming localhost alone.
+NETWORK_ETC = ("resolv.conf", "host.conf", "gai.conf")
+
+
+def network_etc():
+    """The entries of NETWORK_ETC that are here."""
+    return [os.path.join("/etc", n) for n in NETWORK_ETC
+            if os.path.exists(os.path.join("/etc", n))]
 
 
 # -- running inside -----------------------------------------------------------

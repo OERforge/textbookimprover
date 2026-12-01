@@ -66,9 +66,11 @@ it names and stops until the project is given a new version
 (convert.py --new-version). An adaptation pulling in a new release of
 its original (BASE the release it was made from, THEIRS a newer one
 under the same identifier) has its based_on entry for BASE's release
-made THEIRS': its version, title, and inputs digest. An upstream file
-neither side holds (packed without --with-upstream) isn't written, and
-the merge says so.
+made THEIRS': its version, title, and inputs digest. A file the side
+taken records without holding it, an upstream file packed without
+--with-upstream or one a thin archive lists by URL, is taken from
+another side that holds the same file, by its hash; one no side holds
+isn't written, and the merge says so.
 
 Copyright 2026 Robert Szarka
 
@@ -665,11 +667,23 @@ def merge(ours, theirs, base, dest):
         raise Stop(f"The merged project would hold a {MERGE_FOLDER}/ of its own, where the "
                    "copies of what conflicts go; rename it in OURS first. Nothing was written.")
     # Every file opened, and the paths checked, before anything is written.
-    sources, unheld = collections.OrderedDict(), []
+    sources, unheld, listed_by_url = collections.OrderedDict(), [], []
+    tables = [(side, _table(side.manifest)) for side in (ours, theirs, base) if side is not None]
     for path, source in plan.items():
         opened = source if isinstance(source, bytes) else _opened(*source)
+        if opened is None and not isinstance(source, bytes):
+            # A file the side taken records and doesn't hold (an upstream
+            # file packed without --with-upstream, or one a thin archive
+            # lists by URL) is the same file another side holds, by hash.
+            for side, table in tables:
+                twin = table.get(path)
+                if twin and twin.get("sha256") == source[1].get("sha256"):
+                    opened = _opened(side, twin)
+                    if opened is not None:
+                        break
         if opened is None:
-            unheld.append(path)
+            (listed_by_url if not isinstance(source, bytes) and "url" in source[1]
+             else unheld).append(path)
             continue
         sources[path] = opened
     if conflicts:
@@ -710,6 +724,13 @@ def merge(ours, theirs, base, dest):
         notes.append(f"Not written, held by neither side: {listed}"
                      + (f", and {len(unheld) - 5} more" if len(unheld) > 5 else "")
                      + " (an upstream file packed without --with-upstream)")
+    if listed_by_url:
+        listed = ", ".join(projectarchive.shown(p) for p in listed_by_url[:5])
+        notes.append(f"Not written, listed by URL and held by neither side: {listed}"
+                     + (f", and {len(listed_by_url) - 5} more" if len(listed_by_url) > 5
+                        else "")
+                     + " (a thin archive's; extracting it with unpack-project.py --fetch "
+                     "fetches them, and that folder merged holds them)")
     return Merged(dest, counts, counts.get("merged inside", 0), conflicts, notes, same,
                   base is not None)
 
