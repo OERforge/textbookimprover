@@ -2442,6 +2442,14 @@ def footnote_ties(path, linked=True):
     return len(marks), untied, unlinked, before, dangling
 
 
+def blocks_within(path, container):
+    """How many code blocks (verbatim, a Code) one of role container holds:
+    fancyvrb 4.9 makes inline highlighted code a Code too, its tag Code."""
+    _, found = structure(path)
+    return sum(1 for element, _, above in found if element.S == "/verbatim"
+               and any(re.fullmatch(container, a) for a in above))
+
+
 def within(path, role, container):
     """The roles of the elements of role within one of role container,
     in reading order: each a pattern."""
@@ -3097,8 +3105,8 @@ def case_pdf(work):
          lambda: pdftext.code_lines(code_notes) == ["q   mc", "mc  = 2 * q", "tc  = q * q  % of all"]
          and pdftext.code_lines(shaded_notes) == ["def mr(q):", "    return 12 - 2 * q  # 100%",
                                                   "slope = -2"]
-         and within(code_notes, "/Code", "/FENote") == ["/Code"] * 3
-         and within(shaded_notes, "/Code", "/FENote") == ["/Code"] * 2),
+         and blocks_within(code_notes, "/FENote") == 3
+         and blocks_within(shaded_notes, "/FENote") == 2),
         ("and highlighted code in a section's footnote, the deck's only, is set, and the"
          " deck's own header-includes, one or a list, kept beside the code's files",
          lambda: holds(text_of(code_notes), "Computed by mc(2), and tabled")

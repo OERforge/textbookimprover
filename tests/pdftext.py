@@ -518,13 +518,36 @@ def own_text(element, texts, pages):
     return text
 
 
-def element_texts(path, tag):
+def inner_text(element, texts, pages):
+    """A structure element's text with its children's, in their order: its
+    own marked content's characters and each child element's inner text,
+    texts from marked_text, pages {page's objgen: its index}. fancyvrb 4.9
+    tags inline highlighted code as a Code of its own inside its paragraph,
+    whose own text then lacks it."""
+    kids = element.get("/K")
+    kids = list(kids) if isinstance(kids, pikepdf.Array) else [kids]
+    page = element.get("/Pg")
+    text = ""
+    for kid in kids:
+        if isinstance(kid, pikepdf.Dictionary) and "/MCID" in kid:
+            where = kid.get("/Pg") or page
+            text += texts.get((pages[where.objgen], int(kid.MCID)), "")
+        elif isinstance(kid, int) and page is not None:
+            text += texts.get((pages[page.objgen], kid), "")
+        elif isinstance(kid, pikepdf.Dictionary) and "/S" in kid:
+            text += inner_text(kid, texts, pages)
+    return text
+
+
+def element_texts(path, tag, inner=False):
     """The text of each structure element tagged tag (as LaTeX names it,
     /codeline say), or any of tag where it's a tuple (TEXT), in reading
-    order: its own marked content's characters."""
+    order: its own marked content's characters, or with inner its
+    children's too (inner_text)."""
     texts = marked_text(path)
     found = []
     tags = tag if isinstance(tag, tuple) else (tag,)
+    read = inner_text if inner else own_text
     with pikepdf.open(path) as pdf:
         pages = {page.objgen: n for n, page in enumerate(pdf.pages)}
 
@@ -534,7 +557,7 @@ def element_texts(path, tag):
                     walk(kid)
             elif isinstance(element, pikepdf.Dictionary) and "/S" in element:
                 if str(element.S) in tags:
-                    found.append(own_text(element, texts, pages))
+                    found.append(read(element, texts, pages))
                 if element.get("/K") is not None:
                     walk(element.K)
 

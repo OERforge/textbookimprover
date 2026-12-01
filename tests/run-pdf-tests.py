@@ -3284,8 +3284,10 @@ def code_checks(code_path, latin_path, said, margins_path, margins_said, tall_pa
 
     def inline_texts(path):
         """The PDF's structure's text of each paragraph holding highlighted
-        code of the inline chapter's, in reading order."""
-        return [text for text in pdftext.element_texts(path, pdftext.TEXT) if "Inline" in text] \
+        code of the inline chapter's, in reading order, the code's with it
+        where it's an element of its own (pdftext.inner_text)."""
+        return [text for text in pdftext.element_texts(path, pdftext.TEXT, inner=True)
+                if "Inline" in text] \
             if os.path.exists(path) else []
 
     def struck(path, word):
@@ -3404,8 +3406,9 @@ def code_checks(code_path, latin_path, said, margins_path, margins_said, tall_pa
 
     def lines_text(path, name, nbsp):
         """The paragraph's text in the PDF's structure holds each of its
-        lines as written, no arrow among them."""
-        found = [text for text in pdftext.element_texts(path, pdftext.TEXT)
+        lines as written, no arrow among them, the code's with it where it's
+        an element of its own (pdftext.inner_text)."""
+        found = [text for text in pdftext.element_texts(path, pdftext.TEXT, inner=True)
                  if name + "head" in text] if os.path.exists(path) else []
         return len(found) == 1 and "\u21b3" not in found[0] \
             and all(line_ in found[0] for line_ in lines_of_code(name, nbsp))
