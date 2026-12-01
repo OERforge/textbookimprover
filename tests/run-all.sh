@@ -68,7 +68,12 @@
 #                          archive holds and refuses, its bag and crate
 #                          (bagit-python and rocrate-validator where
 #                          installed, skipped without), what extracting
-#                          refuses, and an extracted project built.
+#                          refuses, and an extracted project built;
+#                          replicating, comparing, and merging; thin
+#                          archives, fetch-project.py, and convert.py
+#                          given an archive (its fetches from an HTTPS
+#                          server of its own, skipped without openssl,
+#                          and a repository's without Git).
 #   run-audit-tests.py     the audit, and convert.py --check-only.
 #   run-convert-tests.py   convert.py, every source and target.
 #   run-epub-tests.py      build-epub.py: the book's shape and claims.

@@ -7,6 +7,8 @@ and books, one output per target, and hand off to the packager.
     python3 convert.py --zip            # ... and build the cartridge archive
     python3 convert.py --toc book.pdf   # passed through to the packager
     python3 convert.py --quiet          # without the command trace
+    python3 convert.py econ-1.2.tiproj  # a project archive, extracted into ./econ-1.2/
+                                        # and built there
 
 Run in the project's folder, or give it with -d: the settings at its
 top, each part's sources in src/<part>/ (src/book/ for a book), its
@@ -21,6 +23,19 @@ read into an intermediate so the EPUB has it too. Such a page lives in
 the part's pass-through folder (_pt/ unless project.yaml says
 otherwise); an .html beside the sources is a source, read like any
 other.
+
+A project archive (pack-project.py), given first, is checked as
+unpack-project.py checks one and extracted into a new folder named after
+it in the current one, or the folder --into names, which mustn't be
+there or must be empty; the run then builds there as though given -d
+with that folder, a path given to another option read from it. An
+archive with outputs is extracted without them, since the run makes its
+own. A thin one is completed only with --fetch (--store, --insecure-urls,
+and --no-sandbox as unpack-project.py takes them), which fetches before
+anything is built, saying first from where; the conversion itself never
+touches the network. Another tool's bag becomes a project whose one
+part, book, is its payload, refused where it's incomplete or holds a
+name beginning with a dot.
 
 THE RUN
 
@@ -9368,12 +9383,95 @@ def write_bare_links(rows_file, report, sidecar):
 
 # --------------------------------------------------------------------------
 
+ARCHIVE_FLAGS = ("--fetch", "--insecure-urls")
+ARCHIVE_VALUED = ("--store", "--into")
+
+
+def given_archive(arguments):
+    """The archive a command line's arguments give first, or None: the
+    path to a project archive comes before every option, so that it's
+    never taken for the value of one convert.py passes to
+    build-cartridge.py (--toc FILE, --package NAME)."""
+    return arguments[0] if arguments and not arguments[0].startswith("-") else None
+
+
+def without_archive_options(arguments):
+    """A command line's arguments less the options that only say how an
+    archive is extracted, for the run in the folder it's extracted into."""
+    kept, skip = [], False
+    for argument in arguments:
+        if skip:
+            skip = False
+        elif argument in ARCHIVE_FLAGS:
+            pass
+        elif argument in ARCHIVE_VALUED:
+            skip = True
+        elif not argument.startswith(tuple(f"{v}=" for v in ARCHIVE_VALUED)):
+            kept.append(argument)
+    return kept
+
+
+def from_archive(path, args):
+    """The archive at path checked and extracted for this run (the
+    module's description): the folder it's extracted into. Stops the run
+    where it can't be."""
+    import archives
+    if args.fetch:
+        import fetching
+        store = os.path.abspath(args.store) if args.store else None
+
+        def fetch(data, manifest):
+            wanted = fetching.wanted(data, manifest)
+            for line in fetching.plan_lines(wanted, store, args.insecure_urls):
+                say(line)
+            try:
+                fetching.complete(data, wanted, store=store, sandboxed=not args.no_sandbox,
+                                  insecure=args.insecure_urls)
+            except fetching.Stop as error:
+                raise archives.Stop(str(error))
+            say(f"Fetched and checked {len(wanted)} file(s).")
+    else:
+        fetch = None
+    shown = projectpaths.shown(path)
+    if os.path.isdir(path):
+        die(f"{shown} is a folder: give a project's folder with -d, and unpack-project.py "
+            "--check checks a bag's. Nothing was converted.")
+    try:
+        checked, folder = archives.extract(path, args.into, fetch=fetch, outputs=False,
+                                           as_sources="book")
+    except archives.Stop as error:
+        die(f"{shown}: {error}".replace("Nothing was extracted.",
+                                        "Nothing was extracted or converted."))
+    for warning in checked.warnings:
+        say(f"WARNING: {warning}")
+    where = os.path.relpath(folder) if not os.path.relpath(folder).startswith("..") \
+        else folder
+    if checked.kind == "project":
+        project = checked.manifest.get("project", {})
+        outputs = sum(1 for e in checked.manifest.get("files", [])
+                      if e.get("role") == archives.projectarchive.OUTPUT_ROLE)
+        say(f"{shown}: a project archive of {projectpaths.shown(project.get('identifier', ''))} "
+            f"version {projectpaths.shown(project.get('version', ''))}, extracted into "
+            f"{projectpaths.shown(where)}{os.sep}; building it there."
+            + (f" Its {outputs} output(s) weren't extracted, since this run makes its own: "
+               "unpack-project.py extracts them, and --replicate compares a build with them."
+               if outputs else ""))
+    else:
+        say(f"{shown}: a BagIt bag without TextbookImprover's manifest, its files extracted "
+            f"as the sources of the part book, in {projectpaths.shown(where)}{os.sep}src"
+            f"{os.sep}book{os.sep}; building it there.")
+    return folder
+
+
 def main():
     global TRACE, DECK_RUN, PPTX_RUN, DECK_MATH, MATH_KEEP_PAGES
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
-        description="Convert the .docx files here, one output per target.",
+        usage="%(prog)s [ARCHIVE] [options]",
+        description="Convert the .docx files here, one output per target; or, given a "
+                    "project archive first (ARCHIVE), extract it into a folder of its own "
+                    "and build it there.",
         epilog="Anything else is passed to build-cartridge.py: --zip, "
                "--toc FILE, --check, --include-all-html.")
     projectpaths.add_part_option(parser)
@@ -9385,6 +9483,20 @@ def main():
                              "given to another option is then read from DIR")
     parser.add_argument("--quiet", action="store_true",
                         help="don't trace each command as it runs")
+    parser.add_argument("--into", metavar="FOLDER",
+                        help="with a project archive given first, the folder it's extracted "
+                             "into and built in (default: one named after it, in the current "
+                             "folder), which mustn't be there or must be empty")
+    parser.add_argument("--fetch", action="store_true",
+                        help="with a thin project archive given first, fetch the files it "
+                             "lists by URL before anything is built, saying first from where "
+                             "(lib/fetching.py)")
+    parser.add_argument("--store", metavar="FOLDER",
+                        help="with --fetch, where fetched files are kept by hash "
+                             "(~/.cache/textbookimprover/fetched)")
+    parser.add_argument("--insecure-urls", action="store_true",
+                        help="with --fetch, take http: addresses and certificates that aren't "
+                             "valid; each file is still checked by its hash")
     parser.add_argument("--linked-documents", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--src-status", action="store_true",
                         help="say how each part's sources differ from what its upstream "
@@ -9520,6 +9632,9 @@ def main():
                         help="with --wcag, a note for each element axe-core names and each "
                              "check veraPDF failed, where each rule's are otherwise counted "
                              "in one (check-output.py --verbose)")
+    archive = given_archive(sys.argv[1:])
+    if archive is not None:
+        del sys.argv[1]
     args, passthrough = parser.parse_known_args()
     TRACE = not args.quiet
     # One moment for the whole run, given to every program it starts as
@@ -9607,6 +9722,26 @@ def main():
     ranges = os.environ.get(isbnranges.VARIABLE, "")
     if ranges.strip() and ranges.strip().lower() != "off":
         os.environ[isbnranges.VARIABLE] = os.path.abspath(ranges)
+    stray = [a for a in passthrough if not a.startswith("-") and a.lower().endswith(
+        (".tiproj", ".tiproj.zip"))]
+    if archive is None and stray:
+        die(f"{projectpaths.shown(stray[0])} looks like a project archive: give it first, "
+            f"before every option (convert.py {projectpaths.shown(stray[0])} --quick). "
+            "Nothing was converted.")
+    if archive is None and (args.fetch or args.store or args.insecure_urls or args.into):
+        die("--into, --fetch, --store, and --insecure-urls are for a project archive given "
+            "first, before every option (fetch-project.py fetches for a project's folder). "
+            "Nothing was converted.")
+    if archive is not None:
+        if args.dir is not None:
+            die(f"-d names a project's folder, and {projectpaths.shown(archive)} is an archive "
+                "to build in a folder of its own (--into); give one or the other. Nothing "
+                "was converted.")
+        if (args.store or args.insecure_urls) and not args.fetch:
+            die("--store and --insecure-urls are --fetch's. Nothing was converted.")
+        args.dir = from_archive(archive, args)
+        # The runs this one starts, and its record, see the folder as -d.
+        sys.argv[1:] = ["-d", args.dir] + without_archive_options(sys.argv[1:])
     if args.dir is not None:
         try:
             os.chdir(args.dir)

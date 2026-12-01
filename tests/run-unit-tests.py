@@ -3708,6 +3708,26 @@ def check_merge_projects():
     ]
 
 
+def check_convert_archive_arguments():
+    """convert.py given an archive: the archive only where it comes first,
+    never an option's value; and the extracting options taken out of the
+    command line the runs it starts are given, every other kept."""
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert")
+    kept = convert.without_archive_options(
+        ["-d", "/x/econ", "--fetch", "--store", "/s", "--into=elsewhere", "--insecure-urls",
+         "--into", "other", "--toc", "book.pdf", "--quick", "--store=/t"])
+    return [
+        ("an archive given first is the archive, and nothing else is",
+         lambda: convert.given_archive(["econ.tiproj", "--quick"]) == "econ.tiproj"
+         and convert.given_archive(["--toc", "book.pdf"]) is None
+         and convert.given_archive(["--package", "econ.tiproj"]) is None
+         and convert.given_archive([]) is None),
+        ("--fetch, --store, --insecure-urls, and --into taken out, each value with its "
+         "option, and every other option kept as it was",
+         lambda: kept == ["-d", "/x/econ", "--toc", "book.pdf", "--quick"] or fail(kept)),
+    ]
+
+
 def check_fetch_settings():
     """lib/fetchsettings.py, project.fetch: each kind of entry read, and
     what each refuses (a path outside src/ and upstream/, a folder at a
@@ -18517,6 +18537,8 @@ GROUPS = [
     ("lib/fetching.py, the fetch step: files a thin archive lists by URL", check_fetching),
     ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",
      check_fetch_settings),
+    ("convert.py given an archive: its path first, and the options that extract it",
+     check_convert_archive_arguments),
     ("lib/bookcontents.py, a page's or group's audience", check_audience),
     ("lib/bookcontents.py, a numbered group's opening page", check_opening_page),
     ("lib/bookcontents.py, an edition for an audience", check_edition),

@@ -10,7 +10,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 
 | File | What it does |
 |---|---|
-| `convert.py` | Runs the pipeline: each source read by Pandoc into JSON (a `.docx`, an `.html`, and a LaTeX book each through a repaired copy, the author's file untouched) → filtered JSON → (split into a page per heading, when asked) → every target's output, then hands off to the packaging side. Every setting comes from `conversion.yaml` through the schema. |
+| `convert.py` | Runs the pipeline: each source read by Pandoc into JSON (a `.docx`, an `.html`, and a LaTeX book each through a repaired copy, the author's file untouched) → filtered JSON → (split into a page per heading, when asked) → every target's output, then hands off to the packaging side. Every setting comes from `conversion.yaml` through the schema. Given a project archive first, it extracts it into a folder of its own and builds there ([Building from an archive](archives.md#building-from-an-archive)). |
 | `table-headers.py` | The table-headers pre-pass: runs on the DOCX before Pandoc, reads `table-headers.csv`, guesses where every other table's headers are, and writes the report. |
 | `figures-and-tables.lua` | Pandoc filter doing the accessibility work on each page. |
 | `media-extensions.lua` | Pandoc filter naming extracted images by their real content type. |

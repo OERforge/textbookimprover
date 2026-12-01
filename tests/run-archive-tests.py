@@ -1918,6 +1918,172 @@ def case_fetch_project(work):
     ]
 
 
+def _hand_bag(path, top, files, fetched=None):
+    """A zipped bag another tool could have made, with no manifest of
+    TextbookImprover's: bagit.txt, its SHA-256 manifest, and data/ holding
+    files {path: text}; fetched, {path: text} its fetch.txt lists and it
+    doesn't hold."""
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(f"{top}/bagit.txt",
+                   "BagIt-Version: 1.0\nTag-File-Character-Encoding: UTF-8\n")
+        lines = []
+        for name, text in dict(files, **(fetched or {})).items():
+            if name in files:
+                z.writestr(f"{top}/data/{name}", text)
+            lines.append(f"{hashlib.sha256(text.encode()).hexdigest()}  data/{name}\n")
+        z.writestr(f"{top}/manifest-sha256.txt", "".join(lines))
+        if fetched:
+            z.writestr(f"{top}/fetch.txt", "".join(
+                f"https://example.org/{name} {len(text.encode())} data/{name}\n"
+                for name, text in fetched.items()))
+    return path
+
+
+def case_convert_archive(work):
+    """convert.py given a project archive first: checked, extracted into a
+    folder named after it, and built there as the release its manifest
+    records; a folder there already, -d beside it, the extracting options
+    without an archive, and an archive given after an option refused; an
+    archive with outputs built without them; an archive changed after
+    packing refused, nothing written; a thin one refused without --fetch
+    and built with it; and another tool's bag built as a part's sources,
+    one with a name beginning with a dot refused."""
+    sys.path.insert(0, HERE)
+    import httpsserver
+    folder = book(os.path.join(work, "econ"))
+    built = run("convert.py", "-d", folder, env=epoch_env())
+    packed = archives.pack(folder, os.path.join(work, "econ-1.2.tiproj"), environ=epoch_env())
+    with_outputs = archives.pack(folder, os.path.join(work, "outputs.tiproj"),
+                                 environ=epoch_env(), with_outputs=True)
+
+    def convert(*arguments, cwd=work, env=None, driver=False):
+        command = [sys.executable] + (["-c", httpsserver.LOOPBACK_DRIVER, ROOT] if driver
+                                      else []) + [os.path.join(BIN, "convert.py")]
+        return subprocess.run(command + list(arguments) + ["--no-sandbox", "--quick"],
+                              capture_output=True, text=True, cwd=cwd,
+                              env=env or epoch_env())
+    first = convert(packed.path)
+    made = os.path.join(work, "econ-1.2")
+    record = yaml.safe_load(read(os.path.join(made, "output", "ti-build.yaml"))) \
+        if os.path.isfile(os.path.join(made, "output", "ti-build.yaml")) else {}
+    again = convert(packed.path)
+    into = convert(packed.path, "--into", "elsewhere")
+    with_d = convert(packed.path, "-d", folder)
+    fetch_alone = convert("-d", folder, "--fetch")
+    after = subprocess.run([sys.executable, os.path.join(BIN, "convert.py"), "--quick",
+                            packed.path], capture_output=True, text=True, cwd=work)
+    outputs_run = convert(with_outputs.path, "--into", "from-outputs")
+    outputs_made = os.path.join(work, "from-outputs")
+    outputs_built = sorted(os.listdir(os.path.join(outputs_made, "output", "html"))) \
+        if os.path.isdir(os.path.join(outputs_made, "output", "html")) else []
+    tampered = _repack(packed.path, os.path.join(work, "tampered.tiproj"),
+                       lambda name, data: [] if name is None else
+                       (name, data.replace(b"Supply.", b"Demand.")
+                        if name.endswith("02-markets.md") else data))
+    tampered_run = convert(tampered, "--into", "tampered")
+    # A thin archive, its responses served by the suite's server.
+    site = os.path.join(work, "site")
+    os.makedirs(site)
+    shutil.copy(os.path.join(folder, "src", "data", "responses.csv"),
+                os.path.join(site, "responses.csv"))
+    server = httpsserver.start(site, os.path.join(work, "tls"))
+    thin_plain = thin_fetched = None
+    if server is not None:
+        thin = archives.pack(folder, os.path.join(work, "thin.tiproj"), environ=epoch_env(),
+                             thin={"src/data/responses.csv": (server.url("responses.csv"),
+                                                              None)})
+        env = server.env(epoch_env())
+        thin_plain = convert(thin.path, "--into", "thin-plain", env=env)
+        thin_fetched = convert(thin.path, "--into", "thin", "--fetch", "--store",
+                               os.path.join(work, "store"), env=env, driver=True)
+        server.stop()
+    else:
+        skip("openssl isn't on the path, so the suite has no HTTPS server; a thin archive "
+             "isn't built")
+    # Another tool's bag: its payload a part's sources.
+    bag = _hand_bag(os.path.join(work, "plain.zip"), "plain",
+                    {"01-intro.md": "# Intro\n\nFrom elsewhere.\n"})
+    bag_run = convert(bag)
+    dotted = _hand_bag(os.path.join(work, "dotted.zip"), "dotted",
+                       {"01-intro.md": "# Intro\n", ".git/config": "[core]\n"})
+    dotted_run = convert(dotted)
+    incomplete = _hand_bag(os.path.join(work, "incomplete.zip"), "incomplete",
+                           {"01-intro.md": "# Intro\n"}, fetched={"02-more.md": "# More\n"})
+    incomplete_run = convert(incomplete)
+    commands = {}
+    for name in ("elsewhere", "thin"):
+        path = os.path.join(work, name, "output", "ti-build.yaml")
+        if os.path.isfile(path):
+            commands[name] = (yaml.safe_load(read(path)).get("run") or {}).get("command") or []
+    for done in (built, first):
+        if done.returncode != 0:
+            print("    " + (done.stdout + done.stderr).strip()[-1500:].replace("\n", "\n    "))
+    return [
+        ("built from the archive in a folder named after it, said, as the release its "
+         "manifest records",
+         lambda: first.returncode == 0 and "extracted into econ-1.2" in first.stderr
+         and os.path.isfile(os.path.join(made, "output", "html", "01-Intro.html"))
+         and (record.get("inputs") or {}).get("manifest") == "the release it records"
+         or fail(first.stdout[-800:] + first.stderr[-800:] + str(record.get("inputs")))),
+        ("a folder of that name there already is refused, nothing converted; --into names "
+         "another",
+         lambda: again.returncode != 0 and "is there already" in again.stdout + again.stderr
+         and into.returncode == 0
+         and os.path.isfile(os.path.join(work, "elsewhere", "output", "html", "01-Intro.html"))
+         or fail(again.stdout + again.stderr + into.stderr[-500:])),
+        ("-d beside an archive, --fetch without one, and an archive given after an option "
+         "refused",
+         lambda: with_d.returncode != 0 and "one or the other" in with_d.stdout + with_d.stderr
+         and fetch_alone.returncode != 0 and "fetch-project.py" in fetch_alone.stdout
+         + fetch_alone.stderr
+         and after.returncode != 0 and "give it first" in after.stdout + after.stderr
+         or fail(with_d.stdout + fetch_alone.stdout + after.stdout + after.stderr)),
+        ("an archive with outputs is built without extracting them, and says so",
+         lambda: outputs_run.returncode == 0 and "weren't extracted" in outputs_run.stderr
+         and "01-Intro.html" in outputs_built
+         or fail(outputs_run.stdout[-800:] + outputs_run.stderr[-800:])),
+        ("an archive changed after packing is refused, nothing written",
+         lambda: tampered_run.returncode != 0
+         and "isn't a valid project archive" in tampered_run.stdout + tampered_run.stderr
+         and not os.path.exists(os.path.join(work, "tampered"))
+         or fail(tampered_run.stdout + tampered_run.stderr)),
+        ("a thin archive is refused without --fetch, nothing written, and built with it, "
+         "fetched from the suite's server",
+         lambda: thin_plain is None or (
+             thin_plain.returncode != 0 and "--fetch" in thin_plain.stdout + thin_plain.stderr
+             and not os.path.exists(os.path.join(work, "thin-plain"))
+             and thin_fetched.returncode == 0
+             and "sees this computer's address" in thin_fetched.stdout + thin_fetched.stderr
+             and os.path.isfile(os.path.join(work, "thin", "src", "data", "responses.csv"))
+             and os.path.isfile(os.path.join(work, "thin", "output", "html", "01-Intro.html")))
+         or fail(thin_plain.stdout + thin_plain.stderr + thin_fetched.stdout[-800:]
+                 + thin_fetched.stderr[-800:])),
+        ("another tool's bag is built as the sources of the part book, a project with no "
+         "settings yet, whose sample the run writes",
+         lambda: "without TextbookImprover's manifest" in bag_run.stderr
+         and "project.yaml not found" in bag_run.stdout + bag_run.stderr
+         and os.path.isfile(os.path.join(work, "plain", "src", "book", "01-intro.md"))
+         and os.path.isfile(os.path.join(work, "plain", "output", "html", "01-intro.html"))
+         and not os.path.exists(os.path.join(work, "plain", "bagit.txt"))
+         or fail(bag_run.stdout[-800:] + bag_run.stderr[-800:])),
+        ("one holding a name beginning with a dot is refused, nothing written, and so is one "
+         "that isn't complete",
+         lambda: dotted_run.returncode != 0 and ".git" in dotted_run.stdout + dotted_run.stderr
+         and not os.path.exists(os.path.join(work, "dotted"))
+         and incomplete_run.returncode != 0
+         and "isn't complete" in incomplete_run.stdout + incomplete_run.stderr
+         and not os.path.exists(os.path.join(work, "incomplete"))
+         or fail(dotted_run.stdout + dotted_run.stderr + incomplete_run.stderr)),
+        ("the build's record names the folder as -d, and none of the options that "
+         "extracted the archive",
+         lambda: commands.get("elsewhere") and "-d" in commands["elsewhere"]
+         and not any(str(a).startswith(("--into", "--fetch", "--store"))
+                     for c in commands.values() for a in c)
+         and (server is None or "thin" in commands)
+         or fail(commands)),
+    ]
+
+
 def case_python_alone(work):
     """Packing, checking, and extracting need Python and PyYAML alone."""
     if not hasattr(sys, "stdlib_module_names"):
@@ -2295,6 +2461,7 @@ CASES = [
     ("merge", case_merge),
     ("thin", case_thin),
     ("fetch", case_fetch_project),
+    ("convert.py given an archive", case_convert_archive),
     ("Python alone", case_python_alone),
 ]
 

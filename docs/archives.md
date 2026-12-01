@@ -97,6 +97,15 @@ makes a working folder of a project archive, its `data/` folder, laid out as the
 
 An archive is data someone else made, so nothing is written until every name in it has been read and found to be a relative path of printable names in Unicode NFC, with no `.` or `..` and no backslash, none twice (in case and form alike), and none a file where another is a folder; in a project archive, nothing packing never writes: no name starting with a dot, which a program run in the folder may take for its own settings (Git's can name a command to run), and nothing in `output/` or `originals/`, where a run would take it for its own (another bag's dot names are warned of); with no link, device, or pipe and nothing encrypted; with no more than 200,000 files and 16 GB in all, no member of a zip expanding more than 1,000 times, and no path longer than 1,024 characters or deeper than 64 folders. A tar is read once, as a stream, so a compressed one is never expanded past what its headers say. Any of those refuses the whole archive. It's unpacked into a new folder beside the destination, checked as `--check` checks it, and put in place only when the check finds nothing wrong. A thin archive is extracted only with `--fetch` (below).
 
+## Building from an archive
+
+    python3 bin/convert.py econ-1.2.tiproj                  # extracts ./econ-1.2/ and builds it
+    python3 bin/convert.py econ-1.2.tiproj --into econ --zip
+
+`convert.py` given a project archive's path first, before any option, checks and extracts it as `unpack-project.py` does, into a new folder named after it in the current folder or the one `--into` names (which mustn't be there, or must be empty), and builds there, as the release its manifest records, as though given `-d` with that folder; a path given to another option, such as `--toc`, is read from it. The archive comes first so that it's never taken for the value of an option `convert.py` passes to the packager. Everything extracting refuses, the run refuses, with nothing written. An archive with outputs is extracted without them, since the run makes its own, and says so; `unpack-project.py` extracts them, and `--replicate` compares a build with them. A thin archive is completed only with `--fetch` (`--store` and `--insecure-urls` too), which fetches before anything is built and says first from where; the conversion itself never touches the network, and `--no-sandbox` goes for both.
+
+Another tool's bag, one without TextbookImprover's manifest, is read as a folder of sources: its payload becomes the part `book`, in `src/book/` of the new folder, a project with no settings yet, for which the run writes its sample. Since its files will be a project's, a bag that holds a name beginning with a dot is refused, and so is one that isn't complete, whose `fetch.txt` lists files it lacks: only a project archive's are fetched. A bag given as a folder, not a zip or a tar, isn't taken: `-d` names a project's folder.
+
 ## A thin archive and the fetch step
 
 A thin archive leaves some of its files out and lists each by address, so it stays small: a file at a URL, such as a picture on a publisher's site or a file of a repository at a commit (`https://raw.githubusercontent.com/OWNER/REPO/COMMIT/PATH`, which doesn't change while the repository keeps the commit), or a file of an archive at a URL, a zip or a tar of a book's files published as one. Its manifest gives each with `held: "no"`, its `url`, its `size` and SHA-256 as for any file, and, for a file of an archive, its `member`, its path in that archive. Only a book's content is listed so: a page or a picture, a `files` part's file, an upstream file, or one `project.include` names; never the settings, a sidecar, or a file a setting names (a template, a filter, a font). Since every archive is a bag, `fetch.txt` lists the same files, each by its URL, size, and path, and the bag's manifests give their hashes, so any BagIt tool says the bag is incomplete. A file of an archive is listed there by the archive's URL, which a BagIt tool can't complete, since what it downloads is the whole archive: only TextbookImprover takes the file out of it.
@@ -167,6 +176,8 @@ project:
 
 **A repository** is fetched by Git itself, which has to be installed ([Installation](installation.md#requirements)): the one commit alone (`git fetch --depth 1`), with no tags, by `https:` alone, following no redirect, with no credential asked for or sent, the user's and the system's Git settings not read, and no hook run, in the same sandbox as any download. Its host is checked as any is, but only by the addresses its name gives, since Git makes the connection itself. A commit holding a link, a submodule, whose files Git doesn't fetch with it, or Git LFS's pointer to a file kept elsewhere in place of the file is refused, and nothing of it is laid out; a repository that keeps its files in LFS can't be fetched by Git alone. Its files are then written out of Git (`git archive`) and unpacked under extracting's rules and limits, as an archive at a URL is.
 
+**A file in cloud storage** is listed by its `https:` address, as any file is: an object in a public bucket of Amazon S3, or of a service that works as S3 does, has one, and so does each file of an item at the Internet Archive. Where the bucket keeps versions, an address that names the version (S3's `versionId`) goes on naming the same file after the object is replaced. A presigned address, one with a signature in its query, lasts days at most, so it doesn't belong in an archive. Nothing is fetched by S3's own protocol, which a private bucket would need, with credentials an archive mustn't be able to point anywhere.
+
 ## Replicating a build
 
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj            # builds it in a folder deleted after
@@ -230,6 +241,5 @@ Each file, by its path, among the inputs, the parts of files, the files `project
 ## Not built yet
 
 - `ftp:` addresses, with `--insecure-urls`.
-- `convert.py` given an archive's path in place of a folder.
 - A part's upstream file packed in place of the part's folder where the folder is what the file unpacks to.
 - A signature over the bag.

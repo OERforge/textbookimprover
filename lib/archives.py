@@ -1083,14 +1083,19 @@ def opened(path, work):
         raise Stop(str(error) + ".")
 
 
-def extract(path, dest=None, cwd=None, fetch=None):
+def extract(path, dest=None, cwd=None, fetch=None, outputs=True, as_sources=None):
     """The archive at path checked and extracted (this module's
     description), into dest or a folder named after its bag in cwd.
     A thin project archive (files listed by URL) is completed first by
     fetch(data, manifest), which lays each into the folder data
     (lib/fetching.py), and checked again whole; without fetch, it's
-    refused. Returns (Checked, the folder made). Raises Stop, writing
-    nothing, where it can't be."""
+    refused. outputs=False leaves an archive with outputs' output/
+    behind, for a run that makes its own. as_sources, a part's name,
+    makes another bag's payload a project's sources, in src/<part>/, in
+    place of the bag whole: refused where it's incomplete or holds a name
+    beginning with a dot, which a project archive never does. Returns
+    (Checked, the folder made). Raises Stop, writing nothing, where it
+    can't be."""
     if os.path.isdir(path):
         raise Stop(f"{path} is a folder already; --check checks one.")
     cwd = os.path.abspath(cwd or os.getcwd())
@@ -1122,6 +1127,21 @@ def extract(path, dest=None, cwd=None, fetch=None):
                 raise Stop("Once fetched, it isn't a whole, valid project archive:\n  "
                            + "\n  ".join((checked.problems or ["it still lacks files"])[:20])
                            + "\nNothing was extracted.")
+        if as_sources and checked.kind == "bag":
+            data = os.path.join(checked.root, "data")
+            if checked.incomplete:
+                raise Stop(f"It's a bag that isn't complete: {len(checked.incomplete)} of the "
+                           "files its fetch.txt lists aren't in it, and only a project "
+                           "archive's are fetched. Nothing was extracted.")
+            dotted = sorted(os.path.relpath(os.path.join(here, n), data).replace(os.sep, "/")
+                            for here, dirs, files in os.walk(data)
+                            for n in dirs + files if n.startswith("."))
+            if dotted:
+                raise Stop("It's a bag of someone else's whose files would be a project's "
+                           "sources, and it holds a name beginning with a dot, which a "
+                           "program run in the folder may take for its own settings: "
+                           + ", ".join(projectarchive.shown(d) for d in dotted[:5])
+                           + ". Nothing was extracted.")
         name = os.path.basename(checked.root)
         if dest is None:
             if bags.name_problem(name) or "/" in name or name.startswith((".", "-")):
@@ -1135,8 +1155,18 @@ def extract(path, dest=None, cwd=None, fetch=None):
                        "extracted.")
         if os.path.isdir(dest):
             os.rmdir(dest)
-        source = os.path.join(checked.root, "data") if checked.kind == "project" \
-            else checked.root
+        if checked.kind == "project" and not outputs:
+            held = os.path.join(checked.root, "data", "output")
+            if os.path.isdir(held) and not os.path.islink(held):
+                shutil.rmtree(held)
+        if as_sources and checked.kind == "bag":
+            laid = os.path.join(work, "laid")
+            os.makedirs(os.path.join(laid, "src"))
+            shutil.move(os.path.join(checked.root, "data"), os.path.join(laid, "src", as_sources))
+            source = laid
+        else:
+            source = os.path.join(checked.root, "data") if checked.kind == "project" \
+                else checked.root
         shutil.move(source, dest)
         return checked._replace(root=dest), dest
     finally:
