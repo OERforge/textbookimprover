@@ -3869,6 +3869,91 @@ def check_fetch_settings():
     ]
 
 
+def check_renaming():
+    """lib/renaming.py, what a script that gives pages new names writes
+    with: every path checked before anything is written (a path leading
+    out, two that are one where case or a letter's form is ignored, a
+    file that's also a folder, one there already in another case, one
+    reached through a link), nothing written if any is refused, and each
+    file written new; a file read through no link; and adopt-pages.py's
+    renaming as it was."""
+    import tempfile
+    import projectpaths
+    import renaming
+    work = tempfile.mkdtemp(prefix="renaming-")
+    top = os.path.join(work, "top")
+    os.makedirs(os.path.join(top, "src", "book"))
+    with open(os.path.join(top, "src", "book", "Ch1.md"), "w") as fh:
+        fh.write("# Mine\n")
+    elsewhere = os.path.join(work, "elsewhere")
+    os.makedirs(elsewhere)
+    os.symlink(elsewhere, os.path.join(top, "src", "linked"))
+
+    def refused(*paths):
+        planned = renaming.NewFiles(top)
+        for path in paths:
+            planned.add(path, "x")
+        try:
+            planned.write()
+        except projectpaths.Refused as why:
+            return str(why)
+        return None
+    outs = {name: refused(*paths) for name, paths in {
+        "climbing": ("src/book/a.md", "../out.md"),
+        "twice": ("src/book/a.md", "src/book/A.md"),
+        "forms": ("src/book/a.md", "src/book/cafe\u0301.md"),
+        "fold": ("src/book/stra\u00dfe.md", "src/book/STRASSE.md"),
+        "file and folder": ("src/book/a", "src/book/a/b.md"),
+        "there already": ("src/book/b.md", "src/book/ch1.md"),
+        "through a link": ("src/book/c.md", "src/linked/x.md"),
+    }.items()}
+    written_after = sorted(os.listdir(os.path.join(top, "src", "book")))
+    elsewhere_after = os.listdir(elsewhere)
+    planned = renaming.NewFiles(top)
+    planned.add("src/book/media/one.png", b"\x89PNG")
+    planned.add("src/book/two.md", "# Two \u2014 it\n")
+    count = planned.write()
+    two = open(os.path.join(top, "src", "book", "two.md"), encoding="utf-8").read()
+    with open(os.path.join(elsewhere, "secret.txt"), "w") as fh:
+        fh.write("not the book's\n")
+    os.symlink(os.path.join(elsewhere, "secret.txt"), os.path.join(top, "src", "book", "l.md"))
+    reads = {}
+    for name, path in (("file", "src/book/two.md"), ("link", "src/book/l.md"),
+                       ("folder link", "src/linked/secret.txt"), ("climbing", "../x")):
+        try:
+            reads[name] = renaming.read_below(top, path)
+        except projectpaths.Refused as why:
+            reads[name] = str(why)
+    shutil.rmtree(work, ignore_errors=True)
+    names = renaming.new_names(["ch1", "ch1--intro", "ch1-intro", "ch2--a"])
+    rewritten = renaming.rewrite('<a href="ch1--intro.html#x">ch1--intro</a>', names,
+                                 ".html")
+    return [
+        ("a path leading out or not in NFC, two paths one where case is ignored, a file "
+         "that's also a folder, one there already in another case, and one reached through "
+         "a link are each refused, and nothing is written",
+         lambda: all(outs.values()) and "isn't a path to write" in outs["climbing"]
+         and "would be one file" in outs["twice"] and "would be one file" in outs["fold"]
+         and "isn't a path" in outs["forms"]
+         and "both a file and a folder" in outs["file and folder"]
+         and "there already, as Ch1.md" in outs["there already"]
+         and "through src/linked" in outs["through a link"]
+         and written_after == ["Ch1.md"] and elsewhere_after == []
+         or fail((outs, written_after))),
+        ("files planned are written new, their folders made, text as UTF-8",
+         lambda: count == 2 and two == "# Two \u2014 it\n" or fail((count, two))),
+        ("a file is read through no link, at the file or on the way",
+         lambda: reads["file"] == "# Two \u2014 it\n".encode("utf-8")
+         and all(isinstance(reads[k], str) for k in ("link", "folder link", "climbing"))
+         or fail(reads)),
+        ("adopt-pages.py's renaming: a name with -- gets one hyphen, numbered where taken, "
+         "and a reference follows it",
+         lambda: names == {"ch1--intro": "ch1-intro-2", "ch2--a": "ch2-a"}
+         and rewritten == '<a href="ch1-intro-2.html#x">ch1--intro</a>'
+         or fail((names, rewritten))),
+    ]
+
+
 def check_fetch_addresses():
     """lib/fetchnet.py's rules for where a fetch may go: an IPv6 address
     that carries an IPv4 one (NAT64's well-known prefix, IPv4-compatible,
@@ -18697,6 +18782,8 @@ GROUPS = [
     ("lib/mergeprojects.py, two versions of a project merged", check_merge_projects),
     ("lib/fetching.py, the fetch step: files a thin archive lists by URL", check_fetching),
     ("lib/fetchnet.py, where a fetch may go, and git held to it", check_fetch_addresses),
+    ("lib/renaming.py, pages given new names and the files written for them",
+     check_renaming),
     ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",
      check_fetch_settings),
     ("convert.py given an archive: its path first, and the options that extract it",

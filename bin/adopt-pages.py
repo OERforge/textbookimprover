@@ -63,13 +63,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import argparse
 import os
-import re
-import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import projectpaths  # noqa: E402
+import renaming  # noqa: E402
+from renaming import new_names, rewrite, strip_provenance, rename_contents  # noqa: E402
 import unpacking  # noqa: E402
 
 P = projectpaths.of
@@ -84,70 +84,7 @@ except ImportError as exc:
     sys.exit(f"Cannot find the library ({exc}). It should be in a lib/ "
              "directory beside bin/, and PyYAML must be installed.")
 
-PROVENANCE = ("source-page", "source-title", "page-part", "page-parent",
-              "page-position")
-PROVENANCE_META = re.compile(
-    r'[ \t]*<meta\s+name="(?:' + "|".join(PROVENANCE) + r')"[^>]*>\s*?\n?',
-    re.I)
-PROVENANCE_YAML = re.compile(
-    r"^(?:" + "|".join(PROVENANCE) + r"):.*\n(?:[ \t]+-.*\n|[ \t]+.*\n)*",
-    re.M)
 SIDECARS = ("table-headers.csv", "table-captions.csv", "image-alt.csv")
-
-
-def new_names(stems):
-    """{old: new} for every page whose name holds "--"."""
-    taken, names = set(stems), {}
-    for stem in sorted(stems):
-        if "--" not in stem:
-            continue
-        base = re.sub(r"-{2,}", "-", stem)
-        name, n = base, 2
-        while name in taken:
-            name, n = f"{base}-{n}", n + 1
-        taken.add(name)
-        names[stem] = name
-    return names
-
-
-def rewrite(text, names, ext):
-    """References to renamed pages follow them. A name holds "--", so a
-    match can't be part of an ordinary word; it must stand alone, before
-    .html or .md and then a fragment, a query, or the end of the value."""
-    if not names:
-        return text
-    pattern = re.compile(
-        r"(?<![\w.-])(" + "|".join(re.escape(n) for n in
-                                   sorted(names, key=len, reverse=True))
-        + r")\.(html|md)(?=[#?\"')\s>]|$)")
-    return pattern.sub(lambda m: names[m.group(1)] + "." + m.group(2), text)
-
-
-def strip_provenance(text, ext):
-    if ext == ".html":
-        head, sep, rest = text.partition("</head>")
-        return PROVENANCE_META.sub("", head) + sep + rest
-    if text.startswith("---\n"):
-        end = text.find("\n---", 4)
-        if end > 0:
-            return "---\n" + PROVENANCE_YAML.sub(
-                "", text[4:end + 1]) + text[end + 1:]
-    return text
-
-
-def rename_contents(node, names):
-    if isinstance(node, str):
-        return names.get(node, node)
-    if isinstance(node, list):
-        return [rename_contents(n, names) for n in node]
-    if isinstance(node, dict):
-        out = dict(node)
-        if "page" in out:
-            out["page"] = names.get(str(out["page"]), out["page"])
-        if "items" in out:
-            out["items"] = rename_contents(out["items"], names)
-        return out
-    return node
 
 
 def source_part(book, target):
@@ -162,9 +99,20 @@ def source_part(book, target):
     return P(book).part(named or P(book).default_part())
 
 
-def not_links(folder, names):
-    """A link among a target's files isn't copied into a project."""
-    return [n for n in names if os.path.islink(os.path.join(folder, n))]
+def target_files(folder):
+    """Every file in a target's folder, by its path from there with /
+    between names, through no link: a link isn't copied into a project,
+    since code that ran in an earlier run's sandbox could have left one
+    in output/."""
+    found = []
+    for here, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(here, d)))
+        for name in sorted(files):
+            full = os.path.join(here, name)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            found.append(os.path.relpath(full, folder).replace(os.sep, "/"))
+    return found
 
 
 def main():
@@ -246,23 +194,31 @@ def main():
     project["contents"] = rename_contents(contents_from_tree(tree), names)
     document["project"] = project
 
-    shutil.copytree(pages_dir, P(out).sources(), dirs_exist_ok=True, ignore=not_links)
-    for stem in stems:
-        path = P(out).source(stem + ext)
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
-        text = strip_provenance(rewrite(text, names, ext), ext)
-        os.remove(path)
-        where = P(out).sources()
-        passthrough = str(project.get("passthrough", "_pt") or "")
-        if passthrough and os.path.isfile(P(book).source(passthrough,
-                                                       stem + ext, part=of_part)):
-            where = P(out).source(passthrough)
-            os.makedirs(where, exist_ok=True)
-        with open(os.path.join(where, names.get(stem, stem) + ext), "w",
-                  encoding="utf-8") as fh:
-            fh.write(text)
-    with open(placed.settings(projectpaths.PROJECT_NAME), "w", encoding="utf-8") as fh:
+    # Every file planned, read through no link and written as a new file
+    # through none, its path checked before anything is written.
+    sources = os.path.relpath(P(out).sources(), out).replace(os.sep, "/")
+    passthrough = str(project.get("passthrough", "_pt") or "")
+    pages = {stem + ext for stem in stems}
+    planned = renaming.NewFiles(out)
+    try:
+        for path in target_files(pages_dir):
+            data = renaming.read_below(pages_dir, path)
+            if path not in pages:
+                planned.add(f"{sources}/{path}", data)
+                continue
+            stem = path[:-len(ext)]
+            text = strip_provenance(rewrite(data.decode("utf-8"), names, ext), ext)
+            where = sources
+            if passthrough and os.path.isfile(P(book).source(passthrough,
+                                                           stem + ext, part=of_part)):
+                where = f"{sources}/{passthrough}"
+            planned.add(f"{where}/{names.get(stem, stem)}{ext}", text)
+        planned.write()
+    except (projectpaths.Refused, UnicodeDecodeError) as exc:
+        sys.exit(f"{exc}" if isinstance(exc, projectpaths.Refused)
+                 else f"A page isn't UTF-8 text ({exc}). Nothing was written.")
+    with projectpaths.open_below(out, placed.settings(projectpaths.PROJECT_NAME),
+                                 encoding="utf-8") as fh:
         # Named by its folder alone: the file travels with the project,
         # and where the book was kept on this computer isn't its business.
         fh.write("# Written by adopt-pages.py from "
@@ -271,14 +227,16 @@ def main():
                                   allow_unicode=True, width=1000))
     for name in SIDECARS:
         kept = P(book).sidecar(name, part=of_part)
-        if os.path.isfile(kept):
+        if os.path.isfile(kept) and not os.path.islink(kept):
             unread = sidecars.unreadable(kept)
             if unread:
                 problems.append(f"{name} isn't copied: {unread}")
                 continue
             dest = placed.sidecar(name)
             if dest:
-                shutil.copy2(kept, dest)
+                data = renaming.read_below(os.path.dirname(kept), name)
+                with projectpaths.open_below(out, dest, "wb") as fh:
+                    fh.write(data)
     for problem in problems:
         print(f"WARNING: {problem}", file=sys.stderr)
     print(f"{len(stems)} page(s) written to {placed.where}/, "
