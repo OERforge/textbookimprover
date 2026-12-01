@@ -87,8 +87,8 @@ ROOT = os.path.dirname(HERE)
 # The repository's axe-core, which a local run can trade for another
 # with AXE_CORE_DIR, and a service can't (vendor/axe-core/README.md).
 VENDORED = os.path.join(ROOT, "vendor", "axe-core")
-AXE_VERSION = "4.14.0"
-AXE_SHA256 = "20c09fe157a8a34a30e241aaa1fcdade657734f08ab379ecfbeb7d45cc46e878"
+AXE_VERSION = "4.14.1"
+AXE_SHA256 = "29348999450cdf2849a8e70b7912fc2da85a849da39c0d0d5394f51d4a9ed95c"
 AXE_VARIABLE = "AXE_CORE_DIR"
 INSTALL = "docs/installation.md, Optional: Playwright and its Chromium"
 INSTALL_CHROMIUM = "python3 -m playwright install --with-deps --only-shell chromium"
@@ -218,7 +218,7 @@ def locate_axe(policy="local"):
 
 
 def axe_version(path):
-    """The version axe.min.js's header gives, /*! axe v4.14.0."""
+    """The version axe.min.js's header gives, /*! axe v4.14.1."""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             head = fh.read(200)

@@ -129,7 +129,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 
 **`vendor/reveal.js/`** holds what a `revealjs` target's presentations load of reveal.js 6.0.2, unmodified and redistributed under its MIT license and its theme's font's SIL Open Font License. See the README there, which says how it's updated.
 
-**`vendor/axe-core/`** holds axe-core 4.14.0's `axe.min.js`, which `--wcag` runs on pages, unmodified and redistributed under the Mozilla Public License 2.0. See the README there, which says where its source is and how it's updated.
+**`vendor/axe-core/`** holds axe-core 4.14.1's `axe.min.js`, which `--wcag` runs on pages, unmodified and redistributed under the Mozilla Public License 2.0. See the README there, which says where its source is and how it's updated.
 
 **`lib/` — shared**
 

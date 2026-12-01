@@ -15293,7 +15293,7 @@ def check_axe_rules():
     with open(os.path.join(ROOT, "vendor", "axe-core", "package.json"), encoding="utf-8") as fh:
         package = json.load(fh)
     return [
-        ("axe-core 4.14.0's 105 rules, each once, read from its file",
+        ("axe-core 4.14.1's 105 rules, each once, read from its file",
          lambda: len(ids) == len(set(ids)) == 105),
         ("a rule's criteria from its tags, 1.4.10 among them, and its level tags none",
          lambda: axecheck.criteria(["cat.color", "wcag2aa", "wcag111", "wcag1410", "ACT"])
@@ -15553,7 +15553,7 @@ def check_axe_report():
               "presentation": True},
              {"id": 4, "where": "EPUB/text/ch001.xhtml", "file": "ch001.xhtml", "kind": "epub",
               "presentation": False, "epub": "book.epub"}]
-    ready = {"event": "ready", "axe": "4.14.0", "playwright": "1.63.0", "chromium": "153.0.1",
+    ready = {"event": "ready", "axe": "4.14.1", "playwright": "1.63.0", "chromium": "153.0.1",
              "sandbox": [True, ""], "network": "", "problems": [], "presentation": True,
              "rules": rules}
     job = {"version": "2.1", "level": "AA", "best_practice": True, "verbose": False}
@@ -15605,7 +15605,7 @@ def check_axe_report():
          and by[("EPUB/text/ch001.xhtml", "axe:region", False)].file == "ch001.xhtml"),
         ("the head line: the rules, what they ran on, the browser, and how it was locked down",
          lambda: lines[0] == (
-             "axe-core 4.14.0 ran its 4 rules for WCAG 2.1 AA and its best practices on 1 "
+             "axe-core 4.14.1 ran its 4 rules for WCAG 2.1 AA and its best practices on 1 "
              "page(s), 2 slide(s) of 1 presentation(s), and 1 content document(s) of 1 "
              "EPUB(s), in Playwright 1.63.0's Chromium 153, sandboxed and off the network, "
              "with each page's own scripts blocked, but in a presentation TextbookImprover's "
@@ -15814,7 +15814,7 @@ def check_axe_cache():
                "limits": dict(axecheck.LIMITS), "policy": "local", "revealjs": None}
         cache = {}
         before = axecheck.kept(items, job, cache)
-        ready = {"event": "ready", "axe": "4.14.0", "rules": [], "problems": []}
+        ready = {"event": "ready", "axe": "4.14.1", "rules": [], "problems": []}
         events = [ready,
                   {"event": "page", "id": 0, "status": "checked", "places": [],
                    "read": {"p.html": sha("p.html"), "page.css": sha("page.css"),
@@ -16138,7 +16138,7 @@ def check_axe_setup():
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(axecheck.VENDORED, "axe.min.js"), "rb") as fh:
             data = fh.read()
-        data = data.replace(b"axe v4.14.0", f"axe v{version}".encode(), 1)
+        data = data.replace(b"axe v4.14.1", f"axe v{version}".encode(), 1)
         with open(os.path.join(folder, "axe.min.js"), "wb") as fh:
             fh.write(data + (b" " if tamper else b""))
         return folder
@@ -16160,7 +16160,7 @@ def check_axe_setup():
                 os.environ[axecheck.AXE_VARIABLE] = saved
     other = copy(os.path.join(work, "other"), "4.13.0")
     five = copy(os.path.join(work, "five"), "5.0.0")
-    tampered = copy(os.path.join(work, "tampered"), "4.14.0", tamper=True)
+    tampered = copy(os.path.join(work, "tampered"), "4.14.1", tamper=True)
     with open(os.path.join(work, "deck.html"), "w", encoding="utf-8") as fh:
         fh.write('<html><body><div class="reveal"><div class="slides"></div></div>'
                  "<script>Reveal.initialize({});</script></body></html>")
@@ -16187,7 +16187,7 @@ def check_axe_setup():
          and located()[1:] == ("", "")
          and located(other) == (os.path.join(other, "axe.min.js"), "",
                                 "axe-core 4.13.0, from AXE_CORE_DIR, where the repository's "
-                                "is 4.14.0, which the suites test.")),
+                                "is 4.14.1, which the suites test.")),
         ("another major release, or a folder without the file, refused, naming the variable",
          lambda: "is axe-core 5.0.0, where --wcag is written for axe-core 4" in located(five)[1]
          and "which has no axe.min.js" in located(work)[1]),

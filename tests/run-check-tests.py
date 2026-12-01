@@ -1340,7 +1340,7 @@ def axe_cases(work):
     other_axe = os.path.join(work, "other-axe")
     os.makedirs(other_axe)
     with open(os.path.join(axecheck.VENDORED, "axe.min.js"), "rb") as fh:
-        data = fh.read().replace(b"axe v4.14.0", b"axe v4.13.9", 1)
+        data = fh.read().replace(b"axe v4.14.1", b"axe v4.13.9", 1)
     with open(os.path.join(other_axe, "axe.min.js"), "wb") as fh:
         fh.write(data)
     loud = run("--wcag", "--verbose", pages[2], "--report", loud_report, AXE_CORE_DIR=other_axe)
@@ -1402,18 +1402,18 @@ def axe_cases(work):
          or fail("got: " + absent)),
         ("with nothing to check, the probes alone: a page, and a presentation of "
          "TextbookImprover's",
-         lambda: re.search(r"axe-core 4\.14\.0 ran its 63 rules for WCAG 2\.1 AA on a probe "
+         lambda: re.search(r"axe-core 4\.14\.1 ran its 63 rules for WCAG 2\.1 AA on a probe "
                            r"page of its own and a probe presentation, in Playwright [\d.]+'s "
                            r"Chromium \d+, (not )?sandboxed and (off|on) the network: it found "
                            r"the probe's problems", setup) or fail("got: " + setup)),
         ("the sandbox and the network as they are, and a line for each that isn't",
-         lambda: (re.search(r"axe-core 4\.14\.0 ran [^\n]*, sandboxed and", ran)
+         lambda: (re.search(r"axe-core 4\.14\.1 ran [^\n]*, sandboxed and", ran)
                   or "Chromium's sandbox wasn't on (" in ran)
-         and (re.search(r"axe-core 4\.14\.0 ran [^\n]* off the network", ran)
+         and (re.search(r"axe-core 4\.14\.1 ran [^\n]* off the network", ran)
               or "The check wasn't off the network (" in ran) or fail("got: " + ran)),
         ("off the network wherever a process of its own can leave it, as one can here",
          lambda: not can_leave
-         or re.search(r"axe-core 4\.14\.0 ran [^\n]* off the network", ran)
+         or re.search(r"axe-core 4\.14\.1 ran [^\n]* off the network", ran)
          or fail("got: " + ran)),
         ("axe-core's rules a built-in check overlaps agree with it on the suite's pages",
          lambda: all(bool([r for r in built_in if r["Check"] == mine
@@ -1428,8 +1428,8 @@ def axe_cases(work):
          and at("bad.html", "axe:image-alt")[0]["Standard"] == "WCAG 2.0 SC 1.1.1 (A)"
          and at("bad.html", "axe:image-alt")[0]["Fix"] == "sidecar"),
         ("the verdict doesn't count them, and their lines come after it",
-         lambda: ran.index("Output check:") < ran.index("axe-core 4.14.0 ran its 63 rules")
-         and "axe:" not in ran.split("Output check:")[1].split("axe-core 4.14.0 ran")[0]),
+         lambda: ran.index("Output check:") < ran.index("axe-core 4.14.1 ran its 63 rules")
+         and "axe:" not in ran.split("Output check:")[1].split("axe-core 4.14.1 ran")[0]),
         ("a hostile page's scripts don't run: inline, in a handler, or in a frame's srcdoc",
          lambda: not [r for r in rows if "pwned-onload" in r["Detail"]
                       or "pwned-inline" in r["Detail"] or "pwned-srcdoc" in r["Detail"]]
@@ -1513,18 +1513,18 @@ def axe_cases(work):
                        r"following: Element does not have an alt attribute", loud)
          or fail("got: " + loud)),
         ("another axe-core, from AXE_CORE_DIR, named in a note",
-         lambda: "axe-core 4.13.9, from AXE_CORE_DIR, where the repository's is 4.14.0" in loud),
+         lambda: "axe-core 4.13.9, from AXE_CORE_DIR, where the repository's is 4.14.1" in loud),
         ("a page past its time named, and the rest go on",
          lambda: any("good.html (axe-core hadn't finished after 0.001 seconds)" in line
                      for line in past) or fail(" | ".join(past))),
         ("a presentation whose settings make its slides 100,000 pixels square checked in a "
          "smaller window, in its time",
-         lambda: re.search(r"axe-core 4\.14\.0 ran [^\n]* on 4 slide\(s\) of 1 "
+         lambda: re.search(r"axe-core 4\.14\.1 ran [^\n]* on 4 slide\(s\) of 1 "
                            r"presentation\(s\)", huge[0])
          and not any("didn't check" in line or "stopped" in line for line in huge)
          or fail(" | ".join(huge))),
         ("a presentation's slides past the most checked, counted",
-         lambda: re.search(r"axe-core 4\.14\.0 ran [^\n]* on 2 slide\(s\) of 1 "
+         lambda: re.search(r"axe-core 4\.14\.1 ran [^\n]* on 2 slide\(s\) of 1 "
                            r"presentation\(s\)", few[0])
          and any(re.fullmatch(r"2 slide\(s\) weren't checked, after the first 2 of a "
                               r"presentation: \S*deck\.html \(2 of 4\)\.", line)
@@ -1538,7 +1538,7 @@ def axe_cases(work):
          lambda: (any("the worker that runs them failed: Chromium's sandbox didn't start: it "
                       "can't start for root" in line for line in service)
                   if os.geteuid() == 0 else
-                  service[0].startswith("axe-core 4.14.0 ran") or "failed: " in service[0])
+                  service[0].startswith("axe-core 4.14.1 ran") or "failed: " in service[0])
          or fail(" | ".join(service))),
     ] + lockdown + orphans
     return cases
