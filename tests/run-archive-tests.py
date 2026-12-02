@@ -416,6 +416,62 @@ def case_release_day(work):
     ]
 
 
+def case_draft_status(work):
+    """A draft build (--draft) says so on the verso where the colophon
+    holds the production statement, and once where the verso holds it;
+    an archive packed with its outputs calls the book a draft in its
+    crate (creativeWorkStatus), and a release's Published."""
+    folder = book(os.path.join(work, "status"), PROJECT + (
+        "  contents: [{generate: verso}, 01-Intro, 02-markets, {generate: colophon}]\n"))
+    write(os.path.join(folder, "conversion.yaml"), "targets:\n  html:\n    format: html\n")
+    first = run("pack-project.py", "-d", folder, "-o", os.path.join(work, "first.tiproj"),
+                env=epoch_env())
+    line = "This copy is a draft, not a release."
+
+    def page(name):
+        path = os.path.join(folder, "output", "html", name + ".html")
+        return read(path) if os.path.isfile(path) else ""
+
+    def packed(name):
+        target = os.path.join(work, name)
+        done = run("pack-project.py", "-d", folder, "--with-outputs", "-o", target,
+                   env=epoch_env())
+        graph = graph_of(target, "status-1.2") if done.returncode == 0 else {}
+        return done, graph.get("./", {}).get("creativeWorkStatus")
+    drafted = run("convert.py", "-d", folder, "--draft", env=epoch_env())
+    draft_verso, draft_colophon = page("verso"), page("colophon")
+    draft_pack, draft_status = packed("draft.tiproj")
+    released = run("convert.py", "-d", folder, env=epoch_env())
+    release_verso = page("verso")
+    release_pack, release_status = packed("release.tiproj")
+    settings = read(os.path.join(folder, "project.yaml"))
+    write(os.path.join(folder, "project.yaml"), settings.replace(", {generate: colophon}", ""))
+    alone = run("convert.py", "-d", folder, "--draft", env=epoch_env())
+    alone_verso = page("verso")
+    return [
+        ("packed, then built with --draft and without",
+         lambda: first.returncode == drafted.returncode == released.returncode
+         == alone.returncode == 0
+         or fail((first.stderr + drafted.stderr + released.stderr + alone.stderr)[-1500:])),
+        ("a draft's verso says so where the colophon holds the production statement, and "
+         "the colophon says it too",
+         lambda: line in draft_verso and "A draft, not a release" in draft_colophon
+         or fail(draft_verso[-1500:])),
+        ("a release's verso doesn't",
+         lambda: release_verso and line not in release_verso
+         and "draft" not in release_verso.lower() or fail(release_verso[-1500:])),
+        ("a verso that holds the production statement says it once, in it",
+         lambda: line not in alone_verso and alone_verso.count("A draft, not a release") == 1
+         or fail(alone_verso[-1500:])),
+        ("packed with its outputs, a draft's crate calls it a Draft and a release's "
+         "Published",
+         lambda: draft_pack.returncode == release_pack.returncode == 0
+         and (draft_status, release_status) == ("Draft", "Published")
+         or fail((draft_pack.stderr[-600:], release_pack.stderr[-600:], draft_status,
+                  release_status))),
+    ]
+
+
 def case_pack_refusals(work):
     """What packing refuses, and the ways past each."""
     results = {}
@@ -3140,6 +3196,7 @@ CASES = [
     ("replicate", case_replicate),
     ("outputs", case_outputs),
     ("page licenses", case_page_licenses),
+    ("draft status", case_draft_status),
     ("outline stub", case_toc_stub),
     ("restricted part", case_restricted_part),
     ("upstream", case_upstream),

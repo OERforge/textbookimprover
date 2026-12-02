@@ -26,7 +26,7 @@ address, keywords, coverage, funders and their grants, the place of
 publication as the publisher's location, a contact point on the
 publisher (on the first author where there's none), the
 educational terms, what it's based on, the credit to give, and its status
-(Published). A person's ORCID iD and an organization's ROR ID are their
+(Published, or Draft for an archive with outputs of a draft build). A person's ORCID iD and an organization's ROR ID are their
 entities' @id, as RO-Crate prefers; one without is given a local @id.
 
 Each file the archive holds is a File, its @id its path percent-encoded,

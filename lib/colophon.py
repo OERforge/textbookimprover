@@ -599,6 +599,15 @@ def parts(kind, placed):
                  if next((k for k in order if k in placed), None) == kind)
 
 
+def draft_para(software):
+    """The verso's line for a draft build (convert.py --draft), where the
+    production statement, which says so too, is on another page."""
+    said = software.get("inputs")
+    if said and said[0] == "draft":
+        return para("This copy is a draft, not a release.")
+    return None
+
+
 def production(software, pandoc, moment, latex=False):
     """The production statement, in a div of class oer-colophon, a PDF's with
     its TeX and faces (latex, FACES in the preamble)."""
@@ -627,7 +636,9 @@ def page(kind, project, software, pandoc, moment, latex=False, placed=(), editio
     if "title" in holds:
         body += title_lines(project, heading=kind == "title", edition=edition)
     if "rights" in holds:
-        body += rights_lines(project, licenses.one_line(project.get("title")), edition, pages)
+        drafted = None if "production" in holds else draft_para(software)
+        body += ([drafted] if drafted else []) + rights_lines(
+            project, licenses.one_line(project.get("title")), edition, pages)
     if "production" in holds:
         body.append(production(software, pandoc, moment, latex))
     if kind == "title":

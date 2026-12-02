@@ -505,7 +505,8 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     described.append({"path": projectarchive.NAME, "size": str(len(manifest_text)),
                       "role": "manifest"})
     graph = crate.build(project, described, crate_parts, day, files_only=files_only, run=run,
-                        pages=page_licenses(paths, project, outputs) if with_outputs else None)
+                        pages=page_licenses(paths, project, outputs) if with_outputs else None,
+                        status="Draft" if with_outputs and drafted(made) else "Published")
     for entity in graph["@graph"]:
         if entity.get("@id") == crate.file_id(projectarchive.NAME):
             entity["description"] = ("TextbookImprover's manifest of the project: its files, "
@@ -792,6 +793,15 @@ def page_licenses(paths, project, outputs):
         if found:
             out[path] = found
     return out
+
+
+def drafted(made):
+    """Whether a build record is of a draft (convert.py --draft), whose
+    outputs an archive's crate calls a draft (creativeWorkStatus), not a
+    published release."""
+    said = made.get("inputs") if isinstance(made, dict) and isinstance(
+        made.get("inputs"), dict) else {}
+    return said.get("draft") == "yes"
 
 
 def _run_described(root, made, held, outputs, built_by):
