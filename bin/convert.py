@@ -4507,19 +4507,80 @@ def local_references(path):
     return refs
 
 
-def copy_hand_pages(base, hand, target_dir, variants=None):
+def head_with_links(markup, links):
+    """A hand-written page's markup with links (license_links') just
+    inside its <head>: the same markup where it links a license of its
+    own anywhere, or where links is empty; None where it has no <head>
+    (an HTML parser finds both, so a tag in a comment or a script
+    doesn't count)."""
+    from html.parser import HTMLParser
+
+    class Finder(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=False)
+            self.head = None
+            self.licensed = False
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "head" and self.head is None:
+                self.head = (self.getpos(), self.get_starttag_text() or "")
+            if tag == "link" and any(
+                    name == "rel" and "license" in str(value or "").lower().split()
+                    for name, value in attrs):
+                self.licensed = True
+
+        handle_startendtag = handle_starttag
+
+    if not links:
+        return markup
+    finder = Finder()
+    finder.feed(markup)
+    finder.close()
+    if finder.licensed:
+        return markup
+    if finder.head is None:
+        return None
+    (line, column), text = finder.head
+    lines = markup.split("\n")           # the parser counts lines by "\n" alone
+    at = sum(len(one) + 1 for one in lines[:line - 1]) + column + len(text)
+    if markup[at - len(text):at] != text:
+        return None
+    return markup[:at] + "\n" + links + markup[at:]
+
+
+def copy_hand_pages(base, hand, target_dir, variants=None, links=None):
     """A hand-written page and what it refers to, byte for byte, into a
     target's directory; the target's own variant of it when there is
-    one. A page linking another page of the book is left to that page; a
-    file that isn't there is reported and skipped."""
+    one. Where the page links no license of its own, its copy links its
+    licenses' deeds in its head as a converted page's does (links, from
+    license_links, by page), and nothing else of it changes. A page
+    linking another page of the book is left to that page; a file that
+    isn't there is reported and skipped."""
     variants = variants or {}
     os.makedirs(target_dir, exist_ok=True)
     copied = []
     for stem in hand:
         source = variants.get(stem) if str(variants.get(stem, "")).endswith(
             ".html") else hand_path(base, stem)
-        shutil.copy2(source, os.path.join(target_dir, stem + ".html"))
-        copied.append(os.path.join(target_dir, stem + ".html"))
+        dest = os.path.join(target_dir, stem + ".html")
+        shutil.copy2(source, dest)
+        copied.append(dest)
+        own = (links or {}).get(stem)
+        if own:
+            with open(source, "rb") as fh:
+                data = fh.read()
+            try:
+                markup = data.decode("utf-8")
+            except UnicodeDecodeError:
+                markup = None
+            linked = head_with_links(markup, own) if markup is not None else None
+            if linked is None:
+                say(f"WARNING: {stem}.html, written by hand, has no <head> this run "
+                    "can read, so its copy doesn't link its license; add "
+                    + " ".join(own.split("\n")) + " to its head.")
+            elif linked != markup:
+                with open(dest, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(linked)
         for ref in local_references(source):
             if ref.endswith(".html"):
                 continue
@@ -10531,7 +10592,7 @@ def main():
                     tenv, project)
                 written[target.name] += copy_hand_pages(
                     base, [s for s in hand if s not in left], target.output_dir,
-                    target.variants)
+                    target.variants, {s: license_links(project, s) for s in hand})
                 tree, titles, api = book_tree(
                     project, pages_by_dir[target.pages_dir],
                     numbering_for(target, project), target_audience(target))

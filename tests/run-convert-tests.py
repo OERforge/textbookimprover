@@ -3015,6 +3015,60 @@ def case_page_licenses(work):
     ]
 
 
+def case_hand_written_license(work):
+    """A hand-written page's copy links its licenses' deeds in its head
+    as a converted page's does, and nothing else of it changes; one that
+    links a license of its own is copied byte for byte, and one with no
+    head is copied as it is, the run saying what to add."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+
+    def out(name):
+        path = os.path.join(work, "output", "html", name + ".html")
+        if not os.path.isfile(path):
+            return None
+        with open(path, encoding="utf-8", newline="") as fh:
+            return fh.read()
+    about = ("<!DOCTYPE html>\r\n<!-- <head> in a comment -->\r\n<html lang=\"en\">"
+             "<HEAD>\r\n<title>About</title></HEAD>\r\n<body><h1>About</h1></body></html>\r\n")
+    own = ('<!DOCTYPE html><html lang="en"><head><title>Own</title>'
+           '<link rel="License" href="https://example.org/terms"></head>'
+           "<body><h1>Own</h1></body></html>\n")
+    bare = "<h1>Bare</h1>\n<p>No head.</p>\n"
+    write("project.yaml", "project:\n  identifier: org.example.hand\n  title: Hand\n"
+          "  license: CC-BY-SA-4.0\n  licenses:\n"
+          "    - {pages: [about], statement: About is CC BY., license: CC-BY-4.0}\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n")
+    write("src/book/ch1.md", "# Chapter\n\nText.\n")
+    write("src/book/_pt/about.html", about)
+    write("src/book/_pt/own.html", own)
+    write("src/book/_pt/bare.html", bare)
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                           "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    said = done.stdout + done.stderr
+    by = '<link rel="license" href="https://creativecommons.org/licenses/by/4.0/" />'
+    by_sa = '<link rel="license" href="https://creativecommons.org/licenses/by-sa/4.0/" />'
+    return [
+        ("the run succeeds", lambda: done.returncode == 0 or fail(said[-1500:])),
+        ("a hand-written page's copy links its entry's deed just inside its head, the "
+         "markup otherwise byte for byte, a head in a comment passed over",
+         lambda: out("about") == about.replace("<HEAD>", "<HEAD>\n" + by)
+         or fail(repr(out("about")))),
+        ("one that links a license of its own is copied byte for byte",
+         lambda: out("own") == own or fail(repr(out("own")))),
+        ("one with no head is copied as it is, the run saying what to add",
+         lambda: out("bare") == bare
+         and "bare.html, written by hand, has no <head>" in said and by_sa in said
+         or fail(repr(out("bare")) + said[-800:])),
+        ("a converted page's head links the book's deed, as before",
+         lambda: by_sa in (out("ch1") or "").split("</head>")[0] or fail(repr(out("ch1")))),
+    ]
+
+
 def case_colophon(work):
     """A colophon where contents places one (generate: colophon): in the
     HTML target a page of its own, listed on the contents page, with the
@@ -16774,6 +16828,7 @@ CASES = [
     ("alt text that says nothing, in a book", case_alt_text),
     ("alt text that is a credit, or another image's, in a book", case_alt_shared),
     ("a hand-written page", case_hand_written),
+    ("a hand-written page's license links", case_hand_written_license),
     ("several targets", case_targets),
 ]
 
