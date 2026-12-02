@@ -639,7 +639,11 @@ keys:
       Copyright; and "generate: colophon" how the copy was made, back
       matter, named colophon and titled Colophon, each unless "name" and
       "title" say otherwise. Each holds what the others placed leave to
-      it, the colophon everything where it's the only one. A title page
+      it, the colophon everything where it's the only one. "review: true"
+      on the entry of the page that says how the copy was made, the
+      colophon or else the verso, adds how many of the values the
+      sidecars supply TextbookImprover or a model drafted, and how many of
+      those a person has checked. A title page
       in contents takes the place of Pandoc's in the EPUB and the PDF.
       An entry may also carry an audience,
       learners, instructors, or mentors, or a list of them, which a

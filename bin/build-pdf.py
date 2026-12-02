@@ -2359,8 +2359,11 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         # A title page, a verso, and a colophon where contents places them,
         # the production statement naming the TeX and the faces LaTeX set
         # the pages in (lib/colophon.py).
+        import reviewcounts
         assembly.fill_generated(project, colophon.this_run(), latex=True,
-                                edition=editions.shown(edition))
+                                edition=editions.shown(edition),
+                                review=reviewcounts.read(projectpaths.of(base).work_file(
+                                    reviewcounts.NAME)))
     if len(tree) == 1 and tree[0][0] == "page":
         # The divisions are written where the role changes, between entries,
         # so a book of one page never reached its main matter: numbered i in

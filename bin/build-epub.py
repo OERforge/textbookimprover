@@ -1318,7 +1318,9 @@ def build(paths, name, resolved, keep, intermediates=None):
     # A title page, a verso, and a colophon where contents places them:
     # the credits, and how this copy was made (lib/colophon.py).
     if generated_kinds(tree) & set(colophon.KINDS):
-        assembly.fill_generated(project, colophon.this_run(), edition=editions.shown(edition))
+        import reviewcounts
+        assembly.fill_generated(project, colophon.this_run(), edition=editions.shown(edition),
+                                review=reviewcounts.read(paths.work_file(reviewcounts.NAME)))
     if len(tree) == 1 and tree[0][0] == "page":
         assembly.add_single_page(tree[0][1], tree[0][2])
     else:

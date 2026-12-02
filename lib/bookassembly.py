@@ -44,7 +44,7 @@ from bookcontents import (
     guess_contents, walk_contents, flatten_pages, natural_key, stem_title,
     expand_split_sources, is_generated, numbered_title, toc_blocks, opener_types,
     entry_language, edition_of, edition_notes, edition_link_note, links_to,
-    page_audiences, generated_kinds, titled_pages,
+    page_audiences, generated_kinds, titled_pages, review_asked,
 )
 import editions
 
@@ -429,20 +429,23 @@ class Assembly:
         """Called before each entry of the tree is placed; a writer that
         marks where the book's divisions change does it here."""
 
-    def fill_generated(self, project, run, latex=False, edition=None):
+    def fill_generated(self, project, run, latex=False, edition=None, review=None):
         """The title page, the verso, and the colophon the tree places,
         each with what the others leave to it (lib/colophon.py's page),
         for add_generated: run is colophon.this_run()'s (software, pandoc,
         moment), latex a PDF's, whose production statement names its TeX
-        and faces, and edition the edition the target builds, as
-        editions.shown gives it."""
+        and faces, edition the edition the target builds, as
+        editions.shown gives it, and review the review counts
+        (reviewcounts.read's), for the page whose entry asks for them."""
         import colophon
         kinds = generated_kinds(self.tree) & set(colophon.KINDS)
         self.placed = kinds | self.withheld
+        asked = review_asked(self.tree)
         for kind in kinds:
             self.generated[kind] = (project, colophon.page(
                 kind, project, *run, latex=latex, placed=self.placed, edition=edition,
-                pages=titled_pages(self.tree, self.titles)))
+                pages=titled_pages(self.tree, self.titles),
+                review=(review or []) if kind in asked and review is not None else None))
 
     def add_generated(self, entry, depth):
         """A page the run writes, as blocks: the contents page, or a

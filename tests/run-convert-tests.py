@@ -3149,6 +3149,89 @@ def case_hand_written_license(work):
     ]
 
 
+def case_review_counts(work):
+    """A colophon whose entry asks (review: true) says how many of the
+    values the sidecars supply TextbookImprover or a model drafted, kind
+    by kind and drafter by drafter, and how many of those a person has
+    checked, never who: in the HTML page, the EPUB, and the PDF where
+    LuaLaTeX is here; nothing without the entry's word; and review on a
+    page that can't hold the production statement warned of and passed
+    over."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def settings(contents):
+        write("project.yaml", "project:\n  identifier: org.example.review\n  title: Counts\n"
+              "  language: en\n  license: CC-BY-4.0\n  contents: " + contents + "\n")
+    pdf_too = shutil.which("lualatex") is not None
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  epub:\n    format: epub3\n" + ("  pdf:\n    format: pdf\n" if pdf_too else ""))
+    write("src/book/ch1.md", "# One\n\nText.\n")
+    write("sidecars/book/image-alt.csv",
+          "Image,Alt,Source,Reason,CurrentAlt,Drafted by,Reviewed\n"
+          "media/a.png,A red square.,ch1,,,Claude Opus 5.5,R.S.\n"
+          "media/b.png,A blue circle.,ch1,,,Claude Opus 5.5,\n"
+          "media/c.png,A green line.,ch1,,,Claude Opus 5.5,\n"
+          "media/d.png,A person wrote this.,ch1,,,,\n")
+    write("sidecars/book/bare-links.csv",
+          "URL,Replacement,Title,Source,Context,Drafted by,Reviewed\n"
+          "https://example.org/x,Example X,,ch1,,TI,R.S.\n")
+    settings("[ch1, {generate: colophon, review: true}]")
+
+    def build():
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+
+    def texts():
+        html = os.path.join(work, "output", "html", "colophon.html")
+        page = open(html, encoding="utf-8").read() if os.path.isfile(html) else ""
+        epub = os.path.join(work, "output", "epub", "org.example.review.epub")
+        book = ""
+        if os.path.isfile(epub):
+            with zipfile.ZipFile(epub) as z:
+                book = " ".join(z.read(n).decode("utf-8") for n in z.namelist()
+                                if n.endswith(".xhtml"))
+        pdf = os.path.join(work, "output", "pdf", "org.example.review.pdf")
+        words = ""
+        if os.path.isfile(pdf):
+            import pypdf
+            words = " ".join(p.extract_text() or "" for p in pypdf.PdfReader(pdf).pages)
+        return [" ".join(re.sub(r"<[^>]+>", " ", t).split()) for t in (page, book, words)]
+    asked = build()
+    page, book, words = texts()
+    settings("[ch1, {generate: colophon}]")
+    unasked = build()
+    plain, _, _ = texts()
+    settings("[{generate: title, review: true}, ch1, {generate: colophon}]")
+    wrong = build()
+    expected = ("Of the text added to make this book accessible, Claude Opus 5.5 drafted the "
+                "descriptions of 3 images, 1 of them since checked by a person; "
+                "TextbookImprover drafted the text of 1 link, checked by a person.")
+    flat = " ".join(expected.split())
+    return [
+        ("the run succeeds", lambda: asked.returncode == 0 or fail(asked.stderr[-1500:])),
+        ("the HTML colophon counts each kind's drafted values by drafter and how many a "
+         "person has checked, naming no reviewer",
+         lambda: flat in page and "R.S." not in page or fail(page[-1500:])),
+        ("and so does the EPUB's",
+         lambda: flat in book or fail(book[-1500:])),
+        ("and the PDF's, where LuaLaTeX is here",
+         lambda: not pdf_too and print("  skip  lualatex not installed") is None
+         or "Claude Opus 5.5 drafted the" in words and "1 of them since checked" in words
+         or fail(words[-1500:])),
+        ("without the entry's word it says nothing of them",
+         lambda: unasked.returncode == 0 and plain and "drafted the" not in plain
+         or fail(plain[-1500:])),
+        ("review on a title page is warned of and passed over",
+         lambda: "review is for the page that holds the production statement"
+         in wrong.stdout + wrong.stderr or fail((wrong.stdout + wrong.stderr)[-800:])),
+    ]
+
+
 def case_colophon(work):
     """A colophon where contents places one (generate: colophon): in the
     HTML target a page of its own, listed on the contents page, with the
@@ -16910,6 +16993,7 @@ CASES = [
     ("alt text that is a credit, or another image's, in a book", case_alt_shared),
     ("a hand-written page", case_hand_written),
     ("a hand-written page's license links", case_hand_written_license),
+    ("the colophon's review counts", case_review_counts),
     ("several targets", case_targets),
 ]
 

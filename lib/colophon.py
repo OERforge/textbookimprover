@@ -599,6 +599,31 @@ def parts(kind, placed):
                  if next((k for k in order if k in placed), None) == kind)
 
 
+def review_para(found):
+    """The sentence the colophon's entry asks for with review: true: how
+    many of the values the sidecars supply TextbookImprover or a model
+    drafted, kind by kind, and how many of those a person has checked
+    (reviewcounts.counts' found), never who checked them."""
+    import reviewcounts
+    if not found:
+        return para("None of the text added to make this book accessible was drafted by "
+                    "TextbookImprover or a model.")
+    clauses = []
+    for kind, drafter, drafted, checked in found:
+        what, one, many = reviewcounts.KINDS[kind]
+        if checked == drafted:
+            said = "all checked by a person" if drafted > 1 else "checked by a person"
+        elif checked == 0:
+            said = "none yet checked by a person" if drafted > 1 else \
+                "not yet checked by a person"
+        else:
+            said = f"{checked} of them since checked by a person"
+        clauses.append(f"{drafter} drafted {what} {drafted} {one if drafted == 1 else many}, "
+                       f"{said}")
+    return para("Of the text added to make this book accessible, " + "; ".join(clauses)
+                + ".")
+
+
 def draft_para(software):
     """The verso's line for a draft build (convert.py --draft), where the
     production statement, which says so too, is on another page."""
@@ -608,13 +633,16 @@ def draft_para(software):
     return None
 
 
-def production(software, pandoc, moment, latex=False):
+def production(software, pandoc, moment, latex=False, review=None):
     """The production statement, in a div of class oer-colophon, a PDF's with
-    its TeX and faces (latex, FACES in the preamble)."""
+    its TeX and faces (latex, FACES in the preamble), and where review is
+    given (reviewcounts' found, where the entry asks) its counts."""
     out = [made_with(software, pandoc, moment)]
     inputs = from_inputs(software)
     if inputs:
         out.append(inputs)
+    if review is not None:
+        out.append(review_para(review))
     if latex:
         out.append({"t": "Para", "c": [{"t": "RawInline",
                                         "c": ["latex", "\\OERColophonSet"]}]})
@@ -622,15 +650,16 @@ def production(software, pandoc, moment, latex=False):
 
 
 def page(kind, project, software, pandoc, moment, latex=False, placed=(), edition=None,
-         pages=()):
+         pages=(), review=None):
     """A generated page's body, after its heading: a title page's (kind
     title), whose heading is the book's title, a verso's, or a colophon's,
     holding what parts gives it by what else contents places (placed, the
     kinds there); edition is editions.shown's, for the edition the target
     builds, and pages the book's own pages it holds, [(stem, title)]
     (bookcontents.titled_pages), for the rights to list those licensed
-    otherwise. In a div marked English where the book's language is
-    another."""
+    otherwise; review, where the page's entry asks (review: true) and it
+    holds the production statement, reviewcounts' found for its counts.
+    In a div marked English where the book's language is another."""
     holds = parts(kind, placed)
     body = []
     if "title" in holds:
@@ -640,7 +669,7 @@ def page(kind, project, software, pandoc, moment, latex=False, placed=(), editio
         body += ([drafted] if drafted else []) + rights_lines(
             project, licenses.one_line(project.get("title")), edition, pages)
     if "production" in holds:
-        body.append(production(software, pandoc, moment, latex))
+        body.append(production(software, pandoc, moment, latex, review))
     if kind == "title":
         body = [{"t": "Div", "c": [["", [TITLE_CLASS], []], body]}] if body else []
     language = str(project.get("language") or "").strip().lower()

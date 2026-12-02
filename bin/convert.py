@@ -120,6 +120,7 @@ try:
     import htmlrepair
     import languages
     import mathjax
+    import reviewcounts
     import mathstyle
     import notes as notes_lib
     import pagefooter
@@ -6272,18 +6273,12 @@ def noheader(text):
 
 
 # Where each sidecar keeps its value, and its Drafted by and Reviewed
-# columns, by position, since the readers read by position: the report
-# a sidecar's rows are pasted from puts them last.
-REVIEW_COLUMNS = {
-    "image_alt": ((1,), 5, 6),
-    "table_captions": ((1,), 4, 5),
-    "table_headers": ((1,), 8, 9),
-    "bare_links": ((1, 2), 5, 6),
-    "slide_titles": ((1,), 3, 4),
-    "reading_order": ((1,), 5, 6),
-    "languages": languages.REVIEW,
-}
-HEADER_WORDS = {"image", "label", "table", "file", "key", "url", "slide", "source"}
+# columns (lib/reviewcounts.py).
+REVIEW_COLUMNS = reviewcounts.COLUMNS
+HEADER_WORDS = reviewcounts.HEADER_WORDS
+# The part's counts of drafted and checked values, once its run has
+# counted them (reviewcounts.counts), for a colophon that asks.
+REVIEW_COUNTS = []
 
 
 def unreviewed_rows(path, columns):
@@ -8211,6 +8206,7 @@ def colophon_documents(target, pages, work, project, withheld=()):
     for entry in generated_pages(tree):
         if entry.generate not in placed - set(withheld):
             continue
+        review = list(REVIEW_COUNTS) if getattr(entry, "review", False) else None
         _kind, name, title = entry
         doc = {"pandoc-api-version": api,
                "meta": {"title": {"t": "MetaString",
@@ -8218,7 +8214,7 @@ def colophon_documents(target, pages, work, project, withheld=()):
                         "lang": {"t": "MetaString", "c": project["language"]}},
                "blocks": colophon.page(entry.generate, project, *made, placed=placed,
                                        edition=editions.shown(getattr(target, "edition", None)),
-                                       pages=titled_pages(tree, titles))}
+                                       pages=titled_pages(tree, titles), review=review)}
         source = os.path.join(work, f"{target.name}-generated-{name}.json")
         with open(source, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
@@ -9092,7 +9088,9 @@ def write_generated(target, tree, titles, api, base, work, fragments,
         elif entry.generate in colophon.KINDS:
             body = colophon.page(entry.generate, project or {}, *made, placed=placed,
                                  edition=editions.shown(getattr(target, "edition", None)),
-                                 pages=titled_pages(tree, titles))
+                                 pages=titled_pages(tree, titles),
+                                 review=list(REVIEW_COUNTS) if getattr(entry, "review", False)
+                                 else None)
             heading = colophon.heading(entry.generate, project or {}, title)
         else:
             continue
@@ -10252,6 +10250,14 @@ def main():
                          ("reading_order", "reading-order.csv"),
                          ("languages", "languages.csv")):
         check_sidecar(paths[key], f"sidecars.{key}", default, base)
+    # How many of the sidecars' values were drafted, and checked, for a
+    # colophon whose entry asks (review: true), here and in the EPUB's
+    # and the PDF's builds, which read them from the part's work folder.
+    REVIEW_COUNTS[:] = reviewcounts.counts(paths)
+    counted = P(base).work_file(reviewcounts.NAME)
+    os.makedirs(os.path.dirname(counted), exist_ok=True)
+    with projectpaths.open_below(P(base).top(), counted, encoding="utf-8") as fh:
+        json.dump([list(item) for item in REVIEW_COUNTS], fh)
     # What's built, once a deck in another format is saved as PowerPoint
     # into the work folder and the sidecars are UTF-8: a target whose stamp matches
     # its last build's isn't, and a part whose targets are all up to date

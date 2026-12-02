@@ -5056,6 +5056,61 @@ def check_editions():
     ]
 
 
+def check_review_counts():
+    """lib/reviewcounts.py and the colophon's sentence: a sidecar's rows
+    counted by kind and drafter, TI named TextbookImprover, a person's
+    rows and header rows passed over, a drafter's name made one printable
+    line; what the builders read back checked as data, a count more
+    checked than drafted or a kind it doesn't know refused; and the
+    sentence in its forms, one value and many, all, some, and none
+    checked, and none drafted."""
+    import tempfile
+    import colophon
+    import reviewcounts
+
+    def words(block):
+        out = []
+        for node in block["c"]:
+            out.append(node["c"] if node["t"] == "Str" else " ")
+        return "".join(out)
+    with tempfile.TemporaryDirectory() as folder:
+        alt = os.path.join(folder, "image-alt.csv")
+        with open(alt, "w", encoding="utf-8") as fh:
+            fh.write("Image,Alt,Source,Reason,CurrentAlt,Drafted by,Reviewed\n"
+                     "a.png,A.,p,,,ti,X\nb.png,B.,p,,,Model\x1b[31m  9,\n"
+                     "c.png,C.,p,,,,\nd.png,,p,,,TI,\n")
+        found = reviewcounts.counts({"image_alt": alt, "bare_links": None})
+        saved = os.path.join(folder, reviewcounts.NAME)
+        reviewcounts.write(saved, found)
+        back = reviewcounts.read(saved)
+        bad = os.path.join(folder, "bad.json")
+        with open(bad, "w") as fh:
+            fh.write('[["image_alt", "M", 1, 2]]')
+        too_many = reviewcounts.read(bad)
+        with open(bad, "w") as fh:
+            fh.write('[["os.system", "M", 1, 0]]')
+        unknown = reviewcounts.read(bad)
+    return [
+        ("each kind's drafted rows counted by drafter, TI named, a person's and an empty "
+         "value's passed over, a name one printable line",
+         lambda: found == [("image_alt", "TextbookImprover", 1, 1), ("image_alt", "Model [31m 9", 1, 0)]
+         or fail(repr(found))),
+        ("read back as written, and refused where it can't be so",
+         lambda: back == found and too_many is None and unknown is None
+         or fail(repr((back, too_many, unknown)))),
+        ("the sentence: one value, all checked; many, some checked; none checked",
+         lambda: words(colophon.review_para([("table_headers", "TextbookImprover", 1, 1),
+                                     ("image_alt", "M", 4, 2), ("languages", "M", 2, 0)]))
+         == "Of the text added to make this book accessible, TextbookImprover drafted the "
+            "header cells of 1 table, checked by a person; M drafted the descriptions of 4 "
+            "images, 2 of them since checked by a person; M drafted the language of 2 pages, "
+            "none yet checked by a person."
+         or fail(words(colophon.review_para([("image_alt", "M", 4, 2)])))),
+        ("and with none drafted, it says so",
+         lambda: words(colophon.review_para([])).startswith("None of the text added")),
+    ]
+
+
 def check_colophon():
     """lib/colophon.py: the credits from the project's settings, each in
     its place and words (the version after the title, the people by their roles, ORCID and ROR links, a
@@ -19392,6 +19447,7 @@ GROUPS = [
      check_role_tests),
     ("lib/editions.py, a book's editions", check_editions),
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
+    ("lib/reviewcounts.py, the colophon's review counts", check_review_counts),
     ("lib/colophon.py's title page and verso", check_title_page_and_verso),
     ("lib/lineage.py, what a book is adapted from or based on", check_lineage),
     ("lib/lineage.py, whose a work is to adapt, and permission", check_rights),

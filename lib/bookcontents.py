@@ -631,10 +631,12 @@ class Entry(tuple):
     kind, a, b still works everywhere."""
 
     def __new__(cls, record, role=None, generate=None, kind=None, audience=None,
-                own_audience=None):
+                own_audience=None, review=False):
         self = tuple.__new__(cls, record)
         self.role = role
         self.generate = generate
+        # A generated page's entry asking for the review counts.
+        self.review = review
         self.type = kind
         self.number = None
         # Who it's for, as a tuple in AUDIENCES' order, or None for
@@ -762,10 +764,18 @@ def walk_contents(nodes, available, used, problems, depth=0,
                 problems.append(f"page listed more than once: {name}")
                 continue
             used.add(name)
+            review = node.get("review", False)
+            if review not in (True, False):
+                problems.append(f"review on {name} is true or false, not {review!r}")
+                review = False
+            elif review and kind not in ("colophon", "verso"):
+                problems.append(f"review is for the page that holds the production "
+                                f"statement, a colophon or a verso, not {kind}")
+                review = False
             out.append(Entry(("page", name,
                               node.get("title") or GENERATED[kind][1]),
                              role=role, generate=kind, kind=GENERATED[kind][2],
-                             audience=audience, own_audience=own_audience))
+                             audience=audience, own_audience=own_audience, review=review))
             continue
         if "items" in node:
             children = walk_contents(node["items"], available, used,
@@ -823,6 +833,13 @@ def generates(tree, kind):
 def generated_kinds(tree):
     """The kinds of the pages generate: makes in the tree, as a set."""
     return {is_generated(entry) for entry in generated_entries(tree)}
+
+
+def review_asked(tree):
+    """The kinds of the generated pages whose entry asks for the review
+    counts (review: true), as a set."""
+    return {is_generated(entry) for entry in generated_entries(tree)
+            if getattr(entry, "review", False)}
 
 
 def generated_entries(tree):
