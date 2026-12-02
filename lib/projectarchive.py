@@ -859,6 +859,34 @@ def announce(state, inputs_digest, environ=None, day=""):
     environ[RUN_INPUTS] = f"{state} {inputs_digest}" + (f" {day}" if day else "")
 
 
+def announce_by_hand(root, environ=None):
+    """For a tool that builds (build-epub.py, build-pdf.py,
+    build-cartridge.py) run by hand, not started by a run, which sets
+    RUN_INPUTS itself: the identity check made here, and a release
+    announced with its day, so that dated gives its builds the day the
+    version was first packed and the colophon names the release's inputs,
+    as convert.py's run does. Nothing else is announced, and nothing stops
+    here: a tool run by hand doesn't stop for changed inputs. Returns the
+    notes to print: one where the manifest can't be read."""
+    environ = os.environ if environ is None else environ
+    if RUN_INPUTS in environ:
+        return []
+    try:
+        kept = read(root)
+    except (Newer, Problem) as exc:
+        return [f"NOTE: {NAME} at the project's top can't be read as its manifest ({exc}), "
+                "so this build isn't dated by its release."]
+    if kept is None:
+        return []
+    try:
+        now = manifest(root)
+    except oerconfig.ConfigError:
+        return []           # the settings stop the tool once it reads them, saying why
+    if check(kept, now).state == "release":
+        announce("release", now["digests"]["inputs"], environ, day=release_day(kept, now))
+    return []
+
+
 def _said(environ):
     environ = os.environ if environ is None else environ
     said = environ.get(RUN_INPUTS, "").split()

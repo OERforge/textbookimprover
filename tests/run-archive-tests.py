@@ -314,8 +314,9 @@ def case_release_day(work):
     """A release's day, recorded when it's first packed, dates each build
     of that release where project.published isn't set, on a later day
     too: the EPUB's date, the cartridge's publisher's date, and the
-    copyright line's year, in the EPUB and on the HTML verso. A draft of
-    it and a new version are dated by the day they're built."""
+    copyright line's year, in the EPUB and on the HTML verso; so does
+    build-epub.py or build-cartridge.py run by hand. A draft of it and a
+    new version are dated by the day they're built."""
     later = "1768435200"            # 2026-01-15
     folder = book(os.path.join(work, "dated"), PROJECT + (
         "  copyright: {holder: Ann Lee}\n"
@@ -346,11 +347,36 @@ def case_release_day(work):
         return (done, date.group(1) if date else "", rights.group(1) if rights else "",
                 line.group(0) if line else "", dated.group(1) if dated else "")
     released, released_date, released_rights, released_line, released_lms = build()
+
+    def by_hand():
+        """build-epub.py and build-cartridge.py run by hand, on a later day."""
+        out = os.path.join(folder, "output")
+        for found in (os.path.join(out, "epub"), os.path.join(out, "packages")):
+            shutil.rmtree(found, ignore_errors=True)
+        epub = run("build-epub.py", "-d", folder, env=epoch_env(SOURCE_DATE_EPOCH=later))
+        lms = run("build-cartridge.py", "-d", folder, env=epoch_env(SOURCE_DATE_EPOCH=later))
+        found = os.path.join(out, "epub")
+        made = [n for n in (sorted(os.listdir(found)) if os.path.isdir(found) else [])
+                if n.endswith(".epub")]
+        opf, text = "", ""
+        if len(made) == 1:
+            with zipfile.ZipFile(os.path.join(found, made[0])) as z:
+                opf = z.read("EPUB/content.opf").decode("utf-8")
+                text = " ".join(z.read(n).decode("utf-8") for n in z.namelist()
+                                if n.endswith(".xhtml"))
+        date = re.search(r"<dc:date[^>]*>([^<]*)</dc:date>", opf)
+        manifest = os.path.join(out, "packages", "cartridge", "imsmanifest.xml")
+        dated = re.search(r"<lomimscc:dateTime>([^<]*)<", read(manifest)) \
+            if os.path.isfile(manifest) else None
+        return (epub, lms, date.group(1) if date else "", dated.group(1) if dated else "",
+                "Built from the inputs of the release its manifest records" in text)
+    hand_epub, hand_lms, hand_date, hand_dated, hand_named = by_hand()
     drafted, drafted_date, _, drafted_line, drafted_lms = build("--draft")
     with open(os.path.join(folder, "project.yaml"), encoding="utf-8") as fh:
         settings = fh.read()
     write(os.path.join(folder, "project.yaml"), settings.replace('"1.2"', '"1.3"'))
     revised, revised_date, revised_rights, _, revised_lms = build()
+    _, _, unreleased_date, unreleased_dated, unreleased_named = by_hand()
     import yaml
     kept = yaml.safe_load(read(os.path.join(folder, "ti-archive.yaml")))
     return [
@@ -366,6 +392,17 @@ def case_release_day(work):
          and released_line == "Copyright 2025 Ann Lee"
          or fail((released.stderr[-400:], released_date, released_lms, released_rights,
                   released_line))),
+        ("build-epub.py and build-cartridge.py run by hand on a later day date the "
+         "release by its day too, and its production statement names the release's inputs",
+         lambda: hand_epub.returncode == 0 and hand_lms.returncode == 0
+         and hand_date.startswith("2025-11-24") and hand_dated == "2025-11-24" and hand_named
+         or fail((hand_epub.stderr[-400:], hand_lms.stderr[-400:], hand_date, hand_dated,
+                  hand_named))),
+        ("run by hand on a new version, which no manifest records, they date it by the day "
+         "it's built",
+         lambda: unreleased_date.startswith("2026-01-15")
+         and unreleased_dated.startswith("2026-01-15") and not unreleased_named
+         or fail((unreleased_date, unreleased_dated, unreleased_named))),
         ("a draft of it is dated by the day it's built, its copyright line given no year",
          lambda: drafted.returncode == 0 and drafted_date.startswith("2026-01-15")
          and drafted_lms.startswith("2026-01-15") and drafted_line == "Copyright Ann Lee"

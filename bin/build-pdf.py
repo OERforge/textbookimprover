@@ -2760,6 +2760,10 @@ def main():
         # lock it holds, and its temporary folder.
         for note in projectpaths.by_hand(args.dir):
             print(note, file=sys.stderr)
+        # A release's day, as a run would announce it (projectarchive.dated).
+        import projectarchive
+        for note in projectarchive.announce_by_hand(args.dir):
+            print(note, file=sys.stderr)
     projectpaths.set_part(args.part, args.dir)
     projectpaths.build_beside(args.dir, args.beside)
     try:
