@@ -1351,8 +1351,10 @@ def case_page_licenses(work):
 def case_toc_stub(work):
     """pack-project.py --toc-stub: a stub of the outline a build ordered
     pages by, packed in its place, checked by its own hash in the shared
-    record, and replicated as the outline was; refused beside --toc, for
-    another file, and where no build read an outline."""
+    record, and replicated as the outline was, or from the original
+    outline given (unpack-project.py --replicate --toc), checked by its
+    hash; refused beside --toc, for another file, and where no build read
+    an outline."""
     import sandbox
     os.makedirs(work)
     outlined = book(os.path.join(work, "outlined"))
@@ -1425,12 +1427,32 @@ def case_toc_stub(work):
                 env=epoch_env())
     order = read(os.path.join(work, "stub-again", "output", "packages", "cartridge",
                               "imsmanifest.xml")) if again.returncode == 0 else ""
+    given = run("unpack-project.py", "--replicate", archive, "--toc", kept_outside, "-o",
+                "original-again", cwd=work, env=epoch_env())
+    used = os.path.join(work, "original-again", "ti-outline.epub")
+    given_order = read(os.path.join(work, "original-again", "output", "packages", "cartridge",
+                                    "imsmanifest.xml")) if given.returncode == 0 else ""
+    not_it = run("unpack-project.py", "--replicate", archive, "--toc", other, "-o",
+                 "other-again", cwd=work, env=epoch_env())
+    alone = run("unpack-project.py", archive, "--toc", kept_outside, "-o", "alone", cwd=work)
     return results + [
         ("replicated from the stub, the pages in the outline's order, each output the same",
          lambda: again.returncode == 0 and "--toc ti-outline.epub" in again.stdout
          and "Replicated: each of the" in again.stdout
          and order.find("02-markets") < order.find("01-Intro")
          or fail(again.stdout[-1500:] + again.stderr[-800:])),
+        ("given the original outline with --toc, replicated from it, as the record's build "
+         "was, each output the same",
+         lambda: given.returncode == 0 and "in place of the archive's ti-outline.epub" in
+         given.stdout and os.path.isfile(used) and digest(used) == digest(kept_outside)
+         and "Replicated: each of the" in given.stdout
+         and given_order.find("02-markets") < given_order.find("01-Intro")
+         or fail(given.stdout[-1500:] + given.stderr[-800:])),
+        ("another file given with --toc is refused, and --toc without --replicate",
+         lambda: not_it.returncode == 2 and "isn't the outline the build read" in not_it.stderr
+         and not os.path.exists(os.path.join(work, "other-again", "output"))
+         and alone.returncode == 2 and "give it with --replicate" in alone.stderr
+         or fail(not_it.stderr + alone.stderr)),
     ]
 
 

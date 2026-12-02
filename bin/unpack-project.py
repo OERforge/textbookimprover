@@ -45,7 +45,10 @@ command line that change what a build writes and loosen nothing
 (lib/replicate.py), and says how the software differs from what's
 recorded and whether each output the record lists came out the same.
 The archive may be someone else's, so every other option the record
-names is left out, and named; and --no-active-content adds that option
+names is left out, and named; --toc gives the outline the recorded
+build read where the archive holds a stub of it (pack-project.py
+--toc-stub), its SHA-256 checked against the record's; and
+--no-active-content adds that option
 to the build, so that one whose pages, files, or template hold what can
 run in a reader's browser is refused, where the record's own build
 didn't refuse it. It changes nothing a build writes, so the outputs are
@@ -162,10 +165,40 @@ def fetcher(args):
     return fetch
 
 
-def replicate_build(path, label, dest, differences=None, refuse_active=False, fetch=None):
+def original_outline(made_at, made, given):
+    """--toc with --replicate: the outline the recorded build read (given,
+    a PDF or an EPUB), put in place of what the archive holds beside the
+    record, a stub (pack-project.py --toc-stub) or the outline itself,
+    where its SHA-256 is the one the record gives the outline read. A
+    sentence for a note, or (None, why it can't be)."""
+    held = [n for n in archives.OUTLINE_NAMES
+            if os.path.isfile(os.path.join(made_at, n))
+            and not os.path.islink(os.path.join(made_at, n))]
+    if not held:
+        return None, ("the archive holds no outline beside its record, so no build of it "
+                      "ordered pages by one")
+    name = held[0]
+    if os.path.splitext(given)[1].lower() != os.path.splitext(name)[1]:
+        return None, f"it isn't {'an EPUB' if name.endswith('.epub') else 'a PDF'}, as the " \
+            "outline the build read is"
+    if not os.path.isfile(given):
+        return None, "it isn't a file"
+    read = {str(outline["sha256"]) for count, outline, _ in
+            buildrecord.placed_by_options(made).values()
+            if count and isinstance(outline, dict) and outline.get("sha256")}
+    if buildrecord.digest(given) not in read:
+        return None, "it isn't the outline the build read: its SHA-256 isn't the record's"
+    shutil.copyfile(given, os.path.join(made_at, name))
+    return (f"--toc: the outline the build read is used in place of the archive's {name}, "
+            "its SHA-256 the record's"), None
+
+
+def replicate_build(path, label, dest, differences=None, refuse_active=False, fetch=None,
+                    outline=None):
     """--replicate: the archive at path extracted into dest (or a folder
     in the current one, deleted after), built again from its record, and
-    compared with it; of an archive with outputs, each output that
+    compared with it; outline, the original outline the record's build
+    read, in place of the stub the archive holds (original_outline); of an archive with outputs, each output that
     differs left in differences (<archive>-differences in the current
     folder) as the archive holds it and as built again; refuse_active,
     --no-active-content added to the build. The exit status, as the
@@ -201,7 +234,16 @@ def replicate_build(path, label, dest, differences=None, refuse_active=False, fe
                   "(--allow-read), which the archive can't hold, so it can't be replicated. "
                   "Nothing was built.", file=sys.stderr)
             return 2
+        given_note = None
+        if outline:
+            given_note, why = original_outline(made_at, old, outline)
+            if why:
+                print(f"--toc {replicate.printable(outline)}: {why}. Nothing was built.",
+                      file=sys.stderr)
+                return 2
         kept, left, notes = replicate.options(old, made_at)
+        if given_note:
+            notes.append(given_note)
         if refuse_active and "--strip-active-content" in kept:
             # The two options can't be given together, and the record's
             # build took what can run out of the pages and files.
@@ -405,6 +447,10 @@ def main():
     parser.add_argument("--no-sandbox", action="store_true",
                         help="with --fetch: fetch where neither bubblewrap nor Landlock can "
                              "keep the download from the rest of the computer")
+    parser.add_argument("--toc", metavar="OUTLINE", default=None,
+                        help="with --replicate: the outline the recorded build read (a PDF "
+                             "or an EPUB), used in place of the stub the archive holds; its "
+                             "SHA-256 must be the record's")
     parser.add_argument("--no-active-content", action="store_true",
                         help="with --replicate: build it with --no-active-content, refusing "
                              "one whose pages, files, or template hold what can run in a "
@@ -417,6 +463,10 @@ def main():
     if args.no_active_content and not args.replicate:
         print("--no-active-content is for the build --replicate makes; give it with "
               "--replicate.", file=sys.stderr)
+        return 2
+    if args.toc and not args.replicate:
+        print("--toc is the outline --replicate's build reads; give it with --replicate.",
+              file=sys.stderr)
         return 2
     if args.differences and not args.replicate:
         print("--differences is where --replicate leaves the outputs that differ; give it with "
@@ -435,7 +485,8 @@ def main():
         args.store = os.path.abspath(args.store)
     if args.replicate:
         return replicate_build(os.path.abspath(args.archive), label, args.output,
-                               args.differences, args.no_active_content, fetcher(args))
+                               args.differences, args.no_active_content, fetcher(args),
+                               os.path.abspath(args.toc) if args.toc else None)
     if args.check:
         work = projectpaths.mkdtemp(prefix="checking-")
         try:
