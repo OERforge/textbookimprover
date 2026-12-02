@@ -1282,6 +1282,15 @@ def _from_problems(source, what):
         allowed = {"address", "commit", "unpacker"}
         if not str(source.get("address") or "").startswith("https://"):
             problems.append(f"{what} has an address that isn't an https:// one.")
+        else:
+            # The rule a manifest's and project.fetch's addresses keep: in
+            # ASCII, so the name checked is the name git looks up.
+            import projectarchive
+            why = projectarchive.url_problem(source["address"])
+            if why:
+                problems.append(f"{what} has an address that {why}"
+                                + ("; give a name outside ASCII in its xn-- form"
+                                   if not source["address"].isascii() else "") + ".")
         if source.get("commit") is not None and not isinstance(source["commit"], str):
             problems.append(f"{what} has a commit YAML reads as a number: put it in "
                             "quotes, as commit: \"…\".")

@@ -292,6 +292,12 @@ def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), de
     import resource
     import subprocess
     schemes = ("https", "http") if insecure else ("https",)
+    # In ASCII alone: libcurl may convert a name outside it by another
+    # rule (IDNA 2008) than the lookup here (IDNA 2003), and look the
+    # converted name up itself, past the pin.
+    if not url.isascii() or not url.isprintable() or " " in url:
+        raise Refused("its address isn't printable ASCII with no space; give a name outside "
+                      "ASCII in its xn-- form")
     parts = urllib.parse.urlsplit(url)
     if parts.scheme.lower() not in schemes:
         raise Refused(f"it's a {parts.scheme or 'relative'}: address, and git is given "

@@ -4132,7 +4132,25 @@ def check_fetch_settings():
             block["unpacker"] = unpacker
         return oerconfig.from_problems(block, "project.parts.book.from")
     as_number = from_problems(int("1" * 40))
+    outside_ascii = [oerconfig.from_problems({"address": a, "commit": commit},
+                                             "project.parts.book.from")
+                     for a in ("https://bücher.invalid/r.git", "https://faß.invalid/r.git",
+                               "https://xn--bcher-kva.invalid/r.git",
+                               "https://who:pw@example.org/r.git")]
+    import fetchnet
+    try:
+        fetchnet.git_get("https://bücher.invalid/r.git", commit, "", store, None, 1)
+        git_refused = ""
+    except fetchnet.Refused as error:
+        git_refused = str(error)
     return [
+        ("a part's from address held to a manifest's rule: a host outside ASCII refused, "
+         "named in its xn-- form taken; git refusing one before it's looked up",
+         lambda: all("printable ASCII" in " ".join(p) and "xn--" in " ".join(p)
+                     for p in outside_ascii[:2])
+         and outside_ascii[2] == [] and "name or a password" in " ".join(outside_ascii[3])
+         and "printable ASCII" in git_refused
+         or fail(repr((outside_ascii, git_refused)))),
         ("a file, a folder at a base address, an archive's, and a repository's entry read, "
          "folders and within ending in /",
          lambda: good_problems == []

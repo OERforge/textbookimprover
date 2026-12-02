@@ -660,8 +660,9 @@ keys:
       (upstream/book.zip) or as a block with file, unpacker (cartridge,
       cnx, epub, jekyll, site, or archive), and options, the unpacker's
       options that change what it writes, or as a block with the address
-      and commit of a Git repository (its full hash, quoted) and
-      unpacker (cnx or jekyll), which fetch-project.py fetches into
+      and commit of a Git repository (its full hash, quoted; the
+      address an https one in ASCII, a host's name outside it in its
+      xn-- form) and unpacker (cnx or jekyll), which fetch-project.py fetches into
       output/work/fetched/<part>/ and a run unpacks from there; and a
       license, when the part's isn't the book's. A part's name is a lowercase letter, then
       lowercase letters, digits, - and _. In a project with a folder for
