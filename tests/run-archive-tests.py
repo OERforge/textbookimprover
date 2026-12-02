@@ -2581,6 +2581,22 @@ def case_import(work):
           "href=\"styles/bad.css\">\n")
     write(os.path.join(src, "styles", "bad.css"), "a { background: url(../ch3.md); }\n")
     write(os.path.join(src, "eqs.tex"), "\\section{Equations}\n")
+    # Raw LaTeX, which a PDF's build runs: two forms that read a file, a
+    # block that doesn't, a formula that reads one, front matter's; and a
+    # page whose files hold scripts.
+    write(os.path.join(src, "verb.md"), "# V\n\n```{=latex}\n\\VerbatimInput{dummy.txt}\n```\n")
+    write(os.path.join(src, "csn.md"), "# C\n\n```{=latex}\n\\csname input\\endcsname{dummy}\n"
+          "```\n")
+    write(os.path.join(src, "plainlatex.md"), "# P\n\nText.\n\n```{=latex}\n\\newpage\n```\n")
+    write(os.path.join(src, "formula.md"), "# F\n\nSee $\\input{dummy}$.\n")
+    write(os.path.join(src, "header.md"), "---\nheader-includes: |\n  ```{=latex}\n"
+          "  \\setlength{\\parskip}{0pt}\n  ```\n---\n# H\n\nText.\n")
+    write(os.path.join(src, "activepage.md"), "# A\n\n![s](media/s.svg)\n\nSee "
+          "[info](extra/info.html).\n")
+    write(os.path.join(src, "media", "s.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" "
+          "width=\"2\" height=\"2\"><script>console.log(\"success\")</script></svg>\n")
+    write(os.path.join(src, "extra", "info.html"), "<html><body><p>Info</p><script>"
+          "console.log(\"success\")</script></body></html>\n")
     for name in ("a", "b", "c", "bg"):
         with open(_made(os.path.join(src, "media", name + ".png")), "wb") as fh:
             fh.write(png + name.encode())
@@ -2725,6 +2741,22 @@ def case_import(work):
     os.symlink(os.path.join(work, "other-real"), os.path.join(linked_other, "src", "book"))
     from_link_target = mine("from-link")
     from_link = imp(linked_other, "-d", from_link_target, "--prefix", "econ", "--pages", "ch1")
+    # Raw LaTeX, and the files copied with the pages.
+    vetting = {}
+    for name, arguments in (
+            ("verb", ["--pages", "verb", "--keep-raw-latex"]),
+            ("csn", ["--pages", "csn", "--keep-raw-latex"]),
+            ("plain", ["--pages", "plainlatex"]),
+            ("plain-kept", ["--pages", "plainlatex", "--keep-raw-latex"]),
+            ("formula", ["--pages", "formula", "--keep-raw-latex"]),
+            ("header", ["--pages", "header"]),
+            ("active-refused", ["--pages", "activepage", "--no-active-content"]),
+            ("active", ["--pages", "activepage"])):
+        target = mine("vetting-" + name)
+        done_now = imp(archive, "-d", target, "--prefix", "econ", *arguments)
+        report_path = os.path.join(target, "output", "reports", "book", "import-pages.csv")
+        vetting[name] = (done_now, read(report_path) if os.path.isfile(report_path) else "",
+                         files(target) == before)
     # The limits: Pandoc given the import's memory limit (a stand-in on the
     # path that says it), and a limit that doesn't read refused.
     standin = os.path.join(work, "standin")
@@ -2738,6 +2770,32 @@ def case_import(work):
     bad_limit = imp(archive, "-d", mine("bad-limit"), "--prefix", "econ", "--pages", "ch1",
                     "--max-memory", "lots")
     return [
+        ("raw LaTeX refused, two forms that read a file even with --keep-raw-latex, a "
+         "formula that reads one, front matter's by default; a block that reads nothing "
+         "kept with it and reported",
+         lambda: all(vetting[n][0].returncode == 1 and vetting[n][2]
+                     for n in ("verb", "csn", "plain", "formula", "header"))
+         and "reads a file or builds a command" in vetting["verb"][0].stderr
+         and "reads a file or builds a command" in vetting["csn"][0].stderr
+         and "holds raw LaTeX (1)" in vetting["plain"][0].stderr
+         and "--keep-raw-latex" in vetting["plain"][0].stderr
+         and "a formula of it" in vetting["formula"][0].stderr
+         and "holds raw LaTeX" in vetting["header"][0].stderr
+         and vetting["plain-kept"][0].returncode == 0
+         and "raw LaTeX kept,\\newpage" in vetting["plain-kept"][1]
+         or fail({n: v[0].stderr[-300:] for n, v in vetting.items()})),
+        ("the files copied with the pages checked: an SVG's and an HTML file's scripts "
+         "refused with --no-active-content, nothing written, and otherwise named and reported",
+         lambda: vetting["active-refused"][0].returncode == 1 and vetting["active-refused"][2]
+         and "media/s.svg" in vetting["active-refused"][0].stderr
+         and "extra/info.html" in vetting["active-refused"][0].stderr
+         and vetting["active"][0].returncode == 0
+         and "media/s.svg holds what can run" in vetting["active"][0].stdout
+         and "extra/info.html holds what can run" in vetting["active"][0].stdout
+         and "media/s.svg,active content" in vetting["active"][1]
+         and "extra/info.html,active content" in vetting["active"][1]
+         or fail((vetting["active-refused"][0].stderr[-600:], vetting["active"][0].stdout[-600:],
+                  vetting["active"][1][-600:]))),
         ("Pandoc reads the pages under the import's limits, a limit that doesn't read "
          "refusing it",
          lambda: limited.returncode == 1 and "data limit 921600" in limited.stderr

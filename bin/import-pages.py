@@ -39,8 +39,13 @@ under the limits convert.py gives them (--max-memory, --max-time,
 --max-file-size, --max-processes), which this program takes for itself
 too. A Word page's zip is held to a bag's limits before Pandoc reads it,
 and the import to 4 GB in all.
---no-active-content refuses a page holding what can run in a reader's
-browser, which is otherwise imported and named.
+--no-active-content refuses a page, or a file copied with the pages (an
+SVG, a PDF, a file served as a page, as a build checks a target's files),
+holding what can run in a reader's browser, which is otherwise imported
+and named. A page holding raw LaTeX, which a PDF's build runs and which
+could read your own files there, is refused unless --keep-raw-latex
+keeps it, each block reported; raw LaTeX or a formula that reads a file
+or builds a command is refused either way.
 
 A book under a NoDerivatives license, or pages its licenses: entries put
 under one, come in only where it's the holder's own work: where its
@@ -170,7 +175,11 @@ def main():
                         help="how many more processes and threads than you have now its "
                              "programs may start (0 for no limit); by default 2048")
     parser.add_argument("--no-active-content", action="store_true",
-                        help="refuse a page holding what can run in a reader's browser")
+                        help="refuse a page, or a file copied with the pages, holding what "
+                             "can run in a reader's browser")
+    parser.add_argument("--keep-raw-latex", action="store_true",
+                        help="import a page holding raw LaTeX, which is otherwise refused, "
+                             "each block reported; one that reads a file is still refused")
     parser.add_argument("--relicense", metavar="LICENSE",
                         help="the license the imported pages take in this book, its SPDX "
                              "identifier (CC-BY-4.0); with --holder or --permission")
@@ -303,7 +312,8 @@ def main():
         try:
             made = importpages.plan(source, top, args.from_part, args.part, chosen,
                                     args.prefix, no_active=args.no_active_content,
-                                    relicense=relicense, permission=statement)
+                                    relicense=relicense, permission=statement,
+                                    keep_latex=args.keep_raw_latex)
         except importpages.Stop as error:
             said = str(error)
             print(said + ("" if said.endswith((".", ")")) else ".") + " Nothing was imported.",

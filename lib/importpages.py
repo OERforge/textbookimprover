@@ -117,9 +117,18 @@ REPORT_COLUMNS = ("page", "what", "before", "after", "note")
 PROPOSAL = "project-imported.yaml"
 SCHEME = re.compile(r"^[a-zA-Z][\w+.-]*:")
 # Raw LaTeX that reads a file: never rewritten, so the page is refused.
-LATEX_READS = re.compile(r"\\(?:input|include|includegraphics|includepdf|lstinputlisting|"
-                         r"verbatiminput|import|subimport|InputIfFileExists|addbibresource|"
-                         r"bibliography)\b")
+# Raw LaTeX is refused unless --keep-raw-latex keeps it (page_problems):
+# TeX can build a command's name as it runs, so no list of what reads a
+# file is whole. This list refuses a page even then, and a formula that
+# holds one of these, which a PDF's LaTeX runs as it runs raw LaTeX.
+LATEX_READS = re.compile(r"\\(?:input|include|includegraphics|includepdf|includesvg|"
+                         r"includestandalone|includeonly|lstinputlisting|verbatiminput|"
+                         r"VerbatimInput|BVerbatimInput|LVerbatimInput|inputminted|import|"
+                         r"subimport|InputIfFileExists|IfFileExists|addbibresource|bibliography|"
+                         r"usepackage|RequirePackage|documentclass|LoadClass|openin|read|"
+                         r"readline|directlua|luaexec|luadirect|csname|catcode|scantokens|"
+                         r"everyeof|immediate|write|openout|special|pdffiledump|pdfobj|"
+                         r"filedump|pdfextension|pdfvariable)\b")
 # Front matter that names a file a run or Pandoc reads.
 FILE_KEYS = ("bibliography", "csl", "css", "cover-image", "epub-cover-image",
              "include-in-header", "include-before-body", "include-after-body",
@@ -524,15 +533,45 @@ def page_refs(doc, docx=False):
     return found
 
 
-def page_problems(doc):
-    """What in a page's JSON the import can't rewrite: raw LaTeX that
-    reads a file, front matter that names one."""
+def raw_latex_blocks(doc):
+    """Each raw LaTeX block or inline in a page's JSON, its front matter's
+    (header-includes) among them, as text, in order."""
     found = []
 
     def walk(node):
         if isinstance(node, dict):
-            if raw_latex(node) and LATEX_READS.search(str(node["c"][1])):
-                found.append("its raw LaTeX reads a file, which the import doesn't rewrite")
+            if raw_latex(node):
+                found.append(str(node["c"][1]))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(doc.get("blocks"))
+    walk(doc.get("meta"))
+    return found
+
+
+def page_problems(doc, keep_latex=False):
+    """What in a page's JSON the import refuses: raw LaTeX, which a PDF's
+    build runs and which may read the importer's own files, unless
+    keep_latex (--keep-raw-latex), and even then raw LaTeX or a formula
+    that holds a command LATEX_READS names; front matter that names a
+    file."""
+    found = []
+    blocks = raw_latex_blocks(doc)
+    if blocks and not keep_latex:
+        found.append(f"it holds raw LaTeX ({len(blocks)}), which a PDF's build runs and which "
+                     "can read your own files; --keep-raw-latex keeps it, each reported")
+    if any(LATEX_READS.search(b) for b in blocks):
+        found.append("its raw LaTeX reads a file or builds a command, which the import "
+                     "doesn't take")
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("t") == "Math" and LATEX_READS.search(str(node["c"][1])):
+                found.append("a formula of it reads a file or builds a command, which a PDF's "
+                             "LaTeX would run")
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -883,7 +922,7 @@ class _Context:
 
 
 def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=False,
-         relicense="", permission=""):
+         relicense="", permission="", keep_latex=False):
     """The import of chosen (stems of source's part source_part) into
     dest_part of the project at dest_top, prefixed, as a Plan. relicense
     and permission are --relicense and --holder or --permission as
@@ -928,10 +967,11 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
             except Stop as error:
                 out.refused.append((rel, str(error)))
                 continue
-            problems = page_problems(before)
+            problems = page_problems(before, keep_latex)
             if problems:
                 out.refused.append((rel, "; ".join(problems)))
                 continue
+            kept_latex = raw_latex_blocks(before)
             dest_rel = ctx.page_dest(rel)
             found, changes, removes = [], {}, set()
             for value, link in page_refs(before, docx=ext == ".docx"):
@@ -983,6 +1023,9 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
                                  "a link to a page not imported"))
             for what, count, example in rows:
                 out.rows.append((rel, "active content", what, str(count), example))
+            for block in kept_latex:
+                out.rows.append((rel, "raw LaTeX kept", " ".join(block.split())[:200], "",
+                                 "--keep-raw-latex"))
     # The files the pages name, and the files those name, until none is new.
     queue = list(ctx.files)
     done = set()
@@ -996,10 +1039,20 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
         except Refused as error:
             out.refused.append((real, str(error)))
             continue
+        found = file_findings(real, data)
+        if found:
+            out.active[real] = found
+            if no_active:
+                out.refused.append((real, "it holds what can run in a reader's browser "
+                                    "(--no-active-content): " + ", ".join(
+                                        f"{what} ({count})" for what, count, _ in found[:3])))
+                continue
         _hold(out, data)
         out.files[f"{dest_sources}/{ctx.file_dest(real)}"] = data
         out.copied.append(real)
         out.rows.append((ctx.files.get(real, ""), "file copied", real, ctx.file_dest(real), ""))
+        for what, count, example in found:
+            out.rows.append((real, "active content", what, str(count), example))
         if real.lower().endswith(REFERRERS):
             text = data.decode("utf-8", "replace")
             for value, link in markup_refs(text):
@@ -1107,6 +1160,28 @@ def rights(out, source, dest_project, chosen, pages, relicense="", permission=""
             + lineage.rights_summary("the entry", entry).split(": ", 1)[1] + "; "
             + lineage.rights_summary("this book", dest_project) + "). " + SAY_HOW
             + " " + NOT_ADVICE).rstrip(".")))
+
+
+def file_findings(real, data):
+    """[(what, count, example)]: what can run in a reader's browser in a
+    file copied with the pages, as a build checks a target's files
+    (activecontent.check: SVG, PDF, a file served as a page, an Office
+    file), read from a copy of its bytes under its own name."""
+    name = posixpath.basename(real)
+    work = projectpaths.mkdtemp(prefix="import-file-")
+    try:
+        path = os.path.join(work, name)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        if not activecontent.checked(name, path):
+            return []
+        found = activecontent.check(path)
+    except Exception as error:  # noqa: BLE001 -- said, never a traceback
+        found = [("", f"not read ({type(error).__name__})", 1, "")]
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return [((f"{inside}: " if inside else "") + what, count, example)
+            for inside, what, count, example in found]
 
 
 def active_rows(doc):
