@@ -39,6 +39,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -99,10 +100,20 @@ def trip(source, work):
     language = None
     if os.path.isfile(given.project_file()):
         import yaml
-        with open(given.project_file(), encoding="utf-8") as fh:
-            language = ((yaml.safe_load(fh) or {}).get("project") or {}).get("language")
+        import oerconfig
+        # Settings that can't be read leave the language out: the run
+        # says what's wrong with them.
+        try:
+            with open(given.project_file(), encoding="utf-8") as fh:
+                language = ((oerconfig.safe_load(fh) or {}).get("project") or {}).get("language")
+        except (OSError, yaml.YAMLError, AttributeError):
+            language = None
+    # Written as a JSON string, which YAML reads as the same string, so a
+    # language holding a line break or a colon can't add settings of its
+    # own; one that isn't text is left to the first run to name.
     settings = ("project:\n  identifier: org.example.round-trip\n  title: Round trip\n"
-                "  kind: slides\n" + ("  language: %s\n" % language if language else ""))
+                "  kind: slides\n" + ("  language: %s\n" % json.dumps(language)
+                                      if isinstance(language, str) and language else ""))
     if os.path.isfile(given.project_file()):
         shutil.copy2(given.project_file(), there.project_file())
     with open(there.config_file(), "w", encoding="utf-8") as fh:

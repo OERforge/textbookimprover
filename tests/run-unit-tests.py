@@ -6907,6 +6907,78 @@ def own_paths(source, folders=BOOK_FOLDERS):
     return found
 
 
+def check_util_dates():
+    """The scripts in util/ that read a project's settings read a date
+    that isn't a real day as its text, as every other reader does
+    (oerconfig.safe_load), rather than stopping with a traceback."""
+    work = scratch("util-dates-")
+
+    def write(folder, files):
+        os.makedirs(folder, exist_ok=True)
+        for name, text in files.items():
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+    def run(tool, folder, *options):
+        return subprocess.run([sys.executable, os.path.join(ROOT, "util", tool), "-d", folder,
+                               *options], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+    dated = "project:\n  identifier: org.example.dated\n  title: Dated\n  subtitle: 2026-02-30\n"
+    # A book in one folder, moved into src/.
+    flat = os.path.join(work, "flat")
+    write(flat, {"project.yaml": dated, "intro.md": "# Intro\n",
+                 "conversion.yaml": ("# The book's settings.\n\ndefaults:\n"
+                                     "  # Where the decisions are kept.\n  sidecars:\n"
+                                     "    image_alt: image-alt.csv\ntargets:\n  html:\n"
+                                     "    format: html\n")})
+    moved = run("move-to-src.py", flat)
+    with open(os.path.join(flat, "project.yaml"), encoding="utf-8") as fh:
+        kept = fh.read()
+    with open(os.path.join(flat, "conversion.yaml"), encoding="utf-8") as fh:
+        emptied = fh.read()
+    # A v0.1 imsmanifest.yaml with such a date; one that isn't YAML; one
+    # that's a list.
+    legacy = os.path.join(work, "legacy")
+    write(legacy, {"imsmanifest.yaml": "title: Dated\nsubtitle: 2026-02-30\n"})
+    migrated = run("migrate-config.py", legacy)
+    broken = os.path.join(work, "broken")
+    write(broken, {"imsmanifest.yaml": "title: [Dated\n"})
+    unread = run("migrate-config.py", broken)
+    listed = os.path.join(work, "listed")
+    write(listed, {"imsmanifest.yaml": "- title\n"})
+    a_list = run("migrate-config.py", listed)
+    # A project whose parts swap-in-pptx.py asks where each came from.
+    parted = os.path.join(work, "parted")
+    write(parted, {"project.yaml": dated + "  parts:\n    decks:\n      kind: slides\n"
+                                           "      from: decks.zip\n"})
+    swap = load(os.path.join(ROOT, "util", "swap-in-pptx.py"), "swap_in_pptx")
+    return [
+        ("move-to-src.py moves a book whose project.yaml has 2026-02-30 as its subtitle, "
+         "leaving the line as it was",
+         lambda: moved.returncode == 0 and "Traceback" not in moved.stderr
+         and os.path.isfile(os.path.join(flat, "src", "book", "intro.md"))
+         and "  subtitle: 2026-02-30\n" in kept
+         or fail(moved.stdout[-300:] + moved.stderr[-600:])),
+        ("and takes out defaults with sidecars, all it held, rather than leaving it to read "
+         "back as null and stopping",
+         lambda: emptied == "# The book's settings.\n\ntargets:\n  html:\n    format: html\n"
+         or fail(repr(emptied))),
+        ("migrate-config.py splits an imsmanifest.yaml with such a date",
+         lambda: migrated.returncode == 0 and "Traceback" not in migrated.stderr
+         and os.path.isfile(os.path.join(legacy, "project.yaml"))
+         or fail(migrated.stdout[-300:] + migrated.stderr[-600:])),
+        ("and stops on one that isn't YAML, or isn't a mapping, naming it, writing nothing",
+         lambda: unread.returncode != 0 and "isn't valid YAML, so nothing was migrated"
+         in unread.stderr and "Traceback" not in unread.stderr
+         and a_list.returncode != 0 and "doesn't hold a mapping" in a_list.stderr
+         and sorted(os.listdir(broken)) == ["imsmanifest.yaml"]
+         and sorted(os.listdir(listed)) == ["imsmanifest.yaml"]
+         or fail(unread.stderr[-400:] + a_list.stderr[-400:])),
+        ("swap-in-pptx.py reads where each part came from in such a project.yaml",
+         lambda: swap.from_parts(parted) == ["decks.zip"] or fail(swap.from_parts(parted))),
+    ]
+
+
 def check_project_paths():
     paths = load(os.path.join(ROOT, "lib", "projectpaths.py"), "projectpaths")
     here = paths.Project(".")
@@ -19080,6 +19152,7 @@ GROUPS = [
     ("lib/outlinestub.py, a stub of the outline a build read; an output that differs only in "
      "its colophon", check_outline_stub),
     ("util/move-to-src.py, on each layout today's books use", check_move_to_src),
+    ("util/'s scripts, on settings with a date that isn't a real day", check_util_dates),
     ("lib/projectpaths.py, where a project's files are", check_project_paths),
     ("a report's rows", check_report_rows),
     ("cells a spreadsheet would take for formulas, written and read", check_formula_cells),

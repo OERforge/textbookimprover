@@ -104,9 +104,10 @@ def from_parts(root):
     """Each part's from, as project.yaml writes it, or [] where it can't
     be read: a run says what's wrong with the settings."""
     import yaml
+    import oerconfig
     try:
         with open(projectpaths.of(root).project_file(), encoding="utf-8") as fh:
-            parts = (yaml.safe_load(fh) or {})["project"]["parts"]
+            parts = (oerconfig.safe_load(fh) or {})["project"]["parts"]
         return [str(value["from"]) for value in parts.values()
                 if isinstance(value, dict) and value.get("from")]
     except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError):

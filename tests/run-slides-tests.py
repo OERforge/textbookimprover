@@ -5168,6 +5168,20 @@ def case_round_trip(work):
         and "slide 5 (A Table), content:" in tool.stdout \
         and os.path.isfile(place(place(work, "kept", "trip"), "decks", "Reader.pptx")), \
         (tool.stdout + tool.stderr)[-600:]
+    # A folder whose settings hold a date that isn't a real day, in a
+    # setting that takes text: the trip is made, with no traceback.
+    dated = place(work, "dated-decks")
+    os.makedirs(dated)
+    shutil.copy(place(folder, "Cut.pptx"), dated)
+    with open(place(dated, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.dated\n  title: Dated\n"
+                 "  subtitle: 2026-02-30\n  language: en\n")
+    dated_trip = subprocess.run(["python3", os.path.join(ROOT, "util", "round-trip-decks.py"),
+                                 dated], capture_output=True, text=True)
+    yield "and makes the trip of a folder whose settings hold 2026-02-30 as a subtitle", \
+        dated_trip.returncode == 0 and "Cut.pptx: the same" in dated_trip.stdout \
+        and "Traceback" not in dated_trip.stderr, \
+        (dated_trip.stdout + dated_trip.stderr)[-600:]
     # A folder whose sidecar Excel's plain "CSV" saved, in Windows-1252.
     ansi = place(work, "ansi-decks")
     os.makedirs(ansi)

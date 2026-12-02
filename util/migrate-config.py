@@ -150,8 +150,13 @@ def main():
     if not os.path.isfile(legacy_path):
         sys.exit(f"No {LEGACY_NAME} in {args.dir}. Nothing to migrate.")
 
-    with open(legacy_path, encoding="utf-8") as handle:
-        legacy = yaml.safe_load(handle) or {}
+    try:
+        with open(legacy_path, encoding="utf-8") as handle:
+            legacy = oc.safe_load(handle) or {}
+    except yaml.YAMLError as exc:
+        sys.exit(f"{legacy_path} isn't valid YAML, so nothing was migrated:\n  {exc}")
+    if not isinstance(legacy, dict):
+        sys.exit(f"{legacy_path} doesn't hold a mapping, so nothing was migrated.")
 
     if set(legacy) & {"defaults", "targets"}:
         sys.exit(f"{legacy_path} already uses the new shape. Nothing to do.")

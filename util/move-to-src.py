@@ -322,7 +322,16 @@ def remove_key(text, path):
     if start > 0 and not lines[start - 1].strip() and end < len(lines) \
             and not lines[end].strip():
         start -= 1
-    return "\n".join(lines[:start] + lines[end:])
+    lines = lines[:start] + lines[end:]
+    # A block left with nothing in it goes too, as delete_path takes it out
+    # of the data: kept, its key would read back as null, not as nothing.
+    parent = _find_key(lines, path[:-1]) if len(path) > 1 else None
+    if parent is not None and re.match(r"^ *[^:#]+:\s*(#.*)?$", lines[parent]):
+        after = next((line for line in lines[parent + 1:]
+                      if line.strip() and not line.lstrip().startswith("#")), None)
+        if after is None or _indent(after) <= _indent(lines[parent]):
+            return remove_key("\n".join(lines), path[:-1])
+    return "\n".join(lines)
 
 
 def replace_value(text, path, value):
@@ -1095,7 +1104,7 @@ class Move:
             path = os.path.join(root, name)
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
-            data = yaml.safe_load(text) or {}
+            data = oerconfig.safe_load(text) or {}
             changes = []
             for section in ("sidecars", "reports"):
                 if raw_block(document, ["defaults", section]) is not None:
@@ -1144,7 +1153,7 @@ class Move:
                                f"{'.'.join(change[1])}, so nothing was moved. Take it out "
                                "by hand and run this again.")
                 text = edited
-            if (yaml.safe_load(text) or {}) != data:
+            if (oerconfig.safe_load(text) or {}) != data:
                 raise Stop(f"{name} couldn't be edited cleanly, so nothing was moved. Take "
                            "out " + ", ".join(".".join(c[1]) for c in changes)
                            + " by hand and run this again.")
@@ -1169,7 +1178,7 @@ class Move:
             if os.path.isfile(path):
                 with open(path, encoding="utf-8") as fh:
                     text = fh.read()
-        data = yaml.safe_load(text) or {}
+        data = oerconfig.safe_load(text) or {}
         block = data.get("project") if isinstance(data, dict) else None
         if isinstance(block, dict) and block.get("parts"):
             return
@@ -1204,7 +1213,7 @@ class Move:
             edited += "\n"
         expected = dict(data) if isinstance(data, dict) else {}
         expected["project"] = dict(block or {}, parts={p: {"kind": k} for p, k in kinds.items()})
-        if (yaml.safe_load(edited) or {}) != expected:
+        if (oerconfig.safe_load(edited) or {}) != expected:
             raise Stop(f"{name} couldn't be edited cleanly to name the parts, so nothing was "
                        "moved. Add them by hand and run this again:\n\nproject:\n  parts:\n"
                        + "".join(f"    {p}:\n      kind: {k}\n" for p, k in kinds.items()))
