@@ -403,6 +403,16 @@ def _flat(value, prefix=""):
     return out
 
 
+def _settings_keys(data):
+    """A settings file's values by dotted name, as the file is read: a
+    project or defaults block that holds nothing is no block
+    (oerconfig.HOLLOW_BLOCKS), where a target's empty block still names
+    the target. A file that holds no settings, empty or holding only
+    such blocks, gives none."""
+    data = oerconfig.without_hollow(data)
+    return _flat(data) if data not in (None, {}) else collections.OrderedDict()
+
+
 def _yaml_value(value):
     if isinstance(value, (dict, list)):
         import yaml
@@ -426,7 +436,7 @@ def _settings_changes(entry, a, b, ea, eb):
     old, new = load(a, ea), load(b, eb)
     if old is None or new is None:
         return None
-    before, after = _flat(old), _flat(new)
+    before, after = _settings_keys(old), _settings_keys(new)
     out = []
     base = dict(path=entry["path"], role=entry["role"], part=entry.get("part", ""))
     for key in list(before) + [k for k in after if k not in before]:

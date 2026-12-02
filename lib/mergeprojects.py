@@ -97,6 +97,7 @@ import shutil
 import stat
 
 import compareprojects
+import oerconfig
 import projectarchive
 import sidecars
 import yamlsplice
@@ -343,8 +344,11 @@ def _merge_settings(path, entry, o, t, z, old):
     base = z
     if not all(isinstance(v, dict) for v in (o, t) + ((z,) if base is not None else ())):
         return None
-    lo, lt = _leaves(o), _leaves(t)
-    lz = _leaves(z) if base is not None else {}
+    # A project or defaults block that holds nothing is no block, as the
+    # settings are read, so it doesn't stand against the keys another side
+    # has in it.
+    lo, lt = _leaves(oerconfig.without_hollow(o)), _leaves(oerconfig.without_hollow(t))
+    lz = _leaves(oerconfig.without_hollow(z)) if base is not None else {}
     every = list(lo) + [k for k in lt if k not in lo] + [k for k in lz if k not in lo
                                                          and k not in lt]
     # A path that's a value on one side and a block on another can't be

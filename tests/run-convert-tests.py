@@ -4010,6 +4010,14 @@ def case_new_version_and_adaptation(work):
           "version: '2.0'}\n", base=other)
     flow = run("--new-version", base=other)
     flow_settings = yaml.safe_load(read("project-revised.yaml", base=other) or "{}")
+    # A packaging.yaml of the package's version and date alone: its
+    # proposal holds nothing, defaults: and all, and says so.
+    write("project.yaml", "project:\n  identifier: org.example.bare\n  title: Bare\n"
+          "  version: '1.0'\n", base=other)
+    write("packaging.yaml", "defaults:   # every package\n  version: \"1.0\"\n"
+          "  modified: 2026-11-01\n", base=other)
+    bare = run("--new-version", base=other)
+    bare_packaging = read("packaging-revised.yaml", base=other)
     return [
         ("the stop names --new-version, with the version it would make, --new-adapter, and "
          "--new-author",
@@ -4111,6 +4119,12 @@ def case_new_version_and_adaptation(work):
          and share_alike[0].returncode == 0
          and "WARNING: based_on: Original is under CC-BY-SA-4.0" in share_alike[1]
          or fail(no_derivatives[1][-800:] + share_alike[1][-1500:])),
+        ("a packaging.yaml of the version and date alone proposed as a file of no settings, "
+         "no empty defaults: left, and the message saying it can be deleted instead",
+         lambda: bare[0].returncode == 0 and os.path.exists(os.path.join(
+             other, "packaging-revised.yaml")) and bare_packaging == ""
+         and "packaging-revised.yaml holds no settings, so you can delete packaging.yaml "
+         "instead of replacing it." in bare[1] or fail(bare[1][-1500:] + repr(bare_packaging))),
         ("a block in flow style written afresh with the version raised, saying its "
          "comments weren't kept",
          lambda: flow[0].returncode == 0 and "couldn't be kept" in flow[1]

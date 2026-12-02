@@ -86,6 +86,23 @@ except ImportError:
 # boolean YAML makes of an unquoted "no", not to adjudicate rare tags.
 LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$")
 
+# The top-level blocks a settings file's reader takes as the block or
+# nothing (ConfigFile.project and .defaults), so that one with nothing in
+# it is no block. A target's or a package's block is unlike them: there
+# an empty block still names the target.
+HOLLOW_BLOCKS = ("project", "defaults")
+
+
+def without_hollow(data):
+    """A settings file's top as it's read: data with a block of
+    HOLLOW_BLOCKS that holds nothing (an empty value or mapping) left out.
+    Anything that isn't a mapping is returned as it is."""
+    if not isinstance(data, dict):
+        return data
+    return {k: v for k, v in data.items()
+            if not (k in HOLLOW_BLOCKS and (v is None or v == {}))}
+
+
 TRUE_WORDS = {"true", "yes", "on", "1"}
 FALSE_WORDS = {"false", "no", "off", "0"}
 
@@ -341,6 +358,7 @@ class Document:
         self.data = data or {}
         self.source = source
 
+    # project and defaults are read as the block or nothing (HOLLOW_BLOCKS).
     @property
     def project(self):
         return self.data.get("project") or {}

@@ -16,6 +16,13 @@ A change is (path, value), path a tuple of keys from the top
 added after the first of its "after" keys the mapping has, or after the
 mapping's last key.
 
+A top-level block the reader takes as the block or nothing
+(oerconfig.HOLLOW_BLOCKS: project and defaults) is taken out with its
+last key, lines and all, rather than left holding nothing; and a key
+added to such a block written with nothing in it (defaults: alone) goes
+under it. A target's block is left as it is when emptied, since an empty
+one still names the target.
+
 Copyright 2026 Robert Szarka
 License: MIT (see LICENSE)
 """
@@ -152,6 +159,21 @@ def edit(text, changes, after=None):
         if root is None:
             raise Unspliced("the file is empty")
         mapping = _find(root, path[:-1])
+        hollow = len(path) == 2 and path[0] in oerconfig.HOLLOW_BLOCKS \
+            and isinstance(root, yaml.MappingNode) and not root.flow_style
+        if hollow and isinstance(mapping, yaml.ScalarNode) \
+                and mapping.tag == "tag:yaml.org,2002:null" and mapping.value == "":
+            # A block written with nothing in it: a key added goes under its
+            # line, which keeps any comment on it.
+            if value is DELETE:
+                continue
+            key = next(k for k, v in root.value if v is mapping)
+            at = _line_end(text, key.end_mark.index)
+            lines = _lines(path[-1], value, key.start_mark.column + 2, newline)
+            if at == len(text) and not text.endswith("\n"):
+                lines = newline + lines
+            text = text[:at] + lines + text[at:]
+            continue
         if mapping is None and value is not DELETE and len(path) == 2 \
                 and isinstance(root, yaml.MappingNode) and not root.flow_style \
                 and _find(root, path[:1]) is None:
@@ -176,6 +198,10 @@ def edit(text, changes, after=None):
                     raise Unspliced(f"{path[-1]} shares its line with another key")
             start = _line_start(text, key.start_mark.index)
             end = _line_end(text, max(_end(old), key.end_mark.index))
+            if value is DELETE and hollow and len(pairs) == 1:
+                # The block's last key: the block goes with it.
+                outer = next(k for k, v in root.value if v is mapping)
+                start = _line_start(text, outer.start_mark.index)
             if value is DELETE:
                 text = text[:start] + text[end:]
                 continue
@@ -213,6 +239,6 @@ def edit(text, changes, after=None):
             lines = newline + lines
         text = text[:at] + lines + text[at:]
     got = oerconfig.safe_load(text) or {}
-    if _settled(got) != _settled(expected):
+    if _settled(oerconfig.without_hollow(got)) != _settled(oerconfig.without_hollow(expected)):
         raise Unspliced("the edited file doesn't read back as the settings intended")
     return text

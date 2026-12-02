@@ -3527,6 +3527,11 @@ def check_compare_projects():
     renamed = changes("Image,Alt\na.png,Red\n", "Image,Alt,Drafted by\na.png,Red,TI\n")
     flat = compareprojects._flat({"project": {"title": "T", "parts": {"book": {"kind": "book"}}},
                                   "targets": []})
+    # A defaults or project block holding nothing is no block; a target's
+    # empty block still names the target.
+    hollow = [dict(compareprojects._settings_keys(data)) for data in (
+        {"defaults": None, "project": {}, "targets": {"html": None}},
+        {"defaults": {"version": "1.2"}}, {"defaults": {}}, None, {"targets": None})]
     long_cell = compareprojects._cell("x" * (compareprojects.LONGEST_CELL + 5))
     moved = compareprojects._line_counts(b"a\nb\nc\n", b"c\na\nb\nd\nd\n")
     halves_old = "".join(f"l{i}\n" for i in range(20000)).encode()
@@ -3614,6 +3619,11 @@ def check_compare_projects():
         ("a settings file's mappings by dotted name, a list a value",
          lambda: dict(flat) == {"project.title": "T", "project.parts.book.kind": "book",
                                 "targets": []}),
+        ("an empty defaults or project block read as none, a target's empty block kept, "
+         "and a file holding nothing else no settings, as an empty file holds none",
+         lambda: hollow == [{"targets.html": None}, {"defaults.version": "1.2"}, {}, {},
+                            {"targets": None}]
+         or fail(repr(hollow))),
         ("a report's cell cut short",
          lambda: len(long_cell) == compareprojects.LONGEST_CELL and long_cell.endswith("…")),
         ("lines counted as one text has more of a line than the other, a moved line neither",
@@ -3690,6 +3700,14 @@ def check_merge_projects():
         "conversion.yaml", settings_entry, {"defaults": {"html": 1}},
         {"defaults": {"html": {"css": "x"}}}, {"defaults": {"html": 1}},
         b"defaults:\n  html: 1\n")
+    # OURS' defaults emptied (as a proposal left it before), THEIRS' package
+    # changed: merged by keys, not refused as a value made a block.
+    hollow = mergeprojects._merge_settings(
+        "packaging.yaml", {"path": "packaging.yaml", "role": "settings"},
+        {"defaults": None, "targets": {"cartridge": {"version": "1"}}},
+        {"defaults": {"version": "1.2"}, "targets": {"cartridge": {"version": "2"}}},
+        {"defaults": {"version": "1.2"}, "targets": {"cartridge": {"version": "1"}}},
+        b"# ours\ndefaults:\ntargets:\n  cartridge:\n    version: '1'   # pkg\n")
     kept = {"project": {"identifier": "org.a", "version": "1.0", "published": "2026-01-01"},
             "digests": {"inputs": "sha256:" + "1" * 64},
             "files": [{"path": "src/book/a.md", "sha256": "1" * 64, "text": "1" * 64,
@@ -3738,6 +3756,11 @@ def check_merge_projects():
          or print(settings)),
         ("a value made a block refuses the file, which is then a conflict as a whole",
          lambda: blocked is None),
+        ("an empty defaults block on one side isn't a value against the other's block: "
+         "merged by keys, the version ours' removal, the package's change theirs",
+         lambda: hollow is not None and hollow[1] == []
+         and hollow[0].decode("utf-8") == "# ours\ndefaults:\ntargets:\n  cartridge:\n"
+         "    version: '2'   # pkg\n" or print(hollow)),
         ("without BASE, a folder's manifest naming a release the other side came from gives "
          "its files' hashes; one naming none, none",
          lambda: hashes is not None and "src/book/a.md" in hashes
@@ -5504,12 +5527,28 @@ def check_yamlsplice():
         (("defaults", "version"), yamlsplice.DELETE)],
         after={("project", "adapters"): ("authors",)})
     added = yamlsplice.edit("defaults:\n  a: 1\n", [(("project", "title"), "T")])
+    D = yamlsplice.DELETE
+    # A project or defaults block emptied goes; a target's stays.
+    packaging = yamlsplice.edit(
+        "# Packaging.\ndefaults:   # every package\n  version: \"1.2\"   # bump\n"
+        "  modified: 2026-11-01\ntargets:\n  cartridge:\n    version: '1'\n",
+        [(("defaults", "version"), D), (("defaults", "modified"), D),
+         (("targets", "cartridge", "version"), D)])
+    conversion = yamlsplice.edit("project:\n  version: '1'\ndefaults:\n  a: 1\n",
+                                 [(("project", "version"), D)])
+    emptied = yamlsplice.edit("defaults:\n  version: '1'\n", [(("defaults", "version"), D)])
+    # A key added to a block written with nothing in it goes under it.
+    under = yamlsplice.edit("defaults:   # note\ntargets:\n  html:\n",
+                            [(("defaults", "keywords"), ["a"]), (("defaults", "gone"), D)])
+    under_last = yamlsplice.edit("defaults:", [(("defaults", "keywords"), ["a"])])
     refusals = []
     for source, changes in (
             ("project: {identifier: a, title: T}\n", [(("project", "identifier"), "b")]),
             ("project:\n  a: 1\n  b: 2\n", [(("project", "a"), [{"x": 1}]),
                                              (("other", "x", "c"), 1)]),
             ("project: [1, 2]\n", [(("project", "a"), 1)]),
+            # An explicit null isn't a block to write under.
+            ("defaults: null\n", [(("defaults", "a"), 1)]),
             # A key twice: the splice changes the first, YAML reads the
             # last, and the read-back says so.
             ("project:\n  version: '1'\n  version: '2'\n", [(("project", "version"), "3")])):
@@ -5530,8 +5569,18 @@ def check_yamlsplice():
          "in block style, and another block's key taken out",
          lambda: "notes" not in made and "two" not in made and "publisher" not in made
          and "  based_on:\r\n    - title: Old\r\n      authors:\r\n      - A\r\n" in made
-         and made.endswith("defaults:\r\n") and "'1.2'" not in made
-         and oerconfig.safe_load(made)["defaults"] is None or fail(repr(made))),
+         and "defaults" not in made
+         and "'1.2'" not in made or fail(repr(made))),
+        ("a defaults or project block taken out with its last key, a target's emptied "
+         "block kept, a file emptied whole left empty",
+         lambda: packaging == "# Packaging.\ntargets:\n  cartridge:\n"
+         and conversion == "defaults:\n  a: 1\n" and emptied == ""
+         or fail(repr((packaging, conversion, emptied)))),
+        ("a key added to a defaults block written with nothing in it goes under its line, "
+         "the comment kept",
+         lambda: under == "defaults:   # note\n  keywords: [a]\ntargets:\n  html:\n"
+         and under_last == "defaults:\n  keywords: [a]\n"
+         or fail(repr((under, under_last)))),
         ("a block the file lacks added at its end",
          lambda: added == "defaults:\n  a: 1\nproject:\n  title: T\n" or fail(repr(added))),
         ("a block in flow style, a block the change can't reach, a list where a block is "

@@ -228,6 +228,23 @@ def _make(written):
     return "make" if len(written) > 1 else "makes"
 
 
+def _empties(written):
+    """A note for each proposal that holds no settings, its blocks all
+    taken out: the file it would replace can go instead."""
+    import yaml
+    out = []
+    for proposal, original, _ in written:
+        try:
+            with open(proposal, encoding="utf-8-sig") as fh:
+                held = oerconfig.without_hollow(oerconfig.safe_load(fh.read()) or {})
+        except (OSError, ValueError, yaml.YAMLError):
+            continue
+        if not held:
+            out.append(f" {projectpaths.placed(proposal)} holds no settings, so you can "
+                       f"delete {projectpaths.placed(original)} instead of replacing it.")
+    return "".join(out)
+
+
 def _comments(written):
     lost = [projectpaths.placed(original) for _, original, kept in written if kept is False]
     if not lost:
@@ -282,7 +299,7 @@ def revise(base, version=""):
         said.append(f"packaging.yaml's {' and '.join(sorted(set(packaged)))} "
                     "are taken out, and now follow project.version and the run's day.")
     said.append("Check them, replace each file with its proposal (copy or rename), and run "
-                "again. Nothing was built." + _comments(written))
+                "again. Nothing was built." + _comments(written) + _empties(written))
     return written, " ".join(said)
 
 
@@ -449,7 +466,8 @@ def adapt(base, adapters=(), authors=(), editors=(), publisher="", title="", ver
                     "compatible one.")
     more.append("Say what you changed in based_on's changes, for the verso. Check the "
                 "proposals, replace each file with its own (copy or rename), and run "
-                "again. Nothing was built." + from_where + _comments(written))
+                "again. Nothing was built." + from_where + _comments(written)
+                + _empties(written))
     return written, said + "\n" + " ".join(more)
 
 
