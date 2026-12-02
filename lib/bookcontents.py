@@ -1126,6 +1126,21 @@ def numbered_title(entry, title):
     return f"{number} {title}"
 
 
+def titled_pages(tree, titles):
+    """[(stem, title)]: the book's own pages in the tree, in order, each
+    titled as the contents page titles it (numbered_title); a page the run
+    writes (generate:) is none of them."""
+    out = []
+    for entry in tree:
+        kind, a, b = entry
+        if kind == "page":
+            if not is_generated(entry):
+                out.append((a, numbered_title(entry, b or titles.get(a) or a)))
+        else:
+            out += titled_pages(b, titles)
+    return out
+
+
 def opening_page(entry, titles):
     """The page a group's own line stands for, its first when that page is
     the group's own (its title the group's, or its number), or None."""

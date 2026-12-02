@@ -3379,6 +3379,64 @@ def case_title_page_and_verso(work):
             ("Pandoc's PDF title page too, the labeled lines after the authors",
              lambda: first == "Principles of Economics A Primer Ann Lee Adapted by Pat Adapter "
              "Edited by Ed Itor Published 2026-11-14" or fail(first)))
+    # A page licensed otherwise, listed on the verso of each target that
+    # holds it (the instructors' edition), and on none of the default
+    # edition, which leaves it out.
+    licensed = work + "-licensed"
+    write("project.yaml", settings.replace(
+        "  contents:\n", "  licenses:\n    - pages: [two]\n      license: CC-BY-SA-4.0\n"
+        "      title: Old Book\n      author: Old Author\n  contents:\n")
+          + "    - generate: verso\n    - one\n    - {page: two, title: Its Own Title, "
+          "audience: instructors}\n", base=licensed)
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  teach:\n    format: html\n    edition: instructors\n"
+          "  epub:\n    format: epub3\n    edition: instructors\n"
+          "  word:\n    format: docx\n    edition: instructors\n"
+          + ("  pdf:\n    format: pdf\n    edition: instructors\n" if pdf_too else ""),
+          base=licensed)
+    write("src/book/one.md", "# One\n\nA page.\n", base=licensed)
+    write("src/book/two.md", "# Two\n\nAnother.\n", base=licensed)
+    third = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                            "--quiet"], cwd=licensed, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env=environment)
+    otherwise = "Licensed otherwise: Its Own Title, under CC BY-SA 4.0."
+    epub_dir = os.path.join(licensed, "output", "epub")
+    epub_name = next((n for n in (os.listdir(epub_dir) if os.path.isdir(epub_dir) else [])
+                      if n.endswith(".epub")), "none.epub")
+    licensed_verso = next((t for t in epub_files("epub", epub_name, base=licensed).values()
+                           if 'id="page-verso"' in t), "")
+    word_verso = os.path.join(licensed, "output", "word", "verso.docx")
+    word_text = ""
+    if os.path.isfile(word_verso):
+        with zipfile.ZipFile(word_verso) as archive:
+            word_text = flat(archive.read("word/document.xml").decode("utf-8"))
+    checks += [
+        ("the third run succeeds", lambda: third.returncode == 0 or fail(third.stderr[-1500:])),
+        ("a page licensed otherwise listed on the verso after the rights, by the title the "
+         "contents give it, its license linked to its deed, in the HTML, the EPUB, and the "
+         "Word file",
+         lambda: otherwise in main("verso", "teach", base=licensed)
+         and main("verso", "teach", base=licensed).index("Except where otherwise noted")
+         < main("verso", "teach", base=licensed).index(otherwise)
+         and 'href="https://creativecommons.org/licenses/by-sa/4.0/"' in read(
+             "teach", "verso.html", base=licensed)
+         and otherwise in flat(licensed_verso) and otherwise in word_text
+         or fail(repr((main("verso", "teach", base=licensed), flat(licensed_verso)[-400:],
+                       word_text[-400:])))),
+        ("and not on the verso of an edition that leaves the page out",
+         lambda: main("verso", "html", base=licensed)
+         and "Licensed otherwise" not in main("verso", "html", base=licensed)
+         or fail(main("verso", "html", base=licensed))),
+    ]
+    if pdf_too:
+        pdf_dir = os.path.join(licensed, "output", "pdf")
+        licensed_pdf = next((os.path.join(pdf_dir, n) for n in (
+            os.listdir(pdf_dir) if os.path.isdir(pdf_dir) else []) if n.endswith(".pdf")), "")
+        licensed_text = " ".join(subprocess.run(
+            ["pdftotext", licensed_pdf, "-"], capture_output=True,
+            text=True).stdout.split()) if licensed_pdf else ""
+        checks.append(("and in the PDF's", lambda: otherwise in licensed_text
+                       or fail(licensed_text[:900])))
     return checks
 
 

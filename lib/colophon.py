@@ -11,7 +11,8 @@ the verso.
 The credits are what a copyright page would hold: the title, the
 subtitle, and the version, the people by their roles, each name linked to its ORCID iD,
 the publisher and the series, the copyright line and the license by name
-and deed, the ISBNs (hyphenated as their settings give them), the DOI, the book's address, where to write about
+and deed, the pages licensed otherwise, by title and grouped by license
+(otherwise_para), the ISBNs (hyphenated as their settings give them), the DOI, the book's address, where to write about
 it, who paid for it, and the credit someone reusing it should give. The
 production statement names TextbookImprover's version and commit,
 Pandoc's version, and the day of the run's moment in UTC, as ISO 8601
@@ -193,6 +194,39 @@ def license_runs(license_id, noted=False):
     return said
 
 
+def licensed_otherwise(project, pages):
+    """[(licenses, titles)]: the pages ([(stem, title)], in the book's
+    order) whose licenses differ from the part's (licenses.page_licenses),
+    grouped by those licenses, each group where its first page is."""
+    default = licenses.one_line(project.get("license"))
+    own = licenses.page_licenses(project.get("licenses"), [stem for stem, _ in pages], default)
+    groups = {}
+    for stem, title in pages:
+        found = own.get(stem) or []
+        if found and [one.upper() for one in found] != [default.upper()]:
+            groups.setdefault(tuple(found), []).append(title)
+    return list(groups.items())
+
+
+def otherwise_para(project, pages):
+    """The verso's list of the pages licensed otherwise (licensed_otherwise),
+    each license by its short name linked to its deed, or None."""
+    groups = licensed_otherwise(project, pages)
+    if not groups:
+        return None
+    runs = words("Licensed otherwise:")
+    for index, (found, titles) in enumerate(groups):
+        names = []
+        for license_id in found:
+            known = licenses.known(license_id)
+            short = words(licenses.short_name(license_id))
+            names.append([link(short, known[1])] if known else short)
+        runs += [{"t": "Space"}] + joined([words(licenses.one_line(t)) for t in titles]) \
+            + [{"t": "Str", "c": ","}, {"t": "Space"}] + words("under") + [{"t": "Space"}] \
+            + joined(names) + [{"t": "Str", "c": ";" if index < len(groups) - 1 else "."}]
+    return {"t": "Para", "c": runs}
+
+
 def address_of(project):
     """Where the book is found: its own address, or its DOI's."""
     for key, check in (("url", identifiers.url), ("doi", identifiers.doi)):
@@ -298,11 +332,12 @@ def edition_line(edition):
     return para("This edition is for", sentence(who))
 
 
-def rights_lines(project, title, edition=None):
+def rights_lines(project, title, edition=None, pages=()):
     """What a verso holds besides the title page's lines, as blocks: the
-    edition, the copyright line and the license, the ISBNs, the DOI, the
-    address, where to report a mistake, the funders, and the credit to
-    give."""
+    edition, the copyright line and the license, the pages licensed
+    otherwise among pages ([(stem, title)], the book's own as the target
+    builds them), the ISBNs, the DOI, the address, where to report a
+    mistake, the funders, and the credit to give."""
     out = []
     said = edition_line(edition)
     if said:
@@ -313,6 +348,9 @@ def rights_lines(project, title, edition=None):
     if line or rights:
         out.append(para(*([line if line.endswith(".") else line + "."] if line else []),
                         sentence(rights) if rights else []))
+    otherwise = otherwise_para(project, pages)
+    if otherwise:
+        out.append(otherwise)
     # What the book is adapted from or based on, each original credited
     # as Creative Commons asks (lib/lineage.py).
     out += [credit_para(lineage.credit_parts(entry))
@@ -574,19 +612,22 @@ def production(software, pandoc, moment, latex=False):
     return {"t": "Div", "c": [["", [CLASS], []], out]}
 
 
-def page(kind, project, software, pandoc, moment, latex=False, placed=(), edition=None):
+def page(kind, project, software, pandoc, moment, latex=False, placed=(), edition=None,
+         pages=()):
     """A generated page's body, after its heading: a title page's (kind
     title), whose heading is the book's title, a verso's, or a colophon's,
     holding what parts gives it by what else contents places (placed, the
     kinds there); edition is editions.shown's, for the edition the target
-    builds. In a div marked English where the book's language is
+    builds, and pages the book's own pages it holds, [(stem, title)]
+    (bookcontents.titled_pages), for the rights to list those licensed
+    otherwise. In a div marked English where the book's language is
     another."""
     holds = parts(kind, placed)
     body = []
     if "title" in holds:
         body += title_lines(project, heading=kind == "title", edition=edition)
     if "rights" in holds:
-        body += rights_lines(project, licenses.one_line(project.get("title")), edition)
+        body += rights_lines(project, licenses.one_line(project.get("title")), edition, pages)
     if "production" in holds:
         body.append(production(software, pandoc, moment, latex))
     if kind == "title":

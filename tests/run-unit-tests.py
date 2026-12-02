@@ -4981,6 +4981,26 @@ def check_colophon():
                  "<p>Four.</p></body></html>")
     signed = compare.signature(page)
     # Each \\directlua's Lua, to its matching brace.
+    # The pages licensed otherwise, listed on the verso by their licenses,
+    # in the book's order: a page with two entries' licenses, one whose
+    # entry gives the book's own, and a license with no deed.
+    mixed = dict(project, licenses=[
+        {"pages": ["one", "three"], "license": "CC-BY-SA-4.0", "title": "X"},
+        {"pages": ["two"], "license": "CC-BY-NC-4.0", "title": "Y"},
+        {"pages": ["two"], "license": "CC-BY-4.0", "title": "Z"},
+        {"pages": ["intro"], "license": "cc-by-4.0", "title": "W"},
+        {"pages": ["four"], "license": "All rights reserved", "statement": "Used by permission."}])
+    pages = [("intro", "Intro"), ("one", "1 Markets"), ("two", "2 Demand <i>"),
+             ("three", "3 Supply"), ("four", "Photo"), ("five", "Five")]
+    listed = [text(b) for b in colophon.page("verso", mixed, software, (3, 14), 0,
+                                             placed={"verso"}, pages=pages)]
+    unlisted = [text(b) for b in colophon.page("verso", dict(project, licenses=[]), software,
+                                               (3, 14), 0, placed={"verso"}, pages=pages)]
+    entries_tree = bookcontents.walk_contents(
+        [{"generate": "verso"}, {"title": "Part", "items": ["one", {"page": "two",
+                                                                     "title": "Own"}]}],
+        {"one", "two"}, set(), [])
+    titled = bookcontents.titled_pages(entries_tree, {"one": "Markets", "two": "Demand"})
     luas = []
     for found in re.finditer(r"\\directlua\{", colophon.FACES):
         depth, at = 1, found.end()
@@ -4991,6 +5011,21 @@ def check_colophon():
     return [
         ("the credits from the settings, each in its place and words",
          lambda: full == expected or fail("\n".join(full))),
+        ("the verso lists the pages licensed otherwise after the rights, by their licenses "
+         "in the book's order, a page with two in a group of its own, one whose entry gives "
+         "the book's license not listed, a license with no deed by name",
+         lambda: listed[listed.index(expected[8]) + 1] == (
+             "Licensed otherwise: 1 Markets and 3 Supply, under "
+             "[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); 2 Demand <i>, "
+             "under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) and "
+             "[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); Photo, under All "
+             "rights reserved.")
+         and len(listed) == len(unlisted) + 1
+         and not any(line.startswith("Licensed otherwise") for line in unlisted)
+         or fail("\n".join(listed))),
+        ("the book's own pages in the contents, in order, titled as the contents page titles "
+         "them, a generated page none of them",
+         lambda: titled == [("one", "Markets"), ("two", "Own")] or fail(repr(titled))),
         ("the PDF's has its TeX and faces after its own words",
          lambda: pdf[:-1] == expected[:-1] and pdf[-1] == expected[-1][:-3]
          + "\n\\OERColophonSet</>" or fail(repr(pdf[-1]))),

@@ -131,7 +131,7 @@ try:
                               expand_split_sources, contents_from_tree, opener_types,
                               flatten_pages, leave_out, passage_problems, edition_of,
                               edition_notes, edition_link_note, links_to, passage_wants,
-                              page_audiences, generated_kinds)
+                              page_audiences, generated_kinds, titled_pages)
     import editions
     from names import safe_path, safe_stem, is_safe, output_path, by_url
     import sidecars
@@ -8081,7 +8081,7 @@ def colophon_documents(target, pages, work, project, withheld=()):
     (lib/colophon.py). withheld: the kinds the target leaves out (its
     colophon: off), whose parts stay theirs."""
     import colophon
-    tree, _titles, api, _problems, _expanded = unsaid_tree(project, pages)
+    tree, titles, api, _problems, _expanded = unsaid_tree(project, pages)
     placed = generated_kinds(tree) & set(colophon.KINDS)
     if not placed - set(withheld):
         return []
@@ -8096,7 +8096,8 @@ def colophon_documents(target, pages, work, project, withheld=()):
                                   "c": colophon.heading(entry.generate, project, title)},
                         "lang": {"t": "MetaString", "c": project["language"]}},
                "blocks": colophon.page(entry.generate, project, *made, placed=placed,
-                                       edition=editions.shown(getattr(target, "edition", None)))}
+                                       edition=editions.shown(getattr(target, "edition", None)),
+                                       pages=titled_pages(tree, titles))}
         source = os.path.join(work, f"{target.name}-generated-{name}.json")
         with open(source, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
@@ -8969,7 +8970,8 @@ def write_generated(target, tree, titles, api, base, work, fragments,
             body = toc_blocks(tree, titles, lambda s: s + ".html", others)
         elif entry.generate in colophon.KINDS:
             body = colophon.page(entry.generate, project or {}, *made, placed=placed,
-                                 edition=editions.shown(getattr(target, "edition", None)))
+                                 edition=editions.shown(getattr(target, "edition", None)),
+                                 pages=titled_pages(tree, titles))
             heading = colophon.heading(entry.generate, project or {}, title)
         else:
             continue

@@ -44,7 +44,7 @@ from bookcontents import (
     guess_contents, walk_contents, flatten_pages, natural_key, stem_title,
     expand_split_sources, is_generated, numbered_title, toc_blocks, opener_types,
     entry_language, edition_of, edition_notes, edition_link_note, links_to,
-    page_audiences, generated_kinds,
+    page_audiences, generated_kinds, titled_pages,
 )
 import editions
 
@@ -440,8 +440,9 @@ class Assembly:
         kinds = generated_kinds(self.tree) & set(colophon.KINDS)
         self.placed = kinds | self.withheld
         for kind in kinds:
-            self.generated[kind] = (project, colophon.page(kind, project, *run, latex=latex,
-                                                           placed=self.placed, edition=edition))
+            self.generated[kind] = (project, colophon.page(
+                kind, project, *run, latex=latex, placed=self.placed, edition=edition,
+                pages=titled_pages(self.tree, self.titles)))
 
     def add_generated(self, entry, depth):
         """A page the run writes, as blocks: the contents page, or a
