@@ -144,7 +144,12 @@ def read_below(top, path, most=MOST_BYTES):
             raise Refused(f"{projectarchive.shown(path)} isn't a file.")
         if status.st_size > most:
             raise Refused(f"{projectarchive.shown(path)} is larger than {most} bytes.")
-        return fh.read(most + 1)
+        # Read by its own size, not most: Python makes room for what read
+        # is asked for before it reads, which a memory limit counts.
+        data = fh.read(status.st_size + 1)
+        if len(data) > status.st_size:
+            raise Refused(f"{projectarchive.shown(path)} changed as it was read.")
+        return data
 
 
 class NewFiles:

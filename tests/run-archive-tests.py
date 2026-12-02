@@ -2619,9 +2619,15 @@ def case_import(work):
               "URL,Replacement,Title\nhttps://example.org/data,My data,\n")
         return folder
 
-    def imp(*arguments, stdin=None):
+    import sandbox
+    # Pandoc reads the pages in a sandbox where one can be had, as by
+    # default; elsewhere without, as the suites run convert.py.
+    unboxed = [] if sandbox.available()[0] else ["--no-sandbox"]
+
+    def imp(*arguments, stdin=None, env=None):
         return subprocess.run([sys.executable, os.path.join(BIN, "import-pages.py"),
-                               *arguments], capture_output=True, text=True, input=stdin)
+                               *arguments, *unboxed], capture_output=True, text=True,
+                              input=stdin, env=env)
 
     def files(folder):
         return sorted(os.path.relpath(os.path.join(d, f), folder)
@@ -2719,7 +2725,24 @@ def case_import(work):
     os.symlink(os.path.join(work, "other-real"), os.path.join(linked_other, "src", "book"))
     from_link_target = mine("from-link")
     from_link = imp(linked_other, "-d", from_link_target, "--prefix", "econ", "--pages", "ch1")
+    # The limits: Pandoc given the import's memory limit (a stand-in on the
+    # path that says it), and a limit that doesn't read refused.
+    standin = os.path.join(work, "standin")
+    os.makedirs(standin)
+    write(os.path.join(standin, "pandoc"), '#!/bin/sh\necho "data limit $(ulimit -d)" >&2\n'
+          "exit 1\n")
+    os.chmod(os.path.join(standin, "pandoc"), 0o755)
+    limited = imp(archive, "-d", mine("limited"), "--prefix", "econ", "--pages", "ch1",
+                  "--max-memory", "900M", "--no-sandbox",
+                  env=dict(os.environ, PATH=standin + os.pathsep + os.environ["PATH"]))
+    bad_limit = imp(archive, "-d", mine("bad-limit"), "--prefix", "econ", "--pages", "ch1",
+                    "--max-memory", "lots")
     return [
+        ("Pandoc reads the pages under the import's limits, a limit that doesn't read "
+         "refusing it",
+         lambda: limited.returncode == 1 and "data limit 921600" in limited.stderr
+         and bad_limit.returncode == 2 and "Nothing was imported" in bad_limit.stderr
+         or fail(limited.stderr[-500:] + bad_limit.stderr[-300:])),
         ("the other book packed", lambda: packed.returncode == 0 or fail(packed.stderr)),
         ("--list says what it would do and writes nothing",
          lambda: listed.returncode == 0 and "would be imported" in listed.stdout

@@ -31,6 +31,14 @@ their license. What was done is in output/reports/<part>/import-pages.csv.
 --list says what would be done and writes nothing. --fetch completes a
 thin archive first, as unpack-project.py --fetch does (--store,
 --insecure-urls, and --no-sandbox as it takes them).
+
+Pandoc reads the other book's pages as a run's programs run: in a
+sandbox that shows it a copy of the page alone (bubblewrap, or else
+Landlock; --no-sandbox reads without one, where neither can be had), and
+under the limits convert.py gives them (--max-memory, --max-time,
+--max-file-size, --max-processes), which this program takes for itself
+too. A Word page's zip is held to a bag's limits before Pandoc reads it,
+and the import to 4 GB in all.
 --no-active-content refuses a page holding what can run in a reader's
 browser, which is otherwise imported and named.
 
@@ -74,6 +82,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 
 import importpages  # noqa: E402
+import limits  # noqa: E402
 import lineage  # noqa: E402
 import projectpaths  # noqa: E402
 
@@ -145,8 +154,21 @@ def main():
                         help="take http: addresses and certificates that aren't valid (with "
                              "--fetch); each file is still checked")
     parser.add_argument("--no-sandbox", action="store_true",
-                        help="fetch where neither bubblewrap nor Landlock can keep the "
-                             "download apart (with --fetch)")
+                        help="read the other book's pages, and fetch, where neither "
+                             "bubblewrap nor Landlock can keep Pandoc and the download apart")
+    parser.add_argument("--max-memory", metavar="SIZE",
+                        help="the memory this program and each program it starts may use "
+                             "(6G, 6000M; 0 for no limit); by default three quarters of the "
+                             "machine's")
+    parser.add_argument("--max-time", metavar="TIME",
+                        help="the processor time each program it starts may use (7200, 90m, "
+                             "2h; 0 for no limit); by default 2h")
+    parser.add_argument("--max-file-size", metavar="SIZE",
+                        help="the largest file each program it starts may write (8G, 500M; "
+                             "0 for no limit); by default 8G")
+    parser.add_argument("--max-processes", metavar="N",
+                        help="how many more processes and threads than you have now its "
+                             "programs may start (0 for no limit); by default 2048")
     parser.add_argument("--no-active-content", action="store_true",
                         help="refuse a page holding what can run in a reader's browser")
     parser.add_argument("--relicense", metavar="LICENSE",
@@ -161,9 +183,23 @@ def main():
     parser.add_argument("--permission-file", metavar="FILE",
                         help="as --permission, read from FILE")
     args = parser.parse_args()
-    if (args.store or args.insecure_urls or args.no_sandbox) and not args.fetch:
-        print("--store, --insecure-urls, and --no-sandbox are --fetch's. Nothing was "
-              "imported.", file=sys.stderr)
+    if (args.store or args.insecure_urls) and not args.fetch:
+        print("--store and --insecure-urls are --fetch's. Nothing was imported.",
+              file=sys.stderr)
+        return 2
+    # The limits first, so that every program the import starts has them,
+    # Pandoc's reading of the other book's pages among them, and the import
+    # itself its memory's (lib/limits.py).
+    try:
+        limits.Limits.given(args.max_memory, args.max_time, None, args.max_file_size,
+                            args.max_processes).apply()
+    except ValueError as error:
+        print(f"{error}. Nothing was imported.", file=sys.stderr)
+        return 2
+    try:
+        importpages.confine(sandboxed=not args.no_sandbox)
+    except importpages.Stop as error:
+        print(str(error), file=sys.stderr)
         return 2
     permission = args.permission or ""
     if args.permission_file:

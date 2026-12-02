@@ -24,8 +24,10 @@ files move together; one that leads to a page or out of the part refuses
 the import of that file. A page is read with Pandoc before and after,
 and the page as read after must be the page as read before with exactly
 those references changed: anything else, a reference left as it was or
-text changed that wasn't one, refuses the page. Markdown, HTML, and Word
-pages are imported; a LaTeX or an AsciiDoc page, whose \\input and
+text changed that wasn't one, refuses the page. Pandoc reads a copy of
+each page in a sandbox of the machine's that shows it nothing else, under
+the import's limits (read_json); a Word page's zip is held to a bag's
+limits before it's read. Markdown, HTML, and Word pages are imported; a LaTeX or an AsciiDoc page, whose \\input and
 include:: make it several files, is refused.
 
 The sidecars' rows for the imported pages come too, keyed for their new
@@ -82,6 +84,7 @@ import projectarchive
 import projectpaths
 import proposal
 import renaming
+import sandbox
 import sidecars
 import yamlsplice
 from projectpaths import Refused
@@ -105,6 +108,10 @@ LONGEST_PREFIX = 40
 PANDOC_SECONDS = 300
 # A Word page's zip, held to the limits a bag's members are (lib/bags.py).
 DOCX_MOST = 1 << 30
+# What an import may copy in all, pages and files: every byte is held in
+# memory until the plan is whole, and a folder, unlike an archive, comes
+# with no limit of its own.
+MOST_PLANNED = 4 << 30
 REPORT = "import-pages.csv"
 REPORT_COLUMNS = ("page", "what", "before", "after", "note")
 PROPOSAL = "project-imported.yaml"
@@ -291,26 +298,95 @@ class Pages:
 # Reading a page
 # ---------------------------------------------------------------------------
 
+# Where Pandoc reads another book's pages: "bwrap" or "landlock" (confine
+# sets it), or "none" with --no-sandbox. None until confine is called, and
+# read_json then calls it as the import does by default.
+CONFINED = None
+
+
+def confine(sandboxed=True):
+    """Say how Pandoc reads the pages: in a sandbox of its own where
+    sandboxed, bubblewrap's or else Landlock's (sandbox.available), and
+    Stop where neither can be had; without one where not (--no-sandbox).
+    The limits are import-pages.py's own, which every program it starts
+    inherits (limits.Limits.apply)."""
+    global CONFINED
+    if not sandboxed:
+        CONFINED = "none"
+        return
+    kind, why = sandbox.available()
+    if kind is None:
+        raise Stop("Neither bubblewrap nor Landlock can be used here, so Pandoc can't read "
+                   f"the other book's pages kept from the rest of the computer ({why}); "
+                   "--no-sandbox reads them without it. Nothing was imported.")
+    CONFINED = kind
+
+
+def _pandoc_readable(pandoc):
+    """What Pandoc reads beside the system's: its own folder and the run's
+    Markdown reader, by sandbox.apart_shown's rules."""
+    return sandbox.apart_shown([os.path.dirname(os.path.realpath(pandoc)), MARKDOWN_READER])
+
+
 def read_json(path, ext):
-    """A page read by Pandoc as a run reads it, in Pandoc's sandbox (it
-    reads the page and nothing else), as JSON. Raises Stop."""
-    path = os.path.abspath(path)
+    """A page read by Pandoc as a run reads it, as JSON. Pandoc reads a copy
+    of the page in a folder of its own, in its own sandbox (--sandbox: it
+    reads the page and nothing else), and, unless --no-sandbox, in a
+    sandbox of the machine's (confine) that shows it that folder alone,
+    writable, besides the system's, its own folder, and the reader; with
+    no network; under the import's limits. Raises Stop."""
+    if CONFINED is None:
+        confine()
+    pandoc = shutil.which(pandocrun.PANDOC[0])
+    if not pandoc:
+        raise Stop("Pandoc couldn't be found")
+    pandoc = os.path.realpath(pandoc)
+    work = projectpaths.mkdtemp(prefix="import-read-")
     try:
-        done = subprocess.run([*pandocrun.PANDOC, "--sandbox", "-f", READERS[ext], "-t", "json",
-                               projectpaths.argument(path)], capture_output=True,
-                              stdin=subprocess.DEVNULL, timeout=PANDOC_SECONDS,
-                              cwd=os.path.dirname(path) or None)
-    except subprocess.TimeoutExpired:
-        raise Stop(f"Pandoc took longer than {PANDOC_SECONDS} seconds to read it")
-    except OSError as error:
-        raise Stop(f"Pandoc couldn't be started ({error.strerror or error})")
-    if done.returncode != 0:
-        said = done.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise Stop("Pandoc couldn't read it" + (f" ({said[-1][:200]})" if said else ""))
-    try:
-        return json.loads(done.stdout)
-    except ValueError:
-        raise Stop("Pandoc's reading of it isn't JSON")
+        page = os.path.join(work, "page" + ext)
+        shutil.copyfile(path, page)
+        os.makedirs(os.path.join(work, "data"))
+        # pandocrun's command, its empty data folder one inside what the
+        # sandbox shows.
+        command = pandocrun.command(pandoc)
+        command[command.index("--data-dir") + 1] = os.path.join(work, "data")
+        command += ["--sandbox", "-f", READERS[ext], "-t", "json",
+                    "-o", os.path.join(work, "page.json"), page]
+        env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+        if os.environ.get("GHCRTS"):
+            env["GHCRTS"] = os.environ["GHCRTS"]
+        try:
+            if CONFINED == "bwrap":
+                done = sandbox.apart(command, _pandoc_readable(pandoc), work, env,
+                                     PANDOC_SECONDS)
+                code, said = done.returncode, done.stderr
+            else:
+                preexec = None
+                if CONFINED == "landlock":
+                    readable = ["/usr", "/proc", "/dev/urandom", "/dev/random"] \
+                        + [os.path.join(os.sep, n) for n in sandbox.TOP_SYSTEM] \
+                        + sandbox.etc_shown() + _pandoc_readable(pandoc)
+                    writable = [os.path.realpath(work), "/dev/null"]
+                    preexec = lambda: sandbox.landlock_restrict(  # noqa: E731
+                        readable, writable)
+                done = subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL,
+                                      timeout=PANDOC_SECONDS, cwd=work, env=env,
+                                      start_new_session=True, preexec_fn=preexec)
+                code, said = done.returncode, done.stderr.decode("utf-8", "replace")
+        except subprocess.TimeoutExpired:
+            raise Stop(f"Pandoc took longer than {PANDOC_SECONDS} seconds to read it")
+        except OSError as error:
+            raise Stop(f"Pandoc couldn't be started ({error.strerror or error})")
+        if code != 0:
+            lines = said.strip().splitlines()
+            raise Stop("Pandoc couldn't read it" + (f" ({lines[-1][:200]})" if lines else ""))
+        try:
+            with open(os.path.join(work, "page.json"), encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            raise Stop("Pandoc's reading of it isn't JSON")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _attr_of(node):
@@ -546,23 +622,68 @@ def _forms(old, new):
 TEXT = r"((?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.)*\])*)"
 
 
+# Where Markdown names a file or a page: a link's opening up to its target,
+# after which a removed link's tail is matched; a target's opening (a link's
+# or a picture's); a reference's definition's.
+LINK_OPENING = re.compile(r"(?<!!)\[" + TEXT + r"\]\(\s*<?")
+LINK_TAIL = re.compile(r""">?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)(?:\{[^{}\n]*\})?""")
+TARGET_OPENING = re.compile(r"\]\(\s*<?")
+TARGET_END = re.compile(r">?(?:\s|\))")
+DEFINITION_OPENING = re.compile(r"^[ ]{0,3}\[[^\]\n]+\]:[ \t]*<?", re.M)
+DEFINITION_END = re.compile(r">?(?:[ \t]|$)", re.M)
+
+
+def _form_at(text, at, forms, lengths, end):
+    """The longest of forms (a set, its lengths given longest first) that
+    text holds at at, with end matching after it, or None."""
+    for length in lengths:
+        form = text[at:at + length]
+        if form in forms and end.match(text, at + length):
+            return form
+    return None
+
+
 def rewrite_markdown(text, changes, removes):
     """A Markdown page's text with each reference in changes {value: new}
     rewritten where Markdown names a file or a page (a link's or a
     picture's target, a reference's definition) and in its raw HTML, and
-    each link whose target is in removes made its words."""
-    for old in sorted(removes, key=len, reverse=True):
-        for form, _ in _forms(old, old):
-            text = re.sub(r"(?<!!)\[" + TEXT + r"\]\(\s*<?" + re.escape(form)
-                          + r""">?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)(?:\{[^{}\n]*\})?""",
-                          lambda m: m.group(1), text)
+    each link whose target is in removes made its words. One pass for each
+    kind of place, each target looked up by its length among the forms
+    (_forms), so a page of many links is rewritten in time near its
+    length."""
+    gone = {form for old in removes for form, _ in _forms(old, old)}
+    if gone:
+        lengths = sorted({len(f) for f in gone}, reverse=True)
+        out, at = [], 0
+        while True:
+            m = LINK_OPENING.search(text, at)
+            if not m:
+                break
+            form = _form_at(text, m.end(), gone, lengths, LINK_TAIL)
+            if form is None:
+                out.append(text[at:m.end()])
+                at = m.end()
+                continue
+            tail = LINK_TAIL.match(text, m.end() + len(form))
+            out.append(text[at:m.start()] + m.group(1))
+            at = tail.end()
+        text = "".join(out) + text[at:]
+    renamed = {}
     for old, new in sorted(changes.items(), key=lambda kv: len(kv[0]), reverse=True):
-        for form, renamed in _forms(old, new):
-            target = re.escape(form)
-            text = re.sub(r"(\]\(\s*<?)" + target + r"(?=>?(?:\s|\)))",
-                          lambda m, r=renamed: m.group(1) + r, text)
-            text = re.sub(r"(^[ ]{0,3}\[[^\]\n]+\]:[ \t]*<?)" + target + r"(?=>?(?:[ \t]|$))",
-                          lambda m, r=renamed: m.group(1) + r, text, flags=re.M)
+        for form, to in _forms(old, new):
+            renamed.setdefault(form, to)
+    if renamed:
+        lengths = sorted({len(f) for f in renamed}, reverse=True)
+        for opening, end in ((TARGET_OPENING, TARGET_END), (DEFINITION_OPENING, DEFINITION_END)):
+            out, at = [], 0
+            while True:
+                m = opening.search(text, at)
+                if not m:
+                    break
+                form = _form_at(text, m.end(), renamed, lengths, end)
+                out.append(text[at:m.end()] + (renamed[form] if form is not None else ""))
+                at = m.end() + (len(form) if form is not None else 0)
+            text = "".join(out) + text[at:]
     return rewrite_markup(text, lambda v, link: changes.get(v), set(removes))
 
 
@@ -573,6 +694,22 @@ def rewrite_html(text, changes, removes):
 RELATIONSHIP = re.compile(r"<Relationship\b[^>]*?/?>", re.S)
 
 
+def docx_problem(data):
+    """Why a Word page's zip can't be read, or would expand past what a
+    bag's members may (lib/bags.py), or None; asked before Pandoc reads
+    it, as before it's rewritten."""
+    try:
+        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
+    except (zipfile.BadZipFile, OSError, ValueError) as error:
+        return f"it isn't a Word file ({error})"
+    if sum(i.file_size for i in infos) > DOCX_MOST or any(
+            i.file_size > bags.RATIO_FROM
+            and i.file_size > bags.MOST_RATIO * max(i.compress_size, 1) for i in infos):
+        return (f"it would expand past {DOCX_MOST >> 30} GB, or a part of it more than "
+                f"{bags.MOST_RATIO} times")
+    return None
+
+
 def rewrite_docx(data, change):
     """A Word page's bytes with each link to a file outside it rewritten:
     a relationship whose target leads out of the file, given its new
@@ -580,16 +717,11 @@ def rewrite_docx(data, change):
     Returns (bytes, problems). A picture linked from outside the file is a
     problem: it isn't the page's to carry."""
     problems = []
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-        infos = zf.infolist()
-    except (zipfile.BadZipFile, OSError) as error:
-        return data, [f"it isn't a Word file ({error})"]
-    if sum(i.file_size for i in infos) > DOCX_MOST or any(
-            i.file_size > bags.RATIO_FROM
-            and i.file_size > bags.MOST_RATIO * max(i.compress_size, 1) for i in infos):
-        return data, [f"it would expand past {DOCX_MOST >> 30} GB, or a part of it more than "
-                      f"{bags.MOST_RATIO} times"]
+    problem = docx_problem(data)
+    if problem:
+        return data, [problem]
+    zf = zipfile.ZipFile(io.BytesIO(data))
+    infos = zf.infolist()
     # Only the relationships and the parts they belong to are read whole
     # and changed; every other member is copied through as it streams.
     members = {}
@@ -674,6 +806,8 @@ class Plan:
         # based_on and the pages' licenses: entry (Rights).
         self.relicense, self.permission = "", ""
         self.page_permissions = {}
+        # The bytes files holds, held to MOST_PLANNED.
+        self.planned = 0
 
 
 class _Context:
@@ -784,6 +918,11 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
             except Refused as error:
                 out.refused.append((rel, str(error)))
                 continue
+            if ext == ".docx":
+                problem = docx_problem(data)
+                if problem:
+                    out.refused.append((rel, problem))
+                    continue
             try:
                 before = read_json(full, ext)
             except Stop as error:
@@ -833,6 +972,7 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
             if problem:
                 out.refused.append((rel, problem))
                 continue
+            _hold(out, after_bytes)
             out.files[f"{dest_sources}/{dest_rel}"] = after_bytes
             texts[rel] = before
             out.rows.append((rel, "page imported", rel, dest_rel, ""))
@@ -856,6 +996,7 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
         except Refused as error:
             out.refused.append((real, str(error)))
             continue
+        _hold(out, data)
         out.files[f"{dest_sources}/{ctx.file_dest(real)}"] = data
         out.copied.append(real)
         out.rows.append((ctx.files.get(real, ""), "file copied", real, ctx.file_dest(real), ""))
@@ -884,6 +1025,15 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
     _plan_sidecars(out, source, dest_top, ctx, texts, names_for)
     _plan_proposal(out, source, dest_top, dest_project, ctx)
     return out
+
+
+def _hold(out, data):
+    """Count data among what the plan holds, and Stop where that passes
+    MOST_PLANNED."""
+    out.planned += len(data)
+    if out.planned > MOST_PLANNED:
+        raise Stop(f"The import would copy more than {MOST_PLANNED >> 30} GB, more than an "
+                   "import takes at once; choose fewer pages")
 
 
 def nd_pages(project, chosen):

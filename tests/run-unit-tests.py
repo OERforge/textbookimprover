@@ -3773,6 +3773,17 @@ def check_convert_archive_arguments():
     ]
 
 
+def other_book(work):
+    """A small book for the import's checks: ch1 linking ch2, its project."""
+    other = os.path.join(work, "other-book")
+    os.makedirs(os.path.join(other, "src", "book"), exist_ok=True)
+    with open(os.path.join(other, "src", "book", "ch1.md"), "w") as fh:
+        fh.write("# One\n\nSee [two](ch2.md).\n")
+    with open(os.path.join(other, "src", "book", "ch2.md"), "w") as fh:
+        fh.write("# Two\n")
+    return other
+
+
 def check_import_pages():
     """lib/importpages.py, chosen pages of another book taken into a
     part: the prefix, the pages names choose, a page's references
@@ -3859,6 +3870,84 @@ def check_import_pages():
     ip._plan_sidecars(planned, ip.Source(other, None, {}, "other"), os.path.join(work, "mine"),
                       ctx, {}, {})
     rows = {os.path.basename(path): body for path, (_, body, _) in planned.appends.items()}
+    # A page of many links, to fragments of a page not imported and of one
+    # imported, rewritten in time near its length.
+    many = "".join(f"[g{i}](ch3-a.md#t{i}) [k{i}](ch2.html#k{i})\n\n" for i in range(16000))
+    started = time.monotonic()
+    many_out = ip.rewrite_markdown(
+        many, {f"ch2.html#k{i}": f"econ-ch2.html#k{i}" for i in range(16000)},
+        {f"ch3-a.md#t{i}" for i in range(16000)})
+    many_seconds = time.monotonic() - started
+    # Pandoc in its own sandbox: a stand-in on the path that tries a file
+    # outside the page's folder and says what it saw.
+    import sandbox
+    standin = os.path.join(work, "standin")
+    os.makedirs(standin)
+    secret = os.path.join(work, "secret.txt")
+    with open(secret, "w") as fh:
+        fh.write("not the page's")
+    with open(os.path.join(standin, "pandoc"), "w") as fh:
+        fh.write('#!/bin/sh\nout=""; prev=""\nfor a in "$@"; do [ "$prev" = "-o" ] && out="$a"; '
+                 'prev="$a"; done\nif cat "' + secret + '" >/dev/null 2>&1; then seen=seen; '
+                 'else seen=unseen; fi\nprintf \'{"pandoc-api-version":[1,23,1],"meta":{},'
+                 '"blocks":[{"t":"Para","c":[{"t":"Str","c":"%s-%s-%s"}]}]}\' "$seen" '
+                 '"${GHCRTS:-none}" "${SECRET_VARIABLE:-none}" > "$out"\n')
+    os.chmod(os.path.join(standin, "pandoc"), 0o755)
+    page = os.path.join(work, "page.md")
+    with open(page, "w") as fh:
+        fh.write("# Page\n")
+    kind = sandbox.available()[0]
+    saved_path, saved_confined = os.environ["PATH"], ip.CONFINED
+    os.environ["PATH"] = standin + os.pathsep + saved_path
+    os.environ["SECRET_VARIABLE"], os.environ["GHCRTS"] = "x", "-M100m"
+    try:
+        def said():
+            try:
+                return ip.read_json(page, ".md")["blocks"][0]["c"][0]["c"]
+            except ip.Stop as error:
+                return str(error)
+        ip.confine(sandboxed=False)
+        open_read = said()
+        confined_read = None
+        if kind:
+            ip.confine()
+            confined_read = said()
+        landlock_read = None
+        if sandbox.landlock_version():
+            ip.CONFINED = "landlock"
+            landlock_read = said()
+        # A Word page past the zip's limits, refused before Pandoc reads it:
+        # a stand-in that would say it ran.
+        with open(os.path.join(standin, "pandoc"), "w") as fh:
+            fh.write(f'#!/bin/sh\ntouch "{os.path.join(work, "ran")}"\nexit 1\n')
+        bomb_book = os.path.join(work, "bomb")
+        os.makedirs(os.path.join(bomb_book, "src", "book"))
+        with open(os.path.join(bomb_book, "src", "book", "big.docx"), "wb") as fh:
+            fh.write(docx(rels, body, [("word/media/big.bin", b"\0" * (1 << 21))]))
+        mine = os.path.join(work, "mine-book")
+        os.makedirs(os.path.join(mine, "src", "book"))
+        with open(os.path.join(mine, "project.yaml"), "w") as fh:
+            fh.write("project:\n  identifier: org.example.mine\n  title: Mine\n")
+        ip.confine(sandboxed=False)
+        bomb_plan = ip.plan(ip.Source(bomb_book, None, {"title": "Bomb"}, "bomb"), mine,
+                            "book", "book", ["big"], "econ")
+        pandoc_ran = os.path.exists(os.path.join(work, "ran"))
+    finally:
+        os.environ["PATH"] = saved_path
+        os.environ.pop("SECRET_VARIABLE", None)
+        os.environ.pop("GHCRTS", None)
+        ip.CONFINED = saved_confined
+    # Every page held to the import's total.
+    saved_most = ip.MOST_PLANNED
+    ip.MOST_PLANNED = 10
+    try:
+        ip.plan(ip.Source(other_book(work), None, {"title": "Other"}, "other"), mine,
+                "book", "book", ["ch1"], "econ")
+        total = ""
+    except ip.Stop as error:
+        total = str(error)
+    finally:
+        ip.MOST_PLANNED = saved_most
     shutil.rmtree(work, ignore_errors=True)
     doc = {"blocks": [{"t": "Para", "c": [
         {"t": "Str", "c": "See"}, {"t": "Space"},
@@ -3871,6 +3960,22 @@ def check_import_pages():
     wanted = ip._joined(ip.expected(doc, lambda v, link: ip.REMOVE if v == "ch3-a.md" else
                                     {"ch2.html#d": "econ-ch2.html#d"}.get(v), {"ch3-a.md"}))
     return [
+        ("a page of 16,000 links to fragments, of pages imported and not, rewritten in a few "
+         "seconds, each as it should be",
+         lambda: many_seconds < 5 and "[g" not in many_out and "g15999 " in many_out
+         and "](econ-ch2.html#k15999)" in many_out and "](ch2.html" not in many_out
+         or fail(f"{many_seconds:.1f} s; " + many_out[:300])),
+        ("Pandoc reads a copy of the page in a sandbox of its own, which shows it nothing else, "
+         "given the limits' heap and no other variable; without one, as it is",
+         lambda: open_read == "seen--M100m-none"
+         and (confined_read == "unseen--M100m-none" if kind else confined_read is None)
+         and (landlock_read in (None, "unseen--M100m-none"))
+         or fail(repr((open_read, confined_read, landlock_read)))),
+        ("a Word page past the zip's limits refused before Pandoc reads it",
+         lambda: not pandoc_ran and bomb_plan.refused
+         and "would expand past" in bomb_plan.refused[0][1] or fail(repr(bomb_plan.refused))),
+        ("an import held to the total it may copy",
+         lambda: "would copy more than" in total or fail(total)),
         ("a prefix: a lowercase letter, then letters, digits, and single hyphens",
          lambda: ip.prefix_problem("econ") is None and ip.prefix_problem("soc-3e") is None
          and all(ip.prefix_problem(p) for p in ("Econ", "3e", "e--c", "econ-", "e_c", "",
@@ -4125,11 +4230,20 @@ def check_renaming():
             reads[name] = renaming.read_below(top, path)
         except projectpaths.Refused as why:
             reads[name] = str(why)
+    # Read under a memory limit below what a file may be: by its own size.
+    limited = subprocess.run(
+        [sys.executable, "-c", "import resource, sys; sys.path.insert(0, sys.argv[1]); "
+         "resource.setrlimit(resource.RLIMIT_DATA, (600 << 20, 600 << 20)); import renaming; "
+         "print(len(renaming.read_below(sys.argv[2], 'src/book/two.md')))",
+         os.path.join(ROOT, "lib"), top], capture_output=True, text=True)
     shutil.rmtree(work, ignore_errors=True)
     names = renaming.new_names(["ch1", "ch1--intro", "ch1-intro", "ch2--a"])
     rewritten = renaming.rewrite('<a href="ch1--intro.html#x">ch1--intro</a>', names,
                                  ".html")
     return [
+        ("a file read under a memory limit below the most a file may be",
+         lambda: limited.returncode == 0 and limited.stdout.strip().isdigit()
+         or fail(limited.stderr[-400:])),
         ("a path leading out or not in NFC, two paths one where case is ignored, a file "
          "that's also a folder, one there already in another case, and one reached through "
          "a link are each refused, and nothing is written",
