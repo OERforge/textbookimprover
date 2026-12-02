@@ -1151,6 +1151,110 @@ def case_outputs(work):
     ]
 
 
+PAGE_LICENSES_PROJECT = PROJECT.replace(
+    "    book: {kind: book}\n",
+    "    book:\n"
+    "      kind: book\n"
+    "      license: CC-BY-SA-4.0\n"
+    "      licenses:\n"
+    "        - pages: ['0[12]-*']\n"
+    "          title: Two Chapters\n"
+    "          author: Cy Diaz\n"
+    "          source: https://example.org/two\n"
+    "          license: CC0-1.0\n"
+    "        - pages: [02-markets]\n"
+    "          statement: Markets is Dee Ong's, under CC BY 4.0.\n"
+    "          license: CC-BY-4.0\n"
+    "        - pages: [04-tariffs]\n"
+    "          statement: Tariffs is under the book's license.\n"
+    "          license: CC-BY-4.0\n") + """  contents:
+    - page: 01-Intro
+    - page: 02-markets
+    - page: 03-trade
+    - page: 04-tariffs
+    - generate: colophon
+      name: about
+"""
+
+
+def case_page_licenses(work):
+    """An archive with outputs: each page an html target wrote carries its
+    page's licenses in the crate, those its head links, a page with two
+    entries both, a page no entry names its part's, a page under the
+    project's license alone none of its own; a page the run generates, an
+    EPUB, and a source carry none of a page's; an archive with no outputs
+    gives a source its part's alone."""
+    os.makedirs(work)
+    folder = book(os.path.join(work, "pages"), PAGE_LICENSES_PROJECT)
+    write(os.path.join(folder, "src", "book", "03-trade.md"), "# Trade\n\nExports.\n")
+    write(os.path.join(folder, "src", "book", "04-tariffs.md"), "# Tariffs\n\nDuties.\n")
+    write(os.path.join(folder, "conversion.yaml"),
+          "targets:\n  html: {format: html, output_dir: web}\n  epub: {format: epub3}\n")
+    built = run("convert.py", "-d", folder, env=epoch_env())
+    packed = run("pack-project.py", "-d", folder, "--with-outputs", env=epoch_env())
+    archive = archive_of(folder)
+    top = "pages-1.2"
+    graph = graph_of(archive, top) if archive else {}
+    unpacked = os.path.join(work, "unpacked")
+    if archive:
+        unzip(archive, unpacked)
+    verdict = validator(os.path.join(unpacked, top, "data")) if archive else False
+    source_only = run("pack-project.py", "-d", folder, "-o",
+                      os.path.join(work, "source.tiproj"), env=epoch_env())
+    source_graph = graph_of(os.path.join(work, "source.tiproj"), top) \
+        if source_only.returncode == 0 else {}
+
+    def ids(path, of=None):
+        return sorted(e["@id"] if isinstance(e, dict) else e
+                      for e in listed((of or graph).get(path, {}).get("license")))
+
+    def links(name):
+        path = os.path.join(folder, "output", "web", name)
+        with open(path, encoding="utf-8") as fh:
+            head = fh.read().split("</head>", 1)[0]
+        return sorted(re.findall(r'<link rel="license" href="([^"]+)"', head))
+    zero = "https://creativecommons.org/publicdomain/zero/1.0/"
+    by = "https://creativecommons.org/licenses/by/4.0/"
+    by_sa = "https://creativecommons.org/licenses/by-sa/4.0/"
+    return [
+        ("built and packed with its outputs",
+         lambda: built.returncode == 0 and packed.returncode == 0 and archive
+         or fail(built.stderr[-1500:] + packed.stdout + packed.stderr)),
+        ("a page one entry names carries that entry's license, as its head links it",
+         lambda: ids("output/web/01-Intro.html") == [zero] == links("01-Intro.html")
+         or fail(repr((graph.get("output/web/01-Intro.html"), links("01-Intro.html"))))),
+        ("a page two entries name carries both, as its head links them",
+         lambda: ids("output/web/02-markets.html") == sorted([zero, by])
+         == links("02-markets.html") or fail(repr(graph.get("output/web/02-markets.html")))),
+        ("a page no entry names carries its part's license, which isn't the project's",
+         lambda: ids("output/web/03-trade.html") == [by_sa] == links("03-trade.html")
+         or fail(repr(graph.get("output/web/03-trade.html")))),
+        ("a page whose license is the project's alone carries none of its own, as the root "
+         "gives it",
+         lambda: "output/web/04-tariffs.html" in graph
+         and "license" not in graph["output/web/04-tariffs.html"]
+         and links("04-tariffs.html") == [by]
+         or fail(repr(graph.get("output/web/04-tariffs.html")))),
+        ("the page the run generates, named in contents, and the EPUB carry none of a page's",
+         lambda: "output/web/about.html" in graph
+         and "license" not in graph["output/web/about.html"]
+         and "license" not in graph.get("output/epub/org.example.econ.epub", {"license": 1})
+         or fail(repr((graph.get("output/web/about.html"),
+                       graph.get("output/epub/org.example.econ.epub"))))),
+        ("a source carries its part's license, in an archive with outputs or without",
+         lambda: ids("src/book/02-markets.md") == [by_sa]
+         == ids("src/book/02-markets.md", source_graph)
+         and not any(p.startswith("output/") for p in source_graph)
+         or fail(repr((graph.get("src/book/02-markets.md"),
+                       source_graph.get("src/book/02-markets.md"))))),
+        ("each license a page carries is its deed's entity, and the root keeps the project's",
+         lambda: all(graph.get(i, {}).get("@type") == "CreativeWork" for i in (zero, by, by_sa))
+         and graph["./"].get("license") == {"@id": by} or fail(repr(graph.get("./")))),
+        ("rocrate-validator finds its crate valid RO-Crate 1.3",
+         lambda: verdict is not False or fail("rocrate-validator found problems")),
+    ]
+
+
 def case_toc_stub(work):
     """pack-project.py --toc-stub: a stub of the outline a build ordered
     pages by, packed in its place, checked by its own hash in the shared
@@ -2998,6 +3102,7 @@ CASES = [
     ("build record", case_build_record),
     ("replicate", case_replicate),
     ("outputs", case_outputs),
+    ("page licenses", case_page_licenses),
     ("outline stub", case_toc_stub),
     ("restricted part", case_restricted_part),
     ("upstream", case_upstream),

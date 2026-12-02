@@ -504,7 +504,8 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     manifest_text = projectarchive.dump(archived).encode("utf-8")
     described.append({"path": projectarchive.NAME, "size": str(len(manifest_text)),
                       "role": "manifest"})
-    graph = crate.build(project, described, crate_parts, day, files_only=files_only, run=run)
+    graph = crate.build(project, described, crate_parts, day, files_only=files_only, run=run,
+                        pages=page_licenses(paths, project, outputs) if with_outputs else None)
     for entity in graph["@graph"]:
         if entity.get("@id") == crate.file_id(projectarchive.NAME):
             entity["description"] = ("TextbookImprover's manifest of the project: its files, "
@@ -731,6 +732,66 @@ def _outputs_to_pack(root, made):
         raise Stop("The build's outputs can't all be packed:\n  " + "\n  ".join(problems)
                    + "\nNothing was packed.")
     return entries
+
+
+def _generated_names(contents, depth=0):
+    """The names of the pages a contents list has the run write
+    (generate:), its own name or the kind's, in groups 64 deep at most,
+    so settings nested deeper can't exhaust Python's stack."""
+    import bookcontents
+    out = set()
+    for node in contents if isinstance(contents, list) and depth < 64 else []:
+        if not isinstance(node, dict):
+            continue
+        kind = node.get("generate")
+        if isinstance(kind, str) and kind in bookcontents.GENERATED:
+            out.add(str(node.get("name") or bookcontents.GENERATED[kind][0]))
+        out |= _generated_names(node.get("items"), depth + 1)
+    return out
+
+
+def page_licenses(paths, project, outputs):
+    """{path: [licenses]} for an archive with outputs' crate (crate.build's
+    pages): each page an html target wrote, output/<its folder>/<page>.html,
+    given its page's licenses as the run gave its head
+    (licenses.page_licenses: the entries of its part's licenses, or the
+    project's, naming it, or else its part's license, or the project's).
+    A page the run generates (a title page, the verso, the colophon, the
+    contents) isn't one, and a file in a folder under the target's isn't.
+    A page's licenses are only the settings' word; a source split into
+    pages is under its part's license alone, since which pages it holds
+    is known only once it's converted."""
+    declared = oerconfig.declared_targets(paths.config_file()) or {"html": {"format": "html"}}
+    parts = project.get("parts") if isinstance(project.get("parts"), dict) else {}
+    folders = {}
+    for name, block in declared.items():
+        if str(block.get("format") or "") != "html":
+            continue
+        folder = str(block.get("output_dir") or name)
+        if oerconfig.name_problem(folder, "a target's folder"):
+            continue
+        part = str(block.get("part") or "").strip() or paths.default_part()
+        folders.setdefault(f"output/{folder}/", part)
+    out = {}
+    for entry in outputs:
+        path = entry["path"]
+        folder, _, file_name = path.rpartition("/")
+        part = folders.get(folder + "/")
+        if part is None or not file_name.endswith(".html"):
+            continue
+        stem = file_name[:-len(".html")]
+        own = parts.get(part) if isinstance(parts.get(part), dict) else {}
+        if stem in _generated_names(own.get("contents")) | _generated_names(
+                project.get("contents")):
+            continue
+        entries = own.get("licenses") if own.get("licenses") is not None \
+            else project.get("licenses")
+        entries = licenses.check_entries(entries, "licenses")[0] if entries else []
+        default = own.get("license") or project.get("license")
+        found = licenses.page_licenses(entries, [stem], default).get(stem)
+        if found:
+            out[path] = found
+    return out
 
 
 def _run_described(root, made, held, outputs, built_by):

@@ -33,7 +33,13 @@ Each file the archive holds is a File, its @id its path percent-encoded,
 with its name, a line on what it is, its media type, and its size. A
 files part is a Dataset of its own, its @id its folder's path ending in
 /, holding its files, with its title and license. A part's license, where
-it isn't the project's, is on each of its files.
+it isn't the project's, is on each of its files. In an archive with
+outputs, each page an html target wrote carries its page's licenses
+(project.licenses, or a part's), where they aren't the project's alone.
+A source carries its part's license only, since it may hold several pages
+that only a conversion tells apart, and an EPUB or a PDF none of its
+own, since it holds the whole book; their pages' licenses are in their
+text.
 
 CHECKING
 
@@ -358,12 +364,14 @@ def _education(graph, root, education):
         root["about"] = subjects
 
 
-def build(project, files, parts, day, files_only=False, status="Published", run=None):
+def build(project, files, parts, day, files_only=False, status="Published", run=None,
+          pages=None):
     """The crate as a dict: project, the settled project settings; files,
     the archive's manifest's files it holds (path, size, role, part);
     parts, {name: (kind, its settings' block)}; day, the release's day
     (YYYY-MM-DD); run, for an archive with outputs, what describes the
-    build as a Process Run Crate (_run)."""
+    build as a Process Run Crate (_run); pages, for one too, {path: its
+    licenses} for each page a target wrote (archives.page_licenses)."""
     graph = _Graph()
     graph.add({"@id": NAME, "@type": "CreativeWork", "conformsTo": {"@id": CONFORMS},
                "about": {"@id": "./"}})
@@ -539,6 +547,9 @@ def build(project, files, parts, day, files_only=False, status="Published", run=
         block = parts.get(part, (None, {}))[1] if part else {}
         if part and _text(block.get("license")) and _text(block["license"]) != project_license:
             one["license"] = _license(graph, block["license"])
+        own = [_text(v) for v in (pages or {}).get(path) or [] if _text(v)]
+        if own and own != [project_license]:
+            one["license"] = [_license(graph, v) for v in own]
         if entry.get("role") == "files" and part in datasets:
             datasets[part]["hasPart"].append(graph.add(one))
         else:

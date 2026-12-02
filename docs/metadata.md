@@ -94,7 +94,7 @@ The manifest's metadata is IEEE LOM, in the profile Common Cartridge 1.1 allows,
 
 ### A project archive's crate
 
-A project archive ([Project archives](archives.md)) describes the book in `ro-crate-metadata.json`, an RO-Crate in schema.org's terms, from the project's settings: the settings the table names but a page's own license (`licenses`), which the crate doesn't give its file yet, and `education.context`, which schema.org has no term for, and `work_type` only as a `Book`; and the awards, the contact, the place of publication, and the license for the metadata (`metadata_license`, the license of the crate's own description), which no other output records. That page lists what goes where. A target's `url` reaches no output yet.
+A project archive ([Project archives](archives.md)) describes the book in `ro-crate-metadata.json`, an RO-Crate in schema.org's terms, from the project's settings: the settings the table names, a page's own license (`licenses`) on its HTML file where the archive holds the build's outputs, but `education.context`, which schema.org has no term for, and `work_type` only as a `Book`; and the awards, the contact, the place of publication, and the license for the metadata (`metadata_license`, the license of the crate's own description), which no other output records. That page lists what goes where. A target's `url` reaches no output yet.
 
 ### A colophon
 
