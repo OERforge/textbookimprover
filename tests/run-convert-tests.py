@@ -4065,7 +4065,8 @@ def case_new_version_and_adaptation(work):
          in cartridge and valid.returncode == 0
          or fail(built[1][-1500:] + verso + valid.stdout + valid.stderr)),
         ("--new-author: a new work, its original the adaptation with the first inside it, "
-         "the EPUB's antecedents the original's people, the verso Based on",
+         "the EPUB's antecedents the original's people, the verso Based on, and the run "
+         "saying it's built as a new work, where the adaptation's said it was one",
          lambda: new_work[0].returncode == 0 and new_settings["authors"] == ["Sam Writer"]
          and "adapters" not in new_settings and "publisher" not in new_settings
          and new_settings["title"] == "Economics for the Health Professions"
@@ -4073,6 +4074,8 @@ def case_new_version_and_adaptation(work):
          and new_settings["based_on"][0]["adapters"] == ["Pat Adapter"]
          and new_settings["based_on"][0]["based_on"][0]["identifier"] == "org.szarka.econ"
          and new_built[0].returncode == 0
+         and "so it's built as a new work based on it." in new_built[1]
+         and "so it's built as an adaptation of it." in built[1]
          and re.search(r"<dc:contributor id=\"([^\"]+)\">Robert Szarka</dc:contributor>\s*"
                        r"<meta refines=\"#\1\" property=\"role\" scheme=\"marc:relators\">"
                        r"ant</meta>", new_rights)

@@ -261,7 +261,7 @@ Packing a project writes the manifest, into the archive and as a copy at the top
 **Where there's a manifest, a run compares the project with it** before any part is read, once a part whose folder is empty has been unpacked from its upstream file:
 
 - **The same inputs** are the release it records, built again: the run builds, and a colophon says the book was built from the release's inputs, giving their digest shortened.
-- **Other inputs under a new version** are a revision, and **under a new identifier** an adaptation: the run builds, saying so.
+- **Other inputs under a new version** are a revision, and **under a new identifier** an adaptation, or a new work where `based_on` names the release as one's original (`relation: new-work`): the run builds, saying which.
 - **Other inputs under its identifier and version** stop the run before anything is built, naming the first three files that differ, with all of them in `output/reports/archive-changes.csv`. For a new release of your own book, `--new-version` writes the settings for it; for someone else's, `--new-adapter` or `--new-author` writes those for an adaptation ([below](#a-new-version-or-an-adaptation)). A file whose line ends alone changed is no difference, except in a files part.
 - **The default identifier**, `book`, stops a run whose targets carry it (an EPUB, or an HTML target, whose pages a cartridge is made from), since a book released under it can't be told from any other.
 
@@ -277,7 +277,7 @@ A manifest is read as data the project's sender wrote: one larger than 16 MB, th
 
 ## A new version, or an adaptation
 
-`convert.py --new-version`, `--new-adapter`, and `--new-author` each write the settings a project would have, beside the file they'd replace, and stop: nothing is built, and no file of yours is changed. Read what's proposed, replace each file with its proposal (copy or rename), and run again. Each works in a project without a manifest too.
+`convert.py --new-version`, `--new-adapter`, and `--new-author` each write the settings a project would have, beside the file they'd replace, and stop: nothing is built, and no file of yours is changed. Read what's proposed, replace each file with its proposal (copy or rename), and run again. Each works in a project without a manifest too. [Revising and adapting a book](adapting.md) follows a book through each, with what each prints and what the outputs say.
 
 ```bash
 python3 $T/bin/convert.py --new-version

@@ -753,9 +753,14 @@ def check(kept, now, draft=False, carries=True):
     if same:
         return Said("release", None, None, NONE)
     if identifier != theirs.get("identifier", ""):
+        # A new work says so where based_on names the release as one.
+        new_work = any(isinstance(o, dict) and o.get("relation") == "new-work"
+                       and o.get("identifier") == theirs.get("identifier")
+                       for o in mine.get("based_on") or [])
         return Said("adaptation", None, (
             f"NOTE: {NAME} records {released}; this is {identifier} version "
-            f"{version or '(none)'}, so it's built as an adaptation of it."), changes)
+            f"{version or '(none)'}, so it's built as "
+            f"{'a new work based on it' if new_work else 'an adaptation of it'}."), changes)
     if version != theirs.get("version", ""):
         return Said("revision", None, (
             f"NOTE: {NAME} records {released}; this is version {version or '(none)'}, "
