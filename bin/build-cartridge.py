@@ -1522,6 +1522,12 @@ def main():
                 allow_unknown=args.allow_unknown_keys)
         except oerconfig.ConfigError as exc:
             sys.exit(str(exc))
+        # The release's day, where the run that started this one found the
+        # release and project.published isn't set (projectarchive.dated);
+        # --init writes the settings as the files give them.
+        if not args.init:
+            import projectarchive
+            projectarchive.dated(resolved.project)
         for warning in resolved.warnings:
             print(f"WARNING: {warning}", file=sys.stderr)
         for note in (keyword_note(resolved.project, resolved.settings),

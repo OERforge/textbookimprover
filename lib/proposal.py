@@ -275,8 +275,9 @@ def revise(base, version=""):
             f"{identifier}"
             + (f" (was {projectarchive.shown(recorded)})" if recorded else "") + "."]
     if dropped:
-        said.append("project.published is taken out, so the build's day is the release's "
-                    "until you set it again.")
+        said.append("project.published is taken out, so this version is dated by the day "
+                    "it's built until it's packed, and then by the day it was first packed, "
+                    "unless you set it again.")
     if packaged:
         said.append(f"packaging.yaml's {' and '.join(sorted(set(packaged)))} "
                     "are taken out, and now follow project.version and the run's day.")

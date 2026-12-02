@@ -38,6 +38,7 @@ import sys
 
 import languages
 import oerconfig
+import projectarchive
 import projectpaths
 from bookcontents import (
     guess_contents, walk_contents, flatten_pages, natural_key, stem_title,
@@ -606,6 +607,9 @@ def targets_of(schema, project_schema, documents, requested, allow_unknown,
     for name in names:
         resolved = oerconfig.resolve(schema, project_schema, documents,
                                      target=name, allow_unknown=allow_unknown)
+        # The release's day, where the run that started this one found the
+        # release and project.published isn't set (projectarchive.dated).
+        projectarchive.dated(resolved.project)
         if resolved["format"] == fmt:
             targets.append((name, resolved))
         elif requested:

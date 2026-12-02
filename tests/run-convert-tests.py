@@ -3748,6 +3748,8 @@ def case_new_version_and_adaptation(work):
              '"1.2"', '"1.3"').replace("  published: 2026-11-01   # the release's day\n", "")
          and revised_packaging == "defaults:\n  keywords: [economics]\n" and unbuilt
          and "this version 1.3 of org.szarka.econ (was 1.2)" in revised[1]
+         and "dated by the day it's built until it's packed, and then by the day it was "
+         "first packed" in revised[1]
          and "Nothing was built." in revised[1]
          or fail(revised[1][-1500:] + revised_project + revised_packaging)),
         ("the version the manifest records refused, --publisher alone refused, and an "

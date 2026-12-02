@@ -118,7 +118,7 @@ The time, as a reader would name it (1865 to 1900, or the twentieth century), or
 
 **`published`**—`date`; default `""` (empty)
 
-The day this version of the book was published, as YYYY-MM-DD: the release's date, not the day a copy is built. An EPUB records it as its date and shows it on its title page, as a PDF does, whose XMP has it as its date too; a cartridge's manifest dates its publisher by it; and the copyright line takes its year from it.
+The day this version of the book was published, as YYYY-MM-DD: the release's date, not the day a copy is built. An EPUB records it as its date and shows it on its title page, as a PDF does, whose XMP has it as its date too; a cartridge's manifest dates its publisher by it; and the copyright line takes its year from it. Unset, it's the day the version was first packed, which the manifest at the project's top keeps (ti-archive.yaml): a build of the release that manifest records is dated by it, and any other (a draft, a new version, a project never packed) by the day it's built.
 
 **`copyright`**—`copyright`; default `""` (empty)
 

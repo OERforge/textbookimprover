@@ -36,6 +36,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -306,6 +307,75 @@ def case_pack_and_extract(work):
          lambda: twice.returncode == 1 and "isn't an empty folder" in twice.stderr),
         ("the extracted project builds as the release its manifest records",
          lambda: built.returncode == 0 and "the release it records" in record),
+    ]
+
+
+def case_release_day(work):
+    """A release's day, recorded when it's first packed, dates each build
+    of that release where project.published isn't set, on a later day
+    too: the EPUB's date, the cartridge's publisher's date, and the
+    copyright line's year, in the EPUB and on the HTML verso. A draft of
+    it and a new version are dated by the day they're built."""
+    later = "1768435200"            # 2026-01-15
+    folder = book(os.path.join(work, "dated"), PROJECT + (
+        "  copyright: {holder: Ann Lee}\n"
+        "  contents: [{generate: verso}, 01-Intro, 02-markets]\n"))
+    write(os.path.join(folder, "conversion.yaml"),
+          "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n")
+    write(os.path.join(folder, "packaging.yaml"),
+          "targets:\n  cartridge:\n    format: common-cartridge\n")
+    packed = run("pack-project.py", "-d", folder, env=epoch_env())
+
+    def build(*arguments):
+        done = run("convert.py", "-d", folder, *arguments, env=epoch_env(SOURCE_DATE_EPOCH=later))
+        out = os.path.join(folder, "output")
+        found = os.path.join(out, "epub")
+        made = [n for n in (sorted(os.listdir(found)) if os.path.isdir(found) else [])
+                if n.endswith(".epub")]
+        opf = ""
+        if len(made) == 1:
+            with zipfile.ZipFile(os.path.join(found, made[0])) as z:
+                opf = z.read("EPUB/content.opf").decode("utf-8")
+        date = re.search(r"<dc:date[^>]*>([^<]*)</dc:date>", opf)
+        rights = re.search(r"<dc:rights[^>]*>([^<]*)</dc:rights>", opf)
+        verso = os.path.join(out, "html", "verso.html")
+        line = re.search(r"Copyright[^<]*Ann Lee", read(verso)) if os.path.isfile(verso) else None
+        manifest = os.path.join(out, "packages", "cartridge", "imsmanifest.xml")
+        dated = re.search(r"<lomimscc:dateTime>([^<]*)<", read(manifest)) \
+            if os.path.isfile(manifest) else None
+        return (done, date.group(1) if date else "", rights.group(1) if rights else "",
+                line.group(0) if line else "", dated.group(1) if dated else "")
+    released, released_date, released_rights, released_line, released_lms = build()
+    drafted, drafted_date, _, drafted_line, drafted_lms = build("--draft")
+    with open(os.path.join(folder, "project.yaml"), encoding="utf-8") as fh:
+        settings = fh.read()
+    write(os.path.join(folder, "project.yaml"), settings.replace('"1.2"', '"1.3"'))
+    revised, revised_date, revised_rights, _, revised_lms = build()
+    import yaml
+    kept = yaml.safe_load(read(os.path.join(folder, "ti-archive.yaml")))
+    return [
+        ("packed with project.published unset, the manifest records the day first packed",
+         lambda: packed.returncode == 0 and kept["project"]["published"] == "2025-11-24"
+         or fail(packed.stderr[-400:])),
+        ("a build of that release on a later day dates its EPUB and its cartridge's "
+         "publisher by the release's day, and the copyright line takes its year, in the "
+         "EPUB and on the HTML verso",
+         lambda: released.returncode == 0 and released_date.startswith("2025-11-24")
+         and released_lms == "2025-11-24"
+         and "2025" in released_rights and "2026" not in released_rights
+         and released_line == "Copyright 2025 Ann Lee"
+         or fail((released.stderr[-400:], released_date, released_lms, released_rights,
+                  released_line))),
+        ("a draft of it is dated by the day it's built, its copyright line given no year",
+         lambda: drafted.returncode == 0 and drafted_date.startswith("2026-01-15")
+         and drafted_lms.startswith("2026-01-15") and drafted_line == "Copyright Ann Lee"
+         or fail((drafted.stderr[-400:], drafted_date, drafted_lms, drafted_line))),
+        ("and so is a new version, which no manifest records",
+         lambda: revised.returncode == 0 and revised_date.startswith("2026-01-15")
+         and revised_lms.startswith("2026-01-15") and "2025" not in revised_rights
+         or fail((revised.stderr[-400:], revised_date, revised_lms, revised_rights))),
+        ("the settings are left as they were: published is no setting the run wrote",
+         lambda: "published" not in read(os.path.join(folder, "project.yaml"))),
     ]
 
 
@@ -2832,6 +2902,7 @@ def _made(path):
 
 CASES = [
     ("pack and extract", case_pack_and_extract),
+    ("release day", case_release_day),
     ("pack refusals", case_pack_refusals),
     ("where it writes", case_output_path),
     ("build record", case_build_record),

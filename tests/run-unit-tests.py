@@ -3333,6 +3333,27 @@ def check_projectarchive():
     told = projectarchive.run_inputs(environ)
     bad_told = [projectarchive.run_inputs({projectarchive.RUN_INPUTS: value}) for value in (
         "release sha256:xyz", "pretend " + a["digests"]["inputs"], "release", "")]
+    # The release's day, told with a release and with nothing else, and an
+    # unset published given it.
+    kept = dict(a, project=dict(a["project"], published="2025-11-24"))
+    day_told, day_drafted = {}, {}
+    projectarchive.announce("release", a["digests"]["inputs"], day_told,
+                            day=projectarchive.release_day(kept, b))
+    projectarchive.announce("draft", a["digests"]["inputs"], day_drafted, day="2025-11-24")
+    days = [projectarchive.release_day(k, b) for k in (
+        kept, None, a, dict(kept, project=dict(kept["project"], version="1.1")),
+        dict(kept, project=dict(kept["project"], identifier="org.example.b")),
+        dict(kept, project=dict(kept["project"], published="2025-02-30")),
+        dict(kept, project=dict(kept["project"], published="2025-11-24\nx: y")),
+        dict(kept, project=dict(kept["project"], published=["2025-11-24"])))]
+    bad_days = [projectarchive.announced_day({projectarchive.RUN_INPUTS: value}) for value in (
+        "draft " + a["digests"]["inputs"] + " 2025-11-24",
+        "release " + a["digests"]["inputs"] + " 2025-13-01",
+        "release " + a["digests"]["inputs"] + " 2025-11-24 more",
+        "release " + a["digests"]["inputs"])]
+    unset = projectarchive.dated({"published": "", "title": "T"}, day_told)
+    given = projectarchive.dated({"published": "2024-01-02"}, day_told)
+    untold = projectarchive.dated({"published": ""}, day_drafted)
     decomposed = unicodedata.normalize("NFD", "src/book/café.md")
     return [
         ("a digest the SHA-256 of BagIt's lines, sorted by path, % written %25",
@@ -3413,6 +3434,22 @@ def check_projectarchive():
         ("what a run tells the programs it starts read only in its form",
          lambda: told == ("release", a["digests"]["inputs"]) and bad_told == [None] * 4
          or fail(repr((told, bad_told)))),
+        ("the release's day the manifest records, for the same identifier and version, a "
+         "day the calendar has, and nothing else",
+         lambda: days == ["2025-11-24"] + [""] * 7 or fail(repr(days))),
+        ("told with a release only, and read in its form, the digest as before",
+         lambda: day_told[projectarchive.RUN_INPUTS].endswith(" 2025-11-24")
+         and projectarchive.run_inputs(day_told) == ("release", a["digests"]["inputs"])
+         and projectarchive.announced_day(day_told) == "2025-11-24"
+         and day_drafted[projectarchive.RUN_INPUTS] == "draft " + a["digests"]["inputs"]
+         and bad_days == [""] * 4
+         and projectarchive.run_inputs({projectarchive.RUN_INPUTS: "draft "
+                                        + a["digests"]["inputs"] + " 2025-11-24"}) is None
+         or fail(repr((day_told, day_drafted, bad_days)))),
+        ("an unset published given the day told, a set one kept, and none given without one",
+         lambda: unset == {"published": "2025-11-24", "title": "T"}
+         and given == {"published": "2024-01-02"} and untold == {"published": ""}
+         or fail(repr((unset, given, untold)))),
     ]
 
 
@@ -9106,6 +9143,13 @@ def check_project_sample():
                  {"project": {"title": "Its Own"}, "project_source": "conversion.yaml's block",
                   "title": "The Master's", "authors": ["A"], "language": "de",
                   "contents": ["z", "a"], "source": "the master"}, ["a", "z"], True))),
+        ("a published no file declares, as a release's day gives a run, isn't in the sample, "
+         "and one declared is",
+         lambda: oerconfig.project_sample_values(
+             dict(values, published="2025-11-24"), {}, {}, [], False)[0]["published"] == ""
+         and oerconfig.project_sample_values(
+             dict(values, published="2025-11-24"), {"published": "2025-11-24"}, {}, [],
+             False)[0]["published"] == "2025-11-24"),
         ("a sample's inline block holds the file's own settings and no others",
          lambda: (lambda b: "language: de" in b and "identifier:" not in b
                   and "title:" not in b)((lambda t: t.split("\nproject:", 1)[1].split(

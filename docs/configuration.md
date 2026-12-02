@@ -111,7 +111,7 @@ project:
     text: Some rights reserved.         # words of your own after the line
 ```
 
-which reads "Copyright 2024–2026 Robert Szarka. Some rights reserved." A holder is a person or an organization as `publisher` is given, an organization's ROR ID checked; two holders read "A and B", and more "A, B, and C". `published` is the release's date as YYYY-MM-DD, a day the calendar has, and not the day a copy is built: an EPUB records it as its date and shows it on its title page, as a PDF's title page does, whose XMP has it as its date too, where without it each has the build's; and a cartridge's manifest dates its publisher by it.
+which reads "Copyright 2024–2026 Robert Szarka. Some rights reserved." A holder is a person or an organization as `publisher` is given, an organization's ROR ID checked; two holders read "A and B", and more "A, B, and C". `published` is the release's date as YYYY-MM-DD, a day the calendar has, and not the day a copy is built: an EPUB records it as its date and shows it on its title page, as a PDF's title page does, whose XMP has it as its date too; and a cartridge's manifest dates its publisher by it. Unset, it's the day the version was first packed, once it has been: the manifest at the project's top keeps that day ([Project archives](archives.md)), and a build of the release it records is dated by it. Before then, and in a draft or a new version, each output has the build's day.
 
 An SPDX identifier is written as SPDX writes it, CC-BY-4.0, with a hyphen after CC; Creative Commons itself writes its licenses' short names with a space there (CC BY 4.0). TextbookImprover reads the SPDX form, since it's the one the license lists and deposits match, and writes each license's full name, which is the same in both.
 

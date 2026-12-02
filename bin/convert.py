@@ -1865,7 +1865,10 @@ def identity_check(base, parts, draft=False):
         say(f"The files that differ from the manifest's are listed in "
             f"{projectpaths.placed(report)}.")
     RUN_INPUTS = (said.state, now["digests"]["inputs"], now["digests"]["files"], draft)
-    projectarchive.announce("draft" if draft else said.state, now["digests"]["inputs"])
+    # A release's day dates its outputs where project.published isn't set
+    # (projectarchive.dated); a draft is dated by the build, as before.
+    projectarchive.announce("draft" if draft else said.state, now["digests"]["inputs"],
+                            day=projectarchive.release_day(kept, now))
 
 
 def propose(base, args):
@@ -2279,6 +2282,12 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
                 P(base).target_pages(target.name, target.resolved["output_dir"])
         else:
             target.pages_dir = owners[target.fingerprint].pages_dir
+    # The release's day, where the check found the release the manifest
+    # records and project.published isn't set: every target's to date its
+    # outputs by, and the programs the run starts find it the same way.
+    import projectarchive
+    for target in targets:
+        projectarchive.dated(target.resolved.project)
     return targets, targets[0].resolved.project
 
 

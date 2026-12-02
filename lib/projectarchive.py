@@ -154,6 +154,7 @@ DIGEST_ROLES = collections.OrderedDict([
 ])
 HEX = re.compile(r"[0-9a-f]{64}")
 DIGEST_FORM = re.compile(r"sha256:[0-9a-f]{64}")
+DAY_FORM = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # A lineage's relations, the keys an entry may give, and how many entries
 # a manifest's lineage may hold: a release a week for twenty years, and
 # its originals.
@@ -816,24 +817,81 @@ def write_changes(root, changes):
 
 # "<state> <inputs digest>", which a run that checked sets for the programs
 # it starts (announce), so that a colophon written in the sandbox says what
-# the check found, as tiversion's RUN_COMMIT does for the commit.
+# the check found, as tiversion's RUN_COMMIT does for the commit; and, for
+# a release, " <day>", the day the manifest records it was published, which
+# dates its outputs where project.published isn't set (dated).
 RUN_INPUTS = "TEXTBOOKIMPROVER_RUN_INPUTS"
 SAID_STATES = ("none", "release", "revision", "adaptation", "draft")
 
 
-def announce(state, inputs_digest, environ=None):
+def real_day(value):
+    """value where it's a day the calendar has, written YYYY-MM-DD, else
+    "". A manifest comes with an archive, which may be anyone's."""
+    if not (isinstance(value, str) and DAY_FORM.fullmatch(value)):
+        return ""
+    import datetime
+    try:
+        datetime.date(int(value[:4]), int(value[5:7]), int(value[8:]))
+    except ValueError:
+        return ""
+    return value
+
+
+def release_day(kept, now):
+    """The day the manifest at the project's top (kept) records its
+    release was published, where the project as it is now (now) is that
+    release under the same identifier and version, else "". Whether the
+    inputs are the release's is check's to say."""
+    if not kept:
+        return ""
+    theirs, mine = kept.get("project") or {}, now.get("project") or {}
+    if theirs.get("identifier") != mine.get("identifier") \
+            or theirs.get("version") != mine.get("version"):
+        return ""
+    return real_day(theirs.get("published"))
+
+
+def announce(state, inputs_digest, environ=None, day=""):
     """Set RUN_INPUTS in environ (os.environ by default) for the programs
-    a run starts."""
+    a run starts: with day, a release's, where state is release."""
     environ = os.environ if environ is None else environ
-    environ[RUN_INPUTS] = f"{state} {inputs_digest}"
+    day = real_day(day) if state == "release" else ""
+    environ[RUN_INPUTS] = f"{state} {inputs_digest}" + (f" {day}" if day else "")
+
+
+def _said(environ):
+    environ = os.environ if environ is None else environ
+    said = environ.get(RUN_INPUTS, "").split()
+    if len(said) in (2, 3) and said[0] in SAID_STATES and said[1].startswith("sha256:") \
+            and HEX.fullmatch(said[1][7:]) \
+            and (len(said) == 2 or (said[0] == "release" and real_day(said[2]))):
+        return said
+    return None
 
 
 def run_inputs(environ=None):
     """(state, inputs digest) as the run that started this one set them,
     or None where it set none or what's set isn't of their form."""
-    environ = os.environ if environ is None else environ
-    said = environ.get(RUN_INPUTS, "").split()
-    if len(said) == 2 and said[0] in SAID_STATES and said[1].startswith("sha256:") \
-            and HEX.fullmatch(said[1][7:]):
-        return said[0], said[1]
-    return None
+    said = _said(environ)
+    return (said[0], said[1]) if said else None
+
+
+def announced_day(environ=None):
+    """The release's day the run that started this one set, or "" where
+    it set none: where it found no release, or a release whose manifest
+    records no day."""
+    said = _said(environ)
+    return said[2] if said and len(said) == 3 else ""
+
+
+def dated(project, environ=None):
+    """project, the settings as resolved, given the release's day as
+    published where it isn't set and the run that started this one found
+    the release the manifest records (announced_day): the day the version
+    was first packed, so that every build of it is dated alike. Changed in
+    place, and returned."""
+    if not str(project.get("published") or "").strip():
+        day = announced_day(environ)
+        if day:
+            project["published"] = day
+    return project

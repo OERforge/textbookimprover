@@ -1545,6 +1545,10 @@ def project_sample_values(project, declared, hint, contents, hint_contents,
     "contents", used when hint_contents). Returns (values, notes, used)."""
     values = dict(project)
     values["contents"] = contents
+    # A release's day the run gave an unset published (projectarchive.dated)
+    # is no setting of the files', and set, it would change the inputs.
+    if "published" not in declared:
+        values["published"] = ""
     extra = [n for n in notes if not n.startswith("manifest.")]
     used = []
     other = hint.get("project") or {}
