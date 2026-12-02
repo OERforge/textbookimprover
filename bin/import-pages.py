@@ -34,6 +34,17 @@ thin archive first, as unpack-project.py --fetch does (--store,
 --no-active-content refuses a page holding what can run in a reader's
 browser, which is otherwise imported and named.
 
+A book under a NoDerivatives license, or pages its licenses: entries put
+under one, come in only where it's the holder's own work: where its
+rights holders are this book's, as both books' settings give them
+(lib/lineage.py), or where --holder NAME (the copyright holder you are or
+act for) or --permission TEXT (or --permission-file FILE: the holder's
+permission, as it should be printed) says so; otherwise the import stops,
+naming both books' holders and licenses. The pages keep the other book's
+license unless --relicense LICENSE names the one they take here, which
+needs --holder or --permission. The statement goes into based_on and the
+pages' licenses: entry, and the book prints it with the credit.
+
 Nothing is written until every page, file, and path has been checked;
 anything refused stops it with nothing written. Exits 0 when the pages
 were imported (or, with --list, could be), 1 when anything was refused,
@@ -63,6 +74,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 
 import importpages  # noqa: E402
+import lineage  # noqa: E402
 import projectpaths  # noqa: E402
 
 shown = projectpaths.shown
@@ -137,10 +149,39 @@ def main():
                              "download apart (with --fetch)")
     parser.add_argument("--no-active-content", action="store_true",
                         help="refuse a page holding what can run in a reader's browser")
+    parser.add_argument("--relicense", metavar="LICENSE",
+                        help="the license the imported pages take in this book, its SPDX "
+                             "identifier (CC-BY-4.0); with --holder or --permission")
+    parser.add_argument("--holder", metavar="NAME",
+                        help="the copyright holder of the other book, whom you are or act "
+                             "for: its pages are theirs to adapt and relicense")
+    parser.add_argument("--permission", metavar="TEXT",
+                        help="the holder's permission to adapt or relicense the pages, as "
+                             "it should be printed")
+    parser.add_argument("--permission-file", metavar="FILE",
+                        help="as --permission, read from FILE")
     args = parser.parse_args()
     if (args.store or args.insecure_urls or args.no_sandbox) and not args.fetch:
         print("--store, --insecure-urls, and --no-sandbox are --fetch's. Nothing was "
               "imported.", file=sys.stderr)
+        return 2
+    permission = args.permission or ""
+    if args.permission_file:
+        if args.permission:
+            print("--permission and --permission-file both give the permission; give one of "
+                  "them. Nothing was imported.", file=sys.stderr)
+            return 2
+        try:
+            with open(args.permission_file, encoding="utf-8-sig") as fh:
+                permission = fh.read(1 << 16)
+        except (OSError, UnicodeDecodeError) as error:
+            print(f"{shown(args.permission_file)} can't be read ({error}). Nothing was "
+                  "imported.", file=sys.stderr)
+            return 2
+    relicense, statement, problems = lineage.rights_statement(
+        args.relicense or "", args.holder or "", permission)
+    if problems:
+        print("; ".join(problems) + ". Nothing was imported.", file=sys.stderr)
         return 2
     why = importpages.prefix_problem(args.prefix)
     for part in (args.part, args.from_part):
@@ -225,9 +266,12 @@ def main():
             return 1
         try:
             made = importpages.plan(source, top, args.from_part, args.part, chosen,
-                                    args.prefix, no_active=args.no_active_content)
+                                    args.prefix, no_active=args.no_active_content,
+                                    relicense=relicense, permission=statement)
         except importpages.Stop as error:
-            print(f"{error}. Nothing was imported.", file=sys.stderr)
+            said = str(error)
+            print(said + ("" if said.endswith((".", ")")) else ".") + " Nothing was imported.",
+                  file=sys.stderr)
             return 2
     if made.refused:
         for what, why in made.refused:

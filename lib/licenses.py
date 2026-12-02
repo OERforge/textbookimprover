@@ -253,7 +253,7 @@ def short_name(license_id):
 
 
 ENTRY_KEYS = ("pages", "title", "author", "source", "license", "changes", "statement",
-              "each_page")
+              "permission", "each_page")
 # The parts of the work a statement names, which a statement in the
 # author's own words takes the place of.
 TASL_KEYS = ("title", "author", "source", "changes")
@@ -276,9 +276,11 @@ def check_entry(value, where):
     and the problems it has, each naming where: pages, a page's name or a
     pattern (ch03-*), or a list of them; then either title, author (a
     name or a list), source (an address, checked), license, and changes,
-    or statement, the author's own words, with a license or not; and
-    each_page, true for the sentence at the end of every page it names
-    and not only the last."""
+    or statement, the author's own words, with a license or not;
+    permission, a statement of the right to use the work so where its
+    license doesn't give it, printed after the sentence; and each_page,
+    true for the sentence at the end of every page it names and not only
+    the last."""
     import identifiers
     if not isinstance(value, dict):
         return None, [f"{where} is {value!r}; give a mapping with pages and either title "
@@ -303,9 +305,12 @@ def check_entry(value, where):
         problems.append(f"{where} has no pages; name the pages it covers, or a pattern "
                         "such as ch03-*")
     out["pages"] = names
-    for key in ("title", "source", "license", "changes", "statement"):
+    for key in ("title", "source", "license", "changes", "statement", "permission"):
         if value.get(key) is not None:
             text = _text(value[key], where, key, problems)
+            if text and key == "permission" and len(text) > 2000:
+                problems.append(f"{where}'s permission is longer than 2000 characters")
+                text = None
             if text and key == "source":
                 try:
                     text = identifiers.url(text)
@@ -417,9 +422,13 @@ def tasl_parts(entry):
     title (linked to its source where it has one), and "license" for the
     license's short name (linked to its deed where it's known). An entry
     with a statement gives it whole. The fixed form is English:
-    "Adapted from Title by Author, licensed under CC BY 4.0. Changes: …"."""
+    "Adapted from Title by Author, licensed under CC BY 4.0. Changes: …".
+    A permission follows, as written."""
+    permission = one_line(entry.get("permission"))
+    after = [(" " + permission + ("" if permission[-1:] in ".!?" else "."), "", "")] \
+        if permission else []
     if entry.get("statement"):
-        return [(one_line(entry["statement"]), "", "")]
+        return [(one_line(entry["statement"]), "", "")] + after
     runs = [("Adapted from ", "", ""), (one_line(entry.get("title")), "title",
                                          entry.get("source") or "")]
     if entry.get("author"):
@@ -431,7 +440,7 @@ def tasl_parts(entry):
     if entry.get("changes"):
         changes = one_line(entry["changes"])
         runs.append((" Changes: " + changes + ("" if changes[-1:] in ".!?" else "."), "", ""))
-    return runs
+    return runs + after
 
 
 def tasl_sentence(entry):

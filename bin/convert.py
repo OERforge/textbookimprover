@@ -1872,11 +1872,16 @@ def propose(base, args):
     """--new-version, --new-adapter, and --new-author: the settings a new
     release or an adaptation would have, written beside the files they'd
     replace (lib/proposal.py), and the run stopped, having built
-    nothing. --publisher, --editor, and --title go with the last two."""
+    nothing. --publisher, --editor, --title, --relicense, --holder, and
+    --permission (or --permission-file) go with the last two."""
     import proposal
     adapting = args.new_adapter or args.new_author
     extras = [flag for flag, given in (("--publisher", args.publisher),
-                                       ("--editor", args.editor), ("--title", args.title))
+                                       ("--editor", args.editor), ("--title", args.title),
+                                       ("--relicense", args.relicense),
+                                       ("--holder", args.holder),
+                                       ("--permission", args.permission),
+                                       ("--permission-file", args.permission_file))
               if given]
     if extras and not adapting:
         die(f"{', '.join(extras)} go with --new-adapter or --new-author, for the "
@@ -1887,11 +1892,30 @@ def propose(base, args):
         die("--new-version, --new-adapter, and --new-author write a proposal and build "
             "nothing, so they don't go with --check-only, --src-status, or --draft. "
             "Nothing was converted.")
+    relicense = statement = ""
+    if adapting:
+        import lineage
+        permission = args.permission or ""
+        if args.permission_file:
+            if args.permission:
+                die("--permission and --permission-file both give the permission; give one "
+                    "of them. Nothing was converted.")
+            try:
+                with open(args.permission_file, encoding="utf-8-sig") as fh:
+                    permission = fh.read(1 << 16)
+            except (OSError, UnicodeDecodeError) as exc:
+                die(f"{projectpaths.shown(args.permission_file)} can't be read ({exc}). "
+                    "Nothing was converted.")
+        relicense, statement, problems = lineage.rights_statement(
+            args.relicense or "", args.holder or "", permission)
+        if problems:
+            die("; ".join(problems) + ". Nothing was converted.")
     try:
         if adapting:
             written, said = proposal.adapt(base, args.new_adapter, args.new_author,
                                            args.editor, args.publisher or "",
-                                           args.title or "", args.new_version or "")
+                                           args.title or "", args.new_version or "",
+                                           relicense=relicense, permission=statement)
         else:
             written, said = proposal.revise(base, args.new_version)
     except proposal.Refused as exc:
@@ -9628,6 +9652,18 @@ def main():
     parser.add_argument("--title", metavar="TITLE",
                         help="with --new-adapter or --new-author, the adaptation's title, "
                              "where it isn't the original's")
+    parser.add_argument("--relicense", metavar="LICENSE",
+                        help="with --new-adapter or --new-author, the adaptation's license "
+                             "in place of the original's; with --holder or --permission")
+    parser.add_argument("--holder", metavar="NAME",
+                        help="with --new-adapter or --new-author, the original's copyright "
+                             "holder, whom you are or act for: it's theirs to adapt and "
+                             "relicense, whatever its license")
+    parser.add_argument("--permission", metavar="TEXT",
+                        help="with --new-adapter or --new-author, the holder's permission to "
+                             "adapt or relicense the original, as it should be printed")
+    parser.add_argument("--permission-file", metavar="FILE",
+                        help="as --permission, read from FILE")
     parser.add_argument("--rebuild", action="store_true",
                         help="build every target and package, whatever its stamp says "
                              "(as make -B does), keeping the caches in output/work/")

@@ -333,8 +333,15 @@ def original(base, kept, project, new_work=False):
     return checked, said
 
 
-def adapt(base, adapters=(), authors=(), editors=(), publisher="", title="", version=""):
-    """--new-adapter or --new-author: (written, message)."""
+def adapt(base, adapters=(), authors=(), editors=(), publisher="", title="", version="",
+          relicense="", permission=""):
+    """--new-adapter or --new-author: (written, message). relicense and
+    permission are --relicense and --holder or --permission as
+    lineage.rights_statement makes them: a NoDerivatives original is
+    adapted only where its rights holders are the adaptation's (its new
+    adapters or authors, whom its copyright line names) or a permission
+    is stated, and the adaptation takes relicense in place of the
+    original's license where it's given."""
     if adapters and authors:
         raise Refused("--new-adapter and --new-author disagree about who wrote the book; "
                       "give one of them")
@@ -349,13 +356,24 @@ def adapt(base, adapters=(), authors=(), editors=(), publisher="", title="", ver
     project = _settings(base)
     entry, from_where = original(base, kept, project, new_work=bool(authors))
     theirs = entry.get("license", "")
-    if lineage.no_derivatives(theirs):
-        raise Refused(f"the original is under {theirs}, a NoDerivatives license, which "
-                      "doesn't allow sharing an adaptation of it. (This is a reading of the "
-                      "license, not legal advice.)")
+    people_now = adapters or authors
+    if permission:
+        entry["permission"] = permission
+    elif lineage.no_derivatives(theirs):
+        pairs = lineage.rights_match(entry, {"authors": people_now})
+        if not pairs:
+            raise Refused(
+                f"the original is under {theirs}, a NoDerivatives license, which doesn't allow "
+                "sharing an adaptation of it, and its rights holders aren't the adaptation's "
+                "(" + lineage.rights_summary("the original", entry) + "; the adaptation: "
+                + licenses.names_joined(people_now) + "). If you hold its copyright (its "
+                "holder written another way, say), give --holder NAME; if you have its "
+                "holder's permission, --permission TEXT, as it should be printed; with either, "
+                "--relicense LICENSE gives the adaptation another license (a reading of the "
+                "license, not legal advice)")
+        entry["permission"] = lineage.holder_statement([mine for _, mine in pairs])
     version = licenses.one_line(version) or "1.0"
     identifier = "i" + uuid.uuid4().hex
-    people_now = adapters or authors
     copyright = f"© {_year()} {licenses.names_joined(people_now)}"
     files = Files(base)
     files.set("identifier", identifier)
@@ -378,6 +396,8 @@ def adapt(base, adapters=(), authors=(), editors=(), publisher="", title="", ver
     files.set("copyright", copyright)
     if title:
         files.set("title", title)
+    if relicense:
+        files.set("license", relicense)
     files.set("based_on", [_plain(entry)])
     gone = [key for key in ORIGINAL_ONLY if files.sets(key)]
     for key in gone:
@@ -401,7 +421,10 @@ def adapt(base, adapters=(), authors=(), editors=(), publisher="", title="", ver
         lines.append(f"  editors     {licenses.names_joined(editors)} added")
     lines += [f"  publisher   {publisher or 'none (give --publisher to set one)'}",
               f"  copyright   {copyright} (yours to change)",
-              f"  license     {theirs or 'unset'}, the original's"]
+              (f"  license     {relicense} (the original's was {theirs or 'unset'})"
+               if relicense else f"  license     {theirs or 'unset'}, the original's")]
+    if entry.get("permission"):
+        lines.append(f"  permission  {entry['permission']}")
     if title:
         lines.append(f"  title       {title}")
     said = "\n".join(lines)
@@ -420,7 +443,7 @@ def adapt(base, adapters=(), authors=(), editors=(), publisher="", title="", ver
     if project.get("funding") or licenses.one_line((project.get("series") or {}).get("name")):
         more.append("Its funders and series are the original's: keep them only if they "
                     "hold for the adaptation.")
-    if lineage.shares_alike(theirs):
+    if lineage.shares_alike(theirs) and not entry.get("permission"):
         more.append(f"{theirs} asks an adaptation to carry the same license or a "
                     "compatible one.")
     more.append("Say what you changed in based_on's changes, for the verso. Check the "

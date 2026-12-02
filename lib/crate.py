@@ -314,8 +314,10 @@ def _based_on(graph, entries):
             work["publisher"] = graph.organization(entry["publisher"])
         if _text(entry.get("license")):
             work["license"] = _license(graph, entry["license"])
-        if _text(entry.get("changes")):
-            work["description"] = _text(entry["changes"])
+        described = " ".join(t for t in (_text(entry.get("permission")),
+                                         _text(entry.get("changes"))) if t)
+        if described:
+            work["description"] = described
         earlier = _based_on(graph, entry.get("based_on"))
         if earlier:
             work["isBasedOn"] = earlier

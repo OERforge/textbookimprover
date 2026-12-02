@@ -669,6 +669,11 @@ class Plan:
         self.proposal = None
         self.active = collections.OrderedDict()
         self.pages, self.copied = [], []
+        # The license the imported pages take, where it isn't the other
+        # book's, and the statement of the right to adapt them, for
+        # based_on and the pages' licenses: entry (Rights).
+        self.relicense, self.permission = "", ""
+        self.page_permissions = {}
 
 
 class _Context:
@@ -743,10 +748,14 @@ class _Context:
         return posixpath.relpath(self.file_dest(joined), start) + suffix, None
 
 
-def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=False):
+def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=False,
+         relicense="", permission=""):
     """The import of chosen (stems of source's part source_part) into
-    dest_part of the project at dest_top, prefixed, as a Plan. Raises
-    Stop where the projects or the parts can't be used."""
+    dest_part of the project at dest_top, prefixed, as a Plan. relicense
+    and permission are --relicense and --holder or --permission as
+    lineage.rights_statement makes them. Raises Stop where the projects or
+    the parts can't be used, or the other book's license doesn't allow it
+    (rights)."""
     out = Plan()
     src_folder = os.path.join(source.top, "src", source_part)
     pages = Pages(src_folder, passthrough(source.project))
@@ -754,15 +763,7 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
     dest_pt = passthrough(dest_project) or "_pt"
     ctx = _Context(source_part, dest_part, pages, chosen, prefix, pages.pt, dest_pt)
     out.pages = list(chosen)
-    theirs = licenses.one_line(source.project.get("license"))
-    if lineage.no_derivatives(theirs):
-        raise Stop(f"{source.label} is under {theirs}, a NoDerivatives license, which doesn't "
-                   "allow sharing an adaptation of it, and a book with its pages in is one. "
-                   "(This is a reading of the license, not legal advice.)")
-    for stem, own in nd_pages(source.project, chosen):
-        out.refused.append((pages.pages[stem], f"the other book's licenses: entry puts it under "
-                            f"{own}, a NoDerivatives license, which doesn't allow sharing an "
-                            "adaptation of it (a reading of the license, not legal advice)"))
+    rights(out, source, dest_project, chosen, pages, relicense, permission)
     if out.refused:
         return out
     dest_sources = f"src/{dest_part}"
@@ -886,8 +887,8 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
 
 
 def nd_pages(project, chosen):
-    """[(stem, license)] for each chosen page a licenses: entry puts under
-    a NoDerivatives license."""
+    """[(stem, license, entry)] for each chosen page a licenses: entry puts
+    under a NoDerivatives license."""
     found = []
     for own in project.get("licenses") or []:
         if not isinstance(own, dict) or not lineage.no_derivatives(own.get("license")):
@@ -896,9 +897,66 @@ def nd_pages(project, chosen):
         patterns = [patterns] if isinstance(patterns, str) else patterns
         for stem in chosen:
             if any(fnmatch.fnmatchcase(stem, str(p)) for p in patterns) \
-                    and stem not in (s for s, _ in found):
-                found.append((stem, licenses.one_line(own.get("license"))))
+                    and stem not in (f[0] for f in found):
+                found.append((stem, licenses.one_line(own.get("license")), own))
     return found
+
+
+NOT_ADVICE = "(A reading of the license, not legal advice.)"
+SAY_HOW = ("If you hold the copyright in it (its holder written another way here, say), "
+           "give --holder NAME; if you have its holder's permission, --permission TEXT, as "
+           "it should be printed. With either, --relicense LICENSE gives its pages another "
+           "license in this book.")
+
+
+def rights(out, source, dest_project, chosen, pages, relicense="", permission=""):
+    """Whether the other book's license lets its pages into this one, on
+    out: a NoDerivatives book, or pages its licenses: put under one, are
+    the holder's to adapt where their rights holders are this book's
+    (lineage.rights_match), or where the person states a permission
+    (--holder or --permission); otherwise the book stops the import,
+    naming both books' holders and licenses, and a page is refused. The
+    pages keep the other book's license unless --relicense names
+    another. Raises Stop."""
+    theirs = licenses.one_line(source.project.get("license"))
+    out.relicense = licenses.one_line(relicense)
+    out.permission = " ".join(str(permission or "").split())
+    if out.permission:
+        out.rows.append(("", "rights stated", out.permission, out.relicense or theirs,
+                         "as the person running the import says"))
+    elif lineage.no_derivatives(theirs):
+        pairs = lineage.rights_match(source.project, dest_project)
+        if not pairs:
+            raise Stop("\n  ".join([
+                f"{source.label} is under {theirs}, a NoDerivatives license, which doesn't "
+                "allow sharing an adaptation of it, and a book with its pages in is one; its "
+                "rights holders aren't this book's, as the two books' settings give them:",
+                lineage.rights_summary(source.label, source.project),
+                lineage.rights_summary("this book", dest_project)])
+                + f"\n{SAY_HOW} {NOT_ADVICE}")
+        out.permission = lineage.holder_statement([mine for _, mine in pairs])
+        out.notes.append(f"{source.label} is under {theirs}, a NoDerivatives license, and its "
+                         "rights holders are this book's ("
+                         + "; ".join(t if t == m else f"{t} as {m}" for t, m in pairs)
+                         + "), so its pages are the holder's to adapt. based_on and the "
+                         f"pages' licenses: entry say so: \"{out.permission}\" {NOT_ADVICE}")
+        out.rows.append(("", "rights matched", out.permission, theirs,
+                         "the other book's holders are this book's"))
+    for stem, license_id, entry in nd_pages(source.project, chosen):
+        if out.permission:
+            continue
+        pairs = lineage.rights_match(entry, dest_project)
+        if pairs:
+            out.page_permissions[id(entry)] = lineage.holder_statement(
+                [mine for _, mine in pairs])
+            continue
+        out.refused.append((pages.pages[stem], (
+            f"the other book's licenses: entry puts it under {license_id}, a NoDerivatives "
+            "license, which doesn't allow sharing an adaptation of it, and its holders "
+            "aren't this book's ("
+            + lineage.rights_summary("the entry", entry).split(": ", 1)[1] + "; "
+            + lineage.rights_summary("this book", dest_project) + "). " + SAY_HOW
+            + " " + NOT_ADVICE).rstrip(".")))
 
 
 def active_rows(doc):
@@ -1183,8 +1241,9 @@ def _plan_proposal(out, source, dest_top, dest_project, ctx):
             changes.append((("project", "based_on"), listed + [entry]))
         if said:
             out.notes.append("based_on:" + said)
-        for problem in lineage.license_problems(
-                {"license": dest_project.get("license"), "based_on": [entry]}):
+        if out.permission:
+            entry["permission"] = out.permission
+        for problem in lineage.license_problems(dict(dest_project, based_on=[entry])):
             out.notes.append(problem + ". (A reading of the license, not legal advice.)")
     order = _contents_order(source.project, ctx)
     new_names = [f"{ctx.prefix}-{stem}" for stem in order
@@ -1203,7 +1262,7 @@ def _plan_proposal(out, source, dest_top, dest_project, ctx):
             out.notes.append("The project's contents aren't declared, so the run guesses the "
                              "order, the imported pages among the rest.")
     licenses_ = list(project.get("licenses") or [])
-    added = _license_entries(source, ctx, dest_project)
+    added = _license_entries(source, ctx, dest_project, out)
     if added:
         changes.append((("project", "licenses"), licenses_ + added))
     if not changes:
@@ -1246,11 +1305,16 @@ def _contents_order(project, ctx):
     return order + [s for s in ctx.pages.pages if s in ctx.chosen and s not in order]
 
 
-def _license_entries(source, ctx, dest_project):
+def _license_entries(source, ctx, dest_project, out):
+    """The licenses: entries for the imported pages: one for the other
+    book where the pages' license isn't this book's or a permission is
+    stated, with it; and the other book's own entries for them, renamed,
+    each with --relicense and the permission where one was stated, or
+    the holder's own where its holders are this book's."""
     entries = []
     names = [f"{ctx.prefix}-{stem}" for stem in ctx.pages.pages if stem in ctx.chosen]
-    theirs = str(source.project.get("license") or "")
-    if theirs and theirs != str(dest_project.get("license") or ""):
+    theirs = out.relicense or str(source.project.get("license") or "")
+    if theirs and (theirs != str(dest_project.get("license") or "") or out.permission):
         entry = collections.OrderedDict(pages=names)
         entry["title"] = str(source.project.get("title") or "")
         people_ = source.project.get("authors") or source.project.get("publisher")
@@ -1265,6 +1329,7 @@ def _license_entries(source, ctx, dest_project):
             entry["source"] = (f"https://doi.org/{address}" if source.project.get("doi")
                                and not str(address).startswith("http") else str(address))
         entry["license"] = theirs
+        entry["permission"] = out.permission
         entries.append({k: v for k, v in entry.items() if v not in ("", None, [])})
     for own in source.project.get("licenses") or []:
         if not isinstance(own, dict):
@@ -1277,6 +1342,12 @@ def _license_entries(source, ctx, dest_project):
         if matched:
             copied = dict(own)
             copied["pages"] = matched
+            if out.permission:
+                if out.relicense:
+                    copied["license"] = out.relicense
+                copied["permission"] = out.permission
+            elif id(own) in out.page_permissions:
+                copied["permission"] = out.page_permissions[id(own)]
             entries.append(copied)
     return entries
 

@@ -2531,11 +2531,12 @@ def case_import(work):
     archive = os.path.join(work, "econ-1.2.tiproj")
     packed = run("pack-project.py", "-d", other, "-o", archive, env=env)
 
-    def mine(name):
+    def mine(name, more=""):
         folder = os.path.join(work, name)
         write(os.path.join(folder, "project.yaml"),
               "# My remix\nproject:\n  identifier: org.example.mine\n  title: My Remix\n"
-              "  version: \"1.0\"\n  license: CC-BY-SA-4.0\n  contents:\n    - intro\n")
+              "  version: \"1.0\"\n  license: CC-BY-SA-4.0\n" + more
+              + "  contents:\n    - intro\n")
         write(os.path.join(folder, "conversion.yaml"), "targets:\n  html: {format: html}\n")
         write(os.path.join(folder, "src", "book", "intro.md"),
               "# Intro\n\n![Mine](media/b.png)\n\nTable 1.1\n\n| a | b |\n|---|---|\n| 3 | 4 |"
@@ -2594,10 +2595,48 @@ def case_import(work):
     bad_prefix = imp(archive, "-d", mine("bad-prefix"), "--prefix", "Econ--", "--pages", "ch1")
     nd = os.path.join(work, "nd")
     shutil.copytree(other, nd)
+    # Its settings changed since it was packed, so its manifest goes.
+    if os.path.exists(os.path.join(nd, "ti-archive.yaml")):
+        os.remove(os.path.join(nd, "ti-archive.yaml"))
     write(os.path.join(nd, "project.yaml"), read(os.path.join(nd, "project.yaml")).replace(
         "license: CC-BY-4.0", "license: CC-BY-ND-4.0"))
-    nd_target = mine("nd-target")
+    nd_target = mine("nd-target", "  authors: [Ann Lee]\n")
     no_derivatives = imp(nd, "-d", nd_target, "--prefix", "econ", "--pages", "ch1")
+    # The holder's own: the other book's holders (its authors, Ann Lee
+    # with an ORCID iD and Bo Chen) this book's, written another way, or
+    # by the ORCID iD under another name.
+    def proposed_of(folder):
+        path = os.path.join(folder, "project-imported.yaml")
+        return (yaml.safe_load(read(path)) or {}).get("project", {}) \
+            if os.path.isfile(path) else {}
+    by_name = mine("nd-by-name", "  authors: [\"Lee, Ann\", Bo Chen]\n")
+    own_by_name = imp(nd, "-d", by_name, "--prefix", "econ", "--pages", "ch1")
+    by_orcid = mine("nd-by-orcid", "  authors: [{name: A. Lee, orcid: \"0000-0002-1825-0097\"},"
+                    " \"Chen, Bo\"]\n")
+    own_by_orcid = imp(nd, "-d", by_orcid, "--prefix", "econ", "--pages", "ch1")
+    relicensed = mine("nd-relicensed")
+    relicense = imp(nd, "-d", relicensed, "--prefix", "econ", "--pages", "ch1",
+                    "--relicense", "CC-BY-SA-4.0", "--holder", "Ann Lee")
+    permitted = mine("nd-permitted")
+    write(os.path.join(work, "permission.txt"), "Used with permission of Ann Lee,\n"
+          "granted 2026-11-30.\n")
+    permit = imp(nd, "-d", permitted, "--prefix", "econ", "--pages", "ch1",
+                 "--permission-file", os.path.join(work, "permission.txt"))
+    bare = mine("nd-bare")
+    bare_relicense = imp(nd, "-d", bare, "--prefix", "econ", "--pages", "ch1",
+                         "--relicense", "CC-BY-4.0")
+    # A page a licenses: entry puts under NoDerivatives, in a book that isn't.
+    nd_page = os.path.join(work, "nd-page")
+    shutil.copytree(other, nd_page)
+    if os.path.exists(os.path.join(nd_page, "ti-archive.yaml")):
+        os.remove(os.path.join(nd_page, "ti-archive.yaml"))
+    write(os.path.join(nd_page, "project.yaml"), read(os.path.join(nd_page, "project.yaml"))
+          .replace("  parts:\n", "  licenses:\n    - pages: [ch2]\n      title: Demand Curves\n"
+                   "      author: Dee Third\n      license: CC-BY-ND-4.0\n  parts:\n"))
+    page_refused_target = mine("nd-page-refused")
+    page_refused = imp(nd_page, "-d", page_refused_target, "--prefix", "econ", "--pages", "ch2")
+    page_own_target = mine("nd-page-own", "  authors: [\"Third, Dee\"]\n")
+    page_own = imp(nd_page, "-d", page_own_target, "--prefix", "econ", "--pages", "ch2")
     # A part's folder that's a link, in this project and in the other book.
     linked = mine("linked")
     real = os.path.join(work, "linked-real")
@@ -2727,10 +2766,54 @@ def case_import(work):
         ("a prefix that isn't one: refused, exit 2",
          lambda: bad_prefix.returncode == 2 and "isn't a prefix" in bad_prefix.stderr
          or fail(bad_prefix.stderr)),
-        ("a NoDerivatives book: refused, exit 2, nothing written",
+        ("a NoDerivatives book whose holders aren't this book's: refused, exit 2, nothing "
+         "written, both books' holders and licenses named and --holder and --permission "
+         "offered",
          lambda: no_derivatives.returncode == 2 and "NoDerivatives" in no_derivatives.stderr
+         and "holders as read: Ann Lee and Bo Chen" in no_derivatives.stderr
+         and "license CC-BY-ND-4.0" in no_derivatives.stderr
+         and "this book: holders as read: Ann Lee; authors: Ann Lee; license CC-BY-SA-4.0"
+         in no_derivatives.stderr and "--holder NAME" in no_derivatives.stderr
+         and "--permission TEXT" in no_derivatives.stderr
          and not os.path.exists(os.path.join(nd_target, "src", "book", "econ-ch1.md"))
          or fail(no_derivatives.stderr)),
+        ("a NoDerivatives book whose holders are this book's, written another way or by an "
+         "ORCID iD under another name: imported, said, and the holder's adaptation recorded "
+         "in based_on and the pages' licenses: entry, the license kept",
+         lambda: own_by_name.returncode == 0 and own_by_orcid.returncode == 0
+         and "its rights holders are this book's" in own_by_name.stdout
+         and proposed_of(by_name)["based_on"][0]["permission"]
+         == "Adapted by its copyright holders, Lee, Ann and Bo Chen."
+         and proposed_of(by_orcid)["based_on"][0]["permission"]
+         == "Adapted by its copyright holders, A. Lee and Chen, Bo."
+         and proposed_of(by_name)["licenses"][0]["license"] == "CC-BY-ND-4.0"
+         and "rights matched" in read(os.path.join(by_name, "output", "reports", "book",
+                                                   "import-pages.csv"))
+         or fail(own_by_name.stdout + own_by_name.stderr + own_by_orcid.stderr)),
+        ("--relicense with --holder: the pages' license changed and the holder's relicensing "
+         "recorded; --permission-file's statement on one line; --relicense alone refused, "
+         "exit 2, nothing written",
+         lambda: relicense.returncode == 0 and permit.returncode == 0
+         and proposed_of(relicensed)["licenses"][0]["license"] == "CC-BY-SA-4.0"
+         and proposed_of(relicensed)["licenses"][0]["permission"]
+         == "Relicensed by its copyright holder, Ann Lee."
+         and proposed_of(relicensed)["based_on"][0]["license"] == "CC-BY-ND-4.0"
+         and proposed_of(permitted)["based_on"][0]["permission"]
+         == "Used with permission of Ann Lee, granted 2026-11-30."
+         and bare_relicense.returncode == 2 and "holder's to change" in bare_relicense.stderr
+         and not os.path.exists(os.path.join(bare, "src", "book", "econ-ch1.md"))
+         or fail(relicense.stderr + permit.stderr + bare_relicense.stderr)),
+        ("a page a licenses: entry puts under NoDerivatives: refused naming the entry's "
+         "holder where it isn't this book's; imported with the holder's adaptation recorded "
+         "where it is",
+         lambda: page_refused.returncode == 1 and "Dee Third" in page_refused.stderr
+         and "ch2.html" in page_refused.stderr
+         and not os.path.exists(os.path.join(page_refused_target, "src", "book",
+                                             "econ-ch2.html"))
+         and page_own.returncode == 0 and any(
+             e.get("permission") == "Adapted by its copyright holder, Third, Dee."
+             and e.get("pages") == ["econ-ch2"] for e in proposed_of(page_own_target)["licenses"])
+         or fail(page_refused.stderr + page_own.stdout + page_own.stderr)),
         ("a link at src/<part>, in this project or the other book: refused, nothing written "
          "through it",
          lambda: to_link.returncode == 1 and "where a project keeps a folder of its own"

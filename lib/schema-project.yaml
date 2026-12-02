@@ -359,7 +359,10 @@ keys:
       them or patterns (ch03-*), and either the work's parts, title,
       author (a name or a list), source (its address, checked), license
       (its SPDX identifier or its name), and changes (what you changed),
-      or a statement in your own words, with a license or not. From the
+      or a statement in your own words, with a license or not; and
+      permission, the right to use the work so where its license doesn't
+      give it (its holder's own, or a permission obtained), printed after
+      the sentence as written, as import-pages.py writes it. From the
       parts a sentence is written at the end of the last of its pages in
       the book's order, or of each with each_page: true (a deck's on a
       slide of their own at its end, Credits): "Adapted from
@@ -382,16 +385,22 @@ keys:
       editors (each written as an author is), publisher, copyright line,
       license, doi, url, and inputs (its manifest's digest); relation,
       adaptation (the default) or new-work; changes, what you changed, in
-      a sentence or two; and its own based_on, for a chain of
+      a sentence or two; permission, the right to adapt or relicense it
+      where its license doesn't give it ("Adapted by its copyright holder,
+      Robert Szarka.", or a permission obtained), as --holder and
+      --permission write it; and its own based_on, for a chain of
       adaptations. The verso, or the colophon with no verso, credits each
       as Creative Commons asks: "Adapted from" or "Based on", the title
       linked to its DOI or address, its version, its people, publisher,
-      copyright line, and license, then the changes. An EPUB records a
+      copyright line, and license ("originally under" it where a
+      permission is given), then the permission and the changes. An EPUB records a
       new work's original authors and editors as its antecedents (MARC's
       ant) and the credit in its rights; a cartridge's manifest names each
       in a relation of the kind isbasedon. A ShareAlike original whose
       license differs from the book's, and a NoDerivatives one, are
-      warned of.
+      warned of, unless it has a permission or its rights holders (its
+      copyright's holders, or else its authors, or else its publisher)
+      are the book's, matched by ORCID iD or ROR ID or else by name.
 
   education:
     description: >

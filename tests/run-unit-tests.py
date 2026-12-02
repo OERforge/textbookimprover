@@ -5080,6 +5080,102 @@ def check_lineage():
     ]
 
 
+def check_rights():
+    """lib/lineage.py's rule for whose a work is to adapt: who holds the
+    rights (the copyright's holders, else the authors, else the
+    publisher), matched by ORCID iD or ROR ID or by name (case, accents,
+    punctuation, and order aside); a NoDerivatives or ShareAlike original
+    not warned of where its holders are the book's or a permission is
+    given; permission in based_on and licenses: entries, checked and
+    printed; and --relicense, --holder, and --permission as a command
+    takes them."""
+    import licenses
+    import lineage
+    orcid = "0000-0002-1825-0097"
+    keyed = [lineage.name_key(n) for n in ("Szarka, Robert", "robert  SZARKA", "R. Szarka",
+                                           "José Núñez", "Jose Nunez")]
+    holders = [people_names(lineage.rights_holders(b)) for b in (
+        {"copyright": {"holder": ["Shepherd University"], "year": "2024"},
+         "authors": ["A"], "publisher": "P"},
+        {"copyright": "© 2024 Robert Szarka", "authors": ["A", "B"], "publisher": "P"},
+        {"publisher": {"name": "OpenStax", "ror": "https://ror.org/05dxps055"}},
+        {"author": ["Entry Author"]}, {})]
+    same = [lineage.same_holder(a, b) for a, b in (
+        ({"name": "Ann Lee", "orcid": orcid}, {"name": "A. Lee", "orcid": orcid}),
+        ({"name": "Ann Lee", "orcid": orcid}, {"name": "Ann Lee", "orcid": "0000-0001-5109-3700"}),
+        ("Lee, Ann", {"name": "Ann Lee"}), ("A. Lee", "Ann Lee"))]
+    original = {"title": "Kept", "license": "CC-BY-ND-4.0", "authors": ["Ann Lee", "Bo Chen"]}
+    book = {"license": "CC-BY-4.0", "authors": ["Chen, Bo", {"name": "Lee, Ann"}, "Cy"]}
+    matched = lineage.rights_match(original, book)
+    partly = lineage.rights_match(original, {"authors": ["Ann Lee"]})
+    warned = [len(lineage.license_problems(dict(project, based_on=[entry]))) for project, entry in (
+        ({"license": "CC-BY-4.0"}, original),
+        (book, original),
+        ({"license": "CC-BY-4.0"}, dict(original, permission="Used with permission.")),
+        ({"license": "CC-BY-4.0", "authors": ["Bo Chen"]},
+         {"title": "S", "license": "CC-BY-SA-4.0", "authors": ["Chen, Bo"]}))]
+    entry, entry_problems = lineage.check(dict(original, permission="Used with permission "
+                                               "of Ann Lee, granted 2026-11-30"), "e")
+    refused = [lineage.check(dict(original, permission=v), "e")[1]
+               for v in ("x\x1b", "y" * 2001, ["a list"])]
+    page_entry, page_problems = licenses.check_entry(
+        {"pages": "ch1", "title": "T", "license": "CC-BY-4.0", "author": "Ann Lee",
+         "permission": "Relicensed by its copyright holder, Ann Lee."}, "l")
+    statement_entry, _ = licenses.check_entry(
+        {"pages": "ch2", "statement": "From Ann's notes.", "permission": "With her leave"}, "l")
+    statements = [lineage.rights_statement(*given) for given in (
+        ("CC-BY-4.0", "", ""), ("", "Ann Lee", "x"), ("", "Ann Lee", ""),
+        ("CC-BY-4.0", "Ann Lee", ""), ("", "", "  Used with\n permission.  "),
+        ("", "Ann\x1bLee", ""), ("", "", ""))]
+    return [
+        ("a name as compared: case, accents, punctuation, and order aside, an initial not a "
+         "name",
+         lambda: keyed[0] == keyed[1] != keyed[2] and keyed[3] == keyed[4] or fail(repr(keyed))),
+        ("who holds the rights: the copyright's holders, else the authors (a copyright line "
+         "names no one), else the publisher, a licenses: entry's author",
+         lambda: holders == [["Shepherd University"], ["A", "B"], ["OpenStax"],
+                             ["Entry Author"], []] or fail(repr(holders))),
+        ("one holder: by ORCID iD where both give one, whatever the names, and two ORCID iDs "
+         "two people; else by name",
+         lambda: same == [True, False, True, False] or fail(repr(same))),
+        ("the original's holders each among the book's, written another way; one missing, "
+         "none",
+         lambda: matched == [("Ann Lee", "Lee, Ann"), ("Bo Chen", "Chen, Bo")]
+         and partly == [] or fail(repr((matched, partly)))),
+        ("a NoDerivatives original warned of, but not where its holders are the book's or "
+         "a permission is given; a ShareAlike one under another license of the book's own "
+         "holder not",
+         lambda: warned == [1, 0, 0, 0] or fail(repr(warned))),
+        ("permission in a based_on entry kept, and one with a control character, over 2,000 "
+         "characters, or not text refused",
+         lambda: not entry_problems and entry["permission"].startswith("Used with")
+         and all(refused) or fail(repr((entry_problems, refused)))),
+        ("the credit with a permission: originally under the license, then the permission",
+         lambda: lineage.credit_sentence(entry) ==
+         "Adapted from Kept, by Ann Lee and Bo Chen, originally under CC BY-ND 4.0. Used with "
+         "permission of Ann Lee, granted 2026-11-30." or fail(lineage.credit_sentence(entry))),
+        ("permission in a licenses: entry kept and printed after its sentence, a statement's "
+         "too",
+         lambda: not page_problems and licenses.tasl_sentence(page_entry) ==
+         "Adapted from T by Ann Lee, licensed under CC BY 4.0. Relicensed by its copyright "
+         "holder, Ann Lee." and licenses.tasl_sentence(statement_entry) ==
+         "From Ann's notes. With her leave." or fail(licenses.tasl_sentence(page_entry))),
+        ("--relicense alone, --holder with --permission, and a control character refused; "
+         "--holder adapting or relicensing, --permission as given on one line, and none "
+         "at all nothing",
+         lambda: statements[0][2] and statements[1][2] and statements[5][2]
+         and statements[2] == ("", "Adapted by its copyright holder, Ann Lee.", [])
+         and statements[3] == ("CC-BY-4.0", "Relicensed by its copyright holder, Ann Lee.", [])
+         and statements[4] == ("", "Used with permission.", [])
+         and statements[6] == ("", "", []) or fail(repr(statements))),
+    ]
+
+
+def people_names(entries):
+    import people
+    return people.names(entries)
+
+
 def check_yamlsplice():
     """lib/yamlsplice.py: settings changed in place, comments, a byte-order
     mark, and line ends kept; a new key after the one it belongs beside;
@@ -18963,6 +19059,7 @@ GROUPS = [
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
     ("lib/colophon.py's title page and verso", check_title_page_and_verso),
     ("lib/lineage.py, what a book is adapted from or based on", check_lineage),
+    ("lib/lineage.py, whose a work is to adapt, and permission", check_rights),
     ("lib/yamlsplice.py, settings changed with their comments kept", check_yamlsplice),
     ("lib/proposal.py, a version's last number raised", check_new_version),
     ("what a file is by its first bytes, and whether its name says so", check_filekinds),

@@ -3707,6 +3707,26 @@ def case_new_version_and_adaptation(work):
     write("project.yaml", "project:\n  identifier: org.example.nd\n  title: Kept Whole\n"
           "  license: CC-BY-ND-4.0\n", base=other)
     no_derivatives = run("--new-adapter", "Pat Adapter", base=other)
+    adapted_path = os.path.join(other, "project-adapted.yaml")
+
+    def proposal_of():
+        made = yaml.safe_load(read("project-adapted.yaml", base=other) or "{}") or {}
+        if os.path.exists(adapted_path):
+            os.remove(adapted_path)
+        return made.get("project", {})
+    # The holder's own: its author is the adapter, written another way.
+    write("project.yaml", "project:\n  identifier: org.example.nd\n  title: Kept Whole\n"
+          "  license: CC-BY-ND-4.0\n  authors: [\"Adapter, Pat\"]\n", base=other)
+    own = run("--new-adapter", "Pat Adapter", base=other)
+    own_settings = proposal_of()
+    write("project.yaml", "project:\n  identifier: org.example.nd\n  title: Kept Whole\n"
+          "  license: CC-BY-ND-4.0\n", base=other)
+    relicensed = run("--new-adapter", "Pat Adapter", "--relicense", "CC-BY-4.0", "--holder",
+                     "Kept Owner", base=other)
+    relicensed_settings = proposal_of()
+    bare_relicense = run("--new-adapter", "Pat Adapter", "--relicense", "CC-BY-4.0",
+                         base=other)
+    alone = run("--holder", "Kept Owner", base=other)
     write("project.yaml", "project:\n  identifier: org.example.sa\n  title: Shared\n"
           "  license: CC-BY-4.0\n  based_on:\n    - title: Original\n"
           "      license: CC-BY-SA-4.0\n", base=other)
@@ -3783,6 +3803,27 @@ def case_new_version_and_adaptation(work):
          "Pat Adapter" in new_verso and "itself adapted from Principles of Economics , "
          "version 1.2" in new_verso
          or fail(new_work[1][-1500:] + new_built[1][-1500:] + new_verso)),
+        ("a NoDerivatives original whose holders aren't the adapter's: refused, naming them "
+         "and offering --holder and --permission; the adapter's own, written another way: "
+         "proposed with the holder's adaptation in based_on, the license kept",
+         lambda: "its rights holders aren't the adaptation's" in no_derivatives[1]
+         and "--holder NAME" in no_derivatives[1] and own[0].returncode == 0
+         and own_settings.get("based_on", [{}])[0].get("permission")
+         == "Adapted by its copyright holder, Pat Adapter."
+         and own_settings.get("license") == "CC-BY-ND-4.0"
+         or fail(no_derivatives[1][-800:] + own[1][-800:] + repr(own_settings))),
+        ("--relicense with --holder: the adaptation's license changed and the holder's "
+         "relicensing in based_on; --relicense alone refused, and --holder without "
+         "--new-adapter",
+         lambda: relicensed[0].returncode == 0
+         and relicensed_settings.get("license") == "CC-BY-4.0"
+         and relicensed_settings["based_on"][0]["permission"]
+         == "Relicensed by its copyright holder, Kept Owner."
+         and "permission  Relicensed by its copyright holder" in relicensed[1]
+         and bare_relicense[0].returncode != 0 and "holder's to change" in bare_relicense[1]
+         and alone[0].returncode != 0 and "--holder go with --new-adapter" in alone[1]
+         and not os.path.exists(adapted_path)
+         or fail(relicensed[1][-800:] + bare_relicense[1][-500:] + alone[1][-500:])),
         ("a NoDerivatives original stops --new-adapter, and a ShareAlike one under another "
          "license is warned of",
          lambda: no_derivatives[0].returncode != 0 and "NoDerivatives" in no_derivatives[1]
