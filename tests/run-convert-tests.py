@@ -1940,6 +1940,86 @@ def case_downloaded_sources(work):
     ]
 
 
+def case_source_metadata_first_run(work):
+    """A never-packed project's first run lists what the strip's default
+    level would take out of the part's own files, in its
+    source-metadata.csv, and names --strip-sources, the sources left as
+    they are; a second run doesn't, nor a first run with a manifest at
+    the project's top; in a sandbox, where one is here, the same."""
+    import io
+    try:
+        from PIL import Image
+    except ImportError:
+        return [("the first run's report", lambda: print("  skip  no Pillow (python3-pil)")
+                 or True)]
+    exif = Image.Exif()
+    exif[0x010F] = "Canon"
+    exif[0x8825] = {1: "N", 2: (40.0, 26.0, 46.0)}
+    held = io.BytesIO()
+    Image.new("RGB", (24, 16), (10, 120, 200)).save(held, "JPEG", exif=exif.tobytes())
+    photo = held.getvalue()
+    held = io.BytesIO()
+    Image.new("RGB", (4, 4), (1, 2, 3)).save(held, "PNG")
+    plain = held.getvalue()
+
+    def project(folder):
+        os.makedirs(os.path.join(folder, "src", "book"))
+        with open(os.path.join(folder, "src", "book", "photo.jpg"), "wb") as fh:
+            fh.write(photo)
+        with open(os.path.join(folder, "src", "book", "plain.png"), "wb") as fh:
+            fh.write(plain)
+        with open(os.path.join(folder, "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\n![A blue field.](photo.jpg)\n\n![A dot.](plain.png)\n")
+        with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  identifier: org.example.firstrun\n  title: A Book\n"
+                     "  language: en\n  version: '1'\n  license: CC-BY-4.0\n")
+        with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+
+    def run(folder, sandboxed=False):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick"]
+                       + ([] if sandboxed else ["--no-sandbox"]), cwd=folder,
+                       capture_output=True, text=True)
+    report = os.path.join("output", "reports", "book", "source-metadata.csv")
+    project(work)
+    first = run(work)
+    listed = read(work, report) if exists(work, report) else ""
+    left = open(os.path.join(work, "src", "book", "photo.jpg"), "rb").read() == photo
+    second = run(work)
+    packed = work + "-manifest"
+    project(packed)
+    wrote = started([sys.executable, "-B", os.path.join(ROOT, "util", "write-manifest.py"), "-d",
+                     packed], capture_output=True, text=True)
+    with_manifest = run(packed)
+    import sandbox
+    boxed, boxed_run = work + "-boxed", None
+    if sandbox.available()[0] is not None:
+        project(boxed)
+        boxed_run = run(boxed, sandboxed=True)
+    note = "carry metadata that every output is stripped of"
+    return [
+        ("a never-packed project's first run names --strip-sources, the sources left as they are",
+         lambda: first.returncode == 0 and note in first.stderr + first.stdout
+         and "--strip-sources" in first.stderr + first.stdout and left
+         or fail((first.stdout + first.stderr)[-1500:])),
+        ("and lists the photograph and what would go from it, not a picture with none",
+         lambda: "photo.jpg" in listed and "plain.png" not in listed
+         and "GPS" in listed.upper() or fail(listed)),
+        ("a second run says nothing of it",
+         lambda: second.returncode == 0 and note not in second.stdout + second.stderr
+         or fail((second.stdout + second.stderr)[-800:])),
+        ("nor a first run with a manifest at the project's top",
+         lambda: wrote.returncode == 0 and with_manifest.returncode == 0
+         and note not in with_manifest.stdout + with_manifest.stderr
+         or fail((wrote.stderr + with_manifest.stdout + with_manifest.stderr)[-800:])),
+        ("in a sandbox, the same",
+         lambda: boxed_run is None and print("  skip  no sandbox here") is None
+         or boxed_run.returncode == 0 and note in boxed_run.stdout + boxed_run.stderr
+         and open(os.path.join(boxed, "src", "book", "photo.jpg"), "rb").read() == photo
+         or fail((boxed_run.stdout + boxed_run.stderr)[-1500:])),
+    ]
+
+
 def case_strip_sources(work):
     """--strip-sources: a part's own photograph and Word file stripped of
     their people's metadata in src/<part>/, the photograph's pixels the
@@ -16702,6 +16782,7 @@ CASES = [
     ("the part's files Windows marks as downloaded, listed", case_downloaded_sources),
     ("a picture's metadata taken out of the outputs", case_metadata_strip),
     ("a part's own files stripped with --strip-sources", case_strip_sources),
+    ("a never-packed project's first run", case_source_metadata_first_run),
     ("what the part's files can do besides be read, listed", case_active_content),
     ("what a book's pages hold that can run, refused or stripped", case_active_content_pages),
     ("what the run builds that can run, refused or stripped", case_active_content_built),

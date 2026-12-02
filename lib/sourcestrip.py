@@ -354,6 +354,44 @@ def apply(listed, marks, work, originals, sidecar_folder):
     return {"files": done, "left": left, "marks": moved, "keys": keys, "unkeyed": unkeyed}
 
 
+def would_strip(sources, work, level, keep_list, run=None):
+    """What stripping the part's sources at the level would take out of
+    them, nothing changed: [(path from sources, [(member, what would
+    go)])], for each file whose copy the strip changed. The copies are
+    stripped as strip_sources strips them, in the sandbox where run is
+    given, and removed after."""
+    listed, _marks = prepare(sources, work, level, keep_list)
+    try:
+        if run is None:
+            strip_copies(work)
+        else:
+            code = run([sys.executable, os.path.abspath(__file__), "--inside",
+                        os.path.realpath(work)])
+            if code != 0:
+                raise Stop(f"the strip, in the sandbox, stopped (exit status {code})")
+        copies = os.path.join(work, COPIES)
+        raw = read_regular(os.path.join(work, RESULT), work)
+        try:
+            result = json.loads(raw.decode("utf-8")) if raw is not None else None
+        except (UnicodeDecodeError, ValueError):
+            result = None
+        if not isinstance(result, dict):
+            raise Stop("the strip, in the sandbox, left no result to read")
+        found = []
+        for below, path, name in listed:
+            said, _changed = _said(result.get(name))
+            after = read_regular(os.path.join(copies, name), copies)
+            with open(path, "rb") as fh:
+                before = fh.read()
+            if after is None or after == before:
+                continue
+            found.append((below, [(member, "; ".join(removed)) for member, removed in said]
+                          or [("", "changed")]))
+        return found
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def strip_sources(sources, originals, sidecar_folder, work, level, keep_list, run=None):
     """The part's sources stripped at the level, each original kept in
     originals and each mark of a download moved there (apply's dict). run

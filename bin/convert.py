@@ -1292,6 +1292,80 @@ TAR_ENDINGS = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"
 NOT_UPSTREAM = ("src", "output", "sidecars", "originals")
 
 
+def metadata_kept(base):
+    """project.keep_metadata as a list, and a sentence where it, or
+    project.yaml, can't be read (else None)."""
+    import metastrip
+    import yaml
+    try:
+        with open(P(base).project_file(), encoding="utf-8") as fh:
+            data = oerconfig.safe_load(fh) or {}
+    except FileNotFoundError:
+        data = {}
+    except (OSError, yaml.YAMLError) as exc:
+        return [], f"{PROJECT_NAME} can't be read ({exc})."
+    block = data.get("project") if isinstance(data, dict) else None
+    keep = (block or {}).get("keep_metadata") if isinstance(block, dict) else None
+    keep = keep if isinstance(keep, list) else [] if keep in (None, "") else [keep]
+    keep = [str(k).strip() for k in keep if str(k).strip()]
+    problems = metastrip.check_keep(keep)
+    if problems:
+        return keep, f"{PROJECT_NAME}: project.keep_metadata: {problems[0]}."
+    return keep, None
+
+
+def first_run_unpacked(base):
+    """Whether this is a never-packed project's first run: no manifest at
+    its top (projectarchive.NAME), and no build record in output/, which
+    every run writes when it ends."""
+    import buildrecord
+    import projectarchive
+    top = P(base).top()
+    return not os.path.lexists(projectarchive.path_of(top)) \
+        and not os.path.lexists(os.path.join(top, "output", buildrecord.NAME))
+
+
+def report_source_metadata(base, part, run=None):
+    """A never-packed project's first run (first_run_unpacked): what the
+    strip's default level, private, would take out of the part's own
+    files, project.keep_metadata kept, listed in the part's
+    source-metadata.csv and said in a line naming --strip-sources; nothing
+    changed, the files parsed as --strip-sources parses them, in the
+    sandbox (run). A part with a from, whose files its upstream file
+    gives and --strip-sources refuses, isn't looked at, and neither is
+    one whose keep_metadata the run will stop on."""
+    import sourcestrip
+    if part_upstream(base, part) is not None:
+        return
+    keep, problem = metadata_kept(base)
+    if problem:
+        return
+    work = os.path.join(P(base).top(), "output", "work", "source-metadata", part)
+    try:
+        found = sourcestrip.would_strip(P(base).sources(part), work, "private", keep, run)
+    except (sourcestrip.Stop, OSError) as exc:
+        say(f"NOTE: the part's own files weren't looked at for metadata the strip would take "
+            f"out ({exc}).")
+        return
+    report = P(base).report("source-metadata.csv")
+    if not found:
+        return
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    with projectpaths.open_below(P(base).top(), report, encoding=sidecars.CSV_ENCODING,
+                                 newline="") as fh:
+        writer = sidecars.csv_writer(fh)
+        writer.writerow(["File", "Inside", "What would go"])
+        for below, what in found:
+            for member, removed in what:
+                writer.writerow([below, member, removed])
+    say(f"NOTE: {len(found)} of the part's own files carry metadata that every output is "
+        "stripped of, at the default level, private: a camera's position or serial number, "
+        f"an editor's name, and the like ({os.path.relpath(report, P(base).top())}). The "
+        "sources keep it, and an archive packed from them would hold it; --strip-sources "
+        f"takes it out of them, each original kept in originals/{part}/. Said on a project's "
+        "first run, before it's packed.")
+
+
 def strip_sources(base, part, level, run=None):
     """--strip-sources: the part's own files stripped of their metadata at
     the level, project.keep_metadata kept, each original kept in
@@ -1302,27 +1376,13 @@ def strip_sources(base, part, level, run=None):
     --no-sandbox). A part with a from is refused: its sources are what
     its upstream file unpacks to."""
     import sourcestrip
-    import metastrip
-    import yaml
     if part_upstream(base, part) is not None:
         die(f"--strip-sources changes a part's own files, and project.parts.{part}.from "
             f"names the upstream file src/{part}/ is unpacked from, which would no longer "
             "match it. Nothing was stripped or converted.")
-    try:
-        with open(P(base).project_file(), encoding="utf-8") as fh:
-            data = oerconfig.safe_load(fh) or {}
-    except FileNotFoundError:
-        data = {}
-    except (OSError, yaml.YAMLError) as exc:
-        die(f"{PROJECT_NAME} can't be read ({exc}). Nothing was stripped or converted.")
-    block = data.get("project") if isinstance(data, dict) else None
-    keep = (block or {}).get("keep_metadata") if isinstance(block, dict) else None
-    keep = keep if isinstance(keep, list) else [] if keep in (None, "") else [keep]
-    keep = [str(k).strip() for k in keep if str(k).strip()]
-    problems = metastrip.check_keep(keep)
-    if problems:
-        die(f"{PROJECT_NAME}: project.keep_metadata: {problems[0]}. Nothing was stripped or "
-            "converted.")
+    keep, problem = metadata_kept(base)
+    if problem:
+        die(f"{problem} Nothing was stripped or converted.")
     # A deck's keys are given its stripped pictures' in sidecars made
     # UTF-8 first, as the run makes them anyway.
     make_sidecars_utf8(base)
@@ -10029,6 +10089,8 @@ def main():
         # sandbox is known: --strip-sources parses the files in it (run).
         if args.strip_sources:
             strip_sources(base, PART, args.strip_sources, run)
+        elif first_run_unpacked(base):
+            report_source_metadata(base, PART, run)
         report_downloads(base, PART)
     # What's left is read and built inside the sandbox: this run starts
     # itself again there, and waits.
