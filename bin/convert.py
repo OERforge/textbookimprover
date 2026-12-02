@@ -7551,6 +7551,159 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
     return written
 
 
+# What a production statement's paragraphs begin with (lib/colophon.py),
+# by which a colophon a deck holds, from a target's output made the deck,
+# is found when the deck is read.
+COLOPHON_STARTS = ("Made with TextbookImprover", "Built from the inputs of the release",
+                   "A draft, not a release, built from the inputs",
+                   "Of the text added to make this book accessible",
+                   "None of the text added to make this book accessible")
+COLOPHON_TITLES = ("Colophon", "Credits")
+DECK_COLOPHON_TITLE = "Colophon"
+# {(target, deck page's stem): its intermediate with the colophon}, for a
+# target whose slides.colophon is on (deck_colophons).
+DECK_COLOPHON_PAGES = {}
+
+
+def deck_intermediate(target, stem):
+    """The intermediate a deck's writer reads for a target: the copy with
+    its colophon where the target asks for one, else the page's own."""
+    return DECK_COLOPHON_PAGES.get((target.name, stem)) or os.path.join(
+        target.pages_dir, stem + INTERMEDIATE)
+
+
+def _plain_text(node):
+    if isinstance(node, list):
+        return "".join(_plain_text(n) for n in node)
+    if not isinstance(node, dict):
+        return ""
+    kind = node.get("t")
+    if kind == "Str":
+        return node.get("c", "")
+    if kind in ("Space", "SoftBreak", "LineBreak"):
+        return " "
+    content = node.get("c")
+    if kind in ("Link", "Span", "Image"):
+        return _plain_text(content[1] if kind != "Span" else content[1])
+    if kind in ("Quoted", "Cite"):
+        return _plain_text(content[1] if kind == "Quoted" else content[1])
+    return _plain_text(content) if isinstance(content, list) else ""
+
+
+def _is_statement(block):
+    """Whether a block is a production statement's paragraph, or its div."""
+    if block.get("t") == "Div":
+        classes = block["c"][0][1]
+        if "oer-colophon" in classes:
+            return True
+        inner = block["c"][1]
+        return bool(inner) and all(_is_statement(b) for b in inner)
+    if block.get("t") in ("Para", "Plain"):
+        return " ".join(_plain_text(block["c"]).split()).startswith(COLOPHON_STARTS)
+    return False
+
+
+def strip_deck_colophon(doc):
+    """A deck's blocks without the colophon a target wrote into it, as a
+    deck made from a target's output holds one: each production
+    statement's paragraph or div taken out, and a slide titled Colophon
+    or Credits that held only them taken out with its title. Returns
+    whether anything went."""
+    blocks = doc.get("blocks", [])
+    kept, removed = [], False
+    for block in blocks:
+        if isinstance(block, dict) and _is_statement(block):
+            removed = True
+            continue
+        kept.append(block)
+    if not removed:
+        return False
+    out = []
+    for i, block in enumerate(kept):
+        if block.get("t") == "Header" and " ".join(
+                _plain_text(block["c"][2]).split()) in COLOPHON_TITLES:
+            following = kept[i + 1] if i + 1 < len(kept) else None
+            if following is None or (following.get("t") == "Header"
+                                     and following["c"][0] <= block["c"][0]):
+                continue            # left empty by the statement's going
+        out.append(block)
+    doc["blocks"] = out
+    return True
+
+
+def strip_deck_colophons(pages_by_dir):
+    """The decks a colophon was found in and taken out of, as they're
+    read (strip_deck_colophon), every target's pages, said once."""
+    found = set()
+    for pages in pages_by_dir.values():
+        for page in pages:
+            with open(page, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            if strip_deck_colophon(doc):
+                with open(page, "w", encoding="utf-8") as fh:
+                    json.dump(doc, fh, ensure_ascii=False)
+                found.add(os.path.basename(page)[:-len(INTERMEDIATE)])
+    if found:
+        say(f"NOTE: {len(found)} deck(s) held a colophon from an earlier build "
+            f"({', '.join(sorted(found)[:4])}" + (", ..." if len(found) > 4 else "")
+            + "), taken out as they were read; a target's slides.colophon writes a new one.")
+
+
+def deck_colophons(target, pages, project, work, decks):
+    """For a target whose slides.colophon is on or review, each deck's
+    last page given the colophon (DECK_COLOPHON_PAGES), as a copy in the
+    run's work folder: the production statement, with the review counts
+    for review, at the end of its credits slide where it ends with one,
+    else on a slide of its own titled Colophon at its slide level, marked
+    English where the deck isn't. A split deck's last page is its last in
+    the part's order. Returns the pages for the target, the copies in
+    their pages' places."""
+    import colophon
+    asked = str(target["slides.colophon"] or "off")
+    stems = [os.path.basename(p)[:-len(INTERMEDIATE)] for p in pages]
+    order = [s for s in flatten_pages(unsaid_tree(project, pages)[0]) if s in stems]
+    order += [s for s in stems if s not in order]
+    last = {}
+    for stem in order:
+        deck = max((d for d in decks if stem == d or stem.startswith(d + "--")), key=len,
+                   default=stem)
+        last[deck] = stem
+    made = colophon.this_run()
+    folder = os.path.join(work, "deck-colophon", target.name)
+    os.makedirs(folder, exist_ok=True)
+    by_stem = dict(zip(stems, pages))
+    out = list(pages)
+    for stem in last.values():
+        with open(by_stem[stem], encoding="utf-8") as fh:
+            doc = json.load(fh)
+        meta = doc.get("meta", {})
+        language = meta_text(meta, "lang") or str(project.get("language") or "")
+        attributes = [] if language.lower().split("-")[0] == "en" else [["lang", "en"]]
+        statement = colophon.production(*made, review=list(REVIEW_COUNTS)
+                                        if asked == "review" else None)
+        added = [{"t": "Div", "c": [["", [], attributes], [statement]]}] if attributes \
+            else [statement]
+        blocks = doc.get("blocks", [])
+        headings = [b for b in blocks if b.get("t") == "Header"]
+        credited = headings and "oer-credits" in (headings[-1]["c"][1][0],
+                                                  *headings[-1]["c"][1][1])
+        level = meta_text(meta, "deck-slide-level")
+        if not credited and level.isdigit():
+            level = int(level)
+            heading = [{"t": "HorizontalRule"}] if level < 1 else []
+            heading.append({"t": "Header", "c": [max(level, 1), [
+                "oer-deck-colophon", ["oer-deck-colophon"], attributes],
+                [{"t": "Str", "c": DECK_COLOPHON_TITLE}]]})
+            added = heading + added
+        doc["blocks"] = blocks + added
+        copy = os.path.join(folder, stem + INTERMEDIATE)
+        with open(copy, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False)
+        DECK_COLOPHON_PAGES[(target.name, stem)] = copy
+        out[out.index(by_stem[stem])] = copy
+    return out
+
+
 def deck_footers(target, stems):
     """{deck: the text of each of its slides' footer} for a target whose
     slides.license_footer is on, each deck's license (DECK_LICENSES), and
@@ -7585,7 +7738,7 @@ def deck_pdfs(target, stems, names, base, language):
     if shutil.which("rsvg-convert") is None:
         shown = []
         for stem in stems:
-            with open(os.path.join(target.pages_dir, stem + INTERMEDIATE), encoding="utf-8") as fh:
+            with open(deck_intermediate(target, stem), encoding="utf-8") as fh:
                 svgs = decklib.svg_images(json.load(fh))
             if svgs:
                 shown.append((stem, svgs[0]))
@@ -7619,7 +7772,7 @@ def deck_pdfs(target, stems, names, base, language):
 
     def one(stem):
         return stem, decklib.build_pdf(
-            os.path.join(target.pages_dir, stem + INTERMEDIATE), base,
+            deck_intermediate(target, stem), base,
             os.path.join(target.output_dir, stem + ".pdf"),
             template=DECK_TEMPLATE, filters=filters, language=language,
             standards=standards or ["ua-2"], ua1_math=str(target["pdf.ua1_math"]),
@@ -7835,7 +7988,7 @@ def deck_pptxs(target, stems, names, base, language, work):
     if shutil.which("rsvg-convert") is None:
         shown = []
         for stem in stems:
-            with open(os.path.join(target.pages_dir, stem + INTERMEDIATE), encoding="utf-8") as fh:
+            with open(deck_intermediate(target, stem), encoding="utf-8") as fh:
                 svgs = decklib.svg_images(json.load(fh))
             if svgs:
                 shown.append((stem, svgs[0]))
@@ -7846,7 +7999,7 @@ def deck_pptxs(target, stems, names, base, language, work):
                 "docs/installation.md).")
     jobs, spoken = [], {}
     for stem in stems:
-        intermediate = os.path.join(target.pages_dir, stem + INTERMEDIATE)
+        intermediate = deck_intermediate(target, stem)
         with open(intermediate, encoding="utf-8") as fh:
             doc = json.load(fh)
         level = decklib.level_of(doc)
@@ -8114,7 +8267,7 @@ def deck_presentations(target, stems, base, language):
             f"target {target.name}'s presentations, which are a deck's PowerPoint file's.")
     jobs = []
     for stem in stems:
-        intermediate = os.path.join(target.pages_dir, stem + INTERMEDIATE)
+        intermediate = deck_intermediate(target, stem)
         with open(intermediate, encoding="utf-8") as fh:
             doc = json.load(fh)
         level = decklib.level_of(doc)
@@ -8164,7 +8317,7 @@ def deck_presentations(target, stems, base, language):
     if written:
         revealtarget.copy_revealjs(folder, target.output_dir)
         copy_media(base, target.output_dir,
-                   [os.path.join(target.pages_dir, stem + INTERMEDIATE)
+                   [deck_intermediate(target, stem)
                     for stem in stems if os.path.join(
                         target.output_dir, stem + ".html") in written],
                    lower=bool(target["media.lowercase"]),
@@ -10599,6 +10752,10 @@ def main():
         import lineage
         for problem in lineage.license_problems(project):
             say(f"WARNING: {problem}. This is a reading of the license, not legal advice.")
+        if DECK_RUN:
+            # A colophon a deck holds, from a target's output made the
+            # deck, goes before its credits are added (strip_deck_colophon).
+            strip_deck_colophons(pages_by_dir)
         credited = set()
         for pages in pages_by_dir.values():
             credited.update(add_license_statements(project, pages))
@@ -10610,6 +10767,16 @@ def main():
         if DECK_RUN:
             DECK_LICENSES.update({stem: deck_license(project, stem) for stem in stems})
             DECK_LICENSE_LINKS.update({stem: license_links(project, stem) for stem in stems})
+        DECK_COLOPHON_PAGES.clear()
+        for target in targets if DECK_RUN else []:
+            if target.current or str(target["slides.colophon"] or "off") == "off":
+                continue
+            if target.format in ("html", "revealjs", "pptx", "pdf"):
+                deck_colophons(target, pages_by_dir[target.pages_dir], project, work,
+                               [s for s in stems if s not in hand_stems])
+            else:
+                say(f"NOTE: slides.colophon is for a target with format html, revealjs, "
+                    f"pptx, or pdf; target {target.name}'s {target.format} writes none.")
         if credited & hand_stems:
             say("WARNING: " + ", ".join(sorted(credited & hand_stems)) + ": a "
                 "hand-written page's HTML is copied as it is, so it doesn't get the "
@@ -10648,7 +10815,8 @@ def main():
                              not in hand_stems], base, work, project, renv,
                     losses, left)
             if target.format == "html":
-                rendered = [p for p in pages_by_dir[target.pages_dir]
+                rendered = [deck_intermediate(target, os.path.basename(p)[:-len(INTERMEDIATE)])
+                            if DECK_RUN else p for p in pages_by_dir[target.pages_dir]
                             if os.path.basename(p)[:-len(INTERMEDIATE)]
                             not in hand_stems | left]
                 # Its pages' stylesheet: page.css, then the book's own

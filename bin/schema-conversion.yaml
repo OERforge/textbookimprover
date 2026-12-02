@@ -832,6 +832,24 @@ keys:
           show it: the page links to its license already. The full credits
           are the deck's last slide whatever this says (project.licenses).
 
+      colophon:
+        type: enum
+        values: ["off", "on", "review"]
+        default: "off"
+        description: >
+          For a target with format html, revealjs, pptx, or pdf: whether
+          each deck ends with how this copy was made, as a book's colophon
+          says it ("Made with TextbookImprover 0.12 (commit c9dff55) and
+          Pandoc 3.14 on 2026-12-02."), with whether it's a release or a
+          draft, on its credits slide where it has one and otherwise on a
+          slide of its own titled Colophon. review adds how many of the
+          values the sidecars supply TextbookImprover or a model drafted,
+          and how many of those a person has checked. off, the default,
+          writes none; a format source target never does, since its copy
+          may replace the deck. A colophon a deck already holds, as one
+          made from a target's output does, is taken out when the deck is
+          read, so a deck never has two.
+
       reference_doc:
         type: path
         default: ""

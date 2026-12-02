@@ -1541,6 +1541,106 @@ def case_credits(work):
     return checks
 
 
+def case_deck_colophon(work):
+    """slides.colophon, on a target: how the copy was made at the end of
+    each deck, on its credits slide where it has one and otherwise on a
+    slide titled Colophon, in the PowerPoint file, the presentation (with
+    the review counts for review), the page, and the PDF; none in a
+    target that's off, the default; and a deck made from a target's
+    PowerPoint file, its colophon in it, holding one again, not two, and
+    none in a target that's off."""
+    def fail(message):
+        raise AssertionError(message)
+    unready = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
+    if unready:
+        print(f"  skip  {unready}; a deck's colophon isn't checked")
+        return []
+    no_pdf = pdf_ready()
+    if no_pdf:
+        print(f"  skip  {no_pdf}; a deck's PDF's colophon isn't checked")
+    made = "Made with TextbookImprover"
+    config = ("targets:\n  slides:\n    format: pptx\n    slides:\n      colophon: \"on\"\n"
+              "  present:\n    format: revealjs\n    slides:\n      colophon: review\n"
+              "  pages:\n    format: html\n    slides:\n      colophon: \"on\"\n"
+              "  plain:\n    format: html\n"
+              + ("" if no_pdf else "  print:\n    format: pdf\n    slides:\n"
+                 "      colophon: \"on\"\n"))
+    first = place(work, "first")
+    folder(first, config, project=False)
+    write(place(first, "project.yaml"),
+          "project:\n  identifier: org.example.decks\n  title: The Decks\n"
+          "  language: en-US\n  kind: slides\n  license: CC-BY-4.0\n  licenses:\n"
+          "    - {pages: [Flat-Deck*, flat*], title: Old Deck, author: A. Lecturer, "
+          "license: CC-BY-SA-4.0}\n")
+    write(place(first, "image-alt.csv"),
+          "Image,Alt,Source,Reason,CurrentAlt,Drafted by,Reviewed\n"
+          "media/z.png,A chart.,x,,,Claude Opus 5.5,\n")
+    result = convert(first, "--quick")
+    stem = next((os.path.splitext(n)[0] for n in sorted(os.listdir(place(first, "slides")))
+                 if n.lower().startswith("flat") and n.endswith(".pptx")), "") \
+        if os.path.isdir(place(first, "slides")) else ""
+    other = next((os.path.splitext(n)[0] for n in sorted(os.listdir(place(first, "slides")))
+                  if n.startswith("sectioned") and n.endswith(".pptx")), "") \
+        if os.path.isdir(place(first, "slides")) else ""
+
+    def texts(path):
+        if not os.path.isfile(path):
+            return []
+        return [re.findall(r"<a:t>([^<]*)</a:t>", xml) for xml in pptx_slides(pptx_parts(path))]
+
+    def words(markup):
+        return " ".join(re.sub(r"<[^>]+>", " ", markup).split()).replace(" .", ".")
+    flat = texts(place(first, "slides", stem + ".pptx")) if stem else []
+    sectioned = texts(place(first, "slides", other + ".pptx")) if other else []
+    shown = words(read(place(first, "present", stem + ".html"))) if stem else ""
+    page = words(read(place(first, "pages", stem + ".html"))) if stem else ""
+    plain = words(read(place(first, "plain", stem + ".html"))) if stem else ""
+    pdf = place(first, "print", stem + ".pdf") if stem else ""
+    pages = ([p.extract_text() or "" for p in pypdf.PdfReader(pdf).pages]
+             if not no_pdf and os.path.exists(pdf) else [])
+    # The flat deck's PowerPoint file, its colophon in it, made the deck.
+    again = place(work, "again")
+    folder(again, "targets:\n  pages:\n    format: html\n    slides:\n"
+           "      colophon: \"on\"\n  plain:\n    format: html\n", project=True)
+    for name in ("Flat Deck.md", "sectioned.md", "untitled.md"):
+        os.remove(place(again, name))
+    if stem:
+        shutil.copy(place(first, "slides", stem + ".pptx"), place(again, "Flat Deck.pptx"))
+    redone = convert(again, "--quick")
+    def pages_of(name):
+        where = place(again, name)
+        return "".join(words(read(os.path.join(where, n))) for n in sorted(os.listdir(where))
+                       if n.endswith(".html")) if os.path.isdir(where) else ""
+    remade, plain_again = pages_of("pages"), pages_of("plain")
+    checks = [
+        ("the decks are converted", lambda: result.returncode == 0 and bool(flat)
+         or fail(result.stderr[-1200:])),
+        ("the PowerPoint file's credits slide ends with how the copy was made, and no "
+         "slide titled Colophon is added",
+         lambda: flat[-1][:1] == ["Credits"] and made in "".join(flat[-1])
+         and not any(s[:1] == ["Colophon"] for s in flat) or fail(repr(flat[-2:]))),
+        ("a deck with no credits slide gets one titled Colophon",
+         lambda: any(s[:1] == ["Colophon"] and made in "".join(s) for s in sectioned)
+         or fail(repr(sectioned[-2:]))),
+        ("the presentation's, with the review counts",
+         lambda: shown.count(made) == 1 and "Claude Opus 5.5 drafted the descriptions of 1 "
+         "image" in shown or fail(shown[-900:])),
+        ("the page's, and none in a target that's off",
+         lambda: page.count(made) == 1 and made not in plain or fail(page[-900:])),
+        ("a deck made from a target's output holds one colophon, not two, and a target "
+         "that's off none",
+         lambda: redone.returncode == 0 and remade.count(made) == 1
+         and plain_again and made not in plain_again
+         and "held a colophon from an earlier build" in redone.stdout + redone.stderr
+         or fail((redone.stdout + redone.stderr)[-1200:] + remade[-600:])),
+    ]
+    if not no_pdf:
+        checks.append(
+            ("the PDF's last page ends with it",
+             lambda: pages and made in pages[-1] or fail(repr(pages[-1:]))))
+    return checks
+
+
 def case_license_footer(work):
     """slides.license_footer: each deck's license by its short name in
     every slide's footer, the one a licenses entry naming the deck gives
@@ -5956,6 +6056,7 @@ CASES = [("the pieces", case_pieces),
          ("a PowerPoint file's list of slide titles", case_titles_list),
          ("a deck's credits on a slide of their own", case_credits),
          ("a deck's license in every slide's footer", case_license_footer),
+         ("a deck's colophon, on a target", case_deck_colophon),
          ("file names lowercased", case_lowercase_names),
          ("a formula in display style", case_display_style),
          ("pictures scaled down to a set number of times the width shown", case_downsample),
