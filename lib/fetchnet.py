@@ -92,7 +92,8 @@ class Refused(Exception):
 # deprecated, :: and ::1 among them); and NAT64's well-known prefix
 # (64:ff9b::/96), which a NAT64 gateway carries to that IPv4 address,
 # though IANA lists the prefix as global.
-CARRY_IPV4 = tuple(ipaddress.ip_network(n) for n in ("::ffff:0:0/96", "::/96", "64:ff9b::/96"))
+CARRY_IPV4 = tuple(ipaddress.ip_network(n) for n in ("::ffff:0:0/96", "::ffff:0:0:0/96",
+                                                    "::/96", "64:ff9b::/96"))
 # Refused whatever a Python's tables say of them, since each can reach an
 # address behind it: NAT64's prefix for local use, 6to4, and Teredo.
 NEVER = tuple(ipaddress.ip_network(n) for n in ("64:ff9b:1::/48", "2002::/16", "2001::/32"))

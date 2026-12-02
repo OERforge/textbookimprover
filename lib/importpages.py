@@ -423,6 +423,9 @@ ATTRIBUTE = re.compile(r"""(\b(?:src|href|data|poster)\s*=\s*)("[^"]*"|'[^']*'|[
                        re.I)
 SRCSET = re.compile(r"""(\bsrcset\s*=\s*)("[^"]*"|'[^']*')""", re.I)
 CSS_URL = re.compile(r"""(url\(\s*)("[^"]*"|'[^']*'|[^)\s"']*)(\s*\))""", re.I)
+# A stylesheet's @import given as a bare string, which a browser follows
+# as it follows url().
+CSS_IMPORT = re.compile(r"""(@import\s+)("[^"]*"|'[^']*')()""", re.I)
 ANCHOR_OPEN = re.compile(r"""^<a\b[^>]*?\bhref\s*=\s*("[^"]*"|'[^']*'|[^\s>"']+)[^>]*>$""", re.I)
 ANCHOR_CLOSE = re.compile(r"^</a\s*>$", re.I)
 
@@ -441,8 +444,9 @@ def markup_refs(text, links=True):
         for candidate in html.unescape(_unquote(value)).split(","):
             if candidate.strip():
                 found.append((candidate.strip().split()[0], False))
-    for _, value, _ in CSS_URL.findall(text or ""):
-        found.append((html.unescape(_unquote(value)), False))
+    for pattern in (CSS_URL, CSS_IMPORT):
+        for _, value, _ in pattern.findall(text or ""):
+            found.append((html.unescape(_unquote(value)), False))
     return [(v, link) for v, link in found if v and (links or not link)]
 
 
@@ -495,7 +499,7 @@ def rewrite_markup(text, change, removes=()):
             m.group(1) + written(m.group(2), new) + m.group(3)
     text = ATTRIBUTE.sub(attribute, text)
     text = SRCSET.sub(srcset, text)
-    return CSS_URL.sub(url, text)
+    return CSS_IMPORT.sub(url, CSS_URL.sub(url, text))
 
 
 def page_refs(doc, docx=False):
@@ -733,6 +737,31 @@ def rewrite_html(text, changes, removes):
 RELATIONSHIP = re.compile(r"<Relationship\b[^>]*?/?>", re.S)
 
 
+def relationships_problem(text):
+    """Why a Word page's relationships (a .rels part's text) can't be
+    taken, read as XML, or None: a picture or a file linked from outside
+    the page, which isn't the page's to carry, whatever its address is
+    rewritten to; or a relationship the text's own reading (RELATIONSHIP)
+    doesn't find, such as one under a prefix, which it wouldn't rewrite."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as error:
+        return f"its relationships aren't XML ({error})"
+    found = [e for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "Relationship"]
+    if len(found) != len(RELATIONSHIP.findall(text)):
+        return "its relationships are written in a form the import doesn't read"
+    for element in found:
+        if element.get("TargetMode") != "External" \
+                or element.get("Type", "").endswith("/hyperlink"):
+            continue
+        target = element.get("Target", "")
+        if not SCHEME.match(target):
+            return (f"it links a picture or a file from outside itself "
+                    f"({projectpaths.shown(target)}), which isn't the page's to carry")
+    return None
+
+
 def docx_problem(data):
     """Why a Word page's zip can't be read, or would expand past what a
     bag's members may (lib/bags.py), or None; asked before Pandoc reads
@@ -771,26 +800,26 @@ def rewrite_docx(data, change):
             continue
         text = zf.read(info).decode("utf-8", "replace")
         part = "word/" + name[len("word/_rels/"):-len(".rels")]
+        problem = relationships_problem(text)
+        if problem:
+            problems.append(problem)
+            continue
 
         def relation(m):
-            attrs = dict(re.findall(r'(\w+)="([^"]*)"', m.group(0)))
+            attrs = dict((key, a if a or not b else b) for key, a, b in re.findall(
+                r"""(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", m.group(0)))
             if attrs.get("TargetMode") != "External":
                 return m.group(0)
             target = html.unescape(attrs.get("Target", ""))
             link = attrs.get("Type", "").endswith("/hyperlink")
             new = change(target, link)
-            if not link and new is not None and not SCHEME.match(target):
-                problems.append(f"it links a picture or a file from outside itself "
-                                f"({projectpaths.shown(target)}), which isn't the page's to "
-                                "carry")
-                return m.group(0)
             if new is REMOVE:
                 unwrap[part].add(attrs.get("Id", ""))
                 return m.group(0)
             if new in (None, target):
                 return m.group(0)
-            return m.group(0).replace(f'Target="{attrs["Target"]}"',
-                                      f'Target="{html.escape(new)}"', 1)
+            return re.sub(r"""(\bTarget\s*=\s*)(?:"[^"]*"|'[^']*')""",
+                          lambda t: t.group(1) + f'"{html.escape(new)}"', m.group(0), count=1)
         new_text = RELATIONSHIP.sub(relation, text)
         if new_text != text:
             members[name] = new_text.encode("utf-8")

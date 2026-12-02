@@ -3859,6 +3859,45 @@ def check_import_pages():
                                           lambda v, link: "econ/" + v)
     _, bomb = ip.rewrite_docx(docx(rels, body, [("word/media/big.bin", b"\0" * (1 << 21))]),
                               lambda v, link: None)
+    # A picture from outside the page refused whatever its address is
+    # given, as an import gives none (page_refs passes over a Word page's
+    # pictures), its attributes in either quotes; a relationship under a
+    # prefix refused; a hyperlink in single quotes rewritten.
+    outside = ('<Relationships><Relationship Id="rId9" Type="x/image" TargetMode="External" '
+               'Target="../../outside.png"/></Relationships>')
+    _, outside_problems = ip.rewrite_docx(docx(outside, body), lambda v, link: None)
+    _, single_problems = ip.rewrite_docx(docx(outside.replace('"', "'"), body),
+                                         lambda v, link: None)
+    prefixed = ('<r:Relationships xmlns:r="urn:x"><r:Relationship Id="rId1" Type="x/hyperlink" '
+                'Target="ch1.md" TargetMode="External"/></r:Relationships>')
+    _, prefixed_problems = ip.rewrite_docx(docx(prefixed, body), lambda v, link: None)
+    quoted, quoted_problems = ip.rewrite_docx(docx(rels.replace('"', "'"), body),
+                                              lambda v, link: change(v))
+    with zipfile.ZipFile(io.BytesIO(quoted)) as z:
+        quoted_rels = z.read("word/_rels/document.xml.rels").decode()
+    # A stylesheet's @import as a bare string, found and rewritten.
+    css = '@import "../../../outside.css";\n@import url(a.css);\n'
+    css_refs = ip.markup_refs(css)
+    css_rewritten = ip.rewrite_markup(css, lambda v, link: {"a.css": "econ/a.css",
+                                                            "b.css": "econ/b.css"}.get(v))
+    css_bare = ip.rewrite_markup("@import 'b.css';", lambda v, link: {"b.css": "econ/b.css"}.get(v))
+    # An archive extracted where its folder can't be written in: said.
+    import archives
+    import projectpaths as pp
+    saved_mkdtemp = pp.mkdtemp
+
+    def refusing(*args, **options):
+        raise PermissionError(13, "Permission denied")
+    pp.mkdtemp = refusing
+    try:
+        archives.extract(os.path.join(work, "none.tiproj"), cwd=work)
+        unwritable = ""
+    except archives.Stop as error:
+        unwritable = str(error)
+    except Exception as error:  # noqa: BLE001
+        unwritable = f"{type(error).__name__}: {error}"
+    finally:
+        pp.mkdtemp = saved_mkdtemp
     # The sidecars' rows for the imported pages, a variant's by its own name.
     other = os.path.join(work, "other")
     os.makedirs(os.path.join(other, "sidecars", "book"))
@@ -3960,6 +3999,19 @@ def check_import_pages():
     wanted = ip._joined(ip.expected(doc, lambda v, link: ip.REMOVE if v == "ch3-a.md" else
                                     {"ch2.html#d": "econ-ch2.html#d"}.get(v), {"ch3-a.md"}))
     return [
+        ("a Word page's picture from outside it refused whatever it's given, in either quotes; "
+         "relationships under a prefix refused; a hyperlink in single quotes rewritten",
+         lambda: any("from outside itself" in p for p in outside_problems)
+         and any("from outside itself" in p for p in single_problems)
+         and any("form the import doesn't read" in p for p in prefixed_problems)
+         and not quoted_problems and 'Target="econ-ch1.md"' in quoted_rels
+         or fail(repr((outside_problems, single_problems, prefixed_problems, quoted_problems)))),
+        ("a stylesheet's @import as a bare string found, and rewritten, as url() is",
+         lambda: ("../../../outside.css", False) in css_refs and ("a.css", False) in css_refs
+         and "url(econ/a.css)" in css_rewritten and css_bare == "@import 'econ/b.css';"
+         or fail(repr((css_refs, css_rewritten, css_bare)))),
+        ("an archive extracted where its folder can't be written in: said, no traceback",
+         lambda: "can't be written in" in unwritable or fail(unwritable)),
         ("a page of 16,000 links to fragments, of pages imported and not, rewritten in a few "
          "seconds, each as it should be",
          lambda: many_seconds < 5 and "[g" not in many_out and "g15999 " in many_out
@@ -4312,8 +4364,8 @@ def check_fetch_addresses():
     public = fetchnet.public
     refused = ["64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::a00:1", "::127.0.0.1",
                "::a00:1", "::", "::1", "::ffff:10.0.0.1", "64:ff9b:1::808:808",
-               "2002:808:808::1", "2001:0:808:808::1", "fe80::1%eth0"]
-    taken = ["64:ff9b::808:808", "::ffff:8.8.8.8", "2606:4700::1111", "93.184.216.34"]
+               "2002:808:808::1", "2001:0:808:808::1", "fe80::1%eth0", "::ffff:0:7f00:1"]
+    taken = ["64:ff9b::808:808", "::ffff:8.8.8.8", "::ffff:0:808:808", "2606:4700::1111", "93.184.216.34"]
     judged = {a: (public(a), exercises.public(a), import_files.public(a))
               for a in refused + taken}
     loopback = [ipaddress.ip_network("127.0.0.0/8")]

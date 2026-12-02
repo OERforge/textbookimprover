@@ -2580,6 +2580,9 @@ def case_import(work):
     write(os.path.join(src, "naming.md"), "# Naming\n\n<link rel=\"stylesheet\" "
           "href=\"styles/bad.css\">\n")
     write(os.path.join(src, "styles", "bad.css"), "a { background: url(../ch3.md); }\n")
+    write(os.path.join(src, "importing.md"), "# Importing\n\n<link rel=\"stylesheet\" "
+          "href=\"styles/imp.css\">\n")
+    write(os.path.join(src, "styles", "imp.css"), "@import \"../../../outside.css\";\n")
     write(os.path.join(src, "eqs.tex"), "\\section{Equations}\n")
     # Raw LaTeX, which a PDF's build runs: two forms that read a file, a
     # block that doesn't, a formula that reads one, front matter's; and a
@@ -2677,6 +2680,7 @@ def case_import(work):
     for name, arguments in (
             ("outward", ["--pages", "outward"]), ("reflink", ["--pages", "reflink"]),
             ("naming", ["--pages", "naming"]), ("latex", ["--pages", "eqs"]),
+            ("importing", ["--pages", "importing"]),
             ("unknown", ["--pages", "ch1", "nope", "ch9*"]),
             ("scripted", ["--pages", "scripted", "--no-active-content"])):
         target = mine("refused-" + name)
@@ -2898,6 +2902,11 @@ def case_import(work):
          and "styles/bad.css" in refusals["naming"][0].stderr
          and "moves apart from it" in refusals["naming"][0].stderr
          or fail(refusals["naming"][0].stderr)),
+        ("a stylesheet whose @import, a bare string, leads out of the part: refused",
+         lambda: refusals["importing"][0].returncode == 1 and refusals["importing"][1]
+         and "styles/imp.css" in refusals["importing"][0].stderr
+         and "leads out" in refusals["importing"][0].stderr
+         or fail(refusals["importing"][0].stderr)),
         ("a LaTeX page: refused",
          lambda: refusals["latex"][0].returncode == 1 and refusals["latex"][1]
          and "a LaTeX source" in refusals["latex"][0].stderr

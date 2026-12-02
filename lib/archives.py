@@ -1102,7 +1102,11 @@ def extract(path, dest=None, cwd=None, fetch=None, outputs=True, as_sources=None
     parent = os.path.dirname(os.path.abspath(dest)) if dest else cwd
     if not os.path.isdir(parent):
         raise Stop(f"{parent} isn't a folder to extract into.")
-    work = projectpaths.mkdtemp(prefix=".unpacking-", dir=parent)
+    try:
+        work = projectpaths.mkdtemp(prefix=".unpacking-", dir=parent)
+    except OSError as error:
+        raise Stop(f"{parent} can't be written in ({error.strerror or error}), so nothing "
+                   "can be extracted there.")
     try:
         folder = opened(path, work)
         checked = check(folder)
