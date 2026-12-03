@@ -116,6 +116,8 @@ DOCX_MOST = 1 << 30
 # memory until the plan is whole, and a folder, unlike an archive, comes
 # with no limit of its own.
 MOST_PLANNED = 4 << 30
+# The most of Pandoc's reading of a page, as JSON, read back.
+MOST_JSON = 512 << 20
 REPORT = "import-pages.csv"
 REPORT_COLUMNS = ("page", "what", "before", "after", "note")
 PROPOSAL = "project-imported.yaml"
@@ -415,11 +417,11 @@ def read_json(path, ext):
         if code != 0:
             lines = said.strip().splitlines()
             raise Stop("Pandoc couldn't read it" + (f" ({lines[-1][:200]})" if lines else ""))
+        # Read as data the sandboxed Pandoc wrote, through no link, bounded.
         try:
-            with open(os.path.join(work, "page.json"), encoding="utf-8") as fh:
-                return json.load(fh)
-        except (OSError, ValueError):
-            raise Stop("Pandoc's reading of it isn't JSON")
+            return json.loads(renaming.read_below(work, "page.json", MOST_JSON).decode("utf-8"))
+        except (renaming.Refused, OSError, ValueError):
+            raise Stop("Pandoc's reading of it isn't JSON, or isn't a file of its own")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

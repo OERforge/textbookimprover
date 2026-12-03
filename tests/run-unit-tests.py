@@ -4806,6 +4806,17 @@ def check_import_pages():
         if sandbox.landlock_version():
             ip.CONFINED = "landlock"
             landlock_read = said()
+        # A Pandoc that leaves its reading as a link to a file of the
+        # person's: the import reads no file through it.
+        outside_json = os.path.join(work, "outside.json")
+        with open(outside_json, "w") as fh:
+            fh.write('{"pandoc-api-version":[1,23,1],"meta":{},"blocks":[{"t":"Para",'
+                     '"c":[{"t":"Str","c":"PERSONS-OWN"}]}]}')
+        with open(os.path.join(standin, "pandoc"), "w") as fh:
+            fh.write('#!/bin/sh\nout=""; prev=""\nfor a in "$@"; do [ "$prev" = "-o" ] && '
+                     'out="$a"; prev="$a"; done\nln -s "' + outside_json + '" "$out"\n')
+        ip.confine(sandboxed=False)
+        linked_read = said()
         # A Word page past the zip's limits, refused before Pandoc reads it:
         # a stand-in that would say it ran.
         with open(os.path.join(standin, "pandoc"), "w") as fh:
@@ -4879,6 +4890,10 @@ def check_import_pages():
          and (confined_read == "unseen--M100m-none" if kind else confined_read is None)
          and (landlock_read in (None, "unseen--M100m-none"))
          or fail(repr((open_read, confined_read, landlock_read)))),
+        ("Pandoc's reading read back through no link: one left as a link to a file of the "
+         "person's isn't read",
+         lambda: "isn't JSON, or isn't a file of its own" in str(linked_read)
+         or fail(repr(linked_read))),
         ("a Word page past the zip's limits refused before Pandoc reads it",
          lambda: not pandoc_ran and bomb_plan.refused
          and "would expand past" in bomb_plan.refused[0][1] or fail(repr(bomb_plan.refused))),
