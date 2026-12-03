@@ -315,14 +315,43 @@ def project_isbns(files):
     return found
 
 
+def shared(settings):
+    """A warning for each number two or more settings give, an ISBN
+    being one product's: an EPUB and a PDF each have their own, as each
+    edition does. settings is [(setting's name, its value as written)];
+    a value that isn't an ISBN is the settings check's to report, and a
+    setting named twice, as in project.yaml and conversion.yaml, is one."""
+    by_number = {}
+    for name, value in settings:
+        if not isinstance(value, (str, int)) or not str(value).strip():
+            continue
+        try:
+            digits = identifiers.isbn(str(value))
+        except ValueError:
+            continue
+        names = by_number.setdefault(digits, [])
+        if name not in names:
+            names.append(name)
+    return [f"{_listed(names)} give one ISBN, {digits}, where each format and each edition "
+            "is a product with its own: give each its own, or take out the one that "
+            "doesn't apply." for digits, names in by_number.items() if len(names) > 1]
+
+
+def _listed(names):
+    """Names as a list in words: "a and b", "a, b, and c"."""
+    return " and ".join(names) if len(names) < 3 else ", ".join(names[:-1]) + ", and " + names[-1]
+
+
 def checked(paths):
     """The check of a project's ISBNs (paths, projectpaths.of's), as a
     run makes it before it builds, outside the sandbox, where the message
     can be read from its cache or fetched: (lines to print, whether to
     stop), each line a WARNING, a NOTE, or an ERROR, an ERROR being an
-    ISBN whose hyphens aren't where the agency puts them, which stops."""
+    ISBN whose hyphens aren't where the agency puts them, which stops; a
+    number two settings give is a WARNING (shared)."""
     found = project_isbns([paths.project_file(), paths.config_file()])
     errors, warnings = check(found)
+    warnings = shared(found) + warnings
     lines = [f"WARNING: {line}" for line in warnings] \
         + [f"NOTE: {line}" for line in hints(found)] + [f"ERROR: {line}" for line in errors]
     return lines, bool(errors)

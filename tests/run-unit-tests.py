@@ -2189,6 +2189,48 @@ def check_isbn_hints():
     ]
 
 
+def check_isbn_shared():
+    """lib/isbnranges.py's shared: a warning for a number two settings
+    give, however each writes it (an ISBN-10, hyphens, a number), naming
+    them all; none for a setting named twice with one number, as in two
+    settings files, or a value that isn't an ISBN; and the run's check of
+    the settings files says it, from project.yaml and conversion.yaml."""
+    import isbnranges
+    import projectpaths
+    given = isbnranges.shared([
+        ("project.isbn.epub", "9780306406157"), ("project.isbn.pdf", "0-306-40615-2"),
+        ("project.editions.instructors.isbn.epub", 9780306406157),
+        ("project.isbn.paperback", "9781234567897"), ("project.isbn.paperback", "978-1-234567-89-7"),
+        ("project.isbn.hardcover", "9780306406158"), ("project.editions.x.isbn.pdf", "9780306406158")])
+    with tempfile.TemporaryDirectory() as folder:
+        with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  isbn:\n    epub: '9780306406157'\n")
+        with open(os.path.join(folder, projectpaths.CONFIG_NAME), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  isbn:\n    epub: '9780306406157'\n    pdf: '9780306406157'\n")
+        saved = os.environ.get(isbnranges.VARIABLE)
+        os.environ[isbnranges.VARIABLE] = "off"
+        try:
+            lines, stop = isbnranges.checked(projectpaths.of(folder))
+        finally:
+            if saved is None:
+                os.environ.pop(isbnranges.VARIABLE, None)
+            else:
+                os.environ[isbnranges.VARIABLE] = saved
+    return [
+        ("one warning for a number three settings give, written three ways, naming them all",
+         lambda: given == ["project.isbn.epub, project.isbn.pdf, and "
+                           "project.editions.instructors.isbn.epub give one ISBN, "
+                           "9780306406157, where each format and each edition is a product "
+                           "with its own: give each its own, or take out the one that doesn't "
+                           "apply."] or fail(repr(given))),
+        ("the run's check warns of it from the settings files, and doesn't stop",
+         lambda: lines == ["WARNING: project.isbn.epub and project.isbn.pdf give one ISBN, "
+                           "9780306406157, where each format and each edition is a product "
+                           "with its own: give each its own, or take out the one that doesn't "
+                           "apply."] and not stop or fail(repr((lines, stop)))),
+    ]
+
+
 def check_isbn_ranges():
     """lib/isbnranges.py: an ISBN's parts by the ISBN agency's range
     message (the suites' own, its ranges invented), a setting's hyphens
@@ -20006,6 +20048,7 @@ GROUPS = [
     ("lib/isbnranges.py, an unhyphenated ISBN's hyphenated form, for the author",
      check_isbn_hints),
     ("lib/isbnranges.py, an ISBN's hyphens by its agency's ranges", check_isbn_ranges),
+    ("lib/isbnranges.py, a number two ISBN settings give", check_isbn_shared),
     ("lib/inputs.py, the inventory of inputs, and a trace read against it", check_inputs),
     ("what packing and checking archives rest on: project.include, names, bags, crates",
      check_archives),
