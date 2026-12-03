@@ -351,6 +351,9 @@ def confine(sandboxed=True):
         raise Stop("Neither bubblewrap nor Landlock can be used here, so Pandoc can't read "
                    f"the other book's pages kept from the rest of the computer ({why}); "
                    "--no-sandbox reads them without it. Nothing was imported.")
+    if kind == "landlock":
+        print(sandbox.landlock_warning(why, "the other book's pages and files are read"),
+              file=sys.stderr)
     CONFINED = kind
 
 

@@ -157,6 +157,21 @@ def available():
     return None, why
 
 
+def landlock_warning(why, what="this run is sandboxed"):
+    """The warning where Landlock stands in for bubblewrap (why, bubblewrap's
+    reason), what it is that's sandboxed so: what Landlock doesn't refuse,
+    which bubblewrap does."""
+    version = landlock_version()
+    return (f"WARNING: {why or 'bubblewrap is not used here'}, so {what} with Landlock (version {version}), which is weaker: a "
+            "file outside what it shows can't be read, but its name and size can be seen, "
+            "and so can another program's command line"
+            + (", and the network isn't refused here, Landlock refusing TCP only from its "
+               "version 4 (Linux 6.7)" if version < 4 else
+               ", and UDP, a DNS lookup among it, isn't refused")
+            + "; a connection to a socket file on this machine isn't refused either, "
+            "WSL's own among them. bubblewrap does better (sudo apt install bubblewrap).")
+
+
 def inside():
     """The sandbox this run is in, or None: what INSIDE says, believed only
     where it shows (bubblewrap's new process numbers, Landlock's refusal to

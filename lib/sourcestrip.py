@@ -197,9 +197,25 @@ def rekey(sidecar_folder, changes):
     return done, left
 
 
-def read_regular(path, folder):
+# What the sandboxed program's result may be, and how much larger than
+# its original a stripped copy may be (copy_most): the strip takes out;
+# saving a PDF again can make it somewhat larger, never this much.
+RESULT_MOST = 64 << 20
+COPY_SLACK = 16 << 20
+
+
+def copy_most(original):
+    """The most a stripped copy of the file at original is read back as."""
+    try:
+        return 2 * os.path.getsize(original) + COPY_SLACK
+    except OSError:
+        return COPY_SLACK
+
+
+def read_regular(path, folder, most=RESULT_MOST):
     """A file's bytes, read only when it's a regular file in folder itself,
-    no link followed to it or to folder; None otherwise."""
+    no link followed to it or to folder, and no longer than most; None
+    otherwise."""
     if os.path.islink(folder) or not os.path.isdir(folder) \
             or os.path.realpath(os.path.dirname(path)) != os.path.realpath(folder):
         return None
@@ -210,10 +226,12 @@ def read_regular(path, folder):
         return None
     try:
         import stat
-        if not stat.S_ISREG(os.fstat(handle).st_mode):
+        status = os.fstat(handle)
+        if not stat.S_ISREG(status.st_mode) or status.st_size > most:
             return None
         with os.fdopen(os.dup(handle), "rb") as fh:
-            return fh.read()
+            data = fh.read(status.st_size + 1)
+        return data if len(data) <= most else None
     finally:
         os.close(handle)
 
@@ -331,7 +349,7 @@ def apply(listed, marks, work, originals, sidecar_folder, under=None):
     today = datetime.date.today().isoformat()
     for below, path, name in listed:
         said, changed = _said(result.get(name))
-        after = read_regular(os.path.join(copies, name), copies)
+        after = read_regular(os.path.join(copies, name), copies, copy_most(path))
         with open(path, "rb") as fh:
             before = fh.read()
         not_read = [w for _m, removed in said for w in removed if "left as it is" in w]
@@ -410,7 +428,7 @@ def would_strip(sources, work, level, keep_list, run=None, under=None):
         found = []
         for below, path, name in listed:
             said, _changed = _said(result.get(name))
-            after = read_regular(os.path.join(copies, name), copies)
+            after = read_regular(os.path.join(copies, name), copies, copy_most(path))
             with open(path, "rb") as fh:
                 before = fh.read()
             if after is None or after == before:

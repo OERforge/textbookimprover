@@ -83,6 +83,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.join(os.path.dirname(HERE), "lib")
 sys.path.insert(0, LIB)
 
+import limits  # noqa: E402
 import metastrip  # noqa: E402
 import projectpaths  # noqa: E402
 import sandbox  # noqa: E402
@@ -162,11 +163,14 @@ def strip_in_sandbox(work, sandboxed, command=None, kind=None):
         return
     command = command or [os.path.realpath(sys.executable), os.path.join(LIB, "sourcestrip.py"),
                           "--inside", os.path.realpath(work)]
+    given = kind
     kind, why = (kind, None) if kind else sandbox.available()
     if kind is None:
         raise Stop("Neither bubblewrap nor Landlock can be used here, so the files can't be "
                    f"kept from the rest of the computer as they're read ({why}); "
                    "--no-sandbox strips them without it.")
+    if kind == "landlock" and not given:
+        print(sandbox.landlock_warning(why, "the files are read"), file=sys.stderr)
     try:
         code, err = sandbox.python_apart(command, work, kind, TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -192,8 +196,8 @@ def results(listed, work):
     out = []
     for name, path, copy in listed:
         said, _changes = sourcestrip._said(result.get(copy))
-        out.append((name, path, sourcestrip.read_regular(os.path.join(copies, copy), copies),
-                    said))
+        out.append((name, path, sourcestrip.read_regular(os.path.join(copies, copy), copies,
+                                                         sourcestrip.copy_most(path)), said))
     return out
 
 
@@ -315,7 +319,27 @@ def main(argv=None):
                              "device) or an EXIF field by name; may be given again")
     parser.add_argument("--no-sandbox", action="store_true",
                         help="read the files in this program, with no sandbox around it")
+    parser.add_argument("--max-memory", metavar="SIZE",
+                        help="the memory this program and the strip may use (6G, 6000M; 0 "
+                             "for no limit); by default three quarters of the machine's")
+    parser.add_argument("--max-time", metavar="TIME",
+                        help="the processor time the strip may use (7200, 90m, 2h; 0 for no "
+                             "limit); by default 2h")
+    parser.add_argument("--max-file-size", metavar="SIZE",
+                        help="the largest file the strip may write (8G, 500M; 0 for no "
+                             "limit); by default 8G")
+    parser.add_argument("--max-processes", metavar="N",
+                        help="how many more processes and threads than you have now the strip "
+                             "may start (0 for no limit); by default 2048")
     args = parser.parse_args(argv)
+    # The limits first, so that the strip, which reads files from anyone,
+    # has them, and this program its memory's (lib/limits.py).
+    try:
+        limits.Limits.given(args.max_memory, args.max_time, None, args.max_file_size,
+                            args.max_processes).apply()
+    except ValueError as error:
+        print(f"{error}. Nothing was stripped.", file=sys.stderr)
+        return 2
     try:
         return strip(args.paths, args.level, args.keep, args.output, args.in_place,
                      not args.no_sandbox)

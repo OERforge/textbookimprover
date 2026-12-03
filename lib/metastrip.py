@@ -951,6 +951,27 @@ ZIP_EXTENSIONS = (".epub", ".docx", ".pptx", ".xlsx", ".docm", ".pptm", ".xlsm",
                   ".odp", ".ods", ".odg", ".ott", ".otp", ".ots", ".imscc", ".zip")
 
 
+# The most of a zip's member read whole to be stripped; a zip's limits
+# beside it are a bag's (lib/bags.py): its members' total, and how far a
+# large one expands.
+ZIP_MEMBER_MOST = 1 << 30
+
+
+def zip_problem(infos):
+    """Why a zip's members can't be read to be stripped, or None: they'd
+    expand past a bag's total, or a large one more than a bag's ratio, as
+    a zip bomb does, or a member to strip is larger than ZIP_MEMBER_MOST.
+    The sizes are the zip's own, which reading holds a member to."""
+    import bags
+    if sum(i.file_size for i in infos) > bags.MOST_BYTES or len(infos) > bags.MOST_FILES:
+        return f"it would expand past {bags.MOST_BYTES >> 30} GB or {bags.MOST_FILES} members"
+    for info in infos:
+        if info.file_size > bags.RATIO_FROM \
+                and info.file_size > bags.MOST_RATIO * max(info.compress_size, 1):
+            return f"a member of it would expand more than {bags.MOST_RATIO} times"
+    return None
+
+
 def strip_zip(path, level, keep, own_dates=False):
     """The pictures inside a zip, and an Office file's own properties,
     stripped in place, every other member and each member's entry (name,
@@ -962,12 +983,19 @@ def strip_zip(path, level, keep, own_dates=False):
     office = path.lower().endswith(OFFICE_EXTENSIONS)
     odf = path.lower().endswith(ODF_EXTENSIONS)
     with zipfile.ZipFile(path) as archive:
+        problem = zip_problem(archive.infolist())
+        if problem:
+            return [("", [f"not read ({problem}); left as it is"])]
         for info in archive.infolist():
             properties = (office and info.filename in OFFICE_PARTS) or (
                 odf and info.filename in ODF_PARTS)
             pdf = info.filename.lower().endswith(".pdf")
             if info.is_dir() or not (properties or pdf or info.filename.lower().endswith(
                     PICTURE_EXTENSIONS)):
+                continue
+            if info.file_size > ZIP_MEMBER_MOST:
+                rows.append((info.filename, [f"not read (larger than {ZIP_MEMBER_MOST >> 30} "
+                                             "GB); left as it is"]))
                 continue
             data = archive.read(info)
             if pdf:
@@ -993,10 +1021,16 @@ def strip_zip(path, level, keep, own_dates=False):
                 changed[info.filename] = new
     if changed:
         tmp = path + ".strip"
+        import shutil
         with zipfile.ZipFile(path) as source, zipfile.ZipFile(tmp, "w") as out:
             for info in source.infolist():
-                out.writestr(info, changed.get(info.filename) or source.read(info),
-                             compress_type=info.compress_type)
+                if info.filename in changed or info.is_dir():
+                    out.writestr(info, changed.get(info.filename, b""),
+                                 compress_type=info.compress_type)
+                    continue
+                # Every other member copied as it streams, never read whole.
+                with source.open(info) as fh, out.open(info, "w") as to:
+                    shutil.copyfileobj(fh, to, 1 << 20)
         import os
         os.replace(tmp, path)
     return rows

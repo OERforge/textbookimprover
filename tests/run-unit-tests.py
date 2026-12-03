@@ -1464,6 +1464,125 @@ def check_pdf_revisions():
     ]
 
 
+def check_strip_bounds():
+    """The strip's bounds: a zip whose member would expand past a bag's
+    ratio, or whose members past a bag's total, left as it is and said,
+    the member never read; a stripped copy read back only up to twice its
+    original and a margin (sourcestrip.copy_most); util/strip-metadata.py
+    applying its limits first, --max-memory and the rest, and one that
+    doesn't read refused; and where Landlock stands in, the import and the
+    strip saying so, as a run does, another program's command line among
+    what it leaves seen."""
+    import contextlib
+    import importlib.util
+    import zipfile
+    import importpages
+    import metastrip
+    import sandbox
+    import sourcestrip
+    work = scratch("strip-bounds-")
+    bomb = os.path.join(work, "bomb.docx")
+    with zipfile.ZipFile(bomb, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("word/media/image1.png", b"\0" * (4 << 20), compress_type=zipfile.ZIP_DEFLATED)
+    before = open(bomb, "rb").read()
+    reads = []
+    real_read = zipfile.ZipFile.read
+
+    def counted(self, name, pwd=None):
+        reads.append(getattr(name, "filename", name))
+        return real_read(self, name, pwd)
+    zipfile.ZipFile.read = counted
+    try:
+        said = metastrip.strip_file(bomb, "private", ())
+    finally:
+        zipfile.ZipFile.read = real_read
+    after = open(bomb, "rb").read()
+    import bags
+    saved_files, bags.MOST_FILES = bags.MOST_FILES, 2
+    try:
+        many = metastrip.zip_problem([zipfile.ZipInfo(f"{n}.png") for n in range(3)])
+    finally:
+        bags.MOST_FILES = saved_files
+    original = os.path.join(work, "small.jpg")
+    with open(original, "wb") as fh:
+        fh.write(b"x" * 1000)
+    copies = os.path.join(work, "copies")
+    os.makedirs(copies)
+    with open(os.path.join(copies, "0.jpg"), "wb") as fh:
+        fh.write(b"y" * (sourcestrip.copy_most(original) + 1))
+    with open(os.path.join(copies, "1.jpg"), "wb") as fh:
+        fh.write(b"y" * 3000)
+    too_big = sourcestrip.read_regular(os.path.join(copies, "0.jpg"), copies,
+                                       sourcestrip.copy_most(original))
+    fits = sourcestrip.read_regular(os.path.join(copies, "1.jpg"), copies,
+                                    sourcestrip.copy_most(original))
+    # The utility's limits, applied before anything is read.
+    spec = importlib.util.spec_from_file_location(
+        "strip_metadata_bounds", os.path.join(ROOT, "util", "strip-metadata.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    applied = []
+
+    class Recorded:
+        @staticmethod
+        def given(*values):
+            applied.append(values)
+            if values[0] == "lots":
+                raise ValueError("--max-memory lots isn't a size")
+            return Recorded()
+
+        def apply(self):
+            applied.append("applied")
+    module.limits.Limits, saved_limits = Recorded, module.limits.Limits
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            given = module.main(["--max-memory", "900M", "--max-time", "60",
+                                 "--max-file-size", "1G", "--max-processes", "10",
+                                 "--level", "report", "--no-sandbox", original])
+            bad = module.main(["--max-memory", "lots", "--level", "report", original])
+    finally:
+        module.limits.Limits = saved_limits
+    # Landlock standing in: said by the import and the strip.
+    saved_available = sandbox.available
+    sandbox.available = lambda: ("landlock", "bubblewrap can't make a namespace (a test)")
+    told = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(told):
+            importpages.confine(sandboxed=True)
+            if sandbox.landlock_version():
+                strip_work = os.path.join(work, "strip-work")
+                listed = module.found([original])
+                module.prepare(listed, strip_work, "private", ())
+                module.strip_in_sandbox(strip_work, True)
+    finally:
+        sandbox.available = saved_available
+        importpages.CONFINED = None
+    warned = told.getvalue()
+    return [
+        ("a zip whose member would expand past a bag's ratio left as it is and said, the "
+         "member never read",
+         lambda: after == before and reads == [] and said
+         and "expand more than" in said[0][1][0] and "left as it is" in said[0][1][0]
+         or fail(repr((said, reads)))),
+        ("a zip of more members than a bag holds is refused too (a bag's count, here 3 past "
+         "a lowered bound)",
+         lambda: "2 members" in (many or "") or fail(repr(many))),
+        ("a stripped copy read back only up to twice its original and a margin",
+         lambda: too_big is None and fits == b"y" * 3000 or fail(repr((too_big, fits)))),
+        ("util/strip-metadata.py applies its limits first, and refuses one that doesn't read",
+         lambda: applied[:2] == [("900M", "60", None, "1G", "10"), "applied"] and given == 0
+         and bad == 2 and "lots" in err.getvalue() or fail(repr((applied, given, bad,
+                                                                   err.getvalue())))),
+        ("where Landlock stands in, the import and the strip say so, another program's command "
+         "line among what it leaves seen",
+         lambda: warned.count("with Landlock") == (2 if sandbox.landlock_version() else 1)
+         and "command line" in warned and "the other book's pages" in warned
+         or fail(warned)),
+    ]
+
+
 def check_strip_utility():
     """util/strip-metadata.py: what --level report would take out, nothing
     written; stripped copies with -o, of the files the strip reads alone,
@@ -20209,6 +20328,8 @@ GROUPS = [
     ("lib/metastrip.py, a picture's metadata taken out", check_metastrip),
     ("lib/metastrip.py, a PDF's earlier revisions", check_pdf_revisions),
     ("util/strip-metadata.py, files stripped outside a project", check_strip_utility),
+    ("the strip's bounds: a zip's members, a copy read back, the utility's limits",
+     check_strip_bounds),
     ("lib/zonemarks.py, Windows' marks of a download read", check_zonemarks),
     ("lib/sourcestrip.py, a part's own files stripped", check_sourcestrip),
     ("lib/sourcestrip.py, a strip's work folder held to its own, no link followed",

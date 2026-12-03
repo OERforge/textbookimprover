@@ -5108,15 +5108,7 @@ def enter_sandbox(base, args, before=None):
             "apparmor-profiles too), or run with --no-sandbox, for a book you trust. Nothing "
             "was converted.")
     if kind == "landlock":
-        version = sandbox.landlock_version()
-        say(f"WARNING: {why}, so this run is sandboxed with Landlock (version {version}), "
-            "which is weaker: a file outside what it shows can't be read, but its name and "
-            "size can be seen"
-            + (", and the network isn't refused here, Landlock refusing TCP only from its "
-               "version 4 (Linux 6.7)" if version < 4 else
-               ", and UDP, a DNS lookup among it, isn't refused")
-            + "; a connection to a socket file on this machine isn't refused either, "
-            "WSL's own among them. bubblewrap does better (sudo apt install bubblewrap).")
+        say(sandbox.landlock_warning(why))
     else:
         say("Converting in a sandbox (bubblewrap): the programs the run starts see the "
             "project, the system's programs and fonts, and nothing else of yours, write only "
