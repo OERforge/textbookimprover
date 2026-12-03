@@ -13349,6 +13349,56 @@ def check_face_fields():
     ]
 
 
+def check_default_faces_read():
+    """The default's faces as build-pdf.py's default_faces writes them, for
+    the book and for one family alone, read by Pandoc's LaTeX reader with
+    Pandoc's template's trailer ID after them, as SOURCE_DATE_EPOCH puts it
+    there, and a conditional the reader doesn't know after that: the
+    document's text read, where a \\newif switch set false inside the
+    check's braces had the reader run to the end of the file, so the latex
+    target's master didn't read back. Each file TeX lacks defines the
+    marker LaTeX chooses by, after the last check."""
+    import subprocess
+    build_pdf = load(os.path.join(ROOT, "bin", "build-pdf.py"), "build_pdf_faces")
+    label = ("the default's faces read by Pandoc's LaTeX reader, Pandoc's trailer ID and a "
+             "conditional it doesn't know after them")
+    if not shutil.which("pandoc"):
+        return [(label, lambda: print("  skip  no pandoc to read the LaTeX") or True)]
+
+    def face(name):
+        return {"t": "MetaInlines", "c": [{"t": "Str", "c": name}]}
+    forms = {"the book": build_pdf.default_faces({}),
+             "its sans-serif type alone": build_pdf.default_faces(
+                 {"mainfont": face("Dummy-Serif.otf"), "monofont": face("Dummy-Mono.otf")})}
+    trailer = ("\\ifXeTeX\n\\special{pdf:trailerid [ <00> <00> ]}\n\\fi\n"
+               "\\ifPDFTeX\n\\pdftrailerid{}\n\\pdftrailer{/ID [ <00> <00> ]}\n\\fi\n"
+               "\\ifLuaTeX\n\\pdfvariable trailerid {[ <00> <00> ]}\n\\fi\n")
+    unknown = "\\ifOERDummy\n\\relax\n\\fi\n"
+    work = scratch("default-faces-")
+    read, chosen = {}, {}
+    for name, latex in forms.items():
+        path = os.path.join(work, "faces.tex")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\\documentclass{article}\n\\usepackage{iftex}\n" + latex + trailer + unknown
+                     + "\\begin{document}\nDummy text.\n\\end{document}\n")
+        done = subprocess.run(["pandoc", "-f", "latex", "-t", "plain", path],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        read[name] = (done.returncode, done.stdout.strip(), done.stderr[-200:])
+        checks = re.findall(r"\\IfFontExistsTF\{[^}]*\}\{\}\{([^\n]*)\}\n", latex)
+        choice = latex.find("\\ifdefined\\OERPlexLacks\n")
+        chosen[name] = (len(checks) > 0
+                        and all(c.startswith("\\def\\OERPlexLacks{}") for c in checks)
+                        and choice > latex.rfind("\\IfFontExistsTF")
+                        and "\\newif" not in latex)
+    return [
+        (label, lambda: all(r[:2] == (0, "Dummy text.") for r in read.values())
+         or fail(repr(read))),
+        ("each file TeX lacks defining the marker LaTeX chooses by, after the last check, "
+         "and no switch set inside the check's braces",
+         lambda: all(chosen.values()) or fail(repr(chosen))),
+    ]
+
+
 def check_heading_bookmarks():
     """The PDF filter's headings' formulas (pdf-target.lua, bookmarks), in
     the LaTeX it writes: a formula is its text in \\texorpdfstring's second
@@ -21026,6 +21076,7 @@ GROUPS = [
     ("a LaTeX book's tagged copy, the font setting before its class", check_tagged_copy_fonts),
     ("the PDF build's note of headings' formulas left as TeX in bookmarks", check_bookmark_said),
     ("the faces a PDF's metadata file names, as the template writes them", check_face_fields),
+    ("the default's faces, read back by Pandoc's LaTeX reader", check_default_faces_read),
     ("a heading's formula in the PDF filter's LaTeX, its text in the bookmark",
      check_heading_bookmarks),
     ("a formula's text, as math-text.lua writes it for a bookmark", check_math_text),

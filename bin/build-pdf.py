@@ -404,7 +404,13 @@ def default_faces(meta):
     the default's faces (FAMILIES): IBM Plex where TeX has every file they
     take, and Latin Modern where it lacks any, a line in LaTeX's log for
     each file it lacks (FACE_MISSING) and a warning for one who builds the
-    LaTeX by hand. '' where the metadata names them all."""
+    LaTeX by hand. '' where the metadata names them all. A file TeX lacks
+    defines \\OERPlexLacks, and \\ifdefined chooses after: a \\newif switch
+    set false inside the check's braces, as this set it, makes Pandoc's
+    LaTeX reader (3.14, and 3.1.3) run to the end of the file wherever a
+    conditional it doesn't know follows, so the latex target's master
+    didn't read back where SOURCE_DATE_EPOCH put Pandoc's trailer ID after
+    it."""
     families, math = defaults_of(meta)
     if not families:
         return ""
@@ -413,19 +419,18 @@ def default_faces(meta):
     options = ",".join(["Extension=.otf"] + [f"{key}=*-{shape}" for key, shape in PLEX_SHAPES]
                        + ["RawFeature={fallback=oerfallback}"])
     faces, said = latin_modern_said(families, math)
-    return ("\\newif\\ifOERPlex\\OERPlextrue\n"
-            + "".join(f"\\IfFontExistsTF{{{name}}}{{}}"
-                      f"{{\\OERPlexfalse\\typeout{{TextbookImprover face: no {name}}}}}\n"
-                      for name in files)
-            + "\\ifOERPlex\n"
-            + "".join(f"  {command}{{{stem}}}[{options}]\n"
-                      for _field, command, stem, _latin in families)
-            + (f"  \\setmathfont{{{PLEX_MATH}}}\n" if math else "")
-            + "\\else\n"
+    return ("".join(f"\\IfFontExistsTF{{{name}}}{{}}"
+                    f"{{\\def\\OERPlexLacks{{}}\\typeout{{TextbookImprover face: no {name}}}}}\n"
+                    for name in files)
+            + "\\ifdefined\\OERPlexLacks\n"
             + "".join(f"  {command}{{{latin}}}[RawFeature={{fallback=oerfallback}}]\n"
                       for _field, command, _stem, latin in families)
             + f"  \\PackageWarningNoLine{{TextbookImprover}}{{TeX lacks the default's faces, "
               f"{faces},\\MessageBreak so {said}}}\n"
+            + "\\else\n"
+            + "".join(f"  {command}{{{stem}}}[{options}]\n"
+                      for _field, command, stem, _latin in families)
+            + (f"  \\setmathfont{{{PLEX_MATH}}}\n" if math else "")
             + "\\fi\n")
 
 
