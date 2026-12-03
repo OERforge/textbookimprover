@@ -1233,8 +1233,8 @@ def isbn_hyphens(base):
     report. An ISBN written without hyphens is shown as written, and the
     run says how the agency's ranges hyphenate it, for the author to
     write in. An edition's ISBNs are checked as the book's are
-    (isbnranges.checked, which build-epub.py and build-pdf.py run by hand
-    make too)."""
+    (isbnranges.checked, which build-epub.py, build-pdf.py, and
+    build-cartridge.py run by hand make too)."""
     lines, stop = isbnranges.checked(P(base))
     for line in lines:
         say(line)
