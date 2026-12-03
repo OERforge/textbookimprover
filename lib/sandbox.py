@@ -708,6 +708,51 @@ def apart(command, readable, work, environment_inside, timeout, network=False):
     return subprocess.CompletedProcess(process.args, process.returncode, out, err)
 
 
+def python_shown():
+    """What a program of TextbookImprover's own run apart reads beside the
+    system's: this Python's folders, where its packages are (pikepdf's
+    among them), and TextbookImprover's folder, held to apart_shown's
+    rules."""
+    return apart_shown(python_folders() + [OWN])
+
+
+def python_path():
+    """This Python's path, its first entry (the running script's folder)
+    aside, each entry's real path, for the PYTHONPATH of a program run
+    apart: it runs under this Python's real file, which a virtual
+    environment's name for it leads to, so it's given the environment's
+    packages by their folders, which python_shown shows, ahead of the base
+    installation's own."""
+    return os.pathsep.join(os.path.realpath(p) for p in sys.path[1:]
+                           if p and os.path.isabs(p) and os.path.isdir(p))
+
+
+def python_apart(command, work, kind, timeout):
+    """Run command, a program of TextbookImprover's own started with this
+    Python (os.path.realpath(sys.executable)), apart from everything but
+    work, the one folder it may write, with no network: in bubblewrap
+    (apart) or under Landlock, kind; (exit code, what it wrote to its
+    standard error). Its environment is the kept one, with HOME and
+    TMPDIR in work and python_path() as PYTHONPATH. Raises
+    subprocess.TimeoutExpired after timeout seconds; its limits are the
+    caller's own, which it inherits."""
+    home = os.path.join(work, "home")
+    os.makedirs(home, exist_ok=True)
+    env = dict(kept_environment(), HOME=home, TMPDIR=home, PYTHONPATH=python_path())
+    shown = python_shown()
+    if kind == "bwrap":
+        done = apart(command, shown, work, env, timeout)
+        return done.returncode, done.stderr
+    read = ["/usr", "/proc", "/dev/urandom", "/dev/random"] \
+        + [os.path.join(os.sep, n) for n in TOP_SYSTEM] + etc_shown() + shown
+    writable = [os.path.realpath(work), "/dev/null"]
+    process = subprocess.run(
+        command, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        start_new_session=True, timeout=timeout,
+        preexec_fn=lambda: landlock_restrict(read, writable))
+    return process.returncode, process.stderr
+
+
 # What of /etc names are looked up by, beside etc_shown's nsswitch.conf:
 # shown to a program given the network (apart's network, and Landlock's
 # for the fetch step). hosts is the sandbox's own, naming localhost alone.

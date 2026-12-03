@@ -4179,6 +4179,97 @@ def other_book(work):
     return other
 
 
+def check_import_files_apart():
+    """lib/importpages.py's files_findings: the files copied with an
+    imported page checked apart from the import, in bubblewrap and under
+    Landlock where each can be had, finding what the same check finds in
+    the import's own process; what the check writes read back as data
+    (a row's text printable and bounded, a count a number, rows bounded,
+    a file it says nothing of not read); a check that stops, stopping
+    the import; and a Word page's relationships that declare an entity
+    refused."""
+    import importpages
+    import sandbox
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    page = b"<html><body><p onclick='x()'>Hi</p></body></html>"
+    gathered = [("media/a.svg", svg), ("extra/b.html", page), ("media/c.png", b"\x89PNG\r\n")]
+    saved = importpages.CONFINED
+    kinds = (["bwrap"] if sandbox.bwrap_works() is None else []) \
+        + (["landlock"] if sandbox.landlock_version() else [])
+    apart, calls = {}, []
+    real_apart = sandbox.python_apart
+
+    def spy(command, work, kind, timeout):
+        calls.append(kind)
+        return real_apart(command, work, kind, timeout)
+    try:
+        importpages.CONFINED = "none"
+        here = importpages.files_findings(gathered)
+        sandbox.python_apart = spy
+        for kind in kinds:
+            importpages.CONFINED = kind
+            apart[kind] = importpages.files_findings(gathered)
+        sandbox.python_apart = real_apart
+
+        # A check that writes what no check writes, and one that stops.
+        def forged(command, work, kind, timeout):
+            import json as json_
+            names = json_.load(open(os.path.join(work, "job.json")))["files"]
+            rows = [["in\x1b[31mside", "what\x07" + "x" * 2000, True, "ex\r\nample"]] * 500
+            with open(os.path.join(work, "result.json"), "w") as fh:
+                json_.dump({names[0]: rows, names[1]: "not a list"}, fh)
+            return 0, ""
+        sandbox.python_apart = forged
+        importpages.CONFINED = "bwrap"
+        forged_found = importpages.files_findings(gathered)
+        sandbox.python_apart = lambda *a: (3, "Traceback\nKilled \x1b[2J\n")
+        try:
+            importpages.files_findings(gathered)
+            stopped = None
+        except importpages.Stop as error:
+            stopped = str(error)
+    finally:
+        sandbox.python_apart = real_apart
+        importpages.CONFINED = saved
+    first = forged_found.get("media/a.svg", [])
+    entity = importpages.relationships_problem(
+        '<!DOCTYPE r [<!ENTITY a "aaaaaaaa"><!ENTITY b "&a;&a;&a;&a;">]>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '&b;</Relationships>')
+    plain = importpages.relationships_problem(
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="r1" Type="http://x/image" Target="media/a.png"/></Relationships>')
+
+    def skip(why):
+        print("  skip  " + why)
+        return True
+    return [
+        ("the import's own check finds the SVG's script and the page's handler, and nothing "
+         "in a picture",
+         lambda: here["media/a.svg"] and here["extra/b.html"] and here["media/c.png"] == []
+         or fail(repr(here))),
+        ("apart, in each sandbox here, the same findings, the check run there",
+         lambda: (skip("neither bubblewrap nor Landlock works here") if not kinds
+                  else all(found == here for found in apart.values()) and calls == kinds)
+         or fail(repr((apart, calls)))),
+        ("what the check writes is read as data: each row's text printable and bounded, a "
+         "count that isn't a number 1, no more than the bound of rows, and a file whose rows "
+         "aren't a list said as not read",
+         lambda: len(first) == importpages.MOST_FOUND_ROWS
+         and all(row[0].isprintable() and row[2].isprintable() and type(row[1]) is int and row[1] == 1
+                 and len(row[0]) <= 2 * importpages.MOST_FOUND_TEXT + 2 for row in first)
+         and forged_found.get("extra/b.html") == [("not read", 1, "")]
+         and forged_found.get("media/c.png") == [("not read", 1, "")]
+         or fail(repr((first[:1], forged_found.get("extra/b.html"))))),
+        ("a check that stops stops the import, its last line shown printable",
+         lambda: stopped and "stopped" in stopped and "\x1b" not in stopped
+         or fail(repr(stopped))),
+        ("a Word page's relationships that declare an entity are refused, and plain ones "
+         "taken",
+         lambda: entity and "entity" in entity and plain is None or fail(repr((entity, plain)))),
+    ]
+
+
 def check_import_pages():
     """lib/importpages.py, chosen pages of another book taken into a
     part: the prefix, the pages names choose, a page's references
@@ -19894,6 +19985,7 @@ GROUPS = [
     ("lib/fetchnet.py, where a fetch may go, and git held to it", check_fetch_addresses),
     ("lib/renaming.py, pages given new names and the files written for them",
      check_renaming),
+    ("lib/importpages.py, the files copied with a page checked apart", check_import_files_apart),
     ("lib/importpages.py, chosen pages of another book taken into a part",
      check_import_pages),
     ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",

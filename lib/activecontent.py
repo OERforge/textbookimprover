@@ -1792,3 +1792,37 @@ def strip_folder(folder):
             taken += [(where,) + row for row in some]
             left += [(where,) + row for row in kept]
     return taken, left
+
+
+# ---- run apart, for a program that checks another's files ----
+
+FINDINGS_JOB, FINDINGS_RESULT, FINDINGS_FILES = "job.json", "result.json", "files"
+
+
+def check_inside(work):
+    """The program a caller runs apart (sandbox.python_apart) on files it
+    copied, as bytes, into work's files/: each file the job names, by its
+    name there, checked as check checks one where checked takes it, and
+    what was found written to the result, {name: [[inside, what, count,
+    example]]}. Nothing else is read or written."""
+    import json
+    with open(os.path.join(work, FINDINGS_JOB), encoding="utf-8") as fh:
+        job = json.load(fh)
+    result = {}
+    for name in job.get("files", []):
+        path = os.path.join(work, FINDINGS_FILES, os.path.basename(str(name)))
+        try:
+            found = check(path) if checked(os.path.basename(path), path) else []
+        except Exception as exc:  # said, never a traceback
+            found = [("", f"not read ({type(exc).__name__})", 1, "")]
+        result[name] = [list(row) for row in found]
+    with open(os.path.join(work, FINDINGS_RESULT), "w", encoding="utf-8") as fh:
+        json.dump(result, fh)
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "--inside":
+        check_inside(sys.argv[2])
+    else:
+        sys.exit("activecontent.py --inside FOLDER: import-pages.py runs it.")

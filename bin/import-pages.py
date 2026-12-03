@@ -37,8 +37,9 @@ sandbox that shows it a copy of the page alone (bubblewrap, or else
 Landlock; --no-sandbox reads without one, where neither can be had), and
 under the limits convert.py gives them (--max-memory, --max-time,
 --max-file-size, --max-processes), which this program takes for itself
-too. A Word page's zip is held to a bag's limits before Pandoc reads it,
-and the import to 4 GB in all.
+too. The files copied with the pages are checked for active content in
+the same kind of sandbox. A Word page's zip is held to a bag's limits
+before Pandoc reads it, and the import to 4 GB in all.
 --no-active-content refuses a page, or a file copied with the pages (an
 SVG, a PDF, a file served as a page, as a build checks a target's files),
 holding what can run in a reader's browser, which is otherwise imported

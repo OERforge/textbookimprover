@@ -26,8 +26,11 @@ and the page as read after must be the page as read before with exactly
 those references changed: anything else, a reference left as it was or
 text changed that wasn't one, refuses the page. Pandoc reads a copy of
 each page in a sandbox of the machine's that shows it nothing else, under
-the import's limits (read_json); a Word page's zip is held to a bag's
-limits before it's read. Markdown, HTML, and Word pages are imported; a LaTeX or an AsciiDoc page, whose \\input and
+the import's limits (read_json); the files copied with the pages are
+checked for active content in the same kind of sandbox, by a program of
+TextbookImprover's own (files_findings); a Word page's zip is held to a
+bag's limits before it's read, and its relationships read with no entity
+declared. Markdown, HTML, and Word pages are imported; a LaTeX or an AsciiDoc page, whose \\input and
 include:: make it several files, is refused.
 
 The sidecars' rows for the imported pages come too, keyed for their new
@@ -68,6 +71,7 @@ import posixpath
 import re
 import shutil
 import subprocess
+import sys
 import urllib.parse
 import zipfile
 
@@ -737,17 +741,43 @@ def rewrite_html(text, changes, removes):
 RELATIONSHIP = re.compile(r"<Relationship\b[^>]*?/?>", re.S)
 
 
+def _refuse_entity(*args):
+    raise ValueError("declare an entity, which a Word file's relationships don't")
+
+
+def _xml_root(text):
+    """The root element of XML read by expat with no entity declared and
+    none fetched, or ValueError: a .rels part comes in another's book, and
+    an entity declared in it could make the reading take the memory."""
+    import xml.etree.ElementTree as ET
+    from xml.parsers import expat
+    builder = ET.TreeBuilder()
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.buffer_text = True
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    parser.EntityDeclHandler = _refuse_entity
+    parser.UnparsedEntityDeclHandler = _refuse_entity
+    parser.ExternalEntityRefHandler = _refuse_entity
+    parser.StartElementHandler = builder.start
+    parser.EndElementHandler = builder.end
+    parser.CharacterDataHandler = builder.data
+    try:
+        parser.Parse(text.encode("utf-8") if isinstance(text, str) else text, True)
+    except expat.ExpatError as error:
+        raise ValueError(f"aren't XML ({error})") from None
+    return builder.close()
+
+
 def relationships_problem(text):
     """Why a Word page's relationships (a .rels part's text) can't be
     taken, read as XML, or None: a picture or a file linked from outside
     the page, which isn't the page's to carry, whatever its address is
     rewritten to; or a relationship the text's own reading (RELATIONSHIP)
     doesn't find, such as one under a prefix, which it wouldn't rewrite."""
-    import xml.etree.ElementTree as ET
     try:
-        root = ET.fromstring(text)
-    except ET.ParseError as error:
-        return f"its relationships aren't XML ({error})"
+        root = _xml_root(text)
+    except ValueError as error:
+        return f"its relationships {error}"
     found = [e for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "Relationship"]
     if len(found) != len(RELATIONSHIP.findall(text)):
         return "its relationships are written in a form the import doesn't read"
@@ -1055,9 +1085,12 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
             for block in kept_latex:
                 out.rows.append((rel, "raw LaTeX kept", " ".join(block.split())[:200], "",
                                  "--keep-raw-latex"))
-    # The files the pages name, and the files those name, until none is new.
+    # The files the pages name, and the files those name, until none is new;
+    # then what each can do besides be read, all of them checked at once,
+    # apart from this program (files_findings).
     queue = list(ctx.files)
     done = set()
+    gathered = []
     while queue:
         real = queue.pop(0)
         if real in done:
@@ -1068,20 +1101,7 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
         except Refused as error:
             out.refused.append((real, str(error)))
             continue
-        found = file_findings(real, data)
-        if found:
-            out.active[real] = found
-            if no_active:
-                out.refused.append((real, "it holds what can run in a reader's browser "
-                                    "(--no-active-content): " + ", ".join(
-                                        f"{what} ({count})" for what, count, _ in found[:3])))
-                continue
-        _hold(out, data)
-        out.files[f"{dest_sources}/{ctx.file_dest(real)}"] = data
-        out.copied.append(real)
-        out.rows.append((ctx.files.get(real, ""), "file copied", real, ctx.file_dest(real), ""))
-        for what, count, example in found:
-            out.rows.append((real, "active content", what, str(count), example))
+        gathered.append((real, data))
         if real.lower().endswith(REFERRERS):
             text = data.decode("utf-8", "replace")
             for value, link in markup_refs(text):
@@ -1102,6 +1122,22 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
                     out.refused.append((real, problem))
                     continue
                 queue.extend(f for f in ctx.files if f not in before_files)
+    findings = files_findings(gathered)
+    for real, data in gathered:
+        found = findings.get(real, [])
+        if found:
+            out.active[real] = found
+            if no_active:
+                out.refused.append((real, "it holds what can run in a reader's browser "
+                                    "(--no-active-content): " + ", ".join(
+                                        f"{what} ({count})" for what, count, _ in found[:3])))
+                continue
+        _hold(out, data)
+        out.files[f"{dest_sources}/{ctx.file_dest(real)}"] = data
+        out.copied.append(real)
+        out.rows.append((ctx.files.get(real, ""), "file copied", real, ctx.file_dest(real), ""))
+        for what, count, example in found:
+            out.rows.append((real, "active content", what, str(count), example))
     if out.refused:
         return out
     _plan_sidecars(out, source, dest_top, ctx, texts, names_for)
@@ -1189,6 +1225,82 @@ def rights(out, source, dest_project, chosen, pages, relicense="", permission=""
             + lineage.rights_summary("the entry", entry).split(": ", 1)[1] + "; "
             + lineage.rights_summary("this book", dest_project) + "). " + SAY_HOW
             + " " + NOT_ADVICE).rstrip(".")))
+
+
+# How long the check of the copied files may take, in seconds.
+FILES_SECONDS = 600
+# What the sandboxed check says of a file, held to: rows, and a row's text.
+MOST_FOUND_ROWS, MOST_FOUND_TEXT = 200, 500
+
+
+def _found_text(value):
+    return "".join(ch for ch in str(value) if ch.isprintable())[:MOST_FOUND_TEXT]
+
+
+def files_findings(gathered):
+    """{path: file_findings' rows} for each (path, bytes) of gathered, the
+    files copied with the pages. Read as the pages are: each copied, as
+    bytes, into a folder of its own and checked there by
+    activecontent.check_inside, in bubblewrap or under Landlock as
+    confine says (sandbox.python_apart), no more than FILES_SECONDS for
+    them all; what it writes read back as data, each row's text printable
+    and bounded; here, with --no-sandbox. Raises Stop."""
+    if not gathered:
+        return {}
+    if CONFINED is None:
+        confine()
+    if CONFINED == "none":
+        return {real: file_findings(real, data) for real, data in gathered}
+    work = projectpaths.mkdtemp(prefix="import-files-")
+    try:
+        folder = os.path.join(work, activecontent.FINDINGS_FILES)
+        os.makedirs(folder)
+        names = {}
+        for number, (real, data) in enumerate(gathered):
+            name = f"{number}-{posixpath.basename(real)}"
+            with open(os.path.join(folder, name), "wb") as fh:
+                fh.write(data)
+            names[name] = real
+        with open(os.path.join(work, activecontent.FINDINGS_JOB), "w", encoding="utf-8") as fh:
+            json.dump({"files": sorted(names)}, fh)
+        command = [os.path.realpath(sys.executable),
+                   os.path.join(os.path.dirname(os.path.abspath(__file__)), "activecontent.py"),
+                   "--inside", os.path.realpath(work)]
+        try:
+            code, said = sandbox.python_apart(command, work, CONFINED, FILES_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise Stop(f"The check of the files copied with the pages took longer than "
+                       f"{FILES_SECONDS} seconds")
+        if code != 0:
+            lines = [line for line in (said or "").splitlines() if line.strip()]
+            raise Stop("The check of the files copied with the pages stopped"
+                       + (f" ({_found_text(lines[-1])[:200]})" if lines else ""))
+        raw = renaming.read_below(work, activecontent.FINDINGS_RESULT) \
+            if os.path.isfile(os.path.join(work, activecontent.FINDINGS_RESULT)) else None
+        try:
+            result = json.loads(raw.decode("utf-8")) if raw is not None else None
+        except (UnicodeDecodeError, ValueError):
+            result = None
+        if not isinstance(result, dict):
+            raise Stop("The check of the files copied with the pages left nothing to read")
+        out = {}
+        for name, real in names.items():
+            rows = result.get(name)
+            found = []
+            for row in rows if isinstance(rows, list) else [["", "not read", 1, ""]]:
+                if not (isinstance(row, list) and len(row) == 4):
+                    continue
+                inside, what, count, example = row
+                count = count if isinstance(count, int) and not isinstance(count, bool) \
+                    and count >= 0 else 1
+                found.append(((f"{_found_text(inside)}: " if inside else "")
+                              + _found_text(what), count, _found_text(example)))
+                if len(found) >= MOST_FOUND_ROWS:
+                    break
+            out[real] = found
+        return out
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def file_findings(real, data):

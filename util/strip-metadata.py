@@ -153,25 +153,6 @@ def prepare(listed, work, level, keep):
     return out
 
 
-def readable():
-    """What the strip reads beside the system's: Python's folders, which
-    pikepdf is found in, and TextbookImprover's own; never the home folder
-    or a folder holding it, nor a temporary folder others write in
-    (sandbox.apart_shown)."""
-    return sandbox.apart_shown(sandbox.python_folders() + [sandbox.OWN])
-
-
-def python_path():
-    """This Python's path, its first entry (this script's folder) aside,
-    as the sandboxed strip's PYTHONPATH: the strip runs under this
-    Python's real file, which a virtual environment's name for it leads
-    to, so it's given the environment's packages (pikepdf's among them)
-    by their folders' real paths, which the sandbox shows
-    (sandbox.python_folders), ahead of the base installation's own."""
-    return os.pathsep.join(os.path.realpath(p) for p in sys.path[1:]
-                           if p and os.path.isabs(p) and os.path.isdir(p))
-
-
 def strip_in_sandbox(work, sandboxed, command=None, kind=None):
     """Run sourcestrip.strip_copies on work: in bubblewrap, or under
     Landlock, or here with sandboxed false. command, in its place, and
@@ -186,24 +167,8 @@ def strip_in_sandbox(work, sandboxed, command=None, kind=None):
         raise Stop("Neither bubblewrap nor Landlock can be used here, so the files can't be "
                    f"kept from the rest of the computer as they're read ({why}); "
                    "--no-sandbox strips them without it.")
-    home = os.path.join(work, "home")
-    os.makedirs(home, exist_ok=True)
-    env = dict(sandbox.kept_environment(), HOME=home, TMPDIR=home, PYTHONPATH=python_path())
-    shown = readable()
     try:
-        if kind == "bwrap":
-            done = sandbox.apart(command, shown, work, env, TIMEOUT)
-            code, err = done.returncode, done.stderr
-        else:
-            read = ["/usr", "/proc", "/dev/urandom", "/dev/random"] \
-                + [os.path.join(os.sep, n) for n in sandbox.TOP_SYSTEM] \
-                + sandbox.etc_shown() + shown
-            writable = [os.path.realpath(work), "/dev/null"]
-            process = subprocess.run(
-                command, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                text=True, start_new_session=True, timeout=TIMEOUT,
-                preexec_fn=lambda: sandbox.landlock_restrict(read, writable))
-            code, err = process.returncode, process.stderr
+        code, err = sandbox.python_apart(command, work, kind, TIMEOUT)
     except subprocess.TimeoutExpired:
         raise Stop("The strip took longer than it's given, so nothing was written.")
     if code != 0:
