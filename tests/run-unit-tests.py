@@ -15088,7 +15088,10 @@ def check_steady_id():
     """latexbuild.steady_id: two PDFs that differ only in their /ID, as
     two LaTeX runs in folders named at random do, are the same file once
     each is given its ID from its content under SOURCE_DATE_EPOCH, and left
-    alone without it."""
+    alone without it. An empty environment has none, whatever this
+    process's has, and no environment given is this process's, with it and
+    without it: the check sets the variable itself, so it holds wherever
+    the suite runs."""
     import latexbuild
     try:
         import pikepdf
@@ -15096,31 +15099,53 @@ def check_steady_id():
         return [("two PDFs that differ only in their ID made the same file",
                  lambda: print("  skip  no pikepdf to write a PDF") or True)]
     folder = tempfile.mkdtemp()
-    paths = []
-    for n, first in enumerate((b"\x01" * 16, b"\x02" * 16)):
-        pdf = pikepdf.new()
-        pdf.add_blank_page()
-        pdf.trailer.ID = pikepdf.Array([pikepdf.String(first), pikepdf.String(first)])
-        path = os.path.join(folder, f"{n}.pdf")
-        pdf.save(path, static_id=False, deterministic_id=True)
-        paths.append(path)
+
+    def pair(name):
+        paths = []
+        for n, first in enumerate((b"\x01" * 16, b"\x02" * 16)):
+            pdf = pikepdf.new()
+            pdf.add_blank_page()
+            pdf.trailer.ID = pikepdf.Array([pikepdf.String(first), pikepdf.String(first)])
+            path = os.path.join(folder, f"{name}{n}.pdf")
+            pdf.save(path, static_id=False, deterministic_id=True)
+            paths.append(path)
+        return paths
 
     def read(path):
         with open(path, "rb") as fh:
             return fh.read()
+    paths, own = pair("given"), pair("own")
     before = [read(p) for p in paths]
-    left = [latexbuild.steady_id(p, {}) for p in paths]
-    untouched = [read(p) for p in paths] == before
-    steadied = [latexbuild.steady_id(p, {"SOURCE_DATE_EPOCH": "1700000000"}) for p in paths]
+    saved = os.environ.get("SOURCE_DATE_EPOCH")
+    try:
+        os.environ["SOURCE_DATE_EPOCH"] = "1700000000"
+        left = [latexbuild.steady_id(p, {}) for p in paths]
+        untouched = [read(p) for p in paths] == before
+        own_steadied = [latexbuild.steady_id(p) for p in own]
+        del os.environ["SOURCE_DATE_EPOCH"]
+        own_left = [latexbuild.steady_id(p) for p in paths]
+        untouched = untouched and [read(p) for p in paths] == before
+        steadied = [latexbuild.steady_id(p, {"SOURCE_DATE_EPOCH": "1700000000"})
+                    for p in paths]
+    finally:
+        if saved is None:
+            os.environ.pop("SOURCE_DATE_EPOCH", None)
+        else:
+            os.environ["SOURCE_DATE_EPOCH"] = saved
     after = [read(p) for p in paths]
+    own_after = [read(p) for p in own]
     shutil.rmtree(folder, ignore_errors=True)
     return [
         ("two PDFs that differ only in their ID",
          lambda: before[0] != before[1]),
-        ("are left alone without SOURCE_DATE_EPOCH",
-         lambda: left == [False, False] and untouched),
-        ("and are the same file with it",
-         lambda: steadied == [True, True] and after[0] == after[1]),
+        ("are left alone without SOURCE_DATE_EPOCH: in an empty environment, though this "
+         "process has it, and in this process's own without it",
+         lambda: left == [False, False] and own_left == [False, False] and untouched
+         or fail(repr((left, own_left, untouched)))),
+        ("and are the same file with it, given or this process's own",
+         lambda: steadied == [True, True] and after[0] == after[1]
+         and own_steadied == [True, True] and own_after[0] == own_after[1]
+         or fail(repr((steadied, own_steadied)))),
     ]
 
 

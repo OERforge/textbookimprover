@@ -28,6 +28,7 @@ import sys
 
 import pandocrun
 import projectpaths
+import tiversion
 
 ENGINE = "lualatex"
 # The last moment LuaLaTeX dates a PDF by, 2038-01-19 03:14:07 UTC: LuaTeX
@@ -4846,16 +4847,17 @@ def latexmk_seed_rc(path, seed):
 
 def steady_id(path, env=None):
     """The PDF at path given an /ID made from its content, where
-    SOURCE_DATE_EPOCH is set in env (the run's environment by default), so
-    that two builds of one document are the same file. LuaTeX makes the
-    ID from the time and the folder it runs in, and pdfTeX from the time
-    and the output's folder; a deck's LuaLaTeX, a LaTeX book's copy, and
-    its drawings' LaTeX each run in a temporary folder whose name is
-    random, so their IDs differ from build to build, and pikepdf's
-    deterministic_id keeps the first half of an ID it finds. Without the
-    old ID, it makes both halves from the content. False where it left
-    the file alone (no SOURCE_DATE_EPOCH, no pikepdf, or no file)."""
-    if not (env or os.environ).get("SOURCE_DATE_EPOCH") or not os.path.isfile(path):
+    SOURCE_DATE_EPOCH is set in env (os.environ where env is None; an
+    empty env has none, whatever the process's), so that two builds of one
+    document are the same file. LuaTeX makes the ID from the time and the
+    folder it runs in, and pdfTeX from the time and the output's folder; a
+    deck's LuaLaTeX, a LaTeX book's copy, and its drawings' LaTeX each run
+    in a temporary folder whose name is random, so their IDs differ from
+    build to build, and pikepdf's deterministic_id keeps the first half of
+    an ID it finds. Without the old ID, it makes both halves from the
+    content. False where it left the file alone (no SOURCE_DATE_EPOCH, no
+    pikepdf, or no file)."""
+    if tiversion.epoch(env) is None or not os.path.isfile(path):
         return False
     try:
         import pikepdf
