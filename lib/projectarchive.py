@@ -672,6 +672,23 @@ def _same_release(one, other):
         other.get("identifier"), other.get("version"))
 
 
+def uncredited(kept, now, state):
+    """The identifier of the release the manifest at the project's top
+    records where this project is built as an adaptation of it (a new
+    identifier, check()'s state) and project.based_on names it nowhere,
+    so that no output credits it: an identifier changed by hand rather
+    than by convert.py --new-adapter. Otherwise None."""
+    if kept is None or state != "adaptation":
+        return None
+    theirs = (kept.get("project") or {}).get("identifier")
+    if not isinstance(theirs, str) or not theirs:
+        return None
+    named = from_based_on((now.get("project") or {}).get("based_on"))
+    if any(entry.get("identifier") == theirs for entry in named):
+        return None
+    return theirs
+
+
 def lineage(kept, now, state):
     """The lineage packing writes into the manifest of a release of now,
     given the manifest at the project's top (kept, or None) and what
@@ -781,17 +798,62 @@ def check(kept, now, draft=False, carries=True):
     except ValueError:
         yours = ("run again with --new-version and the version to make it, which writes "
                  "the settings for it to project-revised.yaml for you to copy in")
+    adapting = ("run again with your name as its "
+                "adapter:\n    --new-adapter \"Your Name\" [--publisher \"Your Institution\"]\n"
+                "or, if your changes make it a new work of your own, with --new-author "
+                "instead; either writes project-adapted.yaml, with an identifier of its own "
+                "and the original in project.based_on.\n")
+    credits = credits_changed(theirs, mine)
+    if credits:
+        # Another publisher or other authors under the recorded identifier
+        # are most often an adapter's: say that first.
+        advice = (f"Its {'; and its '.join(credits)}. That's most often someone adapting "
+                  f"another's book. If you're adapting it, {adapting}"
+                  f"If this is your own book, {yours}.\n")
+    else:
+        advice = (f"If this is your book, {yours}.\n"
+                  f"If you're adapting someone else's book, {adapting}")
     return Said("changed", (
         f"The book's inputs have changed since {released} was recorded in {NAME} "
         f"({len(names)} file(s): {listed}; all of them in output/reports/{CHANGES}).\n"
-        f"If this is your book, {yours}.\n"
-        "If you're adapting someone else's book, run again with your name as its "
-        "adapter:\n    --new-adapter \"Your Name\" [--publisher \"Your Institution\"]\n"
-        "or, if your changes make it a new work of your own, with --new-author instead; "
-        "either writes project-adapted.yaml, with an identifier of its own and the "
-        "original in project.based_on.\n"
+        + advice +
         "To build it anyway, not as a release, run again with --draft. Nothing was built."),
         None, changes)
+
+
+def _credited_names(value):
+    """A credit's names as a reader sees them, for a message: a name, or a
+    list of names or of mappings with a name."""
+    if isinstance(value, dict):
+        value = value.get("name")
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        out = []
+        for item in value:
+            out.extend(_credited_names(item))
+        return out
+    return []
+
+
+def credits_changed(theirs, mine):
+    """What of the publisher and the authors the manifest records (theirs,
+    its project block) the settings (mine) no longer give, as phrases for
+    the identity check's stop ("publisher is Example College, where the
+    release has Shepherd University"); none where the manifest records
+    neither, as one written before it recorded credits doesn't."""
+    out = []
+    for key, noun in (("publisher", "publisher"), ("authors", "authors")):
+        if key not in theirs:
+            continue
+        before, after = _credited_names(theirs.get(key)), _credited_names(mine.get(key))
+        if before == after:
+            continue
+        was = ", ".join(shown(n) for n in before) or "none"
+        now = ", ".join(shown(n) for n in after) or "none"
+        verb = "is" if key == "publisher" else "are"
+        out.append(f"{noun} {verb} {now}, where the release has {was}")
+    return out
 
 
 def write_changes(root, changes):

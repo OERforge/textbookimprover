@@ -224,6 +224,14 @@ def _listed(written):
     return " and ".join(projectpaths.placed(p) for p, _, _ in written)
 
 
+def _check_them(written):
+    """What to do with the proposals: one, or several."""
+    if len(written) == 1:
+        return ("Check it, replace the file with it (copy or rename), and run again.")
+    return ("Check them, replace each file with its proposal (copy or rename), and run "
+            "again.")
+
+
 def _make(written):
     return "make" if len(written) > 1 else "makes"
 
@@ -298,8 +306,8 @@ def revise(base, version=""):
     if packaged:
         said.append(f"packaging.yaml's {' and '.join(sorted(set(packaged)))} "
                     "are taken out, and now follow project.version and the run's day.")
-    said.append("Check them, replace each file with its proposal (copy or rename), and run "
-                "again. Nothing was built." + _comments(written) + _empties(written))
+    said.append(_check_them(written) + " Nothing was built." + _comments(written)
+                + _empties(written))
     return written, " ".join(said)
 
 
@@ -464,10 +472,9 @@ def adapt(base, adapters=(), authors=(), editors=(), publisher="", title="", ver
     if lineage.shares_alike(theirs) and not entry.get("permission"):
         more.append(f"{theirs} asks an adaptation to carry the same license or a "
                     "compatible one.")
-    more.append("Say what you changed in based_on's changes, for the verso. Check the "
-                "proposals, replace each file with its own (copy or rename), and run "
-                "again. Nothing was built." + from_where + _comments(written)
-                + _empties(written))
+    more.append("Say what you changed in based_on's changes, for the verso. "
+                + _check_them(written) + " Nothing was built." + from_where
+                + _comments(written) + _empties(written))
     return written, said + "\n" + " ".join(more)
 
 

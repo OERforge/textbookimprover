@@ -113,7 +113,7 @@ econ-1.2.tiproj is a valid project archive of org.szarka.econ version 1.2, 6 fil
 Extracted into econ-example/, the project as it was packed: python3 bin/convert.py -d econ-example builds it.
 ```
 
-The archive is checked before anything is written, each file against its hash, and an archive that isn't valid is refused ([Extracting an archive](archives.md#extracting-an-archive)). Built as it is, the folder makes Robert's release 1.2, unchanged. Pat rewrites a paragraph of `02-markets.md`, and the next run stops with the message above. Pat isn't Robert, so it's Pat's adaptation:
+The archive is checked before anything is written, each file against its hash, and an archive that isn't valid is refused ([Extracting an archive](archives.md#extracting-an-archive)). Built as it is, the folder makes Robert's release 1.2, unchanged. Pat rewrites a paragraph of `02-markets.md`, and the next run stops with the message above. Had Pat first changed the publisher or the authors in `project.yaml`, the stop would have said so and put the advice for an adapter first, since that's what such a change most often means. Pat isn't Robert, so it's Pat's adaptation:
 
 ```bash
 cd econ-example
@@ -129,7 +129,7 @@ Wrote project-adapted.yaml and packaging-adapted.yaml, which make this book an a
   publisher   Example College
   copyright   © 2026 Pat Adapter (yours to change)
   license     CC-BY-NC-4.0, the original's
-packaging.yaml's modified and version taken out. Say what you changed in based_on's changes, for the verso. Check the proposals, replace each file with its own (copy or rename), and run again. Nothing was built.
+packaging.yaml's modified and version taken out. Say what you changed in based_on's changes, for the verso. Check them, replace each file with its proposal (copy or rename), and run again. Nothing was built.
 ```
 
 The proposed `project-adapted.yaml`:
@@ -245,7 +245,7 @@ How an adapter is credited is the adapter's decision, not TextbookImprover's. Fo
 
   The verso then says "Compiler: Pat Adapter.", and the EPUB lists Pat as a `dc:contributor` with the role `com`.
 
-The last two still go through `--new-adapter` because even a lightly changed copy is a different book from the original: it needs an identifier of its own, and the original needs crediting in `based_on`. Changing the identifier by hand builds too, as an adaptation, but the verso credits no original until `based_on` names one.
+The last two still go through `--new-adapter` because even a lightly changed copy is a different book from the original: it needs an identifier of its own, and the original needs crediting in `based_on`. Changing the identifier by hand builds too, as an adaptation, but the verso credits no original until `based_on` names one, and packing warns of that.
 
 ### A new work based on a book
 
@@ -264,7 +264,7 @@ Wrote project-adapted.yaml and packaging-adapted.yaml, which make this book a ne
   copyright   © 2026 Sam Writer (yours to change)
   license     CC-BY-NC-4.0, the original's
   title       Economics for the Health Professions
-packaging.yaml's modified and version taken out. Say what you changed in based_on's changes, for the verso. Check the proposals, replace each file with its own (copy or rename), and run again. Nothing was built.
+packaging.yaml's modified and version taken out. Say what you changed in based_on's changes, for the verso. Check them, replace each file with its proposal (copy or rename), and run again. Nothing was built.
 ```
 
 Sam is now the only author, any adapters are gone, and the `based_on` entry says `relation: new-work`. Built, the verso says "Based on" where Pat's says "Adapted from":

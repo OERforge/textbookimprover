@@ -3949,6 +3949,9 @@ def case_new_version_and_adaptation(work):
     # The adapter's own edit before proposing: the original is still the
     # manifest's.
     write("project.yaml", project.replace("Shepherd University", "Somewhere Else"))
+    # The publisher changed under the recorded identifier: the stop says so
+    # and gives an adapter's advice first.
+    credited_stop = run()
     # A link where the proposal goes, to a file outside the project.
     os.makedirs(outside, exist_ok=True)
     write("target.txt", "untouched\n", base=outside)
@@ -4035,6 +4038,16 @@ def case_new_version_and_adaptation(work):
          "first packed" in revised[1]
          and "Nothing was built." in revised[1]
          or fail(revised[1][-1500:] + revised_project + revised_packaging)),
+        ("a publisher changed under the recorded identifier: the stop names the change and "
+         "gives an adapter's advice before a maintainer's; an unchanged one, the other way",
+         lambda: credited_stop[0].returncode != 0
+         and "Its publisher is Somewhere Else, where the release has Shepherd University."
+         in credited_stop[1]
+         and credited_stop[1].index("If you're adapting it")
+         < credited_stop[1].index("If this is your own book")
+         and stopped[1].index("If this is your book") < stopped[1].index("If you're adapting")
+         and "where the release has" not in stopped[1]
+         or fail(credited_stop[1][-1500:])),
         ("the version the manifest records refused, --publisher alone refused, and an "
          "adapter and an author together refused",
          lambda: same[0].returncode != 0 and "records version 1.2 already" in same[1]
@@ -4130,6 +4143,10 @@ def case_new_version_and_adaptation(work):
          lambda: flow[0].returncode == 0 and "couldn't be kept" in flow[1]
          and flow_settings.get("project", {}).get("version") == "2.1"
          or fail(flow[1][-1500:] + repr(flow_settings))),
+        ("one proposal told to replace its file, two told to replace each",
+         lambda: "Check it, replace the file with it (copy or rename)" in flow[1]
+         and "Check them, replace each file with its proposal" in revised[1]
+         or fail(flow[1][-800:] + revised[1][-800:])),
     ]
 
 

@@ -364,6 +364,16 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
             "--new-adapter writes project-adapted.yaml. Nothing was packed.")
     notes = [said.note[len("NOTE: "):] if said.note.startswith("NOTE: ") else said.note] \
         if said.note else []
+    original = projectarchive.uncredited(kept, now, said.state)
+    if original:
+        warnings.append(
+            f"project.identifier is {projectarchive.shown(identifier)}, not "
+            f"{projectarchive.shown(original)} as {projectarchive.NAME} records, and "
+            f"project.based_on doesn't name {projectarchive.shown(original)}, so nothing this "
+            "project builds credits the book it came from. If it's an adaptation of someone "
+            "else's book, convert.py --new-adapter (or --new-author) writes the settings that "
+            "credit it; if it's your own book given a new name, name the old release in "
+            "project.based_on.")
     inventory = inputs.inventory(root)
     # The manifest gives each path in NFC; the file on disk may be named in
     # another form (macOS writes names decomposed).

@@ -3209,10 +3209,48 @@ def _made(path):
     return path
 
 
+def case_identifier_by_hand(work):
+    """Packing a project whose identifier was changed by hand, under the
+    manifest of the release it came from, warns that nothing credits that
+    release unless project.based_on names it, and still packs; a project
+    whose based_on names it, and a new version under the same identifier,
+    pack without the warning."""
+    import shutil
+    first = book(os.path.join(work, "first"))
+    packed = run("pack-project.py", "-d", first, env=epoch_env())
+    copies = {}
+    for name in ("renamed", "credited", "revised"):
+        copies[name] = os.path.join(work, name)
+        shutil.copytree(first, copies[name], ignore=shutil.ignore_patterns("output"))
+        write(os.path.join(copies[name], "src", "book", "02-markets.md"),
+              "# Markets\n\nSupply and demand.\n")
+    write(os.path.join(copies["renamed"], "project.yaml"),
+          PROJECT.replace("org.example.econ", "org.example.mine"))
+    write(os.path.join(copies["credited"], "project.yaml"),
+          PROJECT.replace("org.example.econ", "org.example.mine")
+          + "  based_on:\n    - {title: Principles of Economics, identifier: org.example.econ}\n")
+    write(os.path.join(copies["revised"], "project.yaml"), PROJECT.replace('"1.2"', '"1.3"'))
+    said = {name: run("pack-project.py", "-d", folder, env=epoch_env())
+            for name, folder in copies.items()}
+    warning = "doesn't name org.example.econ, so nothing this project builds credits"
+    return [
+        ("an identifier changed by hand: packed, with a warning naming the release and "
+         "--new-adapter",
+         lambda: packed.returncode == 0 and said["renamed"].returncode == 0
+         and warning in said["renamed"].stdout and "--new-adapter" in said["renamed"].stdout
+         or fail(said["renamed"].stdout + said["renamed"].stderr)),
+        ("based_on naming the release, and a new version, packed without it",
+         lambda: said["credited"].returncode == 0 and said["revised"].returncode == 0
+         and warning not in said["credited"].stdout and warning not in said["revised"].stdout
+         or fail(said["credited"].stdout + said["revised"].stdout + said["credited"].stderr)),
+    ]
+
+
 CASES = [
     ("pack and extract", case_pack_and_extract),
     ("release day", case_release_day),
     ("pack refusals", case_pack_refusals),
+    ("an identifier changed by hand", case_identifier_by_hand),
     ("where it writes", case_output_path),
     ("build record", case_build_record),
     ("replicate", case_replicate),
