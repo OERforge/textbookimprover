@@ -1988,6 +1988,52 @@ def case_downloaded_sources(work):
     ]
 
 
+def case_strip_work_links(work):
+    """A link in output/work/ leading into the project's sources, at the
+    first run's report's folder or --strip-sources', or at the part's
+    folder below either, has the run take nothing away through it: the
+    report isn't made, saying so, and --strip-sources stops, the part's
+    sources there after as they were."""
+    def project(folder, linked):
+        os.makedirs(os.path.join(folder, "src", "book"))
+        with open(os.path.join(folder, "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nText.\n")
+        with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  identifier: org.example.linkedwork\n  title: A Book\n"
+                     "  language: en\n  version: '1'\n  license: CC-BY-4.0\n")
+        with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+        output = os.path.join(folder, "output")
+        os.makedirs(os.path.join(output, "work", os.path.dirname(linked)))
+        with open(os.path.join(output, ".textbookimprover"), "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        depth = linked.count("/") + 2
+        os.symlink("/".join([".."] * depth + ["src"] + (["book"] if "/" in linked else [])),
+                   os.path.join(output, "work", linked))
+
+    results = []
+    for linked, strip in (("source-metadata", False), ("source-metadata/book", False),
+                          ("strip-sources", True), ("strip-sources/book", True)):
+        folder = os.path.join(work, linked.replace("/", "-"))
+        project(folder, linked)
+        done = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick",
+                        "--no-sandbox"] + (["--strip-sources", "private"] if strip else []),
+                       cwd=folder, capture_output=True, text=True)
+        results.append((linked, done.returncode,
+                        sorted(os.listdir(os.path.join(folder, "src", "book"))),
+                        done.stdout + done.stderr))
+    return [
+        ("a link at the report's or --strip-sources' folder, or at the part's below, takes "
+         "nothing away, the sources as they were",
+         lambda: all(found == ["one.md"] for _l, _c, found, _s in results)
+         and all(code != 0 and "is a link" in said for linked, code, _f, said in results
+                 if linked.startswith("strip-sources"))
+         and all("is a link" in said for linked, _c, _f, said in results)
+         or fail(repr([(linked, code, found, said[-600:])
+                       for linked, code, found, said in results]))),
+    ]
+
+
 def case_source_metadata_first_run(work):
     """A never-packed project's first run lists what the strip's default
     level would take out of the part's own files, in its
@@ -16962,6 +17008,7 @@ CASES = [
     ("a picture's metadata taken out of the outputs", case_metadata_strip),
     ("a part's own files stripped with --strip-sources", case_strip_sources),
     ("a never-packed project's first run", case_source_metadata_first_run),
+    ("a strip's work folder a link into the sources", case_strip_work_links),
     ("what the part's files can do besides be read, listed", case_active_content),
     ("what a book's pages hold that can run, refused or stripped", case_active_content_pages),
     ("what the run builds that can run, refused or stripped", case_active_content_built),

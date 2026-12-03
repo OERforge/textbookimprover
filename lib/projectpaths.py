@@ -835,14 +835,16 @@ def refused_link(folder, parts=()):
     or None: src/, sidecars/, output/, originals/, and upstream/, a part's
     folder in each of the first two, output/packages/ and
     output/reports/, output/work/, and under it tmp/, staging/ and
-    replaced/ and their folders for targets and packages, and fetched/,
-    where a part's repository is fetched."""
+    replaced/ and their folders for targets and packages, fetched/,
+    where a part's repository is fetched, and source-metadata/ and
+    strip-sources/, where a part's files are copied to be stripped."""
     names = list(OWN_FOLDERS) + [os.path.join("output", "packages"),
                                  os.path.join("output", "reports"),
                                  os.path.join("output", "work")] + [
         os.path.join("output", "work", *below)
         for below in (("tmp",), ("staging",), ("staging", "targets"), ("staging", "packages"),
-                      ("replaced",), ("replaced", "packages"), ("fetched",))]
+                      ("replaced",), ("replaced", "packages"), ("fetched",),
+                      ("source-metadata",), ("strip-sources",))]
     for part in parts:
         names += [os.path.join("src", part), os.path.join("sidecars", part)]
     for name in names:

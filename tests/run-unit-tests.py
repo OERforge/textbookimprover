@@ -1005,6 +1005,58 @@ def check_zonemarks():
     ]
 
 
+def check_strip_work_held():
+    """lib/sourcestrip.py's held, which the first run's report and
+    --strip-sources keep their work folders to: a link at output/work/'s
+    source-metadata/ or strip-sources/, or at the part's folder below,
+    leading into the project's sources, stops the strip before anything is
+    removed, the sources still there; a folder of its own is used and
+    taken away after; and the run's first checks refuse both links."""
+    import projectpaths
+    import sourcestrip
+    top = os.path.join(scratch("strip-held-"), "book")
+    sources = os.path.join(top, "src", "book")
+    os.makedirs(sources)
+    with open(os.path.join(sources, "intro.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Intro\n")
+    under = os.path.join(top, "output", "work")
+    os.makedirs(under)
+    stopped, kept, refused = [], [], []
+    for linked, target in (("source-metadata", os.path.join("..", "..", "src")),
+                           ("strip-sources", os.path.join("..", "..", "src")),
+                           (os.path.join("strip-sources", "book"),
+                            os.path.join("..", "..", "..", "src", "book"))):
+        os.makedirs(os.path.dirname(os.path.join(under, linked)), exist_ok=True)
+        os.symlink(target, os.path.join(under, linked))
+        refused.append(projectpaths.refused_link(top, ["book"]) or "")
+        work = os.path.join(under, linked.split(os.sep)[0], "book")
+        for call in (lambda: sourcestrip.would_strip(sources, work, "private", [], under=under),
+                     lambda: sourcestrip.strip_sources(
+                         sources, os.path.join(top, "originals", "book"),
+                         os.path.join(top, "sidecars", "book"), work, "private", [],
+                         under=under)):
+            try:
+                call()
+                stopped.append("")
+            except (sourcestrip.Stop, OSError) as exc:
+                stopped.append(f"{type(exc).__name__}: {exc}")
+            kept.append(sorted(os.listdir(sources)) == ["intro.md"])
+        os.remove(os.path.join(under, linked))
+    own = os.path.join(under, "source-metadata", "book")
+    found = sourcestrip.would_strip(sources, own, "private", [], under=under)
+    return [
+        ("a link at either folder, or the part's below, stops the strip, the sources still "
+         "there and nothing written among them",
+         lambda: all("is a link" in s for s in stopped) and all(kept)
+         or fail(repr((stopped, kept)))),
+        ("the run's first checks refuse a link at either folder",
+         lambda: all("is a link" in r for r in refused[:2]) or fail(repr(refused))),
+        ("a folder of its own is used and taken away after",
+         lambda: found == [] and not os.path.exists(own)
+         and os.path.isfile(os.path.join(sources, "intro.md")) or fail(repr(found))),
+    ]
+
+
 def check_sourcestrip():
     """lib/sourcestrip.py, a part's own files stripped (--strip-sources):
     a photograph's position and serial number taken out, its pixels the
@@ -20105,6 +20157,8 @@ GROUPS = [
     ("util/strip-metadata.py, files stripped outside a project", check_strip_utility),
     ("lib/zonemarks.py, Windows' marks of a download read", check_zonemarks),
     ("lib/sourcestrip.py, a part's own files stripped", check_sourcestrip),
+    ("lib/sourcestrip.py, a strip's work folder held to its own, no link followed",
+     check_strip_work_held),
     ("lib/activecontent.py, what a file can do besides be read", check_activecontent),
     ("lib/activecontent.py, what --strip-active-content takes out", check_active_markup),
     ("lib/activecontent.py, markup read as a browser reads it", check_active_browser),

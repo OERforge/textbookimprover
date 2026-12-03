@@ -218,14 +218,43 @@ def read_regular(path, folder):
         os.close(handle)
 
 
-def prepare(sources, work, level, keep_list):
+def held(work, under):
+    """Stop where work isn't its own folder under under (the project's
+    output/work/), made where it isn't: a link at work or at any folder
+    between, or a real path elsewhere, would have the folder removed and
+    written be another, a part's sources among them. With under None,
+    work itself is held not to be a link."""
+    if under is None:
+        if os.path.islink(work):
+            raise Stop(f"{work} is a link")
+        return
+    below = os.path.relpath(work, under)
+    if below == os.curdir or below.split(os.sep)[0] == os.pardir or os.path.isabs(below):
+        raise Stop(f"{work} isn't a folder of {under}")
+    here = under
+    for name in [None] + below.split(os.sep):
+        here = here if name is None else os.path.join(here, name)
+        if os.path.islink(here):
+            raise Stop(f"{here} is a link, where the run keeps a folder of its own")
+    if os.path.realpath(os.path.dirname(work)) != os.path.join(
+            os.path.realpath(under), os.path.dirname(below)).rstrip(os.sep):
+        raise Stop(f"{work} isn't inside {under}")
+
+
+def _removed(work, under):
+    """work taken away, once it's held to be its own folder (held)."""
+    held(work, under)
+    shutil.rmtree(work, ignore_errors=True)
+
+
+def prepare(sources, work, level, keep_list, under=None):
     """The part's files to strip copied, as bytes, into work's files/,
     with the job the sandboxed program reads; [(path from sources, path,
-    the copy's name)] and the marks of a download (files)."""
+    the copy's name)] and the marks of a download (files). under is the
+    folder work must be its own folder in (held), which nothing is removed
+    through."""
     found, marks = files(sources)
-    if os.path.islink(work):
-        raise Stop(f"{work} is a link")
-    shutil.rmtree(work, ignore_errors=True)
+    _removed(work, under)
     copies = os.path.join(work, COPIES)
     os.makedirs(copies)
     listed = []
@@ -279,13 +308,14 @@ def _said(entry):
     return said, changes
 
 
-def apply(listed, marks, work, originals, sidecar_folder):
+def apply(listed, marks, work, originals, sidecar_folder, under=None):
     """Outside the sandbox: each copy the strip changed put in its
     source's place, the original kept in originals first; each mark of a
     download moved there; the sidecars' keys of a changed picture given
     the new one's; each change a row of the record. A dict of what was
     done: "files" [(path, what went)], "left" [(path, why)], "marks"
-    [path], "keys" [(sidecar, old, new)], "unkeyed" [sidecar]."""
+    [path], "keys" [(sidecar, old, new)], "unkeyed" [sidecar]. work is
+    taken away after, held under under (prepare)."""
     if os.path.lexists(originals) and (os.path.islink(originals)
                                        or not os.path.isdir(originals)):
         raise Stop(f"{originals} isn't a folder of the project's own")
@@ -350,17 +380,17 @@ def apply(listed, marks, work, originals, sidecar_folder):
             if new:
                 writer.writerow(FIELDS)
             writer.writerows([row[field] for field in FIELDS] for row in rows)
-    shutil.rmtree(work, ignore_errors=True)
+    _removed(work, under)
     return {"files": done, "left": left, "marks": moved, "keys": keys, "unkeyed": unkeyed}
 
 
-def would_strip(sources, work, level, keep_list, run=None):
+def would_strip(sources, work, level, keep_list, run=None, under=None):
     """What stripping the part's sources at the level would take out of
     them, nothing changed: [(path from sources, [(member, what would
     go)])], for each file whose copy the strip changed. The copies are
     stripped as strip_sources strips them, in the sandbox where run is
-    given, and removed after."""
-    listed, _marks = prepare(sources, work, level, keep_list)
+    given, and removed after; under as prepare's."""
+    listed, _marks = prepare(sources, work, level, keep_list, under)
     try:
         if run is None:
             strip_copies(work)
@@ -389,15 +419,16 @@ def would_strip(sources, work, level, keep_list, run=None):
                           or [("", "changed")]))
         return found
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        _removed(work, under)
 
 
-def strip_sources(sources, originals, sidecar_folder, work, level, keep_list, run=None):
+def strip_sources(sources, originals, sidecar_folder, work, level, keep_list, run=None,
+                  under=None):
     """The part's sources stripped at the level, each original kept in
     originals and each mark of a download moved there (apply's dict). run
     runs the sandboxed program, a command list, and gives its exit code;
-    without it the copies are stripped here."""
-    listed, marks = prepare(sources, work, level, keep_list)
+    without it the copies are stripped here. under as prepare's."""
+    listed, marks = prepare(sources, work, level, keep_list, under)
     if run is None:
         strip_copies(work)
     else:
@@ -405,7 +436,7 @@ def strip_sources(sources, originals, sidecar_folder, work, level, keep_list, ru
                     os.path.realpath(work)])
         if code != 0:
             raise Stop(f"the strip, in the sandbox, stopped (exit status {code})")
-    return apply(listed, marks, work, originals, sidecar_folder)
+    return apply(listed, marks, work, originals, sidecar_folder, under)
 
 
 if __name__ == "__main__":

@@ -1320,7 +1320,8 @@ def report_source_metadata(base, part, run=None):
         return
     work = os.path.join(P(base).top(), "output", "work", "source-metadata", part)
     try:
-        found = sourcestrip.would_strip(P(base).sources(part), work, "private", keep, run)
+        found = sourcestrip.would_strip(P(base).sources(part), work, "private", keep, run,
+                                        under=os.path.join(P(base).top(), "output", "work"))
     except (sourcestrip.Stop, OSError) as exc:
         say(f"NOTE: the part's own files weren't looked at for metadata the strip would take "
             f"out ({exc}).")
@@ -1370,7 +1371,7 @@ def strip_sources(base, part, level, run=None):
     try:
         done = sourcestrip.strip_sources(P(base).sources(part), originals,
                                          os.path.join(top, "sidecars", part), work, level, keep,
-                                         run)
+                                         run, under=os.path.join(top, "output", "work"))
     except (sourcestrip.Stop, OSError) as exc:
         die(f"--strip-sources: {exc}. What was stripped before it stopped is in "
             f"originals/{part}/{sourcestrip.RECORD}. Nothing was converted.")
