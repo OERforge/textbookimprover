@@ -7758,11 +7758,16 @@ def deck_pdfs(target, stems, names, base, language):
             remove_empty_paragraphs=bool(target["pdf.remove_empty_paragraphs"]), env=env,
             trace=(lambda c: say("+ " + " ".join(shell_quote(p) for p in c[:12]) + " ..."))
             if TRACE else None, picture_paths=str(target["picture_paths"]) == "on",
-            code_wrap=target["code_wrap"], footer=footers.get(stem, ""))
+            code_wrap=target["code_wrap"], footer=footers.get(stem, ""),
+            record=f"{target.name} ({stem})")
 
     workers = LIMITS.latex_jobs(len(stems))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(one, stems))
+    for stem, result in results:
+        if result.get("unrecorded"):
+            say(f"NOTE: the build record won't say what LaTeX built {target.name} ({stem}) "
+                f"with: {result['unrecorded']}.")
     written, failed, pages, missing, dropped, ratios = [], [], 0, {}, [], {}
     kept, cff2 = {}, []
     unmatched, beamer, one_level, unlinked, untagged_blocks = [], {}, [], [], []

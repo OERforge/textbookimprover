@@ -6735,6 +6735,13 @@ def check_texrecord():
         only = sorted(texrecord.read(project, {"other"}))
         os.remove(os.path.join(folder, "planted.json"))
         left = sorted(os.listdir(folder))
+        # A part's drawings: kept as written, the last in place of the one
+        # before, and read with any target's.
+        for _ in range(2):
+            texrecord.write(project, "drawings (book)", fls, os.path.join(work, "none.pdf"), "",
+                            "pdflatex")
+        drawn = sorted(n for n in os.listdir(folder) if n.startswith("drawings"))
+        with_drawings = sorted(texrecord.read(project, {"other"}))
     finally:
         texrecord._ROOT[:] = saved_root
         texrecord._PACKAGES[:] = saved_db
@@ -6754,6 +6761,9 @@ def check_texrecord():
          or fail(repr(summed["fonts"]))),
         ("a piece left as a link is passed over",
          lambda: list(read) == ["pdf"] or fail(repr(list(read)))),
+        ("a part's drawings are kept as written, one piece, and read with any target's",
+         lambda: drawn == ["drawings__book_.json"]
+         and with_drawings == ["drawings (book)", "other"] or fail(repr((drawn, with_drawings)))),
         ("a target built again has its new piece in place of its last, another's kept, and the "
          "record reads the targets it's given",
          lambda: promoted == ["other", "pdf (main.tex)"] and only == ["other"]

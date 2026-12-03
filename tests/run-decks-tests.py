@@ -3573,9 +3573,25 @@ def case_pdf_steady(work):
         done = convert(work, "--quick", env=env)
         with open(pdf, "rb") if os.path.exists(pdf) else open(os.devnull, "rb") as fh:
             built.append((done.returncode, fh.read()))
+    import yaml
+    record = os.path.join(work, "output", "ti-build.yaml")
+    latex = {}
+    if os.path.isfile(record):
+        with open(record, encoding="utf-8") as fh:
+            latex = (yaml.safe_load(fh) or {}).get("latex") or {}
+    def fail(message):
+        raise AssertionError(message)
+    deck = latex.get("pdf (steady)") or {}
     return [
         ("a deck's PDF built twice under SOURCE_DATE_EPOCH is the same file, its ID too",
          lambda: built[0][0] == built[1][0] == 0 and built[0][1] and built[0][1] == built[1][1]),
+        ("the build record says what LaTeX built the deck's PDF with, under the target and "
+         "the deck",
+         lambda: deck.get("engine") == "lualatex" and re.match(r"\d{4}-\d{2}-\d{2}",
+                                                                deck.get("latex", ""))
+         and ("ltx-talk" in (deck.get("packages") or {})
+              or any("ltx-talk" in f for f in deck.get("tex files") or []))
+         or fail(repr(latex)[:1500])),
     ]
 
 

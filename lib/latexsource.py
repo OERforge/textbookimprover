@@ -5147,6 +5147,22 @@ def render(base, work, preamble, items, say, counter=None):
                 outside, lambda path: texreads.shown(P(base).top(), path),
                 "a drawing of the book's", "Nothing was converted.",
                 texreads.part_of(P(base))))
+        # What LaTeX made the drawings with, for the build record: the last
+        # run that made any, for the part (lib/texrecord.py).
+        if projectpaths.builds_beside():
+            import texrecord
+            key = f"{texrecord.DRAWINGS} ({texreads.part_of(P(base)) or 'book'})"
+            log_path = os.path.join(rdir, job + ".log")
+            try:
+                with open(log_path, encoding="utf-8", errors="replace") as fh:
+                    log = fh.read()
+            except OSError:
+                log = result.stdout
+            try:
+                texrecord.write(base, key, os.path.join(rdir, job + ".fls"), pdf, log, engine)
+            except OSError as exc:
+                say(f"NOTE: the build record won't say what LaTeX made the drawings with: "
+                    f"{exc}.")
         return pdf, ""
 
     # Each page the drawing's PDF by pdfseparate, poppler's, which copies

@@ -932,7 +932,8 @@ def tidy(path):
 def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
               standards=("ua-2",), ua1_math="office", ratio="auto", title=None,
               repair_captions=True, remove_empty_paragraphs=True, env=None,
-              keep=None, trace=None, picture_paths=True, code_wrap=None, footer=""):
+              keep=None, trace=None, picture_paths=True, code_wrap=None, footer="",
+              record=None):
     """One deck's tagged PDF, through ltx-talk: the deck's filtered
     intermediate, its headings renumbered (renumber), written by
     Pandoc's beamer writer with template and filters, talkified, and
@@ -949,7 +950,9 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
     wide for its slide is set smaller before its lines wrap, the fit
     macros' own default where None. footer: text for every slide's foot,
     the deck's license with slides.license_footer, which ltx-talk's
-    footer sets as an element of its own (ltx-talk.latex). An SVG that
+    footer sets as an element of its own (ltx-talk.latex). record: the
+    build record's key for what LaTeX built the deck with (lib/texrecord.py,
+    "slides (intro)"), written where a run builds beside. An SVG that
     can't be made a PDF stops it
     before LaTeX, which can't show one. Returns a dict: ok, pages, log
     (the last run's), timeout (LaTeX stopped), unsettled, ratio and why,
@@ -1102,6 +1105,13 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
                 outside, lambda path: texreads.shown(P(base).top(), path),
                 f"the deck {deck}'s PDF", part=texreads.part_of(P(base)))
             return result
+        if record and projectpaths.builds_beside():
+            import texrecord
+            try:
+                texrecord.write(base, record, os.path.join(work, "deck.fls"),
+                                os.path.join(work, "deck.pdf"), result["log"], latexbuild.ENGINE)
+            except OSError as exc:
+                result["unrecorded"] = str(exc)
         os.makedirs(os.path.dirname(os.path.abspath(out_pdf)), exist_ok=True)
         shutil.copyfile(os.path.join(work, "deck.pdf"), out_pdf)
         result["pages"] = latexbuild.pages_written(result["log"]) or 0

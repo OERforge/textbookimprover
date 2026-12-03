@@ -4647,6 +4647,52 @@ def case_steady_drawings(work):
     return [(label, lambda: made[0] and made[0] == made[1])]
 
 
+def case_drawings_record(work):
+    """What LaTeX made a book's drawings with, in the build record, under
+    the part's drawings, kept by a second run that makes none, which uses
+    the drawings the first made."""
+    label = ("the build record says what LaTeX made the drawings with, and a second run, "
+             "which makes none, still says it")
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import latexsource
+    preamble = "\\documentclass{article}\n\\usepackage{tikz}\n\\begin{document}\n"
+    engine = latexsource.pick_engine(preamble)
+    missing = [p for p in (engine, "pdftocairo", "kpsewhich") if not shutil.which(p)]
+    if missing or not subprocess.run(["kpsewhich", "tikz.sty", "preview.sty"],
+                                     capture_output=True, text=True,
+                                     stdin=subprocess.DEVNULL).stdout.count("\n") == 2:
+        why = ("no " + ", ".join(missing) if missing else "TeX lacks tikz or preview") \
+            + ": a book's drawings aren't made"
+        return [(label, lambda: skip(why))]
+    os.makedirs(work)
+    with open(os.path.join(work, "book.tex"), "w", encoding="utf-8") as fh:
+        fh.write(preamble + "A line: \\begin{tikzpicture}\\draw (0,0) -- (2,1);"
+                 "\\end{tikzpicture}.\n\\end{document}\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    import yaml
+
+    def recorded():
+        path = os.path.join(work, "output", "ti-build.yaml")
+        if not os.path.isfile(path):
+            return {}
+        with open(path, encoding="utf-8") as fh:
+            return (yaml.safe_load(fh) or {}).get("latex") or {}
+    def fail(message):
+        raise AssertionError(message)
+    first = convert(work)
+    made = recorded()
+    second = convert(work)
+    kept = recorded()
+    drawings = made.get("drawings (book)") or {}
+    # The book has no alt text for its drawing, which ends the run 1; its
+    # record is written all the same.
+    return [(label, lambda: drawings.get("engine") == os.path.basename(engine)
+             and re.match(r"\d{4}-\d{2}-\d{2}", drawings.get("latex", ""))
+             and kept.get("drawings (book)") == drawings
+             or fail(first.stdout[-400:] + first.stderr[-400:] + repr((made, kept))[:1200]))]
+
+
 def case_kept_images(work):
     """A PDF image's PDF kept beside its SVG (latexsource.convert_graphic),
     read again: one whose fonts couldn't be embedded when it was kept, as
@@ -11442,6 +11488,7 @@ CASES = [("a LaTeX book", case_book),
          ("PDF and EPS images that can't be made SVG", case_unmade_images),
          ("a PDF image's PDF, kept and read again", case_kept_images),
          ("a drawing's PDF made twice", case_steady_drawings),
+         ("what made a book's drawings, in the build record", case_drawings_record),
          ("images graphicx scales", case_scaled_images),
          ("an SVG picture the latex target can't make a PDF", case_unmade_svg),
          ("a table tagged as a division of paragraphs", case_layout_tables),

@@ -31,9 +31,10 @@ What the parts' runs leave is read as data a sandboxed run wrote: a file
 that is a link, or too long, is passed over, and the record is written
 to a new file that can't be a link someone left in output/.
 
-For each PDF LaTeX built, what it was built with (lib/texrecord.py): the
-release, the TeX Live packages and the fonts, and the files read outside
-TeX's tree, a file under --allow-read among them.
+For each PDF LaTeX built, a deck's among them, and for a LaTeX book's
+drawings, what it was built with (lib/texrecord.py): the release, the TeX
+Live packages and the fonts, and the files read outside TeX's tree, a file
+under --allow-read among them.
 
 Each program a limit may have stopped (lib/limits.py), by the part's
 run that started it (write_stop).
@@ -46,7 +47,7 @@ And the versions of the checkers the output check ran, which change the
 reports and not the outputs; and a digest of the software alone, to
 compare two runs by (software_digest).
 
-Not in it yet: a deck's PDF's and a drawing's LaTeX.
+Not in it yet: a PDF Pandoc builds itself.
 
 Copyright 2026 Robert Szarka
 

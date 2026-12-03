@@ -52,6 +52,10 @@ import projectpaths
 
 FOLDER = ("output", "work", "record", "tex")
 PENDING = "pending"
+# The build key of a LaTeX book's drawings, made once for every target of
+# its part: "drawings (book)". Kept as it's written, since the drawings a
+# run keeps are what later runs use, and read with any target's.
+DRAWINGS = "drawings"
 # What a build writes at most: files outside TeX's tree it hashes, fonts it
 # looks for, and the files in TeX's tree it lists.
 MOST_OTHERS = 500
@@ -185,11 +189,14 @@ def _file_name(key):
 
 def write(base, key, fls, pdf, log, engine):
     """gather's values for the build key names (a target, or a target and
-    its master, "pdf (main.tex)"), into output/work/record/tex/pending/,
-    until promote. A failure to write is said by the caller."""
+    its master, "pdf (main.tex)", or a deck, "slides (intro)"), into
+    output/work/record/tex/pending/, until promote; a part's drawings'
+    (DRAWINGS) straight into output/work/record/tex/, in place of the
+    part's last, which has its name. A failure to write is said by the caller."""
     import buildrecord
     values = dict(gather(base, fls, pdf, log, engine), build=key)
-    folder = projectpaths.of(base).top(*FOLDER, PENDING)
+    kept = projectpaths.of(base).top(*FOLDER)
+    folder = kept if target_of(key) == DRAWINGS else os.path.join(kept, PENDING)
     os.makedirs(folder, exist_ok=True)
     buildrecord._write_new(os.path.join(folder, _file_name(key)),
                            json.dumps(values, indent=1, sort_keys=True))
@@ -332,7 +339,8 @@ def read(base, targets=None):
     found = {}
     root = tex_root()
     for name, key in _pieces(folder):
-        if targets is not None and target_of(key) not in targets:
+        if targets is not None and target_of(key) not in targets \
+                and target_of(key) != DRAWINGS:
             continue
         try:
             values = json.loads(buildrecord._read_small(os.path.join(folder, name)) or "null")
