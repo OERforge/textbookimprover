@@ -286,6 +286,48 @@ def unhyphenated(settings):
     return found
 
 
+def project_isbns(files):
+    """[(setting's name, value)] of each ISBN the settings files give, in
+    their project: block: project.isbn's formats, and each edition's. A
+    file that isn't there or can't be read gives none; a setting that
+    isn't an ISBN is the settings check's to report."""
+    import oerconfig
+    import yaml
+    found = []
+    for path in files:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = oerconfig.safe_load(fh) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        project = data.get("project") if isinstance(data, dict) else None
+        if not isinstance(project, dict):
+            continue
+        blocks = [("project.isbn", project.get("isbn"))]
+        if isinstance(project.get("editions"), dict):
+            blocks += [(f"project.editions.{name}.isbn", block.get("isbn"))
+                       for name, block in project["editions"].items()
+                       if isinstance(block, dict)]
+        for where, given in blocks:
+            if isinstance(given, dict):
+                found += [(f"{where}.{key}", value) for key, value in given.items()
+                          if (f"{where}.{key}", value) not in found]
+    return found
+
+
+def checked(paths):
+    """The check of a project's ISBNs (paths, projectpaths.of's), as a
+    run makes it before it builds, outside the sandbox, where the message
+    can be read from its cache or fetched: (lines to print, whether to
+    stop), each line a WARNING, a NOTE, or an ERROR, an ERROR being an
+    ISBN whose hyphens aren't where the agency puts them, which stops."""
+    found = project_isbns([paths.project_file(), paths.config_file()])
+    errors, warnings = check(found)
+    lines = [f"WARNING: {line}" for line in warnings] \
+        + [f"NOTE: {line}" for line in hints(found)] + [f"ERROR: {line}" for line in errors]
+    return lines, bool(errors)
+
+
 def hints(settings, variable=None, path=None, fetcher=fetch, now=time.time):
     """For each ISBN written without hyphens, the hyphenated form the
     agency's ranges give it, as a note for the author to write in: the

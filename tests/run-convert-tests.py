@@ -4365,6 +4365,12 @@ def case_isbn_hyphens(work):
             run("9780306406157", ranges=os.path.join(work, "none.xml"))))
     noted, edition = ((done, done.stdout + done.stderr) for done in (
         run("9780306406157"), run("978-0-306-40615-7", edition="978-14-02894-62-6")))
+    # build-epub.py and build-pdf.py run by hand, which no run checked for.
+    run("978-03-06-40615-7")
+    by_hand = {tool: subprocess.run(["python3", os.path.join(BIN, tool), "-d", work],
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                    env=dict(os.environ, TEXTBOOKIMPROVER_ISBN_RANGES=RANGES))
+               for tool in ("build-epub.py", "build-pdf.py")}
     return [
         ("hyphens where the ranges put them pass, without a word of them",
          lambda: right[0].returncode == 0 and "ISBN Agency" not in right[1] or fail(right[1])),
@@ -4387,6 +4393,11 @@ def case_isbn_hyphens(work):
              "Agency's ranges hyphenate 978-0-306-40615-7." in noted[1]
          and "NOTE: project.isbn.paperback" not in noted[1]
          or fail(noted[1])),
+        ("build-epub.py and build-pdf.py run by hand check them too, and stop alike",
+         lambda: all(done.returncode != 0 and "ERROR: project.isbn.epub" in done.stderr
+                     and "put them: 978-0-306-40615-7." in done.stderr
+                     and "Nothing was built" in done.stderr for done in by_hand.values())
+         or fail(" | ".join(d.stderr[-400:] for d in by_hand.values()))),
         ("an edition's ISBN checked as the book's are",
          lambda: edition[0].returncode != 0
          and "ERROR: project.editions.teach.isbn.epub" in edition[1]

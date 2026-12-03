@@ -2767,6 +2767,14 @@ def main():
         import projectarchive
         for note in projectarchive.announce_by_hand(args.dir):
             print(note, file=sys.stderr)
+        # The ISBNs' hyphens, as a run checks them before it starts this.
+        import isbnranges
+        lines, stop = isbnranges.checked(projectpaths.of(args.dir))
+        for line in lines:
+            print(line, file=sys.stderr)
+        if stop:
+            sys.exit("Stopping: an ISBN's hyphens aren't where its agency puts them, and a "
+                     "colophon would show them so. Nothing was built.")
     projectpaths.set_part(args.part, args.dir)
     projectpaths.build_beside(args.dir, args.beside)
     try:

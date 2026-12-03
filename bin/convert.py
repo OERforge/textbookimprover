@@ -1232,36 +1232,13 @@ def isbn_hyphens(base):
     are elsewhere. A setting that isn't an ISBN is the settings check's to
     report. An ISBN written without hyphens is shown as written, and the
     run says how the agency's ranges hyphenate it, for the author to
-    write in. An edition's ISBNs are checked as the book's are."""
-    import yaml
-    found = []
-    # project.yaml's, and those of a project: block in conversion.yaml.
-    for path in (P(base).project_file(), P(base).config_file()):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                data = oerconfig.safe_load(fh) or {}
-        except (OSError, yaml.YAMLError):
-            continue
-        project = data.get("project") if isinstance(data, dict) else None
-        if not isinstance(project, dict):
-            continue
-        blocks = [("project.isbn", project.get("isbn"))]
-        if isinstance(project.get("editions"), dict):
-            blocks += [(f"project.editions.{name}.isbn", block.get("isbn"))
-                       for name, block in project["editions"].items()
-                       if isinstance(block, dict)]
-        for where, given in blocks:
-            if isinstance(given, dict):
-                found += [(f"{where}.{key}", value) for key, value in given.items()
-                          if (f"{where}.{key}", value) not in found]
-    errors, warnings = isbnranges.check(found)
-    for line in warnings:
-        say(f"WARNING: {line}")
-    for line in isbnranges.hints(found):
-        say(f"NOTE: {line}")
-    if errors:
-        for line in errors:
-            say(f"ERROR: {line}")
+    write in. An edition's ISBNs are checked as the book's are
+    (isbnranges.checked, which build-epub.py and build-pdf.py run by hand
+    make too)."""
+    lines, stop = isbnranges.checked(P(base))
+    for line in lines:
+        say(line)
+    if stop:
         die("Stopping: an ISBN's hyphens aren't where its agency puts them, and a colophon "
             "would show them so. Nothing was converted.")
 
