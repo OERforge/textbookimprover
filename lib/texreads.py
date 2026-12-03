@@ -325,7 +325,10 @@ def opened(said, width=79):
     (Pandoc's own route) leaves to say what was read. TeX breaks its
     output's lines at width (max_print_line), so a line that long is
     read with the next; a file named over more than that, or with a
-    space in its name, is missed, so the list can be short, never long."""
+    space in its name, is missed, so the list can be short. A book's own
+    text can write a line of that output (\\typeout), so the list can
+    also name a file LaTeX didn't open; texrecord.gather takes only
+    files in TeX's tree from it, hashing nothing else."""
     lines, joined = said[:LARGEST * 4].splitlines(), []
     for line in lines:
         if joined and len(joined[-1]) >= width and not joined[-1].endswith(" "):

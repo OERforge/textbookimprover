@@ -152,7 +152,8 @@ def _place(path, root):
 
 # What the record says where the files read are listed from LaTeX's
 # output (texreads.opened), not the recorder's list.
-FROM_OUTPUT = "LaTeX's output, as Pandoc's own route leaves it, which can miss a file"
+FROM_OUTPUT = ("LaTeX's output, as Pandoc's own route leaves it, which can miss a file and, "
+               "since a book's text can write to it, name one of TeX's it didn't read")
 
 
 def gather(base, fls, pdf, log, engine, listed=None):
@@ -162,7 +163,8 @@ def gather(base, fls, pdf, log, engine, listed=None):
     The files are the recorder's (fls), or where there's none, listed,
     the files LaTeX's output names, said so, and of those only the ones
     in TeX's tree: a book's own text can write a path into that output,
-    and a file named only so isn't hashed into the record."""
+    and a file named only so isn't hashed into the record, though a file
+    in TeX's tree it names is, read or not."""
     import texreads
     root = tex_root()
     top = os.path.realpath(projectpaths.of(base).top())
