@@ -3253,7 +3253,8 @@ def check_sandbox():
     nor a folder holding the temporary folder TMPDIR named, a tool's
     install shown by its bin/ folder then, nor a folder of the path on
     another drive; and a run that says it's
-    inside when it isn't is refused."""
+    inside when it isn't is refused. Where what's shown holds the suite's
+    own scratch folder, a check that fails says so."""
     import projectpaths
     import sandbox
     work = scratch("sandbox-")
@@ -3294,6 +3295,18 @@ def check_sandbox():
             """))
     shutil.copy(probe, os.path.join(shown_dir, "probe.py"))
     results = {}
+    # Where the sandbox shows a folder holding this suite's scratch folder
+    # (a TMPDIR inside a tool's install, say), what the checks keep out is
+    # shown with it, and a failure says so, not only what was read.
+    holding = {}
+    real_work = os.path.realpath(work)
+
+    def held_note(shown_paths):
+        held = [p for p in shown_paths
+                if real_work == p or real_work.startswith(p.rstrip(os.sep) + os.sep)]
+        return (f"; the suite's scratch folder, {real_work}, lies inside {held[0]}, which the "
+                "sandbox shows, so what the check keeps out is shown with it: run the suite "
+                "with TMPDIR naming a folder outside it") if held else ""
     kinds = []
     if sandbox.bwrap_works() is None:
         kinds.append("bwrap")
@@ -3304,6 +3317,7 @@ def check_sandbox():
     try:
         for kind in kinds:
             inside = sandbox.environment(base, kind, ["UNIT_SANDBOX_KEPT"])
+            holding[kind] = held_note(sandbox.shown(base, inside)[0])
             paths, _left = sandbox.shown(base, inside, also=[shown_dir])
             # Run in its own process, as convert.py's child is: Landlock
             # restricts the process it's applied in, and what it starts.
@@ -3424,8 +3438,9 @@ def check_sandbox():
             read = attempt(lambda: open(os.path.join(sockets, "there.txt")).read())
             print(ran, bound, removed, wrote, read)
             """)
-        readable, writable, own = sandbox.landlock_paths(base, sandbox.shown(
-            base, sandbox.environment(base, "landlock"))[0])
+        landlock_shown = sandbox.shown(base, sandbox.environment(base, "landlock"))[0]
+        holding["sockets"] = held_note(landlock_shown)
+        readable, writable, own = sandbox.landlock_paths(base, landlock_shown)
         done = subprocess.run([sys.executable, "-c", tried, made, sockets], cwd=base,
                               capture_output=True, text=True, timeout=60,
                               preexec_fn=lambda: sandbox.landlock_restrict(
@@ -3486,7 +3501,8 @@ def check_sandbox():
     checks = [(f"in {kind}'s sandbox, a program reads what it's shown and writes output/, but "
                "not a file elsewhere, the project's top, a port on this machine, or a "
                "variable the run didn't keep",
-               lambda kind=kind: each(kind) or fail(repr(results[kind]))) for kind in kinds] + [
+               lambda kind=kind: each(kind) or fail(repr(results[kind]) + holding[kind]))
+              for kind in kinds] + [
         (f"a run told to end while it waits on {kind}'s sandbox ends what's inside, a program "
          "it started too",
          lambda kind=kind: ended[kind][0] and ended[kind][1] == 143 and not ended[kind][2]
@@ -3510,7 +3526,8 @@ def check_sandbox():
          "makes and removes a socket but neither writes nor reads a file",
          lambda: landlocked is None and print("  skip  no Landlock here") is None
          or landlocked[0] == ["PermissionError", "yes", "yes", "PermissionError",
-                              "PermissionError"] or fail(repr(landlocked))),
+                              "PermissionError"]
+         or fail(repr(landlocked) + holding.get("sockets", ""))),
         ("a folder on another drive (WSL's /mnt/c, /media, a 9p or drvfs mount) is neither "
          "shown from the path nor kept on the path inside, and one on the system's is",
          lambda: drives == ([True, True, True, False, False, False], False, True, False, True,
