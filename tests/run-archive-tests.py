@@ -2913,6 +2913,12 @@ def case_import(work):
     write(os.path.join(src, "formula.md"), "# F\n\nSee $\\input{dummy}$.\n")
     write(os.path.join(src, "luaformula.md"), "# G\n\nSee $x \\begincsname input\\endcsname"
           "{dummy}$ and $\\latelua{lfs.link(\"a\",\"b\",true)}$.\n")
+    # An environment a comment hides from a check that looks for \begin and
+    # braces, and raw LaTeX's \begin{directlua}.
+    write(os.path.join(src, "envformula.md"), "# E\n\nSee $\\begin%\n{input}{dummy}\\end%\n"
+          "{input}$.\n")
+    write(os.path.join(src, "luaenv.md"), "# L\n\n```{=latex}\n\\begin{directlua}\n"
+          "texio.write_nl(\"success\")\n\\end{directlua}\n```\n")
     write(os.path.join(src, "header.md"), "---\nheader-includes: |\n  ```{=latex}\n"
           "  \\setlength{\\parskip}{0pt}\n  ```\n---\n# H\n\nText.\n")
     write(os.path.join(src, "activepage.md"), "# A\n\n![s](media/s.svg)\n\nSee "
@@ -3075,6 +3081,8 @@ def case_import(work):
             ("plain-kept", ["--pages", "plainlatex", "--keep-raw-latex"]),
             ("formula", ["--pages", "formula", "--keep-raw-latex"]),
             ("luaformula", ["--pages", "luaformula", "--keep-raw-latex"]),
+            ("envformula", ["--pages", "envformula", "--keep-raw-latex"]),
+            ("luaenv", ["--pages", "luaenv", "--keep-raw-latex"]),
             ("header", ["--pages", "header"]),
             ("active-refused", ["--pages", "activepage", "--no-active-content"]),
             ("active", ["--pages", "activepage"])):
@@ -3097,16 +3105,20 @@ def case_import(work):
                     "--max-memory", "lots")
     return [
         ("raw LaTeX refused, two forms that read a file even with --keep-raw-latex, a "
-         "formula that reads one or holds a command math doesn't use, front matter's by "
-         "default; a block that reads nothing kept with it and reported",
+         "formula that reads one or holds a command math doesn't use or an environment a "
+         "comment hides, raw LaTeX's \\begin{directlua} with it, front matter's by default; a "
+         "block that reads nothing kept with it and reported",
          lambda: all(vetting[n][0].returncode == 1 and vetting[n][2]
-                     for n in ("verb", "csn", "plain", "formula", "luaformula", "header"))
+                     for n in ("verb", "csn", "plain", "formula", "luaformula", "envformula",
+                               "luaenv", "header"))
          and "reads a file or builds a command" in vetting["verb"][0].stderr
          and "reads a file or builds a command" in vetting["csn"][0].stderr
          and "holds raw LaTeX (1)" in vetting["plain"][0].stderr
          and "--keep-raw-latex" in vetting["plain"][0].stderr
          and "a formula of it" in vetting["formula"][0].stderr
          and "outside math as texmath reads it" in vetting["luaformula"][0].stderr
+         and "holds a comment (%)" in vetting["envformula"][0].stderr
+         and "reads a file or builds a command" in vetting["luaenv"][0].stderr
          and "holds raw LaTeX" in vetting["header"][0].stderr
          and vetting["plain-kept"][0].returncode == 0
          and "raw LaTeX kept,\\newpage" in vetting["plain-kept"][1]

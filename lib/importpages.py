@@ -127,25 +127,45 @@ SCHEME = re.compile(r"^[a-zA-Z][\w+.-]*:")
 # TeX can build a command's name as it runs, so no list of what reads a
 # file is whole. This list refuses a page even then, and a formula that
 # holds one of these, which a PDF's LaTeX runs as it runs raw LaTeX.
-LATEX_READS = re.compile(r"\\(?:input|include|includegraphics|includepdf|includesvg|"
-                         r"includestandalone|includeonly|lstinputlisting|verbatiminput|"
-                         r"VerbatimInput|BVerbatimInput|LVerbatimInput|inputminted|import|"
-                         r"subimport|InputIfFileExists|IfFileExists|addbibresource|bibliography|"
-                         r"usepackage|RequirePackage|documentclass|LoadClass|openin|read|"
-                         r"readline|directlua|luaexec|luadirect|csname|catcode|scantokens|"
-                         r"everyeof|immediate|write|openout|special|pdffiledump|pdfobj|"
-                         r"filedump|pdfextension|pdfvariable|latelua|lateluafunction|"
-                         r"luafunction|luafunctioncall|luabytecode|luabytecodecall|"
-                         r"saveimageresource|useimageresource|begincsname|lastnamedcs|"
-                         r"ifcsname)\b")
+LATEX_READ_NAMES = (
+    "input", "include", "includegraphics", "includepdf", "includesvg", "includestandalone",
+    "includeonly", "lstinputlisting", "verbatiminput", "VerbatimInput", "BVerbatimInput",
+    "LVerbatimInput", "inputminted", "import", "subimport", "InputIfFileExists", "IfFileExists",
+    "addbibresource", "bibliography", "usepackage", "RequirePackage", "documentclass",
+    "LoadClass", "openin", "read", "readline", "directlua", "luaexec", "luadirect", "csname",
+    "catcode", "scantokens", "everyeof", "immediate", "write", "openout", "special",
+    "pdffiledump", "pdfobj", "filedump", "pdfextension", "pdfvariable", "latelua",
+    "lateluafunction", "luafunction", "luafunctioncall", "luabytecode", "luabytecodecall",
+    "saveimageresource", "useimageresource", "begincsname", "lastnamedcs", "ifcsname",
+    "newenvironment", "renewenvironment", "provideenvironment", "NewDocumentEnvironment",
+    "RenewDocumentEnvironment", "ProvideDocumentEnvironment", "DeclareDocumentEnvironment",
+    "NewEnvironmentCopy", "RenewEnvironmentCopy", "DeclareEnvironmentCopy")
+LATEX_READS = re.compile(r"\\(?:" + "|".join(LATEX_READ_NAMES) + r")\b")
+# Environments that run Lua or write a file, refused in raw LaTeX kept
+# with --keep-raw-latex as LATEX_READS's own names are (\begin{X} runs \X).
+LATEX_RUNS_ENVIRONMENTS = ("luacode", "luacode*", "luacodestar", "filecontents",
+                           "filecontents*", "VerbatimOut", "verbatimwrite", "scontents",
+                           "luadraw", "directluaenv")
 # TeX's notation for a character by its code (^^75 is u), which can spell
 # a command no list sees; a formula has no use for two carets in a row.
 CARETS = "^^"
 # A control sequence as TeX reads it: a backslash and the letters after it
 # (LuaTeX's letters are Unicode's), or one character that isn't a letter.
 CONTROL = re.compile(r"\\([^\W\d_]+|.)", re.S)
-# \begin{name} runs \name, so an environment is held to texmath's.
-ENVIRONMENT = re.compile(r"\\(?:begin|end)\s*\{([^{}]*)\}")
+# \begin{name} runs \name, so an environment is held to texmath's. In
+# a formula, \begin and \end are each followed by a tab or space, at most
+# one line's end, and the name in braces, nothing else: TeX finds the
+# name past a comment and past what it ignores (U+FEFF) too.
+ENVIRONMENT_NAME = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?\{([^{}]*)\}")
+# Raw LaTeX's \begin and \end, once comments are taken out: the name
+# braced after white space, or nothing a name can be read from.
+RAW_ENVIRONMENT = re.compile(r"\\(?:begin|end)(?![^\W\d_])\s*(?:\{\s*([^{}]*?)\s*\})?")
+PLAIN_NAME = re.compile(r"[A-Za-z0-9@*:._-]+")
+RAW_COMMENT = re.compile(r"(\\.)|%[^\n]*(?:\n[ \t]*)?", re.S)
+# Characters TeX ignores (U+FEFF, ^^@) or takes for invalid (the vertical
+# tab, DEL) and other control characters, which no formula needs and which
+# TeX reads otherwise than a check does.
+UNREAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufeff]")
 MATH_ENVIRONMENTS = frozenset(
     name + star for name in ("array", "eqnarray", "align", "aligned", "alignat", "alignedat",
                              "flalign", "flaligned", "cases", "matrix", "smallmatrix",
@@ -608,24 +628,59 @@ def formula_problem(tex):
     tex = str(tex)
     if CARETS in tex:
         return "it writes a character as ^^ and its code, which can spell any command"
+    unread = UNREAD.search(tex)
+    if unread:
+        return (f"it holds a character TeX ignores or refuses (U+{ord(unread.group()):04X}), "
+                "which can hide what it reads")
+    if "%" in CONTROL.sub("", tex):
+        return "it holds a comment (%), which can hide what TeX reads after it"
+    controls = list(CONTROL.finditer(tex))
     allowed = math_commands()
-    unknown = sorted({m.group(1) for m in CONTROL.finditer(tex)} - allowed)
+    unknown = sorted({m.group(1) for m in controls} - allowed)
     if unknown:
         return ("it holds " + ", ".join("\\" + projectpaths.shown(n) for n in unknown[:3])
                 + ", outside math as texmath reads it")
-    strange = sorted({m.group(1).strip() for m in ENVIRONMENT.finditer(tex)}
-                     - MATH_ENVIRONMENTS)
-    if strange:
-        return ("it begins an environment, " + projectpaths.shown(strange[0])
-                + ", that isn't one of math's")
+    for m in controls:
+        if m.group(1) not in ("begin", "end"):
+            continue
+        named = ENVIRONMENT_NAME.match(tex, m.end())
+        if not named:
+            return (f"its \\{m.group(1)} isn't followed by an environment's name in braces, "
+                    "so what it runs can't be told")
+        if named.group(1) not in MATH_ENVIRONMENTS:
+            return ("it begins an environment, " + projectpaths.shown(named.group(1))
+                    + ", that isn't one of math's")
     return None
+
+
+def raw_latex_problem(tex):
+    """Why raw LaTeX kept with --keep-raw-latex is still refused, or None:
+    TeX's ^^ notation, a character TeX ignores or refuses, a command
+    LATEX_READS names, or a \\begin or \\end whose environment is one of
+    them or one that runs Lua or writes a file (LATEX_RUNS_ENVIRONMENTS),
+    or that has no plain name in braces after it (as where \\begin is
+    given another name, or the name is a command's, which TeX expands),
+    comments taken out first, since TeX reads past them."""
+    tex = str(tex)
+    if CARETS in tex or UNREAD.search(tex) or LATEX_READS.search(tex):
+        return True
+    bare = RAW_COMMENT.sub(lambda m: m.group(1) or "", tex)
+    if LATEX_READS.search(bare):
+        return True
+    for m in RAW_ENVIRONMENT.finditer(bare):
+        name = m.group(1)
+        if name is None or not PLAIN_NAME.fullmatch(name) \
+                or name.rstrip("*") in LATEX_READ_NAMES or name in LATEX_RUNS_ENVIRONMENTS:
+            return True
+    return False
 
 
 def page_problems(doc, keep_latex=False):
     """What in a page's JSON the import refuses: raw LaTeX, which a PDF's
     build runs and which may read the importer's own files, unless
     keep_latex (--keep-raw-latex), and even then raw LaTeX that holds a
-    command LATEX_READS names or TeX's ^^ notation; a formula holding
+    command LATEX_READS names, an environment that runs one, or TeX's ^^
+    notation (raw_latex_problem); a formula holding
     anything but math (formula_problem); front matter that names a
     file."""
     found = []
@@ -633,7 +688,7 @@ def page_problems(doc, keep_latex=False):
     if blocks and not keep_latex:
         found.append(f"it holds raw LaTeX ({len(blocks)}), which a PDF's build runs and which "
                      "can read your own files; --keep-raw-latex keeps it, each reported")
-    if any(LATEX_READS.search(b) or CARETS in b for b in blocks):
+    if any(raw_latex_problem(b) for b in blocks):
         found.append("its raw LaTeX reads a file or builds a command, which the import "
                      "doesn't take")
 

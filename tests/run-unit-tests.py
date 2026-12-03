@@ -4694,10 +4694,15 @@ def check_import_formulas():
     a list of what reads a file (TeX's ^^ notation, ^^5c a backslash among
     it, LuaTeX's \\begincsname
     and \\lastnamedcs, its image and Lua primitives, an environment that
-    runs a command, \\@@input) refused, by an allow-list of what math uses;
-    the math books hold (fractions, roots, matrices, operators, text, a
-    label, colors, accents, control symbols) taken; and raw LaTeX kept with
-    --keep-raw-latex still refused where it holds ^^ or a Lua primitive."""
+    runs a command, \\@@input) refused, by an allow-list of what math uses,
+    and each form that slipped past that list's check of an environment (a
+    comment or U+FEFF between \\begin and the name, \\newenvironment making
+    another name \\begin) and a vertical tab as TeX's caret; the math books
+    hold (fractions, roots, matrices, operators, text, a label, colors,
+    accents, control symbols, an environment's name past a space or a line's
+    end) taken; and raw LaTeX kept with --keep-raw-latex still refused
+    where it holds ^^ or a Lua primitive, or begins an environment that
+    runs one, past a comment, or with \\begin given another name."""
     import importpages
     hostile = [r"\inp^^75t{tiprobe}", r"x^^5cinput{tiprobe}", r"\begincsname input\endcsname{tiproba}",
                r"\ifcsname input\endcsname\lastnamedcs{tiprobc}\fi",
@@ -4705,7 +4710,15 @@ def check_import_formulas():
                r'\latelua{local f=io.open("ti-latelua-probe.txt","w") f:write("success")}',
                r'\latelua{lfs.link("ti-probe-target","ti-probe-link",true)}',
                r"\begin{input}{tiprobe}\end{input}", r"\makeatletter\@@input{tiprobe}",
-               r"\inpüt{tiprobe}"]
+               r"\inpüt{tiprobe}",
+               "\\begin%\n{directlua}{x}\\end%\n{directlua}", "\\begin%\n{input}{tiprobu}",
+               "\\begin\ufeff{directlua}{x}\\end\ufeff{directlua}", "\\begin\ufeff{input}{tiprobu}",
+               r"\newenvironment{Aries}{\begin}{}\newenvironment{Gemini}{\end}{}"
+               r"\Aries{directlua}{x}\Gemini{directlua}",
+               r"\newenvironment{Aries}{\begin}{}\Aries{input}{tiprobu}",
+               r"\newenvironment{Aries}{x}{}",
+               "\\in\x0b\x0b70ut{tiprobu}", r"\begin\alpha x", "x %\n\\alpha",
+               "\\begin\n\n{array}x\\end{array}"]
     plain = [r"\frac{a}{b} + \sqrt[3]{x^2} - \alpha\beta \text{ if } x \in \mathbb{R}",
              r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
              r"\begin{aligned} y &= mx + b \\ &= 2 \end{aligned}",
@@ -4713,7 +4726,8 @@ def check_import_formulas():
              r"\lim_{x \to 0} \int_0^\infty e^{-x}\,dx",
              r"\textbf{a} \mbox{b} \label{eq:1} \tag{1} \color{red}{x} \boxed{y} "
              r"\hat{a} \vec{b} \overline{c} \mathrm{d}x \{ \} \% \$ \# \ \cdots",
-             r"\begin{cases} 1 & x > 0 \\ 0 & \text{otherwise} \end{cases}"]
+             r"\begin{cases} 1 & x > 0 \\ 0 & \text{otherwise} \end{cases}",
+             "\\begin {array}{c} x \\\\ y \\end\n  {array} \\% \\\\"]
     refused = [importpages.formula_problem(t) for t in hostile]
     taken = [importpages.formula_problem(t) for t in plain]
 
@@ -4727,7 +4741,12 @@ def check_import_formulas():
         {"blocks": [], "meta": {"title": {"t": "MetaInlines", "c": [math(hostile[5])]}}})
     kept_raw = [importpages.page_problems(
         page({"t": "RawInline", "c": ["latex", tex]}), keep_latex=True)
-        for tex in (r"\inp^^75t{x}", r"\latelua{x}", r"\newpage")]
+        for tex in (r"\inp^^75t{x}", r"\latelua{x}", r"\newpage",
+                    "\\begin{directlua}{x}\\end{directlua}", "\\begin%\n{directlua}x",
+                    r"\begin{luacode*}x\end{luacode*}", r"\let\b\begin\b{directlua}x",
+                    r"\newenvironment{a}{\directlua}{}", r"\begin{\x}",
+                    "\\begin{tabular}{ll} a & b \\end{tabular} % note\n\\begin% why\n{quote}x"
+                    "\\end{quote}")]
     return [
         ("each form that passed a list of what reads a file refused, an allow-list of math",
          lambda: all(refused) or fail(repr(list(zip(hostile, refused))))),
@@ -4736,9 +4755,10 @@ def check_import_formulas():
         ("a page's formula, and one in its front matter, refuse the page",
          lambda: any("a formula of it can't come in" in f for f in in_page)
          and any("a formula of it" in f for f in in_meta) or fail(repr((in_page, in_meta)))),
-        ("raw LaTeX kept with --keep-raw-latex refused for ^^ or a Lua primitive, a plain "
-         "block kept",
-         lambda: kept_raw[0] and kept_raw[1] and not kept_raw[2] or fail(repr(kept_raw))),
+        ("raw LaTeX kept with --keep-raw-latex refused for ^^ or a Lua primitive, or an "
+         "environment that runs one, past a comment, or an unnamed \\begin; plain blocks kept",
+         lambda: all(kept_raw[:2]) and all(kept_raw[3:9]) and not kept_raw[2]
+         and not kept_raw[9] or fail(repr(kept_raw))),
     ]
 
 
