@@ -274,9 +274,9 @@ Otherwise the import stops, naming both books' holders, authors, and licenses as
 
 `--list` says what would be done and writes nothing. Otherwise `output/reports/<part>/import-pages.csv` lists each page imported, each reference rewritten, each link made its words, each file copied, each sidecar row added or kept as it was, and what can run in a reader's browser. Nothing is written until every page, file, and path has been checked, the paths as `lib/renaming.py` checks them. It exits 0 when the pages were imported (or, with `--list`, could be), 1 when anything was refused, and 2 when the command line, a project, or a part can't be used.
 
-## Not built yet
+## What archives don't do
 
-- Pages imported from several books at once, and from a part that's slides.
-- `ftp:` addresses, with `--insecure-urls`.
-- A part's upstream file packed in place of the part's folder where the folder is what the file unpacks to.
-- A signature over the bag.
+- **Import from several books in one step, or from slides.** Run `import-pages.py` once for each book, each with a prefix of its own. A part that's slides holds slides, not pages, so it isn't one to import from.
+- **Fetch an `ftp:` address,** even with `--insecure-urls`: an FTP server names the address it sends a file from, which the fetch's checks on where it connects would have to hold too.
+- **Pack a part's upstream file in place of the part's folder,** where the folder is what the file unpacks to: the folder is packed.
+- **Sign an archive.** Its hashes show whether a file changed, not who packed it, since whoever changes a file can hash it again. To show who packed it, sign the archive's file and hand out the signature with it. With GnuPG, `gpg --detach-sign --armor econ-1.2.tiproj` writes `econ-1.2.tiproj.asc`, and `gpg --verify econ-1.2.tiproj.asc econ-1.2.tiproj` checks it against the signer's public key. With an SSH key, `ssh-keygen -Y sign -f ~/.ssh/id_ed25519 -n file econ-1.2.tiproj` writes `econ-1.2.tiproj.sig`, and `ssh-keygen -Y verify -f allowed_signers -I pat@example.org -n file -s econ-1.2.tiproj.sig < econ-1.2.tiproj` checks it, `allowed_signers` holding a line of the signer's address and public key. Check the signature first, then the archive (`unpack-project.py --check`).
