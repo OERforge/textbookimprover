@@ -170,7 +170,7 @@ def strip_in_sandbox(work, sandboxed, command=None, kind=None):
                    f"kept from the rest of the computer as they're read ({why}); "
                    "--no-sandbox strips them without it.")
     if kind == "landlock" and not given:
-        print(sandbox.landlock_warning(why, "the files are read"), file=sys.stderr)
+        print(sandbox.landlock_warning(why, "the files are read", browser=False), file=sys.stderr)
     try:
         code, err = sandbox.python_apart(command, work, kind, TIMEOUT)
     except subprocess.TimeoutExpired:

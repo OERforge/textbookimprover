@@ -354,7 +354,8 @@ def confine(sandboxed=True):
                    f"the other book's pages kept from the rest of the computer ({why}); "
                    "--no-sandbox reads them without it. Nothing was imported.")
     if kind == "landlock":
-        print(sandbox.landlock_warning(why, "the other book's pages and files are read"),
+        print(sandbox.landlock_warning(why, "the other book's pages and files are read",
+                                       browser=False),
               file=sys.stderr)
     CONFINED = kind
 
@@ -400,7 +401,9 @@ def read_json(path, ext):
             else:
                 preexec = None
                 if CONFINED == "landlock":
-                    readable = ["/usr", "/proc", "/dev/urandom", "/dev/random"] \
+                    # No /proc, which Pandoc doesn't read
+                    # (sandbox.narrow_started).
+                    readable = ["/usr", "/dev/urandom", "/dev/random"] \
                         + [os.path.join(os.sep, n) for n in sandbox.TOP_SYSTEM] \
                         + sandbox.etc_shown() + _pandoc_readable(pandoc)
                     writable = [os.path.realpath(work), "/dev/null"]

@@ -5088,6 +5088,9 @@ def enter_sandbox(base, args, before=None):
     neither the run stops (sandbox.py says what each shows)."""
     try:
         here = sandbox.inside()
+        if here:
+            # Under Landlock, the programs it starts see no /proc.
+            sandbox.narrow_started()
     except sandbox.Unavailable as exc:
         die(f"{exc}. Nothing was converted.")
     if here:

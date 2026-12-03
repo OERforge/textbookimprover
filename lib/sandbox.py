@@ -24,7 +24,9 @@ waits for it (convert.py's enter_sandbox). Inside:
 - Landlock, where bubblewrap doesn't work: the same folders, read-only,
   and output/ writable, but an outside file's name and size are still
   visible, though not its contents, /etc's passwd is the system's, and
-  TCP is refused only from Landlock's version 4 (Linux 6.7).
+  TCP is refused only from Landlock's version 4 (Linux 6.7). /proc is
+  shown whole to TextbookImprover's own scripts and the browser, and to
+  none of the other programs a run starts (narrow_started).
 - With neither, the run stops, unless --no-sandbox.
 
 The environment inside is TextbookImprover's own list (KEPT, KEPT_PREFIXES),
@@ -48,6 +50,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import ctypes
+import json
 import os
 import re
 import shutil
@@ -61,6 +64,15 @@ import texreads
 # The variable a run inside is started with, naming the sandbox; the run
 # inside believes it only when the sandbox can be seen (inside()).
 INSIDE = "TEXTBOOKIMPROVER_SANDBOX"
+# What a run under Landlock shows (landlock_paths), as JSON: what a
+# program the run starts is shown to read again, /proc left out
+# (narrow_started).
+SHOWN_VARIABLE = "TEXTBOOKIMPROVER_SANDBOX_SHOWN"
+# The programs a run under Landlock starts with /proc as the run has it:
+# the browser that checks pages and what drives it (Playwright's driver,
+# a node), which read their own processes' entries there.
+KEEP_PROC = ("node", "nodejs", "chrome", "chromium", "chromium-browser", "google-chrome",
+             "headless_shell")
 OWN = texreads.OWN
 
 # The environment a run keeps inside, by name and by prefix: the locale and
@@ -157,14 +169,17 @@ def available():
     return None, why
 
 
-def landlock_warning(why, what="this run is sandboxed"):
+def landlock_warning(why, what="this run is sandboxed", browser=True):
     """The warning where Landlock stands in for bubblewrap (why, bubblewrap's
     reason), what it is that's sandboxed so: what Landlock doesn't refuse,
-    which bubblewrap does."""
+    which bubblewrap does. browser: whether what's sandboxed may start the
+    browser that checks pages, which alone of what a run starts is shown
+    /proc (narrow_started)."""
     version = landlock_version()
     return (f"WARNING: {why or 'bubblewrap is not used here'}, so {what} with Landlock (version {version}), which is weaker: a "
-            "file outside what it shows can't be read, but its name and size can be seen, "
-            "and so can another program's command line"
+            "file outside what it shows can't be read, but its name and size can be seen"
+            + (", and the browser that checks pages (--wcag) can read another program's "
+               "command line" if browser else "")
             + (", and the network isn't refused here, Landlock refusing TCP only from its "
                "version 4 (Linux 6.7)" if version < 4 else
                ", and UDP, a DNS lookup among it, isn't refused")
@@ -624,6 +639,120 @@ def landlock_paths(base, paths):
     return readable, writable, [root]
 
 
+# What narrow_started made in this process: the function a program it
+# starts calls before it runs.
+_NARROWED = {}
+
+
+def narrow_started():
+    """In a run under Landlock, keep /proc from every program this process
+    starts but TextbookImprover's own scripts (limits.own_script) and the
+    browser (KEEP_PROC): each is started under a second layer, which
+    shows to read what the run shows (SHOWN_VARIABLE), /proc left out, the
+    run's own layer still holding the rest. The run's layer shows /proc
+    whole, which its scripts and the browser read their own processes'
+    entries in; a program that reads a book's content, a page's Lua in
+    LuaLaTeX among them, reads none of it (the traces of a build: Pandoc,
+    LaTeX, and latexmk opened nothing there, and the rest only a file of
+    their own with a fallback), and would otherwise read every other
+    process's command line and the paths of the machine's socket files
+    (/proc/net/unix), Landlock leaving connecting to one open.
+    subprocess.Popen is replaced by a class that gives such a program the
+    layer as it starts (preexec_fn), before what it was given there.
+    Done once in a process; nothing where it isn't under Landlock, or
+    where the run didn't say what it shows (a run sandbox.run didn't
+    start). Raises Unavailable where the layer can't be made."""
+    if _NARROWED or within() != "landlock":
+        return
+    try:
+        shown = json.loads(os.environ.get(SHOWN_VARIABLE, ""))
+    except ValueError:
+        return
+    ruleset = _read_layer([p for p in shown if isinstance(p, str)
+                           and not _under(os.path.realpath(p), "/proc")])
+    syscall = ctypes.CDLL(None, use_errno=True).syscall
+
+    def narrow():
+        if syscall(SYS_RESTRICT_SELF, ruleset, ctypes.c_uint32(0)) != 0:
+            raise Unavailable("Landlock's second layer: "
+                              + os.strerror(ctypes.get_errno()))
+    _NARROWED["narrow"] = narrow
+    started = subprocess.Popen
+
+    class NarrowedPopen(started):
+        _oer_narrowed = True
+
+        def __init__(self, args, *rest, **options):
+            executable = rest[1] if len(rest) > 1 else options.get("executable")
+            if not _keeps_proc(args, executable):
+                if len(rest) > 5:           # preexec_fn given by its place
+                    rest = rest[:5] + (_both(narrow, rest[5]),) + rest[6:]
+                else:
+                    options["preexec_fn"] = _both(narrow, options.get("preexec_fn"))
+            super().__init__(args, *rest, **options)
+
+    subprocess.Popen = NarrowedPopen
+
+
+def _both(first, then):
+    """A preexec_fn that calls first, then then where there is one."""
+    if then is None:
+        return first
+
+    def both():
+        first()
+        then()
+    return both
+
+
+def _keeps_proc(args, executable=None):
+    """Whether a program a run under Landlock starts keeps /proc
+    (narrow_started): TextbookImprover's own scripts, and the browser and
+    its driver (KEEP_PROC), by the name of what's run. A command given as
+    a string (a shell's) never does."""
+    import limits
+    if limits.own_script(args):
+        return True
+    if isinstance(args, (str, bytes)) and executable is None:
+        return False
+    program = executable
+    if program is None:
+        program = args if isinstance(args, os.PathLike) else (list(args) or [""])[0]
+    try:
+        return os.path.basename(os.fsdecode(program)) in KEEP_PROC
+    except TypeError:
+        return False
+
+
+def _read_layer(paths):
+    """A Landlock ruleset, as its file descriptor, that handles reading
+    alone and allows it beneath paths: a layer that, over the run's own,
+    takes away what paths leave out. Raises Unavailable on failure."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    handled = FS["read_file"] | FS["read_dir"]
+    attr = _Ruleset(handled, 0, 0)
+    ruleset = libc.syscall(SYS_CREATE_RULESET, ctypes.byref(attr), ctypes.c_size_t(8),
+                           ctypes.c_uint32(0))
+    if ruleset < 0:
+        raise Unavailable(f"Landlock's ruleset: {os.strerror(ctypes.get_errno())}")
+    for path in paths:
+        try:
+            fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            allowed = handled if os.path.isdir(path) else FS["read_file"]
+            rule = _PathBeneath(allowed, fd)
+            if libc.syscall(SYS_ADD_RULE, ruleset, RULE_PATH_BENEATH, ctypes.byref(rule),
+                            ctypes.c_uint32(0)) < 0:
+                os.close(ruleset)
+                raise Unavailable(f"Landlock's rule for {path}: "
+                                  f"{os.strerror(ctypes.get_errno())}")
+        finally:
+            os.close(fd)
+    return ruleset
+
+
 # What of /var a program reads under Landlock: Debian's LibreOffice keeps
 # its shared extensions' cache there, by a link from /usr/lib/libreoffice,
 # and stops when it's refused (bubblewrap shows no /var, and LibreOffice
@@ -748,9 +877,10 @@ def python_apart(command, work, kind, timeout):
     work, the one folder it may write, with no network: in bubblewrap
     (apart) or under Landlock, kind; (exit code, what it wrote to its
     standard error). Its environment is the kept one, with HOME and
-    TMPDIR in work and python_path() as PYTHONPATH. Raises
-    subprocess.TimeoutExpired after timeout seconds; its limits are the
-    caller's own, which it inherits."""
+    TMPDIR in work and python_path() as PYTHONPATH. Under Landlock it's
+    shown no /proc, which it doesn't read, and where it would see every
+    other process's command line. Raises subprocess.TimeoutExpired after
+    timeout seconds; its limits are the caller's own, which it inherits."""
     home = os.path.join(work, "home")
     os.makedirs(home, exist_ok=True)
     env = dict(kept_environment(), HOME=home, TMPDIR=home, PYTHONPATH=python_path())
@@ -758,7 +888,7 @@ def python_apart(command, work, kind, timeout):
     if kind == "bwrap":
         done = apart(command, shown, work, env, timeout)
         return done.returncode, done.stderr
-    read = ["/usr", "/proc", "/dev/urandom", "/dev/random"] \
+    read = ["/usr", "/dev/urandom", "/dev/random"] \
         + [os.path.join(os.sep, n) for n in TOP_SYSTEM] + etc_shown() + shown
     writable = [os.path.realpath(work), "/dev/null"]
     process = subprocess.run(
@@ -807,6 +937,8 @@ def run(kind, command, base, environment_inside, paths, sockets=()):
     # whatever the run leaves behind (a child subreaper), and ends all of
     # it when the run ends, however it ends.
     readable, writable, project = landlock_paths(base, paths)
+    environment_inside = dict(environment_inside,
+                              **{SHOWN_VARIABLE: json.dumps(readable + writable + project)})
     before = set(_descendants(os.getpid()))
     reaping = subreaper(True)
     try:

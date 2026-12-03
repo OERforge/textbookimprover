@@ -1590,10 +1590,10 @@ def check_strip_bounds():
          lambda: applied[:2] == [("900M", "60", None, "1G", "10"), "applied"] and given == 0
          and bad == 2 and "lots" in err.getvalue() or fail(repr((applied, given, bad,
                                                                    err.getvalue())))),
-        ("where Landlock stands in, the import and the strip say so, another program's command "
-         "line among what it leaves seen",
+        ("where Landlock stands in, the import and the strip say so, and not that another "
+         "program's command line is seen, since what they start is shown no /proc",
          lambda: warned.count("with Landlock") == (2 if sandbox.landlock_version() else 1)
-         and "command line" in warned and "the other book's pages" in warned
+         and "command line" not in warned and "the other book's pages" in warned
          or fail(warned)),
     ]
 
@@ -3427,6 +3427,128 @@ def check_sandbox_ends_all():
          and not os.path.exists(mark) or fail(done.stdout + done.stderr[-1500:])),
         ("a process this one had before the run is spared",
          lambda: done.stdout.split()[1:2] == ["True"] or fail(done.stdout + done.stderr[-800:])),
+    ]
+
+
+def check_sandbox_proc():
+    """lib/sandbox.py under Landlock, which shows a run /proc whole: a
+    program the run starts (narrow_started) and a program run apart
+    (python_apart) read none of it, so neither another process's command
+    line nor the socket files' paths (/proc/net/unix), nor their own
+    entries; the run's own process still reads it, as does a program kept
+    it (the browser and its driver, KEEP_PROC); what a program was given
+    to do as it starts (preexec_fn) still runs; and outside Landlock
+    nothing is narrowed. The dummy process read only sleeps."""
+    import sandbox
+    kept = (sandbox._keeps_proc([sys.executable, os.path.join(ROOT, "bin", "convert.py")]),
+            sandbox._keeps_proc(["/opt/x/playwright/driver/node", "cli.js", "run-driver"]),
+            sandbox._keeps_proc(["pandoc", "--version"]), sandbox._keeps_proc("node -e 1"),
+            sandbox._keeps_proc([b"/usr/bin/lualatex"]))
+    before = subprocess.Popen
+    sandbox.narrow_started()
+    untouched = subprocess.Popen is before and not sandbox._NARROWED
+    checks = [
+        ("only TextbookImprover's own scripts and the browser's driver keep /proc, by what's "
+         "run, never a shell's command",
+         lambda: kept == (True, True, False, False, False) or fail(repr(kept))),
+        ("outside a run under Landlock, nothing is narrowed",
+         lambda: untouched or fail(repr(subprocess.Popen))),
+    ]
+    if not sandbox.landlock_version():
+        return checks + [("under Landlock, a program a run starts reads no /proc",
+                          lambda: print("  skip  no Landlock here") or True)]
+    work = scratch("sandbox-proc-")
+    base = os.path.join(work, "project")
+    os.makedirs(os.path.join(base, "src", "book"))
+    os.makedirs(os.path.join(base, "output"))
+    with open(os.path.join(base, "src", "book", "a.md"), "w", encoding="utf-8") as fh:
+        fh.write("# A\n")
+    reader = textwrap.dedent("""\
+        import sys
+        for path in sys.argv[1:]:
+            try:
+                open(path, "rb").read()
+                sys.stderr.write("yes\\n")
+            except OSError as exc:
+                sys.stderr.write(type(exc).__name__ + "\\n")
+        """)
+    inner = os.path.join(base, "output", "inner.py")
+    with open(inner, "w", encoding="utf-8") as fh:
+        fh.write(textwrap.dedent("""\
+            import json, os, subprocess, sys
+            sys.path.insert(0, sys.argv[1])
+            import sandbox
+            reader, paths = sys.argv[2], sys.argv[3:]
+            out = os.path.dirname(os.path.abspath(__file__))
+            def tried(program, **options):
+                done = subprocess.run([program, "-c", reader] + paths, capture_output=True,
+                                      text=True, timeout=60, **options)
+                return done.stderr.split()
+            found = {"own": []}
+            sandbox.narrow_started()
+            found["narrowed"] = bool(sandbox._NARROWED)
+            for path in paths:
+                try:
+                    open(path, "rb").read()
+                    found["own"].append("yes")
+                except OSError as exc:
+                    found["own"].append(type(exc).__name__)
+            found["started"] = tried(sys.executable)
+            # Python by a name the browser's driver has.
+            node = os.path.join(out, "node")
+            os.symlink(os.path.realpath(sys.executable), node)
+            found["kept"] = tried(node)
+            first = os.path.join(out, "first.txt")
+            found["chained"] = tried(sys.executable,
+                                     preexec_fn=lambda: open(first, "w").close())
+            found["first"] = os.path.exists(first)
+            print(json.dumps(found))
+            """))
+    launcher = os.path.join(work, "launch.py")
+    with open(launcher, "w", encoding="utf-8") as fh:
+        fh.write(textwrap.dedent("""\
+            import os, sys
+            sys.path.insert(0, sys.argv[1])
+            import sandbox
+            base = sys.argv[2]
+            inside = sandbox.environment(base, "landlock")
+            paths, _ = sandbox.shown(base, inside)
+            sys.exit(sandbox.run("landlock", [os.path.realpath(sys.executable)] + sys.argv[3:],
+                                 base, inside, paths))
+            """))
+    dummy = subprocess.Popen(["sh", "-c", "sleep 60", "ti-unit-dummy-word"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    paths = [f"/proc/{dummy.pid}/cmdline", "/proc/net/unix", "/proc/self/status"]
+    try:
+        done = subprocess.run([sys.executable, launcher, os.path.join(ROOT, "lib"), base, inner,
+                               os.path.join(ROOT, "lib"), reader] + paths,
+                              capture_output=True, text=True, timeout=180)
+        apart = os.path.join(work, "apart")
+        os.makedirs(apart)
+        alone = sandbox.python_apart([os.path.realpath(sys.executable), "-c", reader] + paths,
+                                     apart, "landlock", 60)
+    finally:
+        os.killpg(dummy.pid, signal.SIGKILL)
+    try:
+        found = json.loads(done.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        found = {}
+    refused = ["PermissionError"] * 3
+    return checks + [
+        ("under Landlock, a program a run starts reads no /proc: not another process's "
+         "command line, the socket files' paths, or its own entries",
+         lambda: done.returncode == 0 and found.get("narrowed")
+         and found.get("started") == refused
+         or fail(done.stdout[-800:] + done.stderr[-800:])),
+        ("the run's own process still reads /proc, as does the browser's driver",
+         lambda: found.get("own") == ["yes"] * 3 and found.get("kept") == ["yes"] * 3
+         or fail(repr(found))),
+        ("what a program was given to do as it starts still runs, and it's narrowed too",
+         lambda: found.get("first") is True and found.get("chained") == refused
+         or fail(repr(found))),
+        ("a program run apart under Landlock (python_apart) reads no /proc",
+         lambda: alone[0] == 0 and alone[1].split() == refused or fail(repr(alone))),
     ]
 
 
@@ -20362,6 +20484,8 @@ GROUPS = [
     ("lib/sandbox.py, the sandbox a run converts in", check_sandbox),
     ("lib/sandbox.py, what a run under Landlock leaves behind ended with it",
      check_sandbox_ends_all),
+    ("lib/sandbox.py, /proc under Landlock, kept from what a run starts",
+     check_sandbox_proc),
     ("lib/people.py, the people and organizations a book's settings name", check_people),
     ("lib/identifiers.py, a book's DOI, ISBNs, and address", check_book_identifiers),
     ("lib/isbnranges.py, an unhyphenated ISBN's hyphenated form, for the author",

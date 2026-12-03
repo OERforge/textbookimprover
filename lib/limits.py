@@ -334,7 +334,14 @@ class Limits:
 def inherit(environ=None):
     """For a script of TextbookImprover's own that a run starts: give the
     programs it starts the processor time the run gives each
-    (TIME_VARIABLE), as the run's own processes are given none."""
+    (TIME_VARIABLE), as the run's own processes are given none; and, in a
+    run under Landlock, keep /proc from them, as the run does from the
+    programs it starts itself (sandbox.narrow_started)."""
+    import sandbox
+    try:
+        sandbox.narrow_started()
+    except sandbox.Unavailable as exc:
+        raise SystemExit(f"{exc}: the programs this run starts can't be kept from /proc.")
     environ = os.environ if environ is None else environ
     try:
         seconds = int(environ.get(TIME_VARIABLE, ""))

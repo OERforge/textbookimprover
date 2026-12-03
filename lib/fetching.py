@@ -243,7 +243,9 @@ def _readable(environ):
 
 
 def _landlock_readable(readable):
-    found = ["/usr", "/proc", "/dev/urandom", "/dev/random", "/etc/hosts", "/etc/passwd",
+    # No /proc, which neither Python nor Git needs here, and where every
+    # other process's command line would be seen (sandbox.narrow_started).
+    found = ["/usr", "/dev/urandom", "/dev/random", "/etc/hosts", "/etc/passwd",
              "/etc/group"] + [os.path.join(os.sep, n) for n in sandbox.TOP_SYSTEM] \
         + sandbox.etc_shown() + sandbox.network_etc() + list(readable)
     # /etc/resolv.conf is often a link into /run (systemd-resolved's), read
