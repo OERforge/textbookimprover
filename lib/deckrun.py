@@ -526,7 +526,7 @@ def minus_signs(path, alts, tables, titles, orders, keep, dname, api, repair=Tru
             json.dump(doc, fh)
         files = {name: os.path.join(folder, name + ".csv") for name in ("keep", "kept", "rows")}
         with open(files["keep"], "w", encoding="utf-8", newline="") as fh:
-            csv.writer(fh, lineterminator="\n").writerows(
+            sidecars.plain_writer(fh, lineterminator="\n").writerows(
                 [kind, "deck" if page else "", before] for kind, page, before in keep
                 if kind == "minus" and page in ("", dname))
         env = dict(os.environ, MATH_REPAIR_EQUATIONS="true" if repair else "false",

@@ -11358,7 +11358,30 @@ def check_formula_cells():
     findings_lib.write_csv(found, [findings_lib.Finding("page.html", "a-check", "-1 below")])
     back = findings_lib.read_csv(found)
     shutil.rmtree(work, ignore_errors=True)
+    # A file of TextbookImprover's own, which it reads back: no cell
+    # guarded, and a row with a line's end in a cell quoted whole, which an
+    # older Python's writer (3.9's) leaves unquoted with a line feed alone
+    # as the line's end; and no writer of a line feed alone written
+    # around it, in bin/, lib/, or util/.
+    own = io.StringIO()
+    sidecars.plain_writer(own, lineterminator="\n").writerows(
+        [["=x", "a\rb", "c"], ["-1", "d"]])
+    own_read = list(csv.reader(io.StringIO(own.getvalue(), newline="")))
+    bare = []
+    for folder in ("bin", "lib", "util"):
+        for name in sorted(os.listdir(os.path.join(ROOT, folder))):
+            if name.endswith(".py") and name != "sidecars.py":
+                with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
+                    text = fh.read()
+                bare += [f"{folder}/{name}" for _ in re.finditer(
+                    r"csv\.writer\([^)]*lineterminator=\"\\n\"", text)]
     return [
+        ("a CSV of TextbookImprover's own: no cell guarded, a row with a carriage return in a "
+         "cell quoted whole and read back as written; and no csv.writer with a line feed "
+         "alone as its line's end outside lib/sidecars.py",
+         lambda: own.getvalue() == '"=x","a\rb","c"\n-1,d\n'
+         and own_read == [["=x", "a\rb", "c"], ["-1", "d"]] and bare == []
+         or fail(repr((own.getvalue(), own_read, bare)))),
         ("a cell that begins with =, +, -, @, a tab, a line end, or a full-width sign is given an "
          "apostrophe, as is one that begins so after apostrophes of its own; others, numbers, and "
          "None aren't",

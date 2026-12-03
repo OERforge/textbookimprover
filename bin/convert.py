@@ -6417,7 +6417,7 @@ def deck_math_keep(paths, work):
     stems = {name: stem for stem, name in LANGUAGE_NAMES.items()}
     out = os.path.join(work, "math-keep-pages.csv")
     with open(out, "w", encoding="utf-8", newline="") as fh:
-        writer = csv.writer(fh, lineterminator="\n")
+        writer = sidecars.plain_writer(fh, lineterminator="\n")
         writer.writerow(["Kind", "Page", "Before"])
         for kind, page, before in math_keep_rows(paths["math_keep"]):
             writer.writerow([kind, stems.get(page, page), before])
@@ -6442,7 +6442,7 @@ def deck_math_report(collected, reports, paths, targets, work):
         rows.setdefault((kind, deck, before), after)
     merged = os.path.join(work, "math-merged")
     with open(merged, "w", encoding="utf-8", newline="") as fh:
-        csv.writer(fh, lineterminator="\n").writerows(
+        sidecars.plain_writer(fh, lineterminator="\n").writerows(
             [key + (after,) for key, after in rows.items()])
     import deckrun
     write_report(merged, reports["math_repaired"], "Kind,Page,Before,After", "math repair(s)",
@@ -9552,7 +9552,7 @@ def judge_alt_text(seen_file, rows_file, placeholders=(), base=".", per_source=F
         changed = True
     if changed:
         with open(rows_file, "w", encoding="utf-8", newline="") as fh:
-            csv.writer(fh, lineterminator="\n").writerows(rows)
+            sidecars.plain_writer(fh, lineterminator="\n").writerows(rows)
 
 
 def write_report(rows_file, report, header, noun, sidecar=None, hint=None):
