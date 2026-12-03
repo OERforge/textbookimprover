@@ -9607,20 +9607,33 @@ def check_runs_data_dirs():
         "import os, sys\n"
         "os.environ['PANDOC_DATA_DIRS'] = sys.argv[1]\n"
         "sys.path.insert(0, sys.argv[2])\n"
+        "import glob, tempfile\n"
+        "def made():\n"
+        "    return set(glob.glob(os.path.join(tempfile.gettempdir(), 'ti-pandoc-data-*')))\n"
+        "before = made()\n"
         "import pandocrun\n"
+        "imported = made()\n"
         "print(os.environ.get('PANDOC_DATA_DIRS', 'gone'))\n"
         "print(pandocrun.PANDOC[1], os.path.isdir(pandocrun.PANDOC[2]),\n"
-        "      os.listdir(pandocrun.PANDOC[2]))\n")
+        "      os.listdir(pandocrun.PANDOC[2]))\n"
+        "print(pandocrun.PANDOC[2] == pandocrun.command('other')[2] == pandocrun.EMPTY)\n"
+        "print(imported == before, sorted(made() - before) == [pandocrun.EMPTY])\n")
+    # A temporary folder of its own, where no other process makes one.
+    own_tmp = os.path.join(work, "tmp")
+    os.makedirs(own_tmp)
     done = subprocess.run([sys.executable, "-c", script, work, os.path.join(ROOT, "lib")],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, env=dict(os.environ, TMPDIR=own_tmp))
     lines = done.stdout.splitlines()
     return [
         ("every Pandoc a script starts is lib/pandocrun.py's%s"
          % (": not " + ", ".join(found[:8]) if found else ""), lambda: not found),
         ("which takes PANDOC_DATA_DIRS out of the environment",
          lambda: lines[:1] == ["gone"] or fail(done.stdout + done.stderr)),
-        ("and names an empty --data-dir",
-         lambda: lines[1:2] == ["--data-dir True []"] or fail(done.stdout + done.stderr)),
+        ("and names an empty --data-dir, one folder for every command",
+         lambda: lines[1:3] == ["--data-dir True []", "True"] or fail(done.stdout + done.stderr)),
+        ("made only once a command asks for it, so a program that imports the module and "
+         "starts no Pandoc makes none",
+         lambda: lines[3:4] == ["True True"] or fail(done.stdout + done.stderr)),
     ]
 
 

@@ -12,7 +12,8 @@ person keeps in their Pandoc folder for other work, or one a package
 installed in a PANDOC_DATA_DIRS folder, would otherwise change every
 book they convert, and a book would come out differently on another
 machine. So every Pandoc a script starts gets --data-dir naming an
-empty folder this module makes, and the variable is taken out of this
+empty folder this module makes the first time it's asked for one
+(removed when the process ends), and the variable is taken out of this
 process's environment as the module is imported, so that no program
 started afterward sees it: pandoc -D, which ignores the user data
 folder, reads the variable's folders (Pandoc 3.14).
@@ -44,24 +45,45 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import projectpaths
 
 # The variable's value as this process found it, before it was taken out.
 DATA_DIRS = os.environ.pop("PANDOC_DATA_DIRS", None)
 
 # An empty folder of this process's own, given to every Pandoc as its
-# user data folder, and removed when the process ends.
-EMPTY = projectpaths.mkdtemp(prefix="ti-pandoc-data-")
-atexit.register(shutil.rmtree, EMPTY, True)
+# user data folder: made the first time a command asks for it, not as the
+# module is imported, so that a program that imports it and starts no
+# Pandoc (its --help, a check that stops first) makes none; and removed
+# when the process ends.
+_EMPTY = []
+_MAKING = threading.Lock()
+
+
+def empty():
+    """The empty folder, made now if it isn't yet."""
+    with _MAKING:
+        if not _EMPTY:
+            folder = projectpaths.mkdtemp(prefix="ti-pandoc-data-")
+            atexit.register(shutil.rmtree, folder, True)
+            _EMPTY.append(folder)
+        return _EMPTY[0]
 
 
 def command(program="pandoc"):
     """The start of a command line that runs Pandoc (program, the one on
     the PATH by default) with no data folder of its own."""
-    return [program, "--data-dir", EMPTY]
+    return [program, "--data-dir", empty()]
 
 
-PANDOC = command()
+def __getattr__(name):
+    # PANDOC, command() for the Pandoc on the PATH, and EMPTY, the folder,
+    # each made when it's first used (PEP 562).
+    if name == "PANDOC":
+        return command()
+    if name == "EMPTY":
+        return empty()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def version(program="pandoc"):
