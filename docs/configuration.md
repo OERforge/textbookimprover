@@ -678,6 +678,16 @@ python3 $T/bin/convert.py --strip-sources
 
 Each file is stripped as a copy first, parsed in the sandbox as a run's files are, and only where the copy differs is the original kept in `originals/<part>/`, under its path in the part, and the copy put in its place; a second run finds nothing to take out. Windows' marks of a download beside the files ([A file downloaded on Windows](layout.md#a-file-downloaded-on-windows)) are moved there too. A deck's sidecar keys a picture by its content (`media/<hash>`), which a stripped picture changes, so each such key in the part's sidecars is given the stripped picture's. Every change is a row of `originals/<part>/strip-record.csv`: the date, the file, the member inside it, what went, and the SHA-256 before and after. The run says how many files it changed, then builds from them.
 
+`util/strip-metadata.py` takes the same out of files of your own outside any project, at `private` unless `--level` says otherwise, `--keep` adding what `keep_metadata` adds; `--level report` lists what would go and writes nothing:
+
+```bash
+python3 $T/util/strip-metadata.py --level report photos/
+python3 $T/util/strip-metadata.py photos/ -o stripped/
+python3 $T/util/strip-metadata.py cover.jpg talk.pptx --in-place
+```
+
+It reads a file or each file of a folder that the strip reads, no link followed and no name starting with a dot, and strips copies of them in the sandbox, as `--strip-sources` does: `-o` writes a copy of each into a folder, stripped where something went, and never writes over a file that's there; `--in-place` replaces each file that changed by its stripped copy, keeping its permissions. Where neither bubblewrap nor Landlock works, it stops unless `--no-sandbox`.
+
 A project's first run, before it's ever packed (no `ti-archive.yaml` at its top, and no build record in `output/`), looks for you: it strips copies of each part's own files at `private`, in the sandbox, changing nothing, and where any copy differs it lists each file and what would go in `output/reports/<part>/source-metadata.csv` and names `--strip-sources` in a note, since the sources, and an archive packed from them, keep what every output loses. A part with a `from` isn't looked at.
 
 ### Math

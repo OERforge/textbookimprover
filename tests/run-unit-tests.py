@@ -1412,6 +1412,222 @@ def check_pdf_revisions():
     ]
 
 
+def check_strip_utility():
+    """util/strip-metadata.py: what --level report would take out, nothing
+    written; stripped copies with -o, of the files the strip reads alone,
+    a link and a dot name passed over, and nothing in OUT written over;
+    --in-place replacing only what changed, its permissions kept; the
+    files read in bubblewrap and under Landlock, where they can be had,
+    or not at all without --no-sandbox; a file that can't be read said,
+    exit 1; and refused: neither -o nor --in-place, report with one, a
+    link, a file it doesn't read, and two files under one name."""
+    import importlib.util
+    import io
+    import sandbox
+    from PIL import Image
+    import pikepdf
+    tool = os.path.join(ROOT, "util", "strip-metadata.py")
+    spec = importlib.util.spec_from_file_location("stripmetadata", tool)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    work = scratch("strip-utility-")
+    given = os.path.join(work, "photos")
+    os.makedirs(os.path.join(given, "sub"))
+    os.makedirs(os.path.join(given, ".hidden"))
+    exif = Image.Exif()
+    exif[0x010F], exif[0x013B] = "Camera Maker", "Ann Lee"
+    exif[0x8825] = {1: "N", 2: (1.0, 2.0, 3.0)}
+    picture = Image.new("RGB", (8, 8), "red")
+    picture.save(os.path.join(given, "a.jpg"), "JPEG", exif=exif.tobytes())
+    picture.save(os.path.join(given, ".hidden", "h.jpg"), "JPEG", exif=exif.tobytes())
+    picture.save(os.path.join(given, "sub", "b.png"), "PNG")
+    document = pikepdf.new()
+    document.add_blank_page()
+    document.docinfo["/Author"] = "Ann Lee"
+    document.save(os.path.join(given, "c.pdf"))
+    with open(os.path.join(given, "notes.txt"), "w", encoding="utf-8") as fh:
+        fh.write("not read\n")
+    os.symlink(os.path.join(given, "a.jpg"), os.path.join(given, "link.jpg"))
+    os.chmod(os.path.join(given, "a.jpg"), 0o640)
+
+    def contents(folder):
+        out = {}
+        for root, _dirs, names in os.walk(folder):
+            for name in names:
+                path = os.path.join(root, name)
+                if not os.path.islink(path):
+                    with open(path, "rb") as fh:
+                        out[os.path.relpath(path, folder).replace(os.sep, "/")] = fh.read()
+        return out
+
+    sandboxed = sandbox.available()[0] is not None
+
+    def run(*arguments):
+        return subprocess.run([sys.executable, tool, *arguments]
+                              + ([] if sandboxed else ["--no-sandbox"]), capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, cwd=work)
+
+    def what_goes(data, name="a.jpg"):
+        return metastrip.strip(name, data, "private")[1]
+
+    def skip(why):
+        print("  skip  " + why)
+        return True
+    import metastrip
+    before = contents(given)
+    report = run("--level", "report", given)
+    after_report = contents(given)
+    out = os.path.join(work, "out")
+    copied = run(given, "-o", out)
+    written = contents(out) if os.path.isdir(out) else {}
+    again = run(given, "-o", out)
+    written_again = contents(out) if os.path.isdir(out) else {}
+    # In place, at bare: the PDF's author goes too.
+    own = os.path.join(work, "own")
+    shutil.copytree(given, own, symlinks=True)
+    replaced = run(os.path.join(own, "a.jpg"), os.path.join(own, "c.pdf"),
+                   os.path.join(own, "sub"), "--in-place", "--level", "bare")
+    in_place = contents(own)
+    # Under Landlock, with bubblewrap's place taken.
+    landlocked = None
+    if sandbox.landlock_version():
+        kept = module.sandbox.available
+        module.sandbox.available = lambda: ("landlock", None)
+        said = []
+        try:
+            landlocked = (module.strip([given], "private", (), os.path.join(work, "ll"),
+                                       say=said.append), said,
+                          contents(os.path.join(work, "ll")))
+        finally:
+            module.sandbox.available = kept
+    # With no sandbox: stopped, unless --no-sandbox.
+    kept = module.sandbox.available
+    module.sandbox.available = lambda: (None, "neither here")
+    try:
+        try:
+            module.strip([given], "report", say=lambda line: None)
+            unsandboxed = None
+        except module.Stop as error:
+            unsandboxed = str(error)
+        plain = []
+        plain_code = module.strip([given], "report", sandboxed=False, say=plain.append)
+    finally:
+        module.sandbox.available = kept
+    # The sandbox's wall: a file outside the work folder can't be read, one
+    # inside it can.
+    secret = os.path.join(work, "secret.txt")
+    with open(secret, "w", encoding="utf-8") as fh:
+        fh.write("secret\n")
+    walls, prefixes = {}, {}
+    kinds = (["bwrap"] if sandbox.bwrap_works() is None else []) \
+        + (["landlock"] if sandbox.landlock_version() else [])
+    for kind in kinds:
+        said = []
+        for inside in (False, True):
+            probe = tempfile.mkdtemp(prefix="ti-strip-probe-")
+            try:
+                path = os.path.join(probe, "inside.txt") if inside else secret
+                with open(os.path.join(probe, "inside.txt"), "w", encoding="utf-8") as fh:
+                    fh.write("inside\n")
+                try:
+                    module.strip_in_sandbox(probe, True, [
+                        os.path.realpath(sys.executable), "-c",
+                        f"open({os.path.realpath(path)!r}).read()"], kind)
+                    said.append(True)
+                except module.Stop:
+                    said.append(False)
+            finally:
+                shutil.rmtree(probe, ignore_errors=True)
+        walls[kind] = said
+        # The strip's packages: this Python's, a virtual environment's
+        # among them, as the pikepdf it imports shows.
+        probe = tempfile.mkdtemp(prefix="ti-strip-probe-")
+        try:
+            module.strip_in_sandbox(probe, True, [
+                os.path.realpath(sys.executable), "-c",
+                "import os, sys, pikepdf; sys.exit(os.path.realpath(pikepdf.__file__) != "
+                f"{os.path.realpath(pikepdf.__file__)!r})"],
+                kind)
+            prefixes[kind] = True
+        except module.Stop as error:
+            prefixes[kind] = str(error)
+        finally:
+            shutil.rmtree(probe, ignore_errors=True)
+    # A file that can't be read.
+    broken = os.path.join(work, "broken")
+    os.makedirs(broken)
+    with open(os.path.join(broken, "bad.pdf"), "wb") as fh:
+        fh.write(b"%PDF-1.7\nnot a PDF at all\n")
+    unread = run(broken, "-o", os.path.join(work, "broken-out"))
+    # Refused.
+    other = os.path.join(work, "other")
+    os.makedirs(other)
+    shutil.copy(os.path.join(given, "a.jpg"), os.path.join(other, "a.jpg"))
+    refusals = [run(given), run("--level", "report", given, "-o", os.path.join(work, "x")),
+                run(os.path.join(given, "link.jpg"), "--level", "report"),
+                run(os.path.join(given, "notes.txt"), "--level", "report"),
+                run(os.path.join(given, "a.jpg"), os.path.join(other, "a.jpg"), "-o",
+                    os.path.join(work, "y"))]
+    return [
+        ("--level report says what private takes out of each file, and writes nothing",
+         lambda: report.returncode == 0 and "a.jpg: " in report.stdout
+         and "GPS position" in report.stdout and "c.pdf" not in report.stdout
+         and after_report == before and not os.path.exists(out + "-never")
+         or fail(report.stdout + report.stderr)),
+        ("-o writes a copy of each file it reads, below the folder's name, stripped where "
+         "something goes: not the text, the link, or the dot name's",
+         lambda: copied.returncode == 0
+         and sorted(written) == ["photos/a.jpg", "photos/c.pdf", "photos/sub/b.png"]
+         and what_goes(written["photos/a.jpg"]) == [] and what_goes(before["a.jpg"])
+         and written["photos/sub/b.png"] == before["sub/b.png"]
+         and "1 of 3 file(s) changed" in copied.stdout
+         or fail(copied.stdout + copied.stderr + repr(sorted(written)))),
+        ("a second -o into the same folder writes nothing over, naming what's there",
+         lambda: again.returncode == 2 and "there already" in again.stderr
+         and written_again == written or fail(again.stdout + again.stderr)),
+        ("--in-place replaces what changed, its permissions kept, and nothing else; at bare "
+         "the PDF's author goes too",
+         lambda: replaced.returncode == 0 and what_goes(in_place["a.jpg"]) == []
+         and b"Ann Lee" not in in_place["a.jpg"] and b"Ann Lee" not in in_place["c.pdf"]
+         and in_place["sub/b.png"] == before["sub/b.png"]
+         and in_place["notes.txt"] == before["notes.txt"]
+         and in_place[".hidden/h.jpg"] == before[".hidden/h.jpg"]
+         and os.stat(os.path.join(own, "a.jpg")).st_mode & 0o777 == 0o640
+         or fail(replaced.stdout + replaced.stderr)),
+        ("in each sandbox here, the strip can't read a file outside its work folder, and can "
+         "one in it",
+         lambda: (skip("neither bubblewrap nor Landlock works here") if not walls
+                  else all(said == [False, True] for said in walls.values()))
+         or fail(repr(walls))),
+        ("in each, the strip has this Python's packages, a virtual environment's among "
+         "them, ahead of its base installation's",
+         lambda: (skip("neither bubblewrap nor Landlock works here") if not prefixes
+                  else all(v is True for v in prefixes.values()))
+         or fail(repr((pikepdf.__file__, prefixes)))),
+        ("under Landlock, the same copies",
+         lambda: (skip("Landlock isn't here") if landlocked is None
+                  else landlocked[0] == 0 and landlocked[2] == written)
+         or fail(repr(landlocked))),
+        ("with neither, it stops, naming --no-sandbox, which reads them here",
+         lambda: unsandboxed and "--no-sandbox" in unsandboxed and plain_code == 0
+         and any("GPS position" in line for line in plain) or fail(repr((unsandboxed, plain)))),
+        ("a file that can't be read is said, copied as it is, and the exit is 1",
+         lambda: unread.returncode == 1 and "bad.pdf" in unread.stdout
+         and "not read" in unread.stdout
+         and os.path.isfile(os.path.join(work, "broken-out", "broken", "bad.pdf"))
+         or fail(unread.stdout + unread.stderr)),
+        ("refused, exit 2: neither -o nor --in-place, report with -o, a link, a file it "
+         "doesn't read, and two files under one name",
+         lambda: [r.returncode for r in refusals] == [2] * 5
+         and "-o OUT" in refusals[0].stderr and "writes nothing" in refusals[1].stderr
+         and "is a link" in refusals[2].stderr and "isn't a file the strip reads"
+         in refusals[3].stderr and "would both be a.jpg" in refusals[4].stderr
+         and not os.path.exists(os.path.join(work, "x"))
+         and not os.path.exists(os.path.join(work, "y"))
+         or fail(" | ".join(r.stderr for r in refusals))),
+    ]
+
+
 def check_metastrip():
     """lib/metastrip.py, what a picture's file says of its people taken out:
     a JPEG's EXIF filtered to the keep list (the orientation, resolution,
@@ -19573,6 +19789,7 @@ GROUPS = [
     ("lib/licenses.py, a license page by page", check_page_licenses),
     ("lib/metastrip.py, a picture's metadata taken out", check_metastrip),
     ("lib/metastrip.py, a PDF's earlier revisions", check_pdf_revisions),
+    ("util/strip-metadata.py, files stripped outside a project", check_strip_utility),
     ("lib/zonemarks.py, Windows' marks of a download read", check_zonemarks),
     ("lib/sourcestrip.py, a part's own files stripped", check_sourcestrip),
     ("lib/activecontent.py, what a file can do besides be read", check_activecontent),
