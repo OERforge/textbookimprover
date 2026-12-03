@@ -76,6 +76,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 import decksave                                      # noqa: E402
+import limits                                        # noqa: E402
 import projectpaths                                  # noqa: E402
 
 RECORD = "replaced-decks.csv"
@@ -256,6 +257,8 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true",
                         help="say what it would do, and do nothing")
     args = parser.parse_args(argv)
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     nothing = "Nothing was changed."
     if bool(args.decks) == args.all:
         say(f"Name the decks to swap, or give --all. {nothing}")

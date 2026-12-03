@@ -53,6 +53,8 @@ The reports go in the first folder given unless `-o` names another, so an audit 
 
 What a file says is text in every form of the report: a heading, alt text, or a PDF's title that holds markup, `<script>` or `[a link](javascript:...)`, is written into `audit.md` with each character that Markdown could read as markup escaped, and shows as written in `audit.html` and `audit.docx`. Pandoc renders them from `audit.md` without raw HTML, raw TeX, or smart punctuation, and in its sandbox (`--sandbox`), so it reads nothing but the report and the stylesheet.
 
+An audit reads its files under the limits a run gives its programs: `--max-memory` (three quarters of the machine's memory unless it says otherwise), `--max-time` for each program it starts (2 hours), `--max-file-size`, and `--max-processes`, each as `convert.py` takes it. A Word file, a deck, and an EPUB are zips, each held to a project archive's limits before anything reads it: one whose members say they'd expand past 16 GB or 200,000 files, or a large one more than 1,000 times its packed size, is reported as `zip-too-large` and not read, and a member that holds more than it says is refused. Unlike a run, an audit has no sandbox of its own (Ace aside): to audit files from someone you don't trust, run it as a user who can reach nothing else of yours, or in a container.
+
 ## `convert.py --check-only`
 
 The conversion's own reports (media unresolved, table headers, captions, alt text, page names) come from the steps before rendering. `convert.py --check-only` runs those steps and stops: no output directory, nothing packaged. It's the audit from the conversion's point of view, with the sidecars applied; `audit.py` is the source's own view, with nothing applied.

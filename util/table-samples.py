@@ -52,7 +52,10 @@ import xml.etree.ElementTree as ET
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import bags  # noqa: E402
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
+import unpacking  # noqa: E402
 import tablecensus as tc  # noqa: E402
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -396,12 +399,17 @@ case("nested-table", "A table inside a table",
 class Source:
     def __init__(self, path):
         self.path = path
+        # Held to a bag's limits before it's read, and each part to the
+        # size it gives (unpacking.zip_problem, bags.read_member).
+        problem = unpacking.zip_problem(path)
+        if problem:
+            raise zipfile.BadZipFile(problem)
         self.zip = zipfile.ZipFile(path)
-        self.raw = self.zip.read("word/document.xml")
+        self.raw = bags.read_member(self.zip, "word/document.xml")
         self.root = ET.fromstring(self.raw)
         self.rels = {}
         try:
-            rels = ET.fromstring(self.zip.read("word/_rels/document.xml.rels"))
+            rels = ET.fromstring(bags.read_member(self.zip, "word/_rels/document.xml.rels"))
         except KeyError:
             return
         for rel in rels:
@@ -410,7 +418,7 @@ class Source:
         self.types = {}
         self.defaults = {}
         try:
-            types = ET.fromstring(self.zip.read("[Content_Types].xml"))
+            types = ET.fromstring(bags.read_member(self.zip, "[Content_Types].xml"))
         except KeyError:
             return
         for el in types:
@@ -437,7 +445,7 @@ class Source:
         missing. All 1,011 files in the four OpenStax books declare 12.
         """
         try:
-            settings = self.zip.read("word/settings.xml").decode("utf8", "ignore")
+            settings = bags.read_member(self.zip, "word/settings.xml").decode("utf8", "ignore")
         except KeyError:
             return None
         found = re.search(r'w:name="compatibilityMode"[^>]*?w:val="(\d+)"',
@@ -450,7 +458,7 @@ class Source:
 
     def styles(self):
         try:
-            return ET.fromstring(self.zip.read("word/styles.xml"))
+            return ET.fromstring(bags.read_member(self.zip, "word/styles.xml"))
         except KeyError:
             return None
 
@@ -871,6 +879,8 @@ def main():
     ap.add_argument("--list-cases", action="store_true",
                     help="print the cases this knows about and exit")
     args = ap.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
 
     if args.list_cases:
         for spec_ in CASES:

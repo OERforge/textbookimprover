@@ -325,6 +325,9 @@ CHECKS = OrderedDict([
                                "tool")),
     ("pdf-unreadable", ("the file could not be read as a PDF", "error", "",
                         "manual")),
+    ("zip-too-large", ("the file is a zip that says it would expand past what "
+                       "TextbookImprover reads, in all or a member more than 1,000 times "
+                       "its packed size, so it isn't read", "error", "", "manual")),
     # tools
     ("vnu:error", ("the Nu HTML checker reported an error", "error",
                    "HTML Living Standard", "tool")),

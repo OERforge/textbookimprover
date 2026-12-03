@@ -41,6 +41,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
 import isbnranges  # noqa: E402
 
@@ -54,6 +55,8 @@ def main():
     parser.add_argument("--output", metavar="FILE",
                         help="where to keep it (default: " + isbnranges.default_path() + ")")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     path = os.path.abspath(args.output or isbnranges.default_path())
     try:
         ranges = isbnranges.fetch(path)

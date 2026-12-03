@@ -25,13 +25,23 @@ import zipfile
 from collections import Counter
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import bags  # noqa: E402
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
+import unpacking  # noqa: E402
 
 
 def slim(data):
-    """The .docx in data with word/document.xml alone, or None."""
+    """The .docx in data with word/document.xml alone, or None: None too
+    where that part would expand more than a bag's members may
+    (bags.MOST_RATIO), or holds more than it gives (bags.read_member)."""
     try:
-        xml = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml")
+        with zipfile.ZipFile(io.BytesIO(data)) as docx:
+            info = docx.getinfo("word/document.xml")
+            if info.file_size > bags.RATIO_FROM \
+                    and info.file_size > bags.MOST_RATIO * max(info.compress_size, 1):
+                return None
+            xml = bags.read_member(docx, info)
     except (KeyError, zipfile.BadZipFile):
         return None
     out = io.BytesIO()
@@ -46,6 +56,8 @@ def main():
     if len(sys.argv) not in (2, 3) or sys.argv[1] in ("-h", "--help"):
         print(__doc__)
         return 2
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     source = sys.argv[1]
     target = os.path.abspath(sys.argv[2] if len(sys.argv) == 3
                              else "corpus-slim.zip")
@@ -76,7 +88,12 @@ def main():
                     with open(path, "rb") as fh:
                         add(rel, fh.read())
                 elif name.lower().endswith(".zip"):
+                    # Held to a bag's limits before it's read, and each
+                    # member to the size it gives (unpacking.zip_problem).
                     try:
+                        problem = unpacking.zip_problem(path)
+                        if problem:
+                            raise zipfile.BadZipFile(problem)
                         archive = zipfile.ZipFile(path)
                     except zipfile.BadZipFile:
                         unreadable.append(rel)
@@ -85,7 +102,12 @@ def main():
                     for inner in sorted(archive.namelist()):
                         base = inner.rsplit("/", 1)[-1]
                         if base.lower().endswith(".docx") and not base.startswith("~$"):
-                            add(book + "/" + inner, archive.read(inner))
+                            try:
+                                member = bags.read_member(archive, inner)
+                            except zipfile.BadZipFile:
+                                unreadable.append(book + "/" + inner)
+                                continue
+                            add(book + "/" + inner, member)
 
     total = sum(books.values())
     if total == 0:

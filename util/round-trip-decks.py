@@ -50,6 +50,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 import deckcompare      # noqa: E402
+import limits           # noqa: E402
 import pptxremediate    # noqa: E402
 import projectpaths     # noqa: E402
 import sidecars         # noqa: E402
@@ -144,6 +145,8 @@ def main():
     parser.add_argument("--keep", metavar="DIR",
                         help="write the trip in DIR, which must not exist, and keep it")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     source = os.path.abspath(args.folder)
     if args.keep and os.path.exists(args.keep):
         sys.exit("%s exists; --keep makes it." % args.keep)

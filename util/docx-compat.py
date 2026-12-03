@@ -51,7 +51,10 @@ import tempfile
 import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import bags  # noqa: E402
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
+import unpacking  # noqa: E402
 
 SETTINGS_PART = "word/settings.xml"
 SETTINGS_TYPE = ("application/vnd.openxmlformats-officedocument."
@@ -93,7 +96,7 @@ def legacy_options(path):
     """
     with zipfile.ZipFile(path) as archive:
         try:
-            settings = archive.read(SETTINGS_PART).decode("utf8", "ignore")
+            settings = bags.read_member(archive, SETTINGS_PART).decode("utf8", "ignore")
         except KeyError:
             return []
     block = FIND_COMPAT.search(settings)
@@ -104,10 +107,16 @@ def legacy_options(path):
 
 
 def read_mode(path):
-    """The declared compatibility mode, or None if the file does not say."""
+    """The declared compatibility mode, or None if the file does not say.
+    A zip that would expand past a bag's limits is refused first, as
+    BadZipFile (unpacking.zip_problem), and every part is read no further
+    than the size it gives (bags.read_member)."""
+    problem = unpacking.zip_problem(path)
+    if problem:
+        raise zipfile.BadZipFile(problem)
     with zipfile.ZipFile(path) as archive:
         try:
-            settings = archive.read(SETTINGS_PART).decode("utf8", "ignore")
+            settings = bags.read_member(archive, SETTINGS_PART).decode("utf8", "ignore")
         except KeyError:
             return None
     found = FIND_MODE.search(settings)
@@ -187,7 +196,7 @@ def set_mode(path, mode, output=None):
             names = source.namelist()
             with zipfile.ZipFile(temporary, "w") as out:
                 for info in source.infolist():
-                    data = source.read(info.filename)
+                    data = bags.read_member(source, info)
                     if info.filename == SETTINGS_PART:
                         data = patch_settings(
                             data.decode("utf8"), mode).encode("utf8")
@@ -222,6 +231,8 @@ def main():
     ap.add_argument("-o", "--output",
                     help="write here instead of in place (one file only)")
     args = ap.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
 
     if args.output and len(args.files) > 1:
         ap.error("-o takes a single input file")

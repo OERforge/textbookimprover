@@ -57,6 +57,7 @@ import urllib.request
 from urllib.parse import quote, unquote
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
 import sidecars  # noqa: E402
 
@@ -118,6 +119,8 @@ def main():
     ap.add_argument("--service", default="https://shortdoi.org",
                     help=argparse.SUPPRESS)
     args = ap.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
 
     if not os.path.exists(args.sidecar):
         sys.exit(f"{args.sidecar}: not found. Copy bare-links-new.csv's rows "

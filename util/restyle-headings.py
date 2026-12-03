@@ -68,7 +68,10 @@ import sys
 import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import bags  # noqa: E402
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
+import unpacking  # noqa: E402
 from wordrepairs import (PARTS, PARA, PSTYLE, TEXT, TOC_SWITCH, STYLE_OPEN,  # noqa: E402,F401
                          STYLE_ATTR, STYLE_NAME, HEADING_ID, paragraph_styles,
                          count_styles, toc_mapping, map_from_levels, promote_map,
@@ -84,8 +87,13 @@ def parse_map(text):
 
 
 def read(path):
+    # A zip from anyone is held to a bag's limits before it's read, and each
+    # part to the size it gives (unpacking.zip_problem, bags.read_member).
+    problem = unpacking.zip_problem(path)
+    if problem:
+        raise zipfile.BadZipFile(problem)
     with zipfile.ZipFile(path) as archive:
-        return {info.filename: archive.read(info.filename)
+        return {info.filename: bags.read_member(archive, info)
                 for info in archive.infolist()}, \
             [info for info in archive.infolist()]
 
@@ -118,10 +126,16 @@ def main():
                         help="keep empty paragraphs of a remapped style "
                              "instead of dropping them")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     if args.output and args.in_place:
         parser.error("give -o or --in-place, not both")
 
-    document, infos = read(args.file)
+    try:
+        document, infos = read(args.file)
+    except zipfile.BadZipFile as exc:
+        print(f"{args.file}: not read ({exc})", file=sys.stderr)
+        return 1
     styles, names = paragraph_styles(document)
     body = document["word/document.xml"].decode("utf-8")
     found, empty = count_styles(body)

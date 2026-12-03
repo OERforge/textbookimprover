@@ -48,6 +48,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import inputs  # noqa: E402
+import limits  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
 
@@ -155,6 +156,8 @@ def main():
     parser.add_argument("-d", "--dir", default=".", help="the project's folder (default: here)")
     parser.add_argument("options", nargs="*", help="after --, options for convert.py")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     strace = shutil.which("strace")
     if not strace:
         sys.exit("check-inputs.py needs strace (Linux), which isn't installed.")

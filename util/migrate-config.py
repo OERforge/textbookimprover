@@ -55,6 +55,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
 
 P = projectpaths.of
@@ -145,6 +146,8 @@ def main():
     parser.add_argument("--dry-run", action="store_true",
                         help="report the split without writing anything")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
 
     legacy_path = P(args.dir).top(LEGACY_NAME)
     if not os.path.isfile(legacy_path):

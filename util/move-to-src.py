@@ -107,6 +107,7 @@ except ImportError:
 
 import bookcontents                                  # noqa: E402
 import decksave                                      # noqa: E402
+import limits                                        # noqa: E402
 import names                                         # noqa: E402
 import oerconfig                                     # noqa: E402
 import projectpaths                                  # noqa: E402
@@ -1337,6 +1338,8 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true",
                         help="say what it would do, and do nothing")
     args = parser.parse_args(argv)
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     root = os.path.abspath(args.dir)
     if not os.path.isdir(root):
         say(f"{args.dir} isn't a folder.")

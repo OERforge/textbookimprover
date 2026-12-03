@@ -42,7 +42,10 @@ import sys
 import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import bags  # noqa: E402
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
+import unpacking  # noqa: E402
 from wordrepairs import strike_run, strike_deletions as convert  # noqa: E402,F401
 
 
@@ -57,6 +60,8 @@ def main():
     parser.add_argument("--check", action="store_true",
                         help="report what would change; write nothing")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
 
     if not args.check and not args.output:
         parser.error("-o/--output is required unless --check is given")
@@ -76,6 +81,12 @@ def main():
               "has not been downloaded yet.", file=sys.stderr)
         return 0
 
+    # Held to a bag's limits before it's read, and each part to the size it
+    # gives (unpacking.zip_problem, bags.read_member).
+    problem = unpacking.zip_problem(args.docx)
+    if problem:
+        print(f"{args.docx}: not read ({problem}).", file=sys.stderr)
+        return 1
     try:
         with zipfile.ZipFile(args.docx) as archive:
             names = archive.namelist()
@@ -85,12 +96,12 @@ def main():
                 print("  A .doc renamed to .docx would look like this.",
                       file=sys.stderr)
                 return 0
-            original = archive.read("word/document.xml").decode("utf-8")
+            original = bags.read_member(archive, "word/document.xml").decode("utf-8")
 
             # Tracked changes can also live in headers, footers and footnotes.
             elsewhere = [n for n in names
                          if n != "word/document.xml" and n.endswith(".xml")
-                         and b"<w:del " in archive.read(n)]
+                         and b"<w:del " in bags.read_member(archive, n)]
     except zipfile.BadZipFile:
         print(f"{args.docx}: not a valid .docx, skipped.", file=sys.stderr)
         print("  A .docx is a zip archive; this file is not one. Common "
@@ -117,7 +128,7 @@ def main():
     with zipfile.ZipFile(args.docx) as source:
         with zipfile.ZipFile(args.output, "w") as target:
             for item in source.infolist():
-                data = source.read(item.filename)
+                data = bags.read_member(source, item)
                 if item.filename == "word/document.xml":
                     data = updated.encode("utf-8")
                 target.writestr(item, data,

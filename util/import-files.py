@@ -91,6 +91,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 import fetchnet                                      # noqa: E402
 import filekinds                                     # noqa: E402
+import limits                                        # noqa: E402
 import projectpaths                                  # noqa: E402
 from names import by_url, case_match                 # noqa: E402
 
@@ -697,6 +698,8 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true",
                         help="say what it would do, and do nothing")
     args = parser.parse_args(argv)
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     root = os.path.abspath(args.dir)
     nothing = "Nothing was changed."
     above = projectpaths.inside_project(root)

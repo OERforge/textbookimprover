@@ -55,6 +55,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
 
 from cnx import compare as C  # noqa: E402
@@ -138,6 +139,8 @@ def main():
     parser.add_argument("--show", type=int, default=0, metavar="N",
                         help="show where, up to N places a page")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     folder = os.path.join(args.cookbook, "spec", "recipes_spec", "books")
     if not os.path.isdir(folder):
         sys.exit(f"{folder} isn't there; name a clone of openstax/cookbook")

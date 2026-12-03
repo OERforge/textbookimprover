@@ -31,6 +31,7 @@ import sys
 from collections import defaultdict
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
 import pdfparagraphs  # noqa: E402
 
@@ -45,6 +46,8 @@ def main():
     ap.add_argument("--list", action="store_true",
                     help="report what would be removed and exit")
     args = ap.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     if not args.list and not args.output:
         ap.error("give an output path, or use --list")
     if pdfparagraphs.pikepdf is None:

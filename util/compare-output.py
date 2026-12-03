@@ -81,6 +81,7 @@ from html.parser import HTMLParser
 from urllib.parse import unquote
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
 
 HTML_SUFFIXES = (".html", ".htm", ".xhtml")
@@ -945,6 +946,8 @@ def main():
     parser.add_argument("--idempotent", action="store_true",
                         help="phrase the summary as an idempotency check")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
 
     if not os.path.exists(args.baseline):
         sys.exit("No such file or directory: %s" % args.baseline)

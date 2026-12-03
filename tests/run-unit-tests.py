@@ -1694,6 +1694,203 @@ def check_zip_member_bounded():
     ]
 
 
+def check_audit_tools_bounded():
+    """bin/audit.py and the util/ tools, run by hand on files that may come
+    from anyone: every program in bin/ and util/ gives itself the limits a
+    run gives its programs, or inherits a run's, but those that read
+    nothing from elsewhere and those still to come (named); every read of a
+    zip's member in audit.py and util/ is held to the size it gives
+    (bags.read_member), the zip first to a bag's limits
+    (unpacking.zip_problem); a Word file of 16 MB of zeros, declared truly,
+    reported by the audit as zip-too-large, unread; the same declaring
+    1,000 bytes refused by the audit's own reading and each tool's in
+    little memory; and the audit's --max-memory and the rest applied
+    first, one that doesn't read refused."""
+    import struct
+    import tracemalloc
+    import zipfile
+    # What reads nothing it didn't write, or only TextbookImprover's own.
+    exempt = {"util/settings-reference.py": "the repository's schemas",
+              "util/known-attachments.py": "the TeX installation's files",
+              "util/make-import-tests.py": "writes cartridges, reads none",
+              "util/make-role-tests.py": "writes cartridges, reads none"}
+    # Still to be given their limits by their own line.
+    not_yet = {"bin/adopt-pages.py", "bin/compare-projects.py", "bin/fetch-project.py",
+               "bin/pack-project.py", "bin/read-conversion-config.py",
+               "bin/unpack-project.py", "bin/validate-manifest.py"}
+    programs = sorted(f"{d}/{n}" for d in ("bin", "util")
+                      for n in os.listdir(os.path.join(ROOT, d)) if n.endswith(".py"))
+
+    def text(rel):
+        with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+            return fh.read()
+
+    def limited(rel):
+        body = text(rel)
+        return "limits.inherit()" in body or (
+            "limits.Limits.given(" in body and ".apply(" in body)
+    unlimited = [p for p in programs if p not in exempt and p not in not_yet
+                 and not limited(p)]
+    now_limited = [p for p in sorted(not_yet) if limited(p)]
+    # A zip opened to read (not "w" or "a"), by the name it's bound to, and
+    # a read of a member through that name, not bags.read_member.
+    opened = re.compile(r"(?:with\s+zipfile\.ZipFile\(([^)]*)\)\s+as\s+([\w.]+)"
+                        r"|([\w.]+)\s*=\s*zipfile\.ZipFile\(([^)]*)\))")
+    whole_reads = []
+    for rel in ["bin/audit.py"] + [p for p in programs if p.startswith("util/")]:
+        body = text(rel)
+        for found in opened.finditer(body):
+            given, name = (found.group(1), found.group(2)) if found.group(2) \
+                else (found.group(4), found.group(3))
+            if re.search(r"""["'][wa]["']""", given):
+                continue
+            for read in re.finditer(re.escape(name) + r"\.read\(", body):
+                whole_reads.append(f"{rel}: {name}.read")
+        if re.search(r"zipfile\.ZipFile\([^)]*\)\)?\.read\(", body):
+            whole_reads.append(f"{rel}: ZipFile(...).read")
+    work = scratch("audit-bounded-")
+    zeros = bytes(16 << 20)
+
+    def docx(name, liars=(), packing=zipfile.ZIP_DEFLATED):
+        path = os.path.join(work, name)
+        with zipfile.ZipFile(path, "w", packing) as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("word/document.xml", zeros)
+            zf.writestr("word/settings.xml", zeros)
+        raw = bytearray(open(path, "rb").read())
+        with zipfile.ZipFile(path) as zf:
+            offsets = {liar: zf.getinfo(liar).header_offset for liar in liars}
+        for liar, offset in offsets.items():
+            struct.pack_into("<I", raw, offset + 22, 1000)
+            at = raw.find(b"PK\x01\x02")
+            while at >= 0:
+                length = struct.unpack_from("<H", raw, at + 28)[0]
+                if bytes(raw[at + 46:at + 46 + length]) == liar.encode():
+                    struct.pack_into("<I", raw, at + 24, 1000)
+                at = raw.find(b"PK\x01\x02", at + 4)
+        with open(path, "wb") as fh:
+            fh.write(raw)
+        return path
+    # Deflate packs zeros about 1,030 times, too near the limit of 1,000 to
+    # count on with every zlib; bzip2 packs them far past it, and the check
+    # refuses by the sizes alone.
+    honest = docx("honest.docx", packing=zipfile.ZIP_BZIP2)
+    lying = docx("lying.docx", ("word/document.xml", "word/settings.xml"))
+
+    def peak(call):
+        tracemalloc.start()
+        try:
+            result = call()
+        except Exception as exc:        # a BadZipFile, or what reading on raised
+            result = exc
+        top = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        return top, result
+    audit = load(os.path.join(ROOT, "bin", "audit.py"), "audit_bounded")
+    tools = {name: load(os.path.join(ROOT, "util", name + ".py"), name.replace("-", "_"))
+             for name in ("docx-compat", "restyle-headings", "slim-corpus", "table-census",
+                          "table-samples")}
+    err = io.StringIO()
+    readers = {
+        "audit.opening": lambda: audit.opening(lying),
+        "docx-compat.read_mode": lambda: tools["docx-compat"].read_mode(lying),
+        "restyle-headings.read": lambda: tools["restyle-headings"].read(lying),
+        "slim-corpus.slim": lambda: tools["slim-corpus"].slim(open(lying, "rb").read()),
+        "table-samples.Source": lambda: tools["table-samples"].Source(lying),
+    }
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        measured = {name: peak(call) for name, call in readers.items()}
+        census = peak(lambda: tools["table-census"].census([(lying, "b")]))
+    refused_first = {
+        "docx-compat.read_mode": peak(lambda: tools["docx-compat"].read_mode(honest))[1],
+        "restyle-headings.read": peak(lambda: tools["restyle-headings"].read(honest))[1],
+        "slim-corpus.slim": tools["slim-corpus"].slim(open(honest, "rb").read()),
+        "table-samples.Source": peak(lambda: tools["table-samples"].Source(honest))[1],
+    }
+    out = os.path.join(work, "report")
+    ran = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "audit.py"), honest,
+                          "--quick", "--no-cache", "-o", out],
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    rows = []
+    if os.path.exists(os.path.join(out, "audit.csv")):
+        with open(os.path.join(out, "audit.csv"), encoding="utf-8") as fh:
+            rows = list(csv.reader(fh))
+    untracked = subprocess.run([sys.executable, os.path.join(ROOT, "util",
+                                                            "untrack-deletions.py"), honest,
+                                "--check"],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    # The audit's limits, from its command line, before anything is read.
+    applied = []
+
+    class Recorded:
+        @staticmethod
+        def given(*values):
+            applied.append(values)
+            if values[0] == "lots":
+                raise ValueError("--max-memory lots isn't a size")
+            return Recorded()
+
+        def apply(self):
+            applied.append("applied")
+            raise KeyboardInterrupt     # stops the audit there
+    import limits as limits_lib
+    limits_lib.Limits, saved = Recorded, limits_lib.Limits
+    saved_argv = sys.argv
+    told = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(told):
+            sys.argv = ["audit.py", honest, "--max-memory", "lots"]
+            try:
+                bad = audit.main()
+            except SystemExit as exc:   # the option unknown
+                bad = exc.code
+            sys.argv = ["audit.py", honest, "--max-memory", "900M", "--max-time", "60",
+                        "--max-file-size", "1G", "--max-processes", "10"]
+            try:
+                audit.main()
+                stopped = False
+            except KeyboardInterrupt:
+                stopped = True
+            except SystemExit:
+                stopped = False
+    finally:
+        limits_lib.Limits = saved
+        sys.argv = saved_argv
+    return [
+        ("every program in bin/ and util/ applies the limits or inherits a run's, but "
+         "those that read nothing from elsewhere and those still to come",
+         lambda: not unlimited or fail(repr(unlimited))),
+        ("and one still to come that now applies them is taken off that list",
+         lambda: not now_limited or fail(repr(now_limited))),
+        ("every read of a zip's member in audit.py and util/ goes through "
+         "bags.read_member", lambda: not whole_reads or fail(repr(whole_reads))),
+        ("a Word file of 16 MB of zeros declared truly: the audit reports it as "
+         "zip-too-large, and no other reader got to it",
+         lambda: any(r[:2] == ["honest.docx", "zip-too-large"] for r in rows)
+         and not any(r[1] == "source-unreadable" for r in rows[1:])
+         or fail(repr((ran.returncode, rows, ran.stderr[-300:])))),
+        ("the same declaring 1,000 bytes refused by the audit's own reading and each "
+         "tool's in little memory, where reading it whole takes 16 MB",
+         lambda: all(top < 2 << 20 and (result in (None, "")
+                                        or isinstance(result, zipfile.BadZipFile))
+                     for top, result in measured.values())
+         and census[0] < 2 << 20 and "lying.docx: cannot read" in err.getvalue()
+         or fail(repr((measured, census, err.getvalue()[-300:])))),
+        ("and declared truly, refused by each tool before it's read",
+         lambda: all(r is None or isinstance(r, zipfile.BadZipFile) and "expand" in str(r)
+                     for r in refused_first.values())
+         and untracked.returncode == 1 and "expand" in untracked.stderr
+         or fail(repr((refused_first, untracked.returncode, untracked.stderr[-200:])))),
+        ("the audit's --max-memory and the rest given to the limits and applied before "
+         "anything is read; one that doesn't read refused, nothing audited",
+         lambda: applied[:2] == [("lots", None, None, None, None),
+                                 ("900M", "60", None, "1G", "10")]
+         and "applied" in applied and stopped and bad == 2
+         and "Nothing was audited" in told.getvalue()
+         or fail(repr((applied, stopped, bad, told.getvalue()[-200:])))),
+    ]
+
+
 def check_strip_utility():
     """util/strip-metadata.py: what --level report would take out, nothing
     written; stripped copies with -o, of the files the strip reads alone,
@@ -20693,6 +20890,8 @@ GROUPS = [
      check_strip_bounds),
     ("bags.read_member: a zip's member never decompressed past what it declares",
      check_zip_member_bounded),
+    ("bin/audit.py and util/: limits applied first, a zip held to a bag's limits and its "
+     "members to what they declare", check_audit_tools_bounded),
     ("lib/zonemarks.py, Windows' marks of a download read", check_zonemarks),
     ("lib/sourcestrip.py, a part's own files stripped", check_sourcestrip),
     ("lib/sourcestrip.py, a strip's work folder held to its own, no link followed",
