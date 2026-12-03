@@ -1054,6 +1054,54 @@ def case_build_record_latex(work):
     ]
 
 
+def case_build_record_pandoc_route(work):
+    """A PDF Pandoc builds itself (OER_PDF_VIA=pandoc), which leaves no
+    list of what LaTeX read, is in the build record too: the files its
+    LaTeX's output names stand in for the list, the record saying so, and
+    only those in TeX's tree, since a book's text can name any path there,
+    so a file it names elsewhere isn't hashed into the record."""
+    import yaml
+
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; what the build record says of Pandoc's own "
+              "route isn't checked")
+        return []
+    for name, text in (
+            ("project.yaml", "project:\n  identifier: org.example.pandocroute\n"
+                             "  title: Route\n  contents:\n    - one\n"),
+            ("conversion.yaml", "targets:\n  pdf:\n    format: pdf\n"),
+            ("src/book/one.md", "# One\n\nA page with $x^2$ and **bold** words.\n\n"
+                                "```{=latex}\n\\typeout{(" + os.path.realpath(__file__) + ")}\n```\n")):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    done = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+        cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        env=dict(os.environ, OER_PDF_VIA="pandoc"))
+    path = os.path.join(work, "output", "ti-build.yaml")
+    record = {}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            record = yaml.safe_load(fh) or {}
+    latex = (record.get("latex") or {}).get("pdf") or {}
+    return [
+        ("the record names the LaTeX release and what LaTeX's output says it read, and says "
+         "where the list came from",
+         lambda: done.returncode == 0 and latex.get("engine") == "lualatex"
+         and re.match(r"\d{4}-\d{2}-\d{2}", latex.get("latex", ""))
+         and "LaTeX's output" in latex.get("files listed from", "")
+         and ("amsmath" in (latex.get("packages") or {})
+              or any(f.endswith("/amsmath.sty") for f in latex.get("tex files") or []))
+         or fail(done.stderr[-600:] + repr(latex)[:1500])),
+        ("a file the book's text names in LaTeX's output, outside TeX's tree, isn't hashed",
+         lambda: latex.get("other files read") == {} or fail(repr(latex.get("other files read")))),
+    ]
+
+
 def case_page_audience(work):
     """Pages for an audience in a cartridge, made from a site that's an
     edition for every reader: a page or group's audience in
@@ -16905,6 +16953,7 @@ CASES = [
     ("a moment that names none, and one LuaLaTeX can't date a PDF by", case_late_moment),
     ("the build record, of what a run built and with what", case_build_record),
     ("the build record, of what LaTeX built a PDF with", case_build_record_latex),
+    ("the build record, of a PDF Pandoc builds itself", case_build_record_pandoc_route),
     ("the build record, of how a package's pages were placed", case_build_record_packages),
     ("the build record, of a program a limit stopped", case_build_record_stops),
     ("the book's people in the cartridge", case_people_cartridge),

@@ -314,6 +314,33 @@ def recorded(fls_path):
     return seen
 
 
+# A file LaTeX opens, as its output names it: "(" and the file's full
+# path, up to a space, a parenthesis, or the line's end.
+OPENED = re.compile(r"\((/[^\s()]+)")
+
+
+def opened(said, width=79):
+    """The files LaTeX's output says it opened, full paths that are
+    files, in the order first named: what a build without the recorder
+    (Pandoc's own route) leaves to say what was read. TeX breaks its
+    output's lines at width (max_print_line), so a line that long is
+    read with the next; a file named over more than that, or with a
+    space in its name, is missed, so the list can be short, never long."""
+    lines, joined = said[:LARGEST * 4].splitlines(), []
+    for line in lines:
+        if joined and len(joined[-1]) >= width and not joined[-1].endswith(" "):
+            joined[-1] += line
+        else:
+            joined.append(line)
+    seen = []
+    for line in joined:
+        for name in OPENED.findall(line):
+            name = os.path.normpath(name)
+            if name not in seen and os.path.isfile(name):
+                seen.append(name)
+    return seen
+
+
 def recorded_outside(fls_path, readable):
     """[(file, why)] for each file the .fls at fls_path says TeX read and
     the part's LaTeX may not (why_not). A .fls that isn't there gives

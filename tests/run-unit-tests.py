@@ -7009,6 +7009,32 @@ def check_book_level_keys():
          lambda: set(homes.values()) == {"under defaults:"} or fail(repr(homes))),
     ]
 
+def check_texreads_opened():
+    """lib/texreads.py's opened: the files LaTeX's output says it opened,
+    by their full paths, a path TeX broke at the line's width read whole,
+    each once, and a name that's no file, or not a full path, passed over."""
+    import texreads
+    work = scratch("opened-")
+    long_dir = os.path.join(work, "a" * 70)
+    os.makedirs(long_dir)
+    one, two = os.path.join(work, "one.sty"), os.path.join(long_dir, "two.sty")
+    for path in (one, two):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("%\n")
+    said = f"This is LuaHBTeX\n({one} ({one})\n(./local.sty) ({work}/gone.sty)\n"
+    line = f"x ({two})"
+    said += line[:79] + "\n" + line[79:] + "\n"
+    found = texreads.opened(said)
+    unbroken = texreads.opened(said, width=1000)
+    return [
+        ("each file named once, a path broken at the line's width read whole, a name that's "
+         "no file or not a full path passed over",
+         lambda: found == [one, two] or fail(repr(found))),
+        ("read at another width, the broken path is missed, never misread",
+         lambda: unbroken == [one] or fail(repr(unbroken))),
+    ]
+
+
 def check_texreads():
     """The scan of the LaTeX a book supplies, and LaTeX's own list of what
     it opened (lib/texreads.py), on text and files written here."""
@@ -20057,6 +20083,7 @@ GROUPS = [
     ("a book's PDF figure reached by two names", check_figure_names),
     ("the LaTeX a book supplies, scanned, and LaTeX's own list of what it opened",
      check_texreads),
+    ("lib/texreads.py, the files LaTeX's output says it opened", check_texreads_opened),
     ("lib/sandbox.py, the sandbox a run converts in", check_sandbox),
     ("lib/sandbox.py, what a run under Landlock leaves behind ended with it",
      check_sandbox_ends_all),

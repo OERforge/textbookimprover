@@ -150,22 +150,31 @@ def _place(path, root):
     return {"file": path, "sha256": _sha256(path)}
 
 
-def gather(base, fls, pdf, log, engine):
+# What the record says where the files read are listed from LaTeX's
+# output (texreads.opened), not the recorder's list.
+FROM_OUTPUT = "LaTeX's output, as Pandoc's own route leaves it, which can miss a file"
+
+
+def gather(base, fls, pdf, log, engine, listed=None):
     """What a build that ran LaTeX read and embedded: the release, the
     files in TeX's tree, the other files with their hashes, and the
-    fonts. The project's own files are left out, as its stamp has them."""
+    fonts. The project's own files are left out, as its stamp has them.
+    The files are the recorder's (fls), or where there's none, listed,
+    the files LaTeX's output names, said so, and of those only the ones
+    in TeX's tree: a book's own text can write a path into that output,
+    and a file named only so isn't hashed into the record."""
     import texreads
     root = tex_root()
     top = os.path.realpath(projectpaths.of(base).top())
     tex, others = [], {}
-    for path in texreads.recorded(fls):
+    for path in (texreads.recorded(fls) if listed is None else listed):
         real = os.path.realpath(path)
         if real == os.devnull or _under(real, top):
             continue
         if root and _under(real, root):
             if len(tex) < MOST_FILES:
                 tex.append(os.path.relpath(real, root).replace(os.sep, "/"))
-        elif len(others) < MOST_OTHERS and os.path.isfile(real):
+        elif listed is None and len(others) < MOST_OTHERS and os.path.isfile(real):
             others[real] = _sha256(real)
     kernel = KERNEL.search(log or "")
     fonts = {}
@@ -173,7 +182,9 @@ def gather(base, fls, pdf, log, engine):
     for name in named or []:
         found = find_font(name)
         fonts[name] = _place(found, root) if found else {"found": "no"}
+    found = {} if listed is None else {"files listed from": FROM_OUTPUT}
     return {
+        **found,
         "engine": os.path.basename(engine),
         "latex": (kernel.group(1) + (f", patch level {kernel.group(2)}" if kernel.group(2)
                                     else "")) if kernel else "not said",
@@ -187,14 +198,15 @@ def _file_name(key):
     return re.sub(r"[^A-Za-z0-9._-]", "_", key)[:120] + ".json"
 
 
-def write(base, key, fls, pdf, log, engine):
+def write(base, key, fls, pdf, log, engine, listed=None):
     """gather's values for the build key names (a target, or a target and
     its master, "pdf (main.tex)", or a deck, "slides (intro)"), into
     output/work/record/tex/pending/, until promote; a part's drawings'
     (DRAWINGS) straight into output/work/record/tex/, in place of the
-    part's last, which has its name. A failure to write is said by the caller."""
+    part's last, which has its name. listed is gather's. A failure to
+    write is said by the caller."""
     import buildrecord
-    values = dict(gather(base, fls, pdf, log, engine), build=key)
+    values = dict(gather(base, fls, pdf, log, engine, listed), build=key)
     kept = projectpaths.of(base).top(*FOLDER)
     folder = kept if target_of(key) == DRAWINGS else os.path.join(kept, PENDING)
     os.makedirs(folder, exist_ok=True)
@@ -299,6 +311,8 @@ def summary(values, root):
     database = package_database(root)
     tex = values.get("tex files") if _strings(values.get("tex files")) else []
     out = {"engine": values.get("engine", ""), "latex": values.get("latex", "")}
+    if values.get("files listed from") == FROM_OUTPUT:
+        out["files listed from"] = FROM_OUTPUT
     if database is None:
         out["package database"] = "none (TeX Live's texlive.tlpdb isn't there)"
         out["tex files"] = tex

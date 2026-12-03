@@ -2196,14 +2196,15 @@ def record_stop(base, code):
         pass
 
 
-def record_tex(base, key, fls, pdf, log):
+def record_tex(base, key, fls, pdf, log, listed=None):
     """What LaTeX built the PDF with, for the build record a run of
-    convert.py writes (lib/texrecord.py)."""
+    convert.py writes (lib/texrecord.py); listed, the files LaTeX's
+    output names, where there's no recorder's list (Pandoc's own route)."""
     if not projectpaths.builds_beside():
         return
     import texrecord
     try:
-        texrecord.write(base, key, fls, pdf, log, ENGINE)
+        texrecord.write(base, key, fls, pdf, log, ENGINE, listed)
     except OSError as exc:
         print(f"NOTE: the build record won't say what LaTeX built {key} with: {exc}.",
               file=sys.stderr)
@@ -2524,6 +2525,12 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
             result = subprocess.run(command, cwd=P(base).run_dir(), capture_output=True,
                                     text=True, env=environment)
             said, source = latex_said(log_path)
+            if result.returncode == 0 and os.path.isfile(out_path):
+                # Pandoc ran LaTeX in a folder of its own, which it took
+                # away, the recorder's list with it: what LaTeX's output
+                # names stands in for it.
+                record_tex(base, environment.get("TARGET_NAME") or "pdf", None,
+                           os.path.abspath(out_path), said, texreads.opened(said))
         # The PDF's own pages, which the last line counts beside the book's.
         printed = latexbuild.pages_written(said)
         # The default's faces given way to Latin Modern (default_faces),

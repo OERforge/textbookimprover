@@ -47,7 +47,8 @@ And the versions of the checkers the output check ran, which change the
 reports and not the outputs; and a digest of the software alone, to
 compare two runs by (software_digest).
 
-Not in it yet: a PDF Pandoc builds itself.
+A PDF Pandoc builds itself has the files in TeX's tree its LaTeX's
+output names, said so, since it leaves no list of what LaTeX read.
 
 Copyright 2026 Robert Szarka
 
