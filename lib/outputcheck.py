@@ -913,7 +913,9 @@ def run_epubcheck(command, path):
 
 
 def run_vnu(command, paths):
-    """The Nu HTML checker's errors and warnings as findings.
+    """The Nu HTML checker's errors and warnings as findings, in order of
+    page, line, and column, since it checks pages side by side and gives
+    their messages in whatever order they're found.
 
     Its "info" messages -- Pandoc's trailing slashes on void elements,
     mostly -- are counted, not listed; they change nothing for a reader.
@@ -942,7 +944,7 @@ def run_vnu(command, paths):
             detail = ("the checker produced no report; it said: "
                       + (crash.strip() or repr(output[:200])))
         return [Finding("", "vnu:failed", detail)], 0
-    findings, infos = [], 0
+    found, infos = [], 0
     for message in parsed.get("messages", []):
         kind = message.get("type")
         if kind == "error":
@@ -957,8 +959,12 @@ def run_vnu(command, paths):
         detail = message.get("message", "")
         if line:
             detail = f"line {line}: {detail}"
-        findings.append(Finding(where, check, detail))
-    return findings, infos
+        place = tuple(value if isinstance(value, int) else 0 for value in (
+            line, message.get("lastColumn"), message.get("firstLine", line),
+            message.get("firstColumn")))
+        found.append(((where,) + place + (check, detail), Finding(where, check, detail)))
+    found.sort(key=lambda item: item[0])
+    return [finding for _key, finding in found], infos
 
 
 def run_validators(pages, epubs):

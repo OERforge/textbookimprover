@@ -2803,6 +2803,44 @@ def check_people():
     ]
 
 
+def check_vnu_order():
+    """The Nu HTML checker's findings in order of page, line, and column,
+    whatever order it gives them in, as it does checking pages side by
+    side: two runs giving one report's messages in other orders give
+    output-check.csv the same rows."""
+    import outputcheck
+    work = scratch("vnu-order-")
+    messages = [
+        {"type": "error", "url": "file:/b/02-b.html", "lastLine": 9, "lastColumn": 3,
+         "message": "late"},
+        {"type": "info", "subType": "warning", "url": "file:/b/01-a.html", "lastLine": 4,
+         "lastColumn": 1, "message": "a warning"},
+        {"type": "error", "url": "file:/b/01-a.html", "lastLine": 4, "lastColumn": 20,
+         "message": "same line, further on"},
+        {"type": "error", "url": "file:/b/01-a.html", "lastLine": 12, "message": "no column"},
+        {"type": "info", "url": "file:/b/01-a.html", "lastLine": 1, "message": "counted"},
+        {"type": "error", "url": "file:/b/02-b.html", "lastLine": 2, "lastColumn": 5,
+         "message": "early"},
+    ]
+    runs = []
+    for order in (messages, list(reversed(messages)), messages[2:] + messages[:2]):
+        stub = os.path.join(work, f"stub{len(runs)}.py")
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write("import json\nprint(json.dumps(%r))\n" % {"messages": order})
+        found, infos = outputcheck.run_vnu([sys.executable, stub], ["01-a.html", "02-b.html"])
+        runs.append(([(f.where, f.check, f.detail) for f in found], infos))
+    return [
+        ("each order gives the same findings, by page, line, and column, an info message "
+         "counted",
+         lambda: runs[0] == runs[1] == runs[2] and runs[0] == ([
+             ("01-a.html", "vnu:warning", "line 4: a warning"),
+             ("01-a.html", "vnu:error", "line 4: same line, further on"),
+             ("01-a.html", "vnu:error", "line 12: no column"),
+             ("02-b.html", "vnu:error", "line 2: early"),
+             ("02-b.html", "vnu:error", "line 9: late")], 1) or fail(repr(runs))),
+    ]
+
+
 def check_java_temp():
     """A JVM a run starts is given the run's temporary folder: Java takes
     /tmp whatever TMPDIR says, and the Landlock sandbox doesn't let a run
@@ -19833,6 +19871,7 @@ GROUPS = [
      check_output_links),
     ("lib/limits.py, what each program a run starts may use", check_limits),
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
+    ("lib/outputcheck.py, the Nu HTML checker's findings in a fixed order", check_vnu_order),
     ("lib/projectarchive.py, a project's manifest and the identity check",
      check_projectarchive),
     ("lib/compareprojects.py, what differs between two versions of a project",
