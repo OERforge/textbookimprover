@@ -2260,6 +2260,27 @@ def check_archives():
             {"@id": "../out.txt", "@type": "File"},
             {"@id": "https://example.org/far.txt", "@type": "File"}]}, fh)
     said = crate.check(lone)
+    # What a part's upstream file was fetched from: its own address, from
+    # the manifest or project.fetch, and never an archive's or a
+    # repository's, which isn't the file's.
+    upstream_project = {
+        "parts": {"a": {"from": "upstream/a.zip"}, "b": {"from": "upstream/b.zip"},
+                  "c": {"from": "upstream/c.zip"}, "d": {"from": "upstream/d/d.zip"},
+                  "gone": {"from": "upstream/gone.zip"}},
+        "fetch": [{"path": "upstream/a.zip", "url": "https://example.org/a.zip",
+                   "sha256": "0" * 64},
+                  {"folder": "upstream/d/", "archive": "https://example.org/all.zip",
+                   "within": "", "digest": "sha256:" + "0" * 64}]}
+    upstreams = {u["part"]: u for u in archives._upstreams_described(upstream_project, [
+        {"path": "upstream/a.zip", "role": "upstream", "size": "3"},
+        {"path": "upstream/b.zip", "role": "upstream", "size": "3", "held": "no",
+         "url": "https://example.org/b.zip"},
+        {"path": "upstream/c.zip", "role": "upstream", "size": "3", "held": "no",
+         "url": "https://example.org/all.zip", "member": "c.zip"},
+        {"path": "upstream/d/d.zip", "role": "upstream", "size": "3"},
+        {"path": "upstream/gone.zip", "role": "upstream", "size": "3"},
+        {"path": "src/a/p.md", "role": "source", "part": "a"}],
+        {"a": "book", "b": "book", "c": "book", "d": "book"})}
     return [
         ("project.include: a path, a folder's files but a dot name, a pattern in a folder and "
          "across folders, a missing path; never output/ or a file of TextbookImprover's own",
@@ -2287,6 +2308,14 @@ def check_archives():
          lambda: said is not None and sorted(said[0]) == sorted([
              "the root has no license", "gone.txt is a File the crate doesn't hold",
              "../out.txt isn't a path inside the crate"]) or fail(repr(said))),
+        ("a part's upstream file for the crate: its address from project.fetch or from the "
+         "manifest, none from an archive's member or an archive a folder's entry names, and "
+         "nothing for a part the archive leaves out",
+         lambda: sorted(upstreams) == ["a", "b", "c", "d"]
+         and upstreams["a"]["url"] == "https://example.org/a.zip" and upstreams["a"]["held"]
+         and upstreams["b"]["url"] == "https://example.org/b.zip" and not upstreams["b"]["held"]
+         and upstreams["c"]["url"] is None and upstreams["d"]["url"] is None
+         or fail(repr(upstreams))),
     ]
 
 

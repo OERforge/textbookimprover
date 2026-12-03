@@ -139,10 +139,12 @@ import zipfile
 import bags
 import buildrecord
 import crate
+import fetchsettings
 import inputs
 import licenses
 import names
 import oerconfig
+import people
 import projectarchive
 import projectpaths
 
@@ -264,6 +266,47 @@ def _upstream_of(project):
     return out
 
 
+def _upstreams_described(project, kept_files, crate_parts):
+    """What the crate says each part's sources were unpacked from
+    (crate.build's upstreams): each upstream file the manifest records,
+    with whether the archive holds it and its own address, where the
+    manifest lists it by one or project.fetch gives one (a file's or a
+    folder's, not an archive's or a repository's, whose address isn't the
+    file's); and each part whose from names a repository, with its
+    address and commit."""
+    entries = fetchsettings.entries(project)[0] if project.get("fetch") else []
+    upstream_parts = _upstream_of(project)
+    out = []
+    for entry in kept_files:
+        if entry["role"] != "upstream":
+            continue
+        part = upstream_parts.get(entry["path"], entry.get("part"))
+        if part not in crate_parts:
+            continue
+        address = entry.get("url") if "member" not in entry else None
+        if not address:
+            found = fetchsettings.covering(entries, entry["path"])
+            address = found.url if found and found.member is None else None
+        out.append({"part": part, "path": entry["path"], "size": entry.get("size"),
+                    "held": entry.get("held") != "no", "url": address})
+    parts = project.get("parts") if isinstance(project.get("parts"), dict) else {}
+    for name, block in parts.items():
+        named = block.get("from") if isinstance(block, dict) else None
+        if isinstance(named, dict) and "address" in named and str(name) in crate_parts:
+            out.append({"part": str(name), "repository": str(named["address"]),
+                        "commit": str(named.get("commit") or "")})
+    return out
+
+
+def distributions(paths):
+    """[(target, url, format)] for each declared target whose url says
+    where its output is published, for the crate's distribution."""
+    declared = oerconfig.declared_targets(paths.config_file()) or {}
+    return [(str(name), str(block["url"]), str(block.get("format") or ""))
+            for name, block in declared.items()
+            if isinstance(block, dict) and str(block.get("url") or "").strip()]
+
+
 def _settings_or_stop(root):
     try:
         return projectarchive.settings(root)
@@ -285,14 +328,16 @@ project:
 
 def pack(root, target=None, include_restricted=False, with_upstream=False,
          environ=None, toc=None, include_all_html=False, require_record=False,
-         toc_stub=None, with_outputs=False, built_by=None, thin=None, check_thin=None):
+         toc_stub=None, with_outputs=False, built_by=None, thin=None, check_thin=None,
+         built_by_orcid=None):
     """Pack the project at root as a project archive (this module's
     description), at target or output/archives/<name>-<version>.tiproj.
     require_record: stop where the build record would be left out, not
     pack without it. toc_stub: the outline --toc read, packed as a stub of
     it (outlinestub). with_outputs: an archive with outputs, holding the
     build's outputs and reports, whose crate describes the build as a
-    Process Run Crate; built_by, the name it gives as who ran the build.
+    Process Run Crate; built_by, the name it gives as who ran the build,
+    and built_by_orcid, their ORCID iD, which it knows them by.
     thin, {path: (url, member or None[, commit])}, or a function giving it
     from the paths of what the archive records that may be listed so: a
     thin archive, each of
@@ -311,6 +356,14 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     if built_by is not None and (not str(built_by).strip() or UNSHOWN.search(str(built_by))):
         raise Stop("--built-by names a person or an organization, in words with no control "
                    "character. Nothing was packed.")
+    if built_by_orcid is not None:
+        if built_by is None:
+            raise Stop("--built-by-orcid gives the ORCID iD of the person --built-by names; "
+                       "give it with --built-by. Nothing was packed.")
+        try:
+            built_by_orcid = people.orcid(built_by_orcid)
+        except ValueError as error:
+            raise Stop(f"--built-by-orcid: {error}. Nothing was packed.")
     root = os.path.abspath(root)
     paths = projectpaths.of(root)
     if not isinstance(paths, projectpaths.Tree):
@@ -502,6 +555,7 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         archived["files"] = kept_files
         archived["digests"] = projectarchive.digests(kept_files)
         run = _run_described(root, made, held, outputs, built_by)
+        run["built by orcid"] = built_by_orcid
         notes.append(f"It holds the build's {len(outputs)} output(s) and report(s), and its "
                      "crate describes the build as a Process Run Crate.")
     described = [dict(f) for f in held]
@@ -516,6 +570,8 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
                       "role": "manifest"})
     graph = crate.build(project, described, crate_parts, day, files_only=files_only, run=run,
                         pages=page_licenses(paths, project, outputs) if with_outputs else None,
+                        upstreams=_upstreams_described(project, kept_files, crate_parts),
+                        distributions=distributions(paths),
                         status="Draft" if with_outputs and drafted(made) else "Published")
     for entity in graph["@graph"]:
         if entity.get("@id") == crate.file_id(projectarchive.NAME):

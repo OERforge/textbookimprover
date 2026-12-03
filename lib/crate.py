@@ -365,13 +365,16 @@ def _education(graph, root, education):
 
 
 def build(project, files, parts, day, files_only=False, status="Published", run=None,
-          pages=None):
+          pages=None, upstreams=None, distributions=None):
     """The crate as a dict: project, the settled project settings; files,
     the archive's manifest's files it holds (path, size, role, part);
     parts, {name: (kind, its settings' block)}; day, the release's day
     (YYYY-MM-DD); run, for an archive with outputs, what describes the
     build as a Process Run Crate (_run); pages, for one too, {path: its
-    licenses} for each page a target wrote (archives.page_licenses)."""
+    licenses} for each page a target wrote (archives.page_licenses);
+    upstreams, what each part's sources were unpacked from (_upstreams);
+    distributions, [(target, address, format)] for each target whose url
+    says where its output is published."""
     graph = _Graph()
     graph.add({"@id": NAME, "@type": "CreativeWork", "conformsTo": {"@id": CONFORMS},
                "about": {"@id": "./"}})
@@ -518,8 +521,22 @@ def build(project, files, parts, day, files_only=False, status="Published", run=
     if not files_only:
         _education(graph, root, project.get("education"))
     based = _based_on(graph, project.get("based_on"))
+    unpacked_from, addresses = _upstreams(graph, upstreams)
+    based += unpacked_from
     if based:
         root["isBasedOn"] = based
+    published = []
+    for target, address, fmt in distributions or []:
+        address = _address(address, identifiers.url)
+        if not address:
+            continue
+        download = {"@id": address, "@type": "DataDownload", "contentUrl": address,
+                    "name": f"The {_text(target)} target's output, where it's published"}
+        if DOWNLOAD_FORMATS.get(fmt):
+            download["encodingFormat"] = DOWNLOAD_FORMATS[fmt]
+        published.append(graph.add(download))
+    if published:
+        root["distribution"] = published
     root["creditText"] = credit_text(project)
     root["creativeWorkStatus"] = status
     root["hasPart"] = []
@@ -543,6 +560,8 @@ def build(project, files, parts, day, files_only=False, status="Published", run=
         one = {"@id": file_id(path), "@type": "File", "name": path.rsplit("/", 1)[-1],
                "description": ROLE_LINES.get(role, "A file of the project's."),
                "encodingFormat": media_type(path), "contentSize": str(entry["size"])}
+        if path in addresses:
+            one["contentUrl"] = addresses[path]
         part = entry.get("part")
         block = parts.get(part, (None, {}))[1] if part else {}
         if part and _text(block.get("license")) and _text(block["license"]) != project_license:
@@ -568,6 +587,55 @@ def build(project, files, parts, day, files_only=False, status="Published", run=
                 entity[key] = value[0]
     return collections.OrderedDict([("@context", CONTEXT),
                                     ("@graph", list(graph.entities.values()))])
+
+
+# The media type of a target's output, by its format, for a distribution.
+DOWNLOAD_FORMATS = {
+    "html": "text/html", "epub3": "application/epub+zip", "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "markdown": "text/markdown", "asciidoc": "text/asciidoc", "latex": "application/x-tex",
+}
+
+
+def _upstreams(graph, upstreams):
+    """What each part's sources were unpacked from, for the root's
+    isBasedOn, and {path: address} for the upstream files the archive
+    holds whose address is known. Each of upstreams is a dict: part; and
+    path, size, and held (whether the archive holds its bytes) for an
+    upstream file, with url where project.fetch gives the file's own
+    address; or repository and commit for a part whose from names a Git
+    repository. A file the archive holds is its own entity, given its
+    address as contentUrl; one it doesn't hold is described at its
+    address, and with none isn't described (the manifest records it by
+    name, size, and SHA-256)."""
+    out, addresses = [], {}
+    for given in upstreams or []:
+        part = _text(given.get("part"))
+        repository = _address(given.get("repository"), identifiers.url)
+        if repository:
+            work = {"@id": repository, "@type": "CreativeWork", "name": repository,
+                    "description": f"The Git repository the part {part}'s sources are "
+                                   "fetched from, at its commit."}
+            if _text(given.get("commit")):
+                work["version"] = _text(given["commit"])
+            out.append(graph.add(work))
+            continue
+        path = _text(given.get("path"))
+        if not path:
+            continue
+        address = _address(given.get("url"), identifiers.url)
+        if given.get("held"):
+            if address:
+                addresses[path] = address
+            out.append({"@id": file_id(path)})
+        elif address:
+            out.append(graph.add({
+                "@id": address, "@type": "CreativeWork", "name": path.rsplit("/", 1)[-1],
+                "encodingFormat": media_type(path), "contentSize": str(given.get("size") or ""),
+                "description": f"The file the part {part}'s sources were unpacked from, not "
+                               f"held in this archive; ti-archive.yaml gives its SHA-256."}))
+    return out, addresses
 
 
 def _run(graph, root, run):
@@ -640,8 +708,15 @@ def _run(graph, root, run):
     if run.get("outputs"):
         action["result"] = [{"@id": file_id(p)} for p in run["outputs"]]
     if _text(run.get("built by")):
-        action["agent"] = graph.add({"@id": "#built-by", "@type": "Person",
-                                     "name": _text(run["built by"])})
+        # Known by an ORCID iD where packing was given one, as the book's
+        # people are, so the same person named twice is one entity.
+        who = {"name": _text(run["built by"])}
+        if _text(run.get("built by orcid")):
+            who["orcid"] = run["built by orcid"]
+            action["agent"] = graph.person(who)
+        else:
+            action["agent"] = graph.add({"@id": "#built-by", "@type": "Person",
+                                         "name": who["name"]})
     root["mentions"] = graph.add(action)
     for path, claims in (run.get("accessibility") or {}).items():
         entity = graph.entities.get(file_id(path))

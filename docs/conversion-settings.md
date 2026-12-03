@@ -18,7 +18,7 @@ Which of the project's parts (project.parts) this target is built from; left emp
 
 **`url`**—`url`; default `""` (empty); *target only*
 
-Where this target's output is published, where it is, as an http or https URL (https://example.edu/econ/econ.pdf). Read and checked; for the book's records (see ROADMAP.md).
+Where this target's output is published, where it is, as an http or https URL (https://example.edu/econ/econ.pdf). A project archive's crate gives it as a distribution of the book (docs/archives.md).
 
 **`archive`**—one of `none`, `zip`, `tar.gz`; default `none`
 

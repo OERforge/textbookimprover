@@ -83,8 +83,8 @@ keys:
     stage: package
     description: >
       Where this target's output is published, where it is, as an http or
-      https URL (https://example.edu/econ/econ.pdf). Read and checked;
-      for the book's records (see ROADMAP.md).
+      https URL (https://example.edu/econ/econ.pdf). A project archive's
+      crate gives it as a distribution of the book (docs/archives.md).
 
   archive:
     type: enum

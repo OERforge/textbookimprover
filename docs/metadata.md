@@ -70,7 +70,7 @@ The table shows where each project setting is written in each book-level output.
 
 In the test book, a person's affiliation and name's parts were written only to the cartridge's vCard, except that the EPUB's `file-as` value ("family, given") is built from the name's parts. An ORCID iD and a ROR ID were written to the vCard and, as links, to [a colophon](#a-colophon); neither is written to the EPUB's package document or the PDF's XMP.
 
-**Settings not yet written to any output**: `metadata_license`, a subject's `url`, `education.audience`, `resource_type`, `typical_age`, and `time_required`, and a target's `url`. Each is read and validated, and is reserved for the book's own record ([ROADMAP.md](../ROADMAP.md)). `place`, `contact`, a funder's `award`, `isbn.paperback`, and `isbn.hardcover` are not written to any file's metadata either; they appear only on a colophon, in a book that has one.
+**Settings not yet written to any output**: `metadata_license`, a subject's `url`, `education.audience`, `resource_type`, `typical_age`, and `time_required`. Each is read and validated, and is reserved for the book's own record ([ROADMAP.md](../ROADMAP.md)). `place`, `contact`, a funder's `award`, `isbn.paperback`, and `isbn.hardcover` are not written to any file's metadata either; they appear only on a colophon, in a book that has one.
 
 ### An EPUB
 
@@ -94,7 +94,7 @@ The manifest's metadata is IEEE LOM, in the profile Common Cartridge 1.1 allows,
 
 ### A project archive's crate
 
-A project archive ([Project archives](archives.md)) describes the book in `ro-crate-metadata.json`, an RO-Crate in schema.org's terms, from the project's settings: the settings the table names, a page's own license (`licenses`) on its HTML file where the archive holds the build's outputs, but `education.context`, which schema.org has no term for, and `work_type` only as a `Book`; and the awards, the contact, the place of publication, and the license for the metadata (`metadata_license`, the license of the crate's own description), which no other output records. That page lists what goes where. A target's `url` reaches no output yet.
+A project archive ([Project archives](archives.md)) describes the book in `ro-crate-metadata.json`, an RO-Crate in schema.org's terms, from the project's settings: the settings the table names, a page's own license (`licenses`) on its HTML file where the archive holds the build's outputs, but `education.context`, which schema.org has no term for, and `work_type` only as a `Book`; and the awards, the contact, the place of publication, and the license for the metadata (`metadata_license`, the license of the crate's own description), which no other output records; and each target's `url`, as a `distribution` of the book. That page lists what goes where.
 
 ### A colophon
 

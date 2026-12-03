@@ -11,6 +11,8 @@ TextbookImprover's manifest and an RO-Crate describing it
     python3 bin/pack-project.py -d PROJECT --toc textbook.pdf
     python3 bin/pack-project.py -d PROJECT --toc-stub textbook.pdf
     python3 bin/pack-project.py -d PROJECT --with-outputs --built-by "Ann Lee"
+    python3 bin/pack-project.py -d PROJECT --with-outputs --built-by "Ann Lee" \
+        --built-by-orcid 0000-0002-1825-0097
     python3 bin/pack-project.py -d PROJECT --thin
 
 It writes output/archives/<folder>-<version>.tiproj, or the file -o
@@ -27,7 +29,7 @@ where the record would be left out, for an archive that must hold one.
 --with-outputs makes an archive with outputs: the build's outputs and
 reports too, each the file its record lists, and a crate that describes
 the build as a Process Run Crate, naming who ran it only with
---built-by. --thin makes a thin archive: each file project.fetch says
+--built-by, and knowing them by their ORCID iD with --built-by-orcid. --thin makes a thin archive: each file project.fetch says
 where to fetch from is left out and listed by its address, and fetched
 first through the fetch step's store to see that the address serves
 that very file (lib/fetching.py; --thin-unchecked skips that, for a
@@ -152,6 +154,9 @@ def main():
     parser.add_argument("--built-by", metavar="NAME", default=None,
                         help="with --with-outputs, who ran the build, which the crate names "
                              "only when given")
+    parser.add_argument("--built-by-orcid", metavar="ORCID", default=None,
+                        help="with --built-by, the person's ORCID iD (0000-0002-1825-0097 or "
+                             "its address), the crate's identifier for them")
     parser.add_argument("--include-all-html", action="store_true",
                         help="say the archive is of a build that placed pages with "
                              "--include-all-html, as its record does")
@@ -199,7 +204,7 @@ def main():
                                include_all_html=args.include_all_html,
                                require_record=args.require_record, toc_stub=args.toc_stub,
                                with_outputs=args.with_outputs, built_by=args.built_by,
-                               thin=thin, check_thin=check_thin)
+                               built_by_orcid=args.built_by_orcid, thin=thin, check_thin=check_thin)
     except (archives.Stop, projectpaths.Refused) as error:
         sys.exit(str(error))
     for warning in packed.warnings:

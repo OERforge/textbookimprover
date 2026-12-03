@@ -1056,7 +1056,7 @@ def case_outputs(work):
     run("pack-project.py", "-d", plain, "-o", os.path.join(work, "source.tiproj"),
         env=epoch_env())
     packed = run("pack-project.py", "-d", plain, "--with-outputs", "--built-by", "Ann Lee",
-                 env=epoch_env())
+                 "--built-by-orcid", "0000-0002-1825-0097", env=epoch_env())
     archive = archive_of(plain)
     top = "plain-1.2"
     names = members(archive) if archive else []
@@ -1084,6 +1084,18 @@ def case_outputs(work):
     # Refused: --built-by alone; an output changed since the build; no record.
     alone = run("pack-project.py", "-d", plain, "--built-by", "Ann Lee", "-o",
                 os.path.join(work, "alone.tiproj"), env=epoch_env())
+    no_name = run("pack-project.py", "-d", plain, "--with-outputs", "--built-by-orcid",
+                  "0000-0002-1825-0097", "-o", os.path.join(work, "no-name.tiproj"),
+                  env=epoch_env())
+    mistyped = run("pack-project.py", "-d", plain, "--with-outputs", "--built-by", "Ann Lee",
+                   "--built-by-orcid", "0000-0002-1825-0098", "-o",
+                   os.path.join(work, "mistyped.tiproj"), env=epoch_env())
+    # Known by name alone without --built-by-orcid, even where it's an
+    # author's name.
+    named = _built(os.path.join(work, "named"))
+    run("pack-project.py", "-d", named, "--with-outputs", "--built-by", "Ann Lee",
+        env=epoch_env())
+    named_graph = graph_of(archive_of(named), "named-1.2") if archive_of(named) else {}
     changed = _built(os.path.join(work, "changed"))
     with open(os.path.join(changed, "output", "html", "01-Intro.html"), "a") as fh:
         fh.write("<!-- edited -->")
@@ -1155,6 +1167,21 @@ def case_outputs(work):
          and action.get("endTime") == "2025-11-24T16:00:00+00:00"
          and graph.get((action.get("agent") or {}).get("@id"), {}).get("name") == "Ann Lee"
          and "--no-sandbox" in action.get("description", "") or fail(repr(action))),
+        ("with --built-by-orcid the agent is known by the ORCID iD, the one entity the book's "
+         "author of that iD is; without it, by a name of its own",
+         lambda: action.get("agent") == {"@id": "https://orcid.org/0000-0002-1825-0097"}
+         and {"@id": "https://orcid.org/0000-0002-1825-0097"} in listed(graph["./"].get("author"))
+         and sum(1 for e in graph.values() if e.get("name") == "Ann Lee") == 1
+         and named_graph.get("#build", {}).get("agent") == {"@id": "#built-by"}
+         or fail(repr((action.get("agent"), graph["./"].get("author"),
+                       named_graph.get("#build"))))),
+        ("--built-by-orcid without --built-by, and an iD whose check digit is wrong, are "
+         "refused, packing nothing",
+         lambda: no_name.returncode != 0 and "--built-by" in no_name.stderr
+         and mistyped.returncode != 0 and "check digit" in mistyped.stderr
+         and not os.path.exists(os.path.join(work, "no-name.tiproj"))
+         and not os.path.exists(os.path.join(work, "mistyped.tiproj"))
+         or fail(no_name.stderr + mistyped.stderr)),
         ("without --built-by the action names no agent",
          lambda: anyone_graph and "agent" not in anyone_graph.get("#build", {})
          or fail(repr(anyone_graph.get("#build")))),
@@ -1520,6 +1547,42 @@ def case_upstream(work):
     shutil.copy(os.path.join(folder, "upstream", "book.zip"),
                 os.path.join(empty, "upstream", "book.zip"))
     unbuildable = run("pack-project.py", "-d", empty, env=epoch_env())
+    # Its address, from project.fetch: the crate's isBasedOn, as a work at
+    # the address where it isn't held and as the archive's file with its
+    # contentUrl where it is.
+    zipped = os.path.join(folder, "upstream", "book.zip")
+    address = "https://example.org/books/book.zip"
+    addressed = os.path.join(work, "addressed")
+    book(addressed, UPSTREAM.replace("  parts:\n", f"""  fetch:
+    - path: upstream/book.zip
+      url: {address}
+      sha256: {digest(zipped)}
+  parts:
+"""))
+    os.makedirs(os.path.join(addressed, "upstream"))
+    shutil.copy(zipped, os.path.join(addressed, "upstream", "book.zip"))
+    unheld = run("pack-project.py", "-d", addressed, "-o", os.path.join(work, "unheld.tiproj"),
+                 env=epoch_env())
+    holding = run("pack-project.py", "-d", addressed, "--with-upstream", "-o",
+                  os.path.join(work, "holding.tiproj"), env=epoch_env())
+    graphs = {name: graph_of(os.path.join(work, name + ".tiproj"), "addressed-1.2")
+              if os.path.isfile(os.path.join(work, name + ".tiproj")) else {}
+              for name in ("unheld", "holding")}
+    verdicts = {name: validator(unzip(os.path.join(work, name + ".tiproj"),
+                                      os.path.join(work, name + "-loose"))
+                                + "/addressed-1.2/data")
+                if graphs[name] else False for name in graphs}
+    plain_graph = graph_of(path, "up-1.2") if path else {}
+    # A part fetched from a repository at a commit: the repository, at it.
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    fetched = os.path.join(work, "fetched")
+    book(fetched, PROJECT.replace("    book: {kind: book}\n", "    book: {kind: book, from: "
+                                  "{address: 'https://example.org/book.git', commit: '"
+                                  + commit + "', unpacker: jekyll}}\n"))
+    repository = run("pack-project.py", "-d", fetched, "-o", os.path.join(work, "repo.tiproj"),
+                     env=epoch_env())
+    repo_graph = graph_of(os.path.join(work, "repo.tiproj"), "fetched-1.2") \
+        if repository.returncode == 0 else {}
     return [
         ("the upstream file isn't packed, and packing says so, naming --with-upstream",
          lambda: packed.returncode == 0 and "up-1.2/data/upstream/book.zip" not in names
@@ -1537,6 +1600,29 @@ def case_upstream(work):
          and "up-1.2/data/upstream/book.zip" in members(held)),
         ("a part whose folder is empty and whose upstream file isn't packed is refused",
          lambda: unbuildable.returncode != 0 and "src/book/ is empty" in unbuildable.stderr),
+        ("with no address, the crate says nothing of an upstream file it doesn't hold",
+         lambda: "isBasedOn" not in plain_graph.get("./", {}) or fail(repr(plain_graph["./"]))),
+        ("with project.fetch's address, one it doesn't hold is in the crate's isBasedOn as a "
+         "work at the address, with its size",
+         lambda: unheld.returncode == 0
+         and graphs["unheld"]["./"].get("isBasedOn") == {"@id": address}
+         and graphs["unheld"][address]["contentSize"] == str(os.path.getsize(zipped))
+         and "upstream/book.zip" not in graphs["unheld"]
+         or fail(unheld.stdout + unheld.stderr + repr(graphs["unheld"].get("./")))),
+        ("one it holds is the archive's file in isBasedOn, given the address as its "
+         "contentUrl",
+         lambda: holding.returncode == 0
+         and graphs["holding"]["./"].get("isBasedOn") == {"@id": "upstream/book.zip"}
+         and graphs["holding"]["upstream/book.zip"].get("contentUrl") == address
+         and address not in graphs["holding"]
+         or fail(holding.stdout + holding.stderr + repr(graphs["holding"].get("./")))),
+        ("a part fetched from a repository is based on the repository, at its commit",
+         lambda: repo_graph.get("./", {}).get("isBasedOn") == {"@id": "https://example.org/book.git"}
+         and repo_graph["https://example.org/book.git"].get("version") == commit
+         or fail(repository.stdout + repository.stderr + repr(repo_graph.get("./")))),
+        ("rocrate-validator finds both crates valid RO-Crate 1.3",
+         lambda: all(v is not False for v in verdicts.values())
+         or fail("rocrate-validator found problems")),
     ]
 
 
@@ -1608,6 +1694,10 @@ def case_crate_metadata(work):
     folder = os.path.join(work, "full")
     write(os.path.join(folder, "project.yaml"), FULL)
     write(os.path.join(folder, "src", "book", "a.md"), "# A\n")
+    write(os.path.join(folder, "conversion.yaml"),
+          "targets:\n  html: {format: html, url: 'https://example.edu/econ/'}\n"
+          "  epub: {format: epub3, url: 'https://example.edu/econ/econ.epub'}\n"
+          "  pdf: {format: pdf}\n")
     packed = run("pack-project.py", "-d", folder, env=epoch_env())
     path = archive_of(folder)
     graph = graph_of(path, "full-2.0") if path else {}
@@ -1647,6 +1737,16 @@ def case_crate_metadata(work):
          and root["educationalLevel"] == "Undergraduate"
          and root["teaches"] == "Read a supply curve"
          and graph[root["about"]["@id"]]["termCode"] == "45.0601"),
+        ("each target given a url is a distribution, a DataDownload at it with its format",
+         lambda: listed(root.get("distribution")) == [{"@id": "https://example.edu/econ/"},
+                                                      {"@id": "https://example.edu/econ/econ.epub"}]
+         and graph["https://example.edu/econ/econ.epub"]["@type"] == "DataDownload"
+         and graph["https://example.edu/econ/econ.epub"]["contentUrl"]
+         == "https://example.edu/econ/econ.epub"
+         and graph["https://example.edu/econ/econ.epub"]["encodingFormat"]
+         == "application/epub+zip"
+         and graph["https://example.edu/econ/"]["encodingFormat"] == "text/html"
+         or fail(repr(root.get("distribution")))),
         ("the credit to give names the version, the author, the adapter, and the license",
          lambda: root["creditText"] == "Principles of Economics, version 2.0, by Ann Lee, "
          "adapted by Cy Diaz, licensed under CC BY-SA 4.0."),
