@@ -1323,6 +1323,95 @@ def check_activecontent():
     ]
 
 
+def check_pdf_revisions():
+    """lib/metastrip.py's earlier_revisions and the strip: a PDF saved whole
+    holds none, with a table or a stream for its cross-references and
+    linearized; each save that appended to it is one; a chain that can't
+    be followed is None. At private such a PDF is written whole, though
+    nothing else changed, so an author's name an earlier revision held is
+    gone, a row says how many, and a second strip changes nothing; at
+    report it's the row alone; a signed PDF is left whole, its row saying
+    so."""
+    import io
+    import re
+    import metastrip
+    try:
+        import pikepdf
+    except ImportError:
+        return [("earlier revisions", lambda: print("  skip  no pikepdf") or True)]
+
+    def saved(**options):
+        pdf = pikepdf.new()
+        pdf.add_blank_page()
+        pdf.docinfo["/Title"] = "Notes"
+        pdf.docinfo["/Author"] = "Secret Person"
+        if options.pop("signed", False):
+            pdf.Root["/AcroForm"] = pikepdf.Dictionary({"/Fields": [], "/SigFlags": 3})
+        held = io.BytesIO()
+        pdf.save(held, **options)
+        return held.getvalue()
+
+    def appended(base, times=1):
+        """base with an update appended as a viewer's Save appends one: a
+        new document information without the author."""
+        for _ in range(times):
+            prev = int(re.findall(rb"startxref\s+(\d+)", base)[-1])
+            size = int(re.findall(rb"/Size (\d+)", base)[-1])
+            root = re.findall(rb"/Root (\d+ 0 R)", base)[-1]
+            at = len(base)
+            body = f"{size} 0 obj\n<< /Title (Notes) >>\nendobj\n".encode()
+            base += (body + f"xref\n0 1\n0000000000 65535 f \n{size} 1\n{at:010d} 00000 n \n"
+                     f"trailer\n<< /Size {size + 1} /Root ".encode() + root
+                     + f" /Info {size} 0 R /Prev {prev} >>\nstartxref\n{at + len(body)}\n"
+                     "%%EOF\n".encode())
+        return base
+    def looped(data):
+        """data with its last section's /Prev pointing at itself."""
+        last = re.findall(rb"startxref\s+(\d+)", data)[-1]
+        return re.sub(rb"/Prev \d+ >>\nstartxref", b"/Prev " + last + b" >>\nstartxref", data)
+    table = saved(object_stream_mode=pikepdf.ObjectStreamMode.disable)
+    streams = saved(object_stream_mode=pikepdf.ObjectStreamMode.generate)
+    linear = saved(linearize=True)
+    counts = [metastrip.earlier_revisions(table), metastrip.earlier_revisions(streams),
+              metastrip.earlier_revisions(linear, True),
+              metastrip.earlier_revisions(appended(table)),
+              metastrip.earlier_revisions(appended(table, 2)),
+              metastrip.earlier_revisions(appended(streams)),
+              metastrip.earlier_revisions(appended(linear), True),
+              metastrip.earlier_revisions(table + b"startxref\n999999\n%%EOF\n"),
+              metastrip.earlier_revisions(looped(appended(table))),
+              metastrip.earlier_revisions(b"not a PDF")]
+    updated = appended(table)
+    with pikepdf.open(io.BytesIO(updated)) as opened:
+        current = {str(k): str(v) for k, v in opened.docinfo.items()}
+    private, private_rows = metastrip.strip_pdf_bytes(updated, "private", [])
+    again = metastrip.strip_pdf_bytes(private, "private", [])
+    report, report_rows = metastrip.strip_pdf_bytes(updated, "report", [])
+    plain = metastrip.strip_pdf_bytes(table, "private", [])
+    signed = appended(saved(signed=True, object_stream_mode=pikepdf.ObjectStreamMode.disable))
+    signed_after, signed_rows = metastrip.strip_pdf_bytes(signed, "private", [])
+    return [
+        ("none in a PDF saved whole, by table, by stream, or linearized; one for each "
+         "appended save, over a table, a stream, or a linearized file; None where the chain "
+         "can't be followed, or leads back to itself",
+         lambda: counts == [0, 0, 0, 1, 2, 1, 1, None, None, None] or fail(repr(counts))),
+        ("at private, a PDF whose latest revision names no author is written whole, the "
+         "earlier revision's author gone and a row saying so; stripped again, nothing",
+         lambda: current == {"/Title": "Notes"} and b"Secret Person" in updated
+         and b"Secret Person" not in private
+         and private_rows == [("", ["1 earlier revision (saved by appending to it)"])]
+         and metastrip.earlier_revisions(private) == 0
+         and again == (private, []) or fail(repr((private_rows, again[1])))),
+        ("at report, the row alone and the bytes as they were; a PDF with none, as it was",
+         lambda: report == updated and report_rows == private_rows
+         and plain[0] == table or fail(repr((report_rows, plain[1])))),
+        ("a signed PDF left whole, its row naming its earlier revision",
+         lambda: signed_after == signed and len(signed_rows) == 1
+         and signed_rows[0][1][0].startswith("signed; left as it is; it holds 1 earlier "
+                                             "revision") or fail(repr(signed_rows))),
+    ]
+
+
 def check_metastrip():
     """lib/metastrip.py, what a picture's file says of its people taken out:
     a JPEG's EXIF filtered to the keep list (the orientation, resolution,
@@ -19454,6 +19543,7 @@ GROUPS = [
     ("a book's release: its date, copyright, type of work, and period", check_release),
     ("lib/licenses.py, a license page by page", check_page_licenses),
     ("lib/metastrip.py, a picture's metadata taken out", check_metastrip),
+    ("lib/metastrip.py, a PDF's earlier revisions", check_pdf_revisions),
     ("lib/zonemarks.py, Windows' marks of a download read", check_zonemarks),
     ("lib/sourcestrip.py, a part's own files stripped", check_sourcestrip),
     ("lib/activecontent.py, what a file can do besides be read", check_activecontent),

@@ -1141,10 +1141,62 @@ def _pdf_left(pdf):
     return None
 
 
+# A PDF's last cross-reference section, and each one's link to the one
+# before it (/Prev), read from the file's own bytes: how many sections a
+# file has, and so how many times it was saved by appending to it.
+_STARTXREF = re.compile(rb"startxref\s+(\d+)\s+%%EOF")
+_PREV = re.compile(rb"/Prev\s+(\d+)")
+_SECTION_STARTS = re.compile(rb"\s*(?:xref\b|\d+\s+\d+\s+obj\b)")
+MOST_SECTIONS = 1000
+
+
+def earlier_revisions(data, linearized=False):
+    """How many earlier revisions a PDF's bytes hold: the PDFs it was
+    before each incremental update (a save that appends its changes, as
+    a viewer's Save and a form or a signature do), which the file still
+    holds and a reader can recover, whatever was removed from the latest.
+    Counted by following the cross-reference sections from the last
+    startxref back through each section's /Prev, less one for the latest,
+    and less one more for a linearized file, whose first page has a
+    section of its own. None where the chain can't be followed (a file
+    whose offsets are wrong, which a viewer repairs); 0 for a file saved
+    whole."""
+    tail = data[-2048:]
+    found = list(_STARTXREF.finditer(tail))
+    if not found:
+        return None
+    offset, seen = int(found[-1].group(1)), set()
+    while offset is not None:
+        if offset in seen or offset >= len(data) or len(seen) >= MOST_SECTIONS:
+            return None
+        seen.add(offset)
+        chunk = data[offset:offset + 65536]
+        if not _SECTION_STARTS.match(chunk):
+            return None
+        # The section's trailer, or its stream's dictionary: up to the
+        # stream's data or the next startxref, never into the stream.
+        ends = [i for i in (chunk.find(b"stream"), chunk.find(b"startxref")) if i >= 0]
+        head = chunk[:min(ends)] if ends else chunk
+        if chunk.lstrip().startswith(b"xref"):
+            at = head.find(b"trailer")
+            head = head[at:] if at >= 0 else b""
+        prev = _PREV.search(head)
+        offset = int(prev.group(1)) if prev else None
+    earlier = len(seen) - 1 - (1 if linearized and len(seen) > 1 else 0)
+    return max(earlier, 0)
+
+
+def _revisions_said(count):
+    return f"{count} earlier revision{'s' if count != 1 else ''} (saved by appending to it)"
+
+
 def strip_pdf_bytes(data, level, keep, own=False):
     """A PDF's bytes stripped (strip_pdf_document), and [(where in it,
     what went)]; at report the bytes are data. Without pikepdf, or for a
-    PDF that's encrypted or signed, data and one row saying why."""
+    PDF that's encrypted or signed, data and one row saying why. A PDF
+    holding earlier revisions (earlier_revisions) is written whole at
+    private and bare, which leaves them out, even where nothing else
+    changed, and a row says how many; at report the row is all."""
     import io
     try:
         import pikepdf
@@ -1152,11 +1204,18 @@ def strip_pdf_bytes(data, level, keep, own=False):
         return data, [("", ["not read (pikepdf isn't installed); left as it is"])]
     working = "private" if level == "report" else level
     with pikepdf.open(io.BytesIO(data)) as pdf:
+        earlier = earlier_revisions(data, pdf.is_linearized)
         left = _pdf_left(pdf)
         if left:
+            if earlier:
+                # A signature covers the bytes signed, and a later one is
+                # itself a revision: the file stays whole, and is said.
+                left += f"; it holds {_revisions_said(earlier)}, which a rewrite would drop"
             return data, [("", [left])]
         rows, changed = strip_pdf_document(pdf, working, keep, own)
-        if level == "report" or not changed:
+        if earlier:
+            rows.append(("", [_revisions_said(earlier)]))
+        if level == "report" or not (changed or earlier):
             return data, rows
         out = io.BytesIO()
         pdf.save(out, deterministic_id=True)
