@@ -858,20 +858,20 @@ def credits_changed(theirs, mine):
 
 def write_changes(root, changes):
     """output/reports/archive-changes.csv: each file added, changed, or
-    removed since the manifest, a row each, or no file where none is."""
+    removed since the manifest, a row each, or no file where none is.
+    Written before the sandbox, so through no link (projectpaths.open_below,
+    which raises Refused naming one), and an old one removed only where
+    neither it nor its folder is a link."""
     import sidecars
     folder = os.path.join(projectpaths.of(root).run_output(), "reports")
     path = os.path.join(folder, CHANGES)
     if not any(changes):
-        if os.path.isfile(path) and not os.path.islink(path):
+        if not os.path.islink(folder) and os.path.isfile(path) and not os.path.islink(path):
             os.remove(path)
         return None
     os.makedirs(folder, exist_ok=True)
-    if os.path.lexists(path):
-        os.remove(path)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-                 0o644)
-    with os.fdopen(fd, "w", encoding="utf-8-sig", newline="") as fh:
+    with projectpaths.open_below(projectpaths.of(root).top(), path, encoding="utf-8-sig",
+                                 newline="") as fh:
         writer = sidecars.csv_writer(fh, lineterminator="\n")
         writer.writerow(["path", "change"])
         for label, names in zip(("added", "changed", "removed"), changes):

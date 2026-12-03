@@ -3563,6 +3563,57 @@ def check_tiversion():
     ]
 
 
+def check_changes_report():
+    """projectarchive.write_changes, which a run calls before its sandbox:
+    archive-changes.csv written through no link, a link where the file
+    goes or where its folder is (one leading into the project's own
+    sources, which the run's earlier checks let by) refused, naming it,
+    and nothing written or removed through it."""
+    import projectarchive
+    from projectpaths import Refused
+    work = scratch("changes-report-")
+    top = os.path.join(work, "book")
+    os.makedirs(os.path.join(top, "src", "book"))
+    with open(os.path.join(top, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: T\n")
+    own = os.path.join(top, "src", "book", projectarchive.CHANGES)
+    with open(own, "w", encoding="utf-8") as fh:
+        fh.write("the book's own\n")
+    changes = (["src/book/a.md"], [], [])
+    written = projectarchive.write_changes(top, changes)
+    with open(written, encoding="utf-8-sig") as fh:
+        plain = fh.read()
+    # The file itself a link into the sources.
+    os.remove(written)
+    os.symlink(own, written)
+    try:
+        projectarchive.write_changes(top, changes)
+        file_link = None
+    except Refused as error:
+        file_link = str(error)
+    os.remove(written)
+    # The folder a link into the sources.
+    os.rmdir(os.path.dirname(written))
+    os.symlink(os.path.join(top, "src", "book"), os.path.dirname(written))
+    try:
+        projectarchive.write_changes(top, changes)
+        folder_link = None
+    except Refused as error:
+        folder_link = str(error)
+    projectarchive.write_changes(top, ([], [], []))
+    with open(own, encoding="utf-8") as fh:
+        kept = fh.read()
+    return [
+        ("written as the rows of each change",
+         lambda: plain == "path,change\nsrc/book/a.md,added\n" or fail(repr(plain))),
+        ("a link where the file goes, or where its folder is, is refused, naming it, and "
+         "the file it leads to neither written nor removed",
+         lambda: file_link and "is a link" in file_link and folder_link
+         and "is a link" in folder_link and kept == "the book's own\n"
+         or fail(repr((file_link, folder_link, kept)))),
+    ]
+
+
 def check_projectarchive():
     """lib/projectarchive.py: a digest the SHA-256 of a BagIt manifest's
     lines, sorted by their paths' bytes, % CR and LF encoded; a text
@@ -19976,6 +20027,8 @@ GROUPS = [
     ("lib/limits.py, what each program a run starts may use", check_limits),
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
     ("lib/outputcheck.py, the Nu HTML checker's findings in a fixed order", check_vnu_order),
+    ("lib/projectarchive.py, the changes' report written through no link",
+     check_changes_report),
     ("lib/projectarchive.py, a project's manifest and the identity check",
      check_projectarchive),
     ("lib/compareprojects.py, what differs between two versions of a project",
