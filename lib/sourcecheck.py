@@ -48,9 +48,10 @@ EXTERNAL = ("http://", "https://", "mailto:", "tel:", "#", "//")
 
 
 def read(path, kind):
-    """Pandoc's JSON of a source, with no filter."""
+    """Pandoc's JSON of a source, with no filter, read under Pandoc's
+    --sandbox, so that the reader opens no file but the source itself."""
     reader = "docx" if kind == "source-docx" else "markdown"
-    result = subprocess.run([*pandocrun.PANDOC, "-f", reader, "-t", "json",
+    result = subprocess.run([*pandocrun.PANDOC, "-f", reader, "-t", "json", "--sandbox",
                              projectpaths.argument(path)], capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip()[:300])
