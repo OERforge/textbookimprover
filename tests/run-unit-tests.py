@@ -4432,6 +4432,60 @@ def check_import_files_apart():
     ]
 
 
+def check_import_formulas():
+    """lib/importpages.py's hold on an imported page's formulas, which a
+    PDF's LaTeX runs at the importer's build: each form that slipped past
+    a list of what reads a file (TeX's ^^ notation, ^^5c a backslash among
+    it, LuaTeX's \\begincsname
+    and \\lastnamedcs, its image and Lua primitives, an environment that
+    runs a command, \\@@input) refused, by an allow-list of what math uses;
+    the math books hold (fractions, roots, matrices, operators, text, a
+    label, colors, accents, control symbols) taken; and raw LaTeX kept with
+    --keep-raw-latex still refused where it holds ^^ or a Lua primitive."""
+    import importpages
+    hostile = [r"\inp^^75t{tiprobe}", r"x^^5cinput{tiprobe}", r"\begincsname input\endcsname{tiproba}",
+               r"\ifcsname input\endcsname\lastnamedcs{tiprobc}\fi",
+               r"\saveimageresource{tiprobi.png}\useimageresource\lastsavedimageresourceindex",
+               r'\latelua{local f=io.open("ti-latelua-probe.txt","w") f:write("success")}',
+               r'\latelua{lfs.link("ti-probe-target","ti-probe-link",true)}',
+               r"\begin{input}{tiprobe}\end{input}", r"\makeatletter\@@input{tiprobe}",
+               r"\inpüt{tiprobe}"]
+    plain = [r"\frac{a}{b} + \sqrt[3]{x^2} - \alpha\beta \text{ if } x \in \mathbb{R}",
+             r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+             r"\begin{aligned} y &= mx + b \\ &= 2 \end{aligned}",
+             r"\left( \sum_{i=1}^{n} i \right) \, \operatorname{sin} \theta \quad "
+             r"\lim_{x \to 0} \int_0^\infty e^{-x}\,dx",
+             r"\textbf{a} \mbox{b} \label{eq:1} \tag{1} \color{red}{x} \boxed{y} "
+             r"\hat{a} \vec{b} \overline{c} \mathrm{d}x \{ \} \% \$ \# \ \cdots",
+             r"\begin{cases} 1 & x > 0 \\ 0 & \text{otherwise} \end{cases}"]
+    refused = [importpages.formula_problem(t) for t in hostile]
+    taken = [importpages.formula_problem(t) for t in plain]
+
+    def page(*inlines):
+        return {"blocks": [{"t": "Para", "c": list(inlines)}], "meta": {}}
+
+    def math(tex):
+        return {"t": "Math", "c": [{"t": "InlineMath"}, tex]}
+    in_page = importpages.page_problems(page(math(hostile[0])))
+    in_meta = importpages.page_problems(
+        {"blocks": [], "meta": {"title": {"t": "MetaInlines", "c": [math(hostile[5])]}}})
+    kept_raw = [importpages.page_problems(
+        page({"t": "RawInline", "c": ["latex", tex]}), keep_latex=True)
+        for tex in (r"\inp^^75t{x}", r"\latelua{x}", r"\newpage")]
+    return [
+        ("each form that passed a list of what reads a file refused, an allow-list of math",
+         lambda: all(refused) or fail(repr(list(zip(hostile, refused))))),
+        ("the math books hold taken",
+         lambda: not any(taken) or fail(repr(list(zip(plain, taken))))),
+        ("a page's formula, and one in its front matter, refuse the page",
+         lambda: any("a formula of it can't come in" in f for f in in_page)
+         and any("a formula of it" in f for f in in_meta) or fail(repr((in_page, in_meta)))),
+        ("raw LaTeX kept with --keep-raw-latex refused for ^^ or a Lua primitive, a plain "
+         "block kept",
+         lambda: kept_raw[0] and kept_raw[1] and not kept_raw[2] or fail(repr(kept_raw))),
+    ]
+
+
 def check_import_pages():
     """lib/importpages.py, chosen pages of another book taken into a
     part: the prefix, the pages names choose, a page's references
@@ -20192,6 +20246,7 @@ GROUPS = [
     ("lib/importpages.py, the files copied with a page checked apart", check_import_files_apart),
     ("lib/importpages.py, chosen pages of another book taken into a part",
      check_import_pages),
+    ("lib/importpages.py, an imported page's formulas held to math", check_import_formulas),
     ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",
      check_fetch_settings),
     ("convert.py given an archive: its path first, and the options that extract it",

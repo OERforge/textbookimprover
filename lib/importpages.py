@@ -132,7 +132,26 @@ LATEX_READS = re.compile(r"\\(?:input|include|includegraphics|includepdf|include
                          r"usepackage|RequirePackage|documentclass|LoadClass|openin|read|"
                          r"readline|directlua|luaexec|luadirect|csname|catcode|scantokens|"
                          r"everyeof|immediate|write|openout|special|pdffiledump|pdfobj|"
-                         r"filedump|pdfextension|pdfvariable)\b")
+                         r"filedump|pdfextension|pdfvariable|latelua|lateluafunction|"
+                         r"luafunction|luafunctioncall|luabytecode|luabytecodecall|"
+                         r"saveimageresource|useimageresource|begincsname|lastnamedcs|"
+                         r"ifcsname)\b")
+# TeX's notation for a character by its code (^^75 is u), which can spell
+# a command no list sees; a formula has no use for two carets in a row.
+CARETS = "^^"
+# A control sequence as TeX reads it: a backslash and the letters after it
+# (LuaTeX's letters are Unicode's), or one character that isn't a letter.
+CONTROL = re.compile(r"\\([^\W\d_]+|.)", re.S)
+# \begin{name} runs \name, so an environment is held to texmath's.
+ENVIRONMENT = re.compile(r"\\(?:begin|end)\s*\{([^{}]*)\}")
+MATH_ENVIRONMENTS = frozenset(
+    name + star for name in ("array", "eqnarray", "align", "aligned", "alignat", "alignedat",
+                             "flalign", "flaligned", "cases", "matrix", "smallmatrix",
+                             "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "split",
+                             "multline", "multlined", "gather", "gathered", "equation",
+                             "subarray")
+    for star in ("", "*"))
+_MATH_COMMANDS = []
 # Front matter that names a file a run or Pandoc reads.
 FILE_KEYS = ("bibliography", "csl", "css", "cover-image", "epub-cover-image",
              "include-in-header", "include-before-body", "include-after-body",
@@ -560,26 +579,63 @@ def raw_latex_blocks(doc):
     return found
 
 
+def math_commands():
+    """The control sequences a formula may hold, from
+    lib/math-commands.txt (texmath's), read once."""
+    if not _MATH_COMMANDS:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "math-commands.txt")
+        with open(path, encoding="utf-8") as fh:
+            _MATH_COMMANDS.append(frozenset(
+                line.rstrip("\n") for line in fh
+                if line.rstrip("\n") and not line.startswith("# ")) | {" "})
+    return _MATH_COMMANDS[0]
+
+
+def formula_problem(tex):
+    """Why a formula's TeX can't come in, or None: TeX's ^^ notation, a
+    control sequence texmath doesn't know (math_commands), or an
+    environment it doesn't. Held to what math uses, not to a list of what
+    reads a file or runs code, since TeX can name a command in more ways
+    than any such list holds."""
+    tex = str(tex)
+    if CARETS in tex:
+        return "it writes a character as ^^ and its code, which can spell any command"
+    allowed = math_commands()
+    unknown = sorted({m.group(1) for m in CONTROL.finditer(tex)} - allowed)
+    if unknown:
+        return ("it holds " + ", ".join("\\" + projectpaths.shown(n) for n in unknown[:3])
+                + ", outside math as texmath reads it")
+    strange = sorted({m.group(1).strip() for m in ENVIRONMENT.finditer(tex)}
+                     - MATH_ENVIRONMENTS)
+    if strange:
+        return ("it begins an environment, " + projectpaths.shown(strange[0])
+                + ", that isn't one of math's")
+    return None
+
+
 def page_problems(doc, keep_latex=False):
     """What in a page's JSON the import refuses: raw LaTeX, which a PDF's
     build runs and which may read the importer's own files, unless
-    keep_latex (--keep-raw-latex), and even then raw LaTeX or a formula
-    that holds a command LATEX_READS names; front matter that names a
+    keep_latex (--keep-raw-latex), and even then raw LaTeX that holds a
+    command LATEX_READS names or TeX's ^^ notation; a formula holding
+    anything but math (formula_problem); front matter that names a
     file."""
     found = []
     blocks = raw_latex_blocks(doc)
     if blocks and not keep_latex:
         found.append(f"it holds raw LaTeX ({len(blocks)}), which a PDF's build runs and which "
                      "can read your own files; --keep-raw-latex keeps it, each reported")
-    if any(LATEX_READS.search(b) for b in blocks):
+    if any(LATEX_READS.search(b) or CARETS in b for b in blocks):
         found.append("its raw LaTeX reads a file or builds a command, which the import "
                      "doesn't take")
 
     def walk(node):
         if isinstance(node, dict):
-            if node.get("t") == "Math" and LATEX_READS.search(str(node["c"][1])):
-                found.append("a formula of it reads a file or builds a command, which a PDF's "
-                             "LaTeX would run")
+            if node.get("t") == "Math":
+                why = formula_problem(node["c"][1])
+                if why:
+                    found.append(f"a formula of it can't come in: {why}; a PDF's LaTeX would "
+                                 "run it")
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
