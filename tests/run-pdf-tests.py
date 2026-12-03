@@ -266,6 +266,13 @@ And code in a footnote, which LaTeX reads as the footnote's text.[^code]
     q   = 10
     ```
 
+    And holding the line that would end the file LaTeX writes it to:
+
+    ```
+    \end{filecontents*}
+    \typeout{TI footnote code ran}
+    ```
+
 #### Deep
 
 ##### Run-in one
@@ -9160,16 +9167,20 @@ def checks(work, built):
     # (latexbuild.CODE_SPACES).
     items.append(("a highlighted code block's spaces are characters, its "
                   "indentation kept",
-                  lambda: pdftext.code_lines(pdf_path)[-5:-3]
+                  lambda: pdftext.code_lines(pdf_path)[-7:-5]
                   == ["def demand(p):", "    return 12 - 2 * p > 0"]))
     # LaTeX's tagged footnote takes its text as an argument, where a code
     # block's verbatim can't be read; footnote-code.lua writes each to a
-    # file of its own, read where it stood.
+    # file of its own, read where it stood. A line that would end that file
+    # (filecontents*) had the code's next lines read as the preamble's
+    # LaTeX; such a block is highlighted, escaped, its lines code.
     items.append(("a code block in a footnote is set in its note, highlighted or not, "
-                  "its lines and spaces kept",
-                  lambda: pdftext.code_lines(pdf_path)[-3:]
-                  == ["def supply(p):", "    return 2 * p  # 100%", "q   = 10"]
-                  and len(inside(tree, "/footnote", "/codeline")) == 3))
+                  "its lines and spaces kept, one holding the line that would end its file "
+                  "too",
+                  lambda: pdftext.code_lines(pdf_path)[-5:]
+                  == ["def supply(p):", "    return 2 * p  # 100%", "q   = 10",
+                      "\\end{filecontents*}", "\\typeout{TI footnote code ran}"]
+                  and len(inside(tree, "/footnote", "/codeline")) == 5))
     # In the theme every writer is given (lib/highlighting.py), whose
     # colors clear 4.5:1 where pygments' didn't: a number in the text's
     # code, a comment in a footnote's.

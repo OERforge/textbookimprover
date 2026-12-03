@@ -10814,6 +10814,77 @@ WITH_TEXT = ('<table><tr><td><ul><li><img src="x.png" alt="An eye"></li>'
              '<li>A caption-like sentence.</li></ul></td></tr></table>')
 
 
+def check_footnote_code_end():
+    """A code block in a footnote is written to a file from the preamble in
+    LaTeX's filecontents*, which ends at the first line that holds its end
+    anywhere in it, U+FEFF inside it ignored, and reads every line after as
+    LaTeX: a line of the code that held it had the rest of the code read
+    as the preamble's LaTeX (footnote-code.lua). Each such block is
+    highlighted, its text escaped, so each file ends at its own last line;
+    and with highlighting off, the filter stops."""
+    import highlighting
+    backslash, ignored = chr(92), chr(0xFEFF)
+    end = backslash + "end{filecontents*}"
+    blocks = (("plain", "", ["x = 1"]),
+              ("marked", "", [end, backslash + "typeout{AFTERMARKED}"]),
+              ("hidden", "", [backslash + "end{filecontents" + ignored + "*}",
+                              backslash + "typeout{AFTERHIDDEN}"]),
+              ("unknown", "{.nosuchlanguage}", [end, backslash + "typeout{AFTERUNKNOWN}"]),
+              ("python", "{.python}", [end, backslash + "typeout{AFTERPYTHON}"]))
+
+    def page(chosen):
+        text = " ".join(f"A {name} note.[^{name}]" for name, _, _ in chosen) + "\n\n"
+        for name, attributes, lines in chosen:
+            text += (f"[^{name}]: Code.\n\n    ```{attributes}\n"
+                     + "".join(f"    {line}\n" for line in lines) + "    ```\n\n")
+        return text
+
+    def latex(chosen, highlight):
+        return subprocess.run(["pandoc", "-f", "markdown", "-t", "latex", "-s", "--lua-filter",
+                               os.path.join(ROOT, "bin", "footnote-code.lua")] + highlight,
+                              input=page(chosen), capture_output=True, text=True)
+    written = latex(blocks, highlighting.ARGS)
+    lines = written.stdout.split("\n")
+    files = {}
+    for at, line in enumerate(lines):
+        opened = re.fullmatch(re.escape(backslash + "begin{filecontents*}[overwrite]{")
+                              + r"(oer-code-\d+\.tex)\}", line)
+        if opened:
+            body, last = [], None
+            for last in lines[at + 1:]:
+                if end in last.replace(ignored, ""):
+                    break
+                body.append(last)
+            files[opened.group(1)] = ("\n".join(body), last)
+
+    def holding(word):
+        return [body for body, _ in files.values() if word in body]
+    off = latex(blocks[1:2], ["--syntax-highlighting=none"])
+    plain_off = latex(blocks[:1], ["--syntax-highlighting=none"])
+    return [
+        ("each code block in a footnote is written to a file of its own",
+         lambda: written.returncode == 0 and len(files) == len(blocks)),
+        ("each file ends at its own last line, the one the filter writes",
+         lambda: all(last == end for _, last in files.values())),
+        ("a block holding the line LaTeX would end its file at is in its file whole, "
+         "escaped: plainly, with U+FEFF in it, in a language the highlighter doesn't know, "
+         "and in one it does",
+         lambda: all(len(holding(word)) == 1 and "Highlighting" in holding(word)[0]
+                     and backslash + "typeout" not in holding(word)[0]
+                     for word in ("AFTERMARKED", "AFTERHIDDEN", "AFTERUNKNOWN",
+                                  "AFTERPYTHON"))),
+        ("a block without it is LaTeX's own verbatim, as before",
+         lambda: len(holding("x = 1")) == 1
+         and backslash + "begin{verbatim}" in holding("x = 1")[0]),
+        ("with highlighting off, the filter stops on a block holding it, saying why",
+         lambda: off.returncode != 0
+         and "would end the file LaTeX writes it to" in off.stderr),
+        ("and writes a block without it",
+         lambda: plain_off.returncode == 0
+         and backslash + "begin{verbatim}" in plain_off.stdout),
+    ]
+
+
 def check_layout_tables():
     """A one-cell table holding only an image is a figure, whatever the
     export wrapped the image in."""
@@ -20626,6 +20697,7 @@ GROUPS = [
     ("the latex target's master and the files it includes", check_latex_split),
     ("the installation page's TeX packages", check_tex_packages),
     ("drawings without the preview package", check_drawings_without_preview),
+    ("a code block in a footnote, kept in its file", check_footnote_code_end),
     ("layout tables", check_layout_tables),
     ("a group's own header rows", check_group_heads),
     ("unique ids", check_unique_ids),
