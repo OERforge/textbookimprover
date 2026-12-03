@@ -979,6 +979,7 @@ def strip_zip(path, level, keep, own_dates=False):
     again only where something changed. own_dates: the Office file's
     dates are the run's own, a writer's, not an editor's, and kept."""
     import zipfile
+    import bags
     rows, changed = [], {}
     office = path.lower().endswith(OFFICE_EXTENSIONS)
     odf = path.lower().endswith(ODF_EXTENSIONS)
@@ -997,7 +998,7 @@ def strip_zip(path, level, keep, own_dates=False):
                 rows.append((info.filename, [f"not read (larger than {ZIP_MEMBER_MOST >> 30} "
                                              "GB); left as it is"]))
                 continue
-            data = archive.read(info)
+            data = bags.read_member(archive, info)
             if pdf:
                 try:
                     new, found = strip_pdf_bytes(data, level, keep)

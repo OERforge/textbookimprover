@@ -99,6 +99,7 @@ def picture_changes(before, after, name):
     if not name.lower().endswith(metastrip.ZIP_EXTENSIONS):
         return changes
     import io
+    import bags
     try:
         with zipfile.ZipFile(io.BytesIO(before)) as old, \
                 zipfile.ZipFile(io.BytesIO(after)) as new:
@@ -106,7 +107,7 @@ def picture_changes(before, after, name):
             for info in old.infolist():
                 if info.filename in names \
                         and info.filename.lower().endswith(metastrip.PICTURE_EXTENSIONS):
-                    a, b = old.read(info), new.read(info.filename)
+                    a, b = bags.read_member(old, info), bags.read_member(new, info.filename)
                     if a != b:
                         changes[sha256(data=a)] = sha256(data=b)
     except (zipfile.BadZipFile, OSError, ValueError, EOFError, NotImplementedError):

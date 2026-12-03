@@ -370,6 +370,24 @@ def _write_member(into, path, source, size):
         raise Refused(f"{_shown(path)} holds less than its archive says; nothing was unpacked")
 
 
+def read_member(archive, info):
+    """A member of a zip TextbookImprover didn't write, read whole but
+    never decompressed past the size the zip declares for it. ZipFile.read
+    decompresses a member in one call, up to 2 GB, and only then holds the
+    result to that size, so a member declaring little could cost far more
+    memory than its zip says; read with a count, a member's stream
+    decompresses no more than it's asked for. Raises zipfile.BadZipFile
+    where the member holds more (its CRC, then its length, says so). The
+    declared size itself is each reader's to bound."""
+    if not isinstance(info, zipfile.ZipInfo):
+        info = archive.getinfo(info)
+    with archive.open(info) as fh:
+        data = fh.read(info.file_size + 1)
+        if len(data) > info.file_size or fh.read(1):
+            raise zipfile.BadZipFile(f"{_shown(info.filename)} holds more than its zip says")
+    return data
+
+
 def _unpack_zip(path, into, label):
     with zipfile.ZipFile(path) as archive:
         seen = _Members(label)

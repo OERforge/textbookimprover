@@ -1598,6 +1598,102 @@ def check_strip_bounds():
     ]
 
 
+def check_zip_member_bounded():
+    """bags.read_member, a zip's member read whole but never decompressed
+    past the size the zip declares: a member of 16 MB of zeros declaring
+    1,000 bytes refused, the memory it took near what it declares, where
+    ZipFile.read takes the 16 MB; a member that declares truly, deflated
+    or stored, read as ZipFile.read reads it; and each reader of a zip
+    someone else made that read members whole (the strip's, its
+    comparison of copies, the import's Word rewriting, docxrepair's three,
+    a WACZ's list of pages) refusing that member in as little memory."""
+    import struct
+    import tracemalloc
+    import zipfile
+    import bags
+    import docxrepair
+    import importpages
+    import metastrip
+    import sitesource
+    import sourcestrip
+    work = scratch("zip-member-")
+    zeros = bytes(16 << 20)
+
+    def lying(path, members, liar):
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, data in members:
+                zf.writestr(name, data)
+        raw = bytearray(open(path, "rb").read())
+        with zipfile.ZipFile(path) as zf:
+            offset = zf.getinfo(liar).header_offset
+        struct.pack_into("<I", raw, offset + 22, 1000)
+        at = raw.find(b"PK\x01\x02")
+        while at >= 0:
+            length = struct.unpack_from("<H", raw, at + 28)[0]
+            if bytes(raw[at + 46:at + 46 + length]) == liar.encode():
+                struct.pack_into("<I", raw, at + 24, 1000)
+            at = raw.find(b"PK\x01\x02", at + 4)
+        with open(path, "wb") as fh:
+            fh.write(raw)
+        return path
+
+    def peak(call):
+        tracemalloc.start()
+        try:
+            call()
+            raised = None
+        except zipfile.BadZipFile as exc:
+            raised = exc
+        top = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        return top, raised
+    picture = lying(os.path.join(work, "a.zip"), [("a.png", zeros)], "a.png")
+    with zipfile.ZipFile(picture) as zf:
+        bounded = peak(lambda: bags.read_member(zf, "a.png"))
+        whole = peak(lambda: zf.read("a.png"))
+    document = b"<w:document><w:body/></w:document>"
+    rels = (b'<Relationships><Relationship Id="r1" Type="x/hyperlink" Target="http://x" '
+            b'TargetMode="External"/></Relationships>')
+    honest = os.path.join(work, "honest.zip")
+    with zipfile.ZipFile(honest, "w") as zf:
+        zf.writestr("d.xml", document, zipfile.ZIP_DEFLATED)
+        zf.writestr("s.xml", document, zipfile.ZIP_STORED)
+    with zipfile.ZipFile(honest) as zf:
+        same = [bags.read_member(zf, n) == zf.read(n) for n in ("d.xml", "s.xml")] \
+            + [bags.read_member(zf, zf.getinfo("d.xml")) == document]
+    word = lambda liar: lying(  # noqa: E731
+        os.path.join(work, liar.replace("/", "-") + ".docx"),
+        [("word/document.xml", document if liar != "word/document.xml" else zeros),
+         ("word/_rels/document.xml.rels", rels if "rels" not in liar else zeros)], liar)
+    by_document, by_rels = word("word/document.xml"), word("word/_rels/document.xml.rels")
+    wacz = lying(os.path.join(work, "a.wacz"), [("pages/pages.jsonl", zeros)],
+                 "pages/pages.jsonl")
+    stripped = os.path.join(work, "strip.docx")
+    shutil.copyfile(picture, stripped)
+    readers = {
+        "metastrip.strip_zip": lambda: metastrip.strip_zip(stripped, "private", ()),
+        "sourcestrip.picture_changes": lambda: sourcestrip.picture_changes(
+            open(picture, "rb").read(), open(picture, "rb").read(), "a.docx"),
+        "importpages.rewrite_docx": lambda: importpages.rewrite_docx(
+            open(by_rels, "rb").read(), lambda value, link: None),
+        "docxrepair.screentips": lambda: docxrepair.screentips(by_document),
+        "docxrepair.decorative_media": lambda: docxrepair.decorative_media(by_document),
+        "docxrepair.linked_pictures": lambda: docxrepair.linked_pictures(by_rels),
+        "sitesource._recorded_pages": lambda: sitesource._recorded_pages(wacz),
+    }
+    measured = {name: peak(call)[0] for name, call in readers.items()}
+    return [
+        ("a member declaring 1,000 bytes of its 16 MB refused, the memory it took near "
+         "that, where ZipFile.read takes the 16 MB",
+         lambda: bounded[1] is not None and bounded[0] < 2 << 20 and whole[0] > 16 << 20
+         or fail(repr((bounded, whole)))),
+        ("a member that declares truly, deflated or stored, read as ZipFile.read reads it",
+         lambda: all(same) or fail(repr(same))),
+        ("each reader of a zip someone else made refusing that member in as little memory",
+         lambda: all(top < 2 << 20 for top in measured.values()) or fail(repr(measured))),
+    ]
+
+
 def check_strip_utility():
     """util/strip-metadata.py: what --level report would take out, nothing
     written; stripped copies with -o, of the files the strip reads alone,
@@ -20595,6 +20691,8 @@ GROUPS = [
     ("util/strip-metadata.py, files stripped outside a project", check_strip_utility),
     ("the strip's bounds: a zip's members, a copy read back, the utility's limits",
      check_strip_bounds),
+    ("bags.read_member: a zip's member never decompressed past what it declares",
+     check_zip_member_bounded),
     ("lib/zonemarks.py, Windows' marks of a download read", check_zonemarks),
     ("lib/sourcestrip.py, a part's own files stripped", check_sourcestrip),
     ("lib/sourcestrip.py, a strip's work folder held to its own, no link followed",

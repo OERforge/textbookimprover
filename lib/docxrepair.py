@@ -47,6 +47,8 @@ import html
 import re
 import zipfile
 
+import bags
+
 # A run of bookmark starts and ends standing directly before a paragraph.
 BEFORE_PARAGRAPH = re.compile(
     r"((?:<w:bookmarkStart\b[^>]*/>\s*|<w:bookmarkEnd\b[^>]*/>\s*)+)"
@@ -225,9 +227,10 @@ def screentips(path):
             rels = {}
             relpart = "word/_rels/" + part.split("/")[-1] + ".rels"
             if relpart in names:
-                for rel in ET.fromstring(z.read(relpart)).iter(_PR + "Relationship"):
+                for rel in ET.fromstring(bags.read_member(z, relpart)).iter(
+                        _PR + "Relationship"):
                     rels[rel.get("Id")] = rel.get("Target", "")
-            for link in ET.fromstring(z.read(part)).iter(_W + "hyperlink"):
+            for link in ET.fromstring(bags.read_member(z, part)).iter(_W + "hyperlink"):
                 tip = link.get(_W + "tooltip")
                 if not tip:
                     continue
@@ -324,8 +327,8 @@ def decorative_media(docx_path):
                            ("word/footnotes.xml", "word/_rels/footnotes.xml.rels")):
             if part not in names:
                 continue
-            xml = z.read(part).decode("utf-8")
-            relxml = z.read(rels).decode("utf-8") if rels in names else ""
+            xml = bags.read_member(z, part).decode("utf-8")
+            relxml = bags.read_member(z, rels).decode("utf-8") if rels in names else ""
             targets = {}
             for m in re.finditer(r"<Relationship\b[^>]*>", relxml):
                 ident = re.search(r'Id="([^"]+)"', m.group(0))
@@ -341,7 +344,7 @@ def decorative_media(docx_path):
                 flag = bool(DECORATIVE_MARK.search(m.group(0)))
                 out[posixpath.basename(inside)].append(flag)
                 if inside in names:
-                    out[hashlib.sha1(z.read(inside)).hexdigest()].append(flag)
+                    out[hashlib.sha1(bags.read_member(z, inside)).hexdigest()].append(flag)
     return out
 
 
@@ -1658,7 +1661,7 @@ def linked_pictures(path):
             for name in archive.namelist():
                 if not (name.startswith("word/") and name.endswith(".rels")):
                     continue
-                text = archive.read(name).decode("utf-8", "replace")
+                text = bags.read_member(archive, name).decode("utf-8", "replace")
                 for rel in re.findall(r"<Relationship\b[^>]*>", text):
                     if 'TargetMode="External"' in rel and re.search(
                             r'Type="[^"]*/image"', rel):

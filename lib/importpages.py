@@ -953,7 +953,7 @@ def rewrite_docx(data, change):
         name = info.filename
         if not re.match(r"word/_rels/[^/]+\.xml\.rels\Z", name):
             continue
-        text = zf.read(info).decode("utf-8", "replace")
+        text = bags.read_member(zf, info).decode("utf-8", "replace")
         part = "word/" + name[len("word/_rels/"):-len(".rels")]
         problem = relationships_problem(text)
         if problem:
@@ -982,7 +982,7 @@ def rewrite_docx(data, change):
     for part, ids in unwrap.items():
         if part not in names:
             continue
-        text = zf.read(part).decode("utf-8", "replace")
+        text = bags.read_member(zf, part).decode("utf-8", "replace")
 
         def unwrapped(m, ids=ids):
             rid = HYPERLINK_ID.search(m.group(1))

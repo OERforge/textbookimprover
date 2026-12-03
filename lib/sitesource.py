@@ -930,7 +930,7 @@ def _recorded_pages(path):
         if "pages/pages.jsonl" not in archive.namelist():
             return []
         urls = []
-        for line in archive.read("pages/pages.jsonl").decode(
+        for line in bags.read_member(archive, "pages/pages.jsonl").decode(
                 "utf-8", "replace").splitlines():
             try:
                 entry = json.loads(line)
