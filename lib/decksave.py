@@ -72,6 +72,7 @@ import signal
 import subprocess
 import zipfile
 from xml.etree import ElementTree
+import bags
 import projectpaths
 
 # What each format is, in a message, by its extension.
@@ -238,8 +239,8 @@ def _package(path):
     try:
         with zipfile.ZipFile(path) as archive:
             names = set(archive.namelist())
-            kind = archive.read("mimetype").strip() if "mimetype" in names else b""
-            manifest = (archive.read("META-INF/manifest.xml")
+            kind = bags.read_member(archive, "mimetype").strip() if "mimetype" in names else b""
+            manifest = (bags.read_member(archive, "META-INF/manifest.xml")
                         if "META-INF/manifest.xml" in names else b"")
             powerpoint = "ppt/presentation.xml" in names
     except (OSError, zipfile.BadZipFile, KeyError):
@@ -363,7 +364,7 @@ def objects_without_pictures(path):
         for part in archive.namelist():
             if not re.fullmatch(r"ppt/slides/slide\d+\.xml", part):
                 continue
-            root = ElementTree.fromstring(archive.read(part))
+            root = ElementTree.fromstring(bags.read_member(archive, part))
             choices = {id(el) for choice in root.iter(MC + "Choice") for el in choice.iter()}
             count += sum(1 for obj in root.iter(P + "oleObj")
                          if id(obj) not in choices and obj.find(P + "pic") is None)

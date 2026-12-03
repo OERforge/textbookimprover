@@ -62,6 +62,7 @@ try:
 except ImportError:
     sys.exit("Cannot find the configuration library. It should be in a "
              "lib/ directory beside bin/.")
+import bags  # noqa: E402
 from bookcontents import (number_tree, is_generated, generated_kinds, leave_out,  # noqa: E402
                           PAGE_TYPES)
 import colophon  # noqa: E402
@@ -434,7 +435,7 @@ def retitle_chapters(path, texts=None):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -541,7 +542,7 @@ def unique_svg_ids(path):
         for info in zin.infolist():
             if not info.filename.lower().endswith(".svg"):
                 continue
-            result, count, styled = svg_unique_ids(zin.read(info.filename))
+            result, count, styled = svg_unique_ids(bags.read_member(zin, info.filename))
             if result is not None:
                 changed[info.filename] = result
                 renamed += count
@@ -552,7 +553,7 @@ def unique_svg_ids(path):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -580,7 +581,7 @@ def link_across_chapters(path):
     with zipfile.ZipFile(path) as zin:
         for info in zin.infolist():
             if info.filename.endswith(".xhtml"):
-                text = zin.read(info.filename).decode("utf-8")
+                text = bags.read_member(zin, info.filename).decode("utf-8")
                 files[info.filename] = text
                 for ident in set(ID.findall(text)):
                     # An id in two files (each chapter's fn1) names neither.
@@ -606,7 +607,7 @@ def link_across_chapters(path):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -664,7 +665,7 @@ def contents_formulas_as_text(path, texts):
 
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
-        found = {n: archive.read(n).decode("utf-8") for n in names
+        found = {n: bags.read_member(archive, n).decode("utf-8") for n in names
                  if n.endswith(("nav.xhtml", "toc.ncx"))}
     changed = {}
     for name, text in found.items():
@@ -678,7 +679,7 @@ def contents_formulas_as_text(path, texts):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -702,7 +703,7 @@ def nav_without_commas(path):
     it has any. Returns how many were taken out."""
     with zipfile.ZipFile(path) as archive:
         nav_name = next((n for n in archive.namelist() if n.endswith("nav.xhtml")), None)
-        nav = archive.read(nav_name).decode("utf-8") if nav_name else ""
+        nav = bags.read_member(archive, nav_name).decode("utf-8") if nav_name else ""
     new_nav, taken = NAV_COMMA.subn("", nav)
     if not taken:
         return 0
@@ -710,7 +711,7 @@ def nav_without_commas(path):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -893,7 +894,7 @@ def mark_divisions(path, divisions, contents_id):
         for name in [i.filename for i in zin.infolist()]:
             if not name.endswith(".xhtml"):
                 continue
-            text = zin.read(name).decode("utf-8")
+            text = bags.read_member(zin, name).decode("utf-8")
             if name.endswith("nav.xhtml"):
                 nav_name = name
                 continue
@@ -935,7 +936,7 @@ def mark_divisions(path, divisions, contents_id):
             if new != text:
                 changed[name] = new
                 marked += 1
-        nav = zin.read(nav_name).decode("utf-8") if nav_name else None
+        nav = bags.read_member(zin, nav_name).decode("utf-8") if nav_name else None
     if nav is not None:
         nav_dir = os.path.dirname(nav_name)
         items = []
@@ -976,7 +977,7 @@ def mark_divisions(path, divisions, contents_id):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -1001,7 +1002,7 @@ def arrange_epub_notes(path, assembly, numbering, placement):
     with zipfile.ZipFile(path) as archive:
         names = sorted(n for n in archive.namelist()
                        if "/text/ch" in n and n.endswith(".xhtml"))
-        texts = {n: archive.read(n).decode("utf-8") for n in names}
+        texts = {n: bags.read_member(archive, n).decode("utf-8") for n in names}
     groups = {stem: (key, title) for stem, key, title
               in notes_lib.groups(assembly.tree, assembly.titles)}
     by_id = {page_id(stem): stem for stem in groups}
@@ -1038,7 +1039,7 @@ def arrange_epub_notes(path, assembly, numbering, placement):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -1094,9 +1095,9 @@ def mark_page_languages(path, assembly, book):
         return 0
     with zipfile.ZipFile(path) as archive:
         names = [n for n in archive.namelist() if "/text/" in n and n.endswith(".xhtml")]
-        texts = {n: archive.read(n).decode("utf-8") for n in names}
+        texts = {n: bags.read_member(archive, n).decode("utf-8") for n in names}
         nav_name = next((n for n in archive.namelist() if n.endswith("nav.xhtml")), None)
-        nav = archive.read(nav_name).decode("utf-8") if nav_name else None
+        nav = bags.read_member(archive, nav_name).decode("utf-8") if nav_name else None
     stems = chapter_stems(names, texts, list(assembly.languages))
     changed = {}
     if nav is not None:
@@ -1135,7 +1136,7 @@ def mark_page_languages(path, assembly, book):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -1160,7 +1161,7 @@ def mark_licenses(path, project, stems):
     book = [project["license"]] if licenses.known(project.get("license")) else []
     with zipfile.ZipFile(path) as archive:
         names = [n for n in archive.namelist() if "/text/" in n and n.endswith(".xhtml")]
-        texts = {n: archive.read(n).decode("utf-8") for n in names}
+        texts = {n: bags.read_member(archive, n).decode("utf-8") for n in names}
     changed = {}
     for name, text in texts.items():
         held = []
@@ -1181,7 +1182,7 @@ def mark_licenses(path, project, stems):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue

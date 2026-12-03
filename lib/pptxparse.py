@@ -50,6 +50,7 @@ import re
 import zipfile
 from xml.etree import ElementTree as ET
 
+import bags
 import pptxfonts
 
 NS = {
@@ -179,7 +180,7 @@ def relationships(zf, part):
     if rels_part not in zf.namelist():
         return {}
     out = {}
-    for rel in parse_xml(zf.read(rels_part)):
+    for rel in parse_xml(bags.read_member(zf, rels_part)):
         target = rel.get("Target") or ""
         external = rel.get("TargetMode") == "External"
         if not external:
@@ -764,7 +765,7 @@ class _Reader:
         if rid and rid in self.rels and not self.rels[rid][2]:
             target = self.rels[rid][1]
             try:
-                data = self.zf.read(target)
+                data = bags.read_member(self.zf, target)
             except KeyError:
                 return None
             digest = hashlib.sha256(data).hexdigest()
@@ -789,7 +790,7 @@ class _Reader:
             cues = None
             if entry and entry[0] == "track" and not entry[2]:
                 try:
-                    text = self.zf.read(entry[1]).decode("utf-8-sig", "replace")
+                    text = bags.read_member(self.zf, entry[1]).decode("utf-8-sig", "replace")
                 except KeyError:
                     text = None
                 if text is not None:
@@ -937,7 +938,7 @@ def _placeholder_boxes(zf, part, parent=None):
     """{("idx", n) or ("type", t): Box} for a layout's or master's
     placeholders, falling back to the parent's."""
     found = dict(parent or {})
-    root = parse_xml(zf.read(part))
+    root = parse_xml(bags.read_member(zf, part))
     tree = root.find(".//" + q("p:spTree"))
     if tree is None:
         return found
@@ -964,7 +965,7 @@ def read(path):
 
         def part_xml(part):
             problems = []
-            root = parse_xml(zf.read(part), problems)
+            root = parse_xml(bags.read_member(zf, part), problems)
             deck.malformed.extend((part, problem) for problem in problems)
             return root
 
@@ -1008,7 +1009,7 @@ def read(path):
             if layout:
                 slide.layout_part = layout
                 try:
-                    layout_root = parse_xml(zf.read(layout))
+                    layout_root = parse_xml(bags.read_member(zf, layout))
                     csld = layout_root.find(q("p:cSld"))
                     slide.layout = csld.get("name") if csld is not None else None
                     if layout not in boxes_cache:
@@ -1052,14 +1053,14 @@ def read(path):
                     deck.master_languages[default.get("lang")] += 1
         core = rel_target(root_rels, "core-properties") or "docProps/core.xml"
         if core in deck.parts:
-            croot = parse_xml(zf.read(core))
+            croot = parse_xml(bags.read_member(zf, core))
             title = croot.find(q("dc:title"))
             deck.core_title = title.text.strip() if title is not None and title.text else None
             creator = croot.find(q("dc:creator"))
             deck.creator = creator.text if creator is not None else None
         app = rel_target(root_rels, "extended-properties") or "docProps/app.xml"
         if app in deck.parts:
-            match = re.search(rb"<Application>([^<]*)</Application>", zf.read(app))
+            match = re.search(rb"<Application>([^<]*)</Application>", bags.read_member(zf, app))
             deck.application = match.group(1).decode("utf-8", "replace") if match else None
         deck.fonts = pptxfonts.read(deck.parts, zf.read, pres_part)
     return deck

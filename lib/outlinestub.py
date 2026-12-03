@@ -45,6 +45,8 @@ import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
 
+import bags
+
 OPF = "http://www.idpf.org/2007/opf"
 CONTAINER = "urn:oasis:names:tc:opendocument:xmlns:container"
 NCX_TYPE = "application/x-dtbncx+xml"
@@ -87,10 +89,10 @@ def _epub_parts(data):
     document's path or None, toc.ncx's path or None)."""
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
-        container = ET.fromstring(z.read("META-INF/container.xml"))
+        container = ET.fromstring(bags.read_member(z, "META-INF/container.xml"))
         rootfile = container.find(f".//{{{CONTAINER}}}rootfile")
         opf_path = rootfile.get("full-path") if rootfile is not None else None
-        opf = ET.fromstring(z.read(opf_path))
+        opf = ET.fromstring(bags.read_member(z, opf_path))
     except (zipfile.BadZipFile, KeyError, ET.ParseError, TypeError, ValueError):
         raise Unreadable("it can't be read as an EPUB: no package document") from None
     folder = posixpath.dirname(opf_path)
@@ -196,10 +198,10 @@ def _epub_stub(data):
             info.external_attr = 0o644 << 16
             made.writestr(info, body)
         put("mimetype", b"application/epub+zip", zipfile.ZIP_STORED)
-        put("META-INF/container.xml", z.read("META-INF/container.xml"))
+        put("META-INF/container.xml", bags.read_member(z, "META-INF/container.xml"))
         put(opf_path, package)
         for each in (nav, ncx):
             if each:
-                put(each[1], z.read(each[1]))
+                put(each[1], bags.read_member(z, each[1]))
     z.close()
     return out.getvalue()

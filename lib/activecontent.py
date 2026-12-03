@@ -57,6 +57,8 @@ import re
 import zipfile
 from html.parser import HTMLParser
 
+import bags
+
 READ_LIMIT = 32 * 1024 * 1024
 MEMBERS_LIMIT = 20000
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -1756,7 +1758,7 @@ def strip_file(path):
         for info in archive.infolist():
             if info.is_dir() or not info.filename.lower().endswith(STRIPPED_FILES):
                 continue
-            data = archive.read(info)
+            data = bags.read_member(archive, info)
             new, rows, why = _strip_bytes(info.filename, data)
             if why:
                 left.append((info.filename, why))
@@ -1768,7 +1770,7 @@ def strip_file(path):
         tmp = path + ".active"
         with zipfile.ZipFile(path) as source, zipfile.ZipFile(tmp, "w") as out:
             for info in source.infolist():
-                out.writestr(info, changed.get(info.filename) or source.read(info),
+                out.writestr(info, changed.get(info.filename) or bags.read_member(source, info),
                              compress_type=info.compress_type)
         os.replace(tmp, path)
     return taken, left

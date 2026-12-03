@@ -100,6 +100,7 @@ import zipfile
 from collections import Counter, OrderedDict
 from xml.etree import ElementTree as ET
 
+import bags
 import decks as decklib
 import docxrepair
 import pptxcheck
@@ -444,7 +445,7 @@ class Reader:
         """A part's XML as text, for pptxtitle's chains."""
         if part not in self.texts:
             try:
-                self.texts[part] = pptxparse.part_text(self.zip.read(part))[0]
+                self.texts[part] = pptxparse.part_text(bags.read_member(self.zip, part))[0]
             except KeyError:
                 self.texts[part] = None
         return self.texts[part]
@@ -821,7 +822,7 @@ class Reader:
         if not self.dry and not os.path.exists(target):
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target, "wb") as fh:
-                fh.write(self.zip.read(part))
+                fh.write(bags.read_member(self.zip, part))
         return name
 
     def picture(self, slide, shape):
@@ -1023,7 +1024,7 @@ class Reader:
         if not slide.notes_part:
             return []
         try:
-            root = pptxparse.parse_xml(self.zip.read(slide.notes_part))
+            root = pptxparse.parse_xml(bags.read_member(self.zip, slide.notes_part))
         except KeyError:
             return []
         saved, saved_part = self.rels, self.part

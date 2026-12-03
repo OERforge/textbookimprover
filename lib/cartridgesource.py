@@ -26,6 +26,8 @@ import zipfile
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote
 
+import bags
+
 
 def local(tag):
     return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
@@ -65,7 +67,7 @@ class Cartridge:
     def __init__(self, path):
         self.zip = zipfile.ZipFile(path)
         self.names = set(self.zip.namelist())
-        root = ET.fromstring(self.zip.read("imsmanifest.xml"))
+        root = ET.fromstring(bags.read_member(self.zip, "imsmanifest.xml"))
         self.resources = {}
         for element in root.iter():
             if local(element.tag) != "resource":
@@ -97,7 +99,7 @@ class Cartridge:
                               if local(e.tag) == "organization"]
 
     def read(self, path):
-        return self.zip.read(path)
+        return bags.read_member(self.zip, path)
 
     def kind(self, identifier):
         """page, source, file, or the kind of activity a resource is."""

@@ -38,6 +38,7 @@ import subprocess
 import zipfile
 from urllib.parse import unquote
 
+import bags
 import alttext
 import pandocrun
 import projectpaths
@@ -125,7 +126,7 @@ def picture(path, kind):
         if kind == "source-docx":
             try:
                 with zipfile.ZipFile(path) as archive:
-                    return hashlib.sha256(archive.read("word/" + src)).hexdigest()
+                    return hashlib.sha256(bags.read_member(archive, "word/" + src)).hexdigest()
             except (OSError, KeyError, zipfile.BadZipFile):
                 return src
         if src.lower().startswith(EXTERNAL):

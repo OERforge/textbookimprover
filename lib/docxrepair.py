@@ -1123,7 +1123,7 @@ def id_map(docx_path):
     """{bookmark name: id} from the map a Word target writes into its
     file (docxtarget.ID_MAP_PART), or {} for any other file."""
     with zipfile.ZipFile(docx_path) as z:
-        return _id_map({name: z.read(name) for name in z.namelist()
+        return _id_map({name: bags.read_member(z, name) for name in z.namelist()
                         if name.startswith("customXml/") and name.endswith(".xml")})
 
 
@@ -1144,7 +1144,7 @@ def list_tables(docx_path):
     (docxtarget.ITEM_TABLE_MARK), from
     the same part as the id map, or [] for any other file."""
     with zipfile.ZipFile(docx_path) as z:
-        return _list_blocks({name: z.read(name) for name in z.namelist()
+        return _list_blocks({name: bags.read_member(z, name) for name in z.namelist()
                              if name.startswith("customXml/") and name.endswith(".xml")})
 
 
@@ -1372,7 +1372,7 @@ def numbered_code(docx_path):
     with zipfile.ZipFile(docx_path) as z:
         if "word/document.xml" not in z.namelist():
             return []
-        xml = z.read("word/document.xml").decode("utf-8")
+        xml = bags.read_member(z, "word/document.xml").decode("utf-8")
     found = []
     for para in re.findall(r"<w:p>(?:(?!</w:p>).)*?(?:LineNumber|_tiqCode_)(?:(?!</w:p>).)*</w:p>", xml, re.S):
         if 'w:val="SourceCode"' not in para:
@@ -1414,16 +1414,16 @@ def quoted_code(docx_path):
         names = z.namelist()
         if "word/document.xml" not in names or "word/numbering.xml" not in names:
             return []
-        settings = z.read("word/settings.xml").decode("utf-8", "replace") \
+        settings = bags.read_member(z, "word/settings.xml").decode("utf-8", "replace") \
             if "word/settings.xml" in names else ""
         if "TextbookImproverQuotedLists" not in settings:
             return []
-        xml = z.read("word/document.xml").decode("utf-8")
-        numbering = z.read("word/numbering.xml").decode("utf-8", "replace")
-        styles = z.read("word/styles.xml").decode("utf-8", "replace") \
+        xml = bags.read_member(z, "word/document.xml").decode("utf-8")
+        numbering = bags.read_member(z, "word/numbering.xml").decode("utf-8", "replace")
+        styles = bags.read_member(z, "word/styles.xml").decode("utf-8", "replace") \
             if "word/styles.xml" in names else ""
         held = {(kind, n) for kind, n, _, _ in _list_blocks(
-            {name: z.read(name) for name in names if name.startswith("customXml/")})
+            {name: bags.read_member(z, name) for name in names if name.startswith("customXml/")})
             if kind in "trf"}
     levels = docxtarget.level_indents(numbering)
     blanks = docxtarget.level_indents(numbering, blank=True)
@@ -1682,7 +1682,7 @@ def repaired_copy(source, destination, headings="keep", deletions="accept", note
     moved = 0
     with zipfile.ZipFile(source) as zin:
         infos = zin.infolist()
-        parts = {i.filename: zin.read(i.filename) for i in infos}
+        parts = {i.filename: bags.read_member(zin, i.filename) for i in infos}
     _, _, problem = wordrepairs.apply(parts, headings, deletions)
     if problem and notes is not None:
         notes.append(problem)

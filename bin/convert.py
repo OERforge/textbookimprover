@@ -98,6 +98,7 @@ from urllib.parse import unquote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import bags  # noqa: E402
 import projectpaths  # noqa: E402
 
 # Where a project's files are is lib/projectpaths.py's to say: a function
@@ -10587,7 +10588,7 @@ def main():
             for name in docs:
                 with zipfile.ZipFile(P(base).source(name)) as z:
                     if "word/document.xml" in z.namelist() and wordrepairs.count_deletions(
-                            z.read("word/document.xml").decode("utf-8", "replace")):
+                            bags.read_member(z, "word/document.xml").decode("utf-8", "replace")):
                         with_deletions.append(name)
             if with_deletions:
                 say(f"WARNING: {len(with_deletions)} Word file(s) have text deleted with tracked "

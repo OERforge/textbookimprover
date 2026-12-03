@@ -87,6 +87,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 
+import bags
 import docxremediate
 import languages
 import pptxcheck
@@ -707,7 +708,7 @@ def equation_pairs(source):
     out = []
     with zipfile.ZipFile(source) as zin:
         for slide in parsed.slides:
-            xml = pptxparse.part_text(zin.read(slide.part))[0]
+            xml = pptxparse.part_text(bags.read_member(zin, slide.part))[0]
             fixed, _found = docxremediate.remediate_equations(xml, pattern=OMATH,
                                                               macron_bars=True)
             out += [(old, new) for old, new in zip(re.findall(OMATH, xml, re.S),
@@ -1243,7 +1244,7 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
     shared = Counter(pptxcheck.same_title(s.title) for s in parsed.slides if s.title)
     with zipfile.ZipFile(source) as zin:
         infos = zin.infolist()
-        parts = {info.filename: zin.read(info.filename) for info in infos}
+        parts = {info.filename: bags.read_member(zin, info.filename) for info in infos}
         # Each layout's master, which a heading made a title in place
         # inherits from, as its layout does, and each master's theme, which
         # a heading styled by the theme refers to.

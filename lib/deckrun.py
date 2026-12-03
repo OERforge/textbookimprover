@@ -63,6 +63,7 @@ import os
 import zipfile
 from collections import Counter, OrderedDict
 
+import bags
 import alttext
 import pandocrun
 import findings as fl
@@ -735,7 +736,7 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
         if not os.path.exists(target):
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with zipfile.ZipFile(path) as zf, open(target, "wb") as out:
-                out.write(zf.read(part))
+                out.write(bags.read_member(zf, part))
     if not failed:
         unmatched(paths, alts, tables, titles, present, say, orders, links)
     split = cropped_apart(placed)
@@ -1180,7 +1181,8 @@ def order_rows(path, name, dname, deck, orders, alts=None):
         for slide, gone in flagged:
             read = pptxcheck.read_shapes(slide, deck.width, deck.height, gone)
             try:
-                kids = pptxorder.tree(pptxparse.part_text(zf.read(slide.part))[0], slide)
+                kids = pptxorder.tree(
+                    pptxparse.part_text(bags.read_member(zf, slide.part))[0], slide)
             except (KeyError, UnicodeDecodeError):
                 kids = None
             ids, note = pptxorder.draft(kids, read) if kids else (

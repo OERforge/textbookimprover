@@ -61,6 +61,7 @@ import re
 import zipfile
 from xml.etree import ElementTree as ET
 
+import bags
 import sidecars
 
 # The producers whose language property is a file's language, matched
@@ -165,7 +166,7 @@ language rewrites, or None."""
 def custom_properties(archive):
     """{name lowercased: text} of an Office file's custom properties."""
     try:
-        data = archive.read("docProps/custom.xml")
+        data = bags.read_member(archive, "docProps/custom.xml")
     except KeyError:
         return {}
     try:
@@ -296,16 +297,18 @@ def docx_own(path, name=None):
     with archive:
         parts = set(archive.namelist())
         props = custom_properties(archive)
-        styles = _Styles(archive.read("word/styles.xml") if "word/styles.xml" in parts else None)
+        styles = _Styles(bags.read_member(archive, "word/styles.xml")
+                         if "word/styles.xml" in parts else None)
         try:
-            body = ET.fromstring(archive.read("word/document.xml")) \
+            body = ET.fromstring(bags.read_member(archive, "word/document.xml")) \
                 if "word/document.xml" in parts else None
         except ET.ParseError:
             body = None
         core = None
         if "docProps/core.xml" in parts:
             try:
-                found = ET.fromstring(archive.read("docProps/core.xml")).find(DC + "language")
+                found = ET.fromstring(
+                    bags.read_member(archive, "docProps/core.xml")).find(DC + "language")
                 core = tag(found.text) if found is not None else None
             except ET.ParseError:
                 pass

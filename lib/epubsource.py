@@ -44,6 +44,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 from urllib.parse import quote, unquote, urldefrag
 
+import bags
 import filekinds
 
 NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container",
@@ -91,13 +92,13 @@ class Package:
     def __init__(self, path):
         self.path = path
         self.archive = zipfile.ZipFile(path)
-        container = ET.fromstring(self.archive.read("META-INF/container.xml"))
+        container = ET.fromstring(bags.read_member(self.archive, "META-INF/container.xml"))
         rootfile = container.find(".//c:rootfile", NS)
         if rootfile is None:
             raise ValueError(f"{path} names no package document")
         self.opf_path = rootfile.get("full-path")
         self.root = posixpath.dirname(self.opf_path)
-        opf = ET.fromstring(self.archive.read(self.opf_path))
+        opf = ET.fromstring(bags.read_member(self.archive, self.opf_path))
         self.version = opf.get("version", "")
 
         meta = opf.find("opf:metadata", NS)
@@ -134,7 +135,7 @@ class Package:
              if kind == "application/x-dtbncx+xml"), None)
 
     def read(self, name):
-        return self.archive.read(name)
+        return bags.read_member(self.archive, name)
 
     def outline(self):
         """The table of contents as (depth, title, archive path, fragment),

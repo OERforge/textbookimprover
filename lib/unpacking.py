@@ -154,9 +154,10 @@ def zip_problem(path):
     """Why the zip at path is refused before an unpacker reads a member,
     or None: more files or bytes than over_limits takes, or a member that
     expands more than a project archive's may (bags.MOST_RATIO times, past
-    bags.RATIO_FROM). Python's zipfile reads no more of a member than the
-    size its entry gives, so these are what the zip says of its members,
-    checked before any is read. A file that isn't a zip that can be read
+    bags.RATIO_FROM). These are what the zip says of its members,
+    checked before any is read; bags.read_member then holds each member
+    to the size its entry gives as it's read (ZipFile.read decompresses
+    up to 2 GB before it does). A file that isn't a zip that can be read
     is None, left for the unpacker to say so."""
     import zipfile
     label = os.path.basename(path)

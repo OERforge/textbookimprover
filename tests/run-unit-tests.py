@@ -1891,6 +1891,136 @@ def check_audit_tools_bounded():
     ]
 
 
+def _zip_call(node):
+    """Whether node is a call of ZipFile(...)."""
+    import ast
+    return isinstance(node, ast.Call) and (
+        (isinstance(node.func, ast.Attribute) and node.func.attr == "ZipFile")
+        or (isinstance(node.func, ast.Name) and node.func.id == "ZipFile"))
+
+
+def _zip_ident(node):
+    """A name's own name, or an attribute's."""
+    import ast
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _whole_zip_reads(source):
+    """The calls in a module's source that read a member of a zip with no
+    bound: ZipFile.read(name), and a member's stream read with no count
+    or loaded whole. A zip is any name or attribute the module binds to
+    ZipFile(...), by a with statement or an assignment, read anywhere in
+    the module but inside a with statement that binds that name to
+    something else."""
+    import ast
+    tree = ast.parse(source)
+    zips, other = set(), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and _zip_call(node.value):
+            zips.update(_zip_ident(t) for t in node.targets)
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is None:
+                    continue
+                if _zip_call(item.context_expr):
+                    zips.add(_zip_ident(item.optional_vars))
+                else:
+                    other.append((_zip_ident(item.optional_vars), node))
+    shadowed = {}
+    for name, node in other:
+        for sub in node.body:
+            for inner in ast.walk(sub):
+                shadowed.setdefault(id(inner), set()).add(name)
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        f = node.func
+        if f.attr == "read" and node.args and _zip_ident(f.value) in zips \
+                and _zip_ident(f.value) not in shadowed.get(id(node), ()):
+            found.append(node)
+        if f.attr == "read" and not node.args and isinstance(f.value, ast.Call) \
+                and isinstance(f.value.func, ast.Attribute) and f.value.func.attr == "open" \
+                and _zip_ident(f.value.func.value) in zips:
+            found.append(node)
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.With, ast.AsyncWith)):
+            continue
+        for item in node.items:
+            c = item.context_expr
+            if not (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                    and c.func.attr == "open" and _zip_ident(c.func.value) in zips
+                    and item.optional_vars is not None) or (
+                        c.args[1:2] and isinstance(c.args[1], ast.Constant)
+                        and c.args[1].value == "w"):
+                continue
+            stream = _zip_ident(item.optional_vars)
+            for sub in node.body:
+                for call in ast.walk(sub):
+                    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+                        continue
+                    if call.func.attr in ("read", "readlines") and not call.args \
+                            and _zip_ident(call.func.value) == stream:
+                        found.append(call)
+                    if call.func.attr in ("load", "loads") and call.args \
+                            and _zip_ident(call.args[0]) == stream:
+                        found.append(call)
+    return sorted(set(found), key=lambda n: (n.lineno, n.col_offset))
+
+
+def check_zip_reads_bounded():
+    """No program or library reads a member of a zip whole: every read
+    goes through bags.read_member, which never decompresses past what the
+    zip declares, as ZipFile.read and a member's stream read with no count
+    do (up to 2 GB before anything holds them). Each module in bin/, lib/,
+    and util/ is read for a ZipFile's read(name), a member's stream read
+    with no count or loaded whole as JSON; and the reading itself finds
+    each in a sample, and no file opened otherwise under a zip's name."""
+    import ast
+    sample = (
+        "import json, zipfile\n"
+        "def f(path):\n"
+        "    with zipfile.ZipFile(path) as z:\n"
+        "        a = z.read('a.xml')\n"
+        "        with z.open('b.json') as fh:\n"
+        "            b = json.load(fh)\n"
+        "        with z.open('c.xml') as fh:\n"
+        "            c = fh.read()\n"
+        "        d = z.open('d.xml').read()\n"
+        "        e = bags.read_member(z, 'e.xml')\n"
+        "        with z.open('f.xml') as fh:\n"
+        "            f = fh.read(100)\n"
+        "    with open(path, 'rb') as z:\n"
+        "        g = z.read(10)\n"
+        "class R:\n"
+        "    def __init__(self, path):\n"
+        "        self.zip = zipfile.ZipFile(path)\n"
+        "    def part(self, name):\n"
+        "        return self.zip.read(name)\n")
+    flagged = sorted(c.lineno for c in _whole_zip_reads(sample))
+    found = []
+    for folder in ("bin", "lib", "util"):
+        for name in sorted(os.listdir(os.path.join(ROOT, folder))):
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
+                source = fh.read()
+            found += [f"{folder}/{name}:{c.lineno}: {ast.get_source_segment(source, c)}"
+                      for c in _whole_zip_reads(source)]
+    return [
+        ("the reading finds ZipFile.read, a stream read whole or loaded, and an attribute's "
+         "zip, and passes over bags.read_member, a read with a count, and a file of the "
+         "same name",
+         lambda: flagged == [4, 6, 8, 9, 19] or fail(repr(flagged))),
+        ("no module in bin/, lib/, or util/ reads a zip's member whole",
+         lambda: not found or fail("; ".join(found[:5]) + f" ({len(found)} in all)")),
+    ]
+
+
 def check_strip_utility():
     """util/strip-metadata.py: what --level report would take out, nothing
     written; stripped copies with -o, of the files the strip reads alone,
@@ -20967,6 +21097,8 @@ GROUPS = [
      check_zip_member_bounded),
     ("bin/audit.py and util/: limits applied first, a zip held to a bag's limits and its "
      "members to what they declare", check_audit_tools_bounded),
+    ("no program or library reads a zip's member whole, only through bags.read_member",
+     check_zip_reads_bounded),
     ("lib/zonemarks.py, Windows' marks of a download read", check_zonemarks),
     ("lib/sourcestrip.py, a part's own files stripped", check_sourcestrip),
     ("lib/sourcestrip.py, a strip's work folder held to its own, no link followed",

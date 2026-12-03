@@ -147,6 +147,7 @@ import zipfile
 from collections import Counter
 from urllib.parse import unquote
 
+import bags
 import archivedates
 import decks
 import pandocrun
@@ -260,7 +261,7 @@ def reference_doc(ratio, out, size="widescreen"):
     width, height, kind, name = slide_size(ratio, size)
     with zipfile.ZipFile(io.BytesIO(data)) as zin:
         infos = zin.infolist()
-        parts = {info.filename: zin.read(info.filename) for info in infos}
+        parts = {info.filename: bags.read_member(zin, info.filename) for info in infos}
     presentation = parts["ppt/presentation.xml"].decode("utf-8")
     found = SLIDE_SIZE.search(presentation)
     across = width / int(_attr_value(found.group(1), "cx"))
@@ -320,7 +321,7 @@ def footer_reference(reference, text, out):
                 if info.file_size > FOOTER_PART_LIMIT:
                     lacking.append(info.filename + " (too large to read)")
                     continue
-                parts[info.filename] = zin.read(info.filename)
+                parts[info.filename] = bags.read_member(zin, info.filename)
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
             for info in infos:
                 if info.filename in parts:
@@ -468,9 +469,9 @@ def table_contrast(path):
     row is one theme color on another (HEADERS); else None."""
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-        styles = z.read("ppt/tableStyles.xml").decode("utf-8", "replace") \
+        styles = bags.read_member(z, "ppt/tableStyles.xml").decode("utf-8", "replace") \
             if "ppt/tableStyles.xml" in names else ""
-        theme = next((z.read(n).decode("utf-8", "replace") for n in sorted(names)
+        theme = next((bags.read_member(z, n).decode("utf-8", "replace") for n in sorted(names)
                       if re.match(r"ppt/theme/theme\d+\.xml$", n)), "")
     default = re.search(r'<a:tblStyleLst\b[^>]*?\sdef="([^"]*)"', styles)
     style = STYLES.get(default.group(1).upper()) if default else None
@@ -489,7 +490,8 @@ def table_contrast(path):
 def reference_size(path):
     """(width, height) of a reference document's slides, in EMU."""
     with zipfile.ZipFile(path) as z:
-        size = SLIDE_SIZE.search(z.read("ppt/presentation.xml").decode("utf-8", "replace"))
+        size = SLIDE_SIZE.search(
+            bags.read_member(z, "ppt/presentation.xml").decode("utf-8", "replace"))
     if size is None:
         return None
     return int(_attr_value(size.group(1), "cx") or 0), int(_attr_value(size.group(1), "cy") or 0)
@@ -2249,7 +2251,7 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
               "notes_colors": 0}
     with zipfile.ZipFile(path) as zin:
         infos = zin.infolist()
-        parts = {info.filename: zin.read(info.filename) for info in infos}
+        parts = {info.filename: bags.read_member(zin, info.filename) for info in infos}
     texts = {}
 
     def text(name):

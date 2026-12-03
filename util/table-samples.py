@@ -641,7 +641,7 @@ class Builder:
                 part = "media/%s-%s" % (zlib.crc32(src.path.encode()) % 100000,
                                         name)
                 try:
-                    data = src.zip.read("word/" + target.lstrip("/"))
+                    data = bags.read_member(src.zip, "word/" + target.lstrip("/"))
                 except KeyError:
                     del el.attrib[attr]
                     continue

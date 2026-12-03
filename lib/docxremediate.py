@@ -66,6 +66,7 @@ import re
 import shutil
 import zipfile
 
+import bags
 import docxtarget
 import languages
 import pandocrun
@@ -1204,7 +1205,7 @@ def equations_for(texs):
         if result.returncode != 0:
             return {}
         with zipfile.ZipFile(path) as z:
-            document = z.read("word/document.xml").decode("utf-8")
+            document = bags.read_member(z, "word/document.xml").decode("utf-8")
     finally:
         os.remove(path)
     body = document[document.index("<w:body>"):]
@@ -1399,7 +1400,7 @@ def remediate(source, destination, tables=None, alts=None, titles=None, compat=F
     minus = [place for place in minus or [] if place[0] != "picture"]
     with zipfile.ZipFile(source) as z:
         infos = z.infolist()
-        parts = {i.filename: z.read(i.filename) for i in infos}
+        parts = {i.filename: bags.read_member(z, i.filename) for i in infos}
     source_parts = dict(parts)
     text = lambda n: parts[n].decode("utf-8")
     changed = set()

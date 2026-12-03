@@ -44,6 +44,7 @@ import zipfile
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
+import bags
 import alttext
 import limits
 import projectpaths
@@ -645,13 +646,13 @@ def epub_documents(path):
     try:
         with zipfile.ZipFile(path) as archive:
             names = set(archive.namelist())
-            container = ET.fromstring(archive.read("META-INF/container.xml"))
+            container = ET.fromstring(bags.read_member(archive, "META-INF/container.xml"))
             rootfile = container.find(
                 ".//{urn:oasis:names:tc:opendocument:xmlns:container}rootfile")
             opf_name = rootfile.get("full-path") if rootfile is not None else None
             if not opf_name or opf_name not in names:
                 return []
-            opf = ET.fromstring(archive.read(opf_name))
+            opf = ET.fromstring(bags.read_member(archive, opf_name))
     except (OSError, KeyError, ET.ParseError, zipfile.BadZipFile, ValueError):
         return []
     opf_dir = posixpath.dirname(opf_name)
@@ -681,12 +682,12 @@ def check_epub(path):
                                     "the first entry must be mimetype"))
         elif infos[0].compress_type != zipfile.ZIP_STORED:
             findings.append(Finding(where, "mimetype-compressed", ""))
-        elif archive.read("mimetype") != b"application/epub+zip":
+        elif bags.read_member(archive, "mimetype") != b"application/epub+zip":
             findings.append(Finding(where, "mimetype-wrong",
-                                    archive.read("mimetype")[:40].decode(
+                                    bags.read_member(archive, "mimetype")[:40].decode(
                                         "ascii", "replace")))
         try:
-            container = ET.fromstring(archive.read("META-INF/container.xml"))
+            container = ET.fromstring(bags.read_member(archive, "META-INF/container.xml"))
         except (KeyError, ET.ParseError) as exc:
             return findings + [Finding(where, "no-container", str(exc))]
         rootfile = container.find(
@@ -696,7 +697,7 @@ def check_epub(path):
             return findings + [Finding(where, "no-package-document",
                                        str(opf_name))]
         try:
-            opf = ET.fromstring(archive.read(opf_name))
+            opf = ET.fromstring(bags.read_member(archive, opf_name))
         except ET.ParseError as exc:
             return findings + [Finding(opf_name, "not-well-formed", str(exc))]
         opf_dir = posixpath.dirname(opf_name)
@@ -742,7 +743,7 @@ def check_epub(path):
         pages = {}
         for name, media, _ in manifest.values():
             if media == "application/xhtml+xml" and name in names:
-                pages[name] = read_xhtml(name, archive.read(name).decode(
+                pages[name] = read_xhtml(name, bags.read_member(archive, name).decode(
                     "utf-8", "replace"))
         for page in pages.values():
             check_page(page, findings)
@@ -757,7 +758,7 @@ def check_epub(path):
             if key not in members:
                 return key
             try:
-                return hashlib.sha256(archive.read(key)).hexdigest()
+                return hashlib.sha256(bags.read_member(archive, key)).hexdigest()
             except Exception:       # a damaged member; the archive's checks name it
                 return key
         check_shared_alt(

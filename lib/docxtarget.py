@@ -55,6 +55,7 @@ import re
 import shutil
 import zipfile
 
+import bags
 import pandocversion
 import projectpaths
 
@@ -1908,7 +1909,7 @@ def finish(path, doc, keep=None, footer=()):
               "alignments": 0, "bars": 0}
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-        parts = {n: z.read(n) for n in names}
+        parts = {n: bags.read_member(z, n) for n in names}
         infos = {i.filename: i for i in z.infolist()}
     text = lambda n: parts[n].decode("utf-8") if n in parts else ""
     if "word/settings.xml" in parts:

@@ -46,6 +46,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import os
 import re
 
+import bags
 import buildrecord
 
 # The options a replication passes again, each with whether it takes a
@@ -291,7 +292,7 @@ def colophon_only(archived, rebuilt):
                     one, two = a.getinfo(member), b.getinfo(member)
                     if one.file_size > MOST_READ or two.file_size > MOST_READ:
                         return False
-                    first, second = a.read(member), b.read(member)
+                    first, second = bags.read_member(a, member), bags.read_member(b, member)
                     if first != second:
                         differ.append((first, second))
                 return bool(differ) and all(_marked(x) and _marked(y) for x, y in differ)
