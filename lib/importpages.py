@@ -867,6 +867,12 @@ def docx_problem(data):
     return None
 
 
+# A Word page's hyperlink, empty or holding its words (Word nests none),
+# and the relationship its r:id names.
+HYPERLINK = re.compile(r"<w:hyperlink\b([^>]*?)(/>|>(.*?)</w:hyperlink>)", re.S)
+HYPERLINK_ID = re.compile(r"""\br:id\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
 def rewrite_docx(data, change):
     """A Word page's bytes with each link to a file outside it rewritten:
     a relationship whose target leads out of the file, given its new
@@ -917,13 +923,14 @@ def rewrite_docx(data, change):
         if part not in names:
             continue
         text = zf.read(part).decode("utf-8", "replace")
-        for rid in ids:
-            text = re.sub(r'<w:hyperlink\b[^>]*\br:id="' + re.escape(rid)
-                          + r'"[^>]*/>', "", text)
-            text = re.sub(r'<w:hyperlink\b[^>]*\br:id="' + re.escape(rid)
-                          + r'"[^>]*>(.*?)</w:hyperlink>', lambda m: m.group(1), text,
-                          flags=re.S)
-        members[part] = text.encode("utf-8")
+
+        def unwrapped(m, ids=ids):
+            rid = HYPERLINK_ID.search(m.group(1))
+            if not rid or (rid.group(1) if rid.group(1) is not None else rid.group(2)) not in ids:
+                return m.group(0)
+            return m.group(3) or ""
+        # Every link of the part in one pass, its relationship looked up.
+        members[part] = HYPERLINK.sub(unwrapped, text).encode("utf-8")
     if not members:
         return data, problems
     out = io.BytesIO()

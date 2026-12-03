@@ -4753,6 +4753,21 @@ def check_import_pages():
         many, {f"ch2.html#k{i}": f"econ-ch2.html#k{i}" for i in range(16000)},
         {f"ch3-a.md#t{i}" for i in range(16000)})
     many_seconds = time.monotonic() - started
+    # A Word page of as many links to a page not imported, each its own
+    # relationship, unwrapped in one pass over the page.
+    many_rels = ("<Relationships>" + "".join(
+        f'<Relationship Id="rId{i}" Type="x/hyperlink" Target="ch3-a.md#t{i}" '
+        'TargetMode="External"/>' for i in range(16000)) + "</Relationships>")
+    many_body = ("<w:body>" + "".join(
+        f'<w:p><w:hyperlink r:id="rId{i}"><w:r><w:t>g{i}</w:t></w:r></w:hyperlink></w:p>'
+        for i in range(16000)) + '<w:p><w:hyperlink r:id="rIdKept"><w:t>k</w:t>'
+        "</w:hyperlink></w:p></w:body>")
+    started = time.monotonic()
+    many_word, _ = ip.rewrite_docx(docx(many_rels, many_body),
+                                   lambda v, link: ip.REMOVE if v.startswith("ch3-a.md") else None)
+    word_seconds = time.monotonic() - started
+    with zipfile.ZipFile(io.BytesIO(many_word)) as z:
+        many_word_body = z.read("word/document.xml").decode()
     # Pandoc in its own sandbox: a stand-in on the path that tries a file
     # outside the page's folder and says what it saw.
     import sandbox
@@ -4853,6 +4868,11 @@ def check_import_pages():
          lambda: many_seconds < 5 and "[g" not in many_out and "g15999 " in many_out
          and "](econ-ch2.html#k15999)" in many_out and "](ch2.html" not in many_out
          or fail(f"{many_seconds:.1f} s; " + many_out[:300])),
+        ("a Word page of 16,000 links to a page not imported unwrapped in one pass, in "
+         "seconds, a link to another relationship kept",
+         lambda: word_seconds < 5 and many_word_body.count("<w:hyperlink") == 1
+         and "<w:t>g15999</w:t>" in many_word_body and 'r:id="rIdKept"' in many_word_body
+         or fail(f"{word_seconds:.1f} s; " + many_word_body[:300])),
         ("Pandoc reads a copy of the page in a sandbox of its own, which shows it nothing else, "
          "given the limits' heap and no other variable; without one, as it is",
          lambda: open_read == "seen--M100m-none"
