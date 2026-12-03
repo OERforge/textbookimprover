@@ -1220,6 +1220,10 @@ def earlier_revisions(data, linearized=False):
     return max(earlier, 0)
 
 
+# Said of a PDF whose chain of revisions can't be followed.
+UNCOUNTED = "its earlier revisions couldn't be counted (its cross-references don't chain)"
+
+
 def _revisions_said(count):
     return f"{count} earlier revision{'s' if count != 1 else ''} (saved by appending to it)"
 
@@ -1230,7 +1234,10 @@ def strip_pdf_bytes(data, level, keep, own=False):
     PDF that's encrypted or signed, data and one row saying why. A PDF
     holding earlier revisions (earlier_revisions) is written whole at
     private and bare, which leaves them out, even where nothing else
-    changed, and a row says how many; at report the row is all."""
+    changed, and a row says how many; at report the row is all. One whose
+    revisions can't be counted (a chain a reader would repair) is written
+    whole too, and said, since it may hold some: only a count of 0 leaves
+    the file as it was."""
     import io
     try:
         import pikepdf
@@ -1245,11 +1252,15 @@ def strip_pdf_bytes(data, level, keep, own=False):
                 # A signature covers the bytes signed, and a later one is
                 # itself a revision: the file stays whole, and is said.
                 left += f"; it holds {_revisions_said(earlier)}, which a rewrite would drop"
+            elif earlier is None:
+                left += f"; {UNCOUNTED}"
             return data, [("", [left])]
         rows, changed = strip_pdf_document(pdf, working, keep, own)
         if earlier:
             rows.append(("", [_revisions_said(earlier)]))
-        if level == "report" or not (changed or earlier):
+        elif earlier is None:
+            rows.append(("", [UNCOUNTED]))
+        if level == "report" or not (changed or earlier != 0):
             return data, rows
         out = io.BytesIO()
         pdf.save(out, deterministic_id=True)

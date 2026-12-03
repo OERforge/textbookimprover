@@ -1383,7 +1383,9 @@ def check_pdf_revisions():
     nothing else changed, so an author's name an earlier revision held is
     gone, a row says how many, and a second strip changes nothing; at
     report it's the row alone; a signed PDF is left whole, its row saying
-    so."""
+    so. One whose chain is three bytes off, which a reader repairs, is
+    written whole too at private, the earlier author gone, and said; at
+    report, said."""
     import io
     import re
     import metastrip
@@ -1442,6 +1444,12 @@ def check_pdf_revisions():
     plain = metastrip.strip_pdf_bytes(table, "private", [])
     signed = appended(saved(signed=True, object_stream_mode=pikepdf.ObjectStreamMode.disable))
     signed_after, signed_rows = metastrip.strip_pdf_bytes(signed, "private", [])
+    off = re.sub(rb"/Prev (\d+) >>", lambda m: b"/Prev %d >>" % (int(m.group(1)) + 3),
+                 appended(table))
+    with pikepdf.open(io.BytesIO(off)) as opened:
+        off_current = {str(k): str(v) for k, v in opened.docinfo.items()}
+    off_private, off_rows = metastrip.strip_pdf_bytes(off, "private", [])
+    off_report, off_report_rows = metastrip.strip_pdf_bytes(off, "report", [])
     return [
         ("none in a PDF saved whole, by table, by stream, or linearized; one for each "
          "appended save, over a table, a stream, or a linearized file; None where the chain "
@@ -1461,6 +1469,13 @@ def check_pdf_revisions():
          lambda: signed_after == signed and len(signed_rows) == 1
          and signed_rows[0][1][0].startswith("signed; left as it is; it holds 1 earlier "
                                              "revision") or fail(repr(signed_rows))),
+        ("a chain three bytes off, which a reader repairs, written whole at private, the "
+         "earlier author gone, and said; at report, said",
+         lambda: metastrip.earlier_revisions(off) is None and off_current == {"/Title": "Notes"}
+         and b"Secret Person" in off and b"Secret Person" not in off_private
+         and off_rows == [("", [metastrip.UNCOUNTED])] and off_report == off
+         and off_report_rows == off_rows or fail(repr((off_current, off_rows,
+                                                         off_report_rows)))),
     ]
 
 
