@@ -5122,7 +5122,9 @@ def check_import_formulas():
     symbols, an environment's name past a space or a line's end, nested
     environments) taken; and raw LaTeX kept with --keep-raw-latex still refused
     where it holds ^^ or a Lua primitive, or begins an environment that
-    runs one, past a comment, or with \\begin given another name."""
+    runs one, past a comment, or with \\begin given another name, or
+    lowercases a refused environment's name or builds a command's name
+    (expl3's \\use:c, \\@nameuse, \\UseName)."""
     import importpages
     hostile = [r"\inp^^75t{tiprobe}", r"x^^5cinput{tiprobe}", r"\begincsname input\endcsname{tiproba}",
                r"\ifcsname input\endcsname\lastnamedcs{tiprobc}\fi",
@@ -5170,6 +5172,9 @@ def check_import_formulas():
                     "\\begin{directlua}{x}\\end{directlua}", "\\begin%\n{directlua}x",
                     r"\begin{luacode*}x\end{luacode*}", r"\let\b\begin\b{directlua}x",
                     r"\newenvironment{a}{\directlua}{}", r"\begin{\x}",
+                    r"\lowercase{\begin{DIRECTLUA}{x}\end{DIRECTLUA}}",
+                    r"\ExplSyntaxOn \use:c {directlua} {x} \ExplSyntaxOff",
+                    r"\makeatletter\@nameuse{directlua}{x}", r"\UseName{directlua}{x}",
                     "\\begin{tabular}{ll} a & b \\end{tabular} % note\n\\begin% why\n{quote}x"
                     "\\end{quote}")]
     return [
@@ -5181,9 +5186,10 @@ def check_import_formulas():
          lambda: any("a formula of it can't come in" in f for f in in_page)
          and any("a formula of it" in f for f in in_meta) or fail(repr((in_page, in_meta)))),
         ("raw LaTeX kept with --keep-raw-latex refused for ^^ or a Lua primitive, or an "
-         "environment that runs one, past a comment, or an unnamed \\begin; plain blocks kept",
-         lambda: all(kept_raw[:2]) and all(kept_raw[3:9]) and not kept_raw[2]
-         and not kept_raw[9] or fail(repr(kept_raw))),
+         "environment that runs one, past a comment, an unnamed \\begin, or a name lowercased "
+         "or built as TeX runs; plain blocks kept",
+         lambda: all(kept_raw[:2]) and all(kept_raw[3:13]) and not kept_raw[2]
+         and not kept_raw[13] or fail(repr(kept_raw))),
     ]
 
 

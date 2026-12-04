@@ -139,8 +139,13 @@ LATEX_READ_NAMES = (
     "saveimageresource", "useimageresource", "begincsname", "lastnamedcs", "ifcsname",
     "newenvironment", "renewenvironment", "provideenvironment", "NewDocumentEnvironment",
     "RenewDocumentEnvironment", "ProvideDocumentEnvironment", "DeclareDocumentEnvironment",
-    "NewEnvironmentCopy", "RenewEnvironmentCopy", "DeclareEnvironmentCopy")
-LATEX_READS = re.compile(r"\\(?:" + "|".join(LATEX_READ_NAMES) + r")\b")
+    "NewEnvironmentCopy", "RenewEnvironmentCopy", "DeclareEnvironmentCopy",
+    # Commands that change a name as TeX runs, or build one: an environment's
+    # name lowercased into one refused here, expl3's \use:c, and LaTeX's own.
+    "lowercase", "uppercase", "lccode", "uccode", "MakeLowercase", "MakeUppercase",
+    "MakeTitlecase", "ExplSyntaxOn", "ProvidesExplPackage", "ProvidesExplClass",
+    "ProvidesExplFile", "UseName", "ExpandArgs", "@nameuse", "csuse", "label")
+LATEX_READS = re.compile(r"\\(?:" + "|".join(map(re.escape, LATEX_READ_NAMES)) + r")\b")
 # Environments that run Lua or write a file, refused in raw LaTeX kept
 # with --keep-raw-latex as LATEX_READS's own names are (\begin{X} runs \X).
 LATEX_RUNS_ENVIRONMENTS = ("luacode", "luacode*", "luacodestar", "filecontents",
@@ -1237,7 +1242,8 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
                 out.rows.append((rel, "active content", what, str(count), example))
             for block in kept_latex:
                 out.rows.append((rel, "raw LaTeX kept", " ".join(block.split())[:200], "",
-                                 "--keep-raw-latex"))
+                                 "--keep-raw-latex: it can still run Lua or read a file, "
+                                 "whatever is refused"))
     # The files the pages name, and the files those name, until none is new;
     # then what each can do besides be read, all of them checked at once,
     # apart from this program (files_findings).

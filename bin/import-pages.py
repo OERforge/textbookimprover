@@ -46,7 +46,8 @@ holding what can run in a reader's browser, which is otherwise imported
 and named. A page holding raw LaTeX, which a PDF's build runs and which
 could read your own files there, is refused unless --keep-raw-latex
 keeps it, each block reported; raw LaTeX or a formula that reads a file
-or builds a command is refused either way.
+or builds a command is refused either way, as far as the import can
+tell, which for kept raw LaTeX can't be all the way.
 
 A book under a NoDerivatives license, or pages its licenses: entries put
 under one, come in only where it's the holder's own work: where its
@@ -180,7 +181,9 @@ def main():
                              "can run in a reader's browser")
     parser.add_argument("--keep-raw-latex", action="store_true",
                         help="import a page holding raw LaTeX, which is otherwise refused, "
-                             "each block reported; one that reads a file is still refused")
+                             "each block reported; one that reads a file or runs Lua by a "
+                             "name the import knows is still refused, but no check can "
+                             "rule out what kept LaTeX does")
     parser.add_argument("--relicense", metavar="LICENSE",
                         help="the license the imported pages take in this book, its SPDX "
                              "identifier (CC-BY-4.0); with --holder or --permission")
