@@ -9925,6 +9925,13 @@ HEADED_DIVS_HTML = """<!DOCTYPE html><html lang="en"><head><title>Boxes</title><
 """
 
 
+HEADED_DIVS_BANNER = """<!DOCTYPE html><html lang="en"><head><title>Course Syllabus</title></head><body><main>
+<div style="padding:2rem;background:#122B54;"><p style="color:#C7F3FF;">The Course</p><h1 style="margin:0;font-size:2.1rem;color:#FFFFFF;">A Journey</h1></div>
+<p>The syllabus.</p>
+</main></body></html>
+"""
+
+
 def case_headed_divs(work):
     """A div of an HTML page's own that opens with a heading styled in its
     own right is kept as the div, the heading inside it, on a page and in
@@ -9933,17 +9940,24 @@ def case_headed_divs(work):
     so a navy box's style gave way to its white heading's, white text on
     the white page, and a box whose heading had no id went altogether. A
     div whose heading has no attributes of its own is the section it was;
-    and the page read again is the same."""
+    and the page read again is the same. And a page's only h1, lifted out
+    of a navy banner to be seen as the page's title (html-source.lua) and
+    left a heading of its own beside a <title> that says something else,
+    leaves its white behind, which stood white on the white page."""
     import importlib.util
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
     os.makedirs(work)
     with open(place(work, "boxes.html"), "w", encoding="utf-8") as fh:
         fh.write(HEADED_DIVS_HTML)
+    with open(place(work, "syllabus.html"), "w", encoding="utf-8") as fh:
+        fh.write(HEADED_DIVS_BANNER)
     convert(work, "targets:\n  html:\n    format: html\n  ebook:\n    format: epub3\n",
             fixtures=())
     page = read(work, "html", "boxes.html") if exists(work, "html", "boxes.html") else ""
     flat = re.sub(r"\s+", " ", page)
+    syllabus = re.sub(r"\s+", " ", read(work, "html", "syllabus.html")) \
+        if exists(work, "html", "syllabus.html") else ""
     chapter = ""
     books = glob.glob(place(work, "ebook", "*.epub"))
     if books:
@@ -9981,6 +9995,11 @@ def case_headed_divs(work):
         ("in an EPUB too",
          lambda: boxed(chapter, "background:#122B54", "What Comes Next")
          and boxed(chapter, "border:2px solid #122B54", "Skill Check")),
+        ("an h1 lifted out of a navy banner, a heading of its own beside a <title> that "
+         "says something else, leaves the banner's white behind, its other style kept",
+         lambda: re.search(r'<h1 style="margin:0; font-size:2.1rem"[^>]*>A Journey</h1>',
+                           syllabus) is not None
+         and "Course Syllabus" in syllabus and "#FFFFFF" not in syllabus),
         ("the page read again is the same, no div added",
          lambda: bool(back) and back.count("background:#122B54") == 1
          and back.count("<div") == flat.count("<div")),

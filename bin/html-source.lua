@@ -66,7 +66,10 @@ nothing, which is the test.
     stand before them, where promote_h1_to_title can see it. Left where
     it was, the page's <title> became the title ("1.3. Information
     Systems Components -- Information Systems for Business and Beyond")
-    and the chapter's own h1 a second one, on 166 of 168 pages.
+    and the chapter's own h1 a second one, on 166 of 168 pages. Lifted
+    out of a box with a background of its own, it leaves behind the
+    colors its style gave it for that background, which on the page
+    left it white on white where it stayed a heading of its own.
   - HTML's obsolete presentational attributes (align, valign, bgcolor,
     cellpadding, hspace, and their kind) are dropped from what keeps its
     attributes: a div, a span, an image, a link, a heading, a table.
@@ -796,14 +799,48 @@ local function count_h1(blocks)
   return n
 end
 
+-- Whether a style gives its element a background of its own.
+local function has_background(style)
+  for value in (';' .. (style or '')):gmatch(';%s*[Bb][Aa][Cc][Kk][Gg][Rr][Oo][Uu][Nn][Dd][%w-]*%s*:([^;]*)') do
+    local v = value:lower():gsub('!%s*important', ''):match('^%s*(.-)%s*$')
+    if v ~= '' and v ~= 'none' and v ~= 'transparent' and v ~= 'initial'
+        and v ~= 'inherit' and v ~= 'unset' then
+      return true
+    end
+  end
+  return false
+end
+
+-- A style without its colors: color, and background and its kind.
+local function without_colors(style)
+  local kept = {}
+  for declaration in (style .. ';'):gmatch('([^;]*);') do
+    local property = declaration:match('^%s*([%w-]+)%s*:')
+    property = property and property:lower()
+    if declaration:match('%S') and property ~= 'color'
+        and not (property and property:match('^background')) then
+      kept[#kept + 1] = declaration:match('^%s*(.-)%s*$')
+    end
+  end
+  return table.concat(kept, '; ')
+end
+
 -- Remove the first level-1 Header inside a Div, however deep; return it.
-local function take_h1(div)
+-- Taken out of a box with a background of its own, it leaves the colors
+-- it was given for that background behind: a white heading on a navy
+-- banner stood white on the white page where it wasn't made the title.
+local function take_h1(div, boxed)
+  boxed = boxed or has_background(div.attributes.style)
   for i, block in ipairs(div.content) do
     if block.t == 'Header' and block.level == 1 then
       table.remove(div.content, i)
+      if boxed and block.attributes.style then
+        local style = without_colors(block.attributes.style)
+        block.attributes.style = style ~= '' and style or nil
+      end
       return block
     elseif block.t == 'Div' then
-      local found = take_h1(block)
+      local found = take_h1(block, boxed)
       if found then return found end
     end
   end
