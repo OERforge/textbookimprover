@@ -41,6 +41,7 @@ import tempfile
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from urllib.parse import urlsplit
 
 # Pandoc 3.14 looks in the folders PANDOC_DATA_DIRS names for templates,
 # init.lua, and its other data files, and --data-dir doesn't stop it. The
@@ -826,6 +827,96 @@ def case_apps_script(work):
     ]
 
 
+def warc_request(url, headers):
+    import gzip as gz
+    block = (f"GET {urlsplit(url).path or '/'} HTTP/1.1\r\nHost: {urlsplit(url).netloc}"
+             f"\r\n{headers}\r\n\r\n").encode()
+    record = (f"WARC/1.1\r\nWARC-Type: request\r\nWARC-Target-URI: {url}\r\n"
+              f"Content-Length: {len(block)}\r\n\r\n").encode() + block + b"\r\n\r\n"
+    return gz.compress(record)
+
+
+# Dummy values standing for a recording browser's sign-ins: each must stay
+# out of everything the unpacker writes and says.
+DUMMIES = ("dummycookie123", "dummybearer456", "dummyset789", "dummyaccess000",
+           "dummyfragment111", "dummyquery222")
+
+
+def case_held_sign_ins(work):
+    """A browser's archive holding its maker's cookies and tokens, as
+    ArchiveWeb.page records them: counted by host, said, never copied."""
+    import json
+    import zipfile
+    os.makedirs(work)
+    page = (b"<html><head><title>One</title></head><body><main><h1>One</h1>"
+            b"<p>Words.</p></main></body></html>")
+    records = [
+        warc_request(SITE + "book/one.html", "Cookie: SID=dummycookie123\r\n"
+                     "Authorization: Bearer dummybearer456"),
+        warc_record(SITE + "book/one.html", "200 OK\r\nContent-Type: text/html\r\n"
+                    "Set-Cookie: s=dummyset789; Secure\r\n"
+                    "x-wabac-preset-cookie: SID=dummycookie123", page),
+        warc_request("https://accounts.example.com/o/token", "Cookie: G=dummycookie123"),
+        warc_record("https://accounts.example.com/o/token", "200 OK\r\nContent-Type: "
+                    "application/json", json.dumps({"access_token": "dummyaccess000",
+                                                    "expires_in": 1200}).encode()),
+        warc_revisit("https://accounts.example.com/o/auth",
+                     "302 Found\r\nLocation: https://app.example.net/cb"
+                     "#access_token=dummyfragment111"),
+        warc_record("https://api.example.net/me?access_token=dummyquery222",
+                    "200 OK\r\nContent-Type: text/plain", b"me"),
+    ]
+    wacz = os.path.join(work, "session.wacz")
+    with zipfile.ZipFile(wacz, "w") as z:
+        z.writestr("archive/data.warc.gz", b"".join(records))
+        z.writestr("pages/pages.jsonl", '{"format": "json-pages-1.0"}\n'
+                   + json.dumps({"url": SITE + "book/one.html", "title": "One"}) + "\n")
+        z.writestr("datapackage.json", "{}")
+    clean = os.path.join(work, "clean.warc.gz")
+    with open(clean, "wb") as fh:
+        fh.write(warc_record(SITE + "book/one.html", "200 OK\r\nContent-Type: text/html",
+                             page))
+    out, plain = os.path.join(work, "book"), os.path.join(work, "plain")
+    result, quiet = unpack([wacz], out), unpack([clean], plain)
+    rows = report(out) if os.path.exists(place(out, "unpack-report.csv")) else []
+    held = {r["Check"]: r["Detail"] for r in rows}
+    written = []
+    for top, _, files in os.walk(out):
+        for name in files:
+            if name != "session.wacz":
+                with open(os.path.join(top, name), "rb") as fh:
+                    written.append(fh.read())
+    said = result.stdout + result.stderr
+    return [
+        ("the archive is unpacked as one without them is",
+         lambda: result.returncode == 0 and "<h1>One</h1>" in read(out, "one.html")),
+        ("unpack-report.csv counts the cookies and the tokens, each kind, by host",
+         lambda: held.get("cookies-held") == (
+             "2 request(s) sending cookies, 1 response(s) carrying the browser's cookies "
+             "for replay, 1 response(s) setting cookies; hosts: accounts.example.com, "
+             + urlsplit(SITE).hostname)
+         and held.get("tokens-held") == (
+             "1 request(s) with an authorization header, 3 response(s) or address(es) "
+             "holding a token; hosts: accounts.example.com, api.example.net, "
+             + urlsplit(SITE).hostname)),
+        ("the unpacker warns, naming the archive, the counts, the hosts, and the copy in "
+         "upstream/",
+         lambda: "WARNING: session.wacz holds the cookies or tokens of the browser that "
+         "recorded it" in said and "for 3 host(s) (accounts.example.com, "
+         "api.example.net, " in said
+         and "The part is unpacked from upstream/session.wacz, which holds them too" in said),
+        ("no value reaches what it says, its report, the sources, or the settings",
+         lambda: written and not any(d in said for d in DUMMIES)
+         and not any(d.encode() in data for d in DUMMIES for data in written)),
+        ("the copy in upstream/ is the archive byte for byte",
+         lambda: open(os.path.join(out, "upstream", "session.wacz"), "rb").read()
+         == open(wacz, "rb").read()),
+        ("an archive without them is unpacked with no warning and no such row",
+         lambda: quiet.returncode == 0 and "WARNING" not in quiet.stdout + quiet.stderr
+         and not any(r["Check"].endswith("-held") for r in report(plain))),
+    ]
+
+
 def case_edtech_books(work):
     """An EdTech Books capture: a shell page and JSON records, from which
     the book is made."""
@@ -1183,6 +1274,7 @@ CASES = [
     ("a WARC and a WACZ", case_warc),
     ("a WARC held to an unpacker's limits", case_warc_limits),
     ("a browser's archive of a lesson", case_browser_archive),
+    ("a browser's archive holding its maker's sign-ins", case_held_sign_ins),
     ("the parsers", case_parsers),
     ("EdTech Books", case_edtech_books),
     ("a Google Apps Script web app", case_apps_script),

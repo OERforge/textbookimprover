@@ -9281,6 +9281,14 @@ def case_warc_direct(work):
     with open(os.path.join(alone, "conversion.yaml"), "w") as fh:
         fh.write(config)
     lone = run(alone)
+    # The same archive with a request that sent a cookie, a dummy value
+    # standing for a recording browser's sign-in.
+    cookied = work + "-cookied"
+    fresh(cookied)
+    with open(os.path.join(cookied, "upstream", "crawl.warc.gz"), "ab") as fh:
+        fh.write(site.warc_request("https://example.org/book/one.html",
+                                   "Cookie: SID=dummycookie123"))
+    warned = run(cookied)
     return [
         ("a part's WARC in upstream/ is unpacked into the part's folder by the project's "
          "first run", lambda: len(pages) == 2
@@ -9303,6 +9311,13 @@ def case_warc_direct(work):
          "nothing",
          lambda: lone.returncode != 0 and "isn't a project" in lone.stderr
          and sorted(os.listdir(alone)) == ["conversion.yaml", "crawl.warc.gz"]),
+        ("the first run passes on the unpacker's warning of the cookies the archive "
+         "holds, and never the cookie",
+         lambda: warned.returncode == 0
+         and "WARNING: crawl.warc.gz holds the cookies or tokens" in warned.stderr
+         and "upstream/crawl.warc.gz, which holds them too" in warned.stderr
+         and "dummycookie123" not in warned.stdout + warned.stderr
+         or fail(warned.stderr[-600:])),
     ]
 
 

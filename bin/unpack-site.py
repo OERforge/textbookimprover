@@ -83,6 +83,33 @@ def split_titles(titles):
     return None, titles
 
 
+def held_warning(held, placed):
+    """What to say of web archives that hold the recording browser's
+    cookies or tokens ({name: sitesource.Held}): how many of each, the
+    hosts, and where a copy of the archive went. Never a value."""
+    names = sorted(held)
+    hosts = sorted(set().union(*(held[n].hosts_of() for n in names)))
+    shown = ", ".join(projectpaths.shown(h) for h in hosts[:5]) + (
+        ", and others" if len(hosts) > 5 else "")
+    counts = "; ".join((f"{projectpaths.shown(n)}, " if len(names) > 1 else "")
+                       + held[n].said() for n in names)
+    which = " and ".join(projectpaths.shown(n) for n in names)
+    many = len(names) > 1
+    it = "them" if many else "it"
+    text = (f"WARNING: {which} {'hold' if many else 'holds'} the cookies or tokens of the "
+            f"browser that recorded {it}, which may let whoever has {it} use that "
+            f"browser's sign-ins until they end: {counts}, for {len(hosts)} host(s) "
+            f"({shown}). The sources get none of the cookies or headers. ")
+    if placed.source:
+        text += (f"The part is unpacked from {projectpaths.shown(placed.source)}, which "
+                 "holds them too: share the project only as an archive packed without "
+                 "--with-upstream")
+    else:
+        text += f"Keep {it} to yourself"
+    return text + (", or record the book again signed out (docs/making-warcs.md, "
+                   "Signing in while recording).")
+
+
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
@@ -365,9 +392,18 @@ def main():
     if not args.whole_pages:
         placed.write_project(project_yaml("unpack-site.py", meta, tree, {}, unnamed,
                                           title))
+    # A browser's archive may hold its maker's sign-ins: counted, never
+    # copied out (docs/making-warcs.md).
+    held = {name: count for name, count in site.held.items() if count}
+    for name in sorted(held):
+        notes += held[name].notes(name)
     write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
     summarize(notes, out, len(site.pages), placed)
     print(f"{len(names)} resource(s) under {placed.where}/assets/, each once.")
+    if held:
+        # On standard error, one line, which a run passes on (convert.py's
+        # pass_on) when it unpacks the part on its first run.
+        print(held_warning(held, placed), file=sys.stderr)
     return 0
 
 

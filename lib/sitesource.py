@@ -337,6 +337,7 @@ class Site:
         self.notes = []
         self.unwrapped = {}         # page URL -> what it was taken out of
         self.kind = ""
+        self.held = {}              # a web archive's name -> its Held
 
     def add_resource(self, data, name, url=None):
         key = "sha1:" + hashlib.sha1(data).hexdigest()
@@ -344,6 +345,107 @@ class Site:
         if url:
             self.by_url[resource_address(url)] = key
         return key
+
+
+# What a browser's archive can keep of its maker's sign-ins
+# (docs/making-warcs.md): the cookies each request sent, the same cookies
+# beside each response, where ArchiveWeb.page keeps them so that replay
+# can send them again, the cookies a response set, a request's
+# authorization header, and a token in a response's body, in an address,
+# or in where a response redirected. Each is counted by the host it went
+# to or came from, and no value is kept.
+HELD_KINDS = (
+    ("cookies", "request-cookie", "request(s) sending cookies"),
+    ("cookies", "preset-cookie", "response(s) carrying the browser's cookies for replay"),
+    ("cookies", "set-cookie", "response(s) setting cookies"),
+    ("tokens", "authorization", "request(s) with an authorization header"),
+    ("tokens", "token", "response(s) or address(es) holding a token"),
+)
+TOKEN_NAME = re.compile(r"[?#&](?:access|refresh|id)_token=", re.I)
+TOKEN_BODY = re.compile(rb'"(?:access|refresh|id)_token"\s*:|'
+                        rb'(?:^|&)(?:access|refresh|id)_token=', re.I)
+
+
+class Held:
+    """What of the recording browser's cookies and tokens one web archive
+    holds: for each of HELD_KINDS, the records counted and the hosts
+    they went to or came from."""
+
+    def __init__(self):
+        self.counts = {kind: 0 for _, kind, _ in HELD_KINDS}
+        self.hosts = {kind: set() for _, kind, _ in HELD_KINDS}
+
+    def add(self, kind, url):
+        self.counts[kind] += 1
+        try:
+            host = urlsplit(url).hostname or ""
+        except ValueError:
+            host = ""
+        self.hosts[kind].add(host or "(no host)")
+
+    def __bool__(self):
+        return any(self.counts.values())
+
+    def hosts_of(self, group=None):
+        """Every host counted, or those of one group (cookies, tokens)."""
+        return sorted(set().union(*(self.hosts[kind] for g, kind, _ in HELD_KINDS
+                                    if group in (None, g))))
+
+    def said(self, group=None):
+        """The counts, as words: "3 request(s) sending cookies, ..."."""
+        return ", ".join(f"{self.counts[kind]} {words}" for g, kind, words in HELD_KINDS
+                         if group in (None, g) and self.counts[kind])
+
+    def notes(self, name):
+        """unpack-report.csv's rows: cookies-held and tokens-held, each
+        with its counts and every host."""
+        return [(name, f"{group}-held", self.said(group) + "; hosts: "
+                 + ", ".join(self.hosts_of(group)))
+                for group in ("cookies", "tokens") if self.said(group)]
+
+
+def _head_fields(block):
+    """An HTTP request's or response's header fields as a WARC record's
+    block holds them, [(lowercase name, value)], the first line left out;
+    read as bytes, so a record that isn't readable HTTP gives what it can,
+    and only the head copied, never a response's body."""
+    end = block.find(b"\r\n\r\n")
+    head = block[:end] if end >= 0 else block[:LONGEST_LINE]
+    fields = []
+    for line in head.split(b"\r\n")[1:]:
+        name, sep, value = line.partition(b":")
+        if sep:
+            fields.append((name.strip().lower().decode("iso-8859-1"),
+                           value.strip().decode("iso-8859-1")))
+    return fields
+
+
+def _count_held(held, kind_of_record, url, block):
+    """Count in held what a request, response, or revisit record carries of
+    the browser's cookies and tokens (HELD_KINDS); a response's body is
+    _count_body's."""
+    names = dict(_head_fields(block))
+    if kind_of_record == "request":
+        if "cookie" in names:
+            held.add("request-cookie", url)
+        if "authorization" in names or "proxy-authorization" in names:
+            held.add("authorization", url)
+    else:
+        if "x-wabac-preset-cookie" in names:
+            held.add("preset-cookie", url)
+        if "set-cookie" in names:
+            held.add("set-cookie", url)
+    if TOKEN_NAME.search(url) or (kind_of_record != "request"
+                                  and TOKEN_NAME.search(names.get("location", ""))):
+        held.add("token", url)
+
+
+def _count_body(held, url, kind, body):
+    """Count a response whose body, JSON or a form's encoding, names a
+    token (access_token and the like), as a sign-in's answer does."""
+    if ("json" in kind or kind == "application/x-www-form-urlencoded") \
+            and TOKEN_BODY.search(body):
+        held.add("token", url)
 
 
 SAVED_FROM = re.compile(r"<!--\s*saved from url=\(\d+\)(\S+?)\s*-->")
@@ -660,14 +762,17 @@ def load_warc(paths):
     for path in sorted(paths):
         seeds += _recorded_pages(path)
         budget = _Budget(os.path.basename(path))
+        held = site.held.setdefault(os.path.basename(path), Held())
         for name, stream in _warc_streams(path, budget):
             with stream:
                 for headers, block in _readable(_warc_records(stream), path):
                     kind_of_record = headers.get("warc-type")
+                    url = headers.get("warc-target-uri", "").strip("<>")
+                    if kind_of_record in ("request", "response", "revisit"):
+                        _count_held(held, kind_of_record, url, block)
                     if kind_of_record not in ("response", "revisit"):
                         continue
                     budget.record()
-                    url = headers.get("warc-target-uri", "").strip("<>")
                     if not url.startswith(("http://", "https://")):
                         continue
                     if kind_of_record == "revisit":
@@ -705,6 +810,7 @@ def load_warc(paths):
                     if status != 200:
                         continue
                     kind = http.get("content-type", "").split(";")[0].strip()
+                    _count_body(held, url, kind.lower(), body)
                     record = _edtech_record(url, body) if "json" in kind else None
                     if record:
                         edtech.append(record)
