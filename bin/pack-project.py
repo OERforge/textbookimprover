@@ -56,6 +56,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
+import errno
 import os
 import sys
 
@@ -63,6 +64,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import archives  # noqa: E402
 import bags  # noqa: E402
+import limits  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
 import tiversion  # noqa: E402
@@ -182,7 +184,28 @@ def main():
     parser.add_argument("--no-sandbox", action="store_true",
                         help="with --thin: check where neither bubblewrap nor Landlock can keep "
                              "the download from the rest of the computer")
+    parser.add_argument("--max-memory", metavar="SIZE",
+                        help="the memory this program and each program it starts may use "
+                             "(6G, 6000M; 0 for no limit); by default three quarters of the "
+                             "machine's")
+    parser.add_argument("--max-time", metavar="TIME",
+                        help="the processor time each program it starts may use (7200, 90m, "
+                             "2h; 0 for no limit); by default 2h")
+    parser.add_argument("--max-file-size", metavar="SIZE",
+                        help="the largest file each program it starts may write (8G, 500M; "
+                             "0 for no limit); by default 8G")
+    parser.add_argument("--max-processes", metavar="N",
+                        help="how many more processes and threads than you have now its "
+                             "programs may start (0 for no limit); by default 2048")
     args = parser.parse_args()
+    # The limits first, before anything is read: the project may come from
+    # anyone (lib/limits.py).
+    try:
+        limits.Limits.given(args.max_memory, args.max_time, None, args.max_file_size,
+                            args.max_processes).apply()
+    except ValueError as error:
+        print(f"{error}. Nothing was packed.", file=sys.stderr)
+        return 2
     for given, name in ((args.thin_unchecked, "--thin-unchecked"), (args.store, "--store"),
                         (args.insecure_urls, "--insecure-urls"),
                         (args.no_sandbox, "--no-sandbox")):
@@ -207,6 +230,11 @@ def main():
                                built_by_orcid=args.built_by_orcid, thin=thin, check_thin=check_thin)
     except (archives.Stop, projectpaths.Refused) as error:
         sys.exit(str(error))
+    except OSError as error:
+        if error.errno != errno.EFBIG:
+            raise
+        sys.exit("The archive would be larger than the largest file this program may write "
+                 "(--max-file-size, by default 8G). Nothing was packed.")
     for warning in packed.warnings:
         print(f"WARNING: {warning}")
     for note in packed.notes:

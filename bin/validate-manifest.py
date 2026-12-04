@@ -215,6 +215,7 @@ def main():
     # Every message shows a control character as its escape (projectpaths.shown);
     # build-cartridge.py, which imports this, has its own.
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+    import limits
     import projectpaths
     projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
@@ -223,6 +224,9 @@ def main():
     parser.add_argument("--quiet", action="store_true",
                         help="say nothing when the manifest is valid")
     args = parser.parse_args()
+    # The limits first: a manifest may be anyone's (lib/limits.py);
+    # build-cartridge.py, which imports this, has a run's.
+    limits.Limits.given().apply()
     return 0 if validate(args.manifest, quiet=args.quiet) else 1
 
 

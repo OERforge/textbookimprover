@@ -47,6 +47,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
 
 P = projectpaths.of
@@ -80,6 +81,8 @@ def main():
                         help="report settings this version does not know "
                              "about instead of refusing them")
     args = parser.parse_args()
+    # The limits first: the project's settings may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     if args.out_dir:
         parser.error("settings.sh isn't written any more, since nothing read it: "
                      "convert.py reads the configuration itself. --init writes "

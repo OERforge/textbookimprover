@@ -67,6 +67,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import fetching  # noqa: E402
 import fetchsettings  # noqa: E402
+import limits  # noqa: E402
 import oerconfig  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
@@ -345,7 +346,28 @@ def main():
     parser.add_argument("--no-sandbox", action="store_true",
                         help="fetch where neither bubblewrap nor Landlock can keep the download "
                              "from the rest of the computer")
+    parser.add_argument("--max-memory", metavar="SIZE",
+                        help="the memory this program and each program it starts may use "
+                             "(6G, 6000M; 0 for no limit); by default three quarters of the "
+                             "machine's")
+    parser.add_argument("--max-time", metavar="TIME",
+                        help="the processor time each program it starts may use (7200, 90m, "
+                             "2h; 0 for no limit); by default 2h")
+    parser.add_argument("--max-file-size", metavar="SIZE",
+                        help="the largest file each program it starts may write (8G, 500M; "
+                             "0 for no limit); by default 8G")
+    parser.add_argument("--max-processes", metavar="N",
+                        help="how many more processes and threads than you have now its "
+                             "programs may start (0 for no limit); by default 2048")
     args = parser.parse_args()
+    # The limits first, before anything is read: the project and what it fetches may come from
+    # anyone (lib/limits.py).
+    try:
+        limits.Limits.given(args.max_memory, args.max_time, None, args.max_file_size,
+                            args.max_processes).apply()
+    except ValueError as error:
+        print(f"{error}. Nothing was fetched.", file=sys.stderr)
+        return 2
     given = args.dir
     if not os.path.isdir(given):
         print(f"{given} isn't a folder. Nothing was fetched.", file=sys.stderr)

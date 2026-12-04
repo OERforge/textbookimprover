@@ -274,6 +274,8 @@ Otherwise the import stops, naming both books' holders, authors, and licenses as
 
 `--list` says what would be done and writes nothing. Otherwise `output/reports/<part>/import-pages.csv` lists each page imported, each reference rewritten, each link made its words, each file copied, each sidecar row added or kept as it was, and what can run in a reader's browser. Nothing is written until every page, file, and path has been checked, the paths as `lib/renaming.py` checks them. It exits 0 when the pages were imported (or, with `--list`, could be), 1 when anything was refused, and 2 when the command line, a project, or a part can't be used.
 
+**What these programs may use:** `pack-project.py`, `unpack-project.py`, `fetch-project.py`, `compare-projects.py`, `adopt-pages.py`, and `import-pages.py` hold themselves and the programs they start to the limits `convert.py` gives its programs, before they read anything, since a project or an archive may be someone else's. Each takes `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` as `convert.py` does ([What a run may use](layout.md#what-a-run-may-use)). The build `unpack-project.py --replicate` makes runs under them too, since a program can lower its limits but not raise them, and a replication passes on none of the recorded build's own.
+
 ## What archives don't do
 
 - **Import from several books in one step, or from slides.** Run `import-pages.py` once for each book, each with a prefix of its own. A part that's slides holds slides, not pages, so it isn't one to import from.

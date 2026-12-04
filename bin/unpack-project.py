@@ -86,6 +86,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import archives  # noqa: E402
 import buildrecord  # noqa: E402
 import fetching  # noqa: E402
+import limits  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
 import replicate  # noqa: E402
@@ -455,7 +456,28 @@ def main():
                         help="with --replicate: build it with --no-active-content, refusing "
                              "one whose pages, files, or template hold what can run in a "
                              "reader's browser, since an archive may be someone else's")
+    parser.add_argument("--max-memory", metavar="SIZE",
+                        help="the memory this program and each program it starts may use "
+                             "(6G, 6000M; 0 for no limit); by default three quarters of the "
+                             "machine's")
+    parser.add_argument("--max-time", metavar="TIME",
+                        help="the processor time each program it starts may use (7200, 90m, "
+                             "2h; 0 for no limit); by default 2h")
+    parser.add_argument("--max-file-size", metavar="SIZE",
+                        help="the largest file each program it starts may write (8G, 500M; "
+                             "0 for no limit); by default 8G")
+    parser.add_argument("--max-processes", metavar="N",
+                        help="how many more processes and threads than you have now its "
+                             "programs may start (0 for no limit); by default 2048")
     args = parser.parse_args()
+    # The limits first, before anything is read: the archive may come from
+    # anyone (lib/limits.py).
+    try:
+        limits.Limits.given(args.max_memory, args.max_time, None, args.max_file_size,
+                            args.max_processes).apply()
+    except ValueError as error:
+        print(f"{error}. Nothing was extracted.", file=sys.stderr)
+        return 2
     label = os.path.basename(os.path.abspath(args.archive).rstrip(os.sep))
     if args.check and args.replicate:
         print("--check and --replicate: give one.", file=sys.stderr)

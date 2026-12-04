@@ -1695,17 +1695,18 @@ def check_zip_member_bounded():
 
 
 def check_audit_tools_bounded():
-    """bin/audit.py and the util/ tools, run by hand on files that may come
-    from anyone: every program in bin/ and util/ gives itself the limits a
-    run gives its programs, or inherits a run's, but those that read
-    nothing from elsewhere and those still to come (named); every read of a
-    zip's member in audit.py and util/ is held to the size it gives
-    (bags.read_member), the zip first to a bag's limits
-    (unpacking.zip_problem); a Word file of 16 MB of zeros, declared truly,
-    reported by the audit as zip-too-large, unread; the same declaring
-    1,000 bytes refused by the audit's own reading and each tool's in
-    little memory; and the audit's --max-memory and the rest applied
-    first, one that doesn't read refused."""
+    """The programs run by hand on files that may come from anyone: every
+    program in bin/ and util/ gives itself the limits a run gives its
+    programs, or inherits a run's, but those that read nothing from
+    elsewhere (named); a project's and an archive's programs take
+    --max-memory and the rest, a value that doesn't read refused before
+    anything is; audit.py and the util/ tools hold a zip to a bag's limits
+    first (unpacking.zip_problem): a Word file of 16 MB of zeros, declared
+    truly, reported by the audit as zip-too-large, unread; the same
+    declaring 1,000 bytes refused by the audit's own reading and each
+    tool's in little memory; and the audit's --max-memory and the rest
+    applied first. That every member is read through bags.read_member is
+    check_zip_reads_bounded's."""
     import struct
     import tracemalloc
     import zipfile
@@ -1714,10 +1715,6 @@ def check_audit_tools_bounded():
               "util/known-attachments.py": "the TeX installation's files",
               "util/make-import-tests.py": "writes cartridges, reads none",
               "util/make-role-tests.py": "writes cartridges, reads none"}
-    # Still to be given their limits by their own line.
-    not_yet = {"bin/adopt-pages.py", "bin/compare-projects.py", "bin/fetch-project.py",
-               "bin/pack-project.py", "bin/read-conversion-config.py",
-               "bin/unpack-project.py", "bin/validate-manifest.py"}
     programs = sorted(f"{d}/{n}" for d in ("bin", "util")
                       for n in os.listdir(os.path.join(ROOT, d)) if n.endswith(".py"))
 
@@ -1729,26 +1726,22 @@ def check_audit_tools_bounded():
         body = text(rel)
         return "limits.inherit()" in body or (
             "limits.Limits.given(" in body and ".apply(" in body)
-    unlimited = [p for p in programs if p not in exempt and p not in not_yet
-                 and not limited(p)]
-    now_limited = [p for p in sorted(not_yet) if limited(p)]
-    # A zip opened to read (not "w" or "a"), by the name it's bound to, and
-    # a read of a member through that name, not bags.read_member.
-    opened = re.compile(r"(?:with\s+zipfile\.ZipFile\(([^)]*)\)\s+as\s+([\w.]+)"
-                        r"|([\w.]+)\s*=\s*zipfile\.ZipFile\(([^)]*)\))")
-    whole_reads = []
-    for rel in ["bin/audit.py"] + [p for p in programs if p.startswith("util/")]:
-        body = text(rel)
-        for found in opened.finditer(body):
-            given, name = (found.group(1), found.group(2)) if found.group(2) \
-                else (found.group(4), found.group(3))
-            if re.search(r"""["'][wa]["']""", given):
-                continue
-            for read in re.finditer(re.escape(name) + r"\.read\(", body):
-                whole_reads.append(f"{rel}: {name}.read")
-        if re.search(r"zipfile\.ZipFile\([^)]*\)\)?\.read\(", body):
-            whole_reads.append(f"{rel}: ZipFile(...).read")
+    unlimited = [p for p in programs if p not in exempt and not limited(p)]
     work = scratch("audit-bounded-")
+    # A project's and an archive's programs: --max-memory that doesn't read
+    # refused before anything is, so the folder or archive that isn't
+    # there goes unmentioned.
+    missing = os.path.join(work, "no-such-thing")
+    given = {"adopt-pages": [missing, "-o", missing + "-out"],
+             "compare-projects": [missing, missing + "-2"],
+             "fetch-project": ["-d", missing], "pack-project": ["-d", missing],
+             "unpack-project": [missing]}
+    refused = {}
+    for name, arguments in given.items():
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "bin", name + ".py"),
+                               *arguments, "--max-memory", "lots"], cwd=work,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        refused[name] = (done.returncode, done.stderr.strip()[-200:])
     zeros = bytes(16 << 20)
 
     def docx(name, liars=(), packing=zipfile.ZIP_DEFLATED):
@@ -1858,12 +1851,13 @@ def check_audit_tools_bounded():
         sys.argv = saved_argv
     return [
         ("every program in bin/ and util/ applies the limits or inherits a run's, but "
-         "those that read nothing from elsewhere and those still to come",
+         "those that read nothing from elsewhere",
          lambda: not unlimited or fail(repr(unlimited))),
-        ("and one still to come that now applies them is taken off that list",
-         lambda: not now_limited or fail(repr(now_limited))),
-        ("every read of a zip's member in audit.py and util/ goes through "
-         "bags.read_member", lambda: not whole_reads or fail(repr(whole_reads))),
+        ("a project's and an archive's programs refuse a --max-memory that doesn't read "
+         "before they read anything, nothing done",
+         lambda: all(code == 2 and "lots isn't a size" in said and "Nothing was" in said
+                     and "no-such-thing" not in said for code, said in refused.values())
+         or fail(repr(refused))),
         ("a Word file of 16 MB of zeros declared truly: the audit reports it as "
          "zip-too-large, and no other reader got to it",
          lambda: any(r[:2] == ["honest.docx", "zip-too-large"] for r in rows)
@@ -21095,8 +21089,8 @@ GROUPS = [
      check_strip_bounds),
     ("bags.read_member: a zip's member never decompressed past what it declares",
      check_zip_member_bounded),
-    ("bin/audit.py and util/: limits applied first, a zip held to a bag's limits and its "
-     "members to what they declare", check_audit_tools_bounded),
+    ("bin/ and util/: limits applied first, and audit.py's and util/'s zips held to a "
+     "bag's limits and their members to what they declare", check_audit_tools_bounded),
     ("no program or library reads a zip's member whole, only through bags.read_member",
      check_zip_reads_bounded),
     ("lib/zonemarks.py, Windows' marks of a download read", check_zonemarks),
