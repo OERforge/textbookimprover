@@ -143,12 +143,12 @@ def _field_words(data):
 
 
 def _read_member(archive, info):
-    """A zip member's bytes, or None when it's bigger than the limit."""
+    """A zip member's bytes, or None when it's bigger than the limit, read
+    no further than the size it declares (bags.read_member), so a member
+    declaring little costs no more than that."""
     if info.file_size > READ_LIMIT:
         return None
-    with archive.open(info) as fh:
-        data = fh.read(READ_LIMIT + 1)
-    return None if len(data) > READ_LIMIT else data
+    return bags.read_member(archive, info)
 
 
 def ooxml(path):

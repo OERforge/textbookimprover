@@ -371,12 +371,14 @@ def _write_member(into, path, source, size):
 
 
 def read_member(archive, info):
-    """A member of a zip TextbookImprover didn't write, read whole but
-    never decompressed past the size the zip declares for it. ZipFile.read
-    decompresses a member in one call, up to 2 GB, and only then holds the
-    result to that size, so a member declaring little could cost far more
-    memory than its zip says; read with a count, a member's stream
-    decompresses no more than it's asked for. Raises zipfile.BadZipFile
+    """A member of a zip, read whole but never decompressed past the size
+    the zip declares for it; every reader of a zip's members reads
+    through it, whoever wrote the zip (tests/run-unit-tests.py's
+    check_zip_reads_bounded holds that). ZipFile.read decompresses a
+    member in one call, up to 2 GB, and only then holds the result to
+    that size, so a member declaring little could cost far more memory
+    than its zip says; read with a count, a member's stream decompresses
+    no more than it's asked for. Raises zipfile.BadZipFile
     where the member holds more (its CRC, then its length, says so). The
     declared size itself is each reader's to bound."""
     if not isinstance(info, zipfile.ZipInfo):

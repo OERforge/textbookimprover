@@ -67,6 +67,8 @@ import sys
 import zipfile
 from urllib.parse import quote, unquote, urlsplit
 
+import bags
+
 ORIGIN = "https://textbookimprover.invalid"
 POLICIES = ("local", "service")
 # The most a file served may weigh: a page's video needn't be read whole
@@ -331,8 +333,9 @@ class Folder:
 
 
 class Archive:
-    """An EPUB's entries, or any ZIP's, by name, read to LIMIT at most
-    whatever an entry says of its size."""
+    """An EPUB's entries, or any ZIP's, by name: one that says it's larger
+    than LIMIT isn't read, and the rest are read no further than they say
+    (bags.read_member)."""
 
     def __init__(self, path):
         self.zip = zipfile.ZipFile(path)
@@ -342,11 +345,12 @@ class Archive:
         if path not in self.names:
             return None
         try:
-            with self.zip.open(path) as fh:
-                data = fh.read(LIMIT + 1)
+            info = self.zip.getinfo(path)
+            if info.file_size > LIMIT:
+                return TOO_LARGE
+            return bags.read_member(self.zip, info)
         except Exception:                   # a damaged entry; the EPUB's checks name it
             return None
-        return TOO_LARGE if len(data) > LIMIT else data
 
     def close(self):
         self.zip.close()

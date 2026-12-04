@@ -1610,9 +1610,11 @@ def check_zip_member_bounded():
     import struct
     import tracemalloc
     import zipfile
+    import activecontent
     import bags
     import docxrepair
     import importpages
+    import lockedbrowser
     import metastrip
     import sitesource
     import sourcestrip
@@ -1680,6 +1682,9 @@ def check_zip_member_bounded():
         "docxrepair.decorative_media": lambda: docxrepair.decorative_media(by_document),
         "docxrepair.linked_pictures": lambda: docxrepair.linked_pictures(by_rels),
         "sitesource._recorded_pages": lambda: sitesource._recorded_pages(wacz),
+        "activecontent._read_member": lambda: activecontent._read_member(
+            zipfile.ZipFile(picture), zipfile.ZipFile(picture).getinfo("a.png")),
+        "lockedbrowser.Archive.read": lambda: lockedbrowser.Archive(picture).read("a.png"),
     }
     measured = {name: peak(call)[0] for name, call in readers.items()}
     rewritten = importpages.rewrite_docx(open(by_rels, "rb").read(), lambda value, link: None)
