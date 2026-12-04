@@ -5134,7 +5134,10 @@ def check_import_formulas():
     where it holds ^^ or a Lua primitive, or begins an environment that
     runs one, past a comment, or with \\begin given another name, or
     lowercases a refused environment's name or builds a command's name
-    (expl3's \\use:c, \\@nameuse, \\UseName)."""
+    (expl3's \\use:c, \\@nameuse, \\UseName), or makes a command's name
+    characters that TeX reads back as the command (\\string or \\Uchar into
+    the contents, \\scantextokens, etoolbox's \\letcs), or names one with a
+    digit after it (\\openin1)."""
     import importpages
     hostile = [r"\inp^^75t{tiprobe}", r"x^^5cinput{tiprobe}", r"\begincsname input\endcsname{tiproba}",
                r"\ifcsname input\endcsname\lastnamedcs{tiprobc}\fi",
@@ -5185,6 +5188,11 @@ def check_import_formulas():
                     r"\lowercase{\begin{DIRECTLUA}{x}\end{DIRECTLUA}}",
                     r"\ExplSyntaxOn \use:c {directlua} {x} \ExplSyntaxOff",
                     r"\makeatletter\@nameuse{directlua}{x}", r"\UseName{directlua}{x}",
+                    r"\edef\x{\string\d irectlua}\scantextokens\expandafter{\x{y}}",
+                    r"\section{A \string\d irectlua{y}}",
+                    r"\addtocontents{toc}{\Uchar92 directlua{y}}", r"\letcs\x{directlua}\x{y}",
+                    r"\makeatletter\addtocontents{toc}{\@backslashchar directlua{y}}",
+                    r"\openin1=x \read1 to\y \y", r"\catcode124=0 |directlua{y}",
                     "\\begin{tabular}{ll} a & b \\end{tabular} % note\n\\begin% why\n{quote}x"
                     "\\end{quote}")]
     return [
@@ -5196,10 +5204,11 @@ def check_import_formulas():
          lambda: any("a formula of it can't come in" in f for f in in_page)
          and any("a formula of it" in f for f in in_meta) or fail(repr((in_page, in_meta)))),
         ("raw LaTeX kept with --keep-raw-latex refused for ^^ or a Lua primitive, or an "
-         "environment that runs one, past a comment, an unnamed \\begin, or a name lowercased "
-         "or built as TeX runs; plain blocks kept",
-         lambda: all(kept_raw[:2]) and all(kept_raw[3:13]) and not kept_raw[2]
-         and not kept_raw[13] or fail(repr(kept_raw))),
+         "environment that runs one, past a comment, an unnamed \\begin, a name lowercased "
+         "or built as TeX runs, a name made characters that TeX reads back, or a name with a "
+         "digit after it; plain blocks kept",
+         lambda: all(kept_raw[:2]) and all(kept_raw[3:20]) and not kept_raw[2]
+         and not kept_raw[20] or fail(repr(kept_raw))),
     ]
 
 

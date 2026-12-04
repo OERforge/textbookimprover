@@ -145,8 +145,17 @@ LATEX_READ_NAMES = (
     # name lowercased into one refused here, expl3's \use:c, and LaTeX's own.
     "lowercase", "uppercase", "lccode", "uccode", "MakeLowercase", "MakeUppercase",
     "MakeTitlecase", "ExplSyntaxOn", "ProvidesExplPackage", "ProvidesExplClass",
-    "ProvidesExplFile", "UseName", "ExpandArgs", "@nameuse", "csuse", "label")
-LATEX_READS = re.compile(r"\\(?:" + "|".join(map(re.escape, LATEX_READ_NAMES)) + r")\b")
+    "ProvidesExplFile", "UseName", "ExpandArgs", "@nameuse", "csuse", "label",
+    # Commands that make a command's name characters, which TeX reads back
+    # as the command where they're rescanned or written to a file it reads
+    # again (a heading's line in the contents), the rescanning itself, and
+    # etoolbox's commands that copy a command named by its characters.
+    "string", "detokenize", "meaning", "csstring", "Uchar", "Ucharcat", "luaescapestring",
+    "@backslashchar", "scantextokens", "letcs", "cslet", "csletcs")
+# A name ends where a letter doesn't follow, as TeX reads it: \openin1 is
+# \openin and a 1, where a word boundary would see none.
+LATEX_READS = re.compile(r"\\(?:" + "|".join(map(re.escape, LATEX_READ_NAMES))
+                         + r")(?![^\W\d_])")
 # Environments that run Lua or write a file, refused in raw LaTeX kept
 # with --keep-raw-latex as LATEX_READS's own names are (\begin{X} runs \X).
 LATEX_RUNS_ENVIRONMENTS = ("luacode", "luacode*", "luacodestar", "filecontents",
