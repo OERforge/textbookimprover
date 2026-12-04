@@ -335,6 +335,7 @@ class Site:
         self.redirects = {}         # URL -> where it redirected
         self.asked = {}             # key -> the name a page asked for it by
         self.notes = []
+        self.unwrapped = {}         # page URL -> what it was taken out of
         self.kind = ""
 
     def add_resource(self, data, name, url=None):
@@ -714,9 +715,18 @@ def load_warc(paths):
                     elif kind in ("text/html", "application/xhtml+xml"):
                         charset = re.search(r"charset=([\w-]+)",
                                             http.get("content-type", ""))
-                        htmls.append((url, body.decode(
-                            charset.group(1) if charset else "utf-8",
-                            errors="replace")))
+                        text = body.decode(charset.group(1) if charset
+                                           else "utf-8", errors="replace")
+                        inner = apps_script_page(url, text)
+                        if inner:
+                            site.unwrapped[canonical(url)] = "apps-script"
+                            text = inner
+                        elif inner == "":
+                            site.notes.append((url, "apps-script-unread", (
+                                "a Google Apps Script page whose own HTML "
+                                "couldn't be read from its goog.script.init; "
+                                "only the wrapper is here")))
+                        htmls.append((url, text))
                     else:
                         # Named as the site names it, not as it was encoded
                         # for the request: "Exec summary 1.png".
@@ -754,6 +764,76 @@ def load_warc(paths):
                               or "data.json", url)
     _edtech_pages(site, edtech)
     return site
+
+
+# ---------------------------------------------------------------------------
+# Google Apps Script
+
+# A web app made with Google Apps Script is served from script.google.com
+# as a wrapper: an empty frame that Google's script fills, in a sandbox on
+# another host, with the author's page. The page itself is in the wrapper,
+# as the userHtml of the JSON that the wrapper hands to goog.script.init
+# as a JavaScript string. A browser's archive holds the wrapper, so the
+# author's page is read from there, as Google's script reads it.
+_APPS_SCRIPT_PATH = re.compile(r"^(?:/a/[^/]+)?/macros/s/[\w-]+/(?:exec|dev)$")
+_APPS_SCRIPT_INIT = re.compile(r'goog\.script\.init\("((?:[^"\\]|\\.)*)"', re.S)
+_JS_ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|u[0-9a-fA-F]{4}"
+                        r"|\r\n|.)", re.S)
+_JSON_KEPT = {"\"": "\\\"", "\\": "\\\\", "/": "/", "b": "\\b", "f": "\\f",
+              "n": "\\n", "r": "\\r", "t": "\\t"}
+
+
+def _js_string(literal):
+    """The value of a double-quoted JavaScript string's body, by way of a
+    JSON string, so that a character written as two \\u escapes (a
+    surrogate pair) comes out whole. ValueError if it can't be read."""
+    import json
+
+    def escape(match):
+        e = match.group(1)
+        if e[0] == "x":
+            return "\\u00" + e[1:]
+        if e.startswith("u{"):
+            code = int(e[2:-1], 16)
+            if code > 0x10FFFF:
+                raise ValueError("a \\u{} escape past U+10FFFF")
+            return json.dumps(chr(code))[1:-1]
+        if e[0] == "u" and len(e) == 5:
+            return "\\" + e
+        if e in ("\n", "\r\n", "\r", "\u2028", "\u2029"):
+            return ""                   # a line continuation
+        if e in _JSON_KEPT:
+            return _JSON_KEPT[e]
+        if e == "v":
+            return "\\u000b"
+        if e == "0":
+            return "\\u0000"
+        return json.dumps(e)[1:-1]      # any other escaped character is itself
+    return json.loads('"' + _JS_ESCAPE.sub(escape, literal) + '"', strict=False)
+
+
+def apps_script_page(url, text):
+    """The author's own HTML of a Google Apps Script web app's page: None
+    where the page isn't one, and "" where it is but the HTML can't be
+    read from it."""
+    import json
+    parts = urlsplit(url)
+    if parts.hostname != "script.google.com" or \
+            not _APPS_SCRIPT_PATH.match(parts.path):
+        return None
+    match = _APPS_SCRIPT_INIT.search(text)
+    if not match:
+        return None
+    try:
+        config = json.loads(_js_string(match.group(1)))
+    except (ValueError, RecursionError):
+        return ""
+    page = config.get("userHtml") if isinstance(config, dict) else None
+    if not isinstance(page, str) or not page.strip():
+        return ""
+    # Half of a surrogate pair, written alone, is no character, and would
+    # stop the page being written as UTF-8.
+    return re.sub("[\ud800-\udfff]", "\ufffd", page)
 
 
 # ---------------------------------------------------------------------------

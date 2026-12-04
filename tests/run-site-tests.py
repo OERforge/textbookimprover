@@ -722,6 +722,110 @@ def case_browser_archive(work):
     ]
 
 
+def apps_script_wrapper(user_html, raw=None):
+    """A Google Apps Script web app's page as script.google.com serves it:
+    the author's HTML in the JSON handed to goog.script.init, written as a
+    JavaScript string the way Google writes it (markup as \\x escapes,
+    backslashes doubled, every slash escaped), with characters beyond
+    ASCII as \\u escapes, a pair of them for an emoji."""
+    import json
+    config = json.dumps({"functionNames": ["doGet"], "userHtml": user_html,
+                         "ncc": "{}"}, ensure_ascii=False)
+    out = []
+    for ch in config:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch in '"<>=&{}[]\'':
+            out.append("\\x%02x" % ord(ch))
+        elif ch == "/":
+            out.append("\\/")
+        elif ord(ch) > 0x7f:
+            units = ch.encode("utf-16-be")
+            out += ["\\u" + units[i:i + 2].hex() for i in range(0, len(units), 2)]
+        else:
+            out.append(ch)
+    literal = raw if raw is not None else "".join(out)
+    return ('<!doctype html><html><head><title>Lesson | Apps</title></head><body>'
+            '<table id="warning-bar-table"><tr><td><iframe id="sandboxFrame" '
+            'title="Lesson"></iframe></td></tr></table><script nonce="n">\n'
+            "(function() {\nvar el = document.getElementById('sandboxFrame');\n"
+            'el.onload = function() {\ngoog.script.init("' + literal + '", "", '
+            "undefined, true, false, false, null);\n};\n}());</script></body></html>")
+
+
+def case_apps_script(work):
+    """A browser's archive of a Google Apps Script web app's pages, whose
+    content is the author's HTML inside each wrapper."""
+    import json
+    import zipfile
+    import sitesource
+    os.makedirs(work)
+    app = "https://script.google.com/macros/s/AKfy_test-1/exec"
+    one = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
+           "<title>First Lesson | A Course</title></head><body><main>"
+           '<h1 style="color:#122B54">First Lesson</h1><p>Caf\u00e9 \u2014 '
+           '"quoted" \U0001F600 a\\b</p><p><a href="https://example.org/x?a=1&amp;b=2">'
+           'a link</a></p><p>This work is licensed under a Creative Commons '
+           'Attribution 4.0 International License.</p></main></body></html>')
+    two = one.replace("First Lesson", "Second Lesson")
+    pages = [app + "?page=one", app + "?page=two", app + "?page=broken"]
+    records = [
+        warc_record(pages[0], "200 OK\r\nContent-Type: text/html; charset=utf-8",
+                    apps_script_wrapper(one).encode()),
+        warc_record(pages[1], "200 OK\r\nContent-Type: text/html; charset=utf-8",
+                    apps_script_wrapper(two).encode()),
+        # A wrapper whose string isn't JSON: the wrapper is kept, and said.
+        warc_record(pages[2], "200 OK\r\nContent-Type: text/html; charset=utf-8",
+                    apps_script_wrapper("", raw="\\x7bnot json").encode()),
+        # The same call on another host is left as it is.
+        warc_record("https://script.google.com.example.org/macros/s/x/exec",
+                    "200 OK\r\nContent-Type: text/html",
+                    apps_script_wrapper(one).encode()),
+    ]
+    wacz = os.path.join(work, "app.wacz")
+    with zipfile.ZipFile(wacz, "w") as z:
+        z.writestr("archive/data.warc.gz", b"".join(records))
+        z.writestr("pages/pages.jsonl", '{"format": "json-pages-1.0"}\n'
+                   + "".join(json.dumps({"url": u}) + "\n" for u in pages))
+    out = os.path.join(work, "out")
+    result = unpack([wacz], out)
+    first = read(out, "page-one.html") if os.path.exists(
+        place(out, "page-one.html")) else ""
+    broken = read(out, "page-broken.html") if os.path.exists(
+        place(out, "page-broken.html")) else ""
+    rows = report(out) if os.path.exists(place(out, "unpack-report.csv")) else []
+    return [
+        ("each page is the author's HTML, not Google's empty frame",
+         lambda: result.returncode == 0 and "<h1" in first
+         and "sandboxFrame" not in first
+         and "Second Lesson" in read(out, "page-two.html")),
+        ("its escapes are read as Google's script reads them: markup, quotes, a "
+         "backslash, an accented letter, a dash, and an emoji written as a pair",
+         lambda: "Caf\u00e9 \u2014 \"quoted\" \U0001F600 a\\b" in first
+         and 'href="https://example.org/x?a=1&amp;b=2"' in first),
+        ("the page keeps its own notice and title",
+         lambda: "Creative Commons" in first
+         and "<title>First Lesson | A Course</title>" in first),
+        ("each page read so is in the report",
+         lambda: sorted(r["Where"] for r in rows if r["Check"] == "apps-script")
+         == ["page-one.html", "page-two.html"]),
+        ("a wrapper whose string can't be read stays the wrapper, and is reported",
+         lambda: "sandboxFrame" in broken and any(
+             r["Check"] == "apps-script-unread" and r["Where"] == pages[2]
+             for r in rows)),
+        ("only script.google.com's pages are read so",
+         lambda: sitesource.apps_script_page(
+             "https://script.google.com.example.org/macros/s/x/exec",
+             apps_script_wrapper(one)) is None
+         and sitesource.apps_script_page(app, "<html>no call</html>") is None),
+        ("half of a surrogate pair alone becomes U+FFFD, not a page that can't be "
+         "written",
+         lambda: sitesource.apps_script_page(app, apps_script_wrapper(
+             "", raw="\\x7b\\x22userHtml\\x22:\\x22a\\ud800b\\x22\\x7d"))
+         == "a\ufffdb"),
+    ]
+
+
 def case_edtech_books(work):
     """An EdTech Books capture: a shell page and JSON records, from which
     the book is made."""
@@ -1081,6 +1185,7 @@ CASES = [
     ("a browser's archive of a lesson", case_browser_archive),
     ("the parsers", case_parsers),
     ("EdTech Books", case_edtech_books),
+    ("a Google Apps Script web app", case_apps_script),
     ("LibreTexts", case_libretexts),
     ("mhchem", case_mhchem),
 ]

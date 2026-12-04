@@ -143,6 +143,11 @@ def main():
                     if p["name"] == args.profile), None) or \
         sitesource.detect_profile([p.text for p in site.pages.values()])
     sitesource.page_names(site, leaf=profile.get("names") == "leaf")
+    for url in site.unwrapped:
+        if url in site.pages:
+            notes.append((site.pages[url].name + ".html", "apps-script",
+                          "a Google Apps Script page: the author's own HTML, "
+                          "read from the wrapper's goog.script.init"))
     notes.append(("site", "profile",
                   f"{profile['name']}: "
                   + ("named with --profile" if args.profile else

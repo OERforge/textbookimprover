@@ -93,6 +93,12 @@ A frame (`<iframe>`, `<embed>`, `<object>`) always keeps pointing at what it sho
 
 A chapter the book lists but the archive lacks is reported, as is an empty one with nothing in it. Tested on *Management Communication 320* (`open.byu.edu/mcom320`): 22 chapters, 21 with text, and 15 videos.
 
+## A Google Apps Script web app
+
+A course or a book published as a Google Apps Script web app, at an address on `script.google.com` ending `/exec`, is served as a wrapper: an empty frame that Google's script fills with the author's page, from a sandbox on another host. A crawl gets only the wrapper, and so does a browser's archive, but the wrapper carries the author's page, as the `userHtml` of the settings it hands to `goog.script.init`, written as a JavaScript string. The unpacker reads each page from there, as Google's script reads it, and reports each one it read so (`apps-script`). A wrapper whose string can't be read is kept as it is, and reported (`apps-script-unread`).
+
+The web app has to be the book's site, which a WACZ's list of pages names. So record each of its pages at its own address (`.../exec?page=lesson-01`), not inside another site that frames it, such as a learning management system: there the list names that site, and the web app's pages are only resources of its pages. Tested on a course's 17 lessons, from an archive cut down to them: each page came out as the author's HTML, the same as when it was taken out by hand and unpacked as a saved page. ReplayWeb.page doesn't show such a page from an archive: it shows Google's bar over an empty page.
+
 ## LibreTexts
 
 [LibreTexts](https://libretexts.org) runs on NICE CXone Expert, formerly MindTouch. A book is a tree of pages under its home page; each landing page (the home page, a chapter) lists the pages under it, in the HTML the server sends; and much of what a reader sees is drawn after the page loads, by scripts working from the page or from data they fetch. The `libretexts` profile does what those scripts do, from what the archive holds, and reads the book's structure itself rather than from a menu (`libretexts.py` says how each part was read from the site's own scripts):
