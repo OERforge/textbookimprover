@@ -124,7 +124,7 @@ SYMBOLS = {
     "\u2299": ("Bin", "\\odot"), "\u22a5": ("Ord", "\\bot"),
     "\u22c5": ("Bin", "\\cdot"), "\u22ee": ("Rel", "\\vdots"),
     "\u22ef": ("Ord", "\\cdots"), "\u230a": ("Open", "\\lfloor"),
-    "\u230b": ("Close", "\\rfloor"), "\u2323": ("Rel", "\\smile"),
+    "\u230b": ("Close", "\\rfloor"), "\u2322": ("Rel", "\\frown"), "\u2323": ("Rel", "\\smile"),
     "\u2329": ("Open", "\\langle"), "\u232a": ("Close", "\\rangle"),
     "\u23b5": ("TUnder", "\u23b5"), "\u23dc": ("TOver", "\u23dc"),
     "\u23df": ("TUnder", "\\underbrace"), "\u25a1": ("Ord", "\\square"),

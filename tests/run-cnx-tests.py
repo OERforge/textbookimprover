@@ -2569,7 +2569,8 @@ def case_step_tables(work):
          and tex('<mtext mathvariant="bold">sum</mtext>') == "\\textbf{sum}"),
         ("and as texmath reads it: a fraction whose line is 0 with no unit, half an em, "
          "an ordinary fraction, and one of 0pt in fences \\binom or \\genfrac; an arc "
-         "over a letter, which has no command, with no group after it; and a stretchy "
+         "over a letter, which has no command, with no group after it, and a frown, which "
+         "has one; and a stretchy "
          "sum first in a numerator opening a fence of its own",
          lambda: tex('<mo>(</mo><mfrac linethickness="0"><mi>n</mi><mi>x</mi></mfrac>'
                      '<mo>)</mo>') == "\\left( \\frac{n}{x} \\right)"
@@ -2578,6 +2579,7 @@ def case_step_tables(work):
          and tex('<mo>[</mo><mfrac linethickness="0em"><mi>n</mi><mi>x</mi></mfrac>'
                  '<mo>]</mo>') == "\\genfrac{[}{]}{0pt}{}{n}{x}"
          and tex("<mover><mi>y</mi><mo>\u23dc</mo></mover>") == "\\overset{\u23dc}{y}"
+         and tex("<mover><mi>y</mi><mo>\u2322</mo></mover>") == "\\overset{\\frown}{y}"
          and tex('<mfrac><mrow><mo stretchy="true">\u03a3</mo><mo>[</mo><mi>x</mi>'
                  '<mo>]</mo></mrow><mi>n</mi></mfrac>')
          == "\\frac{\\left. \\Sigma\\lbrack x\\rbrack \\right.}{n}"),
