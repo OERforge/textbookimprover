@@ -13954,6 +13954,48 @@ def oklch_hue(color):
     return math.hypot(a, bb), math.degrees(math.atan2(bb, a)) % 360
 
 
+def check_page_styles():
+    """A page's own stylesheet read for display (lib/pagestyles.py): the
+    rules at its top level that set one, comments and strings skipped,
+    an at-rule's block passed over, and each selector read as compounds
+    and combinators or not at all; and a stranger's sheet, however it is
+    made, read in one pass forward."""
+    import pagestyles
+    css = ('/* a { in a comment */ .stat b{display:block} .x{color:red}'
+           '@media (min-width:6px){.m{display:block}} .i{display:none !important}'
+           ' a.q, b > c ,d:hover, e + f, *{DISPLAY: Flex} s{content:"}{"; display:grid}'
+           '@import "x.css"; .after{display:block} /* never closed')
+    rules = [(c, r, d) for c, r, d in pagestyles.display_rules(css)]
+    read = [([part for _, part in reversed(c)], r[0], d) for c, r, d in rules]
+    hostile = ["/*" * 200000, "{" * 400000, "}" * 400000, '"' + "a" * 400000,
+               "a b " * 100000 + "{display:block}", ("a{display:block}" * 100000),
+               "@media{" * 100000]
+
+    def quickly():
+        started = time.monotonic()
+        for text in hostile:
+            pagestyles.display_rules(text)
+        return time.monotonic() - started < 10
+    return [
+        ("the top-level rules that set a display are read, their selectors as "
+         "compounds, a comment's brace, a string's, @media, and @import passed over",
+         lambda: read == [([".stat", "b"], False, "block"), ([".i"], True, "none"),
+                          (["a.q"], False, "flex"), (["b", "c"], False, "flex"),
+                          (["s"], False, "grid"), ([".after"], False, "block")]),
+        ("a pseudo-class, a sibling combinator, and * are not read",
+         lambda: not any(":" in part or "+" in part or "*" in part
+                         for c, _, _ in read for part in c)),
+        ("specificity counts ids, classes, and tags",
+         lambda: [r[1] for _, r, _ in rules][:4] == [(0, 1, 1), (0, 1, 0), (0, 1, 1),
+                                                    (0, 0, 2)]),
+        ("a stranger's stylesheet, an unclosed comment or string, braces by the "
+         "hundred thousand, a selector of a hundred thousand compounds, is read in "
+         "time, and no more rules kept than the cap",
+         lambda: quickly() and len(pagestyles.display_rules("a{display:block}" * 100000))
+         <= pagestyles.MAX_RULES),
+    ]
+
+
 def check_own_colors():
     """A source's own colors, as own-colors.lua gives them what a page's and
     an EPUB's dark mode need, run with Pandoc's Lua. A color is read as CSS
@@ -21343,6 +21385,8 @@ GROUPS = [
     ("a heading's formula in the PDF filter's LaTeX, its text in the bookmark",
      check_heading_bookmarks),
     ("a formula's text, as math-text.lua writes it for a bookmark", check_math_text),
+    ("a page's own stylesheet, read for what it sets on a line of its own",
+     check_page_styles),
     ("a source's own colors, as own-colors.lua gives them what dark mode needs",
      check_own_colors),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "

@@ -90,10 +90,14 @@ nothing, which is the test.
     "Key Idea" over its paragraph's first words) ran into the text
     beside it, in every target. A line break stands on each side of it
     in its paragraph, where something on that side is there to be
-    separated, any space beside it taken into the break; in a heading
-    it's a space, which a table of contents and an EPUB's navigation
-    read as the heading's words. The display goes from what's left of
-    its style, the break doing its work.
+    separated, any space beside it taken into the break. In a heading,
+    whose words a table of contents and an EPUB's navigation read, a
+    label so set ("Part I" over "Lesson Overview") is set apart by a
+    colon and a space ("Part I: Lesson Overview"), or a space alone
+    where it already ends in punctuation. The display goes from what's
+    left of its style, the break doing its work. lib/pagestyles.py
+    gives the same display to what a page's own <style> sets so, as an
+    unpacked page arrives.
   - A formula in a span of class displaystyle is set in display style:
     \displaystyle opens its TeX, and the span goes, where it had nothing
     else of its own. MathML says so with an <mstyle
@@ -590,18 +594,51 @@ function Inlines(inlines)
   return out
 end
 
--- What's left of the marks in a list: none at either end, where there is
--- nothing on that side to separate, and the rest each the given inline.
+-- Whether an inline shows anything: words, a picture, or a formula. An
+-- empty span (a bar of a chart, a swatch of color) doesn't.
+local function shows(inline)
+  if pandoc.utils.stringify(inline):match('%S') then return true end
+  local found = false
+  pandoc.Inlines({ inline }):walk({
+    Image = function() found = true end,
+    Math = function() found = true end,
+  })
+  return found
+end
+
+-- What's left of the marks in a list, each made by make (given what
+-- comes before it) where something shows on both sides of it since the
+-- last one made, and dropped where it doesn't: at the list's ends, and
+-- between empty spans.
 local function marks_made(inlines, make)
-  local out = pandoc.Inlines({})
+  local after = {}
+  after[#inlines + 1] = false
+  for i = #inlines, 1, -1 do
+    after[i] = after[i + 1] or (not is_mark(inlines[i]) and shows(inlines[i]))
+  end
+  local out, since = pandoc.Inlines({}), false
   for i, inline in ipairs(inlines) do
     if not is_mark(inline) then
       out:insert(inline)
-    elseif i > 1 and i < #inlines then
-      out:insert(make())
+      since = since or shows(inline)
+    elseif since and after[i + 1] then
+      out:extend(make(out))
+      since = false
     end
   end
   return out
+end
+
+-- A heading's mark: a colon and a space between the label and the
+-- words, or a space alone where what comes before already ends in a
+-- mark of punctuation ("Step 1:", "Part I.").
+local function heading_mark(before)
+  local text = pandoc.utils.stringify(before)
+  if text:match('[%.:;,!%?%-]%s*$') or text:match('\u{2013}%s*$')
+      or text:match('\u{2014}%s*$') then
+    return { pandoc.Space() }
+  end
+  return { pandoc.Str(':'), pandoc.Space() }
 end
 
 -- A heading with no text in it (an editor's leftover <h3>&nbsp;</h3>)
@@ -627,14 +664,15 @@ local function empty_anchor(inline)
 end
 
 function Header(h)
-  -- A span set on a line of its own is a space from what's beside it in
-  -- a heading, whose words are its entry in a table of contents.
+  -- A span set on a line of its own is set apart from what's beside it
+  -- in a heading by a colon and a space (heading_mark), not a line
+  -- break, since its words are its entry in a table of contents.
   local marked = false
   for _, inline in ipairs(h.content) do
     if is_mark(inline) then marked = true; break end
   end
   if marked then
-    h.content = marks_made(h.content, pandoc.Space)
+    h.content = marks_made(h.content, heading_mark)
   end
   if blank_heading(h) then
     -- "section", "section-1": the reader's own id for a heading with no
@@ -860,7 +898,9 @@ function Pandoc(doc)
   -- What marks are left, outside a heading, are line breaks.
   doc = doc:walk({ Inlines = function(inlines)
     for _, inline in ipairs(inlines) do
-      if is_mark(inline) then return marks_made(inlines, pandoc.LineBreak) end
+      if is_mark(inline) then
+        return marks_made(inlines, function() return { pandoc.LineBreak() } end)
+      end
     end
   end })
   doc = doc:walk({ Inline = repair_attributes, Block = repair_attributes })

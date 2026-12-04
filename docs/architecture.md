@@ -44,6 +44,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 | `unpack-jekyll.py` | Turns a Jekyll site's Markdown source into a book directory: flat pages named as `unpack-site.py` names them, contents from the front matter, kramdown's quirks fixed outside code. |
 | `unpack-site.py` | Turns pages saved from the web into a directory `convert.py` converts, or with `--whole-pages` into an offline copy of the site. See [A book saved from the web](site-input.md). |
 | `lib/sitesource.py` | A saved site as URLs with bytes: the loaders (browser saves, MHTML), the generator profiles, reading the order from menus, and pointing every reference at what is held. |
+| `lib/pagestyles.py` | What a saved page's own `<style>` sets on a line of its own, given to the element as `display: block` before the `<style>` goes, for `html-source.lua` to keep as a line break. |
 | `lib/htmlparse.py` | Parsing and serializing HTML with html5lib, or lxml when that's all there is, behind one interface. |
 | `lib/unpacking.py` | What the unpackers share: where each writes (a part of a project: its sources to `src/<part>/`, `book` unless `--part` names another), `project.yaml`, and `unpack-report.csv`. |
 | `lib/epubsource.py` | The package document, the spine, the navigation, and the rewriting of a page's references, for the unpacker. Parses no content document. |

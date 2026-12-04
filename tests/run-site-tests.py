@@ -988,6 +988,81 @@ def case_data_pictures(work):
     ]
 
 
+def case_stylesheet_lines(work):
+    """What a page's own <style> sets on a line of its own (lib/pagestyles.py):
+    an inline element given block display, by a descendant or a child
+    selector, wrapped in a span that says so or given it in its own style,
+    and each inline child of a flex or grid container; and not what holds
+    only sometimes (inside @media, with a pseudo-class, a print sheet), what
+    a later or stronger rule or the element's own style says otherwise, or
+    what's taken out of the flow."""
+    os.makedirs(work)
+    page = """<html><head><title>Stats</title>
+<style>
+/* a comment, with a { in it */
+.stat b { display: block; font-size: 1.6rem }
+.stat > span.unit { display: block }
+.row { display: flex; gap: 1rem }
+.later { display: block } .later { display: inline }
+#strong.weak { display: block } .weak { display: inline }
+.own { display: block }
+.hover:hover { display: block }
+@media (min-width: 600px) { .wide { display: block } }
+.pos { display: block }
+q.lit { content: "} .gone { display: block }"; display: block }
+</style>
+<style media="print">.printed { display: block }</style>
+</head><body><main>
+<h1>Stats</h1>
+<ul><li class="stat"><b>4</b>modules</li><li class="stat"><b>12</b><span class="unit">lessons</span></li></ul>
+<p class="row"><span>1</span><span>Introduction</span><a href="#x">link</a>text<span style="position:absolute;clip:rect(0,0,0,0)">hidden</span></p>
+<p>a<span class="later">later</span>b<span id="strong" class="weak">strong</span>c</p>
+<p>d<span class="own" style="display:inline">own</span>e<span class="hover">hover</span>f</p>
+<p>g<span class="wide">wide</span>h<span class="printed">printed</span>i<span class="gone">gone</span>j</p>
+<p>k<q class="lit">quoted</q>l</p>
+</main></body></html>"""
+    records = [warc_record(SITE + "book/one.html", "200 OK\r\nContent-Type: text/html",
+                           page.encode())]
+    warc = os.path.join(work, "styles.warc.gz")
+    with open(warc, "wb") as fh:
+        fh.write(b"".join(records))
+    out = os.path.join(work, "out")
+    result = unpack([warc], out)
+    one = read(out, "one.html") if os.path.exists(place(out, "one.html")) else ""
+    flat = re.sub(r"\s+", " ", one)
+    rows = report(out) if os.path.exists(place(out, "unpack-report.csv")) else []
+    return [
+        ("an inline element a descendant or a child selector sets on its own line is "
+         "wrapped in a span that says so, or given it in its own style",
+         lambda: result.returncode == 0
+         and flat.count('<span style="display: block"><b>4</b></span>modules') == 1
+         and '<span style="display: block"><b>12</b></span>' in flat
+         and '<span class="unit" style="display: block">lessons</span>' in flat),
+        ("each inline child of a flex container is on its own line, but for one "
+         "taken out of the flow",
+         lambda: '<span style="display: block">1</span><span style="display: block">'
+                 'Introduction</span><span style="display: block"><a href="#x">link</a>'
+                 '</span>text<span style="position:absolute;clip:rect(0,0,0,0)">hidden'
+                 '</span>' in flat),
+        ("a later rule, a stronger one, and the element's own style win",
+         lambda: '<span class="later">later</span>' in flat
+         and '<span id="strong" class="weak" style="display: block">strong</span>' in flat
+         and '<span class="own" style="display:inline">own</span>' in flat),
+        ("a pseudo-class, a rule inside @media, a print stylesheet, and a rule inside a "
+         "string are passed over, and an element no rule names is left",
+         lambda: '<span class="hover">hover</span>' in flat
+         and '<span class="wide">wide</span>' in flat
+         and '<span class="printed">printed</span>' in flat
+         and '<span class="gone">gone</span>' in flat
+         and '<span style="display: block"><q class="lit">quoted</q></span>' in flat),
+        ("the <style> elements are gone, and the report counts what was set on its "
+         "own line",
+         lambda: "<style" not in one
+         and any(r["Check"] == "stylesheet-line" and r["Where"] == "one.html"
+                 and r["Detail"].startswith("8 element(s)") for r in rows)),
+    ]
+
+
 def case_edtech_books(work):
     """An EdTech Books capture: a shell page and JSON records, from which
     the book is made."""
@@ -1350,6 +1425,7 @@ CASES = [
     ("EdTech Books", case_edtech_books),
     ("a Google Apps Script web app", case_apps_script),
     ("pictures a page gives as data addresses", case_data_pictures),
+    ("what a page's own stylesheet sets on a line of its own", case_stylesheet_lines),
     ("LibreTexts", case_libretexts),
     ("mhchem", case_mhchem),
 ]

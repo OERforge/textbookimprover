@@ -9827,6 +9827,9 @@ OWN_LINE_HTML = """<!DOCTYPE html><html lang="en"><head><title>Lesson One</title
 <p style="margin:0;"><span style="display:block;font-weight:700;">Key Idea</span>This lesson opens the course.</p>
 <p>Before <span style="DISPLAY: Flex; color:#0064E0">set apart</span> after, and <span style="display:inline-block">beside</span>it.</p>
 <p><span style="display:block">Alone</span></p>
+<h2><span style="display:block">Step 1:</span>Begin</h2>
+<p>Bars<span style="display:block;width:3%;background:#35E791"></span><span style="display:block;width:97%;background:#5D9BDC"></span></p>
+<p><span style="display:block;background:#35E791"></span>About 3%</p>
 <div style="background:#F1FCFF;"><p>A light box.</p></div>
 </main></body></html>
 """
@@ -9836,8 +9839,10 @@ def case_own_line_spans(work):
     """A span an HTML page's style sets on a line of its own, a label over a
     heading or a paragraph, keeps the line (html-source.lua): a line break
     on each side in its paragraph, where something is there to be kept
-    apart, a space beside it taken in, and a space in a heading, which a
-    table of contents reads; where it is alone, or set inline, nothing. Its
+    apart, a space beside it taken in, and in a heading, which a table of
+    contents reads, a colon and a space, or a space alone after
+    punctuation; where it is alone, or set inline, or nothing shows on a
+    side of it but an empty span (a bar, a swatch), nothing. Its
     display goes from the style that's left, the break doing its work. In
     a page, Markdown, and Word; and the page read again is the same. And a
     background of the page's own that the light mode's text doesn't read
@@ -9875,10 +9880,12 @@ def case_own_line_spans(work):
                 for para in re.findall(r"<w:p[ >].*?</w:p>", markup, re.S)]
     words = word_text(word)
     return [
-        ("in a heading, a space: the label and the heading's words apart",
-         lambda: re.search(r'<h2[^>]*id="part-1"[^>]*><strong>Part I</strong> Lesson '
+        ("in a heading, a colon and a space set the label and the heading's words apart, "
+         "a space alone after punctuation",
+         lambda: re.search(r'<h2[^>]*id="part-1"[^>]*><strong>Part I</strong>: Lesson '
                            r'Overview</h2>', flat) is not None
-         and "## **Part I** Lesson Overview" in md),
+         and "## **Part I**: Lesson Overview" in md
+         and re.search(r"<h2[^>]*>Step 1: Begin</h2>", flat) is not None),
         ("in a paragraph, a line break on each side, where there's something on that side, "
          "and a space beside it taken in",
          lambda: "<p><strong>Key Idea</strong><br /> This lesson opens" in flat
@@ -9886,15 +9893,19 @@ def case_own_line_spans(work):
                        r'<br /> after,', flat) is not None
          and "**Key Idea**\\\nThis lesson opens" in md
          and "Before\\\n[set apart]{" in md and "}\\\nafter, and" in md),
-        ("a span alone in its paragraph, and one set inline, gets no break",
+        ("a span alone in its paragraph, one set inline, and one with nothing showing "
+         "on a side but an empty span gets no break",
          lambda: "<p>Alone</p>" in flat
-         and '<span style="display:inline-block">beside</span>it.' in flat),
-        ("Word has the line break too, and the heading's space",
+         and '<span style="display:inline-block">beside</span>it.' in flat
+         and re.search(r"<p>Bars<span[^>]*></span><span[^>]*></span></p>", flat) is not None
+         and re.search(r'<p><span[^>]*background:#35E791[^>]*></span>About 3%</p>',
+                       flat) is not None),
+        ("Word has the line break too, and the heading's colon",
          lambda: "Key Idea\nThis lesson opens the course." in words
-         and "Part I Lesson Overview" in words),
+         and "Part I: Lesson Overview" in words),
         ("the page read again has the same breaks, none added",
          lambda: all(line in back for line in (
-             "## **Part I** Lesson Overview {", "**Key Idea**\\\nThis lesson opens",
+             "## **Part I**: Lesson Overview {", "**Key Idea**\\\nThis lesson opens",
              "Before\\\n[set apart]{", "}\\\nafter, and ", "\nAlone\n"))
          and back.count("\\\n") == md.count("\\\n")),
         ("a navy background whose paragraph's own light color the reader dropped gets the "

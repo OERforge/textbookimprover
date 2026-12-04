@@ -52,6 +52,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import htmlparse as hp
+    import pagestyles
     import sitesource
     from unpacking import (Placed, add_part_option, contents_tree, project_yaml,
                            write_report, summarize, zip_problem)
@@ -261,6 +262,7 @@ def main():
 
     os.makedirs(out, exist_ok=True)
     used, missing, markup, transformed, formulas = set(), [], {}, {}, 0
+    lines = {}
     for url, page in site.pages.items():
         root = page.root
         if not args.whole_pages:
@@ -275,6 +277,11 @@ def main():
                 notes.append((page.name + ".html", "no-content-region",
                               "the profile's content selectors found "
                               "nothing; the whole page is kept"))
+            # What the page's own <style> sets on a line of its own,
+            # before the <style> goes (lib/pagestyles.py).
+            lined = pagestyles.own_lines(root, content)
+            if lined:
+                lines[page.name] = lined
             parent_of = hp.parents(content)
             doomed = [e for selector in profile["chrome"]
                       for e in hp.select(content, selector) if e is not content]
@@ -338,6 +345,11 @@ def main():
     names = sitesource.resource_names(site, used)
     notes += [n for n in site.notes if n[1] in (
         "extension-corrected", "data-picture-left", "data-picture-unread")]
+    for name, count in sorted(lines.items()):
+        notes.append((name + ".html", "stylesheet-line",
+                      f"{count} element(s) the page's own styles set on a "
+                      "line of its own (its <style>, or a flex or grid "
+                      "container's), kept on it"))
     for name, count in sorted(site.data_pictures.items()):
         notes.append((name + ".html", "data-picture",
                       f"{count} picture(s) given as data: addresses, written "
