@@ -10128,6 +10128,42 @@ def case_pdf_without_latex(work):
     ]
 
 
+def case_word_part_lies(work):
+    """A Word source with a part that holds more than its zip declares
+    (4 MB of zeros declaring 1,000 bytes) stops the run with a line
+    naming the file, not a traceback, before anything is converted."""
+    import struct
+    os.makedirs(work)
+    path = place(work, "lies.docx")
+    with zipfile.ZipFile(os.path.join(FIXTURES, "metadata.docx")) as source, \
+            zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+        for info in source.infolist():
+            out.writestr(info, source.read(info))
+        out.writestr("word/extra.xml", bytes(4 << 20))
+    raw = bytearray(open(path, "rb").read())
+    with zipfile.ZipFile(path) as zf:
+        offset = zf.getinfo("word/extra.xml").header_offset
+    struct.pack_into("<I", raw, offset + 22, 1000)
+    at = raw.find(b"PK\x01\x02")
+    while at >= 0:
+        length = struct.unpack_from("<H", raw, at + 28)[0]
+        if bytes(raw[at + 46:at + 46 + length]) == b"word/extra.xml":
+            struct.pack_into("<I", raw, at + 24, 1000)
+        at = raw.find(b"PK\x01\x02", at + 4)
+    with open(path, "wb") as fh:
+        fh.write(raw)
+    result = convert(work, fixtures=())
+    said = result.stdout + result.stderr
+    return [
+        ("a Word source whose part holds more than it declares stops the run with a line, "
+         "nothing converted",
+         lambda: result.returncode != 0 and "lies.docx can't be read as a Word file" in said
+         and "Traceback" not in said
+         and not any(f.endswith(".html") for _, _, files in os.walk(work) for f in files)
+         or fail(said[-800:])),
+    ]
+
+
 def case_word_bookmarks(work):
     """A docx target keeps the bookmarks a link goes to, from its own page
     or another, and JAWS's table bookmarks, and drops the rest, which NVDA
@@ -17083,6 +17119,7 @@ CASES = [
     ("a pdf target with a LaTeX newer than the newest tested", case_pdf_with_newer_latex),
     ("a pdf target with an SVG and no rsvg-convert", case_pdf_svg_without_converter),
     ("a pdf target whose LaTeX runs out of room", case_pdf_capacity),
+    ("a Word source whose part holds more than it declares", case_word_part_lies),
     ("a docx target's bookmarks", case_word_bookmarks),
     ("a page's title heading, and the title page", case_title_heading),
     ("who drafted a sidecar value, and whether it's reviewed", case_review_columns),

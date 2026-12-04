@@ -74,6 +74,7 @@ import subprocess
 import sys
 import urllib.parse
 import zipfile
+import zlib
 
 import activecontent
 import archives
@@ -970,11 +971,20 @@ def rewrite_docx(data, change):
     a relationship whose target leads out of the file, given its new
     value, and a link to a page not imported unwrapped, its words kept.
     Returns (bytes, problems). A picture linked from outside the file is a
-    problem: it isn't the page's to carry."""
-    problems = []
+    problem: it isn't the page's to carry; so is a part that holds more
+    than the zip says, or is damaged, which bags.read_member refuses."""
     problem = docx_problem(data)
     if problem:
         return data, [problem]
+    try:
+        return _rewritten_docx(data, change)
+    except (zipfile.BadZipFile, EOFError, zlib.error) as error:
+        return data, [f"a part of it can't be read ({projectpaths.shown(str(error))})"]
+
+
+def _rewritten_docx(data, change):
+    """rewrite_docx's work, on a zip docx_problem has passed."""
+    problems = []
     zf = zipfile.ZipFile(io.BytesIO(data))
     infos = zf.infolist()
     # Only the relationships and the parts they belong to are read whole

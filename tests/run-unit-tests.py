@@ -1682,6 +1682,7 @@ def check_zip_member_bounded():
         "sitesource._recorded_pages": lambda: sitesource._recorded_pages(wacz),
     }
     measured = {name: peak(call)[0] for name, call in readers.items()}
+    rewritten = importpages.rewrite_docx(open(by_rels, "rb").read(), lambda value, link: None)
     return [
         ("a member declaring 1,000 bytes of its 16 MB refused, the memory it took near "
          "that, where ZipFile.read takes the 16 MB",
@@ -1691,6 +1692,10 @@ def check_zip_member_bounded():
          lambda: all(same) or fail(repr(same))),
         ("each reader of a zip someone else made refusing that member in as little memory",
          lambda: all(top < 2 << 20 for top in measured.values()) or fail(repr(measured))),
+        ("the import's rewriting of a Word page whose part holds more says so as a problem, "
+         "not a traceback",
+         lambda: len(rewritten[1]) == 1 and "can't be read" in rewritten[1][0]
+         or fail(repr(rewritten[1]))),
     ]
 
 

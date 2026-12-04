@@ -92,6 +92,8 @@ import signal
 import copy
 import subprocess
 import sys
+import zipfile
+import zlib
 from collections import Counter, OrderedDict
 from html import unescape as html_unescape
 from urllib.parse import unquote
@@ -4453,8 +4455,15 @@ def read_to_json(base, docs, env, work):
         # sees a difference.
         repaired = os.path.join(repaired_dir, name)
         notes = []
-        moved = docxrepair.repaired_copy(P(base).source(name), repaired,
-                                         WORD_HEADINGS, WORD_DELETIONS, notes)
+        # Every part is read here first, each held to the size its zip
+        # declares (bags.read_member): one that holds more, or is damaged,
+        # stops the run with a line, not a traceback.
+        try:
+            moved = docxrepair.repaired_copy(P(base).source(name), repaired,
+                                             WORD_HEADINGS, WORD_DELETIONS, notes)
+        except (zipfile.BadZipFile, zlib.error, EOFError) as error:
+            die(f"{name} can't be read as a Word file: a part of it holds more than the "
+                f"file says, or is damaged ({error}). Nothing was converted.")
         for note in notes:
             say(f"WARNING: {name}: word.headings not applied: {note}.")
         linked = docxrepair.linked_pictures(P(base).source(name))
