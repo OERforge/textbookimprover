@@ -9925,6 +9925,65 @@ HEADED_DIVS_HTML = """<!DOCTYPE html><html lang="en"><head><title>Boxes</title><
 """
 
 
+DETAILS_COLORS_HTML = """<!DOCTYPE html><html lang="en"><head><title>Answers</title></head><body><main>
+<h1>Answers</h1>
+<details style="margin:1rem 0;background:#F7FAF3;border:1px solid #DEEDCE;"><summary style="font-weight:700;color:#1F5151;">Sample answer</summary><div><p>The road <span style="color:#122B54;">was</span> many roads.</p></div></details>
+<details class="dark" style="background:#122B54;"><summary>Dark box</summary><p>Its text.</p></details>
+<details><summary style="color:#1F5151;">Plain box</summary><p>Plain text.</p></details>
+</main></body></html>
+"""
+
+
+def case_details_colors(work):
+    """A <details> box's own colors in dark mode (own-colors.lua): kept as
+    raw tags (html-raw.lua), it is read from its opening tag's style as an
+    element is, and what stands between its tags is what's inside it. A
+    light box gets own-background, what's in it left as the source colored
+    it, where dark mode had put its light text on the light box; a navy box
+    the dark mode's text in both modes; a box with no background of its own
+    leaves its summary's own color a partner for dark mode. And the page
+    read again is the same."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "answers.html"), "w", encoding="utf-8") as fh:
+        fh.write(DETAILS_COLORS_HTML)
+    convert(work, "targets:\n  html:\n    format: html\n", fixtures=())
+    page = read(work, "html", "answers.html") if exists(work, "html", "answers.html") else ""
+    flat = re.sub(r"\s+", " ", page)
+    again = beside(work, "again")
+    back = ""
+    if page:
+        os.makedirs(again)
+        with open(place(again, "answers.html"), "w", encoding="utf-8") as fh:
+            fh.write(page)
+        convert(again, "targets:\n  html:\n    format: html\n", fixtures=())
+        back = read(again, "html", "answers.html") if exists(again, "html", "answers.html") else ""
+    back = re.sub(r"\s+", " ", back)
+
+    def body(markup):
+        found = re.search(r"<main>.*</main>", markup)
+        return found.group(0) if found else ""
+    return [
+        ("a light box gets own-background, and what's in it is left as the source "
+         "colored it",
+         lambda: '<details style="margin:1rem 0;background:#F7FAF3;border:1px solid #DEEDCE;" '
+                 'class="own-background">' in flat
+         and '<summary style="font-weight:700;color:#1F5151;">' in flat
+         and '<span style="color:#122B54;">was</span>' in flat),
+        ("a navy box gets the dark mode's text in both modes, its own class kept",
+         lambda: '<details class="dark own-dark-background" style="background:#122B54; '
+                 'color: #fdfdfd">' in flat),
+        ("in a box with no background of its own, the summary's own color gets its "
+         "partner",
+         lambda: re.search(r'<summary style="color:#1F5151; color: light-dark\(#1F5151, '
+                           r'#[0-9a-f]{6}\)">', flat) is not None),
+        ("the page read again is the same",
+         lambda: bool(back) and body(back) == body(flat)),
+    ]
+
+
 HEADED_DIVS_BANNER = """<!DOCTYPE html><html lang="en"><head><title>Course Syllabus</title></head><body><main>
 <div style="padding:2rem;background:#122B54;"><p style="color:#C7F3FF;">The Course</p><h1 style="margin:0;font-size:2.1rem;color:#FFFFFF;">A Journey</h1></div>
 <p>The syllabus.</p>
@@ -17222,6 +17281,7 @@ CASES = [
     ("a span set on a line of its own, and a dark background whose text color was lost",
      case_own_line_spans),
     ("a box that opens with a heading styled in its own right", case_headed_divs),
+    ("a <details> box's own colors in dark mode", case_details_colors),
     ("a nested list that starts past one, through Markdown", case_list_starts),
     ("a mark that ends in a line break, through Markdown and AsciiDoc", case_mark_breaks),
     ("a table of ten columns with a line break in a cell, through Markdown", case_wide_tables),
