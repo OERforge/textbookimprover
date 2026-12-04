@@ -976,12 +976,14 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
               "pdf": out_pdf}
     level = renumber(doc.get("blocks", []), level)
     result["tag"] = tag = frame_tag(doc.get("blocks", []), level)
-    # The deck's own raw LaTeX and front matter, read for the files they
-    # name before LaTeX runs (texreads): one leading outside what the
-    # part reads stops the deck's PDF; what can't be followed is noted.
+    # The deck's own raw LaTeX, formulas, and front matter, read for the
+    # files they name before LaTeX runs (texreads): one leading outside
+    # what the part reads stops the deck's PDF; what can't be followed is
+    # noted.
     deck = os.path.splitext(os.path.basename(intermediate))[0]
     found = texreads.scan_document(doc, f"the deck {deck}'s raw LaTeX",
-                                   [P(base).run_dir(), P(base).sources()], texreads.rule(P(base)))
+                                   [P(base).run_dir(), P(base).sources()], texreads.rule(P(base)),
+                                   f"the deck {deck}'s formula")
     result["scan_notes"] = found.notes
     if found.stops:
         result["refused"] = texreads.stop_message(

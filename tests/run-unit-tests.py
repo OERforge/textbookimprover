@@ -8050,10 +8050,15 @@ def check_texreads():
     caught = texreads.recorded_outside(fls, readable)
     missing = texreads.recorded_outside(os.path.join(work, "none.fls"), readable)
     document = {"meta": {"header-includes": {"t": "MetaBlocks", "c": [
-        {"t": "RawBlock", "c": ["latex", r"\input{/etc/g}"]}]}},
+        {"t": "RawBlock", "c": ["latex", r"\input{/etc/g}"]}]},
+        "title": {"t": "MetaInlines", "c": [
+            {"t": "Math", "c": [{"t": "InlineMath"}, r"\input{/etc/k}"]}]}},
         "blocks": [{"t": "Para", "c": [{"t": "RawInline", "c": ["tex", r"\input{/etc/h}"]},
-                                       {"t": "RawInline", "c": ["html", "<b>"]}]}]}
+                                       {"t": "RawInline", "c": ["html", "<b>"]},
+                                       {"t": "Math", "c": [{"t": "DisplayMath"},
+                                                           r"\directlua{x} \input{/etc/j}"]}]}]}
     raw = texreads.raw_latex(document)
+    maths = texreads.formulas(document)
     in_document = texreads.scan_document(document, "the page one's raw LaTeX", [part],
                                          readable)
     template = os.path.join(work, "book.latex")
@@ -8158,10 +8163,13 @@ def check_texreads():
          and [p for p, _y in caught] == [os.path.join(outside, "secret.tex")]
          and missing and missing[0][0] is None or fail(f"{listed} {caught} {missing}")),
         ("a document's raw LaTeX and TeX are found, in its metadata too, not its HTML, and "
-         "scanned with no line of the block's",
+         "its formulas, each scanned with no line of the block's, a formula said as one",
          lambda: [t for _p, t in raw] == ["\\input{/etc/g}", "\\input{/etc/h}"]
-         and [n for _w, n, _c, _x, _y in in_document.stops] == [None, None]
-         or fail(f"{raw} {in_document.stops}")),
+         and maths == ["\\input{/etc/k}", "\\directlua{x} \\input{/etc/j}"]
+         and [(w, n) for w, n, _c, _x, _y in in_document.stops]
+         == [("the page one's raw LaTeX", None)] * 2 + [("the page one's formula", None)] * 2
+         and [(w, k) for w, _n, k, _t in in_document.notes] == [("the page one's formula", "lua")]
+         or fail(f"{raw} {maths} {in_document.stops} {in_document.notes}")),
         ("a template's partials beside it are found, by both of Pandoc's forms",
          lambda: partials == ["book.latex", "foot.latex", "head.latex"] or fail(str(partials))),
         ("a stamp keeps --allow-read's folders in its file, which reads back, and one without "

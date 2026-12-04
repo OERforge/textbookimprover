@@ -2154,18 +2154,19 @@ def latex_stopped(code, run, log, said, source, tex_dir, pages):
 
 def scan_supplied(base, resolved, pages_dir, stems):
     """The LaTeX the book supplies, read before LaTeX runs for the files
-    it names (texreads): each page's raw LaTeX and front matter, the file
-    pdf.metadata names, and the book's own template and its partials. A
-    name leading outside what the part reads stops the build; what the
-    scan can't follow is warned of. TextbookImprover's own LaTeX isn't
-    read: it names no file of the book's."""
+    it names (texreads): each page's raw LaTeX, formulas, and front
+    matter, the file pdf.metadata names, and the book's own template and
+    its partials. A name leading outside what the part reads stops the
+    build; what the scan can't follow is warned of. TextbookImprover's
+    own LaTeX isn't read: it names no file of the book's."""
     project = P(base)
     starts = [project.run_dir(), project.sources()]
     readable = texreads.rule(project)
     found = texreads.Findings()
     for stem in stems:
         found.extend(texreads.scan_document(load_page(pages_dir, stem),
-                                            f"the page {stem}'s raw LaTeX", starts, readable))
+                                            f"the page {stem}'s raw LaTeX", starts, readable,
+                                            f"the page {stem}'s formula"))
     setting = str(resolved["pdf.metadata"] or "").strip()
     if setting:
         found.extend(texreads.scan_document({"meta": metadata_file(base, setting)},

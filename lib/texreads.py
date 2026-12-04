@@ -902,13 +902,40 @@ def rule(project, part=None, also=()):
     return why
 
 
-def scan_document(document, where, starts, readable):
-    """Findings for a Pandoc document's raw LaTeX, its metadata's too
-    (header-includes, include-before, and the rest), each block said to
-    be in where (a page, the PDF's metadata)."""
+def formulas(node, found=None):
+    """[text] of every formula in a Pandoc document's JSON, node, its
+    metadata's too. LaTeX sets a formula's TeX as it's written, so it
+    runs what raw LaTeX would."""
+    if found is None:
+        found = []
+    if isinstance(node, dict):
+        if node.get("t") == "Math":
+            content = node.get("c") or [None, ""]
+            if len(content) == 2:
+                found.append(str(content[1]))
+            return found
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                formulas(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            formulas(value, found)
+    return found
+
+
+def scan_document(document, where, starts, readable, formula_where=None):
+    """Findings for a Pandoc document's raw LaTeX and its formulas, its
+    metadata's too (header-includes, include-before, and the rest), each
+    block said to be in where (a page's raw LaTeX, the PDF's metadata)
+    and each formula in formula_where (where, with "raw LaTeX" made
+    "formula", when it isn't given)."""
     found = Findings()
-    for _page, text in raw_latex(document):
-        one = scan(text, where, starts, readable)
+    if formula_where is None:
+        formula_where = where.replace("raw LaTeX", "formula")
+    blocks = [(where, text) for _page, text in raw_latex(document)]
+    blocks += [(formula_where, text) for text in formulas(document)]
+    for said, text in blocks:
+        one = scan(text, said, starts, readable)
         # A block's lines aren't the source's, so none is given.
         found.stops += [(w, None, c, n, y) for w, _n, c, n, y in one.stops]
         found.notes += [(w, None, k, t) for w, _n, k, t in one.notes]
