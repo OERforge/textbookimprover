@@ -1913,19 +1913,49 @@ def _zip_ident(node):
     return None
 
 
+def _bounded_count(node, most=1 << 20):
+    """Whether a read's count holds a zip member's stream to what it
+    declares: the count names the member's file_size, or is a constant of
+    at most a MiB. A member's stream decompresses as far as it's asked,
+    and only then stops at the declared size, so a larger count costs that
+    much memory whatever the member declares."""
+    import ast
+    if any(isinstance(n, ast.Attribute) and n.attr == "file_size" for n in ast.walk(node)):
+        return True
+    operations = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
+                  ast.Mult: lambda a, b: a * b, ast.LShift: lambda a, b: a << b}
+
+    def value(n):
+        if isinstance(n, ast.Constant) and type(n.value) is int:
+            return n.value
+        if isinstance(n, ast.BinOp) and type(n.op) in operations:
+            left, right = value(n.left), value(n.right)
+            if left is not None and right is not None and 0 <= right <= 64:
+                return operations[type(n.op)](left, right)
+        return None
+    count = value(node)
+    return count is not None and 0 <= count <= most
+
+
 def _whole_zip_reads(source):
     """The calls in a module's source that read a member of a zip with no
-    bound: ZipFile.read(name), and a member's stream read with no count
-    or loaded whole. A zip is any name or attribute the module binds to
-    ZipFile(...), by a with statement or an assignment, read anywhere in
-    the module but inside a with statement that binds that name to
-    something else."""
+    bound: ZipFile.read(name), and a member's stream read with no count, a
+    count that doesn't hold it to what it declares (_bounded_count), by
+    lines, or loaded whole. A zip is any name or attribute the module binds
+    to ZipFile(...), by a with statement or an assignment, or whose
+    infolist, namelist, or getinfo it calls (a zip passed in), read
+    anywhere in the module but inside a with statement that binds that
+    name to something else."""
     import ast
     tree = ast.parse(source)
     zips, other = set(), []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and _zip_call(node.value):
             zips.update(_zip_ident(t) for t in node.targets)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in ("infolist", "namelist", "getinfo") \
+                and _zip_ident(node.func.value):
+            zips.add(_zip_ident(node.func.value))
         if isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
                 if item.optional_vars is None:
@@ -1947,7 +1977,9 @@ def _whole_zip_reads(source):
         if f.attr == "read" and node.args and _zip_ident(f.value) in zips \
                 and _zip_ident(f.value) not in shadowed.get(id(node), ()):
             found.append(node)
-        if f.attr == "read" and not node.args and isinstance(f.value, ast.Call) \
+        if f.attr in ("read", "read1", "readline", "readlines") \
+                and (not node.args or not _bounded_count(node.args[0])) \
+                and isinstance(f.value, ast.Call) \
                 and isinstance(f.value.func, ast.Attribute) and f.value.func.attr == "open" \
                 and _zip_ident(f.value.func.value) in zips:
             found.append(node)
@@ -1965,9 +1997,13 @@ def _whole_zip_reads(source):
             stream = _zip_ident(item.optional_vars)
             for sub in node.body:
                 for call in ast.walk(sub):
+                    if isinstance(call, (ast.For, ast.AsyncFor, ast.comprehension)) \
+                            and _zip_ident(call.iter) == stream:
+                        found.append(call.iter)
                     if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
                         continue
-                    if call.func.attr in ("read", "readlines") and not call.args \
+                    if call.func.attr in ("read", "read1", "readline", "readlines") \
+                            and (not call.args or not _bounded_count(call.args[0])) \
                             and _zip_ident(call.func.value) == stream:
                         found.append(call)
                     if call.func.attr in ("load", "loads") and call.args \
@@ -1982,8 +2018,11 @@ def check_zip_reads_bounded():
     zip declares, as ZipFile.read and a member's stream read with no count
     do (up to 2 GB before anything holds them). Each module in bin/, lib/,
     and util/ is read for a ZipFile's read(name), a member's stream read
-    with no count or loaded whole as JSON; and the reading itself finds
-    each in a sample, and no file opened otherwise under a zip's name."""
+    with no count, with one larger than a MiB that isn't its declared size
+    (which costs that much whatever the member declares), by lines, or
+    loaded whole as JSON; and the reading itself finds each in a sample,
+    with a zip passed in, and no file opened otherwise under a zip's
+    name."""
     import ast
     sample = (
         "import json, zipfile\n"
@@ -2004,7 +2043,19 @@ def check_zip_reads_bounded():
         "    def __init__(self, path):\n"
         "        self.zip = zipfile.ZipFile(path)\n"
         "    def part(self, name):\n"
-        "        return self.zip.read(name)\n")
+        "        return self.zip.read(name)\n"
+        "def g(path, info, zf):\n"
+        "    with zipfile.ZipFile(path) as z:\n"
+        "        with z.open(info) as fh:\n"
+        "            h = fh.read(LIMIT + 1)\n"
+        "            i = fh.read(info.file_size + 1)\n"
+        "            j = fh.read(1 << 16)\n"
+        "            k = fh.readline()\n"
+        "            for line in fh:\n"
+        "                lines = [x for x in fh]\n"
+        "        m = z.open(info).read(64 << 20)\n"
+        "    names = zf.namelist()\n"
+        "    return zf.read(names[0])\n")
     flagged = sorted(c.lineno for c in _whole_zip_reads(sample))
     found = []
     for folder in ("bin", "lib", "util"):
@@ -2016,11 +2067,13 @@ def check_zip_reads_bounded():
             found += [f"{folder}/{name}:{c.lineno}: {ast.get_source_segment(source, c)}"
                       for c in _whole_zip_reads(source)]
     return [
-        ("the reading finds ZipFile.read, a stream read whole or loaded, and an attribute's "
-         "zip, and passes over bags.read_member, a read with a count, and a file of the "
-         "same name",
-         lambda: flagged == [4, 6, 8, 9, 19] or fail(repr(flagged))),
-        ("no module in bin/, lib/, or util/ reads a zip's member whole",
+        ("the reading finds ZipFile.read, a stream read whole, by lines, loaded, or with a "
+         "count past a MiB that isn't the declared size, an attribute's zip, and a zip "
+         "passed in, and passes over bags.read_member, a read of a small count or of the "
+         "declared size, and a file of the same name",
+         lambda: flagged == [4, 6, 8, 9, 19, 23, 26, 27, 28, 29, 31] or fail(repr(flagged))),
+        ("no module in bin/, lib/, or util/ reads a zip's member whole, or by a count that "
+         "doesn't hold it to what it declares",
          lambda: not found or fail("; ".join(found[:5]) + f" ({len(found)} in all)")),
     ]
 
