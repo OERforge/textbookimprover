@@ -10,11 +10,11 @@ characters and operators OpenStax's books use; any other character is
 taken as texmath takes a character it has no record of. A formula
 texmath can't read is its text alone, as Pandoc keeps it then.
 
-Measured against Pandoc 3.12.1 (texmath 0.13.3.1), the TeX of every
-formula in seven books, 115,122 of them, is Pandoc's: Prealgebra 2e,
-Elementary Algebra 2e, Intermediate Algebra 2e, College Algebra 2e,
-Calculus Volume 1, University Physics Volume 2, and Chemistry 2e. An
-earlier texmath writes a few accents and lengths otherwise.
+Measured against Pandoc 3.12.1 (texmath 0.13.3.1) and 3.14, the TeX of
+every formula in the 18 collections of OpenStax's prealgebra, college
+algebra, calculus, university physics, chemistry, and statistics
+bundles, 257,073 of them, is Pandoc's. An earlier texmath writes a few
+accents and lengths otherwise.
 
 Copyright 2026 Robert Szarka. Ported from texmath 0.13.3.1
 (https://github.com/jgm/texmath): Readers/MathML.hs and MathML/MMLDict.hs,
@@ -282,16 +282,34 @@ def _string(el):
     return text.strip(" \t\n")
 
 
+def _length(text):
+    """A length in ems, or None where it has no unit texmath knows
+    (Shared.hs, readLength)."""
+    found = re.fullmatch(r"(-?\d+(?:\.\d+)?)(.*)", text)
+    if not found or found.group(2) not in UNITS:
+        return None
+    return Fraction(round(float(found.group(1)) * 18), 18) * UNITS[found.group(2)]
+
+
 def _width(text):
     text = (text or "").strip()
     if text in NAMED_SPACES:
         return Fraction(NAMED_SPACES[text], 18)
     if text.startswith("negative") and text[8:] in NAMED_SPACES:
         return Fraction(-NAMED_SPACES[text[8:]], 18)
-    found = re.fullmatch(r"(-?\d+(?:\.\d+)?)(.*)", text)
-    if not found or found.group(2) not in UNITS:
-        return Fraction(0)
-    return Fraction(round(float(found.group(1)) * 18), 18) * UNITS[found.group(2)]
+    found = _length(text)
+    return Fraction(0) if found is None else found
+
+
+def _no_line(text):
+    """Whether a fraction's linethickness draws no line (MathML.hs,
+    thicknessZero and thicknessToNum): a length of nothing, so a bare 0,
+    with no unit, is half an em, and the fraction an ordinary one."""
+    if text is None:
+        return False
+    named = {"thin": Fraction(3, 18), "medium": Fraction(1, 2), "thick": Fraction(1)}
+    found = named[text] if text in named else _length(text)
+    return (Fraction(1, 2) if found is None else found) == 0
 
 
 class _State:
@@ -349,7 +367,7 @@ def _expr(el, state):
         return [("E", row)]
     if name == "mfrac":
         a, b = _two(el)
-        thin = (el.get("linethickness") or "").strip() in ("0", "0em", "0pt", "0px", "0ex")
+        thin = _no_line(state.attrs.get("linethickness"))
         return [("E", ("frac", "binom" if thin else "frac", _safe(a, state), _safe(b, state)))]
     if name == "msqrt":
         return [("E", ("sqrt", _row(el, state)))]
@@ -442,7 +460,9 @@ def _operator(el, state):
     text = _string(el)
     position = el.get("form") or state.attrs.get("form") or state.position or "infix"
     form, props = _properties(text, position)
-    where = {"prefix": "Open", "postfix": "Close"}.get(form, "Op")
+    # An operator the dictionary lacks takes its place for its form, so a
+    # stretchy one first in its row opens a fence (MathML.hs, op's dummy).
+    where = {"prefix": "Open", "postfix": "Close"}.get(form or position, "Op")
 
     def has(prop, code):
         value = state.attrs.get(prop)
@@ -752,7 +772,9 @@ def _chars(text):
                 out.append(("tok", raw))
             else:
                 out.append(("lit", raw))
-            if category in ("Accent", "Rad", "TOver", "TUnder"):
+            # A character with no command of its own is written as it is,
+            # with no group after it (ToTeX.hs, charToLaTeXString).
+            if category in ("Accent", "Rad", "TOver", "TUnder") and raw != c:
                 out.append(("grp", []))
         else:
             out += _styled(c) or [_escape(c)]
@@ -1037,6 +1059,25 @@ def _write(e, out):
 
 def _write_delimited(e, out):
     open_, close, items = e[1], e[2], e[3]
+    if len(items) == 1 and items[0][0] == "R" and items[0][1][:2] == ("frac", "binom"):
+        # A fraction with no line in fences (TeX.hs, writeBinom, with amsmath):
+        # \binom in parentheses, \genfrac in brackets, braces, or angles,
+        # and an array of one column between any others.
+        top, bottom = items[0][1][2], items[0][1][3]
+        fences = {("[", "]"): ("[", "]"), ("{", "}"): ("\\{", "\\}"),
+                  ("\u27e8", "\u27e9"): ("\\langle", "\\rangle")}
+        if (open_, close) == ("(", ")"):
+            out.append(("cs", "\\binom"))
+        elif (open_, close) in fences:
+            left, right = fences[(open_, close)]
+            out += [("cs", "\\genfrac"), ("grp", [("lit", left)]), ("grp", [("lit", right)]),
+                    ("grp", [("lit", "0pt")]), ("grp", [])]
+        else:
+            _write_delimited(("delim", open_, close,
+                              [("R", ("array", ["center"], [[[top]], [[bottom]]]))]), out)
+            return
+        out += [_group([top]), _group([bottom])]
+        return
     if len(items) == 1 and items[0][0] == "R" and items[0][1][0] == "array":
         inner = items[0][1]
         name = {("(", ")"): "pmatrix", ("[", "]"): "bmatrix", ("{", "}"): "Bmatrix",
