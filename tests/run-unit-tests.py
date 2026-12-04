@@ -220,6 +220,36 @@ def expand(color):
     return "#" + "".join(ch * 2 for ch in color[1:]) if len(color) == 4 else color
 
 
+def check_cartridge_data_pictures():
+    """build-cartridge.py warns of a page that shows a picture by a data:
+    address, which Brightspace rewrites as a path in the course; a link
+    to one, and the words in text or code, aren't pictures."""
+    work = tempfile.mkdtemp(prefix="cc-data-")
+    pages = {
+        "one": '<p><img alt="a" src="data:image/png;base64,iVBORw0KGgo="></p>'
+               '<p><img srcset="b.png 1x, data:image/svg+xml,%3Csvg/%3E 2x" src="b.png" alt="b"></p>',
+        "two": '<p><a href="data:image/png;base64,iVBORw0KGgo=">a link</a></p>'
+               '<pre><code>&lt;img src="data:image/png;base64,x"&gt;</code></pre>',
+        "three": '<p><img src="assets/c.png" alt="c"></p>',
+    }
+    for stem, body in pages.items():
+        with open(os.path.join(work, stem + ".html"), "w", encoding="utf-8") as fh:
+            fh.write(f"<!DOCTYPE html><html><body>{body}</body></html>")
+    tree = [("page", stem, None) for stem in pages]
+    notes = cartridge.data_picture_notes(tree, work)
+    clean = cartridge.data_picture_notes([("page", "three", None)], work)
+    shutil.rmtree(work, ignore_errors=True)
+    return [
+        ("a page's pictures given as data: addresses are counted and the page named, "
+         "a srcset's too",
+         lambda: len(notes) == 1 and notes[0].startswith("2 picture(s) on 1 page(s)")
+         and "one.html (2)" in notes[0] and "two.html" not in notes[0]),
+        ("the warning says what Brightspace does and where the docs say it",
+         lambda: "Brightspace" in notes[0] and "docs/brightspace.md" in notes[0]),
+        ("pages whose pictures are files get no warning", lambda: clean == []),
+    ]
+
+
 def check_page_css():
     """Pandoc's background is #fdfdfd, and #1a1a1a in the dark mode its
     3.12 stylesheet follows. page.css is an EPUB's too, whose stylesheet
@@ -21336,6 +21366,7 @@ GROUPS = [
     ("the archive's name", check_archive_name),
     ("the content prefix", check_content_prefix),
     ("the wrapper module's name", check_wrapper_title),
+    ("a cartridge's pictures given as data: addresses", check_cartridge_data_pictures),
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),
     ("highlighted code's colors", check_highlighting),

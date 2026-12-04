@@ -336,7 +336,12 @@ def main():
                           f"{count} {profile['name']} table(s) of this kind "
                           "rewritten as what they are"))
     names = sitesource.resource_names(site, used)
-    notes += [n for n in site.notes if n[1] == "extension-corrected"]
+    notes += [n for n in site.notes if n[1] in (
+        "extension-corrected", "data-picture-left", "data-picture-unread")]
+    for name, count in sorted(site.data_pictures.items()):
+        notes.append((name + ".html", "data-picture",
+                      f"{count} picture(s) given as data: addresses, written "
+                      "to assets/ as files"))
     for key, relative in names.items():
         path = P(out).source(*relative.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)

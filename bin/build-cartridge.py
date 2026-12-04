@@ -1191,6 +1191,60 @@ def resource_roles(audience):
 NAV_RE = re.compile(r'<nav class="book-(menu|pager)"[^>]*>.*?</nav>', re.S)
 
 
+# Where a picture's address goes, in a page's tags: a data: address there
+# is a picture in the page itself. A link's href isn't one.
+PICTURE_ATTRIBUTES = {"img": ("src", "srcset"), "source": ("srcset",),
+                      "video": ("poster",), "input": ("src",),
+                      "image": ("href", "xlink:href")}
+_TAG_NAME_RE = re.compile(r"<([a-zA-Z][\w:-]*)")
+_ANY_ATTR_RE = re.compile(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def data_pictures_in(markup):
+    """How many pictures the tags in markup give as data: addresses."""
+    count = 0
+    for tag in TAG_RE.findall(markup):
+        name = _TAG_NAME_RE.match(tag).group(1).lower()
+        wanted = PICTURE_ATTRIBUTES.get(name.rsplit(":", 1)[-1])
+        if not wanted:
+            continue
+        for attribute, double, single in _ANY_ATTR_RE.findall(tag[len(name) + 1:]):
+            if attribute.lower() not in wanted:
+                continue
+            value = html_module.unescape(double or single)
+            if attribute.lower() == "srcset":
+                count += len(re.findall(r"(?:^|,)\s*data:image/", value, re.I))
+            elif value.strip().lower().startswith("data:image/"):
+                count += 1
+    return count
+
+
+def data_picture_notes(tree, pages_dir):
+    """A warning naming the pages that show a picture by a data: address,
+    which Brightspace rewrites as a path in the course when it imports or
+    serves the page, so the picture doesn't show (notes/LMS-NOTES.md).
+    The page is packaged as it is."""
+    found = []
+    for stem in flatten_pages(tree):
+        path = os.path.join(pages_dir, stem + ".html")
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            markup = handle.read()
+        count = data_pictures_in(markup)
+        if count:
+            found.append((stem, count))
+    if not found:
+        return []
+    named = ", ".join(f"{stem}.html ({count})" for stem, count in found[:3]) + \
+        (", …" if len(found) > 3 else "")
+    return [f"{sum(c for _, c in found)} picture(s) on {len(found)} page(s) are given "
+            f"as data: addresses, in the page itself: {named}; Brightspace rewrites "
+            "such an address as a path in the course, and the picture doesn't show. "
+            "Write each to a file beside the page and name the file "
+            "(docs/brightspace.md)."]
+
+
 def audience_notes(tree, pages_dir):
     """Warnings for a cartridge with pages hidden from learners: a page for
     mentors alone, which Canvas shows learners; and each link from a page
@@ -1889,6 +1943,8 @@ def main():
     for problem in problems if stems or not args.init else []:
         print(f"WARNING: {problem}", file=sys.stderr)
     for note in audience_notes(tree, pages_dir) if stems else []:
+        print(f"WARNING: {note}", file=sys.stderr)
+    for note in data_picture_notes(tree, pages_dir) if stems else []:
         print(f"WARNING: {note}", file=sys.stderr)
 
     # ---- referenced files ------------------------------------------------

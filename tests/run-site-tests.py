@@ -917,6 +917,77 @@ def case_held_sign_ins(work):
     ]
 
 
+def case_data_pictures(work):
+    """Pictures a page gives in itself, as data: addresses: each written
+    to assets/ as a file, as Brightspace shows none left in a page."""
+    import urllib.parse
+    os.makedirs(work)
+    # Each picture's bytes differ from pic.png's, which the page also
+    # uses: the same bytes are one file, whatever names them.
+    png = base64.b64encode(PNG + b"one").decode()
+    other = base64.b64encode(PNG + b"other").decode()
+    called_jpeg = base64.b64encode(PNG + b"five").decode()
+    jpeg = base64.b64encode(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 20).decode()
+    svg = "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>"
+    page = f"""<html><head><title>Pictures</title></head><body><main>
+<h1>Pictures</h1>
+<p><img src="data:image/png;base64,{png}" alt="first"></p>
+<p><img src="data:image/svg+xml,{urllib.parse.quote(svg)}" alt="second"></p>
+<p><img src="data:image/png;base64,{png}" alt="first again"></p>
+<picture><source srcset="data:image/png;base64,{other} 2x, /book/pic.png 1x">
+<img src="/book/pic.png" alt="third"></picture>
+<p><img src="data:image/jpeg;base64,{called_jpeg}" alt="a PNG called a JPEG"></p>
+<svg width="10" height="10"><image href="data:image/jpeg;base64,{jpeg}"/></svg>
+<p><img src="data:image/png;base64,!!not base64!!" alt="broken"></p>
+<p><img src="data:text/html,%3Cb%3Ex%3C/b%3E" alt="not a picture"></p>
+<p><a href="data:image/png;base64,{png}">a link to one</a></p>
+</main></body></html>"""
+    records = [
+        warc_record(SITE + "book/one.html", "200 OK\r\nContent-Type: text/html",
+                    page.encode()),
+        warc_record(SITE + "book/pic.png", "200 OK\r\nContent-Type: image/png", PNG),
+    ]
+    warc = os.path.join(work, "pictures.warc.gz")
+    with open(warc, "wb") as fh:
+        fh.write(b"".join(records))
+    out = os.path.join(work, "out")
+    result = unpack([warc], out)
+    one = read(out, "one.html") if os.path.exists(place(out, "one.html")) else ""
+    assets = sorted(os.listdir(place(out, "assets"))) \
+        if os.path.isdir(place(out, "assets")) else []
+    rows = report(out) if os.path.exists(place(out, "unpack-report.csv")) else []
+
+    def asset(name):
+        with open(place(out, "assets", name), "rb") as fh:
+            return fh.read()
+    return [
+        ("each picture is a file under assets/, named after its page, one file for "
+         "the same bytes twice", lambda: result.returncode == 0 and assets == [
+             "one-picture-1.png", "one-picture-2.svg", "one-picture-4.png",
+             "one-picture-5.png", "one-picture-6.jpg", "pic.png"]),
+        ("the files hold the pictures' bytes, a percent-encoded SVG decoded",
+         lambda: asset("one-picture-1.png") == PNG + b"one"
+         and asset("one-picture-2.svg").decode() == svg
+         and asset("one-picture-4.png") == PNG + b"other"),
+        ("the page points at the files, from an img, a srcset beside an address of "
+         "its own, and an SVG's image",
+         lambda: one.count('src="assets/one-picture-1.png"') == 2
+         and 'srcset="assets/one-picture-4.png 2x, assets/pic.png 1x"' in one
+         and 'href="assets/one-picture-6.jpg"' in one),
+        ("a PNG called a JPEG is written as the PNG it is",
+         lambda: any(r["Check"] == "extension-corrected"
+                     and "one-picture-5.jpg" in r["Where"] for r in rows)),
+        ("an address that can't be read, a type that isn't a picture's, and a link "
+         "stay as they were, the first two reported",
+         lambda: "!!not base64!!" in one and "data:text/html," in one
+         and f'href="data:image/png;base64,{png}"' in one
+         and {r["Check"] for r in rows} >= {"data-picture-unread", "data-picture-left"}),
+        ("the report counts the page's pictures written out",
+         lambda: any(r["Check"] == "data-picture" and r["Where"] == "one.html"
+                     and r["Detail"].startswith("6 picture(s)") for r in rows)),
+    ]
+
+
 def case_edtech_books(work):
     """An EdTech Books capture: a shell page and JSON records, from which
     the book is made."""
@@ -1278,6 +1349,7 @@ CASES = [
     ("the parsers", case_parsers),
     ("EdTech Books", case_edtech_books),
     ("a Google Apps Script web app", case_apps_script),
+    ("pictures a page gives as data addresses", case_data_pictures),
     ("LibreTexts", case_libretexts),
     ("mhchem", case_mhchem),
 ]

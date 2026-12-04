@@ -42,6 +42,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import base64
+import binascii
 import email
 import glob
 import gzip
@@ -53,7 +55,8 @@ import os
 import posixpath
 import re
 from email import policy
-from urllib.parse import quote, unquote, urldefrag, urljoin, urlsplit
+from urllib.parse import (quote, unquote, unquote_to_bytes, urldefrag, urljoin,
+                          urlsplit)
 
 import bags
 import htmlparse as hp
@@ -336,6 +339,7 @@ class Site:
         self.asked = {}             # key -> the name a page asked for it by
         self.notes = []
         self.unwrapped = {}         # page URL -> what it was taken out of
+        self.data_pictures = {}     # page name -> pictures written out
         self.kind = ""
         self.held = {}              # a web archive's name -> its Held
 
@@ -1519,10 +1523,16 @@ def rewrite(site, page, keep_hosts, resource_key_names, used, missing):
             continue
         for attribute in REFERENCE_ATTRIBUTES:
             value = element.get(attribute)
+            tag = hp.local(element.tag)
+            if value and (tag, attribute.rsplit("}", 1)[-1]) in PICTURE_ATTRIBUTES \
+                    and value.lstrip()[:5].lower() == "data:":
+                new = data_picture(site, page, value, used)
+                if new:
+                    element.set(attribute, new)
+                continue
             if not value or value.startswith(("#", "data:", "mailto:",
                                               "javascript:", "tel:")):
                 continue
-            tag = hp.local(element.tag)
             if tag in FRAME_TAGS and attribute in ("src", "data"):
                 # A frame shows something that lives elsewhere (a video's
                 # player) and stays pointed there, even when the archive
@@ -1542,13 +1552,87 @@ def rewrite(site, page, keep_hosts, resource_key_names, used, missing):
         srcset = element.get("srcset")
         if srcset:
             parts = []
-            for candidate in srcset.split(","):
-                bits = candidate.strip().split()
-                if bits:
+            # A data: address may hold a comma (data:image/png;base64,...),
+            # so a candidate is read up to the first comma after a space
+            # or after the address itself.
+            for candidate in _srcset_candidates(srcset):
+                bits = candidate.split()
+                if not bits:
+                    continue
+                if bits[0][:5].lower() == "data:":
+                    new = data_picture(site, page, bits[0], used)
+                else:
                     new = localize(site, page, bits[0], origin, base_dir,
                                    keep_hosts, used, missing, False)
-                    parts.append(" ".join([new or bits[0]] + bits[1:]))
+                parts.append(" ".join([new or bits[0]] + bits[1:]))
             element.set("srcset", ", ".join(parts))
+
+
+# Where a picture is a picture: an attribute whose data: address a browser
+# shows as one, which is written out to assets/ like any other picture.
+# An LMS may not show one left in the page: Brightspace rewrites a data:
+# address as a path in the course (data_image/...?ou=...), and the
+# picture doesn't show (measured, 2026-12-04; notes/LMS-NOTES.md).
+PICTURE_ATTRIBUTES = {("img", "src"), ("input", "src"), ("video", "poster"),
+                      ("image", "href"), ("image", "xlink:href")}
+DATA_PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg",
+                      "image/jpg": ".jpg", "image/gif": ".gif",
+                      "image/webp": ".webp", "image/svg+xml": ".svg"}
+DATA_ADDRESS = re.compile(r"data:([\w.+/-]*)((?:;[^;,]*)*),(.*)\Z", re.I | re.S)
+
+
+def _srcset_candidates(srcset):
+    """A srcset's candidates: an address, then its descriptors, up to a
+    comma. An address ends at white space, so a data: address's own
+    comma doesn't end it."""
+    out, rest = [], srcset
+    while rest.strip():
+        rest = rest.lstrip(" \t\n\r\f,")
+        if not rest:
+            break
+        address = re.match(r"\S+", rest).group(0)
+        rest = rest[len(address):]
+        if address.endswith(",") and address[:5].lower() != "data:":
+            out.append(address[:-1])
+            continue
+        descriptors, _, rest = rest.partition(",")
+        out.append(address + descriptors)
+    return out
+
+
+def data_picture(site, page, value, used):
+    """The placeholder for a picture given as a data: address, its bytes
+    now a resource written to assets/ with the others; None, with a note,
+    where it isn't a picture this writes out or can't be read."""
+    m = DATA_ADDRESS.match(value.strip())
+    if not m:
+        return None
+    kind = m.group(1).lower() or "text/plain"
+    extension = DATA_PICTURE_TYPES.get(kind)
+    where = page.name + ".html"
+    if not extension:
+        site.notes.append((where, "data-picture-left",
+                           f"a data: address of type {kind} where a picture "
+                           "goes, left as it is"))
+        return None
+    try:
+        if m.group(2).lower().split(";")[-1] == "base64":
+            data = base64.b64decode(re.sub(r"\s+", "", m.group(3)),
+                                    validate=True)
+        else:
+            data = unquote_to_bytes(m.group(3))
+    except (ValueError, binascii.Error):
+        data = b""
+    if not data:
+        site.notes.append((where, "data-picture-unread",
+                           f"a {kind} picture given as a data: address that "
+                           "couldn't be read, left as it is"))
+        return None
+    count = site.data_pictures.get(page.name, 0) + 1
+    site.data_pictures[page.name] = count
+    key = site.add_resource(data, f"{page.name}-picture-{count}{extension}")
+    used.add(key)
+    return PLACEHOLDER + key
 
 
 def localize(site, page, value, origin, base_dir, keep_hosts, used, missing,
