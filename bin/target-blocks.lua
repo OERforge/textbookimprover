@@ -48,6 +48,10 @@
 -- A code block on a page or in an EPUB takes keyboard focus, so it can be
 -- scrolled by the keys when it scrolls.
 --
+-- A div that opens with a heading styled in its own right stays the div,
+-- on a page and in an EPUB, its style its own: the writers made it the
+-- heading's section with the heading's style in place of its own.
+--
 -- Copyright 2026 Robert Szarka
 --
 -- This program is free software: you can redistribute it and/or modify
@@ -628,6 +632,30 @@ local function own_colors(doc)
   return owncolors.dark_partners(doc)
 end
 
+-- A div of the source's own whose first block is a heading with
+-- attributes of its own (a style, a tabindex) is kept as the div, the
+-- heading inside it, on a page and in an EPUB. Pandoc's writers make such
+-- a div the heading's section (makeSections, Text/Pandoc/Shared.hs) and
+-- merge the two's attributes with the heading's first (combineAttr), so
+-- the div's style went where the heading had one: a navy box holding a
+-- white heading and white text came out as a section styled as the
+-- heading, the text white on the white page, or, without an id, as no
+-- section and no div at all. The heading and what follows it go in a div
+-- of no attributes, which the writer makes the heading's section and
+-- writes as nothing, and the div keeps its own.
+local function kept_div(div)
+  if not (FORMAT:match('html') or FORMAT:match('epub')) then return nil end
+  local first = div.content[1]
+  if not (first and first.t == 'Header' and #first.attributes > 0) then
+    return nil
+  end
+  if div.identifier == '' and #div.classes == 0 and #div.attributes == 0 then
+    return nil
+  end
+  div.content = { pandoc.Div(div.content) }
+  return div
+end
+
 local function hidden_captions(doc)
   if not (FORMAT:match('html') or FORMAT:match('epub') or FORMAT == 'revealjs') then
     return nil
@@ -875,6 +903,7 @@ return {
   separate_notes,
   { Pandoc = display_styles },
   { Pandoc = own_colors },
+  { Div = kept_div },
   { CodeBlock = focusable_code },
   { Pandoc = title_heading },
   { Meta = drop_title_block },

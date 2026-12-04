@@ -9916,6 +9916,77 @@ def case_own_line_spans(work):
     ]
 
 
+HEADED_DIVS_HTML = """<!DOCTYPE html><html lang="en"><head><title>Boxes</title></head><body><main>
+<h1>Boxes</h1>
+<div style="padding:1.5rem;background:#122B54;"><h3 id="whats-next" style="color:#FFFFFF;">What Comes Next</h3><p style="color:#FFFFFF;">The next lesson is on ethics.</p></div>
+<div style="padding:1rem;border:2px solid #122B54;"><h3 style="color:#122B54;">Skill Check</h3><p>Try a tool.</p></div>
+<div class="note"><h3>Plain Heading</h3><p>A note.</p></div>
+</main></body></html>
+"""
+
+
+def case_headed_divs(work):
+    """A div of an HTML page's own that opens with a heading styled in its
+    own right is kept as the div, the heading inside it, on a page and in
+    an EPUB (target-blocks.lua): Pandoc's writers make such a div the
+    heading's section and merge the two's attributes, the heading's first,
+    so a navy box's style gave way to its white heading's, white text on
+    the white page, and a box whose heading had no id went altogether. A
+    div whose heading has no attributes of its own is the section it was;
+    and the page read again is the same."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "boxes.html"), "w", encoding="utf-8") as fh:
+        fh.write(HEADED_DIVS_HTML)
+    convert(work, "targets:\n  html:\n    format: html\n  ebook:\n    format: epub3\n",
+            fixtures=())
+    page = read(work, "html", "boxes.html") if exists(work, "html", "boxes.html") else ""
+    flat = re.sub(r"\s+", " ", page)
+    chapter = ""
+    books = glob.glob(place(work, "ebook", "*.epub"))
+    if books:
+        with zipfile.ZipFile(books[0]) as book:
+            chapter = "".join(book.read(n).decode("utf-8") for n in book.namelist()
+                              if n.endswith(".xhtml") and "Skill Check" in
+                              book.read(n).decode("utf-8"))
+    chapter = re.sub(r"\s+", " ", chapter)
+    again = beside(work, "again")
+    back = ""
+    if page:
+        os.makedirs(again)
+        with open(place(again, "boxes.html"), "w", encoding="utf-8") as fh:
+            fh.write(page)
+        convert(again, "targets:\n  html:\n    format: html\n", fixtures=())
+        back = read(again, "html", "boxes.html") if exists(again, "html", "boxes.html") else ""
+    back = re.sub(r"\s+", " ", back)
+
+    def boxed(markup, background, heading):
+        found = re.search(r'<div[^>]*style="[^"]*' + re.escape(background) + r'[^"]*"[^>]*>'
+                          r'\s*(?:<section[^>]*>\s*)?<h\d[^>]*>' + re.escape(heading), markup)
+        return found is not None
+    return [
+        ("a navy box keeps its background around its white heading and text, its "
+         "heading's style left on the heading",
+         lambda: boxed(flat, "background:#122B54", "What Comes Next")
+         and not re.search(r'<section[^>]*style="color:#FFFFFF', flat)
+         and re.search(r'<h\d[^>]*style="color:#FFFFFF;?"[^>]*>What Comes Next', flat)
+         is not None),
+        ("a box whose heading has no id is kept, border and all",
+         lambda: boxed(flat, "border:2px solid #122B54", "Skill Check")),
+        ("a div whose heading has no attributes of its own is the section it was",
+         lambda: re.search(r'<section[^>]*class="note"[^>]*>\s*<h\d>Plain Heading', flat)
+         is not None),
+        ("in an EPUB too",
+         lambda: boxed(chapter, "background:#122B54", "What Comes Next")
+         and boxed(chapter, "border:2px solid #122B54", "Skill Check")),
+        ("the page read again is the same, no div added",
+         lambda: bool(back) and back.count("background:#122B54") == 1
+         and back.count("<div") == flat.count("<div")),
+    ]
+
+
 DISPLAY_STYLE = """<!DOCTYPE html><html lang="en"><head><title>Integrals</title></head><body><main><h1>Integrals</h1>
 <p>Marked: <span class="displaystyle"><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mo>=</mo><mstyle displaystyle="true"><mo>&#x222B;</mo></mstyle><mfrac><mn>1</mn><mi>x</mi></mfrac><mi>d</mi><mi>x</mi></mrow></math></span> and not: <math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mo>&#x222B;</mo><mfrac><mn>1</mn><mi>u</mi></mfrac><mi>d</mi><mi>u</mi></mrow></math>.</p>
 <p>In text: <math xmlns="http://www.w3.org/1998/Math/MathML"><mstyle displaystyle="true"><mfrac><mn>1</mn><mn>2</mn></mfrac></mstyle></math>, whose display style draws its fraction larger, and <math xmlns="http://www.w3.org/1998/Math/MathML"><mstyle displaystyle="true"><msup><mi>y</mi><mfrac><mn>1</mn><mn>3</mn></mfrac></msup></mstyle></math>, whose fraction is a script.</p>
@@ -17131,6 +17202,7 @@ CASES = [
      case_display_style),
     ("a span set on a line of its own, and a dark background whose text color was lost",
      case_own_line_spans),
+    ("a box that opens with a heading styled in its own right", case_headed_divs),
     ("a nested list that starts past one, through Markdown", case_list_starts),
     ("a mark that ends in a line break, through Markdown and AsciiDoc", case_mark_breaks),
     ("a table of ten columns with a line break in a cell, through Markdown", case_wide_tables),
