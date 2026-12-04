@@ -13965,8 +13965,10 @@ def check_own_colors():
     or near it, no lighter than the page's #1a1a1a, is the dark mode's
     #fdfdfd. And each element as its style says: a text color of its own
     a partner after its own declaration, a background of its own the class
-    own-background and what's in it left, both left, and a background that
-    isn't a color left with what's in it, a table's cells among them."""
+    own-background and what's in it left, or, too dark for the light mode's
+    text, the dark mode's text and own-dark-background, both left, and a
+    background that isn't a color left with what's in it, a table's cells
+    among them."""
     if not shutil.which("pandoc"):
         return [("a source's own colors in dark mode",
                  lambda: print("  skip  no pandoc to run Lua") or True)]
@@ -13992,7 +13994,10 @@ def check_own_colors():
             '</span> <span style="color:#000">i</span></p><div style="color:#2e7d32"><p>j <span '
             'style="color:purple">k</span></p></div><table><tr><th style="background-color:'
             '#00ccff">l</th><td><span style="color:#c00">m</span></td><td style="background-'
-            'color:#fdd"><span style="color:#c00">n</span></td></tr></table>')
+            'color:#fdd"><span style="color:#c00">n</span></td></tr></table><div style="'
+            'background:#122B54"><p>o <span style="color:#C7F3FF">p</span></p></div><div style="'
+            'background:#999999"><p>q</p></div><p><span style="background-color:navy;">r</span>'
+            '</p>')
     work = tempfile.mkdtemp(prefix="own-colors-")
     given, out = os.path.join(work, "given.json"), os.path.join(work, "out.json")
     with open(given, "w", encoding="utf-8") as fh:
@@ -14106,6 +14111,14 @@ for name in pairs(own.NAMED) do names[#names + 1] = name end
          and styled("cell l", "background-color: #00ccff", "own-background")
          and styled("cell n", "background-color: #fdd", "own-background")
          and styled("n", "color:#c00")),
+        ("a background of its own the light mode's text reads on at under 4.5:1, where the "
+         "dark mode's reads better, gets the dark mode's text in both modes and the class "
+         "own-dark-background, and what's in it is left; a gray the light mode's text reads on "
+         "keeps own-background",
+         lambda: styled("o", "background:#122B54; color: #fdfdfd", "own-dark-background")
+         and styled("p", "color:#C7F3FF")
+         and styled("r", "background-color:navy; color: #fdfdfd", "own-dark-background")
+         and styled("q", "background:#999999", "own-background")),
         ("both colors of its own are left, and so is a background that isn't a color, with "
          "what's in it, and a text color that says none of its own",
          lambda: styled("c", "background:#ff0;color:#333")

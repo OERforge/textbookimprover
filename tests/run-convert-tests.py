@@ -9820,6 +9820,91 @@ def case_empty_rows(work):
     ]
 
 
+OWN_LINE_HTML = """<!DOCTYPE html><html lang="en"><head><title>Lesson One</title></head><body><main>
+<div style="padding:2rem;background:#122B54;"><p style="font-weight:700;color:#C7F3FF;">Micro-Credential</p>
+<h1 style="color:#FFFFFF;">Lesson One</h1></div>
+<h2 id="part-1" style="color:#122B54;"><span style="display:block;font-weight:700;color:#0064E0;">Part I</span>Lesson Overview</h2>
+<p style="margin:0;"><span style="display:block;font-weight:700;">Key Idea</span>This lesson opens the course.</p>
+<p>Before <span style="DISPLAY: Flex; color:#0064E0">set apart</span> after, and <span style="display:inline-block">beside</span>it.</p>
+<p><span style="display:block">Alone</span></p>
+<div style="background:#F1FCFF;"><p>A light box.</p></div>
+</main></body></html>
+"""
+
+
+def case_own_line_spans(work):
+    """A span an HTML page's style sets on a line of its own, a label over a
+    heading or a paragraph, keeps the line (html-source.lua): a line break
+    on each side in its paragraph, where something is there to be kept
+    apart, a space beside it taken in, and a space in a heading, which a
+    table of contents reads; where it is alone, or set inline, nothing. Its
+    display goes from the style that's left, the break doing its work. In
+    a page, Markdown, and Word; and the page read again is the same. And a
+    background of the page's own that the light mode's text doesn't read
+    on, a navy banner whose paragraph's light color the reader dropped,
+    gets the dark mode's text in both modes (own-colors.lua), where a light
+    one keeps the class it had."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "lesson.html"), "w", encoding="utf-8") as fh:
+        fh.write(OWN_LINE_HTML)
+    convert(work, "targets:\n  html:\n    format: html\n  md:\n    format: markdown\n"
+                  "  word:\n    format: docx\n", fixtures=())
+    page = read(work, "html", "lesson.html") if exists(work, "html", "lesson.html") else ""
+    md = read(work, "md", "lesson.md") if exists(work, "md", "lesson.md") else ""
+    word = ""
+    if exists(work, "word", "lesson.docx"):
+        with zipfile.ZipFile(place(work, "word", "lesson.docx")) as docx:
+            word = docx.read("word/document.xml").decode("utf-8")
+    flat = re.sub(r"\s+", " ", page)
+    again = beside(work, "again")
+    back = ""
+    if page:
+        os.makedirs(again)
+        with open(place(again, "lesson.html"), "w", encoding="utf-8") as fh:
+            fh.write(page)
+        convert(again, "targets:\n  md:\n    format: markdown\n", fixtures=())
+        back = read(again, "md", "lesson.md") if exists(again, "md", "lesson.md") else ""
+
+    def word_text(markup):
+        # Each paragraph's text, a line break as a newline.
+        return ["".join(text or "\n" for text, _ in
+                        re.findall(r"<w:t[^>]*>([^<]*)</w:t>|(<w:br ?/>)", para))
+                for para in re.findall(r"<w:p[ >].*?</w:p>", markup, re.S)]
+    words = word_text(word)
+    return [
+        ("in a heading, a space: the label and the heading's words apart",
+         lambda: re.search(r'<h2[^>]*id="part-1"[^>]*><strong>Part I</strong> Lesson '
+                           r'Overview</h2>', flat) is not None
+         and "## **Part I** Lesson Overview" in md),
+        ("in a paragraph, a line break on each side, where there's something on that side, "
+         "and a space beside it taken in",
+         lambda: "<p><strong>Key Idea</strong><br /> This lesson opens" in flat
+         and re.search(r'<p>Before<br /> <span style="color:#0064E0;[^"]*">set apart</span>'
+                       r'<br /> after,', flat) is not None
+         and "**Key Idea**\\\nThis lesson opens" in md
+         and "Before\\\n[set apart]{" in md and "}\\\nafter, and" in md),
+        ("a span alone in its paragraph, and one set inline, gets no break",
+         lambda: "<p>Alone</p>" in flat
+         and '<span style="display:inline-block">beside</span>it.' in flat),
+        ("Word has the line break too, and the heading's space",
+         lambda: "Key Idea\nThis lesson opens the course." in words
+         and "Part I Lesson Overview" in words),
+        ("the page read again has the same breaks, none added",
+         lambda: all(line in back for line in (
+             "## **Part I** Lesson Overview {", "**Key Idea**\\\nThis lesson opens",
+             "Before\\\n[set apart]{", "}\\\nafter, and ", "\nAlone\n"))
+         and back.count("\\\n") == md.count("\\\n")),
+        ("a navy background whose paragraph's own light color the reader dropped gets the "
+         "dark mode's text in both modes, and a light one keeps own-background",
+         lambda: re.search(r'<div class="own-dark-background" style="padding:2rem;'
+                           r'background:#122B54; color: #fdfdfd">', flat) is not None
+         and '<div class="own-background" style="background:#F1FCFF;">' in flat),
+    ]
+
+
 DISPLAY_STYLE = """<!DOCTYPE html><html lang="en"><head><title>Integrals</title></head><body><main><h1>Integrals</h1>
 <p>Marked: <span class="displaystyle"><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mo>=</mo><mstyle displaystyle="true"><mo>&#x222B;</mo></mstyle><mfrac><mn>1</mn><mi>x</mi></mfrac><mi>d</mi><mi>x</mi></mrow></math></span> and not: <math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mo>&#x222B;</mo><mfrac><mn>1</mn><mi>u</mi></mfrac><mi>d</mi><mi>u</mi></mrow></math>.</p>
 <p>In text: <math xmlns="http://www.w3.org/1998/Math/MathML"><mstyle displaystyle="true"><mfrac><mn>1</mn><mn>2</mn></mfrac></mstyle></math>, whose display style draws its fraction larger, and <math xmlns="http://www.w3.org/1998/Math/MathML"><mstyle displaystyle="true"><msup><mi>y</mi><mfrac><mn>1</mn><mn>3</mn></mfrac></msup></mstyle></math>, whose fraction is a script.</p>
@@ -17033,6 +17118,8 @@ CASES = [
     ("a formula's empty row, through Markdown and AsciiDoc", case_empty_rows),
     ("a formula in display style, on a page, in an EPUB, and in Markdown",
      case_display_style),
+    ("a span set on a line of its own, and a dark background whose text color was lost",
+     case_own_line_spans),
     ("a nested list that starts past one, through Markdown", case_list_starts),
     ("a mark that ends in a line break, through Markdown and AsciiDoc", case_mark_breaks),
     ("a table of ten columns with a line break in a cell, through Markdown", case_wide_tables),

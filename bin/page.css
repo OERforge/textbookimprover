@@ -115,6 +115,20 @@ table {
     color: #1a1a1a;
   }
 }
+/* A source's own background too dark for the light mode's text, a navy
+   banner, which own-colors.lua gives the dark mode's #fdfdfd in both modes
+   and marks own-dark-background: printed with its background, since its
+   text is light, where a browser leaves a page's backgrounds out. */
+.own-dark-background {
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+/* Its links in its text's color, as on the screen, where the print
+   stylesheet makes every link black. */
+.own-dark-background a,
+.own-dark-background a:visited {
+  color: inherit;
+}
 /* An empty header cell, which the run writes as a data cell and marks
    (lib/headercells.py), a head row's or a row head's: the line Pandoc's
    stylesheets, a page's and an EPUB's, draw over each header cell runs

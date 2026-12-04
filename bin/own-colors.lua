@@ -26,7 +26,14 @@ dark page's light text, each read well in light mode and at 1.05:1 to
 - A background of its own and no text color: the class own-background,
   for page.css to keep its text in the light mode's color in dark mode, as
   the source made it to be read on that background; and what's inside it
-  is left as the source colored it, for the same background.
+  is left as the source colored it, for the same background. But a
+  background the light mode's text doesn't read on, under 4.5:1, a navy
+  banner say, was made for light text the reader didn't keep: an HTML
+  source's text color on a paragraph inside it, which Pandoc's reader
+  drops with the paragraph's other attributes, or one a stylesheet gave.
+  So it gets the dark mode's text, #fdfdfd, in both modes, where that
+  reads better on it, and the class own-dark-background, for page.css to
+  print its background with it.
 - Both, or a background that isn't one color (a picture, a gradient, one
   partly transparent): left as it is, and what's inside it too, since what
   it sits on can't be told.
@@ -64,6 +71,10 @@ M.RATIO = 4.6
 M.TEXT = { 0x1a, 0x1a, 0x1a }
 M.DARK_TEXT = { 0xfd, 0xfd, 0xfd }
 M.CLASS = 'own-background'
+M.DARK_CLASS = 'own-dark-background'
+-- WCAG's least contrast for text (1.4.3), under which a background is one
+-- the light mode's text doesn't read on.
+M.LEGIBLE = 4.5
 
 -- CSS Color 4's named colors (https://www.w3.org/TR/css-color-4/#named-colors).
 local NAMED = {
@@ -311,22 +322,20 @@ end
 -- color (false for none, nil for one not known here), and its background:
 -- 'none', 'color' (one opaque color), or 'other'.
 local function colors(style)
-  local text, background = nil, 'none'
+  local text, background, ground = nil, 'none', nil
   for _, d in ipairs(M.declarations(style)) do
     local prop, value = d[1], d[2]
     if prop == 'color' then
       text = { value = value, rgb = M.parse(value), important = d[3] }
-    elseif prop == 'background-color' then
+    elseif prop == 'background-color' or prop == 'background' then
       local rgb = M.parse(value)
       background = rgb and 'color' or (rgb == false and 'none' or 'other')
-    elseif prop == 'background' then
-      local rgb = M.parse(value)
-      background = rgb and 'color' or (rgb == false and 'none' or 'other')
+      ground = rgb or nil
     elseif prop == 'background-image' then
       if M.parse(value) ~= false then background = 'other' end
     end
   end
-  return text, background
+  return text, background, ground
 end
 
 -- An element's, a row's, or a cell's attributes made over as its style
@@ -337,11 +346,18 @@ local function own(holder)
   local attr = holder.attr
   local style = attr.attributes.style
   if style == nil or style == '' then return false end
-  local text, background = colors(style)
+  local text, background, ground = colors(style)
   if background == 'other' then return true end
   if background == 'color' then
     if not (text and text.rgb ~= false) then
-      attr.classes:insert(M.CLASS)
+      if M.contrast(ground, M.TEXT) < M.LEGIBLE
+          and M.contrast(ground, M.DARK_TEXT) > M.contrast(ground, M.TEXT) then
+        attr.attributes.style = style:gsub('%s*;?%s*$', '') .. '; color: ' ..
+          M.hex(M.DARK_TEXT)
+        attr.classes:insert(M.DARK_CLASS)
+      else
+        attr.classes:insert(M.CLASS)
+      end
       holder.attr = attr
     end
     return true

@@ -83,6 +83,17 @@ nothing, which is the test.
     bold">, as Scribble and many editors' exports write them) are Strong
     and Emph, which is what the reader makes of <b> and <i>: a header
     row bold that way is a header row the census can see.
+  - A span whose style sets it on a line of its own (display: block,
+    flex, grid, table, list-item, or flow-root) keeps the line: the
+    reader drops the display with the rest of the style, and a label
+    so set ("<span style="display:block">Part I</span>Lesson Overview",
+    "Key Idea" over its paragraph's first words) ran into the text
+    beside it, in every target. A line break stands on each side of it
+    in its paragraph, where something on that side is there to be
+    separated, any space beside it taken into the break; in a heading
+    it's a space, which a table of contents and an EPUB's navigation
+    read as the heading's words. The display goes from what's left of
+    its style, the break doing its work.
   - A formula in a span of class displaystyle is set in display style:
     \displaystyle opens its TeX, and the span goes, where it had nothing
     else of its own. MathML says so with an <mstyle
@@ -493,6 +504,106 @@ function Link(link)
   if drop_obsolete(link) then return link end
 end
 
+-- A span set on a line of its own, by the last display its style gives:
+-- the display, where it is one, taken out of the style.
+local BLOCK_DISPLAY = { block = true, flex = true, grid = true, table = true,
+                        ['list-item'] = true, ['flow-root'] = true }
+local function own_line(span)
+  local style = span.attributes.style
+  if not style then return false end
+  local value
+  for found in (';' .. style:lower()):gmatch(';%s*display%s*:%s*([%a-]+)') do
+    value = found
+  end
+  if not (value and BLOCK_DISPLAY[value]) then return false end
+  local kept = (';' .. style):gsub(';%s*[Dd][Ii][Ss][Pp][Ll][Aa][Yy]%s*:[^;]*', '')
+  kept = kept:gsub('^;%s*', '')
+  span.attributes.style = kept:match('%S') and kept or nil
+  return true
+end
+
+-- The mark a span set on its own line leaves on each side of it, until it
+-- is known whether it's in a heading: an empty span of this class, which
+-- nothing else makes.
+local BREAK_CLASS = 'own-line-break'
+local function break_mark()
+  return pandoc.Span({}, pandoc.Attr('', { BREAK_CLASS }))
+end
+local function is_mark(inline)
+  return inline and inline.t == 'Span' and #inline.content == 0
+    and inline.identifier == '' and #inline.classes == 1
+    and inline.classes[1] == BREAK_CLASS
+end
+local function is_space(inline)
+  return inline and (inline.t == 'Space' or inline.t == 'SoftBreak')
+end
+
+-- Marks brought out of what holds them, emphasis or a link, to the list
+-- they separate things in; spaces beside a mark, and a second mark, taken
+-- into it. A mark against a line break is dropped.
+local HOLDERS = { Strong = true, Emph = true, Underline = true, SmallCaps = true,
+                  Strikeout = true, Span = true, Link = true }
+function Inlines(inlines)
+  local seen = false
+  for _, inline in ipairs(inlines) do
+    if is_mark(inline) or (HOLDERS[inline.t] and #inline.content > 0
+        and (is_mark(inline.content[1]) or is_mark(inline.content[#inline.content]))) then
+      seen = true
+      break
+    end
+  end
+  if not seen then return nil end
+  local out = pandoc.Inlines({})
+  local function add(inline)
+    if is_mark(inline) then
+      while is_space(out[#out]) do out:remove(#out) end
+      local last = out[#out]
+      if is_mark(last) or (last and last.t == 'LineBreak') then return end
+      out:insert(inline)
+    elseif is_space(inline) and is_mark(out[#out]) then
+      return
+    elseif inline.t == 'LineBreak' and is_mark(out[#out]) then
+      out[#out] = inline
+    else
+      out:insert(inline)
+    end
+  end
+  for _, inline in ipairs(inlines) do
+    if HOLDERS[inline.t] and #inline.content > 0
+        and not is_mark(inline) then
+      local content = pandoc.Inlines(inline.content)
+      local lead, trail = false, false
+      while is_mark(content[1]) do content:remove(1); lead = true end
+      while #content > 0 and is_mark(content[#content]) do
+        content:remove(#content); trail = true
+      end
+      if lead then add(break_mark()) end
+      if #content > 0 then
+        inline.content = content
+        add(inline)
+      end
+      if trail then add(break_mark()) end
+    else
+      add(inline)
+    end
+  end
+  return out
+end
+
+-- What's left of the marks in a list: none at either end, where there is
+-- nothing on that side to separate, and the rest each the given inline.
+local function marks_made(inlines, make)
+  local out = pandoc.Inlines({})
+  for i, inline in ipairs(inlines) do
+    if not is_mark(inline) then
+      out:insert(inline)
+    elseif i > 1 and i < #inlines then
+      out:insert(make())
+    end
+  end
+  return out
+end
+
 -- A heading with no text in it (an editor's leftover <h3>&nbsp;</h3>)
 -- names nothing and every checker flags it; it goes, its id kept as an
 -- anchor for anything that links to it. One holding an image stays.
@@ -516,6 +627,15 @@ local function empty_anchor(inline)
 end
 
 function Header(h)
+  -- A span set on a line of its own is a space from what's beside it in
+  -- a heading, whose words are its entry in a table of contents.
+  local marked = false
+  for _, inline in ipairs(h.content) do
+    if is_mark(inline) then marked = true; break end
+  end
+  if marked then
+    h.content = marks_made(h.content, pandoc.Space)
+  end
   if blank_heading(h) then
     -- "section", "section-1": the reader's own id for a heading with no
     -- text, which nothing outside the page can have linked to.
@@ -530,7 +650,7 @@ function Header(h)
     if empty_anchor(inline) then ids[#ids + 1] = inline.identifier
     else kept:insert(inline) end
   end
-  if #ids == 0 then return nil end
+  if #ids == 0 then return marked and h or nil end
   h.content = kept
   local before = {}
   for _, id in ipairs(ids) do
@@ -563,7 +683,7 @@ end
 -- An href on something that isn't a link: RDFa on a license statement
 -- (<span href="http://purl.org/dc/dcmitype/Text" rel="dct:type">). The
 -- HTML writer passes it through, and XHTML allows it on no such element.
-function Span(span)
+local function span_itself(span)
   local displayed = display_style(span)
   if displayed and span.identifier == '' and #span.classes == 0
       and #span.attributes == 0 then
@@ -577,6 +697,29 @@ function Span(span)
     changed = true
   end
   return changed and span or nil
+end
+
+-- A span as span_itself makes it, and one set on a line of its own with a
+-- mark on each side, which Inlines tidies, Header makes a space, and
+-- Pandoc, last, a line break.
+function Span(span)
+  if is_mark(span) then return nil end
+  local lined = own_line(span)
+  local made = span_itself(span)
+  if not lined then return made end
+  if made == nil then made = span end
+  local out = pandoc.Inlines({ break_mark() })
+  if made.t == 'Span' then
+    if made.identifier == '' and #made.classes == 0 and #made.attributes == 0 then
+      out:extend(made.content)
+    else
+      out:insert(made)
+    end
+  else
+    out:extend(made)
+  end
+  out:insert(break_mark())
+  return out
 end
 
 function Div(div)
@@ -714,6 +857,12 @@ local function repair_attributes(el)
 end
 
 function Pandoc(doc)
+  -- What marks are left, outside a heading, are line breaks.
+  doc = doc:walk({ Inlines = function(inlines)
+    for _, inline in ipairs(inlines) do
+      if is_mark(inline) then return marks_made(inlines, pandoc.LineBreak) end
+    end
+  end })
   doc = doc:walk({ Inline = repair_attributes, Block = repair_attributes })
   lift_h1(doc)
   local ids = {}
