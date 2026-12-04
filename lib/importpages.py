@@ -622,9 +622,13 @@ def math_commands():
 def formula_problem(tex):
     """Why a formula's TeX can't come in, or None: TeX's ^^ notation, a
     control sequence texmath doesn't know (math_commands), or an
-    environment it doesn't. Held to what math uses, not to a list of what
-    reads a file or runs code, since TeX can name a command in more ways
-    than any such list holds."""
+    environment it doesn't; braces that don't balance, or an environment
+    begun and not ended in it, since LaTeX would take what follows the
+    formula (the next table cell's code, say) into it; or a backtick
+    before a brace, which \\char reads as a number where a check counts
+    a brace. Held to what math uses, not to a list of what reads a file
+    or runs code, since TeX can name a command in more ways than any such
+    list holds."""
     tex = str(tex)
     if CARETS in tex:
         return "it writes a character as ^^ and its code, which can spell any command"
@@ -632,8 +636,19 @@ def formula_problem(tex):
     if unread:
         return (f"it holds a character TeX ignores or refuses (U+{ord(unread.group()):04X}), "
                 "which can hide what it reads")
-    if "%" in CONTROL.sub("", tex):
+    bare = CONTROL.sub("", tex)
+    if "%" in bare:
         return "it holds a comment (%), which can hide what TeX reads after it"
+    if "`{" in bare or "`}" in bare:
+        return "it holds a backtick before a brace, which TeX can read as a number"
+    depth = 0
+    for character in bare:
+        depth += {"{": 1, "}": -1}.get(character, 0)
+        if depth < 0:
+            break
+    if depth:
+        return ("its braces don't balance, so LaTeX could read what's around it as part "
+                "of it")
     controls = list(CONTROL.finditer(tex))
     allowed = math_commands()
     unknown = sorted({m.group(1) for m in controls} - allowed)
@@ -650,6 +665,18 @@ def formula_problem(tex):
         if named.group(1) not in MATH_ENVIRONMENTS:
             return ("it begins an environment, " + projectpaths.shown(named.group(1))
                     + ", that isn't one of math's")
+    opened = []
+    for m in controls:
+        if m.group(1) == "begin":
+            opened.append(ENVIRONMENT_NAME.match(tex, m.end()).group(1))
+        elif m.group(1) == "end":
+            name = ENVIRONMENT_NAME.match(tex, m.end()).group(1)
+            if not opened or opened.pop() != name:
+                return ("it ends an environment, " + projectpaths.shown(name)
+                        + ", it didn't begin")
+    if opened:
+        return ("it begins an environment, " + projectpaths.shown(opened[-1])
+                + ", it doesn't end, so LaTeX would read what follows it as part of it")
     return None
 
 

@@ -2917,6 +2917,15 @@ def case_import(work):
     # braces, and raw LaTeX's \begin{directlua}.
     write(os.path.join(src, "envformula.md"), "# E\n\nSee $\\begin%\n{input}{dummy}\\end%\n"
           "{input}$.\n")
+    # \label joining two carets into ^^ in what LaTeX reads back, and an
+    # HTML page's table row whose formulas open \label{ in one cell and
+    # close it in another, around a code block.
+    write(os.path.join(src, "caretlabel.md"), "# C\n\nSee $\\label{^\\label{}^5cinput"
+          "^\\label{}^7bdummy^\\label{}^7d}$.\n")
+    write(os.path.join(src, "labelrow.html"), "<html><body><h1>R</h1><table><tr>"
+          "<td><script type=\"math/tex\">\\label{</script></td>"
+          "<td><pre><code>\\input{dummy}</code></pre></td>"
+          "<td><script type=\"math/tex\">}</script></td></tr></table></body></html>\n")
     write(os.path.join(src, "luaenv.md"), "# L\n\n```{=latex}\n\\begin{directlua}\n"
           "texio.write_nl(\"success\")\n\\end{directlua}\n```\n")
     write(os.path.join(src, "header.md"), "---\nheader-includes: |\n  ```{=latex}\n"
@@ -3083,6 +3092,8 @@ def case_import(work):
             ("luaformula", ["--pages", "luaformula", "--keep-raw-latex"]),
             ("envformula", ["--pages", "envformula", "--keep-raw-latex"]),
             ("luaenv", ["--pages", "luaenv", "--keep-raw-latex"]),
+            ("caretlabel", ["--pages", "caretlabel"]),
+            ("labelrow", ["--pages", "labelrow"]),
             ("header", ["--pages", "header"]),
             ("active-refused", ["--pages", "activepage", "--no-active-content"]),
             ("active", ["--pages", "activepage"])):
@@ -3110,7 +3121,7 @@ def case_import(work):
          "block that reads nothing kept with it and reported",
          lambda: all(vetting[n][0].returncode == 1 and vetting[n][2]
                      for n in ("verb", "csn", "plain", "formula", "luaformula", "envformula",
-                               "luaenv", "header"))
+                               "luaenv", "caretlabel", "labelrow", "header"))
          and "reads a file or builds a command" in vetting["verb"][0].stderr
          and "reads a file or builds a command" in vetting["csn"][0].stderr
          and "holds raw LaTeX (1)" in vetting["plain"][0].stderr
@@ -3119,6 +3130,8 @@ def case_import(work):
          and "outside math as texmath reads it" in vetting["luaformula"][0].stderr
          and "holds a comment (%)" in vetting["envformula"][0].stderr
          and "reads a file or builds a command" in vetting["luaenv"][0].stderr
+         and "\\label, outside math" in vetting["caretlabel"][0].stderr
+         and "braces don't balance" in vetting["labelrow"][0].stderr
          and "holds raw LaTeX" in vetting["header"][0].stderr
          and vetting["plain-kept"][0].returncode == 0
          and "raw LaTeX kept,\\newpage" in vetting["plain-kept"][1]
