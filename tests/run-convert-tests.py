@@ -10313,6 +10313,81 @@ def case_active_content_pages_built(work):
     ]
 
 
+FRAME_GRANTS_H5P = ('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></head><body>'
+                    '<h1>Two</h1><p>An activity:</p><iframe src="https://example.h5p.com/content'
+                    '/1/embed" width="1088" height="637" allowfullscreen="allowfullscreen" '
+                    'allow="autoplay *; geolocation *; microphone *; camera *; midi *; '
+                    'encrypted-media *" title="An activity"></iframe></body></html>\n')
+
+
+def case_frame_grants(work):
+    """What a page gives another site, under --strip-active-content and
+    --no-active-content and by default: an HTML page's player as H5P's
+    embed code writes it, its allow asking for the camera, the microphone,
+    the reader's location, and MIDI, and a Markdown page's link with a
+    ping and a referrer policy that sends the page's whole address. By
+    default each is written as it was; under --strip-active-content the
+    player keeps its allow held to what a player needs and the link loses
+    both, said; under --no-active-content the run stops, naming them: the
+    part's report the HTML page's player, and the page's check a Markdown
+    page's raw <iframe> of the same kind beside the link."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    link = ('# One\n\nA [link](https://example.org/){ping="https://example.net/count" '
+            'referrerpolicy="unsafe-url"}.\n')
+    targets = "targets:\n  html:\n    format: html\n"
+    runs = {}
+    raw = ('\n<iframe src="https://example.h5p.com/content/1/embed" title="An activity" '
+           'allow="camera; fullscreen"></iframe>\n')
+    for name, arguments in (("plain", ()), ("stripped", ("--strip-active-content",)),
+                            ("refused", ("--no-active-content",)),
+                            ("refused-html", ("--no-active-content",))):
+        folder = work if name == "plain" else beside(work, name)
+        os.makedirs(folder)
+        if name != "refused-html":
+            with open(place(folder, "one.md"), "w", encoding="utf-8") as fh:
+                fh.write(link + (raw if name == "refused" else ""))
+        if name != "refused":
+            with open(place(folder, "two.html"), "w", encoding="utf-8") as fh:
+                fh.write(FRAME_GRANTS_H5P)
+        done = convert(folder, targets, arguments=arguments, fixtures=())
+        pages = [read(folder, "html", n) if exists(folder, "html", n) else ""
+                 for n in ("one.html", "two.html")]
+        runs[name] = (done, *pages)
+    plain, plain_one, plain_two = runs["plain"]
+    stripped, one, two = runs["stripped"]
+    refused, _, _ = runs["refused"]
+    refused_html, _, _ = runs["refused-html"]
+    return [
+        ("by default the player's allow and the link's ping and policy are written as they were",
+         lambda: (plain.returncode == 0 or fail(plain.stderr[-600:]))
+         and "camera *" in plain_two and 'ping="https://example.net/count"' in plain_one
+         and 'referrerpolicy="unsafe-url"' in plain_one),
+        ("under --strip-active-content the player is kept, its allow held to what a player needs, "
+         "and the link loses its ping and its policy, its words kept, each said",
+         lambda: (stripped.returncode == 0 or fail(stripped.stderr[-600:]))
+         and 'allow="autoplay; encrypted-media"' in two and "camera" not in two
+         and "microphone" not in two and 'src="https://example.h5p.com/content/1/embed"' in two
+         and "ping=" not in one and "unsafe-url" not in one and ">link</a>" in one
+         and "frames given more of the browser than a player needs" in stripped.stderr
+         and "links that report each click" in stripped.stderr
+         and "referrer policies that send another site" in stripped.stderr),
+        ("under --no-active-content a Markdown page's raw player with the camera and its link "
+         "stop the run, the page's check naming the grant, the ping, and the policy",
+         lambda: refused.returncode != 0
+         and "frames given more of the browser than a player needs" in refused.stderr
+         and "links that report each click" in refused.stderr
+         and "referrer policies that send another site" in refused.stderr
+         and "Nothing was built" in refused.stderr
+         or print(f"  {refused.stderr[-600:]}")),
+        ("under --no-active-content the HTML page's player stops the run in the part's report",
+         lambda: refused_html.returncode != 0
+         and "frames given more of the browser than a player needs" in refused_html.stderr
+         and "two.html" in refused_html.stderr
+         or print(f"  {refused_html.stderr[-600:]}")),
+    ]
+
 HEADED_DIVS_BANNER = """<!DOCTYPE html><html lang="en"><head><title>Course Syllabus</title></head><body><main>
 <div style="padding:2rem;background:#122B54;"><p style="color:#C7F3FF;">The Course</p><h1 style="margin:0;font-size:2.1rem;color:#FFFFFF;">A Journey</h1></div>
 <p>The syllabus.</p>
@@ -17615,6 +17690,8 @@ CASES = [
      "and <summary>", case_raw_tags_as_checked),
     ("a target's pages read again before it's put in place, a source copy's stripped and an "
      "embedded player kept", case_active_content_pages_built),
+    ("a player's grants beyond a player's, a link's ping, and a referrer policy that sends the "
+     "whole address, under each option and by default", case_frame_grants),
     ("a nested list that starts past one, through Markdown", case_list_starts),
     ("a mark that ends in a line break, through Markdown and AsciiDoc", case_mark_breaks),
     ("a table of ten columns with a line break in a cell, through Markdown", case_wide_tables),

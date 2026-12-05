@@ -504,6 +504,23 @@ PDFA4F_KEPT = "a PDF/A-4f note in words the list doesn't have"
 # not in the book's page, so it's kept under both options and listed.
 PLAYERS = "embedded players, frames of an https: or the book's own address"
 NOTICES = (PDFA4F_KEPT, PLAYERS)
+# What a frame may be given of the browser by its allow attribute: what
+# YouTube's and Vimeo's embed codes ask for. The rest (the camera, the
+# microphone, the reader's location) the browser asks the reader for in
+# the name of the page's host, and a grant is the host's, so a frame in
+# another book there has it unasked. allowpaymentrequest and
+# allowusermedia are older attributes that grant as allow does.
+PLAYER_FEATURES = ("accelerometer", "autoplay", "clipboard-write", "encrypted-media",
+                   "fullscreen", "gyroscope", "picture-in-picture", "web-share")
+FRAME_GRANTS = ("allowpaymentrequest", "allowusermedia")
+GRANTED = "frames given more of the browser than a player needs (allow)"
+# Referrer policies that send a site the page links to or loads from its
+# whole address, path and query, where a browser's default sends its
+# origin alone; always is a <meta>'s old name for unsafe-url. And a
+# link's ping, the addresses told of each click on it.
+WHOLE_ADDRESS = ("unsafe-url", "no-referrer-when-downgrade", "always")
+REFERRERS = "referrer policies that send another site the page's whole address"
+PINGS = "links that report each click to another address (ping)"
 # The most of such a note that's read: LaTeX's is 115 bytes.
 NOTE_LIMIT = 4096
 PDFA_PART = re.compile(r"<pdfaid:part>\s*4\s*</pdfaid:part>|\bpdfaid:part\s*=\s*[\"']4[\"']")
@@ -752,6 +769,13 @@ def _local(name):
     return (name or "").lower().rsplit(":", 1)[-1]
 
 
+def _features(value):
+    """The features an allow attribute names, lowercased, in order, once
+    each: each directive's first word."""
+    return list(dict.fromkeys(part.split()[0].lower() for part in (value or "").split(";")
+                              if part.split()))
+
+
 def _active_attribute(tag, name, value):
     """What an attribute does that a page has no need of, or None."""
     name = _local(name)
@@ -759,6 +783,15 @@ def _active_attribute(tag, name, value):
         return "event handlers", f"{name} on <{tag}>"
     if name == "srcdoc":
         return "frames' own pages (srcdoc)", f"srcdoc on <{tag}>"
+    if name == "allow":
+        more = [feature for feature in _features(value) if feature not in PLAYER_FEATURES]
+        return (GRANTED, _cut(f"{', '.join(more)} on <{tag}>")) if more else None
+    if name in FRAME_GRANTS:
+        return GRANTED, f"{name} on <{tag}>"
+    if name == "referrerpolicy" and (value or "").strip().lower() in WHOLE_ADDRESS:
+        return REFERRERS, _cut(f"{value.strip()} on <{tag}>")
+    if name == "ping" and (value or "").strip():
+        return PINGS, f"ping on <{tag}>"
     # A picture's own data: address, which an <img> or an SVG's <image>
     # shows as a picture, running nothing in it.
     if _local(tag) in ("img", "image") and name in ("src", "href") \
@@ -768,6 +801,23 @@ def _active_attribute(tag, name, value):
             and _script_address(value):
         return "script addresses", f"{name} on <{tag}>"
     return None
+
+
+def _held(name, value):
+    """What --strip-active-content keeps of an attribute _active_attribute
+    names: a frame's allow held to PLAYER_FEATURES, each for the frame's
+    own address (no list of others); None, where it goes whole."""
+    if _local(name) != "allow":
+        return None
+    return "; ".join(f for f in _features(value) if f in PLAYER_FEATURES) or None
+
+
+def _referrer_meta(tag, attrs):
+    """Whether a start tag is a <meta> that sets the page's referrer policy
+    to one that sends its whole address (WHOLE_ADDRESS)."""
+    values = {_local(name): value for name, value in attrs}
+    return _local(tag) == "meta" and (values.get("name") or "").strip().lower() == "referrer" \
+        and (values.get("content") or "").strip().lower() in WHOLE_ADDRESS
 
 
 def _tag_findings(found, tag, attrs, written=False):
@@ -795,6 +845,8 @@ def _tag_findings(found, tag, attrs, written=False):
             and "url" in (dict(attrs).get("content") or "").lower():
         found.add("a refresh that sends the reader elsewhere",
                   _cut(dict(attrs).get("content") or ""))
+    elif _referrer_meta(tag, attrs):
+        found.add(REFERRERS, _cut(f"{dict(attrs).get('content', '').strip()} in <meta>"))
     for name, value in attrs:
         said = _active_attribute(tag, name, value)
         if said and said[0] != "frames' own pages (srcdoc)":
@@ -1083,6 +1135,8 @@ class _Cleaner(HTMLParser):
         why = None
         if kind == "meta" and (dict(attrs).get("http-equiv") or "").lower() == "refresh":
             why = ("a refresh that sends the reader elsewhere", "")
+        elif _referrer_meta(tag_l, attrs):
+            why = (REFERRERS, "")
         elif kind in ("set", "animate") and _local(dict(attrs).get("attributename")) == "href":
             why = ("animations that set a link", "")
         elif kind == "script":
@@ -1108,6 +1162,9 @@ class _Cleaner(HTMLParser):
             if said:
                 self.found.add(*said)
                 gone.append(name)
+                held = _held(name, value)
+                if held:                    # written afresh, below, with what's kept
+                    kept.append((name, held))
             else:
                 kept.append((name, value))
         if not self._keep():
@@ -1220,6 +1277,12 @@ DONE = {
                        "taken out, since a PDF that declares PDF/A-4f holds at least one",
     PLAYERS: "kept: a player shows its host's page in a frame of the host's own, where the "
              "host's scripts run, not in the book's page",
+    GRANTED: "held to what a player needs, the rest taken off the frame, which is kept: the "
+             "framed page can't ask for the camera, the microphone, or the reader's location",
+    REFERRERS: "taken off the element, which is kept, or the <meta> that set it taken out: a "
+               "site the page links to or loads from is sent the page's origin alone, as a "
+               "browser's default has it",
+    PINGS: "taken off the link, which is kept: following it tells no other address",
     PDFA4F_KEPT: "kept as it is: plain text in a PDF that declares PDF/A-4f, which holds "
                  "at least one attached file; a new release of LaTeX may have changed its "
                  "words (util/known-attachments.py adds them to the list)",
@@ -1409,9 +1472,13 @@ def _is_attr(value):
 
 def _attributes(attr, tag, found, strip):
     """An element's attributes (id, classes, [[key, value]]), its active
-    ones found and, with strip, taken out, in place."""
+    ones found and, with strip, taken out, or held (_held), in place. A div
+    or span of class embed is html-raw.lua's <iframe>, its attributes the
+    frame's, which target-blocks.lua writes."""
     if not _is_attr(attr):
         return
+    if tag in ("div", "span") and "embed" in attr[1]:
+        tag = "iframe"
     kept = []
     for key, value in attr[2]:
         said = _active_attribute(tag, key, value)
@@ -1419,6 +1486,8 @@ def _attributes(attr, tag, found, strip):
             found.add(*said)
         if not said or not strip:
             kept.append([key, value])
+        elif _held(key, value):
+            kept.append([key, _held(key, value)])
     attr[2][:] = kept
 
 

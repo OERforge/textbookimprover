@@ -15133,6 +15133,86 @@ def check_embedded_players():
     ]
 
 
+def check_frame_grants():
+    """What a page gives another site (lib/activecontent.py's GRANTED,
+    REFERRERS, and PINGS): a frame's allow beyond what YouTube's and
+    Vimeo's embed codes ask for (PLAYER_FEATURES), H5P's camera,
+    microphone, location, and MIDI among it, and allowpaymentrequest and
+    allowusermedia, found, and under the strip the allow held to the list,
+    in raw HTML and in a page's frame (html-raw.lua's div of class embed);
+    a referrer policy that sends a page's whole address, on an element or
+    in a <meta>, and a link's ping found and taken off; YouTube's own embed
+    code, a policy that sends less, and a link without ping found clean."""
+    import activecontent
+    youtube = ('<iframe width="560" height="315" src="https://www.youtube.com/embed/x" '
+               'title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; '
+               'clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" '
+               'referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>')
+    h5p = ('<iframe src="https://example.h5p.com/content/1/embed" width="1088" height="637" '
+           'frameborder="0" allowfullscreen="allowfullscreen" allow="autoplay *; geolocation *; '
+           'microphone *; camera *; midi *; encrypted-media *" title="An activity"></iframe>')
+    others = ['<iframe src="https://example.org/v" allowpaymentrequest></iframe>',
+              '<iframe src="https://example.org/v" allowusermedia="allowusermedia"></iframe>',
+              '<a href="https://example.org/" referrerpolicy="unsafe-url">a</a>',
+              '<img src="p.png" referrerpolicy="No-Referrer-When-Downgrade" alt="">',
+              '<meta name="referrer" content="always"><p>Words.</p>',
+              '<a href="https://example.org/" ping="https://example.net/count">a</a>']
+    plain = ['<img src="p.png" referrerpolicy="no-referrer" alt="">',
+             '<a href="https://example.org/" referrerpolicy="origin" rel="noreferrer">a</a>',
+             '<meta name="referrer" content="strict-origin"><p>Words.</p>',
+             '<a href="https://example.org/" ping="">a</a>']
+
+    def kinds(markup):
+        return {what for _i, what, _c, _e in activecontent.markup_bytes(markup.encode(), True)}
+    held, held_rows = activecontent.clean_html(h5p)
+    gone = [activecontent.clean_html(o) for o in others]
+    page = {"pandoc-api-version": [1, 23, 1], "meta": {}, "blocks": [
+        {"t": "Div", "c": [["", ["embed"], [["src", "https://example.org/v"],
+                                            ["allow", "camera; fullscreen"],
+                                            ["title", "A video"]]], []]},
+        {"t": "Para", "c": [{"t": "Link", "c": [["", [], [["ping", "https://example.net/"]]],
+                                                [{"t": "Str", "c": "a"}],
+                                                ["https://example.org/", ""]]}]}]}
+    page_found = sorted(what for what, _c, _e in activecontent.page_rows(page))
+    stripped, page_taken = activecontent.strip_page(page)
+    frame = stripped["blocks"][0]["c"][0][2]
+    link = stripped["blocks"][1]["c"][0]["c"][0][2]
+    return [
+        ("YouTube's own embed code is a player and nothing more",
+         lambda: kinds(youtube) == {activecontent.PLAYERS}),
+        ("H5P's camera, microphone, location, and MIDI are found, named",
+         lambda: activecontent.GRANTED in kinds(h5p)
+         and [e for w, _c, e in held_rows if w == activecontent.GRANTED]
+         == ["geolocation, microphone, camera, midi on <iframe>"]),
+        ("under the strip its allow is held to the list, the frame and its other attributes "
+         "kept",
+         lambda: 'allow="autoplay; encrypted-media"' in held and "camera" not in held
+         and 'allowfullscreen="allowfullscreen"' in held and 'title="An activity"' in held),
+        ("the older grants, a referrer policy that sends the whole address, on an element or in "
+         "a <meta>, and a ping are found and taken off, the elements kept",
+         lambda: all(kinds(o) - {activecontent.PLAYERS}
+                     and kinds(o) - {activecontent.PLAYERS} <= {activecontent.GRANTED,
+                                                                activecontent.REFERRERS,
+                                                                activecontent.PINGS}
+                     for o in others)
+         and all(n not in c for (c, _r), n in zip(gone, ("allowpaymentrequest", "allowusermedia",
+                                                         "unsafe-url", "referrerpolicy",
+                                                         "always", "ping")))
+         and "<p>Words.</p>" in gone[4][0] and ">a</a>" in gone[5][0]
+         and "<iframe" in gone[0][0]),
+        ("a policy that sends less, rel=noreferrer, and an empty ping are clean",
+         lambda: all(not kinds(p) for p in plain) or print(f"  {[kinds(p) for p in plain]}")),
+        ("a page's frame (a div of class embed) and its link: found, and under the strip the "
+         "frame's allow held and the link's ping taken off",
+         lambda: page_found == [activecontent.GRANTED, activecontent.PINGS]
+         and ["allow", "fullscreen"] in frame and ["src", "https://example.org/v"] in frame
+         and link == [] or print(f"  {page_found} {frame} {link}")),
+        ("what each has had done is said",
+         lambda: all(w in activecontent.DONE for w in (activecontent.GRANTED,
+                                                       activecontent.REFERRERS,
+                                                       activecontent.PINGS))),
+    ]
+
 def check_math_text():
     """A formula's text, as math-text.lua writes it for a PDF's bookmark,
     run with Pandoc's Lua: the plain writer's text, its spaces a word's, a
@@ -22371,6 +22451,8 @@ GROUPS = [
     ("a target's pages read again before it's put in place, as files and inside an EPUB",
      check_built_pages),
     ("a book's embedded player, kept under both options and listed", check_embedded_players),
+    ("a frame's allow beyond a player's, a referrer policy that sends the whole address, and a "
+     "ping found and held or taken off", check_frame_grants),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

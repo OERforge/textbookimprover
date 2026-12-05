@@ -9949,8 +9949,9 @@ def main():
     parser.add_argument("--no-active-content", action="store_true",
                         help="stop where the book holds what can run in a reader's "
                              "browser or a document's reader: a script, an event handler, a "
-                             "frame's own page, a script's address, raw Office markup that "
-                             "fetches or runs, any file the "
+                             "frame's own page, a script's address, a frame given the camera "
+                             "or more, a page's whole address sent to another site, a link's "
+                             "ping, raw Office markup that fetches or runs, any file the "
                              "active-content report lists, or an SVG or a PDF in a target "
                              "once it's built, the run's own PDFs among them. For a book from "
                              "elsewhere")
