@@ -514,6 +514,11 @@ PLAYER_FEATURES = ("accelerometer", "autoplay", "clipboard-write", "encrypted-me
                    "fullscreen", "gyroscope", "picture-in-picture", "web-share")
 FRAME_GRANTS = ("allowpaymentrequest", "allowusermedia")
 GRANTED = "frames given more of the browser than a player needs (allow)"
+# The class --strip-active-content gives a page's frame (html-raw.lua's
+# div of class embed) whose allow it held: target-blocks.lua writes the
+# frame's link beside it, so a reader can open what it shows at its own
+# address, where the browser asks for the camera in that site's name.
+HELD_CLASS = "allow-held"
 # Referrer policies that send a site the page links to or loads from its
 # whole address, path and query, where a browser's default sends its
 # origin alone; always is a <meta>'s old name for unsafe-url. And a
@@ -1278,7 +1283,10 @@ DONE = {
     PLAYERS: "kept: a player shows its host's page in a frame of the host's own, where the "
              "host's scripts run, not in the book's page",
     GRANTED: "held to what a player needs, the rest taken off the frame, which is kept: the "
-             "framed page can't ask for the camera, the microphone, or the reader's location",
+             "framed page can't ask for the camera, the microphone, or the reader's location, "
+             "so an activity that records the reader's voice or picture, finds where they are, "
+             "or plays a MIDI instrument won't work in it. A page's frame has its link beside "
+             "it, to open the activity at its own address",
     REFERRERS: "taken off the element, which is kept, or the <meta> that set it taken out: a "
                "site the page links to or loads from is sent the page's origin alone, as a "
                "browser's default has it",
@@ -1477,7 +1485,8 @@ def _attributes(attr, tag, found, strip):
     frame's, which target-blocks.lua writes."""
     if not _is_attr(attr):
         return
-    if tag in ("div", "span") and "embed" in attr[1]:
+    frame = tag in ("div", "span") and "embed" in attr[1]
+    if frame:
         tag = "iframe"
     kept = []
     for key, value in attr[2]:
@@ -1488,6 +1497,8 @@ def _attributes(attr, tag, found, strip):
             kept.append([key, value])
         elif _held(key, value):
             kept.append([key, _held(key, value)])
+        if said and strip and frame and said[0] == GRANTED and HELD_CLASS not in attr[1]:
+            attr[1].append(HELD_CLASS)
     attr[2][:] = kept
 
 

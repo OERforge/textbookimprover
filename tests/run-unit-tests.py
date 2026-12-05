@@ -15142,7 +15142,11 @@ def check_frame_grants():
     in raw HTML and in a page's frame (html-raw.lua's div of class embed);
     a referrer policy that sends a page's whole address, on an element or
     in a <meta>, and a link's ping found and taken off; YouTube's own embed
-    code, a policy that sends less, and a link without ping found clean."""
+    code, a policy that sends less, and a link without ping found clean. A
+    page's frame whose allow the strip held, a div or a span, is given the
+    class allow-held (HELD_CLASS), for target-blocks.lua to write its link
+    beside it; one whose allow was a player's isn't; and what the strip
+    says names what stops working."""
     import activecontent
     youtube = ('<iframe width="560" height="315" src="https://www.youtube.com/embed/x" '
                'title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; '
@@ -15172,11 +15176,18 @@ def check_frame_grants():
                                             ["title", "A video"]]], []]},
         {"t": "Para", "c": [{"t": "Link", "c": [["", [], [["ping", "https://example.net/"]]],
                                                 [{"t": "Str", "c": "a"}],
-                                                ["https://example.org/", ""]]}]}]}
+                                                ["https://example.org/", ""]]}]},
+        {"t": "Div", "c": [["", ["embed"], [["src", "https://example.org/w"],
+                                            ["allow", "autoplay; fullscreen"]]], []]},
+        {"t": "Para", "c": [{"t": "Span", "c": [["", ["embed"], [
+            ["src", "https://example.org/x"], ["allowusermedia", ""]]], []]}]}]}
     page_found = sorted(what for what, _c, _e in activecontent.page_rows(page))
+    page_counts = {what: count for what, count, _e in activecontent.page_rows(page)}
     stripped, page_taken = activecontent.strip_page(page)
     frame = stripped["blocks"][0]["c"][0][2]
     link = stripped["blocks"][1]["c"][0]["c"][0][2]
+    classes = [stripped["blocks"][0]["c"][0][1], stripped["blocks"][2]["c"][0][1],
+               stripped["blocks"][3]["c"][0]["c"][0][1]]
     return [
         ("YouTube's own embed code is a player and nothing more",
          lambda: kinds(youtube) == {activecontent.PLAYERS}),
@@ -15205,8 +15216,16 @@ def check_frame_grants():
         ("a page's frame (a div of class embed) and its link: found, and under the strip the "
          "frame's allow held and the link's ping taken off",
          lambda: page_found == [activecontent.GRANTED, activecontent.PINGS]
+         and page_counts[activecontent.GRANTED] == 2
          and ["allow", "fullscreen"] in frame and ["src", "https://example.org/v"] in frame
          and link == [] or print(f"  {page_found} {frame} {link}")),
+        ("the strip marks a page's frame whose allow it held, a div or a span, for its link "
+         "to be written beside it, and not one whose allow was a player's",
+         lambda: classes == [["embed", activecontent.HELD_CLASS], ["embed"],
+                             ["embed", activecontent.HELD_CLASS]] or print(f"  {classes}")),
+        ("what the strip says of a frame's grants names what stops working and the link",
+         lambda: all(w in activecontent.done(activecontent.GRANTED)
+                     for w in ("voice", "MIDI", "link"))),
         ("what each has had done is said",
          lambda: all(w in activecontent.DONE for w in (activecontent.GRANTED,
                                                        activecontent.REFERRERS,

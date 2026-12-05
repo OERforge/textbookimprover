@@ -10327,8 +10327,10 @@ def case_frame_grants(work):
     the reader's location, and MIDI, and a Markdown page's link with a
     ping and a referrer policy that sends the page's whole address. By
     default each is written as it was; under --strip-active-content the
-    player keeps its allow held to what a player needs and the link loses
-    both, said; under --no-active-content the run stops, naming them: the
+    player keeps its allow held to what a player needs, its link written
+    after it, so a reader can open the activity at its own address, and the
+    link loses both, said; under --no-active-content the run stops, naming
+    them: the
     part's report the HTML page's player, and the page's check a Markdown
     page's raw <iframe> of the same kind beside the link."""
     import importlib.util
@@ -10363,12 +10365,15 @@ def case_frame_grants(work):
         ("by default the player's allow and the link's ping and policy are written as they were",
          lambda: (plain.returncode == 0 or fail(plain.stderr[-600:]))
          and "camera *" in plain_two and 'ping="https://example.net/count"' in plain_one
-         and 'referrerpolicy="unsafe-url"' in plain_one),
+         and 'referrerpolicy="unsafe-url"' in plain_one and "activity</a>" not in plain_two),
         ("under --strip-active-content the player is kept, its allow held to what a player needs, "
-         "and the link loses its ping and its policy, its words kept, each said",
+         "its link after it, and the link loses its ping and its policy, its words kept, each "
+         "said",
          lambda: (stripped.returncode == 0 or fail(stripped.stderr[-600:]))
          and 'allow="autoplay; encrypted-media"' in two and "camera" not in two
          and "microphone" not in two and 'src="https://example.h5p.com/content/1/embed"' in two
+         and re.search(r'</iframe>\s*<p><a href="https://example\.h5p\.com/content/1/embed">'
+                       r'An\s+activity</a></p>', two)
          and "ping=" not in one and "unsafe-url" not in one and ">link</a>" in one
          and "frames given more of the browser than a player needs" in stripped.stderr
          and "links that report each click" in stripped.stderr

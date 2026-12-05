@@ -27,9 +27,10 @@
 --
 -- A Div or Span with class embed is an <iframe> html-source.lua read,
 -- its attributes the frame's and its content a link to what it framed.
--- An HTML writer gets the <iframe> back; every other writer gets the
--- link, since an EPUB reading system can't be relied on to load a remote
--- frame and a printed page can't at all. The Markdown writer is the
+-- An HTML writer gets the <iframe> back, and the link after it too where
+-- --strip-active-content held the frame's allow (class allow-held); every
+-- other writer gets the link, since an EPUB reading system can't be relied
+-- on to load a remote frame and a printed page can't at all. The Markdown writer is the
 -- exception: it keeps the Div, attributes and all, so a Markdown source
 -- holds the decision and reads back to it.
 --
@@ -424,8 +425,23 @@ local function embed(el, block)
     end
   end
   local markup = table.concat(parts) .. '></iframe>'
-  if block then return pandoc.RawBlock('html', markup) end
-  return pandoc.RawInline('html', markup)
+  -- A frame whose allow --strip-active-content held (lib/activecontent.py's
+  -- HELD_CLASS) keeps its link after it, as the EPUB has in its place: an
+  -- activity that wanted the camera or the microphone works at its own
+  -- address, where the browser asks in that site's name.
+  local held = el.classes:includes('allow-held')
+  if block then
+    local frame = pandoc.RawBlock('html', markup)
+    if not held then return frame end
+    local blocks = pandoc.Blocks({ frame })
+    blocks:extend(el.content)
+    return blocks
+  end
+  local frame = pandoc.RawInline('html', markup)
+  if not held then return frame end
+  local inlines = pandoc.Inlines({ frame, pandoc.Space() })
+  inlines:extend(el.content)
+  return inlines
 end
 
 -- A formula in display style, its TeX opening with \displaystyle (as
