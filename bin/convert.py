@@ -606,15 +606,13 @@ def built_pages(target, folder):
     built them, as files and inside its EPUB (lib/activecontent.py's
     check_pages). Each was written from a page the run had checked, but a
     filter that runs as a target is written can still make markup that
-    check never saw. A frame the run writes for an embedded player isn't
-    counted, as the page's check doesn't count it, but a source target's
-    pages are the book's own, copied, and their frames count. A reveal.js
-    target's pages carry its scripts and TextbookImprover's, and aren't
-    read here."""
+    check never saw. A book's embedded player stops nothing, here as
+    anywhere (activecontent.PLAYERS). A reveal.js target's pages carry its
+    scripts and TextbookImprover's, and aren't read here."""
     if target.format == "revealjs":
         return []
     import activecontent
-    return activecontent.check_pages(folder, frames=target.format == "source")
+    return activecontent.check_pages(folder)
 
 
 def stop_for_pages(target, rows, option):
@@ -1496,7 +1494,8 @@ def report_active_content(base, part):
         writer.writerows(rows)
     files = len({row[0] for row in rows})
     internet = len({row[0] for row in rows if row[5].startswith("the internet")})
-    # --no-active-content stops for any. --strip-active-content takes what
+    # --no-active-content stops for any but a notice, a book's embedded
+    # player among them (activecontent.PLAYERS). --strip-active-content takes what
     # can run out of a page as it's read (active_pages) and out of an SVG
     # or a PDF in each target's copy (strip_active_target), and stops for
     # the rest, which are copied as they are: a picture of another kind,

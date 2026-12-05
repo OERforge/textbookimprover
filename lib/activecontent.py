@@ -497,7 +497,13 @@ PDFA4F_DESC = "note about PDF/A-4F"
 # and named as a notice, never counted as an attached file: what each
 # says of it, and neither stops for it.
 PDFA4F_KEPT = "a PDF/A-4f note in words the list doesn't have"
-NOTICES = (PDFA4F_KEPT,)
+# A book's embedded player: an <iframe> of an https: address or the book's
+# own (a relative one), with no page of its own (srcdoc), which a run
+# writes from a page as target-blocks.lua does (frame_address). The
+# player's page runs its host's scripts in a frame of the host's own,
+# not in the book's page, so it's kept under both options and listed.
+PLAYERS = "embedded players, frames of an https: or the book's own address"
+NOTICES = (PDFA4F_KEPT, PLAYERS)
 # The most of such a note that's read: LaTeX's is 115 bytes.
 NOTE_LIMIT = 4096
 PDFA_PART = re.compile(r"<pdfaid:part>\s*4\s*</pdfaid:part>|\bpdfaid:part\s*=\s*[\"']4[\"']")
@@ -712,6 +718,20 @@ def _script_address(value):
     return plain.startswith(SCRIPT_SCHEMES)
 
 
+def _player(tag, attrs):
+    """Whether a start tag is a book's embedded player (PLAYERS): an
+    <iframe> whose address, as a browser reads it, is https: or has no
+    scheme, as target-blocks.lua's frame_address has it, with no srcdoc."""
+    if _local(tag) != "iframe":
+        return False
+    values = {_local(name): value for name, value in attrs}
+    if "srcdoc" in values:
+        return False
+    plain = re.sub(r"[\x00-\x20]", "", values.get("src") or "").lower()
+    scheme = re.match(r"([a-z][a-z0-9+.-]*):", plain)
+    return bool(plain) and (scheme is None or scheme.group(1) == "https")
+
+
 def _local(name):
     """An element's or an attribute's name without its prefix, in
     lowercase: svg:script is a script wherever svg: is bound, and
@@ -744,6 +764,8 @@ def _tag_findings(found, tag, attrs):
     if tag == "script":
         src = dict(attrs).get("src")
         found.add("scripts", _cut(src) if src else "written inline")
+    elif _player(tag, attrs):
+        found.add(PLAYERS, _cut(dict(attrs).get("src") or ""))
     elif tag in ("iframe", "frame", "object", "embed", "applet", "portal", "frameset"):
         found.add(f"embedded {tag} elements", _cut(dict(attrs).get("src")
                                                    or dict(attrs).get("data") or ""))
@@ -1025,6 +1047,8 @@ class _Cleaner(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=False)
         self.out, self.found, self.skipping = [], _Finding(), []
+        # Players kept and not yet closed, whose end tags are written.
+        self.players = 0
         # Each element's name as written, which the parser gives in
         # lowercase, for an SVG's or an XHTML page's end tag
         # (linearGradient's).
@@ -1045,6 +1069,8 @@ class _Cleaner(HTMLParser):
             why = ("scripts", "written inline")
         elif kind in DROPPED_WHOLE:
             why = (f"{kind} elements", "")
+        elif _player(tag_l, attrs):
+            why = None                      # a book's embedded player, kept
         elif kind in DROPPED_TAGS:
             why = (f"{kind} elements" if kind != "form" else "forms", "")
         if why:
@@ -1066,6 +1092,8 @@ class _Cleaner(HTMLParser):
                 kept.append((name, value))
         if not self._keep():
             return
+        if kind == "iframe" and not closed:
+            self.players += 1
         if not gone:
             self.out.append(written)
             return
@@ -1094,7 +1122,9 @@ class _Cleaner(HTMLParser):
             if tag_l == self.skipping[-1]:
                 self.skipping.pop()
             return
-        if _local(tag_l) in DROPPED_TAGS or _local(tag_l) in DROPPED_WHOLE:
+        if _local(tag_l) == "iframe" and self.players:
+            self.players -= 1
+        elif _local(tag_l) in DROPPED_TAGS or _local(tag_l) in DROPPED_WHOLE:
             return
         self.out.append(f"</{self.names.get(tag_l, tag)}>")
 
@@ -1168,6 +1198,8 @@ DONE = {
     "attached files": "the files attached to the PDF taken out",
     "a PDF/A-4f note": "TextbookImprover's own note attached in the place of the files "
                        "taken out, since a PDF that declares PDF/A-4f holds at least one",
+    PLAYERS: "kept: a player shows its host's page in a frame of the host's own, where the "
+             "host's scripts run, not in the book's page",
     PDFA4F_KEPT: "kept as it is: plain text in a PDF that declares PDF/A-4f, which holds "
                  "at least one attached file; a new release of LaTeX may have changed its "
                  "words (util/known-attachments.py adds them to the list)",
@@ -1209,8 +1241,9 @@ def clean_html(text):
     except (AssertionError, ValueError):
         cleaner.found.add("markup that couldn't be read whole")
         return "", [(what, count, example) for _, what, count, example in cleaner.found.rows()]
+    # A notice, a book's embedded player, is kept, and isn't what's taken out.
     rows = [(what, count, example) for _, what, count, example in
-            _merged(cleaner.found.rows(), browser_findings(text))]
+            _merged(cleaner.found.rows(), _live(browser_findings(text)))]
     if any(what.startswith("declared entities") for what, _, _ in rows):
         return "", rows    # what a declaration holds is cut where the parser can't say
     if not rows:
@@ -1218,9 +1251,16 @@ def clean_html(text):
     cleaned = "".join(cleaner.out)
     # What a browser would still find live in it goes whole: the cleaner
     # reads the fragment as HTMLParser does, not as a browser does.
-    if cleaned.strip() and browser_findings(cleaned):
+    if cleaned.strip() and _live(browser_findings(cleaned)):
         return "", rows
     return cleaned, rows
+
+
+def _live(found):
+    """A _Finding but for its notices."""
+    kept = _Finding()
+    kept.update((what, entry) for what, entry in found.items() if what not in NOTICES)
+    return kept
 
 
 def _page_walk(node, found, strip):
@@ -1804,20 +1844,14 @@ def strip_folder(folder):
 # can still make markup the check never saw: own-colors.lua, rewriting a
 # raw tag's class, once made a word inside another attribute's value an
 # event handler of its own, which the page and the EPUB then held. A
-# frame is left out of what's counted in a page the run wrote: the
-# page's check keeps a book's embedded player, which html-raw.lua makes
-# an element rather than raw HTML, and target-blocks.lua writes it as an
-# <iframe>; a script's address in one, or a frame's own page (srcdoc),
-# is still counted. A page copied from the book's own (format: source)
-# counts its frames, as raw HTML's are.
-WRITTEN_FRAMES = "embedded iframe elements"
+# notice stops nothing here either: a book's embedded player (PLAYERS)
+# is kept.
 
 
-def _page_findings(name, data, frames):
+def _page_findings(name, data):
     """What can run in a page's bytes as a browser reads it, [(what,
-    count, example)], a frame counted only where frames is true."""
-    rows = _found_in(name, data, "markup")
-    return rows if frames else [row for row in rows if row[0] != WRITTEN_FRAMES]
+    count, example)], a notice (a book's embedded player) left out."""
+    return [row for row in _found_in(name, data, "markup") if row[0] not in NOTICES]
 
 
 def _pages_under(folder):
@@ -1833,7 +1867,7 @@ def _pages_under(folder):
             yield path, os.path.relpath(path, folder).replace(os.sep, "/")
 
 
-def _epub_page_findings(path, where, frames):
+def _epub_page_findings(path, where):
     """[(where, the member, what, count, example)] for each page inside
     an EPUB, each read no further than it declares."""
     rows = []
@@ -1847,33 +1881,33 @@ def _epub_page_findings(path, where, frames):
                     continue
                 data = _read_member(archive, info)
                 found = [("too big to check", 1, "")] if data is None \
-                    else _page_findings(info.filename, data, frames)
+                    else _page_findings(info.filename, data)
                 rows += [(where, info.filename) + row for row in found]
     except (zipfile.BadZipFile, OSError) as exc:
         rows.append((where, "", f"not read ({type(exc).__name__})", 1, ""))
     return rows
 
 
-def check_pages(folder, frames=False):
+def check_pages(folder):
     """What can run, as a browser reads it, in the pages under folder, as
     files and inside its EPUBs, no link followed: [(the file's path from
-    folder, the member or "", what, count, example)], a frame counted
-    only where frames is true (above)."""
+    folder, the member or "", what, count, example)], a book's embedded
+    player left out (above)."""
     rows = []
     for path, where in _pages_under(folder):
         if path.lower().endswith(".epub"):
-            rows += _epub_page_findings(path, where, frames)
+            rows += _epub_page_findings(path, where)
             continue
         with open(path, "rb") as fh:
             data = fh.read(READ_LIMIT + 1)
-        rows += [(where, "") + row for row in _page_findings(path, data, frames)]
+        rows += [(where, "") + row for row in _page_findings(path, data)]
     return rows
 
 
 def strip_pages(folder):
     """Each page under folder, as a file, with what can run taken out in
-    place, as raw HTML's is (clean_html), frames counted: for a target
-    whose pages are copies of the book's own (format: source), not
+    place, as raw HTML's is (clean_html), a book's embedded player kept:
+    for a target whose pages are copies of the book's own (format: source), not
     written from the checked pages. A page inside an EPUB isn't stripped
     here. ([(the file's path from folder, the member or "", what, count,
     example)] taken, [(the file's path, the member or "", why)] left: a
@@ -1882,17 +1916,17 @@ def strip_pages(folder):
     for path, where in _pages_under(folder):
         if path.lower().endswith(".epub"):
             left += [(where, member, what) for where, member, what, _count, _example
-                     in _epub_page_findings(path, where, True)]
+                     in _epub_page_findings(path, where)]
             continue
         with open(path, "rb") as fh:
             data = fh.read(READ_LIMIT + 1)
         if len(data) > READ_LIMIT:
             left.append((where, "", "too big to check"))
             continue
-        if not _page_findings(path, data, True):
+        if not _page_findings(path, data):
             continue
         new, rows, why = strip_svg_bytes(data)
-        still = [] if why else _page_findings(path, new, True)
+        still = [] if why else _page_findings(path, new)
         if why or still:
             left.append((where, "", why or "still holds " + ", ".join(w for w, _, _ in still[:4])))
             continue

@@ -10219,11 +10219,13 @@ def case_raw_tags_as_checked(work):
 def case_active_content_pages_built(work):
     """A target's pages read again before it's put in place, under
     --no-active-content and --strip-active-content (convert.py's
-    built_pages): a book's embedded player, written as an <iframe> by the
-    target filter, stops nothing in the page or the EPUB under either; a
-    source target's copy of an HTML page has its event handler and its
-    link to a script's address taken out under --strip-active-content,
-    said, where it kept them, the page built from it holding neither.
+    built_pages): a book's embedded player, from a Markdown page and from
+    an HTML page, written as an <iframe> by the target filter, stops
+    nothing in the part's report, the page, or the EPUB under either, and
+    the report lists it; a source target's copy of an HTML page has its
+    event handler and its link to a script's address taken out under
+    --strip-active-content, said, where it kept them, its player kept,
+    the page built from it holding neither.
     What the check catches in a page the run wrote, a filter's markup
     made after the page's check, nothing here makes: the unit check holds
     it, and own-colors.lua's raw tags, before they were read in Pandoc's
@@ -10239,7 +10241,8 @@ def case_active_content_pages_built(work):
     with open(place(work, "two.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></head><body>'
                  '<h1>Two</h1><p onclick="void(0)">Words.</p><p><a href="javascript:void(0)">'
-                 'a link</a></p></body></html>\n')
+                 'a link</a></p><iframe src="https://www.youtube.com/embed/def456" '
+                 'title="Another video"></iframe></body></html>\n')
     targets = ("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
                "  copy:\n    format: source\n")
     stripped = convert(work, targets, arguments=("--strip-active-content",), fixtures=())
@@ -10250,22 +10253,35 @@ def case_active_content_pages_built(work):
     os.makedirs(refused_work)
     with open(place(refused_work, "one.md"), "w", encoding="utf-8") as fh:
         fh.write(player)
+    with open(place(refused_work, "two.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></head><body>'
+                 '<h1>Two</h1><iframe src="https://www.youtube.com/embed/def456" '
+                 'title="Another video"></iframe></body></html>\n')
     refused = convert(refused_work, targets, arguments=("--no-active-content",), fixtures=())
     kept = read(refused_work, "html", "one.html") \
         if exists(refused_work, "html", "one.html") else ""
+    kept_two = read(refused_work, "html", "two.html") \
+        if exists(refused_work, "html", "two.html") else ""
+    listed = read(refused_work, "output", "reports", "book", "active-content.csv") \
+        if exists(refused_work, "output", "reports", "book", "active-content.csv") else ""
     return [
         ("under --strip-active-content the run succeeds, and the source target's copy loses "
          "its handler and its script's address, its words kept, and says so",
          lambda: (stripped.returncode == 0 or fail(stripped.stderr[-600:]))
          and "onclick" not in copy and "javascript:" not in copy and "Words." in copy
          and "in copy's two.html" in stripped.stderr),
-        ("the pages built from them hold neither, and the embedded player is kept",
+        ("the pages built from them hold neither, the copy and the page keep their players",
          lambda: "onclick" not in two and "javascript:" not in two
-         and '<iframe src="https://www.youtube.com/embed/abc123"' in page),
-        ("under --no-active-content the embedded player stops nothing, in the page or the EPUB",
+         and '<iframe src="https://www.youtube.com/embed/abc123"' in page
+         and '<iframe src="https://www.youtube.com/embed/def456"' in two
+         and '<iframe src="https://www.youtube.com/embed/def456"' in copy),
+        ("under --no-active-content a player from a Markdown page and from an HTML page stops "
+         "nothing, in the part's report, the pages, or the EPUB, and the report lists it",
          lambda: (refused.returncode == 0 or fail(refused.stderr[-600:]))
          and '<iframe src="https://www.youtube.com/embed/abc123"' in kept
-         and exists(refused_work, "epub", "org.example.fixtures.epub")),
+         and '<iframe src="https://www.youtube.com/embed/def456"' in kept_two
+         and exists(refused_work, "epub", "org.example.fixtures.epub")
+         and "embedded players" in listed and "two.html" in listed),
     ]
 
 

@@ -1434,9 +1434,10 @@ def check_activecontent():
         ("a PDF's script on opening, attached file, and launch action found",
          lambda: by("actions.pdf") == {"an action on opening": 1, "attached files": 1,
                                        "JavaScript actions": 1, "Launch actions": 1}),
-        ("a page's script, handler, hidden javascript: addresses, frame, and form found",
+        ("a page's script, handler, hidden javascript: addresses, embedded player, and form "
+         "found",
          lambda: by("page.html") == {"scripts": 1, "event handlers": 1, "script addresses": 2,
-                                     "embedded iframe elements": 1, "forms": 1}
+                                     activecontent.PLAYERS: 1, "forms": 1}
          and example("page.html", "scripts") == "https://cdn.example/x.js"),
         ("an SVG's script, foreignObject, link set by an animation, and entities found, a "
          "prefix's too",
@@ -14990,11 +14991,11 @@ def check_built_pages():
     """A target's pages read again before it's put in place
     (lib/activecontent.py's check_pages and strip_pages, and convert.py's
     built_pages): each page under a folder, as a file and inside an EPUB,
-    read as a browser reads it, no link followed, a frame left out of what
-    the run wrote and counted in a copy of the book's own; a copy's page
-    stripped in place, one that can't be left as it was, and an untouched
-    page's bytes kept; and convert.py's check of a built target asking
-    for both, a reveal.js target passed over."""
+    read as a browser reads it, no link followed, a book's embedded player
+    left out and a frame of another address counted; a copy's page
+    stripped in place, its player kept, one that can't be left as it was,
+    and an untouched page's bytes kept; and convert.py's check of a built
+    target asking for both, a reveal.js target passed over."""
     import ast
     import activecontent
     work = tempfile.mkdtemp(prefix="built-pages-")
@@ -15008,6 +15009,7 @@ def check_built_pages():
     put(built, "one.html", '<p onclick="void(0)">Words.</p>')
     put(built, "two.html", '<iframe src="https://example.org/embed" title="A video"></iframe>')
     put(built, "three.xhtml", "<p>Plain.</p>")
+    put(built, "four.html", '<iframe src="http://example.org/embed" title="Plain"></iframe>')
     put(outside, "hidden.html", '<p onclick="void(0)">Outside.</p>')
     os.symlink(os.path.join(outside, "hidden.html"), os.path.join(built, "link.html"))
     os.symlink(outside, os.path.join(built, "linked"))
@@ -15016,9 +15018,8 @@ def check_built_pages():
         archive.writestr("EPUB/text/ch001.xhtml", "<p>Words.</p><script>void 0</script>")
         archive.writestr("EPUB/text/ch002.xhtml", "<p>Plain.</p>")
     written = activecontent.check_pages(built)
-    copied = activecontent.check_pages(built, frames=True)
     put(copy, "one.html", '<p onclick="void(0)">Words.</p><p><a href="javascript:void(0)">'
-        'a link</a></p>')
+        'a link</a></p><iframe src="https://example.org/embed" title="A video"></iframe>')
     put(copy, "latin.html", '<p onclick="void(0)">Café.</p>', encoding="latin-1")
     put(copy, "clean.html", "<p>Plain words.</p>")
     with open(os.path.join(copy, "latin.html"), "rb") as fh:
@@ -15049,20 +15050,20 @@ def check_built_pages():
         with open(os.path.join(ROOT, "bin", "convert.py"), encoding="utf-8") as fh:
             text = fh.read()
         body = text[text.index("def built_pages("):text.index("def stop_for_pages(")]
-        return 'target.format == "revealjs"' in body and 'frames=target.format == "source"' in body
+        return 'target.format == "revealjs"' in body and "check_pages(folder)" in body
     return [
-        ("a page's handler and an EPUB's script are found, named by the page and the member, "
-         "a frame the run wrote, a link, and a linked folder not",
+        ("a page's handler, an EPUB's script, and a frame of an http: address are found, named "
+         "by the page and the member, a book's embedded player, a link, and a linked folder "
+         "not",
          lambda: found == [("book.epub", "EPUB/text/ch001.xhtml", "scripts"),
+                           ("four.html", "", "embedded iframe elements"),
                            ("one.html", "", "event handlers")] or print(f"  {found}")),
-        ("in a copy of the book's own a frame counts",
-         lambda: any(where == "two.html" and what == activecontent.WRITTEN_FRAMES
-                     for where, _m, what, _c, _e in copied)),
-        ("a copy's page is stripped in place, its words kept",
+        ("a copy's page is stripped in place, its words and its embedded player kept",
          lambda: sorted(what for _w, _m, what, _c, _e in taken) == ["event handlers",
                                                                     "script addresses"]
          and "onclick" not in stripped and "javascript:" not in stripped
-         and "Words." in stripped and "a link" in stripped),
+         and "Words." in stripped and "a link" in stripped
+         and '<iframe src="https://example.org/embed" title="A video"></iframe>' in stripped),
         ("a page that can't be stripped is left as it was, and said; an untouched page's bytes "
          "are kept",
          lambda: [(w, why) for w, _m, why in left] == [("latin.html",
@@ -15074,6 +15075,50 @@ def check_built_pages():
          and calls("strip_active_target", "built_pages")
          and calls("strip_active_target", "strip_pages")
          and calls("built_pages", "check_pages") and revealjs_passed()),
+    ]
+
+
+def check_embedded_players():
+    """A book's embedded player (lib/activecontent.py's PLAYERS): an
+    <iframe> of an https: address or the book's own, with no srcdoc, as
+    target-blocks.lua's frame_address takes one, found as a notice, which
+    stops nothing, and kept by clean_html with its end tag, its handler
+    taken off; a frame of another address, a script's address, or with a
+    page of its own (srcdoc) found and taken out as before."""
+    import activecontent
+    players = ['<iframe src="https://www.youtube.com/embed/x"></iframe>',
+               '<iframe src=" HTTPS://example.org/v" title="v"></iframe>',
+               '<iframe src="media/clip.html" title="Ours"></iframe>',
+               '<iframe src="//example.org/v" title="No scheme"></iframe>']
+    others = ['<iframe src="http://example.org/v"></iframe>',
+              '<iframe src="javascript:void(0)"></iframe>',
+              '<iframe src="data:text/html,x"></iframe>',
+              '<iframe src="https://example.org/v" srcdoc="&lt;p&gt;x"></iframe>',
+              '<iframe title="No address"></iframe>',
+              '<object data="https://example.org/v"></object>']
+
+    def kinds(markup):
+        return {what for _i, what, _c, _e in activecontent.markup_bytes(markup.encode(), True)}
+    fragment = ('<p>Before.</p><iframe src="https://example.org/v" title="v" '
+                'onload="void(0)">Fallback</iframe><p>After.</p>'
+                '<iframe src="http://example.org/w">Gone</iframe>')
+    cleaned, rows = activecontent.clean_html(fragment)
+    return [
+        ("each player is found as one, a notice that stops nothing",
+         lambda: all(kinds(p) == {activecontent.PLAYERS} for p in players)
+         and activecontent.PLAYERS in activecontent.NOTICES),
+        ("a frame of another address, a script's address, with srcdoc, or with none, and an "
+         "object, aren't players",
+         lambda: all(activecontent.PLAYERS not in kinds(o) and kinds(o) for o in others)),
+        ("clean_html keeps a player and its end tag, its handler taken off, and takes the other "
+         "frame's tags out, its fallback kept",
+         lambda: '<iframe src="https://example.org/v" title="v">Fallback</iframe>' in cleaned
+         and "http://example.org/w" not in cleaned and "Gone" in cleaned
+         and cleaned.count("</iframe>") == 1 and "<p>After.</p>" in cleaned
+         and sorted(what for what, _c, _e in rows) == ["embedded iframe elements",
+                                                        "event handlers", "iframe elements"]),
+        ("what a player has done is said: kept",
+         lambda: activecontent.done(activecontent.PLAYERS).startswith("kept")),
     ]
 
 
@@ -21386,7 +21431,9 @@ def check_active_markup():
          '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:a>t</s:a></s:svg>'),
         ("<b>a</b><script>alert(1)</script> tail", "<b>a</b> tail"),
         ('<a href=" jav&#x61;script:x">y</a>', "<a>y</a>"),
-        ('<iframe src="https://example.org" title="t">fallback</iframe>', "fallback"),
+        ('<iframe src="http://example.org" title="t">fallback</iframe>', "fallback"),
+        ('<iframe src="https://example.org" title="t" onload="x()">fallback</iframe>',
+         '<iframe src="https://example.org" title="t">fallback</iframe>'),
         ("<form action=x><input name=a></form>", "<input name=a>"),
         ("<svg><foreignObject><p>x</p></foreignObject><rect/></svg>", "<svg><rect/></svg>"),
         ('<meta http-equiv="refresh" content="0;url=x"><p>z</p>', "<p>z</p>"),
@@ -22312,6 +22359,7 @@ GROUPS = [
      check_styles_in_time),
     ("a target's pages read again before it's put in place, as files and inside an EPUB",
      check_built_pages),
+    ("a book's embedded player, kept under both options and listed", check_embedded_players),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",
