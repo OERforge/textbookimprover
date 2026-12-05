@@ -250,6 +250,40 @@ def check_cartridge_data_pictures():
     ]
 
 
+def check_srcset_candidates():
+    """A srcset's candidates as unpack-site.py reads them: an address ends
+    at ASCII's white space, as HTML reads a srcset, so a data: address's
+    own comma stays in it (one with no space after it is an address, as HTML has it), and a no-break space or a vertical tab, which
+    a page's &nbsp; or a stray character gives, is part of an address,
+    where it stopped the unpack with a traceback."""
+    import sitesource
+    read = sitesource._srcset_candidates
+    cases = {
+        "a.png 1x, b.png 2x": ["a.png 1x", "b.png 2x"],
+        "a.png 1x,\xa0b.png 2x": ["a.png 1x", "\xa0b.png 2x"],
+        "a.png 1x,\x0bb.png": ["a.png 1x", "\x0bb.png"],
+        "data:image/png;base64,iVBO= 1x, b.png 2x": ["data:image/png;base64,iVBO= 1x",
+                                                     "b.png 2x"],
+        "a.png,b.png": ["a.png,b.png"],
+        "a.png, b.png,": ["a.png", "b.png"],
+        " , ,\xa0": ["\xa0"],
+        "": [],
+    }
+    got = {}
+    for given in cases:
+        try:
+            got[given] = read(given)
+        except Exception as exc:
+            got[given] = repr(exc)
+
+    def right():
+        wrong = [(g, got[g], want) for g, want in cases.items() if got[g] != want]
+        for g, have, want in wrong:
+            print(f"  {g!r}: {have!r}, not {want!r}")
+        return not wrong
+    return [("a srcset's candidates, its no-break spaces part of an address", right)]
+
+
 def check_page_css():
     """Pandoc's background is #fdfdfd, and #1a1a1a in the dark mode its
     3.12 stylesheet follows. page.css is an EPUB's too, whose stylesheet
@@ -21903,6 +21937,7 @@ GROUPS = [
     ("the archive's name", check_archive_name),
     ("the content prefix", check_content_prefix),
     ("the wrapper module's name", check_wrapper_title),
+    ("a srcset's candidates, as unpack-site.py reads them", check_srcset_candidates),
     ("a cartridge's pictures given as data: addresses", check_cartridge_data_pictures),
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),

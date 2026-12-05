@@ -1556,7 +1556,7 @@ def rewrite(site, page, keep_hosts, resource_key_names, used, missing):
             # so a candidate is read up to the first comma after a space
             # or after the address itself.
             for candidate in _srcset_candidates(srcset):
-                bits = candidate.split()
+                bits = [b for b in re.split(r"[ \t\n\r\f]+", candidate) if b]
                 if not bits:
                     continue
                 if bits[0][:5].lower() == "data:":
@@ -1581,16 +1581,21 @@ DATA_PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg",
 DATA_ADDRESS = re.compile(r"data:([\w.+/-]*)((?:;[^;,]*)*),(.*)\Z", re.I | re.S)
 
 
+# White space in a srcset, as HTML reads one: ASCII's alone, so a no-break
+# space is part of an address.
+SRCSET_SPACE = " \t\n\r\f"
+
+
 def _srcset_candidates(srcset):
     """A srcset's candidates: an address, then its descriptors, up to a
-    comma. An address ends at white space, so a data: address's own
-    comma doesn't end it."""
+    comma. An address ends at white space (SRCSET_SPACE), so a data:
+    address's own comma doesn't end it."""
     out, rest = [], srcset
-    while rest.strip():
-        rest = rest.lstrip(" \t\n\r\f,")
+    while True:
+        rest = rest.lstrip(SRCSET_SPACE + ",")
         if not rest:
             break
-        address = re.match(r"\S+", rest).group(0)
+        address = re.match(r"[^ \t\n\r\f]+", rest).group(0)
         rest = rest[len(address):]
         if address.endswith(",") and address[:5].lower() != "data:":
             out.append(address[:-1])
