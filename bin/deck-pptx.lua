@@ -286,19 +286,21 @@ local LENGTHS = {
 local SKIPS = { smallskip = 3, medskip = 6, bigskip = 12 }
 local TEX_FORMATS = { tex = true, latex = true, beamer = true }
 
--- A length at the head of s, in points, and the rest of s: a number and a
--- unit, a number and a named length, or a named length (\baselineskip);
--- or nil when s doesn't begin with one, a length that stretches without
--- end (1fill, \fill) among them.
-local function scan_length(s)
-  local sign, number, rest = s:match('^%s*([+-]?)%s*(%d*%.?%d*)%s*(.*)$')
+-- A length in s at position at, in points, and the position after it: a
+-- number and a unit, a number and a named length, or a named length
+-- (\baselineskip); or nil when s doesn't have one there, a length that
+-- stretches without end (1fill, \fill) among them. These read from a
+-- position, never a copy of the rest of s, which cost the square of a
+-- stranger's run of commands.
+local function scan_length(s, at)
+  local sign, number, rest = s:match('^%s*([+-]?)%s*(%d*%.?%d*)%s*()', at)
   if sign == nil then return nil end
   local factor = tonumber(number)
   if number ~= '' and factor == nil then return nil end
   local value
-  local unit, after = rest:match('^(%a%a)(.*)$')
-  local name, tail = rest:match('^\\(%a+)(.*)$')
-  if factor and unit and UNITS[unit] and not after:match('^%a') then
+  local unit, after = s:match('^(%a%a)()', rest)
+  local name, tail = s:match('^\\(%a+)()', rest)
+  if factor and unit and UNITS[unit] and not s:match('^%a', after) then
     value, rest = factor * UNITS[unit], after
   elseif name and LENGTHS[name] then
     value, rest = (factor or 1) * LENGTHS[name], tail
@@ -309,16 +311,16 @@ local function scan_length(s)
   return value, rest
 end
 
--- A glue at the head of s, its natural size in points, and the rest of
--- s; or nil, as for a glue that stretches without end.
-local function scan_glue(s)
-  local natural, rest = scan_length(s)
+-- A glue in s at position at, its natural size in points, and the
+-- position after it; or nil, as for a glue that stretches without end.
+local function scan_glue(s, at)
+  local natural, rest = scan_length(s, at)
   if natural == nil then return nil end
   for _, word in ipairs({ 'plus', 'minus' }) do
-    local after = rest:match('^%s*' .. word .. '%f[^%a](.*)$')
+    local after = s:match('^%s*' .. word .. '%f[^%a]()', rest)
     if after then
       local part
-      part, rest = scan_length(after)
+      part, rest = scan_length(s, after)
       if part == nil then return nil end
     end
   end
@@ -328,28 +330,30 @@ end
 -- The vertical space a piece of raw LaTeX gives, in points, when it holds
 -- nothing but the commands above; nil otherwise.
 local function raw_space(text)
-  local s = text:gsub('%%[^\n]*', ''):gsub('^%s+', '')
+  local s = text:gsub('%%[^\n]*', '')
+  local at = s:match('^%s*()')
   local total, found = 0, false
-  while s ~= '' do
-    local name, rest = s:match('^\\(%a+)%*?(.*)$')
+  while at <= #s do
+    local name, rest = s:match('^\\(%a+)%*?()', at)
     if name == nil then return nil end
     if SKIPS[name] then
-      total, s = total + SKIPS[name], rest
+      total, at = total + SKIPS[name], rest
     elseif name == 'vspace' or name == 'addvspace' then
-      local argument, after = rest:match('^%s*(%b{})(.*)$')
+      local argument, after = s:match('^%s*(%b{})()', rest)
       if argument == nil then return nil end
-      local natural, left = scan_glue(argument:sub(2, -2))
-      if natural == nil or left:match('%S') then return nil end
-      total, s = total + natural, after
+      local inner = argument:sub(2, -2)
+      local natural, left = scan_glue(inner, 1)
+      if natural == nil or inner:find('%S', left) then return nil end
+      total, at = total + natural, after
     elseif name == 'vskip' then
-      local natural, left = scan_glue(rest)
+      local natural, left = scan_glue(s, rest)
       if natural == nil then return nil end
-      total, s = total + natural, left
+      total, at = total + natural, left
     else
       return nil
     end
     found = true
-    s = s:gsub('^%s+', '')
+    at = s:match('^%s*()', at)
   end
   if not found then return nil end
   return total

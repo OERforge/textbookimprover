@@ -14761,7 +14761,13 @@ def check_filters_in_time():
     a frame's tag of a hundred and sixty thousand attributes (html-raw.lua),
     a word of four hundred thousand characters for an AsciiDoc target
     (markdown-source.lua), and a sidecar line of sixty thousand byte-order
-    marks (the CSV readers of figures-and-tables.lua and math-repair.lua)."""
+    marks (the CSV readers of figures-and-tables.lua and math-repair.lua).
+    And math-repair.lua's runs of math that aren't one, of plain letters,
+    and of one long formula (each read again from every atom), and a word
+    of 1.2 million letters, which table.unpack refused; latex-source.lua's
+    \\text holding a hundred and sixty thousand commands; and a deck's raw
+    block of twenty thousand glues (deck-pptx.lua's raw_space, copying the
+    rest at each), each in time and as before."""
     slow = re.compile(r"""\(\.-\)%s\*\$'|%s\+\$'|%s\*;%s\*\$'|%s\*\\\\%s\+\$'""")
     found = []
     for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
@@ -14820,12 +14826,25 @@ def check_filters_in_time():
                "A <https://example.org/a> link.\n",
                {"BARE_LINKS": os.path.join(work, "marks.csv"),
                 "BARE_LINKS_FOUND": os.path.join(work, "found.csv")})
+    runs = run("runs.md", ["-f", "markdown", "-t", "html", "-L", lua("math-repair.lua")],
+               "So " + "1 + " * 5000 + "1 = 2 here.\n\nSo " + "a + " * 5000 + "a = 2 here.\n\n"
+               "So *x* = " + "*x* + " * 5000 + "1 here.\n\nA " + "a" * 1200000 + " word.\n")
+    texts = run("texts.tex", ["-f", "latex", "-t", "html", "-L", lua("latex-source.lua")],
+                "\\documentclass{article}\\begin{document}\n$\\text{" + "\\foo{}" * 160000
+                + "}$\n\\end{document}\n")
+    deck = os.path.join(work, "deck.pptx")
+    glues = run("glues.md", ["-f", "markdown", "-t", "pptx", "-L", lua("deck-pptx.lua"), "-o", deck],
+                "# A\n\nWords.\n\n```{=latex}\n" + "\\vskip 1pt plus 2pt minus 1pt " * 20000
+                + "\n```\n\nMore words.\n")
+    deck_made = os.path.getsize(deck) > 0 if os.path.exists(deck) else False
     shutil.rmtree(work, ignore_errors=True)
     if took >= 10:
         print(f"  the width: {took:.1f} s")
     for what, (seconds, _) in (("the frame's attributes", attributes), ("the word", word),
                                ("the marks, math-repair.lua", keep),
-                               ("the marks, figures-and-tables.lua", bare)):
+                               ("the marks, figures-and-tables.lua", bare),
+                               ("math-repair.lua's runs", runs), ("the \\text", texts),
+                               ("the deck's glues", glues)):
         if seconds >= 10:
             print(f"  {what}: {seconds:.1f} s")
     return [
@@ -14841,6 +14860,14 @@ def check_filters_in_time():
         ("a sidecar line of sixty thousand byte-order marks read in time, by both readers",
          lambda: keep[0] < 10 and "formula" in keep[1] and bare[0] < 10
          and "example.org/a" in bare[1]),
+        ("math-repair.lua's long runs of math that isn't one, of plain letters, and of one "
+         "formula, and a word of 1.2 million letters, read in time, the formula made",
+         lambda: runs[0] < 10 and runs[1].count("<math") == 1 and "a" * 1200000 in runs[1]
+         and "1 + 1 + 1" in runs[1] and "a + a + a" in runs[1]),
+        ("latex-source.lua's \\text holding a hundred and sixty thousand commands read in time",
+         lambda: texts[0] < 10 and "foo" in texts[1]),
+        ("a deck's raw block of twenty thousand glues read in time, the deck made",
+         lambda: glues[0] < 10 and deck_made),
     ]
 
 

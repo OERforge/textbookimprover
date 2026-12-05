@@ -459,14 +459,20 @@ end
 -- script typed as TeX types one, x̄_n, an underscore or a caret and a
 -- letter or a number, which is a piece too.
 local function pieces(text)
-  local cps = {}
-  for _, cp in utf8.codes(text) do cps[#cps + 1] = cp end
+  -- Each piece is taken from the text by its bytes (at[k], where the k-th
+  -- character starts), not made again from its characters through
+  -- table.unpack, which stops at a million: a stranger's word may be
+  -- longer.
+  local cps, at = {}, {}
+  for p, cp in utf8.codes(text) do cps[#cps + 1] = cp; at[#at + 1] = p end
+  at[#cps + 1] = #text + 1
+  local function chars(first, last) return text:sub(at[first], at[last + 1] - 1) end
   local out, i = {}, 1
   while i <= #cps do
     local cp, j = cps[i], i
     local accented, width = accented_at(cps, i)
     if accented then
-      out[#out + 1] = {text = utf8.char(table.unpack(cps, i, i + width - 1)), tex = accented}
+      out[#out + 1] = {text = chars(i, i + width - 1), tex = accented}
       i = i + width
       local mark = cps[i]
       if (mark == 95 or mark == 94) and cps[i + 1] then
@@ -477,8 +483,8 @@ local function pieces(text)
           k = nil
         end
         if k and not (cps[k + 1] and (is_letter(cps[k + 1]) or is_digit(cps[k + 1]))) then
-          local body = utf8.char(table.unpack(cps, i + 1, k))
-          out[#out + 1] = {text = utf8.char(table.unpack(cps, i, k)),
+          local body = chars(i + 1, k)
+          out[#out + 1] = {text = chars(i, k),
                            script = (mark == 95 and '_' or '^') .. '{' .. body .. '}'}
           i = k + 1
         end
@@ -494,7 +500,7 @@ local function pieces(text)
     elseif is_letter(cp) then
       while j + 1 <= #cps and is_letter(cps[j + 1]) do j = j + 1 end
     end
-    out[#out + 1] = utf8.char(table.unpack(cps, i, j))
+    out[#out + 1] = chars(i, j)
     i = j + 1
     ::continue::
   end
@@ -619,7 +625,22 @@ local OPERAND_END = {var = true, ivar = true, num = true, script = true,
 local VARIABLE = {var = true, ivar = true, math = true, base = true}
 
 local function join_tex(run)
-  local out = ''
+  -- The pieces are joined once, at the end; whether what's joined so far
+  -- ends in a command's name (a backslash and ASCII letters) is kept as
+  -- each is added: letters, how many letters it ends with, and before,
+  -- the character before them. Joining as it went, and looking for the
+  -- name in the whole each time, cost the square of a stranger's run.
+  local out, letters, before = {}, 0, ''
+  local function add(piece)
+    out[#out + 1] = piece
+    local k = #piece
+    while k > 0 and piece:sub(k, k):match('%a') do k = k - 1 end
+    if k == 0 then
+      letters = letters + #piece
+    else
+      letters, before = #piece - k, piece:sub(k, k)
+    end
+  end
   for _, a in ipairs(run) do
     if a.kind ~= 'sp' then
       -- A command's name ends at the first character that isn't an ASCII
@@ -627,13 +648,13 @@ local function join_tex(run)
       -- reads any letter as part of it, so "\times" run into a Greek
       -- letter is "\timesΔT", a command it doesn't know (Chemistry 2e's
       -- q = m × c × ΔT).
-      if out:match('\\%a+$') and (a.tex:match('^%a') or a.tex:match('^[\128-\255]')) then
-        out = out .. ' '
+      if letters > 0 and before == '\\' and (a.tex:match('^%a') or a.tex:match('^[\128-\255]')) then
+        add(' ')
       end
-      out = out .. a.tex
+      add(a.tex)
     end
   end
-  return trim_end(out)
+  return trim_end(table.concat(out))
 end
 
 local function join_text(run)
@@ -642,81 +663,134 @@ local function join_text(run)
   return table.concat(out)
 end
 
-local function balanced(run)
-  local depth = 0
-  for _, a in ipairs(run) do
-    if a.tex == '(' or a.tex == '[' then depth = depth + 1 end
-    if a.tex == ')' or a.tex == ']' then
-      depth = depth - 1
-      if depth < 0 then return false end
+-- Values by index (1 to n), for the least of them in a range and the first
+-- index in a range whose value is at most a bound, each in about the
+-- logarithm of n (a tree of the least in each half, then in each half's
+-- halves).
+local function ranges(values, n)
+  local size = 1
+  while size < n do size = size * 2 end
+  local low = {}
+  for k = 1, 2 * size - 1 do low[k] = math.huge end
+  for k = 1, n do low[size + k - 1] = values[k] end
+  for k = size - 1, 1, -1 do low[k] = math.min(low[2 * k], low[2 * k + 1]) end
+  local function least(lo, hi)
+    local m = math.huge
+    lo, hi = lo + size - 1, hi + size - 1
+    while lo <= hi do
+      if lo % 2 == 1 then m = math.min(m, low[lo]); lo = lo + 1 end
+      if hi % 2 == 0 then m = math.min(m, low[hi]); hi = hi - 1 end
+      lo, hi = lo // 2, hi // 2
     end
+    return m
   end
-  return depth == 0
+  local function first(lo, hi, bound)
+    local function from(node, nlo, nhi)
+      if nhi < lo or nlo > hi or low[node] > bound then return nil end
+      if nlo == nhi then return nlo end
+      local mid = (nlo + nhi) // 2
+      return from(2 * node, nlo, mid) or from(2 * node + 1, mid + 1, nhi)
+    end
+    if lo > hi then return nil end
+    return from(1, 1, size)
+  end
+  return least, first
 end
 
--- The expression starting at atom i, as (first, last) indexes, or nil.
-local function expression_at(atoms, i)
-  -- A comma followed by a space ends a run outside parentheses: in
-  -- "mu = 5.51, s = 2.15" there are two equations, in N(5.51, 2.15) one.
-  -- So does a colon followed by a space in a run with no variable yet, a
-  -- label's: in "Plan 1: n sub 1 = 4" the equation is after the colon, in
-  -- "H sub 0: mu = 34" the colon is the equation's.
-  local j, depth, variable = i, 0, false
-  while j <= #atoms and MATHY[atoms[j].kind] do
-    local tex = atoms[j].tex
-    if tex == '(' or tex == '[' then depth = depth + 1 end
-    if tex == ')' or tex == ']' then depth = depth - 1 end
-    if (tex == ',' or (tex == ':' and not variable)) and depth <= 0 and atoms[j + 1]
-        and atoms[j + 1].kind == 'sp' and j > i then
-      break
+-- The expression starting at atom i, as (first, last) indexes, or nil:
+-- expressions(atoms) gives the function that finds it. Everything it asks
+-- of a run is read from what's worked out here once for the paragraph,
+-- not by reading the run again from each atom, which cost the square of a
+-- stranger's long run that isn't one.
+local function expressions(atoms)
+  local n = #atoms
+  local OPENS, CLOSES = {['('] = true, ['['] = true}, {[')'] = true, [']'] = true}
+  -- depth[k], the parentheses and brackets open after atom k; rels[k] and
+  -- vars[k], the relations and variables in atoms 1 to k.
+  local depth, rels, vars = {[0] = 0}, {[0] = 0}, {[0] = 0}
+  for k = 1, n do
+    local a = atoms[k]
+    depth[k] = depth[k - 1] + (OPENS[a.tex] and 1 or 0) - (CLOSES[a.tex] and 1 or 0)
+    rels[k] = rels[k - 1] + (a.kind == 'rel' and 1 or 0)
+    vars[k] = vars[k - 1] + (VARIABLE[a.kind] and 1 or 0)
+  end
+  -- stop[k], the first atom at or after k that isn't math; variable[k],
+  -- the first variable at or after k; begins[k], the first atom at or
+  -- after k that can begin one (not a space, nor punctuation but an
+  -- opening parenthesis); ends[k], the last at or before k that can end
+  -- one; base[k], the last at or before k that isn't a script or a prime.
+  local stop, variable, begins = {[n + 1] = n + 1}, {[n + 1] = math.huge}, {[n + 1] = n + 1}
+  for k = n, 1, -1 do
+    local a = atoms[k]
+    stop[k] = MATHY[a.kind] and stop[k + 1] or k
+    variable[k] = VARIABLE[a.kind] and k or variable[k + 1]
+    begins[k] = (a.kind == 'sp' or (a.kind == 'punct' and a.tex ~= '(')) and begins[k + 1] or k
+  end
+  local ends, base = {[0] = 0}, {[0] = 0}
+  for k = 1, n do
+    local a = atoms[k]
+    ends[k] = (a.kind == 'sp' or (a.kind == 'punct' and a.tex ~= ')')) and ends[k - 1] or k
+    base[k] = (a.kind == 'script' or a.kind == 'prime') and base[k - 1] or k
+  end
+  -- A comma, or a colon, followed by a space, by the depth after it.
+  local commas, colons = {}, {}
+  for k = 1, n do
+    local spaced = atoms[k + 1] and atoms[k + 1].kind == 'sp'
+    commas[k] = (spaced and atoms[k].tex == ',') and depth[k] or math.huge
+    colons[k] = (spaced and atoms[k].tex == ':') and depth[k] or math.huge
+  end
+  local least = ranges(depth, n)
+  local _, first_comma = ranges(commas, n)
+  local _, first_colon = ranges(colons, n)
+  return function(i)
+    -- A comma followed by a space ends a run outside parentheses: in
+    -- "mu = 5.51, s = 2.15" there are two equations, in N(5.51, 2.15) one.
+    -- So does a colon followed by a space in a run with no variable yet, a
+    -- label's: in "Plan 1: n sub 1 = 4" the equation is after the colon, in
+    -- "H sub 0: mu = 34" the colon is the equation's. The run is math from
+    -- i to stop[i]; a comma or a colon after i ends it where the depth
+    -- since i is none or less, a colon only up to the first variable.
+    local j = stop[i]
+    local comma = first_comma(i + 1, j - 1, depth[i - 1])
+    local colon = first_colon(i + 1, math.min(j - 1, variable[i]), depth[i - 1])
+    j = math.min(j, comma or j, colon or j)
+    -- Trim what can't begin or end one.
+    local first, last = begins[i], j - 1
+    if first > last then return nil, j end
+    last = ends[last]
+    if first > last then return nil, j end
+    -- Balanced: never more closed than opened since first, and as many of each.
+    if least(first, last) < depth[first - 1] or depth[last] ~= depth[first - 1] then
+      return nil, j
     end
-    if VARIABLE[atoms[j].kind] then variable = true end
-    j = j + 1
-  end
-  local first, last = i, j - 1
-  -- Trim what can't begin or end one.
-  while first <= last and (atoms[first].kind == 'sp' or
-        (atoms[first].kind == 'punct' and atoms[first].tex ~= '(')) do
-    first = first + 1
-  end
-  while last >= first and (atoms[last].kind == 'sp' or
-        (atoms[last].kind == 'punct' and atoms[last].tex ~= ')')) do
-    last = last - 1
-  end
-  if first > last then return nil, j end
-  local run = {table.unpack(atoms, first, last)}
-  if not balanced(run) then return nil, j end
-  -- A run that ends in a base's script and runs straight into a letter is
-  -- part of a word, a formula's: 2H sub 2 + O sub 2 = 2H sub 2 O.
-  local k = last
-  while k > first and (atoms[k].kind == 'script' or atoms[k].kind == 'prime') do k = k - 1 end
-  local after = atoms[last + 1]
-  if k < last and atoms[k].kind == 'base' and after and after.text ~= ''
-      and is_letter(utf8.codepoint(after.text, 1)) then
+    -- A run that ends in a base's script and runs straight into a letter is
+    -- part of a word, a formula's: 2H sub 2 + O sub 2 = 2H sub 2 O.
+    local k = math.max(base[last], first)
+    local after = atoms[last + 1]
+    if k < last and atoms[k].kind == 'base' and after and after.text ~= ''
+        and is_letter(utf8.codepoint(after.text, 1)) then
+      return nil, j
+    end
+    -- A run followed straight away by an opening parenthesis or a letter
+    -- stopped short of the rest of its formula, whose words it can't take:
+    -- F = MS(Factor)/MS(Error) isn't F = MS, then text. A picture's text is
+    -- its description, which isn't in the line.
+    local next_atom = atoms[last + 1]
+    if next_atom and (next_atom.tex == '(' or (next_atom.kind ~= 'sp' and next_atom.text ~= ''
+        and not (next_atom.el and next_atom.el.t == 'Image')
+        and is_letter(utf8.codepoint(next_atom.text, 1)))) then
+      return nil, j
+    end
+    local has_rel = rels[last] > rels[first - 1]
+    local has_var = vars[last] > vars[first - 1]
+    local head, tail = atoms[first], atoms[last]
+    local starts = OPERAND_END[head.kind] or head.kind == 'fn' or head.tex == '('
+    local ends_well = OPERAND_END[tail.kind] or tail.tex == ')'
+    if has_rel and has_var and starts and ends_well then
+      return first, last
+    end
     return nil, j
   end
-  -- A run followed straight away by an opening parenthesis or a letter
-  -- stopped short of the rest of its formula, whose words it can't take:
-  -- F = MS(Factor)/MS(Error) isn't F = MS, then text. A picture's text is
-  -- its description, which isn't in the line.
-  local next_atom = atoms[last + 1]
-  if next_atom and (next_atom.tex == '(' or (next_atom.kind ~= 'sp' and next_atom.text ~= ''
-      and not (next_atom.el and next_atom.el.t == 'Image')
-      and is_letter(utf8.codepoint(next_atom.text, 1)))) then
-    return nil, j
-  end
-  local has_rel, has_var = false, false
-  for _, a in ipairs(run) do
-    if a.kind == 'rel' then has_rel = true end
-    if VARIABLE[a.kind] then has_var = true end
-  end
-  local head, tail = run[1], run[#run]
-  local starts = OPERAND_END[head.kind] or head.kind == 'fn' or head.tex == '('
-  local ends = OPERAND_END[tail.kind] or tail.tex == ')'
-  if has_rel and has_var and starts and ends then
-    return first, last
-  end
-  return nil, j
 end
 
 -- A lone symbol at atom i: a Greek letter, a letter with a hat or a bar,
@@ -783,14 +857,23 @@ local function from_text(inlines)
     while atoms[j] and atoms[j].kind == 'sp' do j = j + step end
     return atoms[j]
   end
+  -- Whether the run of math and letters on either side of atom k holds a
+  -- letter with an accent, from what's counted once: accents[k], in atoms
+  -- 1 to k, and from[k] and to[k], where the run holding atom k begins and
+  -- ends. Reading the run from each letter cost the square of a long one.
+  local function joined(a) return a ~= nil and (MATHY[a.kind] or a.kind == 'letter') end
+  local accents, from, to = {[0] = 0}, {}, {}
+  for k, a in ipairs(atoms) do
+    accents[k] = accents[k - 1] + (a.accent and 1 or 0)
+    from[k] = (joined(a) and joined(atoms[k - 1])) and from[k - 1] or k
+  end
+  for k = #atoms, 1, -1 do
+    to[k] = (joined(atoms[k]) and joined(atoms[k + 1])) and to[k + 1] or k
+  end
   local function with_accent(k)
-    for _, step in ipairs({ -1, 1 }) do
-      local j = k + step
-      while atoms[j] and (MATHY[atoms[j].kind] or atoms[j].kind == 'letter') do
-        if atoms[j].accent then return true end
-        j = j + step
-      end
-    end
+    local left, right = k - 1, k + 1
+    if joined(atoms[left]) and accents[left] > accents[from[left] - 1] then return true end
+    if joined(atoms[right]) and accents[to[right]] > accents[right - 1] then return true end
     return false
   end
   local variables = {}
@@ -805,26 +888,29 @@ local function from_text(inlines)
     end
   end
   for _, a in ipairs(variables) do a.kind = 'var' end
+  local expression_at = expressions(atoms)
+  -- A copy of atoms first to last (table.unpack stops at a million).
+  local function span(first, last) return table.move(atoms, first, last, 1, {}) end
   local out, changed, i = {}, false, 1
   while i <= #atoms do
     local a = atoms[i]
     local first, last
     if MATHY[a.kind] and a.kind ~= 'sp' then
       local stop
-      first, stop = expression_at(atoms, i)
+      first, stop = expression_at(i)
       if first then
         last = stop
         -- expression_at returned (first, last)
       end
     end
-    if first and kept('expression', join_text({table.unpack(atoms, first, last)})) then
+    if first and kept('expression', join_text(span(first, last))) then
       -- Kept as text, the whole of it: no symbol is made of a part.
       for k = i, last do out[#out + 1] = atoms[k].el end
       i = last + 1
     elseif first then
       local f, l = first, last
       for k = i, f - 1 do out[#out + 1] = atoms[k].el end
-      local run = {table.unpack(atoms, f, l)}
+      local run = span(f, l)
       local tex = join_tex(run)
       report('expression', join_text(run), tex)
       located(f, l, tex)
@@ -833,11 +919,11 @@ local function from_text(inlines)
       i = l + 1
     else
       local s, e = symbol_at(atoms, i)
-      if s and kept('symbol', join_text({table.unpack(atoms, s, e)})) then
+      if s and kept('symbol', join_text(span(s, e))) then
         for k = i, e do out[#out + 1] = atoms[k].el end
         i = e + 1
       elseif s then
-        local run = {table.unpack(atoms, s, e)}
+        local run = span(s, e)
         local tex = join_tex(run)
         report('symbol', join_text(run), tex)
         located(s, e, tex)

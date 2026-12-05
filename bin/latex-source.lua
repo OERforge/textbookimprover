@@ -93,17 +93,20 @@ local TEXT_COMMANDS = { 'text', 'textrm', 'texttt', 'textit', 'textbf',
 local split_text
 function split_text(arg)
   local inner = arg:sub(2, -2)
-  local pieces, plain, pos = {}, '', 1
+  -- The plain text is gathered in pieces and joined when it's written:
+  -- joined as it came, a stranger's run of commands cost its square.
+  local pieces, plain, pos = {}, {}, 1
   local function flush()
-    if plain ~= '' then
-      table.insert(pieces, '\\text{' .. plain .. '}')
+    local text = table.concat(plain)
+    if text ~= '' then
+      table.insert(pieces, '\\text{' .. text .. '}')
     end
-    plain = ''
+    plain = {}
   end
   while true do
     local s, e, cmd, group = inner:find('\\(%a+)%s*(%b{})', pos)
     if not s then break end
-    plain = plain .. inner:sub(pos, s - 1)
+    plain[#plain + 1] = inner:sub(pos, s - 1)
     if TEXT_STYLES[cmd] then
       flush()
       table.insert(pieces, '\\' .. TEXT_STYLES[cmd] .. group)
@@ -117,11 +120,11 @@ function split_text(arg)
       table.insert(pieces, '{\\color' .. group .. '{' .. (split_text(rest) or '\\text' .. rest) .. '}}')
       return table.concat(pieces)
     else
-      plain = plain .. inner:sub(s, e)
+      plain[#plain + 1] = inner:sub(s, e)
     end
     pos = e + 1
   end
-  plain = plain .. inner:sub(pos)
+  plain[#plain + 1] = inner:sub(pos)
   if #pieces == 0 then
     return nil
   end
