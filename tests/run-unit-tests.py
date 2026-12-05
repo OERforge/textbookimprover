@@ -14992,7 +14992,9 @@ def check_built_pages():
     (lib/activecontent.py's check_pages and strip_pages, and convert.py's
     built_pages): each page under a folder, as a file and inside an EPUB,
     read as a browser reads it, no link followed, a book's embedded player
-    left out and a frame of another address counted; a copy's page
+    and a picture Pandoc writes as an <embed> of the book's file or an
+    https: address left out, a frame or an <embed> of another address
+    counted, and a book's own raw <embed> counted still; a copy's page
     stripped in place, its player kept, one that can't be left as it was,
     and an untouched page's bytes kept; and convert.py's check of a built
     target asking for both, a reveal.js target passed over."""
@@ -15010,14 +15012,18 @@ def check_built_pages():
     put(built, "two.html", '<iframe src="https://example.org/embed" title="A video"></iframe>')
     put(built, "three.xhtml", "<p>Plain.</p>")
     put(built, "four.html", '<iframe src="http://example.org/embed" title="Plain"></iframe>')
+    put(built, "five.html", '<figure><embed src="figures/chart.pdf" /><figcaption>A chart'
+        '</figcaption></figure><p>Text <embed src="https://example.org/chart.pdf" /></p>')
+    put(built, "six.html", '<p><embed src="http://example.org/chart.pdf" /></p>')
     put(outside, "hidden.html", '<p onclick="void(0)">Outside.</p>')
     os.symlink(os.path.join(outside, "hidden.html"), os.path.join(built, "link.html"))
     os.symlink(outside, os.path.join(built, "linked"))
     with zipfile.ZipFile(os.path.join(built, "book.epub"), "w") as archive:
         archive.writestr("mimetype", "application/epub+zip")
         archive.writestr("EPUB/text/ch001.xhtml", "<p>Words.</p><script>void 0</script>")
-        archive.writestr("EPUB/text/ch002.xhtml", "<p>Plain.</p>")
+        archive.writestr("EPUB/text/ch002.xhtml", '<p>Plain.</p><embed src="../media/file0.pdf" />')
     written = activecontent.check_pages(built)
+    raw_embed = activecontent.browser_findings('<embed src="figures/chart.pdf">').rows()
     put(copy, "one.html", '<p onclick="void(0)">Words.</p><p><a href="javascript:void(0)">'
         'a link</a></p><iframe src="https://example.org/embed" title="A video"></iframe>')
     put(copy, "latin.html", '<p onclick="void(0)">Café.</p>', encoding="latin-1")
@@ -15052,12 +15058,17 @@ def check_built_pages():
         body = text[text.index("def built_pages("):text.index("def stop_for_pages(")]
         return 'target.format == "revealjs"' in body and "check_pages(folder)" in body
     return [
-        ("a page's handler, an EPUB's script, and a frame of an http: address are found, named "
-         "by the page and the member, a book's embedded player, a link, and a linked folder "
-         "not",
+        ("a page's handler, an EPUB's script, and a frame and an <embed> of an http: address "
+         "are found, named by the page and the member, a book's embedded player, a picture "
+         "written as an <embed> of the book's file or an https: address, a link, and a linked "
+         "folder not",
          lambda: found == [("book.epub", "EPUB/text/ch001.xhtml", "scripts"),
                            ("four.html", "", "embedded iframe elements"),
-                           ("one.html", "", "event handlers")] or print(f"  {found}")),
+                           ("one.html", "", "event handlers"),
+                           ("six.html", "", "embedded embed elements")] or print(f"  {found}")),
+        ("a book's own raw <embed> of its file is counted still, as a page's markup is read",
+         lambda: [what for _, what, _c, _e in raw_embed] == ["embedded embed elements"]
+         or print(f"  {raw_embed}")),
         ("a copy's page is stripped in place, its words and its embedded player kept",
          lambda: sorted(what for _w, _m, what, _c, _e in taken) == ["event handlers",
                                                                     "script addresses"]

@@ -718,6 +718,14 @@ def _script_address(value):
     return plain.startswith(SCRIPT_SCHEMES)
 
 
+def _own_or_https(address):
+    """Whether an address, as a browser reads it, is https: or has no
+    scheme (the book's own), as target-blocks.lua's frame_address has it."""
+    plain = re.sub(r"[\x00-\x20]", "", address or "").lower()
+    scheme = re.match(r"([a-z][a-z0-9+.-]*):", plain)
+    return bool(plain) and (scheme is None or scheme.group(1) == "https")
+
+
 def _player(tag, attrs):
     """Whether a start tag is a book's embedded player (PLAYERS): an
     <iframe> whose address, as a browser reads it, is https: or has no
@@ -725,11 +733,16 @@ def _player(tag, attrs):
     if _local(tag) != "iframe":
         return False
     values = {_local(name): value for name, value in attrs}
-    if "srcdoc" in values:
-        return False
-    plain = re.sub(r"[\x00-\x20]", "", values.get("src") or "").lower()
-    scheme = re.match(r"([a-z][a-z0-9+.-]*):", plain)
-    return bool(plain) and (scheme is None or scheme.group(1) == "https")
+    return "srcdoc" not in values and _own_or_https(values.get("src"))
+
+
+def _written_picture(tag, attrs):
+    """Whether a start tag in a page the run wrote is a picture as Pandoc's
+    HTML and EPUB writers write one whose file isn't a picture's kind (a
+    PDF, an EPS): an <embed> of the picture's address, here an https: one
+    or the book's own. The page's check passed the picture by its address;
+    a book's own file is one the part's report checked."""
+    return _local(tag) == "embed" and _own_or_https(dict(attrs).get("src"))
 
 
 def _local(name):
@@ -757,15 +770,18 @@ def _active_attribute(tag, name, value):
     return None
 
 
-def _tag_findings(found, tag, attrs):
+def _tag_findings(found, tag, attrs, written=False):
     """What a start tag holds that can run, added to found: tag its name,
-    attrs its (name, value) pairs."""
+    attrs its (name, value) pairs; written, in a page the run wrote, where
+    a picture Pandoc writes as an <embed> is the picture (_written_picture)."""
     tag = _local(tag)
     if tag == "script":
         src = dict(attrs).get("src")
         found.add("scripts", _cut(src) if src else "written inline")
     elif _player(tag, attrs):
         found.add(PLAYERS, _cut(dict(attrs).get("src") or ""))
+    elif written and _written_picture(tag, attrs):
+        pass
     elif tag in ("iframe", "frame", "object", "embed", "applet", "portal", "frameset"):
         found.add(f"embedded {tag} elements", _cut(dict(attrs).get("src")
                                                    or dict(attrs).get("data") or ""))
@@ -788,12 +804,13 @@ def _tag_findings(found, tag, attrs):
 class _Markup(HTMLParser):
     """A page's or an SVG's active parts, by its tags and attributes."""
 
-    def __init__(self):
+    def __init__(self, written=False):
         super().__init__(convert_charrefs=True)
         self.found = _Finding()
+        self.written = written
 
     def handle_starttag(self, tag, attrs):
-        _tag_findings(self.found, tag, attrs)
+        _tag_findings(self.found, tag, attrs, self.written)
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -820,14 +837,15 @@ def _name_of(name):
     return _local(name.split("}", 1)[1] if name.startswith("{") else name)
 
 
-def browser_findings(text, fragment=True):
+def browser_findings(text, fragment=True, written=False):
     """_Finding of what text holds that can run as a browser reads it, an
     HTML fragment (a page's raw block) or, not fragment, a page: html5lib's
     tree walked with the rules _Markup applies to tags and attributes,
     and two forms a browser reads otherwise than HTMLParser does, each a
     finding of its own: a CDATA section outside SVG or MathML, and markup
     inside an SVG's or MathML's <style>. Without html5lib, markup is a
-    finding, so that neither option passes what it can't read so."""
+    finding, so that neither option passes what it can't read so. written,
+    a page the run wrote (_tag_findings)."""
     found = _Finding()
     try:
         import html5lib
@@ -853,7 +871,8 @@ def browser_findings(text, fragment=True):
         if name == "style" and space in FOREIGN and (
                 len(element) or "<" in "".join(element.itertext())):
             found.add(FOREIGN_STYLE)
-        _tag_findings(found, name, [(_name_of(k), v) for k, v in element.attrib.items()])
+        _tag_findings(found, name, [(_name_of(k), v) for k, v in element.attrib.items()],
+                      written)
     return found
 
 
@@ -900,16 +919,16 @@ def markup(path):
         return markup_bytes(fh.read(READ_LIMIT + 1), served_as_html(path))
 
 
-def markup_bytes(data, html=False):
+def markup_bytes(data, html=False, written=False):
     """markup, for a page's or an SVG's bytes; html, where a browser reads
     them as a page (served_as_html), read as it reads them too
-    (browser_findings)."""
+    (browser_findings); written, a page the run wrote (_tag_findings)."""
     if len(data) > READ_LIMIT:
         return [("", "too big to check", 1, "")]
     text = _markup_text(data)
     if text is None:
         return [("", "markup in an encoding this check can't read", 1, "")]
-    parser = _Markup()
+    parser = _Markup(written)
     if re.search(r"<!ENTITY\b", text):
         parser.found.add("declared entities, which can hold markup no tag shows")
     try:
@@ -918,7 +937,8 @@ def markup_bytes(data, html=False):
     except (AssertionError, ValueError):
         parser.found.add("markup that couldn't be read whole")
     rows = parser.found.rows()
-    return _merged(rows, browser_findings(text, fragment=False)) if html else rows
+    return _merged(rows, browser_findings(text, fragment=False, written=written)) \
+        if html else rows
 
 
 def _gunzip(data):
@@ -1850,8 +1870,13 @@ def strip_folder(folder):
 
 def _page_findings(name, data):
     """What can run in a page's bytes as a browser reads it, [(what,
-    count, example)], a notice (a book's embedded player) left out."""
-    return [row for row in _found_in(name, data, "markup") if row[0] not in NOTICES]
+    count, example)], a notice (a book's embedded player) left out, and a
+    picture Pandoc wrote as an <embed> not counted (_written_picture)."""
+    try:
+        rows = markup_bytes(data, served_as_html(name), written=True)
+    except Exception as exc:   # as _found_in: anything is a finding, not a traceback
+        return [(f"not read ({type(exc).__name__})", 1, "")]
+    return [(what, count, example) for _, what, count, example in rows if what not in NOTICES]
 
 
 def _pages_under(folder):

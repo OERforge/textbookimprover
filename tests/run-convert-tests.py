@@ -10216,13 +10216,31 @@ def case_raw_tags_as_checked(work):
     ]
 
 
+def blank_pdf():
+    """A one-page PDF of a blank page, written by hand, as a book's figure."""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+               b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] >>"]
+    out, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    return out + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1, xref)
+
+
 def case_active_content_pages_built(work):
     """A target's pages read again before it's put in place, under
     --no-active-content and --strip-active-content (convert.py's
     built_pages): a book's embedded player, from a Markdown page and from
     an HTML page, written as an <iframe> by the target filter, stops
     nothing in the part's report, the page, or the EPUB under either, and
-    the report lists it; a source target's copy of an HTML page has its
+    the report lists it; nor does a Markdown page's picture of a PDF,
+    which Pandoc writes as an <embed> of the book's file, in the page and
+    the EPUB; a source target's copy of an HTML page has its
     event handler and its link to a script's address taken out under
     --strip-active-content, said, where it kept them, its player kept,
     the page built from it holding neither.
@@ -10257,11 +10275,17 @@ def case_active_content_pages_built(work):
         fh.write('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></head><body>'
                  '<h1>Two</h1><iframe src="https://www.youtube.com/embed/def456" '
                  'title="Another video"></iframe></body></html>\n')
+    with open(place(refused_work, "three.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Three\n\nA chart:\n\n![A blank chart](chart.pdf)\n\nThe end.\n")
+    with open(place(refused_work, "chart.pdf"), "wb") as fh:
+        fh.write(blank_pdf())
     refused = convert(refused_work, targets, arguments=("--no-active-content",), fixtures=())
     kept = read(refused_work, "html", "one.html") \
         if exists(refused_work, "html", "one.html") else ""
     kept_two = read(refused_work, "html", "two.html") \
         if exists(refused_work, "html", "two.html") else ""
+    chart = read(refused_work, "html", "three.html") \
+        if exists(refused_work, "html", "three.html") else ""
     listed = read(refused_work, "output", "reports", "book", "active-content.csv") \
         if exists(refused_work, "output", "reports", "book", "active-content.csv") else ""
     return [
@@ -10282,6 +10306,10 @@ def case_active_content_pages_built(work):
          and '<iframe src="https://www.youtube.com/embed/def456"' in kept_two
          and exists(refused_work, "epub", "org.example.fixtures.epub")
          and "embedded players" in listed and "two.html" in listed),
+        ("under --no-active-content a Markdown page's picture of a PDF, an <embed> of the "
+         "book's file in the page, stops nothing",
+         lambda: refused.returncode == 0 and '<embed src="chart.pdf"' in chart
+         or print(f"  {chart[-400:]}")),
     ]
 
 
