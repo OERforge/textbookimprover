@@ -1157,7 +1157,9 @@ def tex(math):
         exps = _row(math, _State())
         # The formula's own list isn't cleared of empty expressions.
         exps = [_fix(x) for x in (exps[1] if exps[0] == "grp" else [exps])]
-    except (Unreadable, ValueError, IndexError):
+    except (Unreadable, ValueError, IndexError, OverflowError):
+        # OverflowError: a length past a float's range, a space's width or
+        # a fraction's line of hundreds of digits, which can't be rounded.
         return " ".join("".join(math.itertext()).split())
     if len(exps) == 1 and exps[0][0] == "grp":
         exps = exps[0][1]

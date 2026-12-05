@@ -2567,6 +2567,11 @@ def case_step_tables(work):
          == "\\sum\\limits_{i = 1}^{n}i"
          and tex('<mi>x</mi><mspace width="1em"/><mi>y</mi>') == "x\\quad y"
          and tex('<mtext mathvariant="bold">sum</mtext>') == "\\textbf{sum}"),
+        ("a length past a float's range, a space's width or a fraction's line, gives the "
+         "formula's text, as a formula texmath can't read does, not a traceback",
+         lambda: tex('<mi>a</mi><mspace width="%sem"/><mi>b</mi>' % ("1" * 400)) == "ab"
+         and tex('<mfrac linethickness="%sem"><mi>a</mi><mi>b</mi></mfrac>' % ("1" * 400))
+         == "ab"),
         ("and as texmath reads it: a fraction whose line is 0 with no unit, half an em, "
          "an ordinary fraction, and one of 0pt in fences \\binom or \\genfrac; an arc "
          "over a letter, which has no command, with no group after it, and a frown, which "
