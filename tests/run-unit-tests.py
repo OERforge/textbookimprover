@@ -5449,8 +5449,12 @@ def check_trust_levels():
     onlymath every other raw piece refused; at onlysafe the layout list's
     entries taken in their forms (lengths of at most an inch, a list's
     counters, blocks begun in one piece and ended in a later one, the
-    divisions alone in their blocks, words with TeX's escapes) and
-    anything else refused (a command off the list, a name a Unicode
+    divisions alone in their blocks, words with TeX's escapes, running
+    heads of words alone, the contents' depth in its one form, index
+    entries held to their grammar) and anything else refused (a command
+    in a running head or an index entry, an index entry's command after
+    its |, a level too many or empty, a bare quote, another contents
+    file or depth, a command off the list, a name a Unicode
     letter lengthens, a length too long or not a length, the page's
     counter, an environment off the list or unnamed, a starred form,
     \\end given an argument, a division with words beside it, TeX's special characters, a
@@ -5476,7 +5480,15 @@ def check_trust_levels():
              r"\hspace{1em}", r"\addtocounter{enumi}{1}", r"\setcounter{enumii}{-3}",
              r"\vfill \hfill", r"\noindent Some words, 50\% off \& more {\centering here}.",
              r"\frontmatter", "  \\appendix\n", r"\vspace {0.1\linewidth}", r"\smallskip",
-             r"\pagebreak \linebreak \newline \medskip \bigskip \cleardoublepage"]
+             r"\pagebreak \linebreak \newline \medskip \bigskip \cleardoublepage",
+             r"\chaptermark{Preface}", r"\chaptermark{a \} b \{ c}",
+             r"\sectionmark{Costs \& benefits {short}}",
+             r"\addtocontents{toc}{\protect\setcounter{tocdepth}{0}}",
+             r"\addtocontents{toc}{\protect\setcounter{tocdepth}{-1}}",
+             r"The curve\index{supply curve} shifts.", r"\index{curve!supply@\emph{supply}}",
+             r"\index{t-test@$t$-test|see{test}}", r"\index{rlang@\texttt{rlang\_x}|(}",
+             r'\index{a"!b}', r"\index{x|textbf}", r"\index{bugs|see {debugging}}",
+             r"\index{a!b!c|seealso{d}}"]
     hostile = [r"\input{x}", r"\directlua{x}", r"\vspace{2in}", r"\vspace{0.5\textheight}",
                r"\vspace{1em plus 1fil}", r"\vspace{\x}", r"\setcounter{page}{1}",
                r"\setcounter{enumi}{1000}", r"\addtocounter{enumi}{x}",
@@ -5486,7 +5498,19 @@ def check_trust_levels():
                r"}{", r"\begin{\x}", r"\vspaceé{1em}", r"\end{center}",
                r"\hangparas{1em}{1}", r"\begin{hangparas}{1em}", r"\newline\x", r"a # b",
                "a\ufeff", r"\begin{center}\end{flushleft}", r"\hspace*{1em}", r"\vspace{1.1in}",
-               r"\begin{center}x\end{center}\begin{center}", r"\newpageé"]
+               r"\begin{center}x\end{center}\begin{center}", r"\newpageé",
+               r"\chaptermark{\directlua{}}", r"\chaptermark{a $x$}", r"\chaptermark{a%}",
+               r"\chaptermark x", r"\chaptermark*{x}",
+               r"\addtocontents{toc}{\protect\setcounter{tocdepth}{6}}",
+               r"\addtocontents{toc}{\setcounter{tocdepth}{0}}",
+               r"\addtocontents{lof}{\protect\setcounter{tocdepth}{0}}",
+               r"\addtocontents{toc}{\string\directlua{x}}", r"\index{x@\directlua{1}}",
+               r"\index{x|directlua}", r"\index{x@\string\directlua}", r"\index{x|see{\input{f}}}",
+               r"\index{x%}", r"\index{a@\texttt{\directlua{}}}", r"\index{a!b!c!d}",
+               r"\index{a!!b}", r"\index{}", r"\index{a|see}", r"\index{a|empty}",
+               r"\index{a@$\input{x}$}", r'\index{a"b}', r"\index{a\\texttt{b}&}",
+               r"\index{a|b|c}", r"\index{a@b@c}", r"\index{a@$$}", r"\index{a|see{b}x}",
+               r"\index{a|input}"]
     named = [why("onlysafe", h)[0].why for h in (r"x^^5cinput{y}", r"\hspace*{1em}")]
     across = why("onlysafe", r"\begin{hangparas}{1em}{1}", ("m", r"\frac{a}{b}"),
                  r"\end{hangparas}", r"\begin{center}", r"\end{center}")
@@ -5547,8 +5571,10 @@ def check_trust_levels():
          lambda: lt.packages(used) == ["hanging"] and used == {"hangparas", "newpage"}
          and bad_level or fail(repr((used, lt.packages(used))))),
         ("the list read whole, each entry's forms known, its environments and divisions so",
-         lambda: len(entries) == 26 and entries["hangparas"].environment
+         lambda: len(entries) == 30 and entries["hangparas"].environment
          and entries["hangparas"].forms == ("length", "lines")
+         and entries["index"].forms == ("entry",)
+         and entries["addtocontents"].forms == ("toc", "tocdepth")
          and all(entries[d].alone for d in ("frontmatter", "mainmatter", "backmatter",
                                             "appendix"))
          and "notag" in __import__("importpages").math_commands() or fail(repr(len(entries)))),
@@ -14654,7 +14680,9 @@ def check_tex_packages():
     """The installation page's commands for TeX install every package the
     run and the suites check for, what a deck's PDF needs and what the
     LaTeX, PDF, decks, and slides suites' books and decks and their PDFs
-    load (SUITE_TEX and PDF_TEX), each line a command of its own: copied,
+    load (SUITE_TEX and PDF_TEX), and the packages the layout list's
+    entries need (lib/latex-layout-commands.txt), each line a command of
+    its own: copied,
     two names at a line break had once run together ("soultabto-ltx")."""
     page = open(os.path.join(ROOT, "docs", "installation.md"), encoding="utf-8").read()
     section = page.split("### Everything at once", 1)[-1].split("\n### ", 1)[0]
@@ -14670,10 +14698,14 @@ def check_tex_packages():
         books.append(re.findall(r'\("([\w-]+)", "[^"]+"\)', "".join(listed)))
     import decks
     talk = [package for _, package in decks.LTX_TALK_FILES]
+    import latextrust
+    layout = {entry.package for entry in latextrust.layout_list().values() if entry.package}
     return [
         ("the installation page installs every TeX package a deck's PDF and the LaTeX, "
          "PDF, decks, and slides suites' books and decks need",
          lambda: all(books) and set(sum(books, []) + talk) <= named),
+        ("and every package the layout list's entries name",
+         lambda: layout and layout <= named or fail(repr(sorted(layout - named)))),
         ("each line of it a command of its own",
          lambda: named and not any(line.rstrip().endswith("\\") for line in lines)),
     ]

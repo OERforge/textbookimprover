@@ -2,8 +2,10 @@
 # onlysafe (lib/latextrust.py). Each entry was taken from the raw LaTeX
 # that open textbooks written in Markdown keep, and each is safe for a
 # book from anyone: it moves or breaks text within its page, numbers a
-# list, or sets text in a block, and nothing it takes can become a
-# command, read a file, or write one. Anything else in a raw piece but
+# list, sets text in a block, sets a running head, sets the contents'
+# depth, or marks an index entry, and nothing it takes can become a
+# command or read a file, whether typeset now or written to a file and
+# read back. Anything else in a raw piece but
 # words is refused below --trust-latex yes.
 #
 # One entry a line: a command, or \begin{name} for an environment (its
@@ -22,6 +24,19 @@
 #   {counter}  a list's counter: enumi, enumii, enumiii, or enumiv, never
 #              a division's, the page's, or the contents', which the
 #              run's numbering owns
+#   {words}    words alone: no backslash but TeX's escapes (\& \% \$ \#
+#              \_ \{ \}), none of TeX's other special characters, and
+#              braces balanced
+#   {toc}      the word toc
+#   {tocdepth} \protect\setcounter{tocdepth}{N} exactly, N from -1 to 5
+#   {entry}    an index entry, held to the grammar that stays inert when
+#              an index is built: up to three levels joined by !, each a
+#              sort key with an optional @ and the text shown; at most
+#              one | with see{...}, seealso{...}, (, ), textbf, textit,
+#              or emph; each key, text, or see's target words, words in
+#              \texttt, \textit, \textbf, or \emph, or a formula $...$
+#              held to what math uses; makeindex's " quoting !, @, |, or
+#              " alone
 # A line starting with # is a comment.
 
 # Page breaks and space.
@@ -52,6 +67,17 @@
 \begin{flushleft}
 \begin{flushright}
 \begin{hangparas}{length}{lines} package=hanging
+
+# A chapter's or section's running head, typeset and never written to
+# a file.
+\chaptermark{words}
+\sectionmark{words}
+
+# How deep the contents go, from where it stands on.
+\addtocontents{toc}{tocdepth}
+
+# An entry for an index, which LaTeX discards until an index is built.
+\index{entry}
 
 # Where the front, main, and back matter begin, and the appendices.
 \frontmatter alone

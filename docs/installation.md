@@ -308,7 +308,7 @@ This installs every TeX package and program anything in the project uses, the te
 
 ```bash
 tlmgr install latex-lab tagpdf luamml luatexbase selnolig luacolor lua-ul footnotehyper xurl nameref multirow cancel pict2e placeins setspace geometry koma-script plex noto noto-emoji josefin junicodevf
-tlmgr install luatex85 preview epstopdf latex-tagging-status
+tlmgr install luatex85 preview epstopdf latex-tagging-status hanging
 tlmgr install ltx-talk lua-unicode-math newcomputermodern
 tlmgr install amsfonts amsmath babel-english caption fancyhdr framed grfext mdframed
 tlmgr install pgf soul tabto-ltx tex-gyre titlesec tools ulem wasysym wrapfig
@@ -325,6 +325,8 @@ A book or a deck with SVG images needs `rsvg-convert` for its PDF, and a deck fo
 
 A LaTeX book's PDF is built from the book's own LaTeX ([LaTeX sources](latex.md#the-pdf-target)), by `latexmk`, which TinyTeX and TeX Live include, and with the packages the book itself loads. The copy loads `unicode-math` for its formulas' MathML, which TinyTeX has; `luatex85` for a book that uses pdfTeX's own commands or tests for pdfTeX by `\pdfoutput`; and `pict2e` for its drawings in picture mode and a term it strikes out with `cancel`. A LaTeX book's drawings are each made a page of LaTeX's `preview` package, and its PDF images and drawings become SVG through `pdftocairo` (`poppler-utils`), an EPS image made a PDF first by TeX Live's `epstopdf`, which runs Ghostscript. Its PDF figures that don't embed their fonts, as R's plots don't, are rewritten in the copy with them embedded, which PDF/UA requires: by Ghostscript where it's installed, and otherwise by `pdftocairo`. `latex-tagging-status` lets the run check a book's packages against the tagging project's list of what tagging supports.
 
+`hanging` is for `hangparas`, the hanging indent a book written in Markdown often sets its references in with raw LaTeX (`\begin{hangparas}{1em}{1}` before them, `\end{hangparas}` after).
+
 `ltx-talk`, `lua-unicode-math`, and `newcomputermodern` are for a deck's PDF: ltx-talk is the presentation class a deck written in Markdown is built with, and it loads the other two, the math and the fonts it sets a deck in, which TinyTeX doesn't install with it. It needs LaTeX 2026-06-01 or later, TeX Live 2026 ([Slides](slides.md#the-pdf)). A deck's PDF needs `pict2e` as a book's does, and one that strikes a term out `cancel` too, and one with struck-out, underlined, or highlighted text `luacolor` and `lua-ul`; when they're missing, the decks and slides suites name them and skip their checks of a deck's PDF.
 
 The TeX packages in the last two `tlmgr` lines are what the LaTeX suite's small books load (`tests/run-latex-tests.py`), with `luatex85`, `preview`, `geometry`, `cancel`, and `pict2e`. When LaTeX is too old for the PDF target, or one of these packages is missing, or one of the first five on the first `tlmgr` line above, which the suite's tagged copies and PDFs load, the suite's first line of output says which, with the command that installs them, and its checks that build with TeX skip. Another line names a missing `rsvg-convert`, and the checks that need it skip too. It has one check of Ghostscript's way of embedding fonts, which skips without Ghostscript.
@@ -337,7 +339,7 @@ tlmgr install babel-spanish hyphen-spanish
 
 Where TeX Live is the distribution's own, Debian's or Ubuntu's, `sudo apt install texlive-lang-spanish` installs both. Most languages' packages are named the same way, German's `babel-german` and `hyphen-german`, though not all: Portuguese's are `babel-portuges` and `hyphen-portuguese`. The run's advice gives the commands that find a missing language's package, with `tlmgr` or with `apt-file`, and a full TeX Live, from its own installer, has every language.
 
-And whatever a `pdf.metadata` file's `header-includes` loads, and whatever else a book of your own loads, has to be installed too (`hanging`, say). When LuaLaTeX stops on `File 'something.sty' not found`, `tlmgr search --global --file /something.sty` names the package to install, and the run says so.
+And whatever a `pdf.metadata` file's `header-includes` loads, and whatever else a book of your own loads, has to be installed too (`tcolorbox`, say). When LuaLaTeX stops on `File 'something.sty' not found`, `tlmgr search --global --file /something.sty` names the package to install, and the run says so.
 
 ### Optional: fonts for OpenStax's books
 

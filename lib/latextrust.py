@@ -12,7 +12,9 @@ can open files, so what may run is a level (--trust-latex):
   raw LaTeX refused.
 - onlysafe: onlymath, and raw LaTeX taken where every command and
   environment in it is on the layout list (lib/latex-layout-commands.txt)
-  in the form the list gives, and the rest of it words alone.
+  in the form the list gives, and the rest of it words alone: a running
+  head's words, the contents' depth in one form, an index entry held to
+  a grammar that stays inert once an index is built.
 - yes: the book's LaTeX runs. Nothing is refused here, but for a page an
   import keeps (denylist=True), whose raw LaTeX is held to what
   importpages.raw_latex_problem refuses, and whose formulas still to
@@ -78,9 +80,9 @@ ESCAPES = frozenset("&%$#_{}")
 # follows: a command, a group, math, an alignment, a parameter, a
 # superscript or subscript, a comment, a tie.
 SPECIAL = frozenset("\\{}$&#^_%~")
-# An argument in braces after a command, at most one line's end before
-# it, as TeX takes it, holding no brace of its own.
-ARGUMENT = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?\{([^{}]*)\}")
+# What may come before a command's argument in braces: at most one
+# line's end, as TeX takes it.
+BEFORE_ARGUMENT = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?\{")
 # An argument after \end, which takes none: the economics draft's typo,
 # \end{hangparas}{1em}{1}, printed "1em1".
 AFTER_END = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?\{")
@@ -99,6 +101,18 @@ LENGTH = re.compile(r"\s*(" + NUMBER + r")\s*(?:(" + "|".join(UNITS) + r")|\\("
 MOST_INCHES = 1.0
 WHOLE = re.compile(r"\s*([+-]?\d{1,3})\s*")
 COUNTERS = ("enumi", "enumii", "enumiii", "enumiv")
+# The one form of \addtocontents taken, the books' own: how deep the
+# contents go, from -1 (parts alone) to 5 (subparagraphs).
+CONTENTS_DEPTH = re.compile(r"\s*\\protect\s*\\setcounter\s*\{tocdepth\}\s*\{\s*(-?\d)\s*\}\s*")
+# What an index entry's key, text, or a see's target may wrap words in.
+INDEX_STYLES = re.compile(r"\\(texttt|textit|textbf|emph)(?![^\W\d_])")
+# What may follow an index entry's |, makeindex's encapsulator, made a
+# command when an index is built: only these, never a word of the book's.
+INDEX_PAGE_STYLES = ("(", ")", "textbf", "textit", "emph")
+INDEX_SEE = ("see", "seealso")
+# The characters makeindex reads in an entry, each taken as itself after
+# its quote, ".
+INDEX_ACTUAL = "!@|\""
 LIST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "latex-layout-commands.txt")
 LIST_LINE = re.compile(r"\\(?:begin\{([A-Za-z]+\*?)\}|([A-Za-z]+\*?))((?:\{[a-z]+\})*)"
@@ -107,6 +121,142 @@ _LIST = []
 
 Entry = collections.namedtuple("Entry", "name environment forms alone package")
 Refusal = collections.namedtuple("Refusal", "what text why")
+
+
+def _braced(text, at):
+    """(an argument in braces at text[at:], after at most one line's end,
+    its braces balanced; where it ends), or None. An escaped brace (\\{,
+    \\}) is a character, as TeX reads it."""
+    m = BEFORE_ARGUMENT.match(text, at)
+    if not m:
+        return None
+    depth, i = 1, m.end()
+    while i < len(text):
+        character = text[i]
+        if character == "\\":
+            i += 2
+            continue
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if not depth:
+                return text[m.end():i], i + 1
+        i += 1
+    return None
+
+
+def _words(value):
+    """Whether value is words alone: no character TeX reads as more than
+    a character, but TeX's escapes (\\& \\% \\$ \\# \\_ \\{ \\}), each
+    whole, and braces, balanced; and no character TeX ignores or refuses.
+    Nothing in it can become a command, typeset now or written to a file
+    and read back."""
+    if importpages.CARETS in value or importpages.UNREAD.search(value):
+        return False
+    depth, at = 0, 0
+    while at < len(value):
+        character = value[at]
+        if character == "\\":
+            if value[at + 1:at + 2] not in ESCAPES:
+                return False
+            at += 2
+            continue
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif character in SPECIAL:
+            return False
+        at += 1
+    return not depth
+
+
+def _index_text(part):
+    """Whether part of an index entry (a key, the text shown, a see's
+    target) is words alone, words wrapped in \\texttt, \\textit, \\textbf,
+    or \\emph, or a formula $...$ held to what math uses; each run of
+    words between them words alone by itself."""
+    if not part:
+        return False
+    runs, run, at = [], "", 0
+    while at < len(part):
+        if part[at] == "\\" and part[at + 1:at + 2] in ESCAPES:
+            run, at = run + part[at:at + 2], at + 2
+            continue
+        style = INDEX_STYLES.match(part, at)
+        if style or part[at] == "$":
+            runs.append(run)
+            run = ""
+            if style:
+                braced = _braced(part, style.end())
+                if not braced or not _words(braced[0]):
+                    return False
+                at = braced[1]
+            else:
+                end = part.find("$", at + 1)
+                if end <= at + 1 or importpages.formula_problem(part[at + 1:end]):
+                    return False
+                at = end + 1
+            continue
+        run, at = run + part[at], at + 1
+    runs.append(run)
+    return all(_words(r) for r in runs)
+
+
+def _split(characters, mark):
+    """characters, [(character, quoted)], split where mark stands
+    unquoted."""
+    parts = [[]]
+    for character, quoted in characters:
+        if character == mark and not quoted:
+            parts.append([])
+        else:
+            parts[-1].append((character, quoted))
+    return parts
+
+
+def _index_entry(value):
+    """Whether value is an index entry held to the grammar that stays
+    inert when an index is built: up to three levels joined by !, each a
+    sort key with an optional @ and the text shown, and at most one |
+    with one of see{...}, seealso{...}, (, ), textbf, textit, and emph;
+    makeindex's " quoting one of !, @, |, and " alone."""
+    characters, at = [], 0
+    while at < len(value):
+        if value[at] == '"':
+            if not value[at + 1:at + 2] or value[at + 1] not in INDEX_ACTUAL:
+                return False
+            characters.append((value[at + 1], True))
+            at += 2
+            continue
+        characters.append((value[at], False))
+        at += 1
+    halves = _split(characters, "|")
+    if len(halves) > 2:
+        return False
+    if len(halves) == 2:
+        encap = "".join(c for c, _ in halves[1])
+        if encap not in INDEX_PAGE_STYLES:
+            see = re.match(r"(seealso|see)(?=[ \t]*\{)", encap)
+            braced = _braced(encap, see.end()) if see else None
+            if not braced or braced[1] != len(encap) or not _index_text(braced[0]):
+                return False
+    levels = _split(halves[0], "!")
+    if len(levels) > 3:
+        return False
+    for level in levels:
+        parts = _split(level, "@")
+        if len(parts) > 2 or not all(_index_text("".join(c for c, _ in p)) for p in parts):
+            return False
+    return True
+
+
+def _contents_depth(value):
+    m = CONTENTS_DEPTH.fullmatch(value)
+    return bool(m) and -1 <= int(m.group(1)) <= 5
 
 
 def _length(value):
@@ -131,6 +281,15 @@ FORMS = {
     "count": (_whole(-999, 999), "a whole number from -999 to 999"),
     "counter": (lambda v: v.strip() in COUNTERS,
                 "a list's counter (" + ", ".join(COUNTERS) + ")"),
+    "words": (_words, "words alone: no command but TeX's escapes (\\& \\% \\$ \\# \\_ \\{ "
+              "\\}), no other of TeX's special characters, and braces balanced"),
+    "toc": (lambda v: v.strip() == "toc", "toc, the contents"),
+    "tocdepth": (_contents_depth, "\\protect\\setcounter{tocdepth}{N}, N from -1 to 5"),
+    "entry": (_index_entry, "an index entry: up to three levels joined by !, each a key "
+              "with an optional @ and the text shown, and at most one | with see{...}, "
+              "seealso{...}, (, ), textbf, textit, or emph; each key, text, or see's "
+              "target words alone, words in \\texttt, \\textit, \\textbf, or \\emph, or a "
+              "formula; and \" quoting only !, @, |, or \""),
 }
 
 
@@ -170,14 +329,14 @@ def bare_math(text):
 def _arguments(entry, text, at):
     """(where the entry's arguments end, why they're refused or None)."""
     for number, form in enumerate(entry.forms):
-        m = ARGUMENT.match(text, at)
+        braced = _braced(text, at)
         accepts, said = FORMS[form]
-        if not m or not accepts(m.group(1)):
+        if not braced or not accepts(braced[0]):
             if len(entry.forms) == 1:
                 return at, f"\\{_named(entry)} takes, in braces, {said}"
             return at, (f"\\{_named(entry)}'s {('first', 'second', 'third')[number]} "
                         f"argument is, in braces, {said}")
-        at = m.end()
+        at = braced[1]
     return at, None
 
 
