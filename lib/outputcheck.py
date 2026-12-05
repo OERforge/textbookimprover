@@ -8,7 +8,8 @@ with no alt attribute, a heading level that skips, an id used twice, a
 table with neither header cells nor a caption, a page with no language
 or no title, an EPUB whose manifest and archive disagree. Each is
 something a validator would report and no one notices by looking at a
-page.
+page. And, as a note for a person to judge, media set to start by
+itself, which may play sound over a screen reader's speech.
 
 This is not epubcheck, the Nu HTML checker, or Ace, all of which know
 their specifications in full and two of which need Java. It is what can
@@ -42,7 +43,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from html.parser import HTMLParser
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import bags
 import alttext
@@ -109,7 +110,50 @@ class Page:
         self.formula_headers = []   # (table number, TeX) of a th holding
                                     # only formulas
         self.presentation = False   # a reveal.js presentation (its div)
+        self.autoplays = []         # media set to start by itself (plays_itself)
         self.parse_error = None
+
+
+# A player's address asking it to start by itself: autoplay=1 as
+# YouTube's, Vimeo's, and Dailymotion's take it, autoPlay=true as Wistia's,
+# Kaltura's flashvars[autoPlay], and JW Player's autostart. Unless it asks
+# to start muted too (mute=1, muted=1, or Vimeo's background=1), which
+# plays no sound.
+AUTOPLAY_NAMES = ("autoplay", "autostart")
+MUTED_NAMES = ("mute", "muted", "background")
+TRUE_VALUES = ("1", "true", "yes", "on")
+
+
+def _asks_to_play(src):
+    """Whether a frame's address asks its player to start by itself, with
+    sound (AUTOPLAY_NAMES)."""
+    try:
+        query = urlsplit(src or "").query
+    except ValueError:
+        return False
+    plays = muted = False
+    for name, value in parse_qsl(query, keep_blank_values=True):
+        name = name.lower().rstrip("]").rsplit("[", 1)[-1]
+        if value.strip().lower() in TRUE_VALUES:
+            plays = plays or name in AUTOPLAY_NAMES
+            muted = muted or name in MUTED_NAMES
+    return plays and not muted
+
+
+def plays_itself(tag, attributes):
+    """What a start tag sets to start by itself, sound and all, as a
+    finding's detail, or None: a <video> or <audio> with autoplay, a video
+    with muted aside, or a frame whose address asks its player to
+    (_asks_to_play). WCAG 1.4.2 asks for a way to stop such a sound, which
+    a player's own controls may be; a reader hears it over a screen
+    reader's speech before finding them, so it's a note, for a person."""
+    if tag in ("video", "audio") and "autoplay" in attributes \
+            and not (tag == "video" and "muted" in attributes):
+        src = attributes.get("src") or ""
+        return f"<{tag}>" + (f" {src[:80]}" if src else "")
+    if tag == "iframe" and _asks_to_play(attributes.get("src")):
+        return attributes["src"][:120]
+    return None
 
 
 def is_math_span(classes):
@@ -240,6 +284,9 @@ class _Collector(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         self._read_header(tag, a)
+        played = plays_itself(tag, a)
+        if played:
+            self.page.autoplays.append(played)
         if a.get("id"):
             self.page.ids.append(a["id"])
         if tag == "span" and self._math is not None:
@@ -372,6 +419,9 @@ def read_xhtml(name, markup):
         tag = el.tag.replace(XHTML, "")
         if el.get("id"):
             page.ids.append(el.get("id"))
+        played = plays_itself(tag, el.attrib)
+        if played:
+            page.autoplays.append(played)
         if tag == "title" and page.title is None:
             page.title = " ".join("".join(el.itertext()).split())
         elif tag == "a" and el.get("href") is not None:
@@ -437,6 +487,8 @@ def check_page(page, findings):
                                     text if len(text) <= 80 else text[:79] + "\u2026"))
     if page.parse_error:
         findings.append(Finding(where, "not-well-formed", page.parse_error))
+    for played in page.autoplays:
+        findings.append(Finding(where, "media-autoplay", played))
     if not page.lang:
         findings.append(Finding(where, "no-lang",
                                 "the html element declares no language"))

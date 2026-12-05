@@ -20,7 +20,7 @@ to nothing, images with no alt attribute, headings that skip a level,
 duplicate ids, tables with neither header cells nor a caption, pages
 with no language or title, and an EPUB whose manifest, spine, and
 archive disagree or whose package document lacks the metadata every
-EPUB needs; and a PowerPoint file a deck's pptx target wrote as a
+EPUB needs; media set to start by itself, as a note; and a PowerPoint file a deck's pptx target wrote as a
 PowerPoint deck is checked (lib/pptxcheck.py). They are not epubcheck,
 the Nu HTML checker, or Ace, which know their specifications in full.
 epubcheck and the Nu checker are run as well when they are installed --

@@ -49,6 +49,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
 import fakeverapdf  # noqa: E402
+import findings as findings_lib  # noqa: E402
 import outputcheck  # noqa: E402
 import pandocversion  # noqa: E402
 import pdfcheck  # noqa: E402
@@ -129,6 +130,23 @@ KEPT = """<!DOCTYPE html><html lang="en"><head><title>Kept</title></head>
 </body></html>"""
 
 
+PLAYED = ('<iframe src="https://www.youtube.com/embed/a?autoplay=1" title="A"></iframe>'
+          '<iframe src="https://www.youtube.com/embed/b?autoplay=1&amp;mute=1" title="B">'
+          '</iframe><iframe src="https://www.youtube.com/embed/c?autoplay=0" title="C"></iframe>'
+          '<iframe src="https://player.vimeo.com/video/1?AutoPlay=TRUE" title="D"></iframe>'
+          '<iframe src="https://player.vimeo.com/video/2?autoplay=1&amp;background=1" '
+          'title="E"></iframe><iframe src="https://k.example/p?flashvars[autoPlay]=true" '
+          'title="F"></iframe><iframe src="https://j.example/p?autostart=true" title="G">'
+          '</iframe><iframe src="https://x.example/a?b=autoplay" title="H"></iframe>'
+          '<audio src="talk.mp3" autoplay controls></audio><video autoplay controls>'
+          '<source src="clip.mp4"></video><video src="loop.mp4" autoplay muted></video>'
+          '<video src="still.mp4" controls></video>')
+PLAYED_XHTML = ('<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>P</title>'
+                '</head><body><iframe src="https://www.youtube.com/embed/a?autoplay=1" '
+                'title="A"></iframe><audio src="talk.mp3" autoplay="autoplay" controls="controls">'
+                '</audio><video src="loop.mp4" autoplay="autoplay" muted="muted"></video>'
+                '</body></html>')
+
 def checks(findings):
     return sorted(f.check for f in findings)
 
@@ -177,6 +195,11 @@ def main():
         with open(os.path.join(work, "scripted.html"), "w", encoding="utf-8") as fh:
             fh.write(SCRIPTED)
         scripted = outputcheck.check_html_files([os.path.join(work, "scripted.html")])
+        # Media set to start by itself: a note, for a person (WCAG 1.4.2).
+        with open(os.path.join(work, "played.html"), "w", encoding="utf-8") as fh:
+            fh.write(OTHER.replace("</body>", PLAYED + "</body>"))
+        played = outputcheck.check_html_files([os.path.join(work, "played.html")])
+        played_xhtml = outputcheck.read_xhtml("p.xhtml", PLAYED_XHTML).autoplays
         # A reveal.js presentation's links within it are reveal.js's routes,
         # #/ and an id, or a slide's place, which a page's aren't.
         routes = ('<a href="#/one">1</a> <a href="#/one/2">2</a> <a href="#/3/1">3</a> '
@@ -296,6 +319,20 @@ def main():
              == ["x 2"]),
             ("and neither is found on a page with a script, which may render them",
              lambda: checks(scripted) == []),
+            ("media set to start by itself is listed as a note, a player's frame by its address "
+             "as YouTube, Vimeo, Kaltura, and JW Player ask, an <audio> and a <video> by their "
+             "tags; not one muted, set not to, or a word in another parameter",
+             lambda: expect([f.detail for f in played if f.check == "media-autoplay"] == [
+                 "https://www.youtube.com/embed/a?autoplay=1",
+                 "https://player.vimeo.com/video/1?AutoPlay=TRUE",
+                 "https://k.example/p?flashvars[autoPlay]=true",
+                 "https://j.example/p?autostart=true",
+                 "<audio> talk.mp3", "<video>"], played)
+             and findings_lib.CHECKS["media-autoplay"][1] == "note"
+             and all(f.check == "media-autoplay" for f in played)),
+            ("and in XHTML too",
+             lambda: played_xhtml == ["https://www.youtube.com/embed/a?autoplay=1",
+                                      "<audio> talk.mp3"]),
             ("a page titled with its file's name is found, one whose name is a word isn't, "
              "nor one named for its H1",
              lambda: sorted((os.path.basename(f.where), f.check) for f in titled) == [

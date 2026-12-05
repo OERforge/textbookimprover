@@ -131,6 +131,9 @@ CHECKS = OrderedDict([
                               "source")),
     ("link-to-missing-fragment", ("a link's #fragment matches no id",
                                   "error", "WCAG 2.0 SC 2.4.4 (A)", "source")),
+    ("media-autoplay", ("a video, a sound, or a player's frame set to start by itself, "
+                        "which may play sound before a reader can stop it, over a screen "
+                        "reader's speech", "note", "WCAG 2.0 SC 1.4.2 (A)", "source")),
     ("epub-manifest", ("the EPUB's manifest or spine is inconsistent",
                        "error", "EPUB 3.3", "tool")),
     ("epub-metadata", ("required EPUB metadata is missing", "error",
