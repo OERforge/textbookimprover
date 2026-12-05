@@ -601,6 +601,41 @@ def run(command, env=None, cwd=None, check=True, capture=False):
     return result
 
 
+def built_pages(target, folder):
+    """What can run, as a browser reads it, in a target's pages as this run
+    built them, as files and inside its EPUB (lib/activecontent.py's
+    check_pages). Each was written from a page the run had checked, but a
+    filter that runs as a target is written can still make markup that
+    check never saw. A frame the run writes for an embedded player isn't
+    counted, as the page's check doesn't count it, but a source target's
+    pages are the book's own, copied, and their frames count. A reveal.js
+    target's pages carry its scripts and TextbookImprover's, and aren't
+    read here."""
+    if target.format == "revealjs":
+        return []
+    import activecontent
+    return activecontent.check_pages(folder, frames=target.format == "source")
+
+
+def stop_for_pages(target, rows, option):
+    """The run stopped for what can run in a target's pages (built_pages),
+    recorded (note_active), the target not put in place."""
+    for where, member, what, count, example in rows:
+        note_active(f"{target.name}: {where}" + (f", {member}" if member else ""),
+                    [(what, count, example)], stopped=True)
+    named = sorted({where + (f" ({member})" if member else "") for where, member, *_ in rows})
+    kinds = []
+    for _, _, what, _, _ in rows:
+        if what not in kinds:
+            kinds.append(what)
+    die(f"{option}: {len(named)} of {target.name}'s pages hold what can run as a browser "
+        "reads them (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
+        + (", ..." if len(named) > 6 else "") + ". Each page was checked before the target "
+        "was written from it, so this was put there after that check, by a step of "
+        f"TextbookImprover's: report it, with the page's source. {target.name} wasn't put "
+        "in place.")
+
+
 def refuse_active_target(target, folder):
     """Under --no-active-content, the SVGs and PDFs in a target's folder
     as this run built it, as files and inside its EPUBs and Word and
@@ -608,9 +643,13 @@ def refuse_active_target(target, folder):
     and PowerPoint files themselves (check_office), checked before it's
     put in place: the run's own PDFs, where a page's raw LaTeX, or a
     link to a run: or file: address, which LaTeX writes as an action, can
-    put what the pages' check doesn't see. What can run in any stops the
-    run, recorded (note_active), the folder not put in place."""
+    put what the pages' check doesn't see; and its pages (built_pages).
+    What can run in any stops the run, recorded (note_active), the folder
+    not put in place."""
     import activecontent
+    pages = built_pages(target, folder)
+    if pages:
+        stop_for_pages(target, pages, "--no-active-content")
     rows = activecontent.check_folder(folder) + activecontent.check_office(folder)
     # A notice (a PDF/A-4f note in plain text the list doesn't know) is
     # kept and said, and stops nothing.
@@ -646,10 +685,24 @@ def strip_active_target(target, folder):
     inside its EPUBs and Word and PowerPoint files (lib/activecontent.py's
     strip_folder): an author's copies, the SVGs Pandoc puts in a Word or
     PowerPoint file, and the run's own PDFs, which a page's raw LaTeX can
-    give a script. Said kind by kind and recorded (note_active); one that can't
-    be stripped stops the run, the folder not put in place."""
+    give a script; and a source target's pages, copies of the book's own
+    (lib/activecontent.py's strip_pages), where another target's pages
+    holding what can run stop the run (built_pages). Said kind by kind
+    and recorded (note_active); one that can't be stripped stops the run,
+    the folder not put in place."""
     import activecontent
     taken, left = activecontent.strip_folder(folder)
+    # A source target's pages are copies of the book's own, stripped as raw
+    # HTML is; another target's were written from pages already stripped,
+    # so what can run in one stops the run (built_pages).
+    if target.format == "source":
+        some, kept = activecontent.strip_pages(folder)
+        taken += some
+        left += kept
+    else:
+        pages = built_pages(target, folder)
+        if pages:
+            stop_for_pages(target, pages, "--strip-active-content")
     # A Word or PowerPoint file can't be stripped as a whole: what's in one
     # the run wrote came from the pages, whose raw Office markup the strip
     # took out, so anything still there stops the run.

@@ -1393,7 +1393,7 @@ def _file_kind(path):
     a file, not a zip's member: "pdf" or "markup" by its name (.pdf,
     .svg), else markup_kind's "markup", "gzip", or "unread" for one that
     isn't a page (a target's pages are the run's, written from pages
-    already checked), or None."""
+    already checked, and read again by check_pages), or None."""
     lower = path.lower()
     if lower.endswith(".pdf"):
         return "pdf"
@@ -1795,6 +1795,111 @@ def strip_folder(folder):
             left += [(where,) + row for row in kept]
     return taken, left
 
+
+
+# A target's pages, as files and inside its EPUB, read again before the
+# target is put in place (convert.py's refuse_active_target and
+# strip_active_target). Each was written from a page already checked
+# (page_rows, strip_page), but a filter that runs as a target is written
+# can still make markup the check never saw: own-colors.lua, rewriting a
+# raw tag's class, once made a word inside another attribute's value an
+# event handler of its own, which the page and the EPUB then held. A
+# frame is left out of what's counted in a page the run wrote: the
+# page's check keeps a book's embedded player, which html-raw.lua makes
+# an element rather than raw HTML, and target-blocks.lua writes it as an
+# <iframe>; a script's address in one, or a frame's own page (srcdoc),
+# is still counted. A page copied from the book's own (format: source)
+# counts its frames, as raw HTML's are.
+WRITTEN_FRAMES = "embedded iframe elements"
+
+
+def _page_findings(name, data, frames):
+    """What can run in a page's bytes as a browser reads it, [(what,
+    count, example)], a frame counted only where frames is true."""
+    rows = _found_in(name, data, "markup")
+    return rows if frames else [row for row in rows if row[0] != WRITTEN_FRAMES]
+
+
+def _pages_under(folder):
+    """(path, its path from folder) for each page (PAGE_EXTENSIONS) and
+    EPUB under folder, no link followed."""
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            if os.path.islink(path) or not os.path.isfile(path) \
+                    or not name.lower().endswith(PAGE_EXTENSIONS + (".epub",)):
+                continue
+            yield path, os.path.relpath(path, folder).replace(os.sep, "/")
+
+
+def _epub_page_findings(path, where, frames):
+    """[(where, the member, what, count, example)] for each page inside
+    an EPUB, each read no further than it declares."""
+    rows = []
+    try:
+        with zipfile.ZipFile(path) as archive:
+            infos = archive.infolist()
+            if len(infos) > MEMBERS_LIMIT:
+                return [(where, "", "too many members to check", len(infos), "")]
+            for info in infos:
+                if info.is_dir() or not info.filename.lower().endswith(PAGE_EXTENSIONS):
+                    continue
+                data = _read_member(archive, info)
+                found = [("too big to check", 1, "")] if data is None \
+                    else _page_findings(info.filename, data, frames)
+                rows += [(where, info.filename) + row for row in found]
+    except (zipfile.BadZipFile, OSError) as exc:
+        rows.append((where, "", f"not read ({type(exc).__name__})", 1, ""))
+    return rows
+
+
+def check_pages(folder, frames=False):
+    """What can run, as a browser reads it, in the pages under folder, as
+    files and inside its EPUBs, no link followed: [(the file's path from
+    folder, the member or "", what, count, example)], a frame counted
+    only where frames is true (above)."""
+    rows = []
+    for path, where in _pages_under(folder):
+        if path.lower().endswith(".epub"):
+            rows += _epub_page_findings(path, where, frames)
+            continue
+        with open(path, "rb") as fh:
+            data = fh.read(READ_LIMIT + 1)
+        rows += [(where, "") + row for row in _page_findings(path, data, frames)]
+    return rows
+
+
+def strip_pages(folder):
+    """Each page under folder, as a file, with what can run taken out in
+    place, as raw HTML's is (clean_html), frames counted: for a target
+    whose pages are copies of the book's own (format: source), not
+    written from the checked pages. A page inside an EPUB isn't stripped
+    here. ([(the file's path from folder, the member or "", what, count,
+    example)] taken, [(the file's path, the member or "", why)] left: a
+    page that holds what can run and can't be stripped, left as it was)."""
+    taken, left = [], []
+    for path, where in _pages_under(folder):
+        if path.lower().endswith(".epub"):
+            left += [(where, member, what) for where, member, what, _count, _example
+                     in _epub_page_findings(path, where, True)]
+            continue
+        with open(path, "rb") as fh:
+            data = fh.read(READ_LIMIT + 1)
+        if len(data) > READ_LIMIT:
+            left.append((where, "", "too big to check"))
+            continue
+        if not _page_findings(path, data, True):
+            continue
+        new, rows, why = strip_svg_bytes(data)
+        still = [] if why else _page_findings(path, new, True)
+        if why or still:
+            left.append((where, "", why or "still holds " + ", ".join(w for w, _, _ in still[:4])))
+            continue
+        with open(path, "wb") as fh:
+            fh.write(new)
+        taken += [(where, "", what, count, example) for what, count, example in rows]
+    return taken, left
 
 # ---- run apart, for a program that checks another's files ----
 

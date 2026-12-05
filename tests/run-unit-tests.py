@@ -14986,6 +14986,97 @@ end
     ]
 
 
+def check_built_pages():
+    """A target's pages read again before it's put in place
+    (lib/activecontent.py's check_pages and strip_pages, and convert.py's
+    built_pages): each page under a folder, as a file and inside an EPUB,
+    read as a browser reads it, no link followed, a frame left out of what
+    the run wrote and counted in a copy of the book's own; a copy's page
+    stripped in place, one that can't be left as it was, and an untouched
+    page's bytes kept; and convert.py's check of a built target asking
+    for both, a reveal.js target passed over."""
+    import ast
+    import activecontent
+    work = tempfile.mkdtemp(prefix="built-pages-")
+    built, outside, copy = (os.path.join(work, n) for n in ("built", "outside", "copy"))
+    for folder in (built, outside, copy):
+        os.makedirs(folder)
+
+    def put(folder, name, text, encoding="utf-8"):
+        with open(os.path.join(folder, name), "w", encoding=encoding) as fh:
+            fh.write(text)
+    put(built, "one.html", '<p onclick="void(0)">Words.</p>')
+    put(built, "two.html", '<iframe src="https://example.org/embed" title="A video"></iframe>')
+    put(built, "three.xhtml", "<p>Plain.</p>")
+    put(outside, "hidden.html", '<p onclick="void(0)">Outside.</p>')
+    os.symlink(os.path.join(outside, "hidden.html"), os.path.join(built, "link.html"))
+    os.symlink(outside, os.path.join(built, "linked"))
+    with zipfile.ZipFile(os.path.join(built, "book.epub"), "w") as archive:
+        archive.writestr("mimetype", "application/epub+zip")
+        archive.writestr("EPUB/text/ch001.xhtml", "<p>Words.</p><script>void 0</script>")
+        archive.writestr("EPUB/text/ch002.xhtml", "<p>Plain.</p>")
+    written = activecontent.check_pages(built)
+    copied = activecontent.check_pages(built, frames=True)
+    put(copy, "one.html", '<p onclick="void(0)">Words.</p><p><a href="javascript:void(0)">'
+        'a link</a></p>')
+    put(copy, "latin.html", '<p onclick="void(0)">Café.</p>', encoding="latin-1")
+    put(copy, "clean.html", "<p>Plain words.</p>")
+    with open(os.path.join(copy, "latin.html"), "rb") as fh:
+        latin = fh.read()
+    with open(os.path.join(copy, "clean.html"), "rb") as fh:
+        clean = fh.read()
+    taken, left = activecontent.strip_pages(copy)
+    with open(os.path.join(copy, "one.html"), encoding="utf-8") as fh:
+        stripped = fh.read()
+    with open(os.path.join(copy, "latin.html"), "rb") as fh:
+        latin_after = fh.read()
+    with open(os.path.join(copy, "clean.html"), "rb") as fh:
+        clean_after = fh.read()
+    shutil.rmtree(work, ignore_errors=True)
+    found = sorted((where, member, what) for where, member, what, _c, _e in written)
+
+    def calls(function, name):
+        with open(os.path.join(ROOT, "bin", "convert.py"), encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == function:
+                return any(isinstance(n, ast.Call) and (getattr(n.func, "id", None) == name
+                                                        or getattr(n.func, "attr", None) == name)
+                           for n in ast.walk(node))
+        return False
+
+    def revealjs_passed():
+        with open(os.path.join(ROOT, "bin", "convert.py"), encoding="utf-8") as fh:
+            text = fh.read()
+        body = text[text.index("def built_pages("):text.index("def stop_for_pages(")]
+        return 'target.format == "revealjs"' in body and 'frames=target.format == "source"' in body
+    return [
+        ("a page's handler and an EPUB's script are found, named by the page and the member, "
+         "a frame the run wrote, a link, and a linked folder not",
+         lambda: found == [("book.epub", "EPUB/text/ch001.xhtml", "scripts"),
+                           ("one.html", "", "event handlers")] or print(f"  {found}")),
+        ("in a copy of the book's own a frame counts",
+         lambda: any(where == "two.html" and what == activecontent.WRITTEN_FRAMES
+                     for where, _m, what, _c, _e in copied)),
+        ("a copy's page is stripped in place, its words kept",
+         lambda: sorted(what for _w, _m, what, _c, _e in taken) == ["event handlers",
+                                                                    "script addresses"]
+         and "onclick" not in stripped and "javascript:" not in stripped
+         and "Words." in stripped and "a link" in stripped),
+        ("a page that can't be stripped is left as it was, and said; an untouched page's bytes "
+         "are kept",
+         lambda: [(w, why) for w, _m, why in left] == [("latin.html",
+                                                       "not UTF-8, which the run can't strip")]
+         and latin_after == latin and clean_after == clean),
+        ("convert.py's check of a built target reads its pages, under both options, a source "
+         "target's stripped, a reveal.js target's passed over",
+         lambda: calls("refuse_active_target", "built_pages")
+         and calls("strip_active_target", "built_pages")
+         and calls("strip_active_target", "strip_pages")
+         and calls("built_pages", "check_pages") and revealjs_passed()),
+    ]
+
+
 def check_math_text():
     """A formula's text, as math-text.lua writes it for a PDF's bookmark,
     run with Pandoc's Lua: the plain writer's text, its spaces a word's, a
@@ -22219,6 +22310,8 @@ GROUPS = [
      "writes them, and nothing else", check_own_colors_raw_tags),
     ("a stranger's styles read by own-colors.lua and html-source.lua in time",
      check_styles_in_time),
+    ("a target's pages read again before it's put in place, as files and inside an EPUB",
+     check_built_pages),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",
