@@ -1184,8 +1184,11 @@ class _Cleaner(HTMLParser):
         # it reads as exactly what's kept, written afresh from that.
         text = written
         for name in gone:
-            text = re.sub(r"\s+" + re.escape(name) + r"""(\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+))?"""
-                          r"(?=[\s/>])", "", text, count=1, flags=re.I)
+            # From the start of a run of white space only: tried from each
+            # space in a stranger's long run, it cost the run's square.
+            text = re.sub(r"(?<!\s)\s+" + re.escape(name)
+                          + r"""(\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+))?(?=[\s/>])""",
+                          "", text, count=1, flags=re.I)
         if _attributes_read(text) != (tag_l, kept):
             text = "<" + tag + "".join(
                 f" {n}" if v is None else f' {n}="{_escape(v)}"' for n, v in kept) + (

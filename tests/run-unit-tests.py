@@ -14917,6 +14917,45 @@ def check_latex_reading_in_time():
     ]
 
 
+def check_markup_patterns_in_time():
+    """Four patterns that tried a match from each place in a stranger's run,
+    the run's square, each in about its length now and the same matches:
+    the cleaner's attribute taken out of a tag (activecontent.py), past a
+    long run of white space; docxremediate.TAG on a Word equation's XML,
+    on a run of "<w:" and of unclosed values; headercells.HEADER_ONLY past
+    white space; and pptxfonts' and pptxtitle's ATTR along a long name.
+    Run in a child with a time limit, since a pattern that backtracks
+    can't be stopped from within."""
+    code = textwrap.dedent('''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import activecontent, docxremediate, headercells, pptxfonts, pptxtitle
+        started = time.monotonic()
+        cleaned = activecontent.clean_html('<p><a' + ' ' * 200000 + 'x onclick="y" href="#a">t</a></p>')[0]
+        tags = list(docxremediate.TAG.finditer("<w:" * 100000))
+        values = list(docxremediate.TAG.finditer('<a b="' * 100000))
+        header = headercells.HEADER_ONLY.sub("", " " * 200000 + 'class="x" scope="col"')
+        fonts = [m.groups() for m in pptxfonts.ATTR.finditer("a" * 200000 + ' b="1"')]
+        titles = [m.groups() for m in pptxtitle.ATTR.finditer("a" * 200000 + ' b="1"')]
+        print(round(time.monotonic() - started, 1), "onclick" not in cleaned and 'href="#a"' in cleaned,
+              len(tags), len(values), header == " " * 200000 + 'class="x"', fonts, titles)
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    pair = "[('b', '1', None)]"
+    return [("a long run of white space in a tag, a run of \"<w:\" and of unclosed values in a Word "
+             "equation, white space before a header cell's scope, and a name of two hundred thousand "
+             "letters, each read in time, the same matches found",
+             lambda: said != "" and float(took) < 10
+             and rest == f"True 0 0 True {pair} {pair}")]
+
+
 def check_styles_in_time():
     """A stranger's styles read by own-colors.lua and html-source.lua in
     time: a run of spaces inside a style, or a page full of an opening
@@ -22777,6 +22816,8 @@ GROUPS = [
      check_filters_in_time),
     ("a stranger's LaTeX read in time by two patterns that matched in many ways",
      check_latex_reading_in_time),
+    ("a stranger's markup read in time by four patterns tried at each place in a run",
+     check_markup_patterns_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

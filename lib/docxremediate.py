@@ -436,7 +436,10 @@ def _text_minus(text):
 # in m:oMath, m:num, m:den, m:lim, m:sub, m:sup or m:deg are one \text{},
 # what isn't an equation's own between them (a w:proofErr, a bookmark)
 # dropped; in an m:e or an m:fName each run is a \text{} of its own.
-TAG = re.compile(r"""<(/?)([^\s>/]+)((?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>""")
+# No name or value runs past a "<", as none can in XML Pandoc has read:
+# from each "<" of a stranger's run of them, one did, back to that "<"
+# again, the square of the run.
+TAG = re.compile(r"""<(/?)([^\s>/<]+)((?:\s+[^\s=>/<]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(/?)>""")
 MERGING = {"m:oMath", "m:num", "m:den", "m:lim", "m:sub", "m:sup", "m:deg"}
 STRUCTURES = {"m:acc", "m:bar", "m:box", "m:borderBox", "m:d", "m:eqArr", "m:f", "m:func",
               "m:groupChr", "m:limLow", "m:limUpp", "m:m", "m:nary", "m:phant", "m:rad", "m:sPre",

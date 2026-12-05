@@ -79,7 +79,9 @@ from collections import Counter, OrderedDict
 # A start tag's attributes, quoted values allowed to hold ">".
 ATTRS = r"((?:\s+[\w:.-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)\s*"
 TAG = re.compile(r"<(/?)([\w.-]+(?::[\w.-]+)?)%s(/?)>" % ATTRS)
-ATTR = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+# A name from its start only (each character of a stranger's long one
+# tried it, the name's square).
+ATTR = re.compile(r"""(?<![\w:.-])([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 TITLE_PH = '<p:ph type="title" idx="4294967295"/>'
 # The placeholder types a master's body style formats, and those its other
 # style does; a title's is its title style.

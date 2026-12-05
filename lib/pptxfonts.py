@@ -60,7 +60,9 @@ from collections import Counter, OrderedDict
 RESTRICTED_LICENSE, PREVIEW_PRINT, EDITABLE = 0x0002, 0x0004, 0x0008
 FONT_RELATIONSHIP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font"
 ATTRS = r"((?:\s+[\w:.-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)"
-ATTR = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+# A name from its start only (each character of a stranger's long one
+# tried it, the name's square).
+ATTR = re.compile(r"""(?<![\w:.-])([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 # The elements that name a typeface: text's (Latin, East Asian, complex
 # script, and symbol), a bullet's, and a theme's fonts for a script.
 TYPEFACE = re.compile(r"<(a:(?:latin|ea|cs|sym|buFont|font))%s\s*(/?)>" % ATTRS)
