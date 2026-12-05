@@ -1084,10 +1084,49 @@ end
 -- The first and last positions of the stretch between white spaces that
 -- position i is in.
 local function token_at(chars, i)
-  local s, e = i, i
-  while s > 1 and not SPACES[chars[s - 1].cp] do s = s - 1 end
-  while e < #chars and not SPACES[chars[e + 1].cp] do e = e + 1 end
+  -- Where the run of characters that aren't spaces holding each one
+  -- begins and ends, worked out once for the paragraph's characters and
+  -- kept on them: walking the token from each dash cost the square of a
+  -- stranger's long one.
+  local starts, ends = chars.token_starts, chars.token_ends
+  if not starts then
+    local n = #chars
+    starts, ends = {}, {}
+    for k = 1, n do
+      starts[k] = (k > 1 and not SPACES[chars[k].cp] and not SPACES[chars[k - 1].cp])
+        and starts[k - 1] or k
+    end
+    for k = n, 1, -1 do
+      ends[k] = (k < n and not SPACES[chars[k].cp] and not SPACES[chars[k + 1].cp])
+        and ends[k + 1] or k
+    end
+    chars.token_starts, chars.token_ends = starts, ends
+  end
+  local s = (i > 1 and not SPACES[chars[i - 1].cp]) and starts[i - 1] or i
+  local e = (i < #chars and not SPACES[chars[i + 1].cp]) and ends[i + 1] or i
   return s, e
+end
+
+-- For each character, the last of the run of opening brackets, of digits
+-- (with a point or a comma), of letters, and of Latin letters that begins
+-- there (one before it where it isn't one), once for the paragraph: a
+-- token's start read again from each dash in it cost the square of its
+-- length.
+local function runs_of(chars)
+  local r = chars.runs
+  if r then return r end
+  local n = #chars
+  local brackets, digits, letters, latin = {[n + 1] = n}, {[n + 1] = n}, {[n + 1] = n}, {[n + 1] = n}
+  for k = n, 1, -1 do
+    local cp = chars[k].cp
+    brackets[k] = (cp == 40 or cp == 91) and brackets[k + 1] or k - 1
+    digits[k] = (is_digit(cp) or cp == 46 or cp == 44) and digits[k + 1] or k - 1
+    letters[k] = is_letter(cp) and letters[k + 1] or k - 1
+    latin[k] = is_latin(cp) and latin[k + 1] or k - 1
+  end
+  r = {brackets = brackets, digits = digits, letters = letters, latin = latin}
+  chars.runs = r
+  return r
 end
 
 -- The words a quantity is written with (OpenStax's $20 billion), and a
@@ -1098,26 +1137,19 @@ local QUANTITY_WORDS = {thousand = true, million = true, billion = true, trillio
 
 local function quantity_word(chars, s, e)
   while e >= s and (CLOSERS[chars[e].cp] or ENDS_RUN[chars[e].cp]) do e = e - 1 end
+  if e >= s and runs_of(chars).latin[s] < e then return false end
   local word = {}
-  for k = s, e do
-    if not is_latin(chars[k].cp) then return false end
-    word[#word + 1] = utf8.char(chars[k].cp)
-  end
+  for k = s, e do word[#word + 1] = utf8.char(chars[k].cp) end
   return #word > 0 and QUANTITY_WORDS[table.concat(word):lower()] == true
 end
 
 local function term(chars, s, e)
-  while s <= e and (chars[s].cp == 40 or chars[s].cp == 91) do s = s + 1 end
+  local r = runs_of(chars)
+  if s <= e then s = math.min(r.brackets[s] + 1, e + 1) end
   while e >= s and (CLOSERS[chars[e].cp] or ENDS_RUN[chars[e].cp]) do e = e - 1 end
-  local k = s
-  while k <= e and (is_digit(chars[k].cp) or chars[k].cp == 46 or chars[k].cp == 44) do
-    k = k + 1
-  end
+  local k = s <= e and math.min(r.digits[s] + 1, e + 1) or s
   if k == s or k > e or not is_digit(chars[k - 1].cp) then return false end
-  for j = k, e do
-    if not is_letter(chars[j].cp) then return false end
-  end
-  return true
+  return r.letters[k] >= e
 end
 
 -- Whether the stretch from s to e is one letter, a variable's name, as a
@@ -1126,7 +1158,10 @@ end
 -- letter in parentheses, (b), which labels a part.
 local function lone_letter(chars, s, e)
   local opened, closed = false, false
-  while s < e and (chars[s].cp == 40 or chars[s].cp == 91) do s, opened = s + 1, true end
+  if s < e then
+    local past = math.min(runs_of(chars).brackets[s] + 1, e)
+    if past > s then s, opened = past, true end
+  end
   while e > s and (CLOSERS[chars[e].cp] or ENDS_RUN[chars[e].cp]) do
     closed = closed or CLOSING[chars[e].cp] == true
     e = e - 1
@@ -1138,13 +1173,22 @@ end
 -- relations, currency signs, and formulas, or a term, a quantity's word,
 -- or a lone letter.
 local function arithmetic(chars, s, e)
+  -- Each token's answer kept on the characters, read again for each dash
+  -- in its run.
+  local known = chars.arithmetic
+  if not known then known = {}; chars.arithmetic = known end
+  local key = s .. ':' .. e
+  if known[key] ~= nil then return known[key] end
+  local answer = true
   for k = s, e do
     local cp = chars[k].cp
     if not (is_digit(cp) or cp == FORMULA or ARITHMETIC[cp]) then
-      return term(chars, s, e) or quantity_word(chars, s, e) or lone_letter(chars, s, e)
+      answer = term(chars, s, e) or quantity_word(chars, s, e) or lone_letter(chars, s, e)
+      break
     end
   end
-  return true
+  known[key] = answer
+  return answer
 end
 
 -- The text from s to e, a formula as its TeX between dollar signs, and
@@ -1224,26 +1268,54 @@ end
 -- positions, or nil when the stretch holds a word.
 local function run_around(chars, s, e)
   if not arithmetic(chars, s, e) then return nil end
-  local first, last, k = s, e, s - 1
+  -- Where the walk left from a token's start ends, and right from its end,
+  -- kept on the characters for each token it passes, so each is walked
+  -- once for the paragraph, not once for each dash in its run.
+  local lefts, rights = chars.run_lefts, chars.run_rights
+  if not lefts then
+    lefts, rights = {}, {}
+    chars.run_lefts, chars.run_rights = lefts, rights
+  end
+  local passed, at, first = {}, s, nil
   while true do
+    if lefts[at] then first = lefts[at]; break end
+    passed[#passed + 1] = at
+    local k = at - 1
     while k >= 1 and SPACES[chars[k].cp] do k = k - 1 end
-    if k < 1 or ends_clause(chars, k) then break end
+    if k < 1 or ends_clause(chars, k) then first = at; break end
     local ts = token_at(chars, k)
-    if not arithmetic(chars, ts, k) then break end
-    first, k = ts, ts - 1
+    if not arithmetic(chars, ts, k) then first = at; break end
+    at = ts
   end
-  k = e + 1
-  while not ends_clause(chars, last) do
+  for _, p in ipairs(passed) do lefts[p] = first end
+  local last
+  passed, at = {}, e
+  while true do
+    if rights[at] then last = rights[at]; break end
+    passed[#passed + 1] = at
+    if ends_clause(chars, at) then last = at; break end
+    local k = at + 1
     while k <= #chars and SPACES[chars[k].cp] do k = k + 1 end
-    if k > #chars then break end
+    if k > #chars then last = at; break end
     local _, te = token_at(chars, k)
-    if not arithmetic(chars, k, te) then break end
-    last, k = te, te + 1
+    if not arithmetic(chars, k, te) then last = at; break end
+    at = te
   end
+  for _, p in ipairs(passed) do rights[p] = last end
   return first, last
 end
 
+local relation_in_run
 local function relation_in(chars, first, last)
+  -- Each run's answer kept on the characters, asked again for each dash in it.
+  local known = chars.relations
+  if not known then known = {}; chars.relations = known end
+  local key = first .. ':' .. last
+  if known[key] == nil then known[key] = relation_in_run(chars, first, last) end
+  return known[key]
+end
+
+function relation_in_run(chars, first, last)
   for k = first, last do
     if RELATION[chars[k].cp] then return true end
   end
@@ -1281,10 +1353,15 @@ local function range_after_relation(chars, i, ls, l, r, last)
   if rs ~= r or re > last then return false end
   local a, b = whole_number(chars, ls, l), whole_number(chars, r, re)
   if not (a and b and a < b) then return false end
-  for k = i + 1, last do
-    if RELATION[chars[k].cp] then return false end
+  -- The first relation after each character, once for the paragraph, not
+  -- read to the run's end from each dash.
+  local after = chars.next_relations
+  if not after then
+    after = {[#chars + 1] = math.huge}
+    for k = #chars, 1, -1 do after[k] = RELATION[chars[k].cp] and k or after[k + 1] end
+    chars.next_relations = after
   end
-  return true
+  return (after[i + 1] or math.huge) > last
 end
 
 -- Whether the en dash at position i, in the run from first to last, is a

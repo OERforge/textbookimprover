@@ -14764,7 +14764,8 @@ def check_filters_in_time():
     marks (the CSV readers of figures-and-tables.lua and math-repair.lua).
     And math-repair.lua's runs of math that aren't one, of plain letters,
     and of one long formula (each read again from every atom), and a word
-    of 1.2 million letters, which table.unpack refused; latex-source.lua's
+    of 1.2 million letters, which table.unpack refused, and its runs of en
+    dashes made minus signs (each read again from every dash); latex-source.lua's
     \\text holding a hundred and sixty thousand commands; and a deck's raw
     block of twenty thousand glues (deck-pptx.lua's raw_space, copying the
     rest at each), each in time and as before."""
@@ -14829,6 +14830,9 @@ def check_filters_in_time():
     runs = run("runs.md", ["-f", "markdown", "-t", "html", "-L", lua("math-repair.lua")],
                "So " + "1 + " * 5000 + "1 = 2 here.\n\nSo " + "a + " * 5000 + "a = 2 here.\n\n"
                "So *x* = " + "*x* + " * 5000 + "1 here.\n\nA " + "a" * 1200000 + " word.\n")
+    dashes = run("dashes.md", ["-f", "markdown", "-t", "html", "-L", lua("math-repair.lua")],
+                 "So x = " + "1 – " * 8000 + "1 here.\n\nSo x = " + "1–" * 8000 + "1 here.\n\nSo x = "
+                 + " – ".join(str(k) for k in range(8000)) + " here.\n")
     texts = run("texts.tex", ["-f", "latex", "-t", "html", "-L", lua("latex-source.lua")],
                 "\\documentclass{article}\\begin{document}\n$\\text{" + "\\foo{}" * 160000
                 + "}$\n\\end{document}\n")
@@ -14843,7 +14847,8 @@ def check_filters_in_time():
     for what, (seconds, _) in (("the frame's attributes", attributes), ("the word", word),
                                ("the marks, math-repair.lua", keep),
                                ("the marks, figures-and-tables.lua", bare),
-                               ("math-repair.lua's runs", runs), ("the \\text", texts),
+                               ("math-repair.lua's runs", runs), ("the dashes", dashes),
+                               ("the \\text", texts),
                                ("the deck's glues", glues)):
         if seconds >= 10:
             print(f"  {what}: {seconds:.1f} s")
@@ -14864,6 +14869,10 @@ def check_filters_in_time():
          "formula, and a word of 1.2 million letters, read in time, the formula made",
          lambda: runs[0] < 10 and runs[1].count("<math") == 1 and "a" * 1200000 in runs[1]
          and "1 + 1 + 1" in runs[1] and "a + a + a" in runs[1]),
+        ("math-repair.lua's runs of eight thousand en dashes, spaced, unspaced, and between rising "
+         "numbers, read in time, each run's made minus signs",
+         lambda: dashes[0] < 10 and "1 \u2212 1 \u2212 1" in dashes[1]
+         and "1\u22121\u22121" in dashes[1] and dashes[1].count("\u2212") >= 16000),
         ("latex-source.lua's \\text holding a hundred and sixty thousand commands read in time",
          lambda: texts[0] < 10 and "foo" in texts[1]),
         ("a deck's raw block of twenty thousand glues read in time, the deck made",
