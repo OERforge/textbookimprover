@@ -1381,7 +1381,44 @@ local function display_in_text(span)
   return span
 end
 
-local filters = {}
+-- \notag, amsmath's other name for \nonumber and nothing more, written
+-- as \nonumber: texmath doesn't read \notag, so Pandoc 3.14 wrote a
+-- formula holding one as its TeX, not as MathML (measured on an align's
+-- line). In a formula, and in a raw piece that is one of the display-math
+-- environments Pandoc's HTML writer makes MathML (lib/latextrust.py's
+-- DISPLAY_MATH), whatever the settings, since LaTeX sets both alike.
+-- A letter after it, Unicode's too, makes another command, left alone.
+local NOTAG = '\\notag%f[^%a\128-\255]'
+local DISPLAY_MATH = {}
+for name in ([[align align* alignat alignat* aligned alignedat array Bmatrix bmatrix cases
+               CD eqnarray eqnarray* equation equation* gather gather* gathered matrix
+               multline multline* pmatrix prooftree smallmatrix split subarray Vmatrix
+               vmatrix]]):gmatch('%S+') do
+  DISPLAY_MATH[name] = true
+end
+
+local function notag_math(el)
+  local text, count = el.text:gsub(NOTAG, '\\nonumber')
+  if count > 0 then
+    el.text = text
+    return el
+  end
+end
+
+local function notag_raw(el)
+  local format = el.format:lower()
+  if format ~= 'latex' and format ~= 'tex' and format ~= 'beamer' then return nil end
+  local name = el.text:match('^%s*\\begin{([^{}]*)}')
+  if not name or not DISPLAY_MATH[name] then return nil end
+  if not el.text:match('\\end{' .. name:gsub('%p', '%%%0') .. '}%s*$') then return nil end
+  local text, count = el.text:gsub(NOTAG, '\\nonumber')
+  if count > 0 then
+    el.text = text
+    return el
+  end
+end
+
+local filters = {{Math = notag_math, RawBlock = notag_raw, RawInline = notag_raw}}
 if REPAIR then
   filters[#filters + 1] = {Math = repair_math}
 end

@@ -7,7 +7,9 @@
 # notation (and so, written in math mode, would \tag, \nonumber, and
 # \notag); and \hyperref, whose four-argument form links to any
 # address, javascript: and file: too, where no check of a page's links
-# looks; and the control symbols it knows, a backslash and one
+# looks; with \notag, amsmath's other name for \nonumber, which
+# texmath doesn't read and bin/math-repair.lua writes as \nonumber when
+# a page is read; and the control symbols it knows, a backslash and one
 # character that isn't a letter, but the control space (a backslash and
 # a space), which lib/importpages.py adds, since no line here ends in a
 # space. A formula holding any other is refused
@@ -2251,6 +2253,7 @@ nni
 nolimits
 nonumber
 not
+notag
 notasymp
 notbackslash
 notin

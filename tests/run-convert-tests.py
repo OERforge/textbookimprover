@@ -9738,6 +9738,26 @@ MATH_WORDS_MATHJAX = """<!DOCTYPE html><html lang="en"><head><title>Moles</title
 """
 
 
+def case_notag(work):
+    """\\notag, amsmath's other name for \\nonumber, which texmath doesn't
+    read, written as \\nonumber when a page is read (math-repair.lua): in
+    a formula, and in a raw piece that is one bare display-math
+    environment, so each is MathML in HTML where Pandoc wrote its TeX."""
+    os.makedirs(work)
+    with open(place(work, "lines.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Lines\n\nInline, $x = 1 \\notag$.\n\n$$y = 2 \\notag$$\n\n"
+                 "\\begin{align}\na &= b \\notag \\\\\nc &= d\n\\end{align}\n")
+    with open(place(work, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    page = read(work, "html", "lines.html") if exists(work, "html", "lines.html") else ""
+    return [
+        ("each formula, the bare align among them, is MathML, with no \\notag left",
+         lambda: page.count("<math") == 3 and "notag" not in page and "mtable" in page),
+    ]
+
+
 def case_math_words(work):
     """A word in a formula's identifier, an <mi> of more than two letters,
     is written whole and upright, as the page shows it, where Pandoc made
@@ -17377,6 +17397,7 @@ CASES = [
     ("a plain zip of a book's files", case_zip),
     ("formulas as MathJax 2 drew them", case_mathjax2),
     ("a formula's words", case_math_words),
+    ("\\notag written as \\nonumber", case_notag),
     ("AsciiDoc layout attributes", case_asciidoc_layout),
     ("a pdf target without LuaLaTeX", case_pdf_without_latex),
     ("a pdf target with a LaTeX too old to tag", case_pdf_with_old_latex),
