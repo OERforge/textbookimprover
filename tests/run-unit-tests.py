@@ -14768,7 +14768,10 @@ def check_filters_in_time():
     dashes made minus signs (each read again from every dash); latex-source.lua's
     \\text holding a hundred and sixty thousand commands; and a deck's raw
     block of twenty thousand glues (deck-pptx.lua's raw_space, copying the
-    rest at each), each in time and as before."""
+    rest at each), each in time and as before. And a Word source's places
+    for a paragraph of thousands of formulas and of dashes, each written
+    with the whole paragraph, and the paragraph read again from its start
+    for each, written in time and the paragraph once."""
     slow = re.compile(r"""\(\.-\)%s\*\$'|%s\+\$'|%s\*;%s\*\$'|%s\*\\\\%s\+\$'""")
     found = []
     for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
@@ -14833,6 +14836,11 @@ def check_filters_in_time():
     dashes = run("dashes.md", ["-f", "markdown", "-t", "html", "-L", lua("math-repair.lua")],
                  "So x = " + "1 – " * 8000 + "1 here.\n\nSo x = " + "1–" * 8000 + "1 here.\n\nSo x = "
                  + " – ".join(str(k) for k in range(8000)) + " here.\n")
+    places_file, minus_file = os.path.join(work, "places.csv"), os.path.join(work, "minus.csv")
+    placed = run("placed.md", ["-f", "markdown", "-t", "html", "-L", lua("math-repair.lua")],
+                 "So " + "*x* = 1, " * 4000 + "end.\n\nSo x = " + "1 – " * 4000 + "1 here.\n",
+                 {"MATH_PLACES": places_file, "MATH_MINUS_PLACES": minus_file})
+    place_sizes = [os.path.getsize(f) if os.path.exists(f) else -1 for f in (places_file, minus_file)]
     texts = run("texts.tex", ["-f", "latex", "-t", "html", "-L", lua("latex-source.lua")],
                 "\\documentclass{article}\\begin{document}\n$\\text{" + "\\foo{}" * 160000
                 + "}$\n\\end{document}\n")
@@ -14848,6 +14856,7 @@ def check_filters_in_time():
                                ("the marks, math-repair.lua", keep),
                                ("the marks, figures-and-tables.lua", bare),
                                ("math-repair.lua's runs", runs), ("the dashes", dashes),
+                               ("the places", placed),
                                ("the \\text", texts),
                                ("the deck's glues", glues)):
         if seconds >= 10:
@@ -14873,6 +14882,9 @@ def check_filters_in_time():
          "numbers, read in time, each run's made minus signs",
          lambda: dashes[0] < 10 and "1 \u2212 1 \u2212 1" in dashes[1]
          and "1\u22121\u22121" in dashes[1] and dashes[1].count("\u2212") >= 16000),
+        ("a Word source's places for four thousand formulas and four thousand dashes in a "
+         "paragraph each, written in time and each paragraph once (under a megabyte each)",
+         lambda: placed[0] < 10 and all(0 < size < 1000000 for size in place_sizes)),
         ("latex-source.lua's \\text holding a hundred and sixty thousand commands read in time",
          lambda: texts[0] < 10 and "foo" in texts[1]),
         ("a deck's raw block of twenty thousand glues read in time, the deck made",
@@ -14954,6 +14966,63 @@ def check_markup_patterns_in_time():
              "letters, each read in time, the same matches found",
              lambda: said != "" and float(took) < 10
              and rest == f"True 0 0 True {pair} {pair}")]
+
+
+def check_word_places_in_time():
+    """lib/docxremediate.py's readers of the places math-repair.lua writes,
+    where a paragraph's text is written once for its page and number, as
+    ":" and the text, and as nothing on the rows after it; and a Word
+    source's paragraph of eight thousand formulas and of eight thousand
+    signs made in time, which found each place from the paragraph's start,
+    checked each against all chosen, and looked through them at each
+    character (the square). Run in a child with a time limit."""
+    work = tempfile.mkdtemp(prefix="word-places-")
+    math_file, minus_file = os.path.join(work, "math.csv"), os.path.join(work, "minus.csv")
+    with open(math_file, "w", encoding="utf-8", newline="") as fh:
+        fh.write('p,1,":x = 1, x = 1",x = 1,1,x\np,1,,x = 1,2,x\np,2,:B,b,1,y\np,1,,x = 1,2,x\n')
+    with open(minus_file, "w", encoding="utf-8", newline="") as fh:
+        fh.write("p,1,:1 \u2013 2,1,\u2013,\u2212\np,picture,:a.png,1,\u2013,\u2212\n"
+                 "p,picture,,2,\u2013,\u2212\np,picture,:b.png,1,\u2013,\u2212\n")
+    code = textwrap.dedent('''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import docxremediate as d
+        print(sorted(d.math_places(sys.argv[2]).items()))
+        print(sorted(d.minus_places(sys.argv[3]).items()))
+        n = 8000
+        xml = '<w:body><w:p><w:r><w:t xml:space="preserve">%s</w:t></w:r></w:p></w:body>' % (
+            "x = 1, " * n + "end")
+        text = d._normalize(d._units(xml[8:-9])[1])[0]
+        started = time.monotonic()
+        _, made, _ = d.remediate_text_math(xml, [(1, text, "x = 1", k, "x") for k in range(1, n + 1)],
+                                           {"x": "<m:oMath/>"})
+        _, signs, _ = d.remediate_text_minus(xml, [(1, text, k, ",", ";") for k in range(1, n + 1)])
+        print(round(time.monotonic() - started, 1), made["text_equations"], signs["text_minus"])
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib"),
+                               math_file, minus_file], capture_output=True, text=True,
+                              timeout=60, stdin=subprocess.DEVNULL)
+        lines = done.stdout.splitlines()
+    except subprocess.TimeoutExpired:
+        lines = []
+        print("  not done in 60 s")
+    shutil.rmtree(work, ignore_errors=True)
+    lines += [""] * (3 - len(lines))
+    took, _, made = lines[2].partition(" ")
+    return [
+        ("each math place's paragraph from its row or the row before it for its page and number, "
+         "a row given twice once",
+         lambda: lines[0] == repr([("p", [(1, "x = 1, x = 1", "x = 1", 1, "x"),
+                                          (1, "x = 1, x = 1", "x = 1", 2, "x"), (2, "B", "b", 1, "y")])])),
+        ("and each sign's, a picture's path too, each picture its own",
+         lambda: lines[1] == repr([("p", [(1, "1 \u2013 2", 1, "\u2013", "\u2212"),
+                                          ("picture", "a.png", 1, "\u2013", "\u2212"),
+                                          ("picture", "a.png", 2, "\u2013", "\u2212"),
+                                          ("picture", "b.png", 1, "\u2013", "\u2212")])])),
+        ("a paragraph of eight thousand formulas and of eight thousand signs made in time, each made",
+         lambda: lines[2] != "" and float(took) < 10 and made == "8000 8000"),
+    ]
 
 
 def check_styles_in_time():
@@ -22818,6 +22887,8 @@ GROUPS = [
      check_latex_reading_in_time),
     ("a stranger's markup read in time by four patterns tried at each place in a run",
      check_markup_patterns_in_time),
+    ("a Word source's places read and made in time, a paragraph's text once",
+     check_word_places_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

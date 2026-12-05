@@ -60,6 +60,7 @@ against Word's schema.
 Copyright 2026 Robert Szarka
 """
 
+import bisect
 import html
 import os
 import re
@@ -805,18 +806,36 @@ UNMAPPABLE = ("<w:del ", "<w:del>", "<w:ins ", "<w:ins>", "<w:fldChar", "<w:inst
               "<w:fldSimple", "<w:sym ", "<w:txbxContent", "<w:moveFrom", "<w:moveTo")
 
 
+def _paragraph(field, key, last):
+    """A row's paragraph, which math-repair.lua writes once for each page and
+    number, as ":" and its text, and as nothing on the rows after it, so
+    that a paragraph of thousands of places isn't written thousands of
+    times; None where there's none before it."""
+    if field.startswith(":"):
+        last[key] = field[1:]
+    elif field or key not in last:
+        last[key] = field if field else None
+    return last.get(key)
+
+
 def math_places(path):
     """{page: [(number, paragraph, span, occurrence, tex)]} from the rows
     the filter wrote, each once, in order."""
     import csv
-    out, seen = {}, set()
+    out, seen, last = {}, set(), {}
     if not path or not os.path.exists(path):
         return out
     with open(path, encoding="utf-8", newline="") as fh:
         for row in csv.reader(fh):
-            if len(row) != 6 or tuple(row) in seen:
+            if len(row) != 6:
                 continue
-            seen.add(tuple(row))
+            paragraph = _paragraph(row[2], (row[0], row[1]), last)
+            if paragraph is None:
+                continue
+            row = (row[0], row[1], paragraph) + tuple(row[3:])
+            if row in seen:
+                continue
+            seen.add(row)
             page, number, paragraph, span, occurrence, tex = row
             out.setdefault(page, []).append((int(number), paragraph, span,
                                              int(occurrence), tex))
@@ -896,14 +915,19 @@ def _place_in(para, spans, omml, counts):
     for n, unit in enumerate(units):
         begin.append(len(owner))
         owner.extend([n] * len(unit[2]))
-    chosen = []
+    # Each span's places in the text (overlapping, as the occurrence counts
+    # them), found once along it as far as asked, not again from its start
+    # for each place: the square of a stranger's paragraph of formulas.
+    chosen, starts, ends, matches = [], [], [], {}
+
+    def nth(span, occurrence):
+        found = matches.setdefault(span, [])
+        while len(found) < occurrence and (not found or found[-1] >= 0):
+            found.append(norm.find(span, found[-1] + 1 if found else 0))
+        return found[occurrence - 1] if 1 <= occurrence <= len(found) else -1
+
     for span, occurrence, tex in spans:
-        start, found = -1, 0
-        while found < occurrence:
-            start = norm.find(span, start + 1)
-            if start < 0:
-                break
-            found += 1
+        start = nth(span, occurrence) if span else -1
         equation = omml.get(tex)
         if start < 0 or not equation or not span:
             counts["text_equations_left"] += 1
@@ -918,18 +942,28 @@ def _place_in(para, spans, omml, counts):
             partial = begin[n] < first or begin[n] + len(u[2]) > last
             if u[5][2] is None or (partial and u[5][2] is not True):
                 ok = False
-        # Two places over the same text: neither can be trusted.
-        if not ok or any(first < e and s_ < last for s_, e, _ in chosen):
+        # Two places over the same text: neither can be trusted. The chosen
+        # don't overlap, so of those that start before this one ends, the
+        # last ends latest.
+        before = bisect.bisect_left(starts, last) - 1
+        if not ok or (before >= 0 and ends[before] > first):
             counts["text_equations_left"] += 1
             continue
+        at = bisect.bisect_left(starts, first)
+        starts.insert(at, first)
+        ends.insert(at, last)
         chosen.append((first, last, equation))
         counts["text_equations"] += 1
     if not chosen:
         return para
     chosen.sort()
+    cover = [None] * len(owner)
+    for c in chosen:
+        for k in range(c[0], c[1]):
+            cover[k] = c
 
     def in_span(i):
-        return next((c for c in chosen if c[0] <= i < c[1]), None)
+        return cover[i] if 0 <= i < len(cover) else None
 
     touched = sorted({n for f, l, _ in chosen for n in range(owner[f], owner[l - 1] + 1)})
     out, pos = [], 0
@@ -1017,14 +1051,20 @@ def minus_places(path):
     (new); or, where number is "picture", of the description of the
     picture whose path paragraph is."""
     import csv
-    out, seen = {}, set()
+    out, seen, last = {}, set(), {}
     if not path or not os.path.exists(path):
         return out
     with open(path, encoding="utf-8", newline="") as fh:
         for row in csv.reader(fh):
-            if len(row) != 6 or tuple(row) in seen:
+            if len(row) != 6:
                 continue
-            seen.add(tuple(row))
+            paragraph = _paragraph(row[2], (row[0], row[1]), last)
+            if paragraph is None:
+                continue
+            row = (row[0], row[1], paragraph) + tuple(row[3:])
+            if row in seen:
+                continue
+            seen.add(row)
             page, number, paragraph, occurrence, old, new = row
             out.setdefault(page, []).append(
                 (number if number == "picture" else int(number), paragraph,
@@ -1083,6 +1123,7 @@ def _replace_in_run(run, edits):
     inner_start, inner_end = match.span(1)
     inner = match.group(1)
     wanted = {offset: (old, new) for offset, old, new in edits}
+    offsets = sorted(wanted)
     pieces, last, pos, made = [], 0, 0, 0
     for part in RUN_PARTS.finditer(inner):
         if part.group(1) or part.group(4):
@@ -1093,7 +1134,7 @@ def _replace_in_run(run, edits):
         if part.group(2) is None:
             continue
         text = html.unescape(part.group(2))
-        hits = [o for o in wanted if pos <= o < pos + len(text)]
+        hits = offsets[bisect.bisect_left(offsets, pos):bisect.bisect_left(offsets, pos + len(text))]
         if hits:
             chars = list(text)
             for o in hits:
@@ -1120,15 +1161,14 @@ def _signs_in(para, signs, counts):
     for n, unit in enumerate(units):
         begin.append(len(owner))
         owner.extend([n] * len(unit[2]))
-    edits = {}
+    edits, places = {}, {}
+    for i, ch in enumerate(norm):
+        places.setdefault(ch, []).append(i)
     for occurrence, old, new in signs:
-        found, at = 0, -1
-        for i, ch in enumerate(norm):
-            if ch == old:
-                found += 1
-                if found == occurrence:
-                    at = i
-                    break
+        # The occurrence-th old character, from its places listed once,
+        # not counted again from the text's start for each sign.
+        found = places.get(old, [])
+        at = found[occurrence - 1] if 1 <= occurrence <= len(found) else -1
         n = owner[index[at]] if at >= 0 else None
         if n is None or units[n][3] != "run":
             counts["text_minus_left"] += 1

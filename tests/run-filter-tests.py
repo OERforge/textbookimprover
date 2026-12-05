@@ -1310,6 +1310,11 @@ Exponents: 1 \u00d7 10^\u20138^ \u2013 5 \u00d7 10^\u201312^ m.
 """
 
 
+class Rows(list):
+    """Rows, and how many of them a paragraph's text was written whole on."""
+    whole = 0
+
+
 def minus_run(work, name, settings, reader="markdown-smart-implicit_figures", text=MINUS_TEXT):
     """MINUS_TEXT through math-repair.lua alone: each paragraph's text by
     its name, a superscript between carets, the table's cells, the
@@ -1362,13 +1367,21 @@ def minus_run(work, name, settings, reader="markdown-smart-implicit_figures", te
             for value in node:
                 walk(value)
     walk(json.loads(result.stdout)["blocks"])
-    rows, places_rows = [], []
+    rows, places_rows = [], Rows()
     if os.path.exists(report):
         with open(report, encoding="utf-8", newline="") as fh:
             rows = list(csv.reader(fh))
     if os.path.exists(places):
         with open(places, encoding="utf-8", newline="") as fh:
-            places_rows = list(csv.reader(fh))
+            written_rows = list(csv.reader(fh))
+        # Each paragraph is written once, as ":" and its text, and as
+        # nothing on its rows after that (docxremediate._paragraph).
+        last = {}
+        for row in written_rows:
+            if row[2].startswith(":"):
+                last[(row[0], row[1])] = row[2][1:]
+            places_rows.append(row[:2] + [last.get((row[0], row[1]), row[2])] + row[3:])
+        places_rows.whole = sum(1 for row in written_rows if row[2].startswith(":"))
     named = {t.split(":")[0]: t for t in texts if ":" in t}
     return named, texts, alts, rows, places_rows
 
@@ -1439,6 +1452,8 @@ def case_minus_in_text(work):
         ("a paragraph's places are its en dashes, counted, for a Word source's copy",
          lambda: [p[3] for p in places if p[1] == "1"] == [str(n) for n in range(1, 9)]
          and all(p[0] == "on" and p[4:] == ["\u2013", "\u2212"] for p in places)),
+        ("each paragraph's text, and each picture's path, written once, not on every row",
+         lambda: places.whole == len({(p[0], p[1], p[2]) for p in places}) < len(places)),
         ("a picture's description has its places, by the picture's path, for a Word "
          "source's copy",
          lambda: ["on", "picture", "graph.png", "1", "\u2013", "\u2212"] in places),

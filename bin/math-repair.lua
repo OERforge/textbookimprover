@@ -219,13 +219,26 @@ local places_handle
 -- them apart, in the order the Word file has them.
 local paragraph_number = 0
 
+-- A row's paragraph, written once for its page and number, as ":" and its
+-- text, and as nothing on the rows after it (docxremediate's _paragraph
+-- reads it so): a paragraph of thousands of places written whole on each
+-- row was the square of it, on disk and in memory.
+local function paragraph_field(last, number, paragraph)
+  local key = tostring(place_page) .. '\0' .. tostring(number)
+  local field = last[key] == paragraph and '' or (':' .. paragraph)
+  last[key] = paragraph
+  return field
+end
+
+local places_written = {}
 local function place(number, paragraph, span, occurrence, tex)
   if not PLACES or PLACES == '' then return end
   if places_handle == nil then
     places_handle = io.open(PLACES, 'a') or false
   end
   if places_handle then
-    places_handle:write(table.concat({csv(place_page), csv(number), csv(paragraph),
+    places_handle:write(table.concat({csv(place_page), csv(number),
+                                      csv(paragraph_field(places_written, number, paragraph)),
                                       csv(span), csv(occurrence), csv(tex)}, ',')
                         .. '\n')
   end
@@ -249,16 +262,6 @@ end
 
 local function normalize(s)
   return (s:gsub('%s+', ' '):gsub('^ ', ''):gsub(' $', ''))
-end
-
--- How many times needle occurs in haystack, plain, not overlapping.
-local function occurrences(haystack, needle)
-  local n, start = 0, 1
-  while true do
-    local i, j = haystack:find(needle, start, true)
-    if not i then return n end
-    n, start = n + 1, j + 1
-  end
 end
 
 -- ------------------------------------------------------------------------
@@ -816,7 +819,7 @@ end
 
 local function from_text(inlines)
   local atoms = atoms_of(inlines, false)
-  local paragraph, number
+  local paragraph, number, joined, ends, counted
   local function located(first, last, tex)
     if not PLACES or PLACES == '' then return end
     if not paragraph then
@@ -825,15 +828,44 @@ local function from_text(inlines)
       paragraph = normalize(table.concat(parts))
       paragraph_number = paragraph_number + 1
       number = paragraph_number
+      -- The atoms' text joined once, its white space as normalize leaves
+      -- it (each run a space, none at the start), and where each atom's
+      -- ends in it: what normalize gives the text to an atom is that much
+      -- of it, less a space at its end. Joined again from the paragraph's
+      -- start for each expression, it cost the square of a stranger's.
+      local pieces, size, spaced = {}, 0, true
+      ends, counted = {}, {}
+      for k, a in ipairs(atoms) do
+        local piece = a.src:gsub('%s+', ' ')
+        if spaced and piece:sub(1, 1) == ' ' then piece = piece:sub(2) end
+        if piece ~= '' then spaced = piece:sub(-1) == ' ' end
+        pieces[k] = piece
+        size = size + #piece
+        ends[k] = size
+      end
+      joined = table.concat(pieces)
     end
-    local before, span = {}, {}
-    for k = 1, last do
-      local target = k < first and before or span
-      target[#target + 1] = atoms[k].src
-    end
+    local span = {}
+    for k = first, last do span[#span + 1] = atoms[k].src end
     local text = normalize(table.concat(span))
-    local upto = normalize(table.concat(before) .. table.concat(span))
-    place(number, paragraph, text, occurrences(upto, text), tex)
+    local upto = ends[last]
+    if upto > 0 and joined:sub(upto, upto) == ' ' then upto = upto - 1 end
+    -- How many times text occurs, plain and not overlapping, in the
+    -- paragraph's text to here (occurrences), counted on from where it
+    -- last stopped for the same text, the paragraph only ever growing.
+    -- An empty text, found again where it was found, is never counted.
+    local seen = counted[text]
+    if not seen then seen = {n = 0, from = 1, done = text == ''}; counted[text] = seen end
+    while not seen.done do
+      if not seen.at then
+        local i, j = joined:find(text, seen.from, true)
+        if not i then seen.done = true; break end
+        seen.at, seen.to = i, j
+      end
+      if seen.to > upto then break end
+      seen.n, seen.from, seen.at = seen.n + 1, seen.to + 1, nil
+    end
+    place(number, paragraph, text, seen.n, tex)
   end
   -- A single plain letter right before an opening parenthesis names a
   -- function, and one right before a sub- or superscript is its base.
@@ -1428,13 +1460,16 @@ end
 local minus_places_handle
 local minus_paragraph_number = 0
 
+local minus_places_written = {}
 local function minus_place(number, paragraph, occurrence)
   if not MINUS_PLACES or MINUS_PLACES == '' then return end
   if minus_places_handle == nil then
     minus_places_handle = io.open(MINUS_PLACES, 'a') or false
   end
   if minus_places_handle then
-    minus_places_handle:write(table.concat({csv(place_page), csv(number), csv(paragraph),
+    minus_places_handle:write(table.concat({csv(place_page), csv(number),
+                                            csv(paragraph_field(minus_places_written, number,
+                                                                paragraph)),
                                             csv(occurrence), csv('\u{2013}'),
                                             csv('\u{2212}')}, ',') .. '\n')
   end
