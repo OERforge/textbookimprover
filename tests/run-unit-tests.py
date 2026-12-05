@@ -1925,12 +1925,37 @@ def check_audit_tools_bounded():
     ]
 
 
-def _zip_call(node):
-    """Whether node is a call of ZipFile(...)."""
+def _zip_call(node, makers=("ZipFile",)):
+    """Whether node is a call of ZipFile(...), or of a subclass of it
+    named in makers."""
     import ast
     return isinstance(node, ast.Call) and (
-        (isinstance(node.func, ast.Attribute) and node.func.attr == "ZipFile")
-        or (isinstance(node.func, ast.Name) and node.func.id == "ZipFile"))
+        (isinstance(node.func, ast.Attribute) and node.func.attr in makers)
+        or (isinstance(node.func, ast.Name) and node.func.id in makers))
+
+
+def _zip_subclasses(source):
+    """The classes a module's source defines on ZipFile, or on one of
+    those, by name."""
+    import ast
+    found, grew = set(), True
+    classes = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ClassDef)]
+    while grew:
+        grew = False
+        for node in classes:
+            if node.name not in found and any(
+                    _zip_ident(base) in ({"ZipFile"} | found) for base in node.bases):
+                found.add(node.name)
+                grew = True
+    return found
+
+
+# What a member's stream may be handed to in the module that defines it,
+# read by a count each time (bags._write_member, no more than the declared
+# size; sitesource's _Counted, a WARC's bytes counted and held to its
+# budget), besides shutil.copyfileobj, which copies by a fixed count;
+# gzip.GzipFile only as the stream _Counted reads.
+_COUNTED_READERS = {"lib/bags.py": ("_write_member",), "lib/sitesource.py": ("_Counted",)}
 
 
 def _zip_ident(node):
@@ -1967,20 +1992,27 @@ def _bounded_count(node, most=1 << 20):
     return count is not None and 0 <= count <= most
 
 
-def _whole_zip_reads(source):
+def _whole_zip_reads(source, makers=("ZipFile",), counted=()):
     """The calls in a module's source that read a member of a zip with no
-    bound: ZipFile.read(name), and a member's stream read with no count, a
+    bound: ZipFile.read(name); a member's stream read with no count, a
     count that doesn't hold it to what it declares (_bounded_count), by
-    lines, or loaded whole. A zip is any name or attribute the module binds
-    to ZipFile(...), by a with statement or an assignment, or whose
-    infolist, namelist, or getinfo it calls (a zip passed in), read
-    anywhere in the module but inside a with statement that binds that
-    name to something else."""
+    lines, or loaded whole; a member's stream handed to anything else, a
+    parser, a text wrapper, a variable returned, but a counted read,
+    shutil.copyfileobj, and the readers named in counted; and
+    zipfile.Path, whose reads take a member whole. A zip is any name or
+    attribute the module binds to ZipFile(...) or a subclass of it in
+    makers, by a with statement or an assignment, or whose infolist,
+    namelist, or getinfo it calls (a zip passed in), read anywhere in the
+    module but inside a with statement that binds that name to something
+    else. A member's stream is what a zip's open(...) gives for reading,
+    bound by a with statement (in its body), by an assignment (in its
+    function), or used where it's made."""
     import ast
     tree = ast.parse(source)
+    makers = tuple(makers) + tuple(_zip_subclasses(source))
     zips, other = set(), []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and _zip_call(node.value):
+        if isinstance(node, ast.Assign) and _zip_call(node.value, makers):
             zips.update(_zip_ident(t) for t in node.targets)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
                 and node.func.attr in ("infolist", "namelist", "getinfo") \
@@ -1990,7 +2022,7 @@ def _whole_zip_reads(source):
             for item in node.items:
                 if item.optional_vars is None:
                     continue
-                if _zip_call(item.context_expr):
+                if _zip_call(item.context_expr, makers):
                     zips.add(_zip_ident(item.optional_vars))
                 else:
                     other.append((_zip_ident(item.optional_vars), node))
@@ -2039,6 +2071,76 @@ def _whole_zip_reads(source):
                     if call.func.attr in ("load", "loads") and call.args \
                             and _zip_ident(call.args[0]) == stream:
                         found.append(call)
+    parents = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+
+    def member_stream(node):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "open" and _zip_ident(node.func.value) in zips):
+            return False
+        mode = node.args[1] if len(node.args) > 1 else next(
+            (k.value for k in node.keywords if k.arg == "mode"), None)
+        return not (isinstance(mode, ast.Constant) and mode.value == "w")
+
+    def handed(use):
+        """Whether a member's stream, the expression use, goes anywhere
+        but a read (judged by its count above), a closing or a seek, a
+        copy by shutil.copyfileobj, or a reader that counts."""
+        parent = parents.get(id(use))
+        if isinstance(parent, ast.Attribute) and parent.value is use:
+            return parent.attr not in ("read", "read1", "readline", "readlines", "close",
+                                       "seek", "tell", "seekable", "readable", "name")
+        if isinstance(parent, ast.keyword):
+            call, place = parents.get(id(parent)), parent.arg
+        elif isinstance(parent, ast.Call) and any(a is use for a in parent.args):
+            call = parent
+            place = next(i for i, a in enumerate(parent.args) if a is use)
+        else:
+            return True
+        name = _zip_ident(call.func)
+        if (name == "copyfileobj" and place == 0) or name in counted:
+            return False
+        if name == "GzipFile" and place in (0, "fileobj"):
+            outer = parents.get(id(call))
+            return not (isinstance(outer, ast.Call) and any(a is call for a in outer.args)
+                        and _zip_ident(outer.func) in counted)
+        return True
+
+    def flag(use):
+        parent = parents.get(id(use))
+        if isinstance(parent, ast.keyword):
+            parent = parents.get(id(parent))
+        found.append(parent if isinstance(parent, ast.Call) else use)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr == "Path" and _zip_ident(node.func.value) == "zipfile":
+            found.append(node)
+        if not member_stream(node):
+            continue
+        parent = parents.get(id(node))
+        if isinstance(parent, ast.withitem):
+            if parent.optional_vars is None:
+                continue
+            uses = [(_zip_ident(parent.optional_vars), parents[id(parent)].body)]
+        elif isinstance(parent, ast.Assign) and len(parent.targets) == 1 \
+                and isinstance(parent.targets[0], ast.Name):
+            scope = parent
+            while not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                scope = parents[id(scope)]
+            uses = [(parent.targets[0].id, scope.body)]
+        else:
+            if handed(node):
+                flag(node)
+            continue
+        for stream, body in uses:
+            for sub in body:
+                for use in ast.walk(sub):
+                    if isinstance(use, ast.Name) and isinstance(use.ctx, ast.Load) \
+                            and use.id == stream and handed(use):
+                        flag(use)
     return sorted(set(found), key=lambda n: (n.lineno, n.col_offset))
 
 
@@ -2049,10 +2151,14 @@ def check_zip_reads_bounded():
     do (up to 2 GB before anything holds them). Each module in bin/, lib/,
     and util/ is read for a ZipFile's read(name), a member's stream read
     with no count, with one larger than a MiB that isn't its declared size
-    (which costs that much whatever the member declares), by lines, or
-    loaded whole as JSON; and the reading itself finds each in a sample,
-    with a zip passed in, and no file opened otherwise under a zip's
-    name."""
+    (which costs that much whatever the member declares), by lines, loaded
+    whole as JSON, or handed to anything but a counted read, a copy by
+    shutil.copyfileobj, and the readers that count in the modules that
+    define them (_COUNTED_READERS),
+    where a parser or a text wrapper would read it whole; a subclass of
+    ZipFile defined in any of them is a zip too, and zipfile.Path is
+    refused. The reading itself finds each in a sample, with a zip passed
+    in, and no file opened otherwise under a zip's name."""
     import ast
     sample = (
         "import json, zipfile\n"
@@ -2085,23 +2191,61 @@ def check_zip_reads_bounded():
         "                lines = [x for x in fh]\n"
         "        m = z.open(info).read(64 << 20)\n"
         "    names = zf.namelist()\n"
-        "    return zf.read(names[0])\n")
-    flagged = sorted(c.lineno for c in _whole_zip_reads(sample))
-    found = []
+        "    return zf.read(names[0])\n"
+        "def h(path, out, budget):\n"
+        "    with zipfile.ZipFile(path) as z:\n"
+        "        tree = ElementTree.parse(z.open('h.xml'))\n"
+        "        with z.open('i.csv') as fh:\n"
+        "            rows = list(csv.reader(io.TextIOWrapper(fh)))\n"
+        "        with z.open('j.bin') as fh:\n"
+        "            shutil.copyfileobj(fh, out, 1 << 20)\n"
+        "            _write_member(out, 'j', fh, 10)\n"
+        "        with z.open('k.warc.gz') as fh:\n"
+        "            w = _Counted(gzip.GzipFile(fileobj=fh), budget, 'k')\n"
+        "            v = gzip.GzipFile(fileobj=fh).read()\n"
+        "        fh = z.open('l.xml')\n"
+        "        doc = parse(fh)\n"
+        "        fh.close()\n"
+        "        return z.open('m.xml')\n"
+        "class Z(zipfile.ZipFile):\n"
+        "    pass\n"
+        "def k(path):\n"
+        "    with Z(path) as y:\n"
+        "        return y.read('n.xml')\n"
+        "def m(path):\n"
+        "    return zipfile.Path(path, 'o.xml').read_bytes()\n")
+    flagged = sorted(c.lineno for c in _whole_zip_reads(
+        sample, counted=("_write_member", "_Counted")))
+    elsewhere = sorted(c.lineno for c in _whole_zip_reads(sample))
+    sources, makers = {}, {"ZipFile"}
     for folder in ("bin", "lib", "util"):
         for name in sorted(os.listdir(os.path.join(ROOT, folder))):
             if not name.endswith(".py"):
                 continue
             with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
-                source = fh.read()
-            found += [f"{folder}/{name}:{c.lineno}: {ast.get_source_segment(source, c)}"
-                      for c in _whole_zip_reads(source)]
+                sources[f"{folder}/{name}"] = fh.read()
+            makers |= _zip_subclasses(sources[f"{folder}/{name}"])
+    found = [f"{path}:{c.lineno}: {ast.get_source_segment(source, c)}"
+             for path, source in sources.items()
+             for c in _whole_zip_reads(source, tuple(sorted(makers)),
+                                       _COUNTED_READERS.get(path, ()))]
     return [
         ("the reading finds ZipFile.read, a stream read whole, by lines, loaded, or with a "
          "count past a MiB that isn't the declared size, an attribute's zip, and a zip "
          "passed in, and passes over bags.read_member, a read of a small count or of the "
          "declared size, and a file of the same name",
-         lambda: flagged == [4, 6, 8, 9, 19, 23, 26, 27, 28, 29, 31] or fail(repr(flagged))),
+         lambda: [n for n in flagged if n <= 31] == [4, 6, 8, 9, 19, 23, 26, 27, 28, 29, 31]
+         or fail(repr(flagged))),
+        ("and a member's stream handed to a parser or a text wrapper, made and parsed, "
+         "returned, or to a GzipFile read whole; a subclass of ZipFile's reads; and "
+         "zipfile.Path; and passes over a copy by shutil.copyfileobj, a stream given to "
+         "_write_member or _Counted, a GzipFile _Counted reads, and a stream closed",
+         lambda: [n for n in flagged if n > 31] == [34, 36, 42, 44, 46, 51, 53]
+         or fail(repr(flagged))),
+        ("and a stream given to _write_member or _Counted outside the module that "
+         "defines it",
+         lambda: [n for n in elsewhere if n > 31] == [34, 36, 39, 41, 42, 44, 46, 51, 53]
+         or fail(repr(elsewhere))),
         ("no module in bin/, lib/, or util/ reads a zip's member whole, or by a count that "
          "doesn't hold it to what it declares",
          lambda: not found or fail("; ".join(found[:5]) + f" ({len(found)} in all)")),
