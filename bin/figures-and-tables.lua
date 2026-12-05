@@ -40,6 +40,17 @@
 -- A table's body: pandoc.TableBody, which Pandoc 3.10 added, or in 3.9 the
 -- plain table of its four fields that 3.9's documentation gives, which
 -- later releases take too.
+-- Text without the white space at its ends, or at its end, each end
+-- found once: '^%s*(.-)%s*$' and gsub('%s+$', '') try the rest at each
+-- character they take, the square of a stranger's run of spaces.
+local function trim(text)
+  local i = text:find('%S')
+  if not i then return '' end
+  local j = #text
+  while text:find('^%s', j) do j = j - 1 end
+  return text:sub(i, j)
+end
+
 local TableBody = pandoc.TableBody or function(body, head, row_head_columns, attr)
   return { body = body, head = head or {}, row_head_columns = row_head_columns or 0,
            attr = attr or pandoc.Attr() }
@@ -52,7 +63,7 @@ end
 local function label_prefixes(name, fallback)
   local list = {}
   for word in (os.getenv(name) or fallback):gmatch('[^,]+') do
-    word = word:match('^%s*(.-)%s*$')
+    word = trim(word)
     if word ~= '' then list[#list + 1] = word:lower() end
   end
   return list
@@ -219,6 +230,32 @@ local SPACER_LOG = os.getenv('SPACER_LOG')
 -- Convert a CSS-ish length to inches. Returns nil if it cannot be read,
 -- which matters: an image with no width escapes the spacer rule entirely
 -- and is reported rather than silently kept.
+-- A length's number and unit, as
+-- '^%s*([%-%+]?%d*%.?%d+[eE]?[%-%+]?%d*)%s*(%a*)%s*$' reads them, each
+-- part found once from the left. The pattern tries the rest again for
+-- each way to split a run of digits among its three digit parts, the
+-- cube of a stranger's run (2,000 digits in a picture's width, 52
+-- seconds). Only the longest way can succeed: a shorter one leaves a
+-- digit where the rest can't take one.
+local function number_and_unit(text)
+  text = trim(text)
+  local at = text:find('^[%-%+]') and 2 or 1
+  local digits = text:match('^%d*()', at)
+  if text:sub(digits, digits) == '.' and text:find('^%d', digits + 1) then
+    at = text:match('^%d*()', digits + 1)
+  elseif digits > at then
+    at = digits
+  else
+    return nil
+  end
+  if text:find('^[eE]', at) then at = at + 1 end
+  if text:find('^[%-%+]', at) then at = at + 1 end
+  at = text:match('^%d*()', at)
+  local unit = text:match('^(%a*)$', text:match('^%s*()', at))
+  if unit == nil then return nil end
+  return text:sub(1, at - 1), unit
+end
+
 local function to_inches(length)
   if length == nil then return nil end
   -- The number pattern allows a sign and an exponent, because Pandoc
@@ -226,8 +263,7 @@ local function to_inches(length)
   -- as "5.0e-2in". Matching digits and dots alone rejected exactly the
   -- images the spacer rule exists to catch, and the only sign of it was
   -- an advisory line about widths that could not be read.
-  local number, unit = tostring(length)
-    :match('^%s*([%-%+]?%d*%.?%d+[eE]?[%-%+]?%d*)%s*(%a*)%s*$')
+  local number, unit = number_and_unit(tostring(length))
   if number == nil then return nil end
   number = tonumber(number)
   if number == nil then return nil end
@@ -629,7 +665,7 @@ end
 local function is_bare_label(label)
   local prefix = opens_with(label, TABLE_PREFIXES)
   if prefix == nil then return false end
-  local rest = label:sub(#prefix + 1):match('^%s*(.-)%s*$')
+  local rest = trim(label:sub(#prefix + 1))
   if rest == nil or rest == '' then return false end
   if rest:find('%s') then return false end
   return rest:find('%d') ~= nil
@@ -826,7 +862,7 @@ local CAPTIONS_APPLIED_FILE = os.getenv('CAPTIONS_APPLIED')
 local BARE_SCHEMES = { http = true, https = true, ftp = true }
 local bare_rows = nil
 
-local function bare_trim(s) return (s:gsub('^%s+', ''):gsub('%s+$', '')) end
+local function bare_trim(s) return trim(s) end
 
 local function load_bare_links()
   if bare_rows then return bare_rows end
@@ -1251,7 +1287,7 @@ function Image(img)
     -- Decided, so not judged again, but still alt text another image's
     -- may be the same as.
     if not DECORATIVE_MARKERS[replacement:lower()] then
-      local alt = pandoc.utils.stringify(img.caption):gsub('^%s+', ''):gsub('%s+$', '')
+      local alt = trim(pandoc.utils.stringify(img.caption))
       if alt ~= '' then
         append_row(ALT_SEEN_FILE, { qualify_media(img.src), source_stem(), alt, img.src,
                                     'decided' })
@@ -1268,7 +1304,7 @@ function Image(img)
   -- measured and what is emitted are the same string; trimming only the
   -- copy used for measuring left the attribute still carrying the space.
   local raw = pandoc.utils.stringify(img.caption)
-  local alt = (raw:gsub('^%s+', ''):gsub('%s+$', ''))
+  local alt = trim(raw)
   if alt ~= raw then
     img.caption = pandoc.Inlines({ pandoc.Str(alt) })
   end
@@ -1354,7 +1390,7 @@ local function looks_like_sentence(text, prefixes)
   local prefix = opens_with(text, prefixes)
   if prefix == nil then return true end
 
-  local rest = text:sub(#prefix + 1):match('^%s*(.-)%s*$') or ''
+  local rest = trim(text:sub(#prefix + 1))
   -- Drop the number, however the source mangled it ("2.1", "48. 1").
   local tail = rest:gsub('^[%d%.%s]+', '')
   tail = tail:gsub('^[:%-]%s*', '')
@@ -2238,7 +2274,7 @@ local function part_caption_list(value)
   local out = {}
   if value == nil or value == '' then return out end
   for part in (value .. '|'):gmatch('([^|]*)|') do
-    out[#out + 1] = part:gsub('^%s+', ''):gsub('%s+$', '')
+    out[#out + 1] = trim(part)
   end
   return out
 end

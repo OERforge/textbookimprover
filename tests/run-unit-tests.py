@@ -14618,6 +14618,162 @@ def check_page_styles():
     ]
 
 
+def check_pages_in_time():
+    """A stranger's page read in about its length where the import drops,
+    replaces, and finds elements: thousands of siblings dropped
+    (htmlparse.drop_all, and drop under lxml), thousands of MathJax
+    formulas in one paragraph and formulas nested thousands deep
+    (lib/mathjax.py), thousands of CKEditor marks (lib/libretexts.py),
+    and an EdTech Books chapter or a JSON page holding thousands of
+    openings never closed (lib/sitesource.py). Each timed alone, and what
+    it gives checked; each took the square of its size, or more."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import htmlparse as hp
+    import libretexts
+    import mathjax
+    import sitesource
+    results = {}
+
+    def tree(backend, body):
+        hp.require(backend)
+        root = hp.parse("<html><body><main>" + body + "</main></body></html>")
+        content = hp.select(root, "main")[0]
+        return content, hp.parents(content)
+
+    def drops(backend):
+        content, parent_of = tree(backend, "<p>a" + "<script>x</script>t" * 40000
+                                  + "<b>kept</b>u<script>y</script>v</p>")
+        gone = [e for e in content.iter() if hp.local(e.tag) == "script"]
+        if timed(lambda: hp.drop_all(gone + gone[:3], parent_of) or True, 5) is None:
+            return False
+        p = next(e for e in content.iter() if hp.local(e.tag) == "p")
+        return (len(p) == 1 and p.text == "a" + "t" * 40000
+                and p[0].tail == "uv" and p[0].text == "kept")
+
+    def one_by_one():
+        content, parent_of = tree("lxml", "<p>" + "<script>x</script>t" * 20000 + "</p>")
+        gone = [e for e in content.iter() if hp.local(e.tag) == "script"]
+        started = time.monotonic()
+        for element in gone:
+            hp.drop(element, parent_of)
+        took = time.monotonic() - started
+        p = next(e for e in content.iter() if hp.local(e.tag) == "p")
+        if took >= 5:
+            print(f"  took {took:.1f} s")
+        return took < 5 and len(p) == 0 and p.text == "t" * 20000
+
+    def formulas():
+        page = ("<html><body><p>" + '<span class="MathJax">x</span>'
+                '<script type="math/tex">x</script>t' * 20000 + "</p></body></html>")
+        done = timed(lambda: mathjax.rebuilt(page), 10)
+        return done is not None and done[1]["tex-follows"] == 20000 \
+            and done[0].count("MathJax") == 0 and done[0].count("</script>t") == 20000
+
+    class Counted:
+        def __init__(self):
+            self.counts = {}
+
+        def count(self, key):
+            self.counts[key] = self.counts.get(key, 0) + 1
+
+    def marks():
+        mark = '<span contenteditable="false"><span style="x:magicline">\u21b5</span></span>'
+        content, parent_of = tree("lxml", "<p>" + (mark + "t") * 20000 + "</p>"
+                                  + '<p><span><span>' + mark + "</span> </span></p>"
+                                  + '<p><span>' + mark + "kept</span></p>")
+        counted = Counted()
+        if timed(lambda: libretexts.Book.editor_marks(counted, content, parent_of) or True,
+                 10) is None:
+            return False
+        out = hp.serialize(content)
+        return (counted.counts == {"editor-marks": 20002} and "magicline" not in out
+                and out.count("<p>") == 2 and "t" * 20000 in out
+                and "<span>kept</span>" in out)
+
+    def edtech():
+        # Openings never closed, each of which the patterns read to the end;
+        # then one of each, closed, read as before.
+        text = ('<div data-template="youtube" data-youtube-id="abc"></div>'
+                '<h6>Story</h6>' + "<h6>" * 40000
+                + '<div data-template="youtube">' * 40000)
+        out = timed(lambda: sitesource._edtech_markup(text), 5)
+        return out is not None and out.count("youtube.com/embed/abc") == 1 \
+            and out.count('<p class="label">Story</p>') == 1 \
+            and out.count("<h6>") == 40000
+
+    def json_page():
+        # A heading holding thousands of '<' with no '>', each of which the
+        # tag-stripping pattern read to the end; and openings never closed.
+        heading = json.dumps({"template": "<div><h2><b>A</b> title" + " <a" * 40000
+                              + "</h2></div>"})
+        unclosed = json.dumps({"template": "<div>" + "<h2>" * 80000 + "</div>"})
+        first = timed(lambda: sitesource._html_in_json(heading), 5)
+        second = timed(lambda: sitesource._html_in_json(unclosed), 5)
+        return first is not None and second is not None \
+            and "<title>A title" in first and "<title></title>" in second
+
+    return [
+        ("forty thousand siblings dropped at once in time, each one's text joined to the text "
+         "before it, an element given twice no trouble (html5lib)", lambda: drops("html5lib")),
+        ("the same with lxml", lambda: drops("lxml")),
+        ("twenty thousand siblings dropped one by one with lxml in time", one_by_one),
+        ("twenty thousand MathJax formulas in one paragraph, each with its TeX after it, read "
+         "in time", formulas),
+        ("twenty thousand CKEditor marks dropped in time, and the spans and paragraphs they "
+         "leave empty, but not one holding text", marks),
+        ("an EdTech Books chapter holding eighty thousand video placeholders and labels never "
+         "closed read in time", edtech),
+        ("a page delivered as JSON holding eighty thousand openings never closed read in time, "
+         "its title from its heading", json_page),
+    ]
+
+
+def check_filters_in_time():
+    """No filter trims a stranger's text with a pattern that tries the rest
+    at each character it takes ('^%s*(.-)%s*$', gsub('%s+$', ''), and their
+    kin, which cost the square of a run of spaces): each trims from its
+    ends. And a picture's width of thousands of digits, which
+    figures-and-tables.lua read in the cube of their number, read in
+    time."""
+    slow = re.compile(r"""\(\.-\)%s\*\$'|%s\+\$'|%s\*;%s\*\$'|%s\*\\\\%s\+\$'""")
+    found = []
+    for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
+        if not name.endswith(".lua"):
+            continue
+        with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
+            for number, line in enumerate(fh, 1):
+                if slow.search(line) and not line.lstrip().startswith("--"):
+                    found.append(f"{name}:{number}")
+    if found:
+        print("  " + ", ".join(found[:10]))
+    if not shutil.which("pandoc"):
+        return [("no filter trims a stranger's text in the square of a run of spaces",
+                 lambda: not found)]
+    work = tempfile.mkdtemp(prefix="filters-time-")
+    page = os.path.join(work, "wide.html")
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write('<html><head><title>T</title></head><body><p>Words.</p><p><img src="a.png" '
+                 'alt="A picture." width="' + "1" * 3000 + 'x!"></p></body></html>')
+    started = time.monotonic()
+    try:
+        done = subprocess.run(["pandoc", "-f", "html", "-L",
+                               os.path.join(ROOT, "bin", "figures-and-tables.lua"),
+                               page, "-t", "html"], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=120)
+        took, out = time.monotonic() - started, done.stdout
+    except subprocess.TimeoutExpired:
+        took, out = 120, ""
+    shutil.rmtree(work, ignore_errors=True)
+    if took >= 10:
+        print(f"  the width: {took:.1f} s")
+    return [
+        ("no filter trims a stranger's text in the square of a run of spaces",
+         lambda: not found),
+        ("a picture's width of three thousand digits read in time, the picture kept",
+         lambda: took < 10 and 'alt="A picture."' in out),
+    ]
+
+
 def check_styles_in_time():
     """A stranger's styles read by own-colors.lua and html-source.lua in
     time: a run of spaces inside a style, or a page full of an opening
@@ -22472,6 +22628,10 @@ GROUPS = [
     ("a book's embedded player, kept under both options and listed", check_embedded_players),
     ("a frame's allow beyond a player's, a referrer policy that sends the whole address, and a "
      "ping found and held or taken off", check_frame_grants),
+    ("a stranger's page read in time where the import drops, replaces, and finds elements",
+     check_pages_in_time),
+    ("a stranger's text trimmed and a width read by the filters in time",
+     check_filters_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

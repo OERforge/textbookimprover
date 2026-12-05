@@ -37,6 +37,35 @@
 -- (fidelity.csv): convert.py names a file per page in FIDELITY_FOUND, and
 -- each note on the terminal below is a row there too, its kind and a
 -- detail, separated by a tab.
+-- Text without the white space at its ends, or at its end, each end
+-- found once: '^%s*(.-)%s*$' and gsub('%s+$', '') try the rest at each
+-- character they take, the square of a stranger's run of spaces.
+local function trim(text)
+  local i = text:find('%S')
+  if not i then return '' end
+  local j = #text
+  while text:find('^%s', j) do j = j - 1 end
+  return text:sub(i, j)
+end
+
+local function trim_end(text)
+  local j = #text
+  while j > 0 and text:find('^%s', j) do j = j - 1 end
+  return text:sub(1, j)
+end
+
+-- Text without a backslash and the white space around it at its end, as
+-- gsub('%s*\\%s+$', '') takes one (white space after it, at least one),
+-- found from the end.
+local function without_break(text)
+  local k = #text
+  while k > 0 and text:find('^%s', k) do k = k - 1 end
+  if k == #text or k == 0 or text:sub(k, k) ~= '\\' then return text end
+  k = k - 1
+  while k > 0 and text:find('^%s', k) do k = k - 1 end
+  return text:sub(1, k)
+end
+
 local FIDELITY_FILE = os.getenv('FIDELITY_FOUND')
 -- The first n characters of text, not bytes: a count of bytes can end
 -- inside a character, and a row holding half of one isn't UTF-8, which
@@ -72,8 +101,8 @@ local ADOC = FORMAT:match('asciidoc') ~= nil
 -- block (a quotation), and the writer puts a blank line between any two
 -- blocks, so the content is written here and the delimiters put around it.
 local function open_block(role, blocks)
-  local text = pandoc.write(pandoc.Pandoc(blocks), 'asciidoc',
-                            { wrap_text = 'none' }):gsub('%s+$', '')
+  local text = trim_end(pandoc.write(pandoc.Pandoc(blocks), 'asciidoc',
+                            { wrap_text = 'none' }))
   return pandoc.RawBlock('asciidoc', '[.' .. role .. ']\n--\n' .. text .. '\n--\n\n')
 end
 
@@ -708,7 +737,7 @@ function Inlines(inlines)
       -- writer's own escaping, and its colons separated in that text.
       local written = pandoc.write(pandoc.Pandoc({ pandoc.Plain({ el }) }),
                                    'asciidoc', { wrap_text = 'none' })
-      written = written:gsub('%s+$', '')
+      written = trim_end(written)
       repeat
         local n
         written, n = written:gsub('::', ':{empty}:')
@@ -753,8 +782,8 @@ end
 -- "--"); AsciiDoc's own way is a longer delimiter, which it reads.
 function BlockQuote(quote)
   if not ADOC then return nil end
-  local text = pandoc.write(pandoc.Pandoc(quote.content), 'asciidoc',
-                            { wrap_text = 'none' }):gsub('%s+$', '')
+  local text = trim_end(pandoc.write(pandoc.Pandoc(quote.content), 'asciidoc',
+                            { wrap_text = 'none' }))
   local longest = 2
   for line in (text .. '\n'):gmatch('([^\n]*)\n') do
     if line:match('^_+$') then longest = math.max(longest, #line) end
@@ -995,8 +1024,8 @@ function Link(link)
   -- is written in full.
   if not ADOC and link.title ~= ''
       and pandoc.utils.stringify(link.content) == link.target then
-    local text = pandoc.write(pandoc.Pandoc({ pandoc.Plain(link.content) }),
-                              'markdown', { wrap_text = 'none' }):gsub('%s+$', '')
+    local text = trim_end(pandoc.write(pandoc.Pandoc({ pandoc.Plain(link.content) }),
+                              'markdown', { wrap_text = 'none' }))
     local title = link.title:gsub('\\', '\\\\'):gsub('"', '\\"')
     return pandoc.RawInline('markdown',
       '[' .. text .. '](' .. link.target .. ' "' .. title .. '")')
@@ -1090,8 +1119,8 @@ local function figure_table(fig)
   -- The writer gives a table no id: a block anchor on the line before it
   -- does, which the reader puts on the table.
   found.identifier = ''
-  local text = pandoc.write(pandoc.Pandoc({ found }), 'asciidoc',
-                            { wrap_text = 'none' }):gsub('%s+$', '')
+  local text = trim_end(pandoc.write(pandoc.Pandoc({ found }), 'asciidoc',
+                            { wrap_text = 'none' }))
   return pandoc.RawBlock('asciidoc', '[[' .. id .. ']]\n' .. text .. '\n\n')
 end
 
@@ -1120,8 +1149,8 @@ function Figure(fig)
   words = words:walk({ LineBreak = function() return pandoc.Space() end,
                        SoftBreak = function() return pandoc.Space() end })
   if #words > 0 then
-    local text = pandoc.write(pandoc.Pandoc({ pandoc.Plain(words) }), 'asciidoc',
-                              { wrap_text = 'none' }):gsub('%s+$', ''):gsub('\n', ' ')
+    local text = trim_end(pandoc.write(pandoc.Pandoc({ pandoc.Plain(words) }), 'asciidoc',
+                              { wrap_text = 'none' })):gsub('\n', ' ')
     if text ~= '' then lines[#lines + 1] = '.' .. text end
   end
   lines[#lines + 1] = 'image::' .. body[1].content[1].text:sub(7)
@@ -1174,7 +1203,7 @@ end
 function inline_tex(text)
   -- Word's thin space at the end, "\\ ", goes as it does for Markdown;
   -- a backslash left last would escape the macro's closing bracket.
-  text = text:gsub('%s*\\%s+$', ''):gsub('^%s+', ''):gsub('%s+$', '')
+  text = trim(without_break(text))
   -- A line break in the formula's TeX, as a LaTeX source has wherever a
   -- formula ran over a line, would end the macro: the reader takes
   -- latexmath:[...] on one line only, and drops the formula.
@@ -1214,7 +1243,7 @@ function Math(m)
   -- Word's equation export ends some equations with a thin space, "\\ ".
   -- Markdown's closing $ may not follow a space, so "$...\\ $" would not
   -- be math at all on the next read. The thin space goes.
-  local text = empty_rows(m.text):gsub('%s*\\%s+$', ''):gsub('%s+$', '')
+  local text = trim_end(without_break(empty_rows(m.text)))
   if text ~= m.text then
     return pandoc.Math(m.mathtype, text)
   end

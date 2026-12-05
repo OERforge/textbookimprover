@@ -292,8 +292,7 @@ def main():
                        if hp.local(e.tag) in ("style", "link", "noscript")
                        or (hp.local(e.tag) == "script" and not
                            sitesource.MATH_SCRIPT.search(e.get("type") or ""))]
-            for element in doomed:
-                hp.drop(element, parent_of)
+            hp.drop_all(doomed, parent_of)
             # The profile's chapter heading is the page's title.
             if profile.get("title"):
                 for heading in hp.select(content, profile["title"])[:1]:

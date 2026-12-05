@@ -103,6 +103,15 @@
 -- You should have received a copy of the GNU General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+-- Text without the white space at its ends, or at its end, each end
+-- found once: '^%s*(.-)%s*$' and gsub('%s+$', '') try the rest at each
+-- character they take, the square of a stranger's run of spaces.
+local function trim_end(text)
+  local j = #text
+  while j > 0 and text:find('^%s', j) do j = j - 1 end
+  return text:sub(1, j)
+end
+
 local stringify = pandoc.utils.stringify
 -- A figure's caption with each formula as its text, as target-blocks.lua,
 -- which runs before this filter, makes a picture's description, its alt
@@ -1011,8 +1020,8 @@ end
 -- fraction's, it writes as TeX between dollar signs, and that one is left
 -- to the writer.
 local function notes_math(math)
-  local text = pandoc.write(pandoc.Pandoc({ pandoc.Plain({ math }) }), 'plain',
-                            { wrap_text = 'none' }):gsub('%s+$', '')
+  local text = trim_end(pandoc.write(pandoc.Pandoc({ pandoc.Plain({ math }) }), 'plain',
+                            { wrap_text = 'none' }))
   if text == '' or text:find('$', 1, true) then
     -- The plain writer warned that it couldn't; the formula's TeX is
     -- recorded, so the run says so once, as this, and not as a warning

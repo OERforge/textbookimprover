@@ -534,27 +534,41 @@ class Book:
         icon on the site's server and its text "↵", which every target
         showed, and which the EPUB fetched from the web (epubcheck's
         RSC-006). Each goes, and the paragraph and spans it leaves empty."""
-        marks = [e for e in content.iter() if isinstance(e.tag, str)
-                 and e.get("contenteditable") == "false"
-                 and any("magicline" in (d.get("style") or "") for d in e.iter()
-                         if isinstance(d.tag, str))]
-
-        def inside_another(element):
-            up = parent_of.get(element)
-            while up is not None:
-                if any(m is up for m in marks):
-                    return True
-                up = parent_of.get(up)
-            return False
-        for mark in [m for m in marks if not inside_another(m)]:
-            above = parent_of.get(mark)
-            hp.drop(mark, parent_of)
+        # Each worked out in one pass, so a stranger's thousands of marks,
+        # or marks nested thousands deep, cost no more than their number:
+        # which hold the magic line (from the leaves up), which are inside
+        # another (from the top down), and which spans and paragraphs are
+        # left empty, all dropped at once. A span or paragraph is left empty
+        # once its last child goes and its text and those children's tails,
+        # which drop() would have joined to it, are blank.
+        order = [e for e in content.iter() if isinstance(e.tag, str)]
+        magic = {}
+        for e in reversed(order):
+            magic[e] = "magicline" in (e.get("style") or "") or \
+                any(magic.get(c, False) for c in e)
+        marks = {e for e in order if e.get("contenteditable") == "false" and magic[e]}
+        inside = {}
+        for e in order:
+            up = parent_of.get(e)
+            inside[e] = up is not None and (up in marks or inside.get(up, False))
+        gone, left, blank = [], {}, {}
+        for mark in [e for e in order if e in marks and not inside[e]]:
+            gone.append(mark)
             self.count("editor-marks")
-            while above is not None and hp.local(above.tag) in ("span", "p") \
-                    and len(above) == 0 and not (above.text or "").strip():
-                next_up = parent_of.get(above)
-                hp.drop(above, parent_of)
-                above = next_up
+            child, above = mark, parent_of.get(mark)
+            while above is not None:
+                if above not in left:
+                    left[above] = len(above)
+                    blank[above] = not (above.text or "").strip()
+                left[above] -= 1
+                if (child.tail or "").strip():
+                    blank[above] = False
+                if not (hp.local(above.tag) in ("span", "p") and left[above] == 0
+                        and blank[above]):
+                    break
+                gone.append(above)
+                child, above = above, parent_of.get(above)
+        hp.drop_all(gone, parent_of)
 
     def page_index(self, content, front):
         """\\PageIndex{n} as the page's number and n: a formula that is

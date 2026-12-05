@@ -984,6 +984,97 @@ def _edtech_record(url, body):
     return kind, url, entity
 
 
+class _Found:
+    """What video() reads of a match: the opening tag, and the whole."""
+    def __init__(self, tag):
+        self.tag = tag
+
+    def group(self, n):
+        return self.tag if n == 1 else None
+
+
+_WORD = re.compile(r"\w")
+
+
+def _each_element(text, opening, holding, closing, made):
+    """Each element whose opening tag begins `opening` (a whole name), holds
+    `holding`, and is closed by the first `closing` after it, replaced by
+    made(opening tag, what's inside), as re.sub with
+    `opening\\b[^>]*holding[^>]*>(.*?)closing` would, but in one pass: that
+    pattern scans to a stranger's page's end from every opening it meets
+    where no '>' or no closing follows, the square of the page's length.
+    The next '>', the next `holding`, and the next `closing` are each
+    found once and kept until passed."""
+    out, at, start = [], 0, 0
+    gt = hold = close = -2
+    while True:
+        i = text.find(opening, start)
+        if i == -1:
+            break
+        after = i + len(opening)
+        start = i + 1
+        if after < len(text) and _WORD.match(text, after):
+            continue                            # <divx, <h66: another name
+        if gt < after:
+            gt = text.find(">", after)
+        if gt == -1:
+            break                               # no tag closes here or after
+        if holding:
+            if hold < after:
+                hold = text.find(holding, after)
+            if hold == -1:
+                break
+            if hold >= gt:
+                continue                        # not in this tag
+        if close <= gt:
+            close = text.find(closing, gt + 1)
+        if close == -1:
+            break                               # nothing closes here or after
+        out.append(text[at:i])
+        new = made(text[i:gt + 1], text[gt + 1:close])
+        out.append(text[i:close + len(closing)] if new is None else new)
+        at = start = close + len(closing)
+    out.append(text[at:])
+    return "".join(out)
+
+
+def _without_tags(text):
+    """Each <...> a space, as re.sub(r"<[^>]+>", " ", text), in one pass:
+    that pattern scans to the end from every '<' with no '>' after it."""
+    out, at, gt = [], 0, -2
+    while True:
+        lt = text.find("<", at)
+        if lt == -1 or lt + 1 >= len(text):
+            break
+        if text[lt + 1] == ">":                 # <> isn't one
+            out.append(text[at:lt + 1])
+            at = lt + 1
+            continue
+        if gt <= lt:
+            gt = text.find(">", lt + 1)
+        if gt == -1:
+            break
+        out.append(text[at:lt] + " ")
+        at = gt + 1
+    out.append(text[at:])
+    return "".join(out)
+
+
+def _first_heading(value):
+    """What's inside the first h1, h2, or h3, as
+    re.search(r"<h[1-3][^>]*>(.*?)</h[1-3]>", value, re.S) finds it, in one
+    pass; None where there's none. Only the first opening can match: a
+    later one has no '>' or no closing after it if the first hasn't."""
+    m = re.search(r"<h[1-3]", value)
+    if not m:
+        return None
+    gt = value.find(">", m.end())
+    if gt == -1:
+        return None
+    close = re.compile(r"</h[1-3]>").search(value, gt + 1)
+    return value[gt + 1:close.start()] if close else None
+
+
 def _edtech_markup(text):
     """A chapter's HTML as the site shows it, not as it's stored.
 
@@ -999,10 +1090,10 @@ def _edtech_markup(text):
             return match.group(0)
         return ('<iframe src="https://www.youtube.com/embed/%s" '
                 'title="YouTube video" allowfullscreen></iframe>' % found.group(1))
-    text = re.sub(r'(<div\b[^>]*data-template="youtube"[^>]*>)(.*?)</div>',
-                  video, text, flags=re.S)
-    text = re.sub(r"<h6\b[^>]*>(.*?)</h6>", r'<p class="label">\1</p>', text,
-                  flags=re.S)
+    text = _each_element(text, "<div", 'data-template="youtube"', "</div>",
+                         lambda tag, inner: video(_Found(tag)))
+    text = _each_element(text, "<h6", "", "</h6>",
+                         lambda tag, inner: '<p class="label">' + inner + "</p>")
     levels = [int(n) for n in re.findall(r"<h([1-5])\b", text)]
     if levels and min(levels) > 2:
         shift = min(levels) - 2
@@ -1146,9 +1237,9 @@ def _html_in_json(body):
     for key in ("template", "html", "content"):
         value = data.get(key)
         if isinstance(value, str) and value.lstrip().startswith("<"):
-            m = re.search(r"<h[1-3][^>]*>(.*?)</h[1-3]>", value, re.S)
-            title = " ".join(re.sub(r"<[^>]+>", " ", m.group(1)).split()) \
-                if m else ""
+            heading = _first_heading(value)
+            title = " ".join(_without_tags(heading).split()) \
+                if heading is not None else ""
             return ("<!DOCTYPE html><html><head><title>" + title +
                     "</title></head><body>" + value + "</body></html>")
     return None

@@ -116,14 +116,65 @@ def drop(element, parent_of):
     if parent is None:
         return
     tail = element.tail
-    index = list(parent).index(element)
     if tail:
-        if index > 0:
-            before = parent[index - 1]
+        if hasattr(element, "getprevious"):         # lxml: no list of siblings
+            before = element.getprevious()
+        else:
+            index = list(parent).index(element)
+            before = parent[index - 1] if index > 0 else None
+        if before is not None:
             before.tail = (before.tail or "") + tail
         else:
             parent.text = (parent.text or "") + tail
     parent.remove(element)
+
+
+def drop_all(elements, parent_of):
+    """Remove each element, keeping the text that followed it, as drop()
+    does one by one, but each parent's children laid out again once:
+    dropping a stranger's thousands of siblings one by one costs the
+    square of their number. An element given twice, or inside another
+    that goes, is no trouble."""
+    changes = {}
+    for element in elements:
+        parent = parent_of.get(element)
+        if parent is not None:
+            changes.setdefault(parent, {})[element] = None
+    for parent, changed in changes.items():
+        lay_out(parent, changed)
+
+
+def lay_out(parent, changed):
+    """A parent's children laid out again once, as drop() and replacing
+    each in its place one by one would leave them: changed maps a child
+    to what takes its place, or to None where it goes and the text after
+    it joins the text before. A replacement takes the old child's tail."""
+    children = list(parent)
+    if not any(child in changed for child in children):
+        return
+    kept, texts, pieces = [], [], [parent.text or ""]
+    for child in children:
+        if child in changed:
+            new = changed[child]
+            if new is None:
+                if child.tail:
+                    pieces.append(child.tail)
+                continue
+            new.tail = child.tail
+            child = new
+        texts.append(pieces)
+        kept.append(child)
+        pieces = [child.tail or ""]
+    texts.append(pieces)
+    del parent[:]                           # in lxml each child's tail goes with it
+    joined = "".join(texts[0])
+    if joined:                              # else as it was, None or ""
+        parent.text = joined
+    for child, pieces in zip(kept, texts[1:]):
+        parent.append(child)
+        joined = "".join(pieces)
+        if joined:
+            child.tail = joined
 
 
 def text_of(element):
