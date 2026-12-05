@@ -71,16 +71,18 @@ local function tag_attributes(text)
   local after = text:match('^%s*<%s*[%w:-]+()')
   local body = after and text:sub(after):match('^(.-)/?>%s*$') or ''
   local pairs_ = {}
-  local rest = body
+  -- Read from a place in the body, not a copy of the rest of it for each
+  -- attribute, which cost the square of a stranger's tag of thousands.
+  local at = 1
   while true do
-    local name, after = rest:match('^%s*([%w:_.-]+)()')
+    local name, after = body:match('^%s*([%w:_.-]+)()', at)
     if name == nil then break end
-    rest = rest:sub(after)
+    at = after
     local value
-    local quoted, after2 = rest:match('^%s*=%s*"([^"]*)"()')
-    if quoted == nil then quoted, after2 = rest:match("^%s*=%s*'([^']*)'()") end
-    if quoted == nil then quoted, after2 = rest:match('^%s*=%s*([^%s>]+)()') end
-    if quoted then value, rest = unescape(quoted), rest:sub(after2)
+    local quoted, after2 = body:match('^%s*=%s*"([^"]*)"()', at)
+    if quoted == nil then quoted, after2 = body:match("^%s*=%s*'([^']*)'()", at) end
+    if quoted == nil then quoted, after2 = body:match('^%s*=%s*([^%s>]+)()', at) end
+    if quoted then value, at = unescape(quoted), after2
     else value = name end
     pairs_[#pairs_ + 1] = { name:lower(), value }
   end

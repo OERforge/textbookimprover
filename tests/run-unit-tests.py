@@ -14626,19 +14626,38 @@ def check_pages_in_time():
     (lib/mathjax.py), thousands of CKEditor marks (lib/libretexts.py),
     and an EdTech Books chapter or a JSON page holding thousands of
     openings never closed (lib/sitesource.py). Each timed alone, and what
-    it gives checked; each took the square of its size, or more."""
+    it gives checked; each took the square of its size, or more. A check
+    that names a parser runs with it and puts back the module's own choice
+    after, so the groups after this one read pages as they would; one
+    whose parser isn't installed is passed over."""
     sys.path.insert(0, os.path.join(ROOT, "lib"))
     import htmlparse as hp
     import libretexts
     import mathjax
     import sitesource
-    results = {}
+    hp_backend = hp.BACKEND
 
     def tree(backend, body):
         hp.require(backend)
         root = hp.parse("<html><body><main>" + body + "</main></body></html>")
         content = hp.select(root, "main")[0]
         return content, hp.parents(content)
+
+    def on(backend, work):
+        """work() with the parser forced by tree(), the module's own choice
+        and its one warning put back after, and the warning that forcing
+        lxml gives (that html5lib isn't installed) not shown."""
+        if not importlib.util.find_spec(backend):
+            return lambda: print(f"  skip  {backend} not installed") or True
+        def run():
+            kept = hp.BACKEND, hp._WARNED
+            saved, sys.stderr = sys.stderr, io.StringIO()
+            try:
+                return work()
+            finally:
+                sys.stderr = saved
+                hp.BACKEND, hp._WARNED = kept
+        return run
 
     def drops(backend):
         content, parent_of = tree(backend, "<p>a" + "<script>x</script>t" * 40000
@@ -14714,13 +14733,17 @@ def check_pages_in_time():
 
     return [
         ("forty thousand siblings dropped at once in time, each one's text joined to the text "
-         "before it, an element given twice no trouble (html5lib)", lambda: drops("html5lib")),
-        ("the same with lxml", lambda: drops("lxml")),
-        ("twenty thousand siblings dropped one by one with lxml in time", one_by_one),
+         "before it, an element given twice no trouble (html5lib)",
+         on("html5lib", lambda: drops("html5lib"))),
+        ("the same with lxml", on("lxml", lambda: drops("lxml"))),
+        ("twenty thousand siblings dropped one by one with lxml in time", on("lxml", one_by_one)),
         ("twenty thousand MathJax formulas in one paragraph, each with its TeX after it, read "
          "in time", formulas),
         ("twenty thousand CKEditor marks dropped in time, and the spans and paragraphs they "
-         "leave empty, but not one holding text", marks),
+         "leave empty, but not one holding text", on("lxml", marks)),
+        ("and the parser the module chose is its own again after them",
+         lambda: on("lxml", lambda: bool(tree("lxml", "<p>x</p>")))()
+         and hp.BACKEND == hp_backend),
         ("an EdTech Books chapter holding eighty thousand video placeholders and labels never "
          "closed read in time", edtech),
         ("a page delivered as JSON holding eighty thousand openings never closed read in time, "
@@ -14733,8 +14756,12 @@ def check_filters_in_time():
     at each character it takes ('^%s*(.-)%s*$', gsub('%s+$', ''), and their
     kin, which cost the square of a run of spaces): each trims from its
     ends. And a picture's width of thousands of digits, which
-    figures-and-tables.lua read in the cube of their number, read in
-    time."""
+    figures-and-tables.lua read in the cube of their number, read in time.
+    And three that were read in the square of their length, read in time:
+    a frame's tag of a hundred and sixty thousand attributes (html-raw.lua),
+    a word of four hundred thousand characters for an AsciiDoc target
+    (markdown-source.lua), and a sidecar line of sixty thousand byte-order
+    marks (the CSV readers of figures-and-tables.lua and math-repair.lua)."""
     slow = re.compile(r"""\(\.-\)%s\*\$'|%s\+\$'|%s\*;%s\*\$'|%s\*\\\\%s\+\$'""")
     found = []
     for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
@@ -14763,14 +14790,57 @@ def check_filters_in_time():
         took, out = time.monotonic() - started, done.stdout
     except subprocess.TimeoutExpired:
         took, out = 120, ""
+
+    def run(name, arguments, text, env=None, binary=False):
+        """(seconds, output) of pandoc on a file holding text."""
+        path = os.path.join(work, name)
+        with open(path, "wb" if binary else "w", **({} if binary else {"encoding": "utf-8"})) \
+                as fh:
+            fh.write(text)
+        started = time.monotonic()
+        try:
+            done = subprocess.run(["pandoc"] + arguments + [path], capture_output=True,
+                                  text=True, stdin=subprocess.DEVNULL, timeout=120,
+                                  env=dict(os.environ, **(env or {})))
+            return time.monotonic() - started, done.stdout
+        except subprocess.TimeoutExpired:
+            return 120, ""
+    lua = lambda name: os.path.join(ROOT, "bin", name)
+    attributes = run("frame.html", ["-f", "html+raw_html", "-t", "html", "-L", lua("html-raw.lua")],
+                     '<p>Words.</p><iframe src="https://example.org/v" title="A video"'
+                     + "".join(" a%d" % n for n in range(160000)) + "></iframe>")
+    word = run("word.md", ["-f", "markdown", "-t", "asciidoc", "-L", lua("markdown-source.lua")],
+               "A " + "a" * 400000 + ": the end.\n")
+    marks = b"kind,before,page\n" + b"\xef\xbb\xbf" * 60000 + b"x,y,z\n"
+    with open(os.path.join(work, "marks.csv"), "wb") as fh:
+        fh.write(marks)
+    keep = run("formula.md", ["-f", "markdown", "-t", "html", "-L", lua("math-repair.lua")],
+               "A $x+1$ formula.\n", {"MATH_KEEP": os.path.join(work, "marks.csv")})
+    bare = run("bare.md", ["-f", "markdown", "-t", "html", "-L", lua("figures-and-tables.lua")],
+               "A <https://example.org/a> link.\n",
+               {"BARE_LINKS": os.path.join(work, "marks.csv"),
+                "BARE_LINKS_FOUND": os.path.join(work, "found.csv")})
     shutil.rmtree(work, ignore_errors=True)
     if took >= 10:
         print(f"  the width: {took:.1f} s")
+    for what, (seconds, _) in (("the frame's attributes", attributes), ("the word", word),
+                               ("the marks, math-repair.lua", keep),
+                               ("the marks, figures-and-tables.lua", bare)):
+        if seconds >= 10:
+            print(f"  {what}: {seconds:.1f} s")
     return [
         ("no filter trims a stranger's text in the square of a run of spaces",
          lambda: not found),
         ("a picture's width of three thousand digits read in time, the picture kept",
          lambda: took < 10 and 'alt="A picture."' in out),
+        ("a frame's tag of a hundred and sixty thousand attributes read in time, the frame kept",
+         lambda: attributes[0] < 10 and 'src="https://example.org/v"' in attributes[1]
+         and 'a159999="a159999"' in attributes[1]),
+        ("a word of four hundred thousand characters escaped for AsciiDoc in time",
+         lambda: word[0] < 10 and "a" * 400000 in word[1]),
+        ("a sidecar line of sixty thousand byte-order marks read in time, by both readers",
+         lambda: keep[0] < 10 and "formula" in keep[1] and bare[0] < 10
+         and "example.org/a" in bare[1]),
     ]
 
 

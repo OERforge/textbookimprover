@@ -563,10 +563,11 @@ local function escape_text(text)
   end
   while i <= #text do
     local ch, done = text:sub(i, i), false
-    -- A URL in text, which AsciiDoc makes a link; the author didn't.
-    local rest = text:sub(i)
-    if (rest:match('^https?://') or rest:match('^ftp://') or rest:match('^irc://')
-        or rest:match('^mailto:')) and not wordy(text:sub(i - 1, i - 1)) then
+    -- A URL in text, which AsciiDoc makes a link; the author didn't. Read
+    -- in place: a copy of the rest at each character cost the square of a
+    -- stranger's long word.
+    if (text:find('^https?://', i) or text:find('^ftp://', i) or text:find('^irc://', i)
+        or text:find('^mailto:', i)) and not wordy(text:sub(i - 1, i - 1)) then
       flush()
       out:insert(pandoc.RawInline('asciidoc', '\\'))
       changed = true

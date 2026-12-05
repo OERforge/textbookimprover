@@ -138,10 +138,16 @@ local function parse_csv(text)
   text = text:gsub('\r\n', '\n'):gsub('\r', '\n')
   -- Excel's byte-order mark, at the file's start and at a line's, where
   -- appending math-repaired.csv, its header row and all, leaves one.
-  text = '\n' .. text
-  local marks
-  repeat text, marks = text:gsub('\n\239\187\191', '\n') until marks == 0
-  text = text:sub(2)
+  -- Every mark at a line's start goes in one pass; taking one from each
+  -- line until none was left read the text again each time, the square of
+  -- a stranger's run of them.
+  local lines = {}
+  for line in (text .. '\n'):gmatch('([^\n]*)\n') do
+    local at = 1
+    while line:sub(at, at + 2) == '\239\187\191' do at = at + 3 end
+    lines[#lines + 1] = line:sub(at)
+  end
+  text = table.concat(lines, '\n')
   local rows, row, field, quoted = {}, {}, {}, false
   local i, n = 1, #text
   local function end_field() row[#row + 1] = table.concat(field); field = {} end

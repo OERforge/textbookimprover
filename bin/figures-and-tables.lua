@@ -597,10 +597,16 @@ local function parse_csv(text)
   -- Excel's UTF-8 byte-order mark, at the start of the file and at the
   -- start of any line, where appending a report to a sidecar, its header
   -- row and all, leaves one (lib/sidecars.py's csv_lines).
-  text = '\n' .. text
-  local marks
-  repeat text, marks = text:gsub('\n\239\187\191', '\n') until marks == 0
-  text = text:sub(2)
+  -- Every mark at a line's start goes in one pass; taking one from each
+  -- line until none was left read the text again each time, the square of
+  -- a stranger's run of them.
+  local lines = {}
+  for line in (text .. '\n'):gmatch('([^\n]*)\n') do
+    local at = 1
+    while line:sub(at, at + 2) == '\239\187\191' do at = at + 3 end
+    lines[#lines + 1] = line:sub(at)
+  end
+  text = table.concat(lines, '\n')
 
   local rows, row, field, quoted = {}, {}, {}, false
   local i, n = 1, #text
