@@ -81,9 +81,12 @@ INLINE = {"span", "a", "b", "strong", "i", "em", "small", "big", "label", "abbr"
 
 _DISPLAY = re.compile(r"(?:^|;)\s*display\s*:\s*([a-z-]+)\s*(!\s*important)?", re.I)
 _POSITION = re.compile(r"(?:^|;)\s*position\s*:\s*(absolute|fixed)\b", re.I)
-_COMPOUND = re.compile(r"[\w-]+|\.[\w-]+|#[\w-]+|\[[\w-]+(?:=(?:[\w-]+|\"[^\"\s]*\"|'[^'\s]*'))?\]")
+# A compound as htmlparse.matches reads one, whose [attr=value] ends at the
+# first ], so a quoted value holds none: a selector read here that it
+# can't read stopped the unpack with a traceback.
+_COMPOUND = re.compile(r"[\w-]+|\.[\w-]+|#[\w-]+|\[[\w-]+(?:=(?:[\w-]+|\"[^\"\s\]]*\"|'[^'\s\]]*'))?\]")
 _WHOLE = re.compile(r"(?:[\w-]+)?(?:\.[\w-]+|#[\w-]+|"
-                    r"\[[\w-]+(?:=(?:[\w-]+|\"[^\"\s]*\"|'[^'\s]*'))?\])*\Z")
+                    r"\[[\w-]+(?:=(?:[\w-]+|\"[^\"\s\]]*\"|'[^'\s\]]*'))?\])*\Z")
 _SCREEN = re.compile(r"^\s*(?:all|screen)?\s*$", re.I)
 
 

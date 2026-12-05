@@ -14388,6 +14388,30 @@ def check_page_styles():
         for text in hostile:
             pagestyles.display_rules(text)
         return time.monotonic() - started < 10
+
+    quoted = ('span[title="]"]{display:block} b[title=\'a]\']{display:block} '
+              'i[title="x"], u[lang=en] > em[title=\'y\']{display:block}')
+
+    def matched_all():
+        import lxml.etree
+        import htmlparse as hp
+        element = lxml.etree.fromstring('<span title="x"/>')
+        try:
+            for compounds, _rank, _display in pagestyles.display_rules(quoted + " " + css):
+                for _join, compound in compounds:
+                    hp.matches(element, compound)
+        except ValueError as exc:
+            print(f"  {exc}")
+            return False
+        return True
+
+    def bracketed():
+        import lxml.html
+        root = lxml.html.fromstring('<html><head><style>span[title="]"]{display:block}'
+                                    '</style></head><body><main><p><span title="]">Label'
+                                    '</span> words</p></main></body></html>')
+        kept = len(pagestyles.display_rules(quoted.split("} ")[0] + "}"))
+        return kept, pagestyles.own_lines(root, root.find(".//main"))
     return [
         ("the top-level rules that set a display are read, their selectors as "
          "compounds, a comment's brace, a string's, @media, and @import passed over",
@@ -14405,6 +14429,9 @@ def check_page_styles():
          "time, and no more rules kept than the cap",
          lambda: quickly() and len(pagestyles.display_rules("a{display:block}" * 100000))
          <= pagestyles.MAX_RULES),
+        ("every compound kept is one htmlparse reads, a ] in a quoted value not kept, "
+         "and a page whose <style> holds one is read without a traceback",
+         lambda: matched_all() and bracketed() == (0, 0)),
     ]
 
 
