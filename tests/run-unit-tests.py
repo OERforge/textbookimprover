@@ -247,7 +247,22 @@ def check_cartridge_data_pictures():
         ("the warning says what Brightspace does and where the docs say it",
          lambda: "Brightspace" in notes[0] and "docs/brightspace.md" in notes[0]),
         ("pages whose pictures are files get no warning", lambda: clean == []),
+        ("a picture's tag holding a run of a hundred thousand of a name's characters with "
+         "no = after it is read in time, and its data: picture still counted",
+         lambda: timed(lambda: cartridge.data_pictures_in(
+             '<img ' + "a" * 100000 + ' src="data:image/png;base64,x">'), 5) == 1),
     ]
+
+
+def timed(work, seconds):
+    """work()'s result where it took under seconds, else None (said)."""
+    started = time.monotonic()
+    result = work()
+    took = time.monotonic() - started
+    if took >= seconds:
+        print(f"  took {took:.1f} s")
+        return None
+    return result
 
 
 def check_srcset_candidates():
@@ -14407,6 +14422,27 @@ def check_page_styles():
             return False
         return True
 
+    def page(css, body, media=""):
+        import lxml.html
+        root = lxml.html.fromstring(f"<html><head><style{media}>{css}</style></head>"
+                                    f"<body><main>{body}</main></body></html>")
+        return root, root.find(".//main")
+
+    def lined(css, body, media=""):
+        root, main = page(css, body, media)
+        capped = []
+        count = timed(lambda: pagestyles.own_lines(root, main, capped), 10)
+        return count, bool(capped), main
+
+    def siblings():
+        count, capped, main = lined(".f{display:flex}",
+                                    '<p class="f">' + "<b>a</b>t" * 40000 + "</p>")
+        p = main.find("p")
+        return (count == 40000 and not capped and len(p) == 40000
+                and all(w.tag == "span" and w.get("style") == "display: block"
+                        and w[0].tag == "b" and w.tail == "t" and w[0].tail is None
+                        for w in p))
+
     def bracketed():
         import lxml.html
         root = lxml.html.fromstring('<html><head><style>span[title="]"]{display:block}'
@@ -14434,6 +14470,135 @@ def check_page_styles():
         ("every compound kept is one htmlparse reads, a ] in a quoted value not kept, "
          "and a page whose <style> holds one is read without a traceback",
          lambda: matched_all() and bracketed() == (0, 0)),
+        ("a selector given four thousand times is read once, and four thousand spans "
+         "matched against it in time",
+         lambda: len(pagestyles.display_rules("span{display:block}" * 4000)) == 1
+         and lined("span{display:block}" * 4000,
+                   "<p>" + "<span>a</span>" * 4000 + "</p>")[:2] == (4000, False)),
+        ("four thousand selectors ending in span, tried on four thousand spans, stop at the "
+         "page's cap in time, and the caller is told",
+         lambda: lined("".join(f"x{i} span{{display:block}}" for i in range(4000)),
+                       "<p>" + "<span>a</span>" * 4000 + "</p>")[:2] == (0, True)),
+        ("forty thousand siblings set on lines of their own are each wrapped, in order, "
+         "each keeping the text after it, in time", siblings),
+        ("a <style> whose media is a hundred thousand spaces and a word is read in time, and "
+         "passed over; one for the screen, its case and spaces aside, is read",
+         lambda: lined("b{display:block}", "<p><b>a</b>t</p>",
+                       ' media="' + " " * 100000 + 'x"')[:2] == (0, False)
+         and lined("b{display:block}", "<p><b>a</b>t</p>", ' media=" Screen "')[:2]
+         == (1, False)),
+    ]
+
+
+def check_styles_in_time():
+    """A stranger's styles read by own-colors.lua and html-source.lua in
+    time: a run of spaces inside a style, or a page full of an opening
+    tag never closed, costs no more than its length. The patterns these
+    replaced, '%s*;?%s*$' and '^%s*(.-)%s*$' tried at each place in the
+    run, and '(.-)</header>' from each opening tag, cost its cube or its
+    square. Each case is timed alone, and what it gives is checked."""
+    if not shutil.which("pandoc"):
+        return [("a stranger's styles read in time",
+                 lambda: print("  skip  no pandoc to run Lua") or True)]
+    spaces = " " * 3000
+    styles = {
+        "dark": "background:#122B54;" + spaces + "padding:0",
+        "partner": "color:#1a237e;" + spaces + "padding:0",
+        "value": "color:#1a237e " + " " * 60000 + " x",
+        "important": "color:#1a237e " + " " * 60000 + " !important",
+    }
+    work = tempfile.mkdtemp(prefix="styles-time-")
+    given, out = os.path.join(work, "given.json"), os.path.join(work, "out.json")
+    with open(given, "w", encoding="utf-8") as fh:
+        json.dump(styles, fh)
+    script = os.path.join(work, "time.lua")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write("local own = dofile(%s)\n" % json.dumps(
+            os.path.join(ROOT, "bin", "own-colors.lua"), ensure_ascii=False)
+            + "local fh = io.open(%s)\n" % json.dumps(given, ensure_ascii=False)
+            + r"""local given = pandoc.json.decode(fh:read('a'))
+fh:close()
+local got = {}
+for key, style in pairs(given) do
+  local started = os.clock()
+  local doc = own.dark_partners(pandoc.Pandoc({ pandoc.Div({ pandoc.Para('x') },
+    pandoc.Attr('', {}, { style = style })) }))
+  local div = doc.blocks[1]
+  got[key] = { seconds = os.clock() - started, style = div.attributes.style or '',
+               classes = table.concat(div.classes, ' ') }
+end
+""" + "fh = io.open(%s, 'w')\n" % json.dumps(out, ensure_ascii=False)
+            + "fh:write(pandoc.json.encode(got))\nfh:close()\n")
+    try:
+        done = subprocess.run(["pandoc", "lua", script], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=120)
+        said = done.stderr.strip()[-400:]
+    except subprocess.TimeoutExpired:
+        said = "nothing in two minutes"
+    try:
+        with open(out, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        got = {}
+        print("  pandoc lua said: " + said)
+    banner = os.path.join(work, "banner.html")
+    with open(banner, "w", encoding="utf-8") as fh:
+        fh.write('<html><head><title>Elsewhere</title></head><body><div style="background:'
+                 '#122B54' + " " * 100000 + 'url(x.png)"><h1 style="color:#fff;padding:0'
+                 + " " * 100000 + '1px">Head</h1><p>Words.</p></div></body></html>')
+    headers = os.path.join(work, "headers.html")
+    with open(headers, "w", encoding="utf-8") as fh:
+        fh.write("<html><head><title>T</title></head><body><p>Words.</p><!--"
+                 + '<header id="title-block-header">' * 20000 + "--></body></html>")
+    source = os.path.join(ROOT, "bin", "html-source.lua")
+
+    def read(page):
+        started = time.monotonic()
+        try:
+            done = subprocess.run(["pandoc", "-f", "html", "-L", source, page, "-t", "json"],
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                  timeout=120)
+        except subprocess.TimeoutExpired:
+            print(f"  {os.path.basename(page)}: nothing in two minutes")
+            return None
+        took = time.monotonic() - started
+        if took >= 10 or done.returncode:
+            print(f"  {os.path.basename(page)}: {took:.1f} s, {done.stderr.strip()[-300:]}")
+            return None
+        return json.loads(done.stdout)
+
+    banner_doc, headers_doc = read(banner), read(headers)
+    shutil.rmtree(work, ignore_errors=True)
+
+    def quick(key):
+        seconds = (got.get(key) or {}).get("seconds", 99)
+        if seconds >= 5:
+            print(f"  {key}: {seconds:.1f} s")
+        return seconds < 5
+
+    def lifted():
+        if banner_doc is None:
+            return False
+        heads = [b for b in banner_doc["blocks"] if b["t"] == "Header"]
+        return len(heads) == 1 and heads[0]["c"][1][2] == [["style", "padding:0"
+                                                           + " " * 100000 + "1px"]]
+    return [
+        ("a background of its own, a run of spaces in its style, gets the dark mode's text in "
+         "time", lambda: quick("dark") and got["dark"]["style"] == styles["dark"]
+         + "; color: #fdfdfd" and got["dark"]["classes"] == "own-dark-background"),
+        ("a text color, a run of spaces in its style, gets its partner in time",
+         lambda: quick("partner") and got["partner"]["style"].startswith(
+             styles["partner"] + "; color: light-dark(#1a237e, ")),
+        ("a run of spaces inside a declaration's value, and before !important, is read in "
+         "time",
+         lambda: quick("value") and quick("important")
+         and got["value"]["style"] == styles["value"]
+         and got["important"]["style"].startswith(styles["important"] + "; color: light-dark(")
+         and got["important"]["style"].endswith(") !important")),
+        ("a banner's background and its H1's style, each holding a run of spaces, read in time, "
+         "the H1 lifted out with its colors left behind", lifted),
+        ("a page holding the title block's opening tag twenty thousand times, never closed, "
+         "is read in time", lambda: headers_doc is not None),
     ]
 
 
@@ -21924,6 +22089,8 @@ GROUPS = [
      check_own_colors),
     ("a raw tag's colors, as own-colors.lua reads it: <details> and <summary> as Pandoc "
      "writes them, and nothing else", check_own_colors_raw_tags),
+    ("a stranger's styles read by own-colors.lua and html-source.lua in time",
+     check_styles_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

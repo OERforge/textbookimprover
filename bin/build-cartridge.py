@@ -1197,7 +1197,10 @@ PICTURE_ATTRIBUTES = {"img": ("src", "srcset"), "source": ("srcset",),
                       "video": ("poster",), "input": ("src",),
                       "image": ("href", "xlink:href")}
 _TAG_NAME_RE = re.compile(r"<([a-zA-Z][\w:-]*)")
-_ANY_ATTR_RE = re.compile(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+# An attribute's name is tried only where one starts: tried inside a run of
+# a name's characters with no = after it, each place in the run costs the
+# rest of it, the square of a stranger's run.
+_ANY_ATTR_RE = re.compile(r"""(?<![\w:-])([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
 def data_pictures_in(markup):

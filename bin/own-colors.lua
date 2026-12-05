@@ -173,10 +173,32 @@ local function hsl_to_rgb(h, s, l)
   return f(0) * 255, f(8) * 255, f(4) * 255
 end
 
+-- Text without the white space at either end, and a style without what
+-- ends it (white space, a semicolon, white space again), each found from
+-- its ends. The patterns these stand for, '^%s*(.-)%s*$' and
+-- '%s*;?%s*$', try the rest at each character they take, so a run of
+-- spaces in a stranger's style costs the square or the cube of its
+-- length; these cost no more than the length.
+local function trim(text)
+  local i = text:find('%S')
+  if not i then return '' end
+  local j = #text
+  while text:find('^%s', j) do j = j - 1 end
+  return text:sub(i, j)
+end
+
+local function without_end(style)
+  local j = #style
+  while j > 0 and style:find('^%s', j) do j = j - 1 end
+  if j > 0 and style:sub(j, j) == ';' then j = j - 1 end
+  while j > 0 and style:find('^%s', j) do j = j - 1 end
+  return style:sub(1, j)
+end
+
 -- A CSS color as { r, g, b }, 0 to 255, when it's one known here and opaque;
 -- false for a value that says no color of its own; nil for anything else.
 function M.parse(value)
-  local v = value:lower():gsub('^%s+', ''):gsub('%s+$', '')
+  local v = trim(value:lower())
   if NONE[v] then return false end
   local hex = v:match('^#(%x+)$')
   if hex then
@@ -311,11 +333,11 @@ function M.declarations(style)
   local out, depth, quote, start = {}, 0, nil, 1
   local function take(stop)
     local text = style:sub(start, stop)
-    local prop, value = text:match('^%s*([%w%-]+)%s*:%s*(.-)%s*$')
+    local prop, after = text:match('^%s*([%w%-]+)%s*:()')
     if prop then
-      local important = false
-      local bare = value:match('^(.-)%s*!%s*[Ii][Mm][Pp][Oo][Rr][Tt][Aa][Nn][Tt]$')
-      if bare then value, important = bare, true end
+      local value, important = trim(text:sub(after)), false
+      local bang = value:match('()!%s*[Ii][Mm][Pp][Oo][Rr][Tt][Aa][Nn][Tt]$')
+      if bang then value, important = trim(value:sub(1, bang - 1)), true end
       out[#out + 1] = { prop:lower(), value, important }
     end
   end
@@ -369,7 +391,7 @@ local function own(holder)
     if not (text and text.rgb ~= false) then
       if M.contrast(ground, M.TEXT) < M.LEGIBLE
           and M.contrast(ground, M.DARK_TEXT) > M.contrast(ground, M.TEXT) then
-        attr.attributes.style = style:gsub('%s*;?%s*$', '') .. '; color: ' ..
+        attr.attributes.style = without_end(style) .. '; color: ' ..
           M.hex(M.DARK_TEXT)
         attr.classes:insert(M.DARK_CLASS)
       elseif not attr.classes:includes(M.CLASS) then
@@ -382,7 +404,7 @@ local function own(holder)
   if text and text.rgb then
     local partner = M.partner(text.rgb)
     if M.hex(partner) ~= M.hex(text.rgb) then
-      attr.attributes.style = style:gsub('%s*;?%s*$', '') .. '; color: light-dark(' ..
+      attr.attributes.style = without_end(style) .. '; color: light-dark(' ..
         text.value .. ', ' .. M.hex(partner) .. ')' .. (text.important and ' !important' or '')
       holder.attr = attr
     end

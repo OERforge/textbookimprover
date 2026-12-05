@@ -416,17 +416,30 @@ function Table(tbl)
   return tbl
 end
 
+-- What stands between the first open and the first close after it, as
+-- text:match(open .. '(.-)' .. close) gives with each escaped, found with
+-- two plain searches: that pattern scans to the end of a stranger's page
+-- from every open it meets, the square of the page's length where no close
+-- follows.
+local function between(text, open, close)
+  local _, stop = text:find(open, 1, true)
+  if not stop then return nil end
+  local finish = text:find(close, stop + 1, true)
+  if not finish then return nil end
+  return text:sub(stop + 1, finish - 1)
+end
+
 local function title_block_fields()
   local name = PANDOC_STATE.input_files[1]
   local handle = name and io.open(name, 'r')
   if handle == nil then return {} end
   local markup = handle:read('a')
   handle:close()
-  local block = markup:match('<header id="title%-block%-header">(.-)</header>')
+  local block = between(markup, '<header id="title-block-header">', '</header>')
   if block == nil then return {} end
   local fields = {}
   for _, class in ipairs({ 'subtitle', 'date' }) do
-    local inner = block:match('<p class="' .. class .. '">(.-)</p>')
+    local inner = between(block, '<p class="' .. class .. '">', '</p>')
     if inner then
       local blocks = pandoc.read(inner, 'html').blocks
       if blocks[1] and blocks[1].content then
@@ -799,10 +812,21 @@ local function count_h1(blocks)
   return n
 end
 
+-- Text without the white space at either end, each end found once: the
+-- pattern '^%s*(.-)%s*$' tries the rest at each character it takes, so a
+-- run of spaces inside a stranger's value costs the square of its length.
+local function trim(text)
+  local i = text:find('%S')
+  if not i then return '' end
+  local j = #text
+  while text:find('^%s', j) do j = j - 1 end
+  return text:sub(i, j)
+end
+
 -- Whether a style gives its element a background of its own.
 local function has_background(style)
   for value in (';' .. (style or '')):gmatch(';%s*[Bb][Aa][Cc][Kk][Gg][Rr][Oo][Uu][Nn][Dd][%w-]*%s*:([^;]*)') do
-    local v = value:lower():gsub('!%s*important', ''):match('^%s*(.-)%s*$')
+    local v = trim((value:lower():gsub('!%s*important', '')))
     if v ~= '' and v ~= 'none' and v ~= 'transparent' and v ~= 'initial'
         and v ~= 'inherit' and v ~= 'unset' then
       return true
@@ -819,7 +843,7 @@ local function without_colors(style)
     property = property and property:lower()
     if declaration:match('%S') and property ~= 'color'
         and not (property and property:match('^background')) then
-      kept[#kept + 1] = declaration:match('^%s*(.-)%s*$')
+      kept[#kept + 1] = trim(declaration)
     end
   end
   return table.concat(kept, '; ')

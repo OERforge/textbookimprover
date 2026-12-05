@@ -262,7 +262,7 @@ def main():
 
     os.makedirs(out, exist_ok=True)
     used, missing, markup, transformed, formulas = set(), [], {}, {}, 0
-    lines = {}
+    lines, capped = {}, []
     for url, page in site.pages.items():
         root = page.root
         if not args.whole_pages:
@@ -279,9 +279,12 @@ def main():
                               "nothing; the whole page is kept"))
             # What the page's own <style> sets on a line of its own,
             # before the <style> goes (lib/pagestyles.py).
-            lined = pagestyles.own_lines(root, content)
+            over = []
+            lined = pagestyles.own_lines(root, content, over)
             if lined:
                 lines[page.name] = lined
+            if over:
+                capped.append(page.name)
             parent_of = hp.parents(content)
             doomed = [e for selector in profile["chrome"]
                       for e in hp.select(content, selector) if e is not content]
@@ -350,6 +353,11 @@ def main():
                       f"{count} element(s) the page's own styles set on a "
                       "line of its own (its <style>, or a flex or grid "
                       "container's), kept on it"))
+    for name in sorted(capped):
+        notes.append((name + ".html", "stylesheet-capped",
+                      "the page's own styles were matched against its elements "
+                      f"until {pagestyles.MAX_CHECKS:,} checks; those after kept "
+                      "their own style alone"))
     for name, count in sorted(site.data_pictures.items()):
         notes.append((name + ".html", "data-picture",
                       f"{count} picture(s) given as data: addresses, written "

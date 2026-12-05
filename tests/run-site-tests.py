@@ -1021,8 +1021,17 @@ q.lit { content: "} .gone { display: block }"; display: block }
 <p>g<span class="wide">wide</span>h<span class="printed">printed</span>i<span class="gone">gone</span>j</p>
 <p>k<q class="lit">quoted</q>l</p>
 </main></body></html>"""
+    # A second page whose stylesheet is thousands of selectors that end alike,
+    # past the page's cap on matching: its own style still holds, the report
+    # names it, and the first page is read as before.
+    many = "".join(f"x{n} span{{display:block}}" for n in range(4000))
+    capped = ("<html><head><title>Many</title><style>" + many + "</style></head><body><main>"
+              "<h1>Many</h1><p>" + "<span>w</span>" * 600 + '<span style="display:block">'
+              "own</span></p></main></body></html>")
     records = [warc_record(SITE + "book/one.html", "200 OK\r\nContent-Type: text/html",
-                           page.encode())]
+                           page.encode()),
+               warc_record(SITE + "book/two.html", "200 OK\r\nContent-Type: text/html",
+                           capped.encode())]
     warc = os.path.join(work, "styles.warc.gz")
     with open(warc, "wb") as fh:
         fh.write(b"".join(records))
@@ -1060,6 +1069,11 @@ q.lit { content: "} .gone { display: block }"; display: block }
          lambda: "<style" not in one
          and any(r["Check"] == "stylesheet-line" and r["Where"] == "one.html"
                  and r["Detail"].startswith("8 element(s)") for r in rows)),
+        ("a page whose stylesheet's matching passes the cap is named in the report, and "
+         "nothing of it is set on a line of its own but by its own style",
+         lambda: [r["Where"] for r in rows if r["Check"] == "stylesheet-capped"] == ["two.html"]
+         and not any(r["Check"] == "stylesheet-line" and r["Where"] == "two.html"
+                     for r in rows)),
     ]
 
 

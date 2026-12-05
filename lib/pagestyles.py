@@ -44,9 +44,16 @@ The input is a stranger's page: the stylesheet is read by a scanner
 that goes forward only, comments and strings skipped and braces
 counted, and its size, its rules, and each rule's selectors are capped
 (MAX_CSS, MAX_RULES, MAX_SELECTORS), past which the rest is passed
-over. Matching is memoized on (element, compound), so a selector costs
-no more than the page's elements times its compounds, however deep the
-page nests.
+over. A selector given more than once is read once, at its strongest.
+Matching is memoized on (element, compound), so a selector costs no
+more than the page's elements times its compounds, however deep the page
+nests. A display is worked out only for an element it could set on a
+line, an inline element and its parent, and an element is matched
+against a compound once, however many selectors end in it. The page's
+matching as a whole is capped (MAX_CHECKS), since a few thousand
+selectors that all end in `span`, tried on each of a few thousand spans,
+would cost their product. Past the cap the elements not yet read keep
+their own style alone, and the caller is told.
 
 Copyright 2026 Robert Szarka
 
@@ -71,6 +78,7 @@ import htmlparse as hp
 MAX_CSS = 1 << 20            # characters of a page's <style> text read
 MAX_RULES = 4000             # rules with a display kept, a page's
 MAX_SELECTORS = 64           # selectors read from one rule
+MAX_CHECKS = 500000          # rules tried on elements, and matches worked out, a page's
 
 BLOCK = {"block", "flex", "grid", "table", "list-item", "flow-root"}
 CONTAINER = {"flex", "grid", "inline-flex", "inline-grid"}
@@ -87,7 +95,7 @@ _POSITION = re.compile(r"(?:^|;)\s*position\s*:\s*(absolute|fixed)\b", re.I)
 _COMPOUND = re.compile(r"[\w-]+|\.[\w-]+|#[\w-]+|\[[\w-]+(?:=(?:[\w-]+|\"[^\"\s\]]*\"|'[^'\s\]]*'))?\]")
 _WHOLE = re.compile(r"(?:[\w-]+)?(?:\.[\w-]+|#[\w-]+|"
                     r"\[[\w-]+(?:=(?:[\w-]+|\"[^\"\s\]]*\"|'[^'\s\]]*'))?\])*\Z")
-_SCREEN = re.compile(r"^\s*(?:all|screen)?\s*$", re.I)
+_SCREEN = {"", "all", "screen"}     # a <style>'s media, stripped and lowered
 
 
 def _uncommented(css):
@@ -185,7 +193,7 @@ def display_rules(css):
     """[(compounds, (important, specificity, order), display)] for each
     selector of each top-level rule that sets a display, read as this
     module's head says."""
-    out = []
+    out, at = [], {}
     for order, (prelude, body) in enumerate(_blocks(_uncommented(css[:MAX_CSS]))):
         found = None
         for m in _DISPLAY.finditer(body):
@@ -194,20 +202,41 @@ def display_rules(css):
             continue
         for selector in prelude.split(",")[:MAX_SELECTORS]:
             compounds = _parsed(selector)
-            if compounds:
-                out.append((compounds, (found[1], _specificity(compounds), order),
-                            found[0]))
+            if not compounds:
+                continue
+            rule = (compounds, (found[1], _specificity(compounds), order), found[0])
+            same = tuple(compounds)
+            if same in at:                  # given again: the stronger one stands
+                if rule[1] > out[at[same]][1]:
+                    out[at[same]] = rule
+                continue
+            at[same] = len(out)
+            out.append(rule)
         if len(out) >= MAX_RULES:
             break
     return out
 
 
-def _matcher(parent_of):
+class _Spent(Exception):
+    """The page's matching has reached MAX_CHECKS."""
+
+
+def _matcher(parent_of, spend):
     """match(element, compounds, k): whether the element matches the
     selector from its k-th compound leftward. Memoized on (element,
     compounds, k), and an ancestor's match for a descendant combinator
-    found by climbing once (below), so each pair is worked out once."""
-    memo, under = {}, {}
+    found by climbing once (below), so each pair is worked out once; each
+    worked out is spent (spend), which raises _Spent past the cap. An
+    element is matched against a compound once (fits), however many
+    selectors end in it."""
+    memo, under, fitted = {}, {}, {}
+
+    def fits(element, compound):
+        key = (id(element), compound)
+        found = fitted.get(key)
+        if found is None:
+            found = fitted[key] = hp.matches(element, compound)
+        return found
 
     def below(element, compounds, k):
         # Whether the element or an ancestor matches from compound k.
@@ -232,7 +261,8 @@ def _matcher(parent_of):
             return memo[key]
         combinator, compound = compounds[k]
         result = False
-        if hp.matches(element, compound):
+        spend(1)
+        if fits(element, compound):
             if k == len(compounds) - 1:
                 result = True
             else:
@@ -245,6 +275,7 @@ def _matcher(parent_of):
                     result = below(up, compounds, k + 1)
         memo[key] = result
         return result
+    match.fits = fits
     return match
 
 
@@ -254,7 +285,7 @@ def page_css(root):
     for element in root.iter():
         if hp.local(element.tag) != "style":
             continue
-        if not _SCREEN.match(element.get("media") or "") or \
+        if (element.get("media") or "").strip().lower() not in _SCREEN or \
                 (element.get("type") or "text/css").lower() != "text/css":
             continue
         text = "".join(element.itertext())
@@ -265,35 +296,60 @@ def page_css(root):
     return "\n".join(texts)
 
 
-def own_lines(root, content):
+def own_lines(root, content, capped=None):
     """Each inline element in content that the page's own <style> sets on
     a line of its own, or that is a child of a flex or grid container by
     the stylesheet or by its own style, given `display: block` (a span)
     or wrapped in a span that has it (anything else); returns how
-    many."""
+    many. Where the page's matching reaches MAX_CHECKS, the elements not
+    yet read keep their own style alone, and True is appended to capped,
+    a list, if one is given."""
     rules = display_rules(page_css(root))
     parent_of = hp.parents(root)
-    match = _matcher(parent_of)
+    spent = [0]
+
+    def spend(count):
+        spent[0] += count
+        if spent[0] > MAX_CHECKS:
+            raise _Spent()
+    match = _matcher(parent_of, spend)
+    # Filed by where the rightmost compound says (_key), then by that
+    # compound, so an element that doesn't match it skips every selector
+    # ending in it at once.
     indexed = {}
     for rule in rules:
-        indexed.setdefault(_key(rule[0][0][1]), []).append(rule)
-    shown = {}
-    for element in content.iter():
-        if not isinstance(element.tag, str):
-            continue
-        candidates = indexed.get(("any",), []) + indexed.get(("tag", hp.local(element.tag)), [])
-        candidates += indexed.get(("id", element.get("id")), [])
-        for name in (element.get("class") or "").split():
-            candidates += indexed.get(("class", name), [])
-        best = None
-        for compounds, rank, display in candidates:
-            if (best is None or rank > best[0]) and match(element, compounds, 0):
-                best = (rank, display)
-        own = _own_display(element)
-        if own:
-            shown[element] = own
-        elif best:
-            shown[element] = best[1]
+        indexed.setdefault(_key(rule[0][0][1]), {}).setdefault(
+            rule[0][0][1], []).append(rule)
+    shown, over = {}, []
+
+    def display(element):
+        # What the element's own style, else the page's stylesheet, gives
+        # it, worked out only for an element that needs it; after the cap,
+        # its own style alone.
+        if element in shown:
+            return shown[element]
+        found = _own_display(element)
+        if found is None and rules and not over:
+            keys = [("any",), ("tag", hp.local(element.tag)), ("id", element.get("id"))]
+            keys += [("class", name) for name in (element.get("class") or "").split()]
+            best = None
+            try:
+                for key in keys:
+                    for compound, group in indexed.get(key, {}).items():
+                        spend(len(group))
+                        if not match.fits(element, compound):
+                            continue
+                        for compounds, rank, value in group:
+                            if (best is None or rank > best[0]) and \
+                                    match(element, compounds, 0):
+                                best = (rank, value)
+            except _Spent:
+                over.append(True)
+                best = None
+            found = best[1] if best else None
+        shown[element] = found
+        return found
+
     lined = []
     for element in content.iter():
         tag = hp.local(element.tag)
@@ -301,12 +357,13 @@ def own_lines(root, content):
             continue
         if _own_display(element):
             continue                        # html-source.lua reads its own
-        parent = parent_of.get(element)
-        if shown.get(element) in BLOCK or (parent is not None
-                                            and shown.get(parent) in CONTAINER):
+        parent = parent_of.get(element) if element is not content else None
+        if display(element) in BLOCK or (parent is not None
+                                         and display(parent) in CONTAINER):
             lined.append(element)
-    for element in lined:
-        _set_on_line(element, parent_of)
+    if over and capped is not None:
+        capped.append(True)
+    _set_on_lines(lined, parent_of)
     return len(lined)
 
 
@@ -332,22 +389,33 @@ def _own_display(element):
     return found
 
 
-def _set_on_line(element, parent_of):
-    if hp.local(element.tag) == "span":
-        style = (element.get("style") or "").strip().rstrip(";")
-        element.set("style", (style + "; " if style else "") + "display: block")
-        return
-    parent = parent_of.get(element)
-    if parent is None:
-        return
-    index = list(parent).index(element)
-    wrapper = element.makeelement(_name(element.tag, "span"), {"style": "display: block"})
-    wrapper.tail, element.tail = element.tail, None
-    parent.remove(element)
-    wrapper.append(element)
-    parent.insert(index, wrapper)
-    parent_of[wrapper] = parent
-    parent_of[element] = wrapper
+def _set_on_lines(lined, parent_of):
+    """A span given `display: block`; anything else wrapped in a span that
+    has it, each parent's children laid out again once, however many of
+    them are wrapped: finding and moving each child alone costs the
+    square of a stranger's thousands of siblings."""
+    wrapped = {}
+    for element in lined:
+        if hp.local(element.tag) == "span":
+            style = (element.get("style") or "").strip().rstrip(";")
+            element.set("style", (style + "; " if style else "") + "display: block")
+            continue
+        parent = parent_of.get(element)
+        if parent is not None:
+            wrapped.setdefault(parent, set()).add(element)
+    for parent, inner in wrapped.items():
+        children = list(parent)
+        del parent[:]                       # each child's tail goes with it
+        for child in children:
+            if child in inner:
+                wrapper = child.makeelement(_name(child.tag, "span"),
+                                            {"style": "display: block"})
+                wrapper.tail, child.tail = child.tail, None
+                wrapper.append(child)
+                parent_of[wrapper] = parent
+                parent_of[child] = wrapper
+                child = wrapper
+            parent.append(child)
 
 
 def _name(tag, local):
