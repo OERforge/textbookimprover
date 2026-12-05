@@ -5354,7 +5354,8 @@ def check_import_formulas():
     another name \\begin) and a vertical tab as TeX's caret, and each that
     slipped past those (\\label joining two carets in what LaTeX reads
     back, a brace opened or closed alone, an environment begun and not
-    ended, a backtick before a brace); the math books hold (fractions,
+    ended, a backtick before a brace, \\hyperref's link to any address);
+    the math books hold (fractions,
     roots, matrices, operators, text, a tag, colors, accents, control
     symbols, an environment's name past a space or a line's end, nested
     environments) taken; and raw LaTeX kept with --keep-raw-latex still refused
@@ -5383,7 +5384,8 @@ def check_import_formulas():
                "\\begin\n\n{array}x\\end{array}",
                r"\label{^\label{}^5cdirectlua^\label{}^7bx^\label{}^7d}", r"\label{a}",
                r"\label{", "}", r"\color{", r"\begin{aligned} a", r"\end{aligned}",
-               r"\begin{aligned} a \end{array}", r"{\char`} x", r"} x \color{"]
+               r"\begin{aligned} a \end{array}", r"{\char`} x", r"} x \color{",
+               r"\hyperref{javascript:void(0)}{}{}{x}", r"\hyperref[eq]{x}"]
     plain = [r"\frac{a}{b} + \sqrt[3]{x^2} - \alpha\beta \text{ if } x \in \mathbb{R}",
              r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
              r"\begin{aligned} y &= mx + b \\ &= 2 \end{aligned}",
