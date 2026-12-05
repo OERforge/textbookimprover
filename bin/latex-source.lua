@@ -90,46 +90,103 @@ local TEXT_COMMANDS = { 'text', 'textrm', 'texttt', 'textit', 'textbf',
 -- \text{rolling a \texttt{1}} as \text{rolling a }\texttt{1}: texmath
 -- (Pandoc 3.12) stops on a text command inside \text, and reads each
 -- alone. OpenIntro Statistics writes 58 of its formulas so.
-local split_text
-function split_text(arg)
-  local inner = arg:sub(2, -2)
-  -- The plain text is gathered in pieces and joined when it's written:
-  -- joined as it came, a stranger's run of commands cost its square.
-  local pieces, plain, pos = {}, {}, 1
+--
+-- Each level is read from the argument's own text by position, its
+-- braces paired once: a level copied its group, matched it again with
+-- %b{}, and gave back a string holding all inside it, so a stranger's
+-- \underline nested thousands deep, or a run of \color each reading the
+-- rest, cost the square of its length. A level's text is the argument's
+-- from a to b, the character after b always a closing brace, and %b{} in
+-- it pairs a brace as the whole does when the pair closes by b.
+local function split_text_in(text, close, out, a, b)
+  local function command_from(pos)
+    local s = pos
+    while true do
+      s = text:find('\\', s, true)
+      if not s or s > b then return nil end
+      local _, last = text:find('^%a+', s + 1)
+      if last then
+        local _, spaces = text:find('^%s*', last + 1)
+        local open = spaces + 1
+        if open <= b and close[open] and close[open] <= b then
+          return s, close[open], text:sub(s + 1, last), open
+        end
+      end
+      s = s + 1
+    end
+  end
+  local plain, pos, found = {}, a, false
   local function flush()
-    local text = table.concat(plain)
-    if text ~= '' then
-      table.insert(pieces, '\\text{' .. text .. '}')
+    local plain_text = table.concat(plain)
+    if plain_text ~= '' then
+      out[#out + 1] = '\\text{' .. plain_text .. '}'
     end
     plain = {}
   end
   while true do
-    local s, e, cmd, group = inner:find('\\(%a+)%s*(%b{})', pos)
+    local s, e, cmd, open = command_from(pos)
     if not s then break end
-    plain[#plain + 1] = inner:sub(pos, s - 1)
+    plain[#plain + 1] = text:sub(pos, s - 1)
     if TEXT_STYLES[cmd] then
       flush()
-      table.insert(pieces, '\\' .. TEXT_STYLES[cmd] .. group)
+      found = true
+      out[#out + 1] = '\\' .. TEXT_STYLES[cmd] .. text:sub(open, e)
     elseif cmd == 'underline' then
       flush()
-      table.insert(pieces, '\\underline{' .. (split_text(group) or '\\text' .. group) .. '}')
+      found = true
+      out[#out + 1] = '\\underline{'
+      if not split_text_in(text, close, out, open + 1, e - 1) then
+        out[#out + 1] = '\\text' .. text:sub(open, e)
+      end
+      out[#out + 1] = '}'
     elseif cmd == 'color' then
       -- The rest of the text in the color, which texmath reads outside it.
       flush()
-      local rest = '{' .. inner:sub(e + 1) .. '}'
-      table.insert(pieces, '{\\color' .. group .. '{' .. (split_text(rest) or '\\text' .. rest) .. '}}')
-      return table.concat(pieces)
+      out[#out + 1] = '{\\color' .. text:sub(open, e) .. '{'
+      if not split_text_in(text, close, out, e + 1, b) then
+        out[#out + 1] = '\\text{' .. text:sub(e + 1, b) .. '}'
+      end
+      out[#out + 1] = '}}'
+      return true
     else
-      plain[#plain + 1] = inner:sub(s, e)
+      plain[#plain + 1] = text:sub(s, e)
     end
     pos = e + 1
   end
-  plain[#plain + 1] = inner:sub(pos)
-  if #pieces == 0 then
-    return nil
+  plain[#plain + 1] = text:sub(pos, b)
+  if not found then
+    return false
   end
   flush()
-  return table.concat(pieces)
+  return true
+end
+
+local function split_text(arg)
+  local close, opens = {}, {}
+  for k = 1, #arg do
+    local c = arg:byte(k)
+    if c == 123 then
+      opens[#opens + 1] = k
+    elseif c == 125 and #opens > 0 then
+      close[opens[#opens]] = k
+      opens[#opens] = nil
+    end
+  end
+  local out = {}
+  -- A stranger's nesting deeper than Lua's stack holds (tens of thousands
+  -- of levels) is left as written, for texmath to read as it can, rather
+  -- than stopping the conversion.
+  local ok, found = pcall(split_text_in, arg, close, out, 2, #arg - 1)
+  if not ok then
+    if tostring(found):find('stack overflow', 1, true) then
+      return nil
+    end
+    error(found, 0)
+  end
+  if not found then
+    return nil
+  end
+  return table.concat(out)
 end
 
 function Math(m)

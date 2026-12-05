@@ -14771,7 +14771,12 @@ def check_filters_in_time():
     rest at each), each in time and as before. And a Word source's places
     for a paragraph of thousands of formulas and of dashes, each written
     with the whole paragraph, and the paragraph read again from its start
-    for each, written in time and the paragraph once."""
+    for each, written in time and the paragraph once. And latex-source.lua's
+    \\text holding \\underline nested thousands deep and thousands of
+    \\color, each level of which copied its group or the rest and matched it
+    again, its memory the square too: run within a gigabyte, as
+    --max-memory would hold it, and one nested past what Lua's stack holds
+    left as written, not the conversion stopped."""
     slow = re.compile(r"""\(\.-\)%s\*\$'|%s\+\$'|%s\*;%s\*\$'|%s\*\\\\%s\+\$'""")
     found = []
     for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
@@ -14801,8 +14806,26 @@ def check_filters_in_time():
     except subprocess.TimeoutExpired:
         took, out = 120, ""
 
-    def run(name, arguments, text, env=None, binary=False):
-        """(seconds, output) of pandoc on a file holding text."""
+    try:
+        import resource
+    except ImportError:
+        resource = None
+
+    def capped(limit):
+        """Pandoc's data held to limit bytes as it starts, where Python can
+        set it (RLIMIT_DATA, as convert.py's --max-memory does)."""
+        if resource is None or limit is None:
+            return None
+
+        def cap():
+            _soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+            top = limit if hard == resource.RLIM_INFINITY else min(limit, hard)
+            resource.setrlimit(resource.RLIMIT_DATA, (top, top))
+        return cap
+
+    def run(name, arguments, text, env=None, binary=False, data=None):
+        """(seconds, output) of pandoc on a file holding text, its data held
+        to data bytes where that's given."""
         path = os.path.join(work, name)
         with open(path, "wb" if binary else "w", **({} if binary else {"encoding": "utf-8"})) \
                 as fh:
@@ -14811,7 +14834,7 @@ def check_filters_in_time():
         try:
             done = subprocess.run(["pandoc"] + arguments + [path], capture_output=True,
                                   text=True, stdin=subprocess.DEVNULL, timeout=120,
-                                  env=dict(os.environ, **(env or {})))
+                                  env=dict(os.environ, **(env or {})), preexec_fn=capped(data))
             return time.monotonic() - started, done.stdout
         except subprocess.TimeoutExpired:
             return 120, ""
@@ -14844,6 +14867,19 @@ def check_filters_in_time():
     texts = run("texts.tex", ["-f", "latex", "-t", "html", "-L", lua("latex-source.lua")],
                 "\\documentclass{article}\\begin{document}\n$\\text{" + "\\foo{}" * 160000
                 + "}$\n\\end{document}\n")
+    nested = run("nested.tex", ["-f", "latex", "-t", "json", "-L", lua("latex-source.lua")],
+                 "\\documentclass{article}\\begin{document}\n$\\text{" + "\\underline{" * 20000 + "x"
+                 + "}" * 20000 + "}$ and $\\text{" + "\\color{red}a" * 20000 + "}$ and $\\text{"
+                 + "\\underline{" * 100000 + "y" + "}" * 100000 + "}$\n\\end{document}\n",
+                 data=1 << 30)
+    try:
+        maths = [inline["c"][1] for block in json.loads(nested[1])["blocks"]
+                 for inline in block.get("c", []) if isinstance(inline, dict)
+                 and inline.get("t") == "Math"]
+    except (ValueError, KeyError, TypeError, IndexError):
+        maths = []
+    deep = ("\\text{" + "\\underline{" * 100000 + "y" + "}" * 100001,
+            "\\underline{" * 100000 + "\\text{y}" + "}" * 100000)
     deck = os.path.join(work, "deck.pptx")
     glues = run("glues.md", ["-f", "markdown", "-t", "pptx", "-L", lua("deck-pptx.lua"), "-o", deck],
                 "# A\n\nWords.\n\n```{=latex}\n" + "\\vskip 1pt plus 2pt minus 1pt " * 20000
@@ -14857,7 +14893,7 @@ def check_filters_in_time():
                                ("the marks, figures-and-tables.lua", bare),
                                ("math-repair.lua's runs", runs), ("the dashes", dashes),
                                ("the places", placed),
-                               ("the \\text", texts),
+                               ("the \\text", texts), ("the nesting", nested),
                                ("the deck's glues", glues)):
         if seconds >= 10:
             print(f"  {what}: {seconds:.1f} s")
@@ -14887,6 +14923,12 @@ def check_filters_in_time():
          lambda: placed[0] < 10 and all(0 < size < 1000000 for size in place_sizes)),
         ("latex-source.lua's \\text holding a hundred and sixty thousand commands read in time",
          lambda: texts[0] < 10 and "foo" in texts[1]),
+        ("latex-source.lua's \\text holding \\underline nested twenty thousand deep and twenty "
+         "thousand \\color, read in time within a gigabyte, each formula made, and one nested a "
+         "hundred thousand deep made or, past what Lua's stack holds, left as written",
+         lambda: nested[0] < 10 and len(maths) == 3
+         and maths[0] == "\\underline{" * 20000 + "\\text{x}" + "}" * 20000
+         and maths[1] == "{\\color{red}{\\text{a}" * 20000 + "}}" * 20000 and maths[2] in deep),
         ("a deck's raw block of twenty thousand glues read in time, the deck made",
          lambda: glues[0] < 10 and deck_made),
     ]
