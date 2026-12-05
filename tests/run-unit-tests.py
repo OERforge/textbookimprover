@@ -14871,6 +14871,43 @@ def check_filters_in_time():
     ]
 
 
+def check_latex_reading_in_time():
+    """Two patterns lib/latexsource.py reads a stranger's LaTeX with, each
+    matching in one way only now: NUMBER_AFTER, past a command with no
+    argument, which took twice as long for each % more in a line of them,
+    and an \\hspace's length between words (word_spaces), which took the
+    square of a run of digits. Each still finds what it found. Run in a
+    child with a time limit, since a pattern that backtracks can't be
+    stopped from within."""
+    code = textwrap.dedent('''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        started, counts, found = time.monotonic(), {}, {}
+        latexsource.keep_groups("A \\\\relax" + "%" * 60 + "x\\nB", counts)
+        spaced = latexsource.word_spaces("A\\\\hspace{" + "1" * 200000 + "}B", counts)
+        number = latexsource.keep_groups("A \\\\relax  %c\\n  12pt B", found)
+        print(round(time.monotonic() - started, 1), sorted(counts.items()), sorted(found.items()),
+              spaced.startswith("A \\\\hspace{1"), repr(number))
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 30 s")
+    took, _, rest = said.partition(" ")
+    return [
+        ("sixty % signs past \\relax, and an \\hspace of two hundred thousand digits between words, read in "
+         "time, the space between the words added",
+         lambda: said != "" and float(took) < 10
+         and rest.startswith("[('word_spaces', 1)] [('kept_groups', 1)] True")),
+        ("a number past a comment line still found as the command's dimension",
+         lambda: rest.endswith(repr("A \\relax  %c\n  \\/12pt B"))),
+    ]
+
+
 def check_styles_in_time():
     """A stranger's styles read by own-colors.lua and html-source.lua in
     time: a run of spaces inside a style, or a page full of an opening
@@ -22729,6 +22766,8 @@ GROUPS = [
      check_pages_in_time),
     ("a stranger's text trimmed and a width read by the filters in time",
      check_filters_in_time),
+    ("a stranger's LaTeX read in time by two patterns that matched in many ways",
+     check_latex_reading_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

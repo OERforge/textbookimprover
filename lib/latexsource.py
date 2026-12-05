@@ -2328,7 +2328,9 @@ def word_spaces(text, counter, math_macros=()):
             if close < 0:
                 continue
             length = text[at + 1:close - 1].strip()
-            size = re.fullmatch(r"([0-9]*\.?[0-9]+)\s*([a-z]{2})", length)
+            # A number in one way only ([0-9]*\.?[0-9]+ took the square of a
+            # stranger's run of digits).
+            size = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?|\.[0-9]+)\s*([a-z]{2})", length)
             if length.startswith("-") or size and float(size.group(1)) * POINTS.get(
                     size.group(2), 0) < 2:
                 continue
@@ -2424,8 +2426,10 @@ RAW_COMMAND = re.compile(r"\\(%s)(?![A-Za-z@])" % "|".join(
     re.escape(n) for n in sorted(RAW_COMMANDS, key=len, reverse=True)))
 # What the reader takes for a dimension after such a command before any
 # braced group (dimenarg, Readers/LaTeX/Parsing.hs): past spaces, comments,
-# and one line end, a number, a unit or not.
-NUMBER_AFTER = re.compile(r"(?:[ \t]|%[^\n]*)*(?:\n(?![ \t]*\n)(?:[ \t]|%[^\n]*)*)?"
+# and one line end, a number, a unit or not. Blanks, then a comment to the
+# line's end, in one way only: (?:[ \t]|%[^\n]*)*, the same strings, took
+# twice as long for each % more in a stranger's line of them.
+NUMBER_AFTER = re.compile(r"[ \t]*(?:%[^\n]*)?(?:\n(?![ \t]*\n)[ \t]*(?:%[^\n]*)?)?"
                           r"(?==?-?(?:\d|\.\d))")
 
 
