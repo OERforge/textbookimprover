@@ -1387,8 +1387,19 @@ end
 -- line). In a formula, and in a raw piece that is one of the display-math
 -- environments Pandoc's HTML writer makes MathML (lib/latextrust.py's
 -- DISPLAY_MATH), whatever the settings, since LaTeX sets both alike.
--- A letter after it, Unicode's too, makes another command, left alone.
-local NOTAG = '\\notag%f[^%a\128-\255]'
+-- A letter after it, Unicode's too, makes another command, left alone,
+-- and so does an even run of backslashes before it: \\notag is a line's
+-- end and the letters.
+local NOTAG = '(\\+)notag%f[^%a\128-\255]'
+
+local function nonumber(text)
+  return text:gsub(NOTAG, function(run)
+    if #run % 2 == 1 then
+      return run:sub(1, -2) .. '\\nonumber'
+    end
+  end)
+end
+
 local DISPLAY_MATH = {}
 for name in ([[align align* alignat alignat* aligned alignedat array Bmatrix bmatrix cases
                CD eqnarray eqnarray* equation equation* gather gather* gathered matrix
@@ -1398,7 +1409,7 @@ for name in ([[align align* alignat alignat* aligned alignedat array Bmatrix bma
 end
 
 local function notag_math(el)
-  local text, count = el.text:gsub(NOTAG, '\\nonumber')
+  local text, count = nonumber(el.text)
   if count > 0 then
     el.text = text
     return el
@@ -1411,7 +1422,7 @@ local function notag_raw(el)
   local name = el.text:match('^%s*\\begin{([^{}]*)}')
   if not name or not DISPLAY_MATH[name] then return nil end
   if not el.text:match('\\end{' .. name:gsub('%p', '%%%0') .. '}%s*$') then return nil end
-  local text, count = el.text:gsub(NOTAG, '\\nonumber')
+  local text, count = nonumber(el.text)
   if count > 0 then
     el.text = text
     return el

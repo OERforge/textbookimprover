@@ -96,8 +96,10 @@ UNITS = {"pt": 1 / 72.27, "bp": 1 / 72, "pc": 12 / 72.27, "mm": 1 / 25.4, "cm": 
 DIMENS = {"baselineskip": 14.5 / 72.27, "linewidth": 6.5, "textwidth": 6.5, "textheight": 9.0}
 LENGTH = re.compile(r"\s*(" + NUMBER + r")\s*(?:(" + "|".join(UNITS) + r")|\\("
                     + "|".join(DIMENS) + r"))\s*")
-# The most a length may move text, either way: no further than this, so
-# a page's text can't be put off its page or over other text.
+# The most one length may move text, either way. Lengths aren't summed:
+# books close a figure's gap with \vspace{-5mm} a dozen times a chapter,
+# and several lengths together can move text over other text, as the
+# book's own layout, never off a page LaTeX breaks or out of its sandbox.
 MOST_INCHES = 1.0
 WHOLE = re.compile(r"\s*([+-]?\d{1,3})\s*")
 COUNTERS = ("enumi", "enumii", "enumiii", "enumiv")
@@ -223,7 +225,12 @@ def _index_entry(value):
     inert when an index is built: up to three levels joined by !, each a
     sort key with an optional @ and the text shown, and at most one |
     with one of see{...}, seealso{...}, (, ), textbf, textit, and emph;
-    makeindex's " quoting one of !, @, |, and " alone."""
+    no \\{ or \\}; makeindex's " quoting one of !, @, |, and " alone."""
+    # LaTeX reads an entry with a backslash a character like any other, so
+    # \{ and \} count as braces there, and an entry holding more of one
+    # than of the other would take in text this check didn't read.
+    if "\\{" in value or "\\}" in value:
+        return False
     characters, at = [], 0
     while at < len(value):
         if value[at] == '"':
@@ -289,7 +296,7 @@ FORMS = {
               "with an optional @ and the text shown, and at most one | with see{...}, "
               "seealso{...}, (, ), textbf, textit, or emph; each key, text, or see's "
               "target words alone, words in \\texttt, \\textit, \\textbf, or \\emph, or a "
-              "formula; and \" quoting only !, @, |, or \""),
+              "formula; no \\{ or \\}; and \" quoting only !, @, |, or \""),
 }
 
 

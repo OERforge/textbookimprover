@@ -9826,19 +9826,25 @@ def case_notag(work):
     """\\notag, amsmath's other name for \\nonumber, which texmath doesn't
     read, written as \\nonumber when a page is read (math-repair.lua): in
     a formula, and in a raw piece that is one bare display-math
-    environment, so each is MathML in HTML where Pandoc wrote its TeX."""
+    environment, so each is MathML in HTML where Pandoc wrote its TeX; and
+    \\\\notag, a line's end and the letters, left as it is."""
     os.makedirs(work)
     with open(place(work, "lines.md"), "w", encoding="utf-8") as fh:
         fh.write("# Lines\n\nInline, $x = 1 \\notag$.\n\n$$y = 2 \\notag$$\n\n"
                  "\\begin{align}\na &= b \\notag \\\\\nc &= d\n\\end{align}\n")
+    with open(place(work, "rows.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Rows\n\n$$\\begin{aligned} z \\\\notag y \\end{aligned}$$\n")
     with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
     started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
             cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     page = read(work, "html", "lines.html") if exists(work, "html", "lines.html") else ""
+    rows = read(work, "html", "rows.html") if exists(work, "html", "rows.html") else ""
     return [
         ("each formula, the bare align among them, is MathML, with no \\notag left",
          lambda: page.count("<math") == 3 and "notag" not in page and "mtable" in page),
+        ("\\\\notag left as a line's end and the letters",
+         lambda: "<mi>t</mi><mi>a</mi><mi>g</mi>" in rows and "nonumber" not in rows),
     ]
 
 

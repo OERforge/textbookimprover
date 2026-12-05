@@ -5579,7 +5579,8 @@ def check_trust_levels():
     heads of words alone, the contents' depth in its one form, index
     entries held to their grammar) and anything else refused (a command
     in a running head or an index entry, an index entry's command after
-    its |, a level too many or empty, a bare quote, another contents
+    its |, a level too many or empty, a bare quote, an escaped brace in
+    an entry, which LaTeX reads as a brace there, another contents
     file or depth, a command off the list, a name a Unicode
     letter lengthens, a length too long or not a length, the page's
     counter, an environment off the list or unnamed, a starred form,
@@ -5636,7 +5637,8 @@ def check_trust_levels():
                r"\index{a!!b}", r"\index{}", r"\index{a|see}", r"\index{a|empty}",
                r"\index{a@$\input{x}$}", r'\index{a"b}', r"\index{a\\texttt{b}&}",
                r"\index{a|b|c}", r"\index{a@b@c}", r"\index{a@$$}", r"\index{a|see{b}x}",
-               r"\index{a|input}"]
+               r"\index{a|input}", r"\index{a\{} SWALLOWED \} after", r"\index{a\}b}",
+               r"\index{a|see{b\{}}"]
     named = [why("onlysafe", h)[0].why for h in (r"x^^5cinput{y}", r"\hspace*{1em}")]
     across = why("onlysafe", r"\begin{hangparas}{1em}{1}", ("m", r"\frac{a}{b}"),
                  r"\end{hangparas}", r"\begin{center}", r"\end{center}")

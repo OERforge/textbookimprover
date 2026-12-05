@@ -18,7 +18,9 @@
 # The argument forms (latextrust.FORMS):
 #   {length}   a number and a unit (pt, bp, pc, mm, cm, in, em, ex), or a
 #              number before \baselineskip, \linewidth, \textwidth, or
-#              \textheight, moving text no more than an inch either way
+#              \textheight, moving text no more than an inch either way;
+#              several together may move it further, as the book's own
+#              layout, since lengths aren't summed
 #   {lines}    a whole number from 0 to 99
 #   {count}    a whole number from -999 to 999
 #   {counter}  a list's counter: enumi, enumii, enumiii, or enumiv, never
@@ -35,7 +37,8 @@
 #              one | with see{...}, seealso{...}, (, ), textbf, textit,
 #              or emph; each key, text, or see's target words, words in
 #              \texttt, \textit, \textbf, or \emph, or a formula $...$
-#              held to what math uses; makeindex's " quoting !, @, |, or
+#              held to what math uses; no \{ or \}, which LaTeX reads
+#              as braces in an entry; makeindex's " quoting !, @, |, or
 #              " alone
 # A line starting with # is a comment.
 
