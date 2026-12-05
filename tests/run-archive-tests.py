@@ -67,7 +67,9 @@ def skip(reason):
 
 
 def run(script, *arguments, cwd=None, env=None):
-    extra = ["--no-sandbox", "--quick"] if script == "convert.py" else []
+    extra = ["--no-sandbox", "--quick"] if script == "convert.py" else \
+        ["--no-sandbox"] if script in ("build-epub.py", "build-pdf.py", "build-cartridge.py") \
+        else []
     return subprocess.run([sys.executable, os.path.join(BIN, script)] + extra + list(arguments),
                           capture_output=True, text=True, cwd=cwd, env=env)
 

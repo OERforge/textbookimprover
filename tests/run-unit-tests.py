@@ -3956,7 +3956,7 @@ def check_limits():
         no_count = str(exc)
     own = probed("own") if hasattr(__import__("resource"), "prlimit") else None
     named = [limits.own_script(c) for c in (
-        ["python3", os.path.join(ROOT, "bin", "build-pdf.py"), "-d", "."],
+        ["python3", os.path.join(ROOT, "bin", "build-pdf.py"), "--no-sandbox", "-d", "."],
         ["bwrap", "--ro-bind", "/usr", "/usr", sys.executable, "-I",
          os.path.join(ROOT, "bin", "convert.py")],
         [sys.executable, "-c", "print(1)"], ["pandoc", "--lua-filter",
@@ -4494,6 +4494,98 @@ def check_sandbox():
          "shown from the path nor kept on the path inside, and one on the system's is",
          lambda: drives == ([True, True, True, False, False, False], False, True, False, True,
                             True) or fail(repr(drives))),
+    ]
+
+
+def check_sandbox_by_hand():
+    """lib/sandbox.py, a builder run by hand (build_by_hand): its command
+    line for the run inside, -d the project's folder in place of its own,
+    each option naming a path given its full path, as --option VALUE,
+    --option=VALUE, and -xVALUE, the rest as it was; an option written
+    short with a relative path, which that can't make whole, found by
+    parsing what's passed inside as the builder parses it; --sandbox-env's
+    and --sandbox-read's checks, shared with convert.py; --locked given by
+    hand, outside, not taken for the run inside; and each of the three
+    builders taking the options and starting itself inside unless convert.py
+    started it (--beside), inside or with --no-sandbox, where it says so."""
+    import argparse
+    import sandbox
+    work = scratch("by-hand-")
+    base = os.path.join(work, "project")
+    os.makedirs(os.path.join(base, "src", "book"))
+    os.makedirs(os.path.join(work, "here"))
+    root = os.path.realpath(base)
+    here = os.path.realpath(os.path.join(work, "here"))
+    saved = os.getcwd()
+    os.chdir(here)
+    try:
+        made, named = sandbox.arguments_inside(
+            ["-d", "../project", "--intermediates", "parts", "--allow-read=fonts", "-cpack.yaml",
+             "--title", "T", "--toc", os.path.join(root, "toc.pdf"), "--dir=elsewhere"],
+            base, ("--intermediates", "--allow-read", "-c", "--toc"))
+        parser = argparse.ArgumentParser()
+        parser.add_argument("-d", "--dir", default=".")
+        parser.add_argument("--intermediates")
+        sandbox.add_options(parser)
+        short = parser.parse_args(["--inter", "parts"])
+        short_made, _ = sandbox.arguments_inside(["--inter", "parts"], base, ("--intermediates",))
+        caught = sandbox._same_paths(parser, short, short_made, base, ("--intermediates",))
+        whole = parser.parse_args(["--intermediates", "parts"])
+        whole_made, _ = sandbox.arguments_inside(["--intermediates", "parts"], base,
+                                                 ("--intermediates",))
+        passed = sandbox._same_paths(parser, whole, whole_made, base, ("--intermediates",))
+    finally:
+        os.chdir(saved)
+    refused = []
+    for call in (lambda: sandbox.env_names(["OK_NAME", "not a name"]),
+                 lambda: sandbox.read_paths([os.path.join(work, "nothing-here")]),
+                 lambda: sandbox.read_paths([os.path.expanduser("~")]),
+                 lambda: sandbox.read_paths([os.sep])):
+        try:
+            call()
+            refused.append(None)
+        except ValueError as exc:
+            refused.append(str(exc))
+    names = sandbox.env_names(["B_NAME", "A_NAME", "B_NAME"])
+    saved_inside = os.environ.pop(sandbox.INSIDE, None)
+    try:
+        locked_by_hand = sandbox.started_inside(argparse.Namespace(locked=True))
+    finally:
+        if saved_inside is not None:
+            os.environ[sandbox.INSIDE] = saved_inside
+    wired = {}
+    for name in ("build-pdf.py", "build-epub.py", "build-cartridge.py"):
+        with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
+            source = fh.read()
+        main_source = source[source.index("def main("):]
+        wired[name] = ("sandbox.add_options(parser)" in main_source
+                       and "sandbox.started_inside(args)" in main_source
+                       and "if not args.beside and not again:" in main_source
+                       and re.search(r"if not args\.beside:\n(?:\s*#[^\n]*\n)*\s*try:\n\s*code = "
+                                     r"sandbox\.build_by_hand\(", main_source) is not None)
+    return [
+        ("the run inside is given -d the project's folder, whole, in place of each -d, and each "
+         "option naming a path its full path from where this one was started, in each form",
+         lambda: made == ["-d", root, "--intermediates", os.path.join(here, "parts"),
+                          "--allow-read", os.path.join(here, "fonts"), "-c",
+                          os.path.join(here, "pack.yaml"), "--title", "T", "--toc",
+                          os.path.join(root, "toc.pdf")]
+         and named == [os.path.join(here, "parts"), os.path.join(here, "fonts"),
+                       os.path.join(here, "pack.yaml"), os.path.join(root, "toc.pdf")]
+         or fail(repr((made, named)))),
+        ("an option written short with a relative path is found, as the run inside would read "
+         "another file; written whole, it passes",
+         lambda: caught == "--intermediates" and passed is None or fail(repr((caught, passed)))),
+        ("--sandbox-env and --sandbox-read refuse what convert.py refuses, in its words",
+         lambda: refused[0] == "--sandbox-env not a name: that isn't a variable's name"
+         and "there's nothing there" in refused[1]
+         and all(r and "your home folder" in r for r in refused[2:])
+         and names == ["A_NAME", "B_NAME"] or fail(repr((refused, names)))),
+        ("--locked given by hand, outside the sandbox, isn't taken for the run inside",
+         lambda: locked_by_hand is False or fail(repr(locked_by_hand))),
+        ("build-pdf.py, build-epub.py, and build-cartridge.py take the sandbox's options and "
+         "start themselves inside it when run by hand",
+         lambda: all(wired.values()) or fail(repr(wired))),
     ]
 
 
@@ -21536,6 +21628,8 @@ GROUPS = [
      check_texreads),
     ("lib/texreads.py, the files LaTeX's output says it opened", check_texreads_opened),
     ("lib/sandbox.py, the sandbox a run converts in", check_sandbox),
+    ("lib/sandbox.py, a builder run by hand started again inside the sandbox",
+     check_sandbox_by_hand),
     ("lib/sandbox.py, what a run under Landlock leaves behind ended with it",
      check_sandbox_ends_all),
     ("lib/sandbox.py, /proc under Landlock, kept from what a run starts",

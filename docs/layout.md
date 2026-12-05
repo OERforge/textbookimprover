@@ -236,7 +236,9 @@ Three options change what's shown, each on the command line alone, for one run, 
 - **`--sandbox-read PATH`** shows a file or a folder inside, read-only, for a program that reads it. It refuses the whole file system, your home folder, and a folder holding it.
 - **`--no-sandbox`** converts without one. Give it only for a book you trust, since a book's LaTeX, Lua, and pictures can then make the programs the run starts read any file you can, and fetch from the network.
 
-A folder `--allow-read` or `--allow-read-anyway` takes is shown too. The other scripts don't sandbox themselves yet, so a script other than `convert.py` that builds a book (`build-pdf.py` run by hand, say) is as safe as the book it's given.
+A folder `--allow-read` or `--allow-read-anyway` takes is shown too.
+
+**`build-pdf.py`, `build-epub.py`, and `build-cartridge.py` run by hand build in the same sandbox,** each starting itself again inside it once it has made the run's checks and taken the lock ([What a run writes](#what-a-run-writes)), and saying so, and each takes the same three options. An option of theirs that names a file or a folder, `--intermediates`, `--allow-read`, `-c`, or `--toc`, is given its whole path inside, where the build starts in the project's folder, and is shown there read-only where it's outside the project; written short (`--inter` for `--intermediates`) with a relative path, which can't be made whole, it stops the build, saying to write it whole. Started by a run, each is inside the run's sandbox already.
 
 ### What a run may use
 

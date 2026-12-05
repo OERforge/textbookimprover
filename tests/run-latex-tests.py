@@ -9754,7 +9754,7 @@ def case_customized(work):
     # colors convert.py passes it: it had written the default page and
     # none of the book's colors, on which LaTeX stops.
     alone = subprocess.run(
-        ["python3", os.path.join(BIN, "build-pdf.py"), "-d", work, "--target", "pdf",
+        ["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "-d", work, "--target", "pdf",
          "--latex-only"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
         env={k: v for k, v in os.environ.items() if not k.startswith("BOOK_LATEX")}) \
         if pdf else None

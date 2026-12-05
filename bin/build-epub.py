@@ -1469,12 +1469,18 @@ def main():
     # From convert.py, in a run that builds each target beside its folder
     # and swaps it in: write it there.
     parser.add_argument("--beside", action="store_true", help=argparse.SUPPRESS)
+    import sandbox
+    sandbox.add_options(parser)
     args = parser.parse_args()
     why = projectpaths.not_a_project(args.dir)
     if why:
         sys.exit(f"{why} Nothing was built.")
     projectpaths.name_from_project(args.dir)
-    if not args.beside:
+    try:
+        again = sandbox.started_inside(args)
+    except sandbox.Unavailable as exc:
+        sys.exit(f"{exc}. Nothing was built.")
+    if not args.beside and not again:
         # Run by hand: the checks a run makes before it starts this, the
         # lock it holds, and its temporary folder.
         for note in projectpaths.by_hand(args.dir):
@@ -1493,7 +1499,6 @@ def main():
                      "colophon would show them so. Nothing was built.")
     projectpaths.set_part(args.part, args.dir)
     projectpaths.build_beside(args.dir, args.beside)
-
     if shutil.which("pandoc") is None:
         sys.exit("pandoc is not on the path.")
 
@@ -1513,6 +1518,20 @@ def main():
               "one to build an EPUB:", file=sys.stderr)
         print("  targets:\n    epub:\n      format: epub3", file=sys.stderr)
         return 1
+
+    if not args.beside:
+        # Run by hand, it builds in the sandbox a run of convert.py builds
+        # in, started again inside it, as the run is (sandbox.build_by_hand);
+        # --beside is convert.py's, which starts it inside its own, or with
+        # --no-sandbox. After the targets are found, so --if-declared stays
+        # silent for a book with none.
+        try:
+            code = sandbox.build_by_hand(args.dir, __file__, sys.argv[1:], args,
+                                         parser=parser, paths=("--intermediates",))
+        except (sandbox.Unavailable, ValueError) as exc:
+            sys.exit(f"{exc}. Nothing was built.")
+        if code is not None:
+            return code
 
     status = 0
     for name, resolved in targets:

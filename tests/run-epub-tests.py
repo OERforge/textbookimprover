@@ -164,7 +164,7 @@ class Built:
         # takes no output/ a run didn't make.
         laidout.run_made(work)
         result = subprocess.run(
-            ["python3", os.path.join(BIN, "build-epub.py"), "-d", work]
+            ["python3", os.path.join(BIN, "build-epub.py"), "--no-sandbox", "-d", work]
             + list(arguments), capture_output=True, text=True)
         self.status = result.returncode
         self.stderr = result.stderr
@@ -412,7 +412,7 @@ def case_targets(work):
         fh.write("targets:\n  html:\n    format: html\n")
     none = Built(work)
     quiet = subprocess.run(
-        ["python3", os.path.join(BIN, "build-epub.py"), "-d", work,
+        ["python3", os.path.join(BIN, "build-epub.py"), "--no-sandbox", "-d", work,
          "--if-declared"], capture_output=True, text=True)
     with open(P(work).config_file(), "w",
               encoding="utf-8") as fh:
@@ -420,7 +420,7 @@ def case_targets(work):
                  "  epub:\n    format: epub3\n    output_dir: books\n"
                  "    filename: fixtures\n")
     named = subprocess.run(
-        ["python3", os.path.join(BIN, "build-epub.py"), "-d", work],
+        ["python3", os.path.join(BIN, "build-epub.py"), "--no-sandbox", "-d", work],
         capture_output=True, text=True)
     return [
         ("with no epub3 target the tool says how to declare one",

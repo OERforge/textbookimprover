@@ -5047,30 +5047,23 @@ def check_reads(base, pages):
 
 
 def sandbox_names(names):
-    """--sandbox-env's names, each a variable's name, or the run stops."""
-    for name in names:
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-            die(f"--sandbox-env {name}: that isn't a variable's name. Nothing was converted.")
-    return sorted(set(names))
+    """--sandbox-env's names, each a variable's name, or the run stops
+    (sandbox.env_names, which the builders run by hand share)."""
+    try:
+        return sandbox.env_names(names)
+    except ValueError as exc:
+        die(f"{exc}. Nothing was converted.")
 
 
 def sandbox_paths(paths):
     """--sandbox-read's paths as real paths: each there, and none the whole
     file system, the home folder, or a folder holding it, whose showing
-    would undo the sandbox's empty home folder; or the run stops."""
-    home = os.path.realpath(os.path.expanduser("~"))
-    real = []
-    for path in paths:
-        found = os.path.realpath(os.path.expanduser(path))
-        if not os.path.exists(found):
-            die(f"--sandbox-read {path}: there's nothing there. Nothing was converted.")
-        if found == os.sep or home == found or home.startswith(found.rstrip(os.sep) + os.sep):
-            die(f"--sandbox-read {path}: that's the whole file system, your home folder, or "
-                "holds it, which the sandbox keeps out; name the file or folder the program "
-                "needs. Nothing was converted.")
-        if found not in real:
-            real.append(found)
-    return real
+    would undo the sandbox's empty home folder; or the run stops
+    (sandbox.read_paths, which the builders run by hand share)."""
+    try:
+        return sandbox.read_paths(paths)
+    except ValueError as exc:
+        die(f"{exc}. Nothing was converted.")
 
 
 def make_sidecars_utf8(base):

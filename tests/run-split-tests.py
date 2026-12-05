@@ -648,7 +648,7 @@ def case_readers(work):
         fh.write("project:\n  identifier: org.example.costs\n  title: Costs\n")
     with open(paths.config_file(), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  epub:\n    format: epub3\n")
-    built = run(["python3", os.path.join(BIN, "build-epub.py"), "-d", work],
+    built = run(["python3", os.path.join(BIN, "build-epub.py"), "--no-sandbox", "-d", work],
                 work, check=False)
     epub_path = paths.target_file("epub", "org.example.costs.epub")
     chapters, nav = {}, ""

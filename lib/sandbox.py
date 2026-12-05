@@ -910,6 +910,192 @@ def network_etc():
             if os.path.exists(os.path.join("/etc", n))]
 
 
+# -- the options, and a builder run by hand -----------------------------------
+
+def env_names(names):
+    """--sandbox-env's names, sorted and once each; ValueError naming the
+    first that isn't a variable's name."""
+    for name in names:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError(f"--sandbox-env {name}: that isn't a variable's name")
+    return sorted(set(names))
+
+
+def read_paths(paths, home=None):
+    """--sandbox-read's paths as real paths, each once: each there, and
+    none the whole file system, the home folder, or a folder holding it,
+    whose showing would undo the sandbox's empty home folder; ValueError
+    naming the first that isn't so."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    real = []
+    for path in paths:
+        found = os.path.realpath(os.path.expanduser(path))
+        if not os.path.exists(found):
+            raise ValueError(f"--sandbox-read {path}: there's nothing there")
+        if found == os.sep or home == found or home.startswith(found.rstrip(os.sep) + os.sep):
+            raise ValueError(f"--sandbox-read {path}: that's the whole file system, your home "
+                             "folder, or holds it, which the sandbox keeps out; name the file "
+                             "or folder the program needs")
+        if found not in real:
+            real.append(found)
+    return real
+
+
+def add_options(parser):
+    """The sandbox's options for a builder run by hand (build-pdf.py,
+    build-epub.py, build-cartridge.py), as convert.py takes them; and
+    --locked, hidden, which the builder gives itself when it starts again
+    inside, its lock held by the one outside (build_by_hand)."""
+    import argparse
+    parser.add_argument("--no-sandbox", action="store_true",
+                        help="build without the sandbox (bubblewrap, or Landlock) that keeps "
+                             "the build to the project, its programs, and output/, with no "
+                             "network, as convert.py keeps a run; for a book you trust, on a "
+                             "machine where neither works")
+    parser.add_argument("--sandbox-env", action="append", default=[], metavar="NAME",
+                        help="keep the environment variable NAME inside the sandbox, which "
+                             "keeps only TextbookImprover's own list; may be given again")
+    parser.add_argument("--sandbox-read", action="append", default=[], metavar="PATH",
+                        help="show the file or folder PATH inside the sandbox, read-only, "
+                             "for a program that needs it; may be given again")
+    parser.add_argument("--locked", action="store_true", help=argparse.SUPPRESS)
+
+
+def started_inside(args):
+    """Whether this builder is the one it started inside the sandbox
+    (build_by_hand), which the one outside has checked the folder for and
+    holds the lock for: given --locked, and inside, as inside() believes
+    it. --locked alone, given by hand, isn't. Raises Unavailable where the
+    environment says it's inside and it isn't."""
+    return bool(getattr(args, "locked", False)) and inside() is not None
+
+
+def _option_value(argument, options):
+    """(option, value or None) where argument is one of options, alone or
+    as --option=value or -xvalue; or None."""
+    for option in options:
+        if argument == option:
+            return option, None
+        if option.startswith("--") and argument.startswith(option + "="):
+            return option, argument[len(option) + 1:]
+        if not option.startswith("--") and argument.startswith(option) \
+                and len(argument) > len(option):
+            return option, argument[len(option):]
+    return None
+
+
+def arguments_inside(arguments, base, paths):
+    """A builder's command line for its run inside: -d the project's
+    folder, as a full path, in place of any -d of its own, and each
+    option in paths (one naming a file or a folder) given its value as a
+    full path, since the run inside starts in the project's folder and not
+    where this one was started. Returns (arguments, the full paths)."""
+    kept, named, at = ["-d", os.path.realpath(projectpaths.of(base).top())], [], 0
+    while at < len(arguments):
+        argument = arguments[at]
+        directory = _option_value(argument, ("--dir", "-d"))
+        if directory:
+            at += 1 if directory[1] is not None else 2
+            continue
+        found = _option_value(argument, paths)
+        if found:
+            option, value = found
+            if value is None:
+                if at + 1 >= len(arguments):
+                    kept.append(argument)
+                    break
+                value, at = arguments[at + 1], at + 1
+            full = os.path.abspath(os.path.expanduser(value))
+            named.append(full)
+            kept += [option, full]
+        else:
+            kept.append(argument)
+        at += 1
+    return kept, named
+
+
+def _same_paths(parser, args, command, base, paths):
+    """The first option of paths whose value the run inside would read
+    otherwise than this one, or None: the command line inside parsed as
+    the builder parses it, each value from the project's folder, against
+    this one's from where it was started. An option written short
+    (--inter for --intermediates), which arguments_inside doesn't make a
+    full path, is found so."""
+    inside_args = parser.parse_args(command)
+    root = os.path.realpath(projectpaths.of(base).top())
+    for option in paths:
+        action = parser._option_string_actions.get(option)
+        if action is None:
+            continue
+        here, there = getattr(args, action.dest), getattr(inside_args, action.dest)
+        here = here if isinstance(here, list) else [] if here is None else [here]
+        there = there if isinstance(there, list) else [] if there is None else [there]
+        if [os.path.abspath(os.path.expanduser(p)) for p in here] \
+                != [os.path.join(root, os.path.expanduser(p)) for p in there]:
+            return option
+    return None
+
+
+def build_by_hand(base, script, arguments, args, paths=(), also=(), say=None, parser=None):
+    """A builder run by hand, held to what convert.py's run is held to: it
+    starts again inside the sandbox, as convert.py's run does
+    (enter_sandbox), its lock held here, and waits; its exit code. None to
+    go on here: inside already (where the programs it starts see no /proc
+    under Landlock), or given --no-sandbox, warned of. script: the
+    builder's file; arguments: its command line; args: as parsed, with the
+    options add_options gives; paths: its options that name a file or a
+    folder, each given its full path inside, and shown there read-only
+    where it isn't in the project; also: more to show read-only (the
+    folders --allow-read takes); parser: the builder's, to check that the
+    run inside reads each path this one names. Raises Unavailable,
+    ValueError for an option's value, each its reason in words."""
+    say = say or (lambda line: print(line, file=sys.stderr))
+    if started_inside(args):
+        narrow_started()
+        return None
+    if args.no_sandbox:
+        say("WARNING: --no-sandbox: this build isn't sandboxed, so a book's LaTeX, Lua, and "
+            "pictures can make the programs it starts read any file you can, and fetch from "
+            "the network. Use it only for a book you trust.")
+        return None
+    names = env_names(args.sandbox_env)
+    shown_too = read_paths(args.sandbox_read)
+    command, named = arguments_inside(list(arguments), base, paths)
+    differs = _same_paths(parser, args, command, base, paths) if parser else None
+    if differs:
+        raise ValueError(f"{differs}'s value can't be told for the build inside the "
+                         f"sandbox, which starts in the project's folder: write {differs} "
+                         "whole, with its value after it")
+    kind, why = available()
+    if kind is None:
+        raise Unavailable(
+            f"No sandbox can be had here: {why}, and the kernel has no Landlock. A build "
+            "run by hand is sandboxed, as a run of convert.py is, so that a book can't make "
+            "the programs it starts read your files or reach the network. Install "
+            "bubblewrap (sudo apt install bubblewrap; on Ubuntu 24.04, AppArmor's "
+            "bwrap-userns-restrict profile from apparmor-profiles too), or give "
+            "--no-sandbox, for a book you trust")
+    if kind == "landlock":
+        say(landlock_warning(why, "this build is sandboxed", browser=False))
+    else:
+        say("Building in a sandbox (bubblewrap): the programs the build starts see the "
+            "project, the system's programs and fonts, and nothing else of yours, write only "
+            "output/, and have no network.")
+    for name in names:
+        say(f"WARNING: --sandbox-env {name}: kept inside the sandbox"
+            + ("" if name in os.environ else ", though it isn't set") + ".")
+    for path in shown_too:
+        say(f"WARNING: --sandbox-read {path}: shown inside the sandbox, read-only.")
+    environment_inside = environment(base, kind, names)
+    shown_paths, left = shown(base, environment_inside,
+                              also=list(also) + shown_too + [p for p in named
+                                                             if os.path.exists(p)])
+    for path in left:
+        say(f"NOTE: {path} isn't shown inside the sandbox: {left_why(path)}.")
+    return run(kind, [sys.executable, os.path.abspath(script), "--locked"] + command, base,
+               environment_inside, shown_paths)
+
+
 # -- running inside -----------------------------------------------------------
 
 def run(kind, command, base, environment_inside, paths, sockets=()):

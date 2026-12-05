@@ -2725,6 +2725,8 @@ def main():
     late = latexbuild.late_moment(tiversion.epoch())
     if late and not os.environ.get(latexbuild.DATE_SAID):
         print(f"WARNING: {late}.", file=sys.stderr)
+        # Said once, not again by itself started inside the sandbox.
+        os.environ[latexbuild.DATE_SAID] = "1"
     parser = argparse.ArgumentParser(
         description="Assemble the filtered intermediates into a tagged PDF.")
     parser.add_argument("-d", "--dir", default=".",
@@ -2766,12 +2768,18 @@ def main():
                         help="as --allow-read, for a folder it refuses (a system folder, a "
                         "drive's, one behind a dot name), with your eyes open: never the "
                         "whole file system, the home folder or one holding it, nor /root")
+    import sandbox
+    sandbox.add_options(parser)
     args = parser.parse_args()
     why = projectpaths.not_a_project(args.dir)
     if why:
         sys.exit(f"{why} Nothing was built.")
     projectpaths.name_from_project(args.dir)
-    if not args.beside:
+    try:
+        again = sandbox.started_inside(args)
+    except sandbox.Unavailable as exc:
+        sys.exit(f"{exc}. Nothing was built.")
+    if not args.beside and not again:
         # Run by hand: the checks a run makes before it starts this, the
         # lock it holds, and its temporary folder.
         for note in projectpaths.by_hand(args.dir):
@@ -2794,7 +2802,6 @@ def main():
         texreads.allow(args.allow_read, anyway=args.allow_read_anyway)
     except ValueError as exc:
         sys.exit(f"{exc}. Nothing was built.")
-
     for program in ("pandoc",) if args.latex_only or args.latex_target else ("pandoc", ENGINE):
         if shutil.which(program) is None:
             sys.exit(f"{program} is not on the path; a pdf target needs it "
@@ -2820,6 +2827,22 @@ def main():
               "to build a PDF:", file=sys.stderr)
         print("  targets:\n    pdf:\n      format: pdf", file=sys.stderr)
         return 1
+
+    if not args.beside:
+        # Run by hand, it builds in the sandbox a run of convert.py builds
+        # in, started again inside it, as the run is (sandbox.build_by_hand);
+        # --beside is convert.py's, which starts it inside its own, or with
+        # --no-sandbox. After the targets are found, so --if-declared stays
+        # silent for a book with none.
+        try:
+            code = sandbox.build_by_hand(
+                args.dir, __file__, sys.argv[1:], args, parser=parser,
+                paths=("--intermediates", "--allow-read", "--allow-read-anyway"),
+                also=texreads.ALLOWED)
+        except (sandbox.Unavailable, ValueError) as exc:
+            sys.exit(f"{exc}. Nothing was built.")
+        if code is not None:
+            return code
 
     for note in inherited_notes(os.environ, pdf=not args.latex_target):
         print(note, file=sys.stderr)

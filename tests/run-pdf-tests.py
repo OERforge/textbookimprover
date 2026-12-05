@@ -1085,7 +1085,7 @@ def build_notes(work):
     converted = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox"], cwd=work,
                                capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                env=glyph_blanks())
-    run(["python3", os.path.join(BIN, "build-pdf.py"), "--latex-only", "--target", "pdf"],
+    run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "--latex-only", "--target", "pdf"],
         work)
     tex = place(work, "pdf", "book.tex")
     source = ""
@@ -1353,7 +1353,7 @@ def build_preamble(work):
     # The metadata file had been looked for in the book's folder twice
     # over (Pandoc ran there, given a path relative to where the build
     # did), and the build stopped.
-    hand = started(["python3", os.path.join(BIN, "build-pdf.py"), "-d",
+    hand = started(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "-d",
                            os.path.basename(work), "--latex-only"],
                           cwd=os.path.dirname(work), capture_output=True, text=True,
                           stdin=subprocess.DEVNULL)
@@ -1411,7 +1411,7 @@ def build_aaa(work):
                       encoding="utf-8") as fh:
                 fh.write(LATIN_MODERN)
         rebuilt = run(["python3"] + (["-c", code] if code else [])
-                      + [os.path.join(BIN, "build-pdf.py"), "-d", again, "--target", "pdf"], again)
+                      + [os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "-d", again, "--target", "pdf"], again)
         found += [path, rebuilt.stdout + rebuilt.stderr]
     return tuple(found)
 
@@ -1871,7 +1871,7 @@ def build_fit(work):
     converted = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                                cwd=work, capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, env=characters)
-    run(["python3", os.path.join(BIN, "build-pdf.py"), "--latex-only"], work, characters)
+    run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "--latex-only"], work, characters)
     tex = place(work, "pdf", "book.tex")
     source = third = ""
     if os.path.exists(tex):
@@ -1970,7 +1970,7 @@ def build_blank_lines(work):
     with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  pdf:\n    format: pdf\n")
     run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], work)
-    run(["python3", os.path.join(BIN, "build-pdf.py"), "--latex-only"], work)
+    run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "--latex-only"], work)
     tex = place(work, "pdf", "book.tex")
     source = ""
     if os.path.exists(tex):
@@ -2097,7 +2097,7 @@ def build_drawn_blanks(work):
         found[name] = (place(folder, "pdf", "org.example.lines.pdf"),
                        done.stdout + done.stderr)
     folder = place(work, "lines")
-    run(["python3", os.path.join(BIN, "build-pdf.py"), "--latex-only"], folder)
+    run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "--latex-only"], folder)
     source = ""
     tex = place(folder, "pdf", "book.tex")
     if os.path.exists(tex):
@@ -3971,7 +3971,7 @@ def build_math_font(work):
             for target, _meta in targets) + "  latex:\n    format: latex\n")
     converted = run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], work)
     # The LaTeX a PDF is made from, alone, as --latex-only writes it.
-    latex = run(["python3", os.path.join(BIN, "build-pdf.py"), "--latex-only", "--target",
+    latex = run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "--latex-only", "--target",
                  "defaulted"], work)
     return ({target: place(work, target, "org.example.formulas.pdf")
              for target, _meta in targets},
@@ -4509,7 +4509,7 @@ def build_note_numbers(work):
         fh.write("targets:\n  pdf:\n    format: pdf\n")
     measuring = {key: value for key, value in os.environ.items() if key != "OER_MEASURES"}
     run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], work, measuring)
-    run(["python3", os.path.join(BIN, "build-pdf.py"), "--latex-only"], work, measuring)
+    run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "--latex-only"], work, measuring)
     source = ""
     tex = place(work, "pdf", "book.tex")
     if os.path.exists(tex):
@@ -4566,7 +4566,7 @@ def build_measured(work):
         fh.write("targets:\n  pdf:\n    format: pdf\n    pdf:\n      metadata: measured-meta.yaml\n")
     measuring = {key: value for key, value in os.environ.items() if key != "OER_MEASURES"}
     converted = run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], work, measuring)
-    run(["python3", os.path.join(BIN, "build-pdf.py"), "--latex-only"], work, measuring)
+    run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "--latex-only"], work, measuring)
     tex = place(work, "pdf", "book.tex")
     source = ""
     if os.path.exists(tex):
@@ -4593,7 +4593,7 @@ def build_default(work):
     lacking_path = place(lacking, "pdf", "org.example.pdf.pdf")
     if os.path.exists(lacking_path):
         os.remove(lacking_path)
-    rebuilt = run(["python3", "-c", LACKING_PLEX, os.path.join(BIN, "build-pdf.py"), "-d",
+    rebuilt = run(["python3", "-c", LACKING_PLEX, os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "-d",
                    lacking, "--target", "pdf"], lacking)
     return (place(work, "pdf", "org.example.pdf.pdf"),
             converted.stdout + converted.stderr, lacking_path, rebuilt.stdout + rebuilt.stderr)
@@ -5409,7 +5409,7 @@ def build(work):
     pdf = place(work, "pdf", "org.example.pdf.pdf")
     if not os.path.exists(pdf):
         raise RuntimeError("no PDF was written:\n" + converted.stderr[-3000:])
-    latex = run(["python3", os.path.join(BIN, "build-pdf.py"),
+    latex = run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox",
                  "--latex-only"], work)
     tex = place(work, "pdf", "book.tex")
     if not os.path.exists(tex):
@@ -5422,7 +5422,7 @@ def build(work):
     for choice in ("section", "float"):
         with open(place(work, "conversion.yaml"), "w") as fh:
             fh.write(CONVERSION + "      figures: %s\n" % choice)
-        run(["python3", os.path.join(BIN, "build-pdf.py"), "--latex-only"], work)
+        run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "--latex-only"], work)
         with open(tex, encoding="utf-8") as fh:
             placements[choice] = fh.read()
     with open(place(work, "conversion.yaml"), "w") as fh:

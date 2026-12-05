@@ -668,7 +668,7 @@ def case_tree_layout(work):
     flat_after = files(flat)
     # Each builder run by hand stops on it too, as it does on a folder
     # whose src/ holds a file beside the parts' folders.
-    by_hand = {tool: subprocess.run(["python3", os.path.join(BIN, tool), "-d", flat],
+    by_hand = {tool: subprocess.run(["python3", os.path.join(BIN, tool), "--no-sandbox", "-d", flat],
                                     capture_output=True, text=True, stdin=subprocess.DEVNULL)
                for tool in ("build-pdf.py", "build-epub.py", "build-cartridge.py")}
     init_flat = subprocess.run(["python3", os.path.join(BIN, "read-conversion-config.py"),
@@ -3476,7 +3476,7 @@ def case_colophon(work):
     line = re.search(r"Set with LuaLaTeX from (TeX Live [^ ]+) in (.*?)\.", text)
     named = set(re.split(r", and |, | and ", line.group(2))) if line else set()
     # The PDF's own LaTeX, as build-pdf.py writes it by hand.
-    subprocess.run(["python3", os.path.join(BIN, "build-pdf.py"), "-d", work, "--latex-only"],
+    subprocess.run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "-d", work, "--latex-only"],
                    cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     latex = read("pdf", "book.tex")
     tex = "".join(read("tex", name) for name in os.listdir(os.path.join(work, "output", "tex"))
@@ -4462,7 +4462,7 @@ def case_isbn_hyphens(work):
     # build-epub.py, build-pdf.py, and build-cartridge.py run by hand,
     # which no run checked for.
     run("978-03-06-40615-7")
-    by_hand = {tool: subprocess.run(["python3", os.path.join(BIN, tool), "-d", work],
+    by_hand = {tool: subprocess.run(["python3", os.path.join(BIN, tool), "--no-sandbox", "-d", work],
                                     capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                     env=dict(os.environ, TEXTBOOKIMPROVER_ISBN_RANGES=RANGES))
                for tool in ("build-epub.py", "build-pdf.py", "build-cartridge.py")}
@@ -5530,7 +5530,7 @@ def case_latex_reads(work):
         path = os.path.join(folder, "output", "work", "stamps", f"target-{target}.json")
         return open(path, encoding="utf-8").read() if os.path.exists(path) else ""
     held, html_held = stamp_of(raw, "pdf"), stamp_of(raw, "html")
-    packed = subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"), "-d", raw],
+    packed = subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "-d", raw],
                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
     # A LaTeX book whose package of its own is outside, found by TEXINPUTS:
     # every target of a LaTeX book runs LaTeX with its preamble.
@@ -5544,7 +5544,7 @@ def case_latex_reads(work):
         env=dict(os.environ, TEXINPUTS=secret + os.pathsep))
     pkg_said = pkg_run.stdout + pkg_run.stderr
     pkg_packed = subprocess.run(
-        ["python3", os.path.join(BIN, "build-cartridge.py"), "-d", latex_book],
+        ["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "-d", latex_book],
         capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     # A folder --allow-read refuses, behind a dot name, which
@@ -5814,6 +5814,89 @@ def case_sandbox_shown(work):
          lambda: shown_run.returncode == 0 and "LEAKSECRETWORDS" in shown_text
          and f"WARNING: --sandbox-read {os.path.realpath(secret)}: shown inside the sandbox, "
          "read-only." in shown_said or fail(shown_said[-600:] + shown_text)),
+    ]
+
+
+def case_sandbox_by_hand(work):
+    """build-pdf.py, build-epub.py, and build-cartridge.py run by hand
+    build in the sandbox a run builds in, started again inside it: a
+    page's Lua reading a file outside the project with io.lines reads it
+    with --no-sandbox, or with --sandbox-read showing its folder, and
+    can't by default; build-pdf.py given -d from another folder builds the
+    same; build-epub.py and build-cartridge.py build inside it too; and
+    --locked with a claim of being inside, when it isn't, is refused; and
+    --if-declared, for a book with no target of the builder's format,
+    stays silent. Skips without a sandbox here, LuaLaTeX, or pdftotext."""
+    def fail(message):
+        raise AssertionError(message)
+    made = sandbox_book(work)
+    if isinstance(made, str):
+        print("  skip  " + made)
+        return []
+    kind, folder, secret, alt, build = made
+    with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  pdf:\n    format: pdf\n"
+                 "  epub:\n    format: epub3\n")
+    with open(os.path.join(folder, "packaging.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  course:\n    format: common-cartridge\n")
+    first, first_said, _ = build("--no-sandbox")
+    pdf = os.path.join(folder, "output", "pdf", "org.example.sandbox.pdf")
+
+    def by_hand(tool, *options, cwd=None, **env):
+        if os.path.exists(pdf) and tool == "build-pdf.py":
+            os.remove(pdf)
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, tool), *options], cwd=cwd or folder,
+            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC", **env))
+        text = subprocess.run(["pdftotext", pdf, "-"], capture_output=True,
+                              text=True).stdout if os.path.exists(pdf) else ""
+        return done, done.stdout + done.stderr, text.replace("\n", " ")
+    shut, shut_said, shut_text = by_hand("build-pdf.py", "--target", "pdf")
+    open_run, open_said, open_text = by_hand("build-pdf.py", "--target", "pdf", "--no-sandbox")
+    shown, shown_said, shown_text = by_hand("build-pdf.py", "--target", "pdf",
+                                            "--sandbox-read", secret)
+    away, away_said, away_text = by_hand("build-pdf.py", "-d", os.path.basename(folder),
+                                         "--target", "pdf", cwd=os.path.dirname(folder))
+    epub, epub_said, _ = by_hand("build-epub.py", "--target", "epub")
+    lms, lms_said, _ = by_hand("build-cartridge.py")
+    claimed, claimed_said, _ = by_hand("build-pdf.py", "--target", "pdf", "--locked",
+                                       TEXTBOOKIMPROVER_SANDBOX=kind)
+    with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    quiet = [by_hand(tool, "--if-declared")[0] for tool in ("build-pdf.py", "build-epub.py")]
+    named = "Building in a sandbox (bubblewrap)" if kind == "bwrap" else \
+        "this build is sandboxed with Landlock"
+    return [
+        ("the book builds, its intermediates there for the builders",
+         lambda: first.returncode == 0 or fail(first_said[-600:])),
+        ("build-pdf.py run by hand builds in the sandbox, where a page's Lua can't read a file "
+         "outside the project",
+         lambda: shut.returncode == 0 and named in shut_said and "NOLEAK" in shut_text
+         and "LEAK" not in shut_text.replace("NOLEAK", "")
+         or fail(shut_said[-800:] + shut_text)),
+        ("with --no-sandbox, warned of, it reads it; with --sandbox-read showing its folder, "
+         "warned of, so does the build inside",
+         lambda: open_run.returncode == 0 and "LEAKSECRETWORDS" in open_text
+         and "WARNING: --no-sandbox: this build isn't sandboxed" in open_said
+         and shown.returncode == 0 and "LEAKSECRETWORDS" in shown_text
+         and f"WARNING: --sandbox-read {os.path.realpath(secret)}: shown inside the sandbox, "
+         "read-only." in shown_said or fail(open_said[-500:] + shown_said[-500:])),
+        ("given -d from the folder above, it builds the same, inside",
+         lambda: away.returncode == 0 and named in away_said and "NOLEAK" in away_text
+         or fail(away_said[-600:] + away_text)),
+        ("build-epub.py and build-cartridge.py run by hand build in it too",
+         lambda: epub.returncode == 0 and named in epub_said
+         and lms.returncode == 0 and named in lms_said
+         or fail(epub_said[-500:] + lms_said[-500:])),
+        ("--locked, with the environment saying it's inside when it isn't, is refused",
+         lambda: claimed.returncode != 0
+         and f"TEXTBOOKIMPROVER_SANDBOX says the run is inside {kind}, and it isn't"
+         in claimed_said or fail(claimed_said[-400:])),
+        ("--if-declared, with no target of its format, is silent, the sandbox not entered",
+         lambda: all(done.returncode == 0 and not (done.stdout + done.stderr).strip()
+                     for done in quiet)
+         or fail(" | ".join(done.stdout + done.stderr for done in quiet)[-400:])),
     ]
 
 
@@ -6092,7 +6175,7 @@ def case_two_parts(work):
     builders = ("build-epub.py", "build-pdf.py", "build-cartridge.py")
 
     def by_hand(tool, folder=None):
-        return subprocess.run(["python3", os.path.join(BIN, tool), "-d", folder or work],
+        return subprocess.run(["python3", os.path.join(BIN, tool), "--no-sandbox", "-d", folder or work],
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
     held, hands_held = None, None
     try:
@@ -7081,7 +7164,7 @@ def case_packages(work):
             fh.write(text)
 
     def packager(*arguments):
-        return subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"), "-d", work,
+        return subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "-d", work,
                                *arguments], capture_output=True, text=True,
                               stdin=subprocess.DEVNULL)
 
@@ -7161,8 +7244,9 @@ def case_samples_moved(work):
             fh.write(text)
 
     def tool(name, *arguments, folder=None):
-        return subprocess.run(["python3", os.path.join(BIN, name), "-d", folder or work,
-                               *arguments],
+        sandboxed = ["--no-sandbox"] if name.startswith("build-") else []
+        return subprocess.run(["python3", os.path.join(BIN, name), *sandboxed, "-d",
+                               folder or work, *arguments],
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def convert(folder=None):
@@ -16811,7 +16895,7 @@ def case_book_name(work):
             title = z.read(opf[0]).decode("utf-8") if opf else ""
     # --init: each sample keeps what its file sets, and the project block
     # stays where it is.
-    init = started(["python3", os.path.join(BIN, "build-cartridge.py"),
+    init = started(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox",
                            "-d", moved,
                            "--init"], capture_output=True, text=True)
     with open(place(bare, "conversion.yaml"), "a", encoding="utf-8") as fh:
@@ -16820,7 +16904,7 @@ def case_book_name(work):
         ["python3", os.path.join(BIN, "read-conversion-config.py"), "-d", bare,
          "--init"], capture_output=True, text=True)
     before_init = read(bare, "project-sample.yaml") if exists(bare, "project-sample.yaml") else ""
-    bare_init = started(["python3", os.path.join(BIN, "build-cartridge.py"),
+    bare_init = started(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox",
                                 "-d", bare,
                                 "--init"], capture_output=True, text=True)
     # --init with one package chosen writes its overrides in its own block,
@@ -16832,7 +16916,7 @@ def case_book_name(work):
                  "  contents: [b, a]\ntargets:\n  cartridge:\n"
                  "    format: common-cartridge\n    version: \"2.5\"\n"
                  "  zipped:\n    format: zip\n")
-    two_init = started(["python3", os.path.join(BIN, "build-cartridge.py"),
+    two_init = started(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox",
                                "-d", two, "--init", "--target", "cartridge"],
                               capture_output=True, text=True)
 
@@ -16922,7 +17006,7 @@ def case_book_name(work):
          lambda: over_run.returncode != 0 and not exists(over, "html")
          and "project.language is 'en'" in over_said
          and "project.language is 'en'" in started(
-             ["python3", os.path.join(BIN, "build-cartridge.py"), "-d", over, "--init"],
+             ["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "-d", over, "--init"],
              capture_output=True, text=True).stderr),
         ("a title left at the default names nothing: the EPUB isn't written, "
          "and the run says to set it in project.yaml",
@@ -16969,7 +17053,7 @@ def case_include_all_html(work):
         """The packager run by hand, and the manifest it wrote kept under
         the name given."""
         done = started(
-            ["python3", os.path.join(BIN, "build-cartridge.py"), "-d", work] + list(options),
+            ["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "-d", work] + list(options),
             capture_output=True, text=True)
         written = os.path.join(work, "output", "packages", "cartridge", "imsmanifest.xml")
         if os.path.exists(written):
@@ -16978,7 +17062,7 @@ def case_include_all_html(work):
     plain = package("plain.xml")
     new = package("new.xml", "--include-all-html")
     old = package("old.xml", "--includeallhtml")
-    usage = started(["python3", os.path.join(BIN, "build-cartridge.py"), "--help"],
+    usage = started(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "--help"],
                            capture_output=True, text=True)
 
     def manifest(name):
@@ -16991,7 +17075,7 @@ def case_include_all_html(work):
          and "  two.html\n  Use --include-all-html to append them." in plain.stderr),
         ("--include-all-html appends it, with no warning",
          lambda: new.returncode == 0 and "two.html" in manifest("new.xml")
-         and "WARNING" not in new.stderr),
+         and "WARNING" not in new.stderr.replace("WARNING: --no-sandbox:", "")),
         ("--includeallhtml, its old name, does the same, with one warning "
          "naming the new name",
          lambda: old.returncode == 0 and manifest("old.xml") == manifest("new.xml")
@@ -17355,6 +17439,7 @@ CASES = [
     ("the LaTeX a book supplies reads only what its part may", case_latex_reads),
     ("a run converts in a sandbox", case_sandbox),
     ("what a run shows inside its sandbox", case_sandbox_shown),
+    ("a builder run by hand builds in the sandbox too", case_sandbox_by_hand),
     ("a run's programs are held to its limits", case_limits),
     ("a file that isn't what its name says stops the run", case_kinds),
     ("a picture named by URL stops the run", case_remote_pictures),

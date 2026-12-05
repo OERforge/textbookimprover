@@ -1445,12 +1445,18 @@ def main():
     parser.add_argument("--beside", action="store_true", help=argparse.SUPPRESS)
     # From convert.py's --rebuild: build the package whatever its stamp.
     parser.add_argument("--rebuild", action="store_true", help=argparse.SUPPRESS)
+    import sandbox
+    sandbox.add_options(parser)
     args = parser.parse_args()
     why = projectpaths.not_a_project(args.dir)
     if why:
         sys.exit(f"{why} Nothing was built.")
     projectpaths.name_from_project(args.dir, stdout=True)
-    if not args.beside:
+    try:
+        again = sandbox.started_inside(args)
+    except sandbox.Unavailable as exc:
+        sys.exit(f"{exc}. Nothing was built.")
+    if not args.beside and not again:
         # Run by hand: the checks a run makes before it starts this, the
         # lock it holds, and its temporary folder.
         for note in projectpaths.by_hand(args.dir):
@@ -1469,6 +1475,20 @@ def main():
                      "package's colophon would show them so. Nothing was built.")
     projectpaths.set_part(args.part, args.dir)
     projectpaths.build_beside(args.dir, args.beside)
+    if not args.beside:
+        # Run by hand, it packages in the sandbox a run of convert.py
+        # packages in, started again inside it, as the run is
+        # (sandbox.build_by_hand); --beside is convert.py's, which starts it
+        # inside its own, or with --no-sandbox. It starts no program, but
+        # reads the pages and the book's files with Python alone.
+        try:
+            code = sandbox.build_by_hand(args.dir, __file__, sys.argv[1:], args,
+                                         parser=parser,
+                                         paths=("-c", "--config", "--toc", "--project-hint"))
+        except (sandbox.Unavailable, ValueError) as exc:
+            sys.exit(f"{exc}. Nothing was built.")
+        if code is not None:
+            return code
     if args.include_all_html_old:
         print("WARNING: --includeallhtml is deprecated and goes after 1.0: use "
               "--include-all-html, the same option.", file=sys.stderr)
