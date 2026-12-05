@@ -5724,6 +5724,133 @@ def check_trust_levels():
     ]
 
 
+def check_raw_figures():
+    """lib/rawfigure.py, a picture written as raw LaTeX read as the picture
+    it stands for: \\includegraphics alone, in center, and in a figure
+    (knitr's, with \\centering in a group or not, a caption, and a \\label
+    or bookdown's (\\#fig:)), each with its keys (a width or height of
+    at most the text's, a fraction of the line's width, keepaspectratio,
+    alt text of words alone); forms just outside them read as none (a
+    path that's absolute, leads out, doubles a slash, has a space at an
+    end, or holds a character LaTeX reads as a command or a scheme's
+    colon; a size too large, not positive, a fraction of a height, or
+    not a length; a key off the list or given twice; alt text not words
+    alone or not braced; a starred form; anything beside it in its
+    piece, a second picture, a caption or label not in its forms, an
+    environment unended or starred; ^^); the Markdown each is written
+    as; the extension LaTeX would find, in graphicx's order; the blocks
+    replaced in a page, Plain kept in a tight list's item and one left
+    where asked; and lib/latextrust.py taking a whole figure at every
+    level below yes and refusing any other \\includegraphics."""
+    import latextrust as lt
+    import rawfigure as rf
+    figure = rf.parse("\\begin{figure}\n\n{\\centering \\includegraphics[width=1\\linewidth,"
+                      "alt={R Icon and RStudio Icon}]{man/figures/Figure 5.1}\n\n}\n\n"
+                      "\\caption{Icons \\& more}(\\#fig:fig5-1)\n\\end{figure}")
+    written = rf.markdown(figure, "man/figures/Figure 5.1.png")
+    bees = rf.markdown(rf.Figure("b.pdf", "", "2cm", "Bees, {50\\%} \"them\"", "", ""))
+    good = {
+        "\\includegraphics{a.png}": ("a.png", "", "", "", "", ""),
+        "\\includegraphics {img/a b.jpg}": ("img/a b.jpg", "", "", "", "", ""),
+        "\\includegraphics[width=0.5\\textwidth, keepaspectratio]{img/./a}":
+            ("img/a", "50%", "", "", "", ""),
+        "\\includegraphics[height=2cm,width=3in]{a.png}": ("a.png", "3in", "2cm", "", "", ""),
+        "\\includegraphics[width=6.5in]{a.png}": ("a.png", "6.5in", "", "", "", ""),
+        "\\begin{center}\\includegraphics[height=9in]{a.png}\\end{center}":
+            ("a.png", "", "9in", "", "", ""),
+        "\\begin{figure}[H]\\centering\\includegraphics{a.png}\\caption{A cat}"
+        "\\label{fig:cat}\\end{figure}": ("a.png", "", "", "", "A cat", "fig:cat"),
+        "\\begin{figure}[!htbp]\n\\includegraphics[alt={Bees, 50\\% of them}]{b.pdf}\n"
+        "\\end{figure}": ("b.pdf", "", "", "Bees, 50\\% of them", "", ""),
+    }
+    near = [r"\includegraphics{/etc/passwd}", r"\includegraphics{../x.png}",
+            r"\includegraphics{a/../../x.png}", r"\includegraphics{a//b.png}",
+            r"\includegraphics{ a.png}", r"\includegraphics{a.png }", r"\includegraphics{a\x.png}",
+            r"\includegraphics{a$.png}", r"\includegraphics{http://x/a.png}", r"\includegraphics{}",
+            r"\includegraphics{a%.png}", r"\includegraphics{a~b.png}",
+            r"\includegraphics[width=7in]{a.png}", r"\includegraphics[width=1.5\linewidth]{a.png}",
+            r"\includegraphics[height=0.5\linewidth]{a.png}", r"\includegraphics[width=0in]{a.png}",
+            r"\includegraphics[width=-1in]{a.png}", r"\includegraphics[width=1fil]{a.png}",
+            r"\includegraphics[width=\x]{a.png}", r"\includegraphics[height=10in]{a.png}",
+            r"\includegraphics[angle=90]{a.png}", r"\includegraphics[width=1in,width=2in]{a.png}",
+            r"\includegraphics[alt={a \directlua{}}]{a.png}", r"\includegraphics[alt=x]{a.png}",
+            r"\includegraphics[alt={a}b]{a.png}", r"\includegraphics*{a.png}",
+            r"\includegraphics{a.png}x", r"x\includegraphics{a.png}", r"\includegraphics{a^^2epng}",
+            r"\includegraphics{a.png}\input{b}",
+            r"\begin{figure}\includegraphics{a.png}\caption{a \input{b}}\end{figure}",
+            r"\begin{figure}\includegraphics{a.png}\label{a b}\end{figure}",
+            r"\begin{figure}\includegraphics{a.png}\includegraphics{b.png}\end{figure}",
+            r"\begin{figure*}\includegraphics{a.png}\end{figure*}",
+            r"\begin{figure}\vspace{1em}\includegraphics{a.png}\end{figure}",
+            r"\begin{figure}\includegraphics{a.png}",
+            r"\begin{figure}[!htbp\x]\includegraphics{a.png}\end{figure}",
+            r"\begin{center}x\includegraphics{a.png}\end{center}",
+            r"\begin{center}\includegraphics{a.png}\end{center}x",
+            r"\begin{figure}\includegraphics{a.png}\caption{a}\caption{b}\end{figure}",
+            r"\begin{figure}\includegraphics{a.png}\end{figure}\begin{figure}"
+            r"\includegraphics{a.png}\end{figure}"]
+    # graphicx's order, then the path as written.
+    have = {"a.pdf", "a.png", "b.PNG", "c.png", "d.jpg"}.__contains__
+    resolved = [rf.resolve("a", have), rf.resolve("a.png", have), rf.resolve("b", have),
+                rf.resolve("e", have), rf.resolve("d.jpg", lambda name: False)]
+
+    def raw(text, inline=False, plain=False):
+        if inline:
+            return {"t": "Plain" if plain else "Para",
+                    "c": [{"t": "RawInline", "c": ["tex", text]}, {"t": "SoftBreak"}]}
+        return {"t": "RawBlock", "c": ["latex", text]}
+    doc = {"blocks": [raw("\\includegraphics{a.png}", inline=True),
+                      {"t": "BulletList", "c": [[raw("\\includegraphics{b.png}", inline=True,
+                                                     plain=True)]]},
+                      raw("\\includegraphics{c.png}x"),
+                      raw("\\begin{center}\\includegraphics{d.png}\\end{center}")],
+           "meta": {}}
+    paths = [f.path for _, f in rf.pieces(doc)]
+    picture = {"t": "Para", "c": [{"t": "Image", "c": [["", [], []], [], ["x", ""]]}]}
+    count = rf.replace(doc, lambda figures: [picture, picture, None])
+    page = {"blocks": [raw("\\includegraphics[width=0.5\\linewidth]{a.png}", inline=True),
+                       raw("\\begin{figure}\\centering\\includegraphics{b}\\caption{B}"
+                           "\\end{figure}")], "meta": {}}
+    outside = {(level, text): lt.refused({"blocks": [raw(text)], "meta": {}}, level)
+               for level in ("onlymath", "onlysafe")
+               for text in ("\\includegraphics[width=2\\linewidth]{a.png}",
+                            "See \\includegraphics{a.png} here")}
+    return [
+        ("knitr's figure read whole: its path, width, alt text, caption as TeX wrote it, and "
+         "bookdown's label",
+         lambda: figure == rf.Figure("man/figures/Figure 5.1", "100%", "",
+                                     "R Icon and RStudio Icon", "Icons \\& more", "fig:fig5-1")
+         or fail(repr(figure))),
+        ("written as a Markdown picture, its words read from TeX's, its caption's punctuation "
+         "escaped, its alt text's quotes, its path in <>",
+         lambda: written == "![Icons \\& more](<man/figures/Figure 5.1.png>){#fig:fig5-1 "
+         "width=100% alt=\"R Icon and RStudio Icon\"}"
+         and bees == '![](<b.pdf>){height=2cm alt="Bees, 50% \\"them\\""}'
+         or fail(written + " " + bees)),
+        ("each form read, with its keys",
+         lambda: all(rf.parse(t) == rf.Figure(*w) for t, w in good.items())
+         or fail(repr([(t, rf.parse(t)) for t, w in good.items() if rf.parse(t) != rf.Figure(*w)]))),
+        ("forms just outside them read as none",
+         lambda: all(rf.parse(t) is None for t in near)
+         or fail(repr([t for t in near if rf.parse(t) is not None]))),
+        ("the extension LaTeX would find, in graphicx's order, or the path as written",
+         lambda: resolved == ["a.pdf", "a.png", "b.PNG", "e", "d.jpg"] or fail(repr(resolved))),
+        ("a page's whole figures found, and replaced: Plain kept in a tight list's item, one "
+         "left where asked",
+         lambda: paths == ["a.png", "b.png", "d.png"] and count == 3
+         and doc["blocks"][0] == picture and doc["blocks"][1]["c"][0][0]["t"] == "Plain"
+         and doc["blocks"][3]["t"] == "RawBlock" or fail(repr((paths, count, doc)))),
+        ("a whole figure taken at every level below yes, and at yes for an import's page",
+         lambda: not any(lt.refused(page, level) for level in ("no", "onlymath", "onlysafe"))
+         and not lt.refused(page, "yes", denylist=True)
+         or fail(repr([lt.refused(page, level) for level in lt.LEVELS]))),
+        ("any other \\includegraphics refused, said at onlysafe to be outside a picture's forms",
+         lambda: all(len(found) == 1 for found in outside.values())
+         and all("lib/rawfigure.py" in found[0].why
+                 for (level, _), found in outside.items() if level == "onlysafe")
+         or fail(repr(outside))),
+    ]
+
 def check_import_pages():
     """lib/importpages.py, chosen pages of another book taken into a
     part: the prefix, the pages names choose, a page's references
@@ -22008,6 +22135,7 @@ GROUPS = [
      check_import_pages),
     ("lib/importpages.py, an imported page's formulas held to math", check_import_formulas),
     ("lib/latextrust.py, what each --trust-latex level refuses of a page", check_trust_levels),
+    ("lib/rawfigure.py, a picture written as raw LaTeX", check_raw_figures),
     ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",
      check_fetch_settings),
     ("convert.py given an archive: its path first, and the options that extract it",

@@ -4149,12 +4149,78 @@ def stop_on_slips():
         "names its copies so, the sources as they are. Nothing was converted.")
 
 
+def raw_figures(path, base, env):
+    """Each picture a Markdown page writes as raw LaTeX in one of the forms
+    lib/rawfigure.py reads (knitr's figure, an \\includegraphics alone or
+    in center) read as the Markdown picture it stands for, in place, so
+    that HTML and EPUB have it and no LaTeX of the book's reaches LaTeX: its
+    picture named as a path from the part's folder, with the extension
+    LaTeX would have found where it names none, its caption, identifier,
+    size, and alt text kept. Pandoc reads the pictures as Markdown, as the
+    import writes them into a page's source."""
+    import rawfigure
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+
+    def found(name):
+        full = P(base).referenced(*name.split("/"))
+        return not P(base).unreadable(full) and os.path.isfile(full)
+
+    def made(figures):
+        text = "\n\n".join(rawfigure.markdown(f, rawfigure.resolve(f.path, found))
+                            for f in figures) + "\n"
+        done = subprocess.run([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json",
+                               "--lua-filter=" + MARKDOWN_HTML_FILTER,
+                               "--lua-filter=" + MEDIA_FILTER],
+                              input=text, text=True, capture_output=True, env=env,
+                              cwd=P(base).run_dir())
+        if done.returncode:
+            sys.stderr.write(done.stderr)
+            die("pandoc couldn't read the pictures written as raw LaTeX.")
+        return json.loads(done.stdout)["blocks"]
+    if rawfigure.replace(doc, made):
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+
+
+def alt_attributes(node):
+    """Each picture with no description but an alt attribute, as Markdown
+    writes one that isn't a figure (![](p.png){alt="..."}), given the
+    attribute as its description, which is its alt text everywhere a run
+    reads it: Pandoc's reader moves it so for a figure's picture and
+    leaves it an attribute for any other. Returns how many."""
+    count = 0
+    if isinstance(node, dict):
+        if node.get("t") == "Image" and isinstance(node.get("c"), list) \
+                and len(node["c"]) == 3 and not node["c"][1]:
+            attrs = node["c"][0][2]
+            alt = next((v for k, v in attrs if k == "alt"), None)
+            if alt is not None and alt.strip():
+                words = alt.split()
+                inlines = []
+                for word in words:
+                    if inlines:
+                        inlines.append({"t": "Space"})
+                    inlines.append({"t": "Str", "c": word})
+                node["c"][1] = inlines
+                node["c"][0][2] = [[k, v] for k, v in attrs if k != "alt"]
+                count += 1
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                count += alt_attributes(value)
+    elif isinstance(node, list):
+        for value in node:
+            count += alt_attributes(value)
+    return count
+
+
 def settle_markdown(path, base, name, decks=False, report=True):
     """What reading a Markdown source needs after Pandoc: its images'
     paths as they name files here (portable_media_paths); a one-item YAML
     list where Pandoc wants a value (title:\\n- The Title), which Pandoc's
     writers lose, made the value; and, for a deck, its slide level recorded
-    (decks.mark). What a deck says about itself is gathered in
+    (decks.mark); a picture's alt attribute made its description
+    (alt_attributes). What a deck says about itself is gathered in
     DECK_FINDINGS for the run to report once, unless report is off (a
     target's variant of a deck)."""
     import decks as decklib
@@ -4163,6 +4229,8 @@ def settle_markdown(path, base, name, decks=False, report=True):
         doc = json.load(fh)
     meta = doc.setdefault("meta", {})
     changed = decklib.single_values(meta)
+    if alt_attributes(doc.get("blocks")):
+        changed.append("alt")
     if decks:
         level = decklib.mark(doc)
         untitled = decklib.untitled_slides(doc.get("blocks", []), level)
@@ -4238,6 +4306,7 @@ def read_markdown_to_json(base, docs, env, decks=False):
              "-o", stem + ".json", "--lua-filter=" + MARKDOWN_HTML_FILTER,
              "--lua-filter=" + MEDIA_FILTER],
             env=env, cwd=P(base).run_dir())
+        raw_figures(P(base).raw(stem), base, env)
         settle_markdown(P(base).raw(stem), base, name, decks)
         stems.append(stem)
         PAGE_SOURCES[stem] = ("markdown", name)
@@ -4747,6 +4816,7 @@ def read_variant(base, stem, path, work, env):
         run([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json", path, "-o", out,
              "--lua-filter=" + MARKDOWN_HTML_FILTER,
              "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
+        raw_figures(out, base, env)
         settle_markdown(out, base, name, DECK_RUN, report=False)
     VARIANT_READS[key] = out
     return out

@@ -2872,7 +2872,8 @@ def case_merge(work):
 def case_import(work):
     """import-pages.py: chosen pages of another book, from its archive,
     taken into a project's part with a prefix, their references
-    rewritten and their files with them, the sidecars' rows appended and
+    rewritten and their files with them, a picture written as raw LaTeX
+    made a Markdown picture, the sidecars' rows appended and
     settings proposed; a build of the result; and what it refuses: a
     reference leading out of the pages or the part, a file naming a page,
     a reference it can't rewrite exactly, a LaTeX page, a NoDerivatives
@@ -2930,6 +2931,14 @@ def case_import(work):
           "<td><script type=\"math/tex\">}</script></td></tr></table></body></html>\n")
     write(os.path.join(src, "luaenv.md"), "# L\n\n```{=latex}\n\\begin{directlua}\n"
           "texio.write_nl(\"success\")\n\\end{directlua}\n```\n")
+    # Pictures written as raw LaTeX, made Markdown pictures; one in a form
+    # outside them, and one whose text a code block repeats, left raw.
+    write(os.path.join(src, "figures.md"), "# Figures\n\n\\includegraphics[width=0.5"
+          "\\linewidth]{media/a}\n\n\\begin{figure}\n\\centering\n\\includegraphics[alt="
+          "{A bee}]{media/b.png}\n\\caption{Bees \\& more}\\label{fig:bees}\n\\end{figure}\n")
+    write(os.path.join(src, "figureoff.md"), "# Off\n\n\\includegraphics[angle=90]{media/a}\n")
+    write(os.path.join(src, "figurecode.md"), "# Code\n\n\\includegraphics{media/a.png}\n\n"
+          "```\n\\includegraphics{media/a.png}\n```\n")
     write(os.path.join(src, "header.md"), "---\nheader-includes: |\n  ```{=latex}\n"
           "  \\setlength{\\parskip}{0pt}\n  ```\n---\n# H\n\nText.\n")
     write(os.path.join(src, "activepage.md"), "# A\n\n![s](media/s.svg)\n\nSee "
@@ -3097,6 +3106,9 @@ def case_import(work):
             ("caretlabel", ["--pages", "caretlabel"]),
             ("labelrow", ["--pages", "labelrow"]),
             ("header", ["--pages", "header"]),
+            ("figures", ["--pages", "figures"]),
+            ("figureoff", ["--pages", "figureoff"]),
+            ("figurecode", ["--pages", "figurecode"]),
             ("active-refused", ["--pages", "activepage", "--no-active-content"]),
             ("active", ["--pages", "activepage"])):
         target = mine("vetting-" + name)
@@ -3104,6 +3116,9 @@ def case_import(work):
         report_path = os.path.join(target, "output", "reports", "book", "import-pages.csv")
         vetting[name] = (done_now, read(report_path) if os.path.isfile(report_path) else "",
                          files(target) == before)
+        if name == "figures":
+            made = os.path.join(target, "src", "book", "econ-figures.md")
+            figured = (read(made) if os.path.isfile(made) else "", files(target))
     # The limits: Pandoc given the import's memory limit (a stand-in on the
     # path that says it), and a limit that doesn't read refused.
     standin = os.path.join(work, "standin")
@@ -3117,9 +3132,20 @@ def case_import(work):
     bad_limit = imp(archive, "-d", mine("bad-limit"), "--prefix", "econ", "--pages", "ch1",
                     "--max-memory", "lots")
     return [
+        ("a picture written as raw LaTeX made a Markdown picture, its extension LaTeX's, "
+         "and copied and renamed as one is, each reported",
+         lambda: vetting["figures"][0].returncode == 0
+         and "![](<econ/media/a.png>){width=50%}" in figured[0]
+         and "![Bees \\& more](<econ/media/b.png>){#fig:bees alt=\"A bee\"}" in figured[0]
+         and "includegraphics" not in figured[0]
+         and os.path.join("src", "book", "econ", "media", "a.png") in figured[1]
+         and os.path.join("src", "book", "econ", "media", "b.png") in figured[1]
+         and vetting["figures"][1].count("raw figure made a picture") == 2
+         or fail((vetting["figures"][0].stderr[-600:], figured[0], vetting["figures"][1]))),
         ("raw LaTeX refused, two forms that read a file even with --keep-raw-latex, a "
          "formula that reads one or holds a command math doesn't use or an environment a "
-         "comment hides, raw LaTeX's \\begin{directlua} with it, front matter's by default; a "
+         "comment hides, raw LaTeX's \\begin{directlua} with it, front matter's by default, a "
+         "picture in a form outside a raw figure's or whose text a code block repeats; a "
          "block that reads nothing kept with it and reported",
          lambda: all(vetting[n][0].returncode == 1 and vetting[n][2]
                      for n in ("verb", "csn", "plain", "formula", "luaformula", "envformula",
@@ -3137,6 +3163,9 @@ def case_import(work):
          and "holds raw LaTeX" in vetting["header"][0].stderr
          and vetting["plain-kept"][0].returncode == 0
          and "raw LaTeX kept,\\newpage" in vetting["plain-kept"][1]
+         and all(vetting[n][0].returncode == 1 and vetting[n][2]
+                 and "holds raw LaTeX (1)" in vetting[n][0].stderr
+                 for n in ("figureoff", "figurecode"))
          or fail({n: v[0].stderr[-300:] for n, v in vetting.items()})),
         ("the files copied with the pages checked: an SVG's and an HTML file's scripts "
          "refused with --no-active-content, nothing written, and otherwise named and reported",

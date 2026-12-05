@@ -9848,6 +9848,54 @@ def case_notag(work):
     ]
 
 
+def case_raw_figures(work):
+    """A picture written as raw LaTeX (lib/rawfigure.py) read as the
+    picture it stands for when a page is read: knitr's figure a figure
+    with its caption, identifier, width, and alt text, the extension
+    LaTeX would find given; \\includegraphics alone in its paragraph and
+    in center pictures; so each is in HTML, where the raw form was
+    dropped; one beside words left as it is. A picture's alt attribute,
+    as Markdown writes one that isn't a figure, read as its alt text, so
+    it isn't reported as missing."""
+    os.makedirs(os.path.join(work, "img", "man"))
+    for name in ("Figure 5.1.png", "cover.png", "b.png", "c.png", "inline.png"):
+        with open(place(work, "img", "man" if name.startswith("F") else "", name), "wb") as fh:
+            fh.write(PNG_1PX)
+    with open(place(work, "pictures.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Pictures\n\n\\begin{figure}\n\n{\\centering \\includegraphics["
+                 "width=1\\linewidth,alt={R Icon and RStudio Icon}]{img/man/Figure 5.1}\n\n}\n\n"
+                 "\\caption{Icons \\& more}(\\#fig:icons)\n\\end{figure}\n\n"
+                 "\\includegraphics[width=0.5\\linewidth]{img/cover}\n\n"
+                 "\\begin{center}\\includegraphics[width=2in,alt={A green box}]{img/b.png}"
+                 "\\end{center}\n\n"
+                 "Words \\includegraphics{img/inline.png} beside it.\n\n"
+                 "![](img/c.png){alt=\"A blue box\"}\n")
+    with open(place(work, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    page = read(work, "html", "pictures.html") if exists(work, "html", "pictures.html") else ""
+    missing = read(work, "image-alt-missing.csv") if exists(work, "image-alt-missing.csv") \
+        else ""
+    figure = re.search(r'<figure id="fig:icons">.*?</figure>', page, re.S)
+    figure = figure.group(0) if figure else ""
+    return [
+        ("knitr's figure a figure: its caption, identifier, width, and alt text, the .png "
+         "LaTeX would find",
+         lambda: 'alt="R Icon and RStudio Icon"' in figure and "Icons &amp; more" in figure
+         and "width:100" in figure and ".png" in figure or fail(page)),
+        ("\\includegraphics alone, and in center, pictures with their widths and alt text",
+         lambda: re.search(r'<img src="[^"]*cover\.png" style="width:50', page)
+         and re.search(r'<img src="[^"]*b\.png" style="width:2in" alt="A green box"', page)
+         or fail(page)),
+        ("one beside words left as it is, dropped from HTML",
+         lambda: "inline.png" not in page and "Words" in page or fail(page)),
+        ("an alt attribute read as alt text, so none is reported missing but the cover's",
+         lambda: 'alt="A blue box"' in page and "c.png" not in missing
+         and "b.png" not in missing and "Figure" not in missing and "cover" in missing
+         or fail(missing)),
+    ]
+
 def case_math_words(work):
     """A word in a formula's identifier, an <mi> of more than two letters,
     is written whole and upright, as the page shows it, where Pandoc made
@@ -17565,6 +17613,7 @@ CASES = [
     ("formulas as MathJax 2 drew them", case_mathjax2),
     ("a formula's words", case_math_words),
     ("\\notag written as \\nonumber", case_notag),
+    ("a picture written as raw LaTeX read as the picture", case_raw_figures),
     ("AsciiDoc layout attributes", case_asciidoc_layout),
     ("a pdf target without LuaLaTeX", case_pdf_without_latex),
     ("a pdf target with a LaTeX too old to tag", case_pdf_with_old_latex),

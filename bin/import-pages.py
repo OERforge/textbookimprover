@@ -43,7 +43,10 @@ before Pandoc reads it, and the import to 4 GB in all.
 --no-active-content refuses a page, or a file copied with the pages (an
 SVG, a PDF, a file served as a page, as a build checks a target's files),
 holding what can run in a reader's browser, which is otherwise imported
-and named. A page holding raw LaTeX, which a PDF's build runs and which
+and named. A picture written as raw LaTeX in a form a run reads as a
+picture (lib/rawfigure.py) is written into the page as a Markdown one,
+and its file copied, each reported. A page holding other raw LaTeX,
+which a PDF's build runs and which
 could read your own files there, is refused unless --keep-raw-latex
 keeps it, each block reported; raw LaTeX or a formula that reads a file
 or builds a command is refused either way, as far as the import can

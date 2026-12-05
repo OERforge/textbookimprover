@@ -1203,6 +1203,11 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
             except Stop as error:
                 out.refused.append((rel, str(error)))
                 continue
+            figures = []
+            if ext == ".md":
+                text, before, figures = raw_figures(data.decode("utf-8", "surrogateescape"),
+                                                    before, src_folder, rel)
+                data = text.encode("utf-8", "surrogateescape")
             problems = page_problems(before, keep_latex)
             if problems:
                 out.refused.append((rel, "; ".join(problems)))
@@ -1252,6 +1257,10 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
             out.files[f"{dest_sources}/{dest_rel}"] = after_bytes
             texts[rel] = before
             out.rows.append((rel, "page imported", rel, dest_rel, ""))
+            for raw, picture in figures:
+                out.rows.append((rel, "raw figure made a picture", " ".join(raw.split())[:200],
+                                 picture, "the picture LaTeX would show, as Markdown, so HTML "
+                                 "and EPUB show it too"))
             for old, new in sorted(changes.items()):
                 out.rows.append((rel, "reference rewritten", old, new, ""))
             for old in sorted(removes):
@@ -1533,6 +1542,62 @@ def _check(before, after_bytes, ext, change, removes):
                 "imported, or text that looks like one); edit it in the other book, or leave "
                 "it out")
     return None
+
+
+def raw_figures(text, before, folder, rel):
+    """(text, before, [(raw, picture)]): a Markdown page's text and its
+    JSON with each raw figure (lib/rawfigure.py) written as the Markdown
+    picture it stands for, as a run reads it, so the picture is then
+    copied and renamed as any Markdown picture is; its path without an
+    extension given the one LaTeX would find beside the page in folder,
+    the part's. A raw piece written in the text other than once for each
+    time Pandoc reads it is left as it is, as is every one if the page as
+    rewritten isn't the page with only its raw figures changed, as Pandoc
+    reads both; so is a page holding none."""
+    import rawfigure  # which reads latextrust, which reads this
+    found = rawfigure.pieces(before)
+    if not found:
+        return text, before, []
+    counts = collections.Counter(raw for raw, _ in found)
+
+    def beside(name):
+        return _plain_file(os.path.join(folder, *posixpath.join(
+            posixpath.dirname(rel), name).split("/")))
+    # The longest first, so a piece inside another (a picture alone and
+    # the same in center) is counted once that one is written.
+    pictures, written = {}, text
+    for raw in sorted(counts, key=len, reverse=True):
+        if written.count(raw) == counts[raw]:
+            figure = next(f for r, f in found if r == raw)
+            pictures[raw] = rawfigure.markdown(figure, rawfigure.resolve(figure.path, beside))
+            written = written.replace(raw, pictures[raw])
+    if not pictures:
+        return text, before, []
+    work = projectpaths.mkdtemp(prefix="import-figure-")
+    try:
+        def read(name, markdown):
+            path = os.path.join(work, name)
+            with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+                fh.write(markdown)
+            return read_json(path, ".md")
+        # Each picture alone, as the rewritten page should read it.
+        made = read("pictures.md", "\n\n".join(pictures.values()) + "\n").get("blocks") or []
+        if len(made) != len(pictures):
+            return text, before, []
+        block_of = dict(zip(pictures, made))
+        wanted = copy.deepcopy(before)
+        rawfigure.replace(wanted, lambda figures: [
+            copy.deepcopy(block_of[raw]) if raw in block_of else None for raw, _ in found])
+        after = read("page.md", written)
+    except Stop:
+        return text, before, []
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if json.dumps(_joined({"blocks": wanted.get("blocks"), "meta": wanted.get("meta")}),
+                  sort_keys=True) != json.dumps(_joined(
+            {"blocks": after.get("blocks"), "meta": after.get("meta")}), sort_keys=True):
+        return text, before, []
+    return written, after, [(raw, pictures[raw]) for raw, _ in found if raw in pictures]
 
 
 def _joined(node):

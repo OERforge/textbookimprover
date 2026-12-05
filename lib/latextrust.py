@@ -21,6 +21,10 @@ can open files, so what may run is a level (--trust-latex):
   formula_problem, as --keep-raw-latex held them, since no later build
   checks the project's own pages that way.
 
+A picture written as raw LaTeX in one of the forms lib/rawfigure.py reads
+is read as that picture when a page is read, at every level, so it's
+taken at each; any other \\includegraphics is refused below yes.
+
 Every route that takes a book's LaTeX asks one function, refused(), so
 the import, a merge, a build's scan, and an unpacked archive's report
 can't hold the same page to different rules:
@@ -472,18 +476,25 @@ def refused(document, level, denylist=False, used=None):
     environment"), its text, and why. denylist: an import's page at yes,
     its raw LaTeX held to importpages.raw_latex_problem. used, a set, is
     given each layout list entry the document uses, for the packages
-    they need (packages())."""
+    they need (packages()). A raw piece that is a picture's whole form
+    (lib/rawfigure.py) is taken at every level, since it's read as the
+    picture it stands for, and no LaTeX of it reaches LaTeX."""
+    import rawfigure
     if level not in LEVELS:
         raise ValueError(f"not a level: {level}")
     found = []
     if level == "yes" and not denylist:
         return found
     opened = []
+    figures = collections.Counter(text for text, _ in rawfigure.pieces(document))
     for kind, text, meta in pieces(document):
         if kind == "formula":
             why = importpages.formula_problem(text)
             if why:
                 found.append(Refusal("a formula", text, why))
+            continue
+        if not meta and figures[text]:
+            figures[text] -= 1
             continue
         if level == "yes":
             if importpages.raw_latex_problem(text):
@@ -504,6 +515,9 @@ def refused(document, level, denylist=False, used=None):
                                  "but a formula's environment"))
             continue
         why = layout_problem(text, opened, used)
+        if why and rawfigure.INCLUDE.search(text):
+            why = ("it holds \\includegraphics in a form a picture isn't read from: alone in "
+                   "its block, in center, or in a figure, as lib/rawfigure.py gives them")
         if why:
             found.append(Refusal("raw LaTeX", text, why))
     for environment in reversed(opened):
