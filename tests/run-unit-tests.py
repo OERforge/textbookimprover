@@ -14548,6 +14548,89 @@ for name in pairs(own.NAMED) do names[#names + 1] = name end
     ]
 
 
+def check_own_colors_raw_tags():
+    """A raw tag as own-colors.lua reads it: only <details> and <summary>,
+    the two html-raw.lua keeps, and only as Pandoc's HTML reader writes a
+    tag back, each value in double quotes. The page's check of what can
+    run in a browser reads a raw tag before the filter runs, so every
+    other raw tag, and one written otherwise, is left as written: a class
+    written into a tag with single quotes landed in another attribute's
+    value and made a word inside it an event handler, past
+    --no-active-content. Each tag's attributes are read here as a
+    browser's parser reads them, before and after."""
+    if not shutil.which("pandoc"):
+        return [("a raw tag's colors, as own-colors.lua reads it",
+                 lambda: print("  skip  no pandoc to run Lua") or True)]
+    from html.parser import HTMLParser
+    crafted = " style=\"background: #fff; class='\" title=' x onclick=void(0) '"
+    tags = {
+        "pandoc": '<details style="background:#F7FAF3">',
+        "classed": '<summary class="answer" style="background:#122B54">',
+        "single": "<details" + crafted + ">",
+        "textarea": "<textarea" + crafted + ">",
+        "math": '<math style="background:#fff" title="x">',
+    }
+    work = tempfile.mkdtemp(prefix="own-colors-raw-")
+    given, out = os.path.join(work, "given.json"), os.path.join(work, "out.json")
+    with open(given, "w", encoding="utf-8") as fh:
+        json.dump(tags, fh)
+    script = os.path.join(work, "raw.lua")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write("local own = dofile(%s)\n" % json.dumps(
+            os.path.join(ROOT, "bin", "own-colors.lua"), ensure_ascii=False)
+            + "local fh = io.open(%s)\n" % json.dumps(given, ensure_ascii=False)
+            + r"""local given = pandoc.json.decode(fh:read('a'))
+fh:close()
+local written = {}
+for key, tag in pairs(given) do
+  local name = tag:match('^<(%a+)')
+  local doc = own.dark_partners(pandoc.Pandoc({ pandoc.RawBlock('html', tag),
+    pandoc.Para({ pandoc.Str('Inside.') }), pandoc.RawBlock('html', '</' .. name .. '>') }))
+  written[key] = doc.blocks[1].text
+end
+""" + "fh = io.open(%s, 'w')\n" % json.dumps(out, ensure_ascii=False)
+            + "fh:write(pandoc.json.encode(written))\nfh:close()\n")
+    done = subprocess.run(["pandoc", "lua", script], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    try:
+        with open(out, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        got = {}
+        print("  pandoc lua said: " + done.stderr.strip()[-400:])
+    shutil.rmtree(work, ignore_errors=True)
+
+    def parsed(markup):
+        found = []
+
+        class Tags(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                found.append(attrs)
+        Tags().feed(markup or "")
+        return found[0] if found else None
+
+    def no_handlers():
+        made = [(key, name) for key, tag in got.items() for name, _ in parsed(tag) or []
+                if name.startswith("on")]
+        for key, name in made:
+            print(f"  {key}: {name} in {got[key]!r}")
+        return not made and len(got) == len(tags)
+    return [
+        ("a <details> tag as Pandoc writes it gets its class",
+         lambda: got.get("pandoc") == '<details style="background:#F7FAF3" '
+                                      'class="own-background">'),
+        ("a <summary> with a class of its own gets the dark mode's text in its style and "
+         "own-dark-background in its class, each in its own quotes",
+         lambda: parsed(got.get("classed")) == [("class", "answer own-dark-background"),
+                                                 ("style", "background:#122B54; color: #fdfdfd")]),
+        ("a <details> written with single quotes is left as written",
+         lambda: got.get("single") == tags["single"]),
+        ("a raw tag other than <details> and <summary> is left as written",
+         lambda: got.get("textarea") == tags["textarea"] and got.get("math") == tags["math"]),
+        ("no tag comes out with an event handler", no_handlers),
+    ]
+
+
 def check_math_text():
     """A formula's text, as math-text.lua writes it for a PDF's bookmark,
     run with Pandoc's Lua: the plain writer's text, its spaces a word's, a
@@ -21776,6 +21859,8 @@ GROUPS = [
      check_page_styles),
     ("a source's own colors, as own-colors.lua gives them what dark mode needs",
      check_own_colors),
+    ("a raw tag's colors, as own-colors.lua reads it: <details> and <summary> as Pandoc "
+     "writes them, and nothing else", check_own_colors_raw_tags),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

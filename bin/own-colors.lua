@@ -44,6 +44,16 @@ tag's class and style rewritten, and what stands between it and its
 closing tag is what's inside it: a light <details> box's answer, its
 paragraphs and its table's caption, kept the light mode's text in dark
 mode, where it had the dark mode's light text on its light background.
+Only those two tags are read, and only as Pandoc's HTML reader writes a
+tag back, each attribute a name alone or a value in double quotes that
+holds none; any other raw tag is left as it was written. The page's
+check of what can run in a browser (lib/activecontent.py) reads a raw
+tag before this filter runs, so a rewrite here must leave the tag's
+attributes as the check found them: a <textarea> kept whole from a
+Markdown page, written with single quotes, had its class written into
+another attribute's value, which made a word inside that value an
+attribute of its own, an event handler that passed
+--no-active-content.
 
 A value that isn't a color, or not one known here (`inherit`,
 `currentColor`, `transparent`, a color partly transparent, a name CSS
@@ -433,11 +443,15 @@ local function element(el)
   return el
 end
 
--- A raw block that is one opening tag: its name and what follows the name.
+-- The raw tags read here, the two html-raw.lua keeps (its KEEP).
+local RAW_READ = { details = true, summary = true }
+
+-- A raw block that is one opening tag of RAW_READ: its name and what
+-- follows the name.
 local function raw_open(block)
   if block.t ~= 'RawBlock' or block.format ~= 'html' then return nil end
   local name, rest = block.text:match('^%s*<([%a][%w-]*)(%s[^<>]*)>%s*$')
-  if not name or rest:match('/%s*$') then return nil end
+  if not name or rest:match('/%s*$') or not RAW_READ[name:lower()] then return nil end
   return name:lower(), rest
 end
 
@@ -446,38 +460,71 @@ local function raw_close(block, name)
     and block.text:lower():match('^%s*</' .. name .. '%s*>%s*$') ~= nil
 end
 
--- An attribute's value in a tag's attributes, quoted, and where it stands.
-local function quoted(rest, name)
-  local s, e, quote = rest:lower():find('%s' .. name .. '%s*=%s*(["\'])')
-  if not s then return nil end
-  local close = rest:find(quote, e + 1, true)
-  if not close then return nil end
-  return rest:sub(e + 1, close - 1), e + 1, close - 1
+-- A tag's attributes as Pandoc's HTML reader writes a tag back, each
+-- after white space, a name alone or a name and a value in double quotes
+-- that holds none: for each, its name in lower case, its value, and where
+-- the value stands. Nil for a tag written any other way (single quotes,
+-- a value with no quotes), which is left as it is: a value found by a
+-- looser reading can lie across another attribute's quotes.
+local function attributes_of(rest)
+  local out, i, n = {}, 1, #rest
+  while i <= n do
+    local _, gap = rest:find('^%s+', i)
+    if not gap then return nil end
+    if gap == n then break end
+    local name = rest:match('^[%a_:][%w_:%.%-]*', gap + 1)
+    if not name then return nil end
+    i = gap + 1 + #name
+    local value, from, to
+    if rest:sub(i, i + 1) == '="' then
+      local close = rest:find('"', i + 2, true)
+      if not close then return nil end
+      from, to = i + 2, close - 1
+      value = rest:sub(from, to)
+      i = close + 1
+    end
+    out[#out + 1] = { name = name:lower(), value = value, from = from, to = to }
+  end
+  return out
+end
+
+local function attribute(attributes, name)
+  for _, found in ipairs(attributes) do
+    if found.name == name then return found end
+  end
+  return nil
 end
 
 -- An opening tag's attributes made over as own() makes an element's;
--- the new text, and true where what's inside is to be left.
+-- the new text, and true where what's inside is to be left. Each value
+-- is written back in its own quotes, and a class added as an attribute
+-- of its own, so no attribute is made or lost.
 local function own_tag(name, rest)
-  local style = quoted(rest, 'style')
-  if not style then return nil end
-  local class = quoted(rest, 'class') or ''
+  local attributes = attributes_of(rest)
+  if not attributes then return nil end
+  local style_at, class_at = attribute(attributes, 'style'), attribute(attributes, 'class')
+  if not (style_at and style_at.value) or (class_at and not class_at.value) then
+    return nil
+  end
+  local style, class = style_at.value, class_at and class_at.value or ''
   local classes = pandoc.List({})
   for word in class:gmatch('%S+') do classes:insert(word) end
   local holder = { attr = pandoc.Attr('', classes, { style = style }) }
   local left = own(holder)
-  local new_style = holder.attr.attributes.style
+  local new_style = holder.attr.attributes.style or ''
   local new_class = table.concat(holder.attr.classes, ' ')
-  if new_style ~= style then
-    local _, from, to = quoted(rest, 'style')
-    rest = rest:sub(1, from - 1) .. new_style .. rest:sub(to + 1)
+  if new_style:find('"', 1, true) or new_class:find('"', 1, true) then return nil end
+  local edits = {}
+  if new_style ~= style then edits[#edits + 1] = { style_at.from, style_at.to, new_style } end
+  if new_class ~= class and class_at then
+    edits[#edits + 1] = { class_at.from, class_at.to, new_class }
   end
-  if new_class ~= class then
-    local value, from, to = quoted(rest, 'class')
-    if value then
-      rest = rest:sub(1, from - 1) .. new_class .. rest:sub(to + 1)
-    else
-      rest = rest .. ' class="' .. new_class .. '"'
-    end
+  table.sort(edits, function(a, b) return a[1] > b[1] end)
+  for _, edit in ipairs(edits) do
+    rest = rest:sub(1, edit[1] - 1) .. edit[3] .. rest:sub(edit[2] + 1)
+  end
+  if new_class ~= class and not class_at then
+    rest = rest .. ' class="' .. new_class .. '"'
   end
   return '<' .. name .. rest .. '>', left
 end

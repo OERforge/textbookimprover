@@ -10088,6 +10088,80 @@ def case_details_colors(work):
     ]
 
 
+RAW_TAGS_CHECKED_MD = """# Raw tags
+
+A page with raw tags kept whole.
+
+```{=html}
+<textarea style="background: #fff; class='" title=' x onclick=void(0) '>
+```
+
+Inside the first.
+
+```{=html}
+</textarea>
+```
+
+```{=html}
+<math style="background: #fff; class='" title=' x onclick=void(0) '>
+```
+
+Inside the second.
+
+```{=html}
+</math>
+```
+
+<details style="background:#F7FAF3"><summary>Answer</summary>
+
+The answer.
+
+</details>
+"""
+
+
+def case_raw_tags_as_checked(work):
+    """A raw tag is written as the page's check of what can run in a
+    browser read it (lib/activecontent.py), which reads the page before
+    the targets' filters run. own-colors.lua wrote its class into a raw
+    tag kept whole from a Markdown page, a <textarea> or a <math> with
+    single quotes, inside another attribute's value, which made a word
+    in that value an event handler: --no-active-content passed it, and
+    the page and the EPUB held it. Now own-colors.lua reads only
+    <details> and <summary> as Pandoc writes them, and the built page
+    and EPUB hold nothing the check finds, the <details> box still
+    given its class."""
+    import activecontent
+    os.makedirs(work)
+    with open(place(work, "raw.md"), "w", encoding="utf-8") as fh:
+        fh.write(RAW_TAGS_CHECKED_MD)
+    result = convert(work, "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n",
+                     arguments=("--no-active-content",), fixtures=())
+    page = read(work, "html", "raw.html") if exists(work, "html", "raw.html") else ""
+    chapters = []
+    if exists(work, "epub", "org.example.fixtures.epub"):
+        with zipfile.ZipFile(place(work, "epub", "org.example.fixtures.epub")) as z:
+            chapters = [z.read(n).decode("utf-8") for n in z.namelist()
+                        if n.endswith(".xhtml") and "/text/" in n]
+
+    def found(markup):
+        rows = activecontent.clean_html(markup)[1]
+        if rows:
+            print(f"  found: {rows}")
+        return rows
+    return [
+        ("the run succeeds under --no-active-content",
+         lambda: result.returncode == 0 or fail(result.stderr[-600:])),
+        ("the built page holds nothing the check finds, its raw tags as written",
+         lambda: bool(page) and not found(page)
+         and "title=' x onclick=void(0) '" in page),
+        ("the EPUB's chapters hold nothing the check finds",
+         lambda: bool(chapters) and not any(found(c) for c in chapters)),
+        ("the <details> box still gets its class",
+         lambda: '<details style="background:#F7FAF3" class="own-background">' in page),
+    ]
+
+
 HEADED_DIVS_BANNER = """<!DOCTYPE html><html lang="en"><head><title>Course Syllabus</title></head><body><main>
 <div style="padding:2rem;background:#122B54;"><p style="color:#C7F3FF;">The Course</p><h1 style="margin:0;font-size:2.1rem;color:#FFFFFF;">A Journey</h1></div>
 <p>The syllabus.</p>
@@ -17386,6 +17460,8 @@ CASES = [
      case_own_line_spans),
     ("a box that opens with a heading styled in its own right", case_headed_divs),
     ("a <details> box's own colors in dark mode", case_details_colors),
+    ("a raw tag written as the page's check read it, own-colors.lua reading only <details> "
+     "and <summary>", case_raw_tags_as_checked),
     ("a nested list that starts past one, through Markdown", case_list_starts),
     ("a mark that ends in a line break, through Markdown and AsciiDoc", case_mark_breaks),
     ("a table of ten columns with a line break in a cell, through Markdown", case_wide_tables),
