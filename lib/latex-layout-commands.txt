@@ -1,0 +1,60 @@
+# The layout list: the raw LaTeX a page may hold at --trust-latex
+# onlysafe (lib/latextrust.py). Each entry was taken from the raw LaTeX
+# that open textbooks written in Markdown keep, and each is safe for a
+# book from anyone: it moves or breaks text within its page, numbers a
+# list, or sets text in a block, and nothing it takes can become a
+# command, read a file, or write one. Anything else in a raw piece but
+# words is refused below --trust-latex yes.
+#
+# One entry a line: a command, or \begin{name} for an environment (its
+# \end taken with it, which takes no argument), then the form of each
+# argument it takes, in braces, then words:
+#   alone            it stands alone in its raw block, as the PDF filter
+#                    reads it (bin/pdf-target.lua's divisions)
+#   package=NAME     the run loads NAME, from TeX's tree, when a page
+#                    uses the entry
+# The argument forms (latextrust.FORMS):
+#   {length}   a number and a unit (pt, bp, pc, mm, cm, in, em, ex), or a
+#              number before \baselineskip, \linewidth, \textwidth, or
+#              \textheight, moving text no more than an inch either way
+#   {lines}    a whole number from 0 to 99
+#   {count}    a whole number from -999 to 999
+#   {counter}  a list's counter: enumi, enumii, enumiii, or enumiv, never
+#              a division's, the page's, or the contents', which the
+#              run's numbering owns
+# A line starting with # is a comment.
+
+# Page breaks and space.
+\newpage
+\clearpage
+\cleardoublepage
+\pagebreak
+\linebreak
+\newline
+\noindent
+\vfill
+\hfill
+\smallskip
+\medskip
+\bigskip
+\centering
+\vspace{length}
+\vspace*{length}
+\hspace{length}
+
+# A list's number, carried over another list.
+\addtocounter{counter}{count}
+\setcounter{counter}{count}
+
+# Blocks whose text LaTeX reads as it reads any other: each may begin in
+# one raw block and end in a later one, the page's Markdown between them.
+\begin{center}
+\begin{flushleft}
+\begin{flushright}
+\begin{hangparas}{length}{lines} package=hanging
+
+# Where the front, main, and back matter begin, and the appendices.
+\frontmatter alone
+\mainmatter alone
+\backmatter alone
+\appendix alone

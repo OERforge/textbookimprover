@@ -5441,6 +5441,120 @@ def check_import_formulas():
     ]
 
 
+def check_trust_levels():
+    """lib/latextrust.py, what each --trust-latex level refuses of a page:
+    a formula held to math at every level below yes, and at yes for a page
+    an import keeps; a raw piece that is one bare display-math environment
+    read as a formula (\\notag taken), one that isn't refused; at
+    onlymath every other raw piece refused; at onlysafe the layout list's
+    entries taken in their forms (lengths of at most an inch, a list's
+    counters, blocks begun in one piece and ended in a later one, the
+    divisions alone in their blocks, words with TeX's escapes) and
+    anything else refused (a command off the list, a name a Unicode
+    letter lengthens, a length too long or not a length, the page's
+    counter, an environment off the list or unnamed, a starred form,
+    \\end given an argument, a division with words beside it, TeX's special characters, a
+    comment, ^^, braces that don't balance, an environment the page
+    leaves open or ends unbegun); raw LaTeX in the front matter refused
+    below yes; an import's page at yes held to the denylist; the list's
+    packages; and the list file read whole."""
+    import latextrust as lt
+
+    def page(*pieces, meta=None):
+        blocks = []
+        for piece in pieces:
+            if isinstance(piece, tuple):
+                blocks.append({"t": "Para", "c": [{"t": "Math", "c": [{"t": "InlineMath"},
+                                                                     piece[1]]}]})
+            else:
+                blocks.append({"t": "RawBlock", "c": ["latex", piece]})
+        return {"blocks": blocks, "meta": meta or {}}
+
+    def why(level, *pieces, **kw):
+        return lt.refused(page(*pieces), level, **kw)
+    plain = [r"\newpage", r"\clearpage", r"\vspace{10mm}", r"\vspace*{-0.5\baselineskip}",
+             r"\hspace{1em}", r"\addtocounter{enumi}{1}", r"\setcounter{enumii}{-3}",
+             r"\vfill \hfill", r"\noindent Some words, 50\% off \& more {\centering here}.",
+             r"\frontmatter", "  \\appendix\n", r"\vspace {0.1\linewidth}", r"\smallskip",
+             r"\pagebreak \linebreak \newline \medskip \bigskip \cleardoublepage"]
+    hostile = [r"\input{x}", r"\directlua{x}", r"\vspace{2in}", r"\vspace{0.5\textheight}",
+               r"\vspace{1em plus 1fil}", r"\vspace{\x}", r"\setcounter{page}{1}",
+               r"\setcounter{enumi}{1000}", r"\addtocounter{enumi}{x}",
+               r"\begin{verbatim}x\end{verbatim}", r"\begin{luacode}x\end{luacode}",
+               r"\frontmatter x", r"x^^5cinput{y}", r"$x$", r"a_b", "a % note\n\\input{x}",
+               r"a~b", r"a \\ b", r"\csname input\endcsname{x}", r"\newpage\input{x}",
+               r"}{", r"\begin{\x}", r"\vspaceé{1em}", r"\end{center}",
+               r"\hangparas{1em}{1}", r"\begin{hangparas}{1em}", r"\newline\x", r"a # b",
+               "a\ufeff", r"\begin{center}\end{flushleft}", r"\hspace*{1em}", r"\vspace{1.1in}",
+               r"\begin{center}x\end{center}\begin{center}", r"\newpageé"]
+    named = [why("onlysafe", h)[0].why for h in (r"x^^5cinput{y}", r"\hspace*{1em}")]
+    across = why("onlysafe", r"\begin{hangparas}{1em}{1}", ("m", r"\frac{a}{b}"),
+                 r"\end{hangparas}", r"\begin{center}", r"\end{center}")
+    typo = why("onlysafe", r"\begin{hangparas}{1em}{1}", r"\end{hangparas}{1em}{1}")
+    left_open = why("onlysafe", r"\begin{flushright}")
+    bare = r"\begin{align} a &= b \notag \\ c &= d \end{align}"
+    bad_bare = [r"\begin{align} a \end{align}\input{x}\begin{align} b \end{align}",
+                r"\begin{CD} a @>>> b \end{CD}", r"\begin{equation} x \label{a} \end{equation}"]
+    header = {"header-includes": {"t": "MetaBlocks",
+                                  "c": [{"t": "RawBlock", "c": ["latex", r"\newpage"]}]}}
+    used = set()
+    lt.refused(page(r"\begin{hangparas}{1em}{1}", r"\end{hangparas}", r"\newpage"),
+               "onlysafe", used=used)
+    try:
+        lt.refused(page(), "maybe")
+        bad_level = False
+    except ValueError:
+        bad_level = True
+    entries = lt.layout_list()
+    return [
+        ("a formula holding more than math refused at every level below yes, and at yes "
+         "for an import's page; taken at yes otherwise",
+         lambda: all(why(level, ("m", r"\input{x}")) for level in ("no", "onlymath", "onlysafe"))
+         and why("yes", ("m", r"\input{x}"), denylist=True)
+         and not why("yes", ("m", r"\input{x}"))
+         and not any(why(level, ("m", r"\frac{a}{b} \notag")) for level in lt.LEVELS)
+         or fail("formulas")),
+        ("a bare display-math environment read as a formula, \\notag taken, at onlymath and "
+         "onlysafe; one holding more than math, or one texmath can't set, refused",
+         lambda: not why("onlymath", bare) and not why("onlysafe", bare)
+         and all(why("onlymath", b) and why("onlysafe", b) for b in bad_bare)
+         or fail(repr([why("onlysafe", b) for b in [bare] + bad_bare]))),
+        ("at onlymath and no, any other raw piece refused",
+         lambda: all(why(level, r"\newpage") for level in ("no", "onlymath"))
+         or fail("onlymath")),
+        ("at onlysafe, the layout list's entries in their forms taken",
+         lambda: not any(why("onlysafe", p) for p in plain) and not across
+         or fail(repr([(p, why("onlysafe", p)) for p in plain] + [across]))),
+        ("at onlysafe, anything else refused",
+         lambda: all(why("onlysafe", h) for h in hostile)
+         or fail(repr([h for h in hostile if not why("onlysafe", h)]))),
+        ("TeX's ^^ notation, and a starred form off the list, each said as what it is",
+         lambda: "^^" in named[0] and "\\hspace*" in named[1] or fail(repr(named))),
+        ("\\end given an argument (the economics draft's typo) refused, and an environment "
+         "the page leaves open",
+         lambda: any("takes no argument" in r.why for r in typo)
+         and any(r.what == "an environment" for r in left_open) or fail(repr((typo, left_open)))),
+        ("raw LaTeX in the front matter refused below yes, taken at yes",
+         lambda: all(r.what == "raw LaTeX in the front matter"
+                     for r in lt.refused({"blocks": [], "meta": header}, "onlysafe"))
+         and lt.refused({"blocks": [], "meta": header}, "onlysafe")
+         and not lt.refused({"blocks": [], "meta": header}, "yes") or fail("front matter")),
+        ("an import's page at yes held to the denylist: \\directlua refused, \\newpage taken",
+         lambda: why("yes", r"\directlua{x}", denylist=True)
+         and not why("yes", r"\newpage", denylist=True) and not why("yes", r"\directlua{x}")
+         or fail("denylist")),
+        ("an entry's package named for the run to load, and a level that isn't one refused",
+         lambda: lt.packages(used) == ["hanging"] and used == {"hangparas", "newpage"}
+         and bad_level or fail(repr((used, lt.packages(used))))),
+        ("the list read whole, each entry's forms known, its environments and divisions so",
+         lambda: len(entries) == 26 and entries["hangparas"].environment
+         and entries["hangparas"].forms == ("length", "lines")
+         and all(entries[d].alone for d in ("frontmatter", "mainmatter", "backmatter",
+                                            "appendix"))
+         and "notag" in __import__("importpages").math_commands() or fail(repr(len(entries)))),
+    ]
+
+
 def check_import_pages():
     """lib/importpages.py, chosen pages of another book taken into a
     part: the prefix, the pages names choose, a page's references
@@ -21456,6 +21570,7 @@ GROUPS = [
     ("lib/importpages.py, chosen pages of another book taken into a part",
      check_import_pages),
     ("lib/importpages.py, an imported page's formulas held to math", check_import_formulas),
+    ("lib/latextrust.py, what each --trust-latex level refuses of a page", check_trust_levels),
     ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",
      check_fetch_settings),
     ("convert.py given an archive: its path first, and the options that extract it",
