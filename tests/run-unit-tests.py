@@ -15453,6 +15453,49 @@ def check_captions_in_time():
              "in time", lambda: said != "" and float(took) < 10 and rest == repr([True] * 6))]
 
 
+def check_latex_loops_in_time():
+    """latexsource's unwrap (the reader's \\pandocbounded), drop (the PDF
+    target's \\OERLinkContents), language_marks (\\oerlang), and
+    unwrap_boxes (\\fbox and its kin) each took out the last one, then
+    read the whole source again for the next: 1,000 boxes in a row took
+    1.2 seconds and 1,000 boxes each in the one before 105, since each
+    round read every box's arguments to their end. Each now finds them all
+    in the source as it is and takes them out at once. Four thousand of
+    each, and two thousand boxes each in the one before, in a child with a
+    time limit."""
+    code = textwrap.dedent(r'''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n, counts = 4000, {}
+        started = time.process_time()
+        said = [latexsource.unwrap("\\pandocbounded{\\includegraphics{x}} " * n,
+                                   "pandocbounded", counts, "bounded")
+                == "\\includegraphics{x} " * n,
+                latexsource.drop("\\OERLinkContents{x} " * n, "OERLinkContents", counts,
+                                 "link_contents") == " " * n,
+                latexsource.language_marks("\\oerlang{fr}{x} " * n, counts) == "x " * n,
+                latexsource.unwrap_boxes("\\fbox{a} \\makebox[1in][c]{b} " * n, counts)
+                == "{a} {b} " * n,
+                latexsource.unwrap_boxes("\\fbox{" * (n // 2) + "a" + "}" * (n // 2), counts)
+                == "{" * (n // 2) + "a" + "}" * (n // 2),
+                counts == {"bounded": n, "link_contents": n, "language_spans": n,
+                           "boxes_unwrapped": 2 * n + n // 2}]
+        print(round(time.process_time() - started, 1), said)
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("four thousand \\pandocbounded, \\OERLinkContents, \\oerlang, and boxes, and two "
+             "thousand boxes each in the one before, each taken out in time",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 6))]
+
+
 def check_local_code_symbols():
     """latexsource.local_code_spans read a control symbol after \\def
     and its kin with a pattern whose . doesn't take a line's end, and
@@ -23505,6 +23548,8 @@ GROUPS = [
      check_nested_definitions_in_time),
     ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
      check_captions_in_time),
+    ("a LaTeX source's thousands of wrappers and boxes, taken out in time",
+     check_latex_loops_in_time),
     ("a LaTeX \\def\\ at a line's end or a file's end, read as TeX reads it",
      check_local_code_symbols),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",

@@ -1542,17 +1542,15 @@ def drop(text, command, counter, key):
     \\NewDocumentCommand would print as text; the link holds its text."""
     spans = skip_spans(text)
     pattern = re.compile(r"\\%s(?![A-Za-z@])\s*\{" % re.escape(command))
-    while True:
-        found = [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
-        if not found:
-            return text
-        m = found[-1]
-        close = matching_brace(text, m.end() - 1)
+    found = [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
+    braces, cuts = BraceIndex(text) if found else None, []
+    for m in reversed(found):
+        close = braces.matching_brace(m.end() - 1)
         if close < 0:
-            return text
-        text = text[:m.start()] + text[close:]
+            break
+        cuts.append((m.start(), close))
         counter[key] = counter.get(key, 0) + 1
-        spans = skip_spans(text)
+    return _deleted(text, cuts)
 
 
 def drop_command(text, command, signature, counter, key):
@@ -2702,45 +2700,55 @@ BOX = re.compile(r"\\(%s)(?![A-Za-z@])" % "|".join(
 def unwrap_boxes(text, counter, math_macros=()):
     """Each of BOXES outside formulas, and the definitions of macros
     formulas use, written as a group of what it holds, which the reader
-    reads; the box itself, a frame or a size, is the page's layout. The
-    innermost first, so a box in a box is read too."""
-    while True:
-        spans = skip_spans(text)
-        math = Spans(sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros)))
-        found = None
-        for m in BOX.finditer(text):
-            if in_spans(m.start(), spans) or in_spans(m.start(), math) \
-                    or escaped(text, m.start()):
+    reads; the box itself, a frame or a size, is the page's layout. Each
+    is found and read in the text as it is, a box in a box too, and what
+    each takes out taken out at once (_deleted)."""
+    spans = skip_spans(text)
+    math = Spans(sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros)))
+    braces, cuts = None, []
+    for m in BOX.finditer(text):
+        if in_spans(m.start(), spans) or in_spans(m.start(), math) \
+                or escaped(text, m.start()):
+            continue
+        braces = braces or BraceIndex(text)
+        pos, content = m.end(), None
+        for kind in BOXES[m.group(1)]:
+            if kind == "s":
+                star = re.compile(r"[ \t]*\*").match(text, pos)
+                if star:
+                    pos = star.end()
                 continue
-            pos, content = m.end(), None
-            for kind in BOXES[m.group(1)]:
-                if kind == "s":
-                    star = re.compile(r"[ \t]*\*").match(text, pos)
-                    if star:
-                        pos = star.end()
-                    continue
-                at = argument_space(text, pos)
-                if kind == "o":
-                    if text.startswith("[", at):
-                        close = closing_bracket(text, at)
-                        if close < 0:
-                            break
-                        pos = close + 1
-                    continue
-                if not text.startswith("{", at):
-                    break
-                close = matching_brace(text, at)
-                if close < 0:
-                    break
-                content, pos = (at, close), close
-            else:
-                if content:
-                    found = (m.start(), pos, content)
-        if not found:
-            return text
-        start, end, (at, close) = found
-        text = text[:start] + text[at:close] + text[end:]
-        counter["boxes_unwrapped"] = counter.get("boxes_unwrapped", 0) + 1
+            at = argument_space(text, pos)
+            if kind == "o":
+                if text.startswith("[", at):
+                    close = braces.closing_bracket(at)
+                    if close < 0:
+                        break
+                    pos = close + 1
+                continue
+            if not text.startswith("{", at):
+                break
+            close = braces.matching_brace(at)
+            if close < 0:
+                break
+            content, pos = (at, close), close
+        else:
+            if content:
+                cuts += [(m.start(), content[0]), (content[1], pos)]
+                counter["boxes_unwrapped"] = counter.get("boxes_unwrapped", 0) + 1
+    return _deleted(text, cuts)
+
+
+def _deleted(text, cuts):
+    """text without each (start, end) of cuts, which may nest or overlap,
+    joined once."""
+    pieces, last = [], 0
+    for start, end in sorted(cuts):
+        if start > last:
+            pieces.append(text[last:start])
+        last = max(last, end)
+    pieces.append(text[last:])
+    return "".join(pieces)
 
 
 # Commands Pandoc's reader (3.12) doesn't know, or knows only to skip, and
@@ -2852,6 +2860,8 @@ TITLESEC_COMMANDS = (("titleformat*", "mm"), ("titleformat", "mommmmo"),
 # latexbuild's \oerlang and oerlanguage), whose definitions the reader
 # would print as text where a passage is marked.
 LANGUAGE_MARK = re.compile(r"\\oerlang\s*\{")
+# A second argument's brace, after the first's group.
+SECOND_GROUP = re.compile(r"\s*\{")
 LANGUAGE_PASSAGE = re.compile(r"^[ \t]*\\begin\s*\{oerlanguage\}\s*\{[^{}\n]*\}[ \t]*\n?",
                               re.M)
 LANGUAGE_PASSAGE_END = re.compile(r"^[ \t]*\\end\s*\{oerlanguage\}[ \t]*\n?", re.M)
@@ -2861,23 +2871,21 @@ def language_marks(text, counter):
     """The PDF target's tags for a passage in another language taken out,
     in code: \\oerlang{lang}{X} as X, where braces would be a span to the
     reader, and oerlanguage's \\begin and \\end; babel's own command,
-    inside each, gives the reader the language."""
+    inside each, gives the reader the language. Each \\oerlang is found
+    in the text as it is, and what each takes out taken out at once."""
     spans = skip_spans(text)
-    while True:
-        found = [m for m in LANGUAGE_MARK.finditer(text) if not in_spans(m.start(), spans)]
-        if not found:
-            break
-        m = found[-1]
-        first = matching_brace(text, m.end() - 1)
-        second = re.compile(r"\s*\{").match(text, first) if first >= 0 else None
-        close = matching_brace(text, second.end() - 1) if second else -1
+    found = [m for m in LANGUAGE_MARK.finditer(text) if not in_spans(m.start(), spans)]
+    braces, cuts = BraceIndex(text) if found else None, []
+    for m in reversed(found):
+        first = braces.matching_brace(m.end() - 1)
+        second = SECOND_GROUP.match(text, first) if first >= 0 else None
+        close = braces.matching_brace(second.end() - 1) if second else -1
         if close < 0:
             # Not as the target writes it: left for the reader.
-            spans = Spans(sorted(spans + [(m.start(), m.end())]))
             continue
-        text = text[:m.start()] + text[second.end():close - 1] + text[close:]
+        cuts += [(m.start(), second.end()), (close - 1, close)]
         counter["language_spans"] = counter.get("language_spans", 0) + 1
-        spans = skip_spans(text)
+    text = _deleted(text, cuts)
     text = substitute(LANGUAGE_PASSAGE, text, lambda m: "", counter, "language_passages")
     return substitute(LANGUAGE_PASSAGE_END, text, lambda m: "", counter, "language_passages_end")
 
@@ -4576,20 +4584,20 @@ def fit_marks(text, counter):
 def unwrap(text, command, counter, key):
     """\\command{X} as X, in code: for a wrapper the reader doesn't know
     and drops with what it holds, as Pandoc's LaTeX writer's
-    \\pandocbounded around an image is."""
+    \\pandocbounded around an image is. Each is found in the text as it
+    is, the last first, and none after one whose group doesn't close;
+    what each takes out is taken out at once (_deleted)."""
     spans = skip_spans(text)
     pattern = re.compile(r"\\%s\s*\{" % re.escape(command))
-    while True:
-        found = [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
-        if not found:
-            return text
-        m = found[-1]
-        close = matching_brace(text, m.end() - 1)
+    found = [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
+    braces, cuts = BraceIndex(text) if found else None, []
+    for m in reversed(found):
+        close = braces.matching_brace(m.end() - 1)
         if close < 0:
-            return text
-        text = text[:m.start()] + text[m.end():close - 1] + text[close:]
+            break
+        cuts += [(m.start(), m.end()), (close - 1, close)]
         counter[key] = counter.get(key, 0) + 1
-        spans = skip_spans(text)
+    return _deleted(text, cuts)
 
 
 def declare_headers(text, counter):
