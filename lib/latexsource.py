@@ -1512,28 +1512,176 @@ def replaced_at(text, places, new, width):
 def minipage_breaks(text, counter):
     """\\\\ in a minipage, not in an environment inside it, as \\newline,
     which in a minipage it is: Pandoc's LaTeX writer breaks a table cell's
-    lines that way, and in a cell the reader takes \\\\ for the row's end."""
+    lines that way, and in a cell the reader takes \\\\ for the row's end.
+    Each minipage's tokens are read as minipage_tokens reads them, from
+    where it begins; the tokens of the text, its environments' depths, and
+    each minipage's end are worked out once (_MinipageReading), so a
+    minipage in thousands of others isn't read again at each level. A \\\\
+    two minipages would each take, where an \\end without its \\begin
+    brings one's depth back, is taken once."""
     skipped = within(skip_spans(text))
-    edits = []
+    reading, edits = None, set()
     for m in re.finditer(r"\\begin\s*\{minipage\}", text):
         if skipped(m.start()):
             continue
-        end = environment_end(text, "minipage", m.start())
+        reading = reading or _MinipageReading(text)
+        end = reading.environment_end(m.start())
         if end < 0:
             continue
-        depth = 0
-        for tok in minipage_tokens(text, m.end(), end - len("\\end{minipage}")):
-            word = tok.group(0)
-            if word.startswith("\\begin"):
-                depth += 1
-            elif word.startswith("\\end"):
-                depth -= 1
-            elif depth == 0 and not skipped(tok.start()):
-                edits.append(tok.start())
+        edits.update(reading.breaks(m.end(), end - len("\\end{minipage}"), skipped))
     text = replaced_at(text, edits, "\\newline ", 2)
     if edits:
         counter["minipage_breaks"] = counter.get("minipage_breaks", 0) + len(edits)
     return text
+
+
+class _MinipageReading:
+    """What minipage_breaks asks of a text, worked out once.
+
+    A minipage's tokens are MINIPAGE_TOKEN's from where it begins to the
+    last "}" before its end, then LINE_BREAK's to its end (minipage_tokens).
+    A scan from any place finds, once it finds a token the scan from the
+    text's start finds, that scan's tokens from there on, so a minipage's
+    are its own first few and then a run of the whole text's (a chain,
+    _chain); the depth each of those is at is the whole text's less what
+    it was where the run began, and the \\\\ at a depth are found by
+    bisection, each taken once. A minipage's end is found as
+    environment_end finds it, by depth, from the text's \\begin{minipage}
+    and \\end{minipage} counted once."""
+
+    EDGE = re.compile(r"\\(begin|end)\s*\{minipage\}")
+
+    def __init__(self, text):
+        self.text = text
+        tokens = list(MINIPAGE_TOKEN.finditer(text))
+        self.starts = [t.start() for t in tokens]
+        self.spans = {(t.start(), t.end()) for t in tokens}
+        self.kinds = [_token_kind(t.group(0)) for t in tokens]
+        self.depths, depth = [], 0
+        for kind in self.kinds:
+            self.depths.append(depth)
+            depth += kind
+        self.depths.append(depth)
+        # The \\ tokens at each depth, by index, and the next one not yet
+        # taken (or passed over) at or after each place in its list.
+        self.at_depth = {}
+        for k, kind in enumerate(self.kinds):
+            if kind == 0:
+                self.at_depth.setdefault(self.depths[k], []).append(k)
+        self.untaken = {d: list(range(len(found) + 1)) for d, found in self.at_depth.items()}
+        lines = list(LINE_BREAK.finditer(text))
+        self.line_starts = [t.start() for t in lines]
+        self.line_ends = [t.end() for t in lines]
+        self.line_spans = {(t.start(), t.end()) for t in lines}
+        self.closes = [c.start() for c in re.finditer(r"\}", text)]
+        edges = list(self.EDGE.finditer(text))
+        self.edge_at = {e.start(): k for k, e in enumerate(edges)}
+        self.edge_ends = [e.end() for e in edges]
+        self.edge_depth, depth, self.edge_closes = [], 0, {}
+        for k, e in enumerate(edges):
+            self.edge_depth.append(depth)
+            if e.group(1) == "end":
+                self.edge_closes.setdefault(depth, []).append(k)
+            depth += 1 if e.group(1) == "begin" else -1
+
+    def environment_end(self, start):
+        """environment_end(text, "minipage", start) for a \\begin{minipage}
+        at start: the first \\end{minipage} after it that brings the depth
+        back to where it was."""
+        k = self.edge_at.get(start)
+        if k is None:
+            return environment_end(self.text, "minipage", start)
+        closes = self.edge_closes.get(self.edge_depth[k] + 1, ())
+        j = bisect.bisect_right(closes, k)
+        return self.edge_ends[closes[j]] if j < len(closes) else -1
+
+    def _next_untaken(self, depth, at):
+        """The first place at or after at in breaks[depth] not yet taken."""
+        parent = self.untaken[depth]
+        root = at
+        while parent[root] != root:
+            root = parent[root]
+        while parent[at] != root:
+            parent[at], at = root, parent[at]
+        return root
+
+    def _take(self, depth, at):
+        self.untaken[depth][at] = at + 1
+
+    def breaks_at(self, low, high, depth, skipped):
+        """The \\ tokens, by index, from low to high at depth, not taken
+        before, each taken now; those in a skipped span passed over."""
+        found = self.at_depth.get(depth)
+        if not found:
+            return []
+        out, at = [], self._next_untaken(depth, bisect.bisect_left(found, low))
+        while at < len(found) and found[at] < high:
+            k = found[at]
+            self._take(depth, at)
+            if not skipped(self.starts[k]):
+                out.append(self.starts[k])
+            at = self._next_untaken(depth, at + 1)
+        return out
+
+    def breaks(self, start, stop, skipped):
+        """Where each \\ minipage_tokens(text, start, stop) gives at depth
+        0 is, not in a skipped span."""
+        text = self.text
+        k = bisect.bisect_left(self.closes, stop)
+        cut = self.closes[k - 1] + 1 if k and self.closes[k - 1] >= start else 0
+        found, depth = [], 0
+        if cut:
+            # MINIPAGE_TOKEN's from start to cut: none starting before cut
+            # ends past it, the last "}" there, nor looks past it.
+            pos, merged = start, None
+            while True:
+                t = MINIPAGE_TOKEN.search(text, pos, cut)
+                if not t:
+                    break
+                if (t.start(), t.end()) in self.spans:
+                    merged = bisect.bisect_left(self.starts, t.start())
+                    break
+                kind = _token_kind(t.group(0))
+                if kind == 0 and depth == 0 and not skipped(t.start()):
+                    found.append(t.start())
+                depth += kind
+                pos = t.end()
+            if merged is not None:
+                last = bisect.bisect_left(self.starts, cut)
+                level = self.depths[merged] - depth
+                found += self.breaks_at(merged, last, level, skipped)
+                depth += self.depths[last] - self.depths[merged]
+        if depth:
+            return found
+        # LINE_BREAK's from there to stop, as finditer with stop for its end
+        # gives them: a \\ just before stop is one, whatever follows. Each
+        # search reads to one past stop, where one that ends by stop looks.
+        pos = max(start, cut)
+        while True:
+            t = LINE_BREAK.search(text, pos, stop + 1)
+            if t and (t.start(), t.end()) in self.line_spans:
+                j = bisect.bisect_left(self.line_starts, t.start())
+                last = bisect.bisect_right(self.line_ends, stop)
+                for at in range(j, last):
+                    if not skipped(self.line_starts[at]):
+                        found.append(self.line_starts[at])
+                pos = self.line_ends[last - 1] if last > j else t.start()
+                break
+            if not t or t.end() > stop:
+                break
+            if not skipped(t.start()):
+                found.append(t.start())
+            pos = t.end()
+        if pos <= stop - 2 and text.startswith("\\\\", stop - 2) \
+                and text.startswith("[", stop) and not skipped(stop - 2):
+            found.append(stop - 2)
+        return found
+
+
+def _token_kind(word):
+    """+1 for a MINIPAGE_TOKEN that begins an environment, -1 for one that
+    ends one, 0 for a \\\\."""
+    return 1 if word.startswith("\\begin") else -1 if word.startswith("\\end") else 0
 
 
 def drop(text, command, counter, key):

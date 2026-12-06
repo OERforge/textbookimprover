@@ -15496,6 +15496,51 @@ def check_latex_loops_in_time():
              lambda: said != "" and float(took) < 10 and rest == repr([True] * 6))]
 
 
+def check_minipages_in_time():
+    """latexsource.minipage_breaks read each minipage's tokens, and found
+    its end, from where it begins, so a minipage nested in thousands of
+    others was read again at each level: 4,000 deep took 6.6 seconds to
+    copy. The text's tokens, their depths, and each minipage's end are
+    worked out once, each minipage's tokens a few of its own and then a
+    run of the text's. Sixteen thousand deep, and four thousand each after
+    an \\end with no \\begin, in a child with a time limit; and a \\\\ two
+    minipages would each take, which had been put in twice, the text after
+    it garbled, taken once."""
+    import latexsource
+    code = textwrap.dedent(r'''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n, counts = 16000, {}
+        nested = "\\begin{minipage}{1in}a\\\\" * n + "b" + "\\end{minipage}" * n
+        unopened = ("\\begin{minipage}{1in}\\end{x}" * (n // 4) + "\\\\" * (n // 4)
+                    + "\\end{minipage}" * (n // 4))
+        started = time.process_time()
+        said = [latexsource.minipage_breaks(nested, counts)
+                == "\\begin{minipage}{1in}a\\newline " * n + "b" + "\\end{minipage}" * n,
+                latexsource.minipage_breaks(unopened, counts) == unopened,
+                counts == {"minipage_breaks": n}]
+        print(round(time.process_time() - started, 1), said)
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    twice = ("\\begin{minipage}{1in}\\end{x}\\begin{minipage}{1in}a\\\\b\\end{minipage}"
+             "\\end{minipage}")
+    counts = {}
+    return [("sixteen thousand minipages each in the one before, and four thousand after an "
+             "\\end with no \\begin, read in time",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 3)),
+            ("a \\\\ two minipages would each take is taken once",
+             lambda: latexsource.minipage_breaks(twice, counts)
+             == twice.replace("\\\\", "\\newline ") and counts == {"minipage_breaks": 1})]
+
+
 def check_local_code_symbols():
     """latexsource.local_code_spans read a control symbol after \\def
     and its kin with a pattern whose . doesn't take a line's end, and
@@ -23550,6 +23595,8 @@ GROUPS = [
      check_captions_in_time),
     ("a LaTeX source's thousands of wrappers and boxes, taken out in time",
      check_latex_loops_in_time),
+    ("a LaTeX source's minipages nested in thousands, read in time, each \\\\ taken once",
+     check_minipages_in_time),
     ("a LaTeX \\def\\ at a line's end or a file's end, read as TeX reads it",
      check_local_code_symbols),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",
