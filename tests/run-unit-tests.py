@@ -15136,15 +15136,19 @@ def check_latex_runs_in_time():
     against every comment before it, read its tokens on to the minipage's
     end from each \\begin{ in a run of them with no "}", and copied the
     whole text for each \\newline; INCLUDEPDF read on to the end from each
-    \\includepdf{ with no "}" after it, through binder; and code_matches
-    checked each match against every comment. Each now in about the
-    text's length (within, minipage_tokens, replaced_at, and
-    includepdf_matches), giving what it gave. Run in a child with a time
-    limit."""
+    \\includepdf{ with no "}" after it, through binder, and read the space
+    in its argument again for each character its name grew; and
+    code_matches checked each match against every comment. Each now in
+    about the text's length (within, minipage_tokens, replaced_at,
+    includepdf_matches, and includepdf_name), giving what it gave. Run in
+    a child with a time limit."""
     work = tempfile.mkdtemp(prefix="latex-runs-")
     with open(os.path.join(work, "book.tex"), "w", encoding="utf-8") as fh:
         fh.write("\\documentclass{article}\n\\begin{document}\n\\includepdf{a.pdf}\n"
                  + "\\includepdf{" * 40000)
+    with open(os.path.join(work, "spaced.tex"), "w", encoding="utf-8") as fh:
+        fh.write("\\documentclass{article}\n\\begin{document}\n\\includepdf{ a"
+                 + " " * 400000 + "b.pdf }\n")
     code = textwrap.dedent('''
         import sys, time
         sys.path.insert(0, sys.argv[1])
@@ -15164,6 +15168,7 @@ def check_latex_runs_in_time():
             latexsource.minipage_breaks(broken, third) == broken.replace("\\\\\\\\", "\\\\newline ")
             and third == {"minipage_breaks": 10 * n},
             latexsource.binder(sys.argv[2], "book.tex") == ["a.pdf"],
+            latexsource.binder(sys.argv[2], "spaced.tex") == ["a" + " " * 400000 + "b.pdf"],
             len(latexsource.code_matches(latexsource.INCLUDEPDF, included)) == n,
         ]
         print(round(time.monotonic() - started, 1), said)
@@ -15179,9 +15184,9 @@ def check_latex_runs_in_time():
     took, _, rest = said.partition(" ")
     return [("forty thousand minipages among comments, a run of a hundred and sixty thousand "
              "\\begin{, four hundred thousand line breaks in a minipage, forty thousand "
-             "\\includepdf{ with no end, and forty thousand matches among comments, each read "
-             "in time, each giving what it gave",
-             lambda: said != "" and float(took) < 10 and rest == repr([True] * 5))]
+             "\\includepdf{ with no end, one whose name holds four hundred thousand spaces, and "
+             "forty thousand matches among comments, each read in time, each giving what it gave",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 6))]
 
 
 def check_latex_spans_in_time():

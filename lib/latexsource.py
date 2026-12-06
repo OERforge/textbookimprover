@@ -609,14 +609,26 @@ def chosen_masters(base, main):
 
 INCLUDEPDF = re.compile(r"\\includepdf\s*(?:\[[^]]*\])?\s*\{\s*([^}]+?)\s*\}")
 INCLUDEPDF_START = re.compile(r"\\includepdf(\s*)")
+# INCLUDEPDF's matches, its file's name taken from the whole argument
+# (includepdf_name): the pattern's lazy name, with a run of space on each
+# side, read the space after it again for each character the name grew.
+INCLUDEPDF_WHOLE = re.compile(r"\\includepdf\s*(?:\[[^]]*\])?\s*\{([^}]+)\}")
+
+
+def includepdf_name(argument):
+    """INCLUDEPDF's group(1) for the argument its match holds: the argument
+    without its space at each end, or its last character where it's all
+    space."""
+    return argument.strip() or argument[-1:]
 
 
 def includepdf_matches(text):
-    """INCLUDEPDF.finditer(text)'s matches, each \\includepdf tried only
-    where a "}" is still to come, and one whose options open with "[" only
-    where a "]" closes them, once for each "]": one that fails there fails
-    for every other whose options close at the same "]". The pattern read
-    on to the text's end from each in a run of them with none."""
+    """INCLUDEPDF.finditer(text)'s matches, as INCLUDEPDF_WHOLE's, the
+    name includepdf_name of group(1), each \\includepdf tried only where a
+    "}" is still to come, and one whose options open with "[" only where a
+    "]" closes them, once for each "]": one that fails there fails for
+    every other whose options close at the same "]". The pattern read on to
+    the text's end from each in a run of them with none."""
     last = text.rfind("}")
     found, after, failed = [], 0, set()
     for m in INCLUDEPDF_START.finditer(text):
@@ -628,7 +640,7 @@ def includepdf_matches(text):
             closed = text.find("]", m.end() + 1)
             if closed < 0 or closed in failed:
                 continue
-        match = INCLUDEPDF.match(text, start)
+        match = INCLUDEPDF_WHOLE.match(text, start)
         if match:
             found.append(match)
             after = match.end()
@@ -647,7 +659,8 @@ def binder(base, master):
         return []
     code = split_master(text)[1]
     held = within(skip_spans(code))
-    found = [m.group(1) for m in includepdf_matches(code) if not held(m.start())]
+    found = [includepdf_name(m.group(1)) for m in includepdf_matches(code)
+             if not held(m.start())]
     if not found or len(reached(base, master)[0]) > 1:
         return []
     return found
