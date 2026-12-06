@@ -15353,6 +15353,76 @@ def check_spans_answer_as_read():
              and isinstance(latexsource.math_spans("$x$"), latexsource.Spans))]
 
 
+def check_nested_definitions_in_time():
+    """definitions_in found each definition's group's end by reading from
+    its brace to the end, as did local_code_spans and definitions, so a
+    stranger's definitions each in the one before cost the square of their
+    number, the whole text read for each: twenty-four hundred took over a
+    minute in prepare. A BraceIndex counts the braces once. Six thousand,
+    and twenty thousand side by side with local_code_spans reading each
+    argument where it is, not from a copy of the rest of the text. Run in
+    a child with a time limit."""
+    code = textwrap.dedent(r'''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n = 6000
+        text = "\\newcommand{\\m}{" * n + "x" + "}" * n
+        flat = "".join("\\newcommand{\\m%s}{x}\n" % k for k in range(20000)) + "x" * 1000000
+        started = time.process_time()
+        found = latexsource.definitions_in(text, ())
+        local = latexsource.local_code_spans(text)
+        defined = latexsource.definitions([text])
+        flat_local = latexsource.local_code_spans(flat)
+        took = time.process_time() - started
+        said = [len(found) == n and found[0][:5] == (0, len(text), "m", 0, None)
+                and found[0][5] == text[16:-1] and found[-1][5] == "x",
+                local == [(16 * k, len(text) - k) for k in range(n)],
+                defined == {"m": (0, "x", "\\newcommand{\\m}{x}")},
+                len(flat_local) == 20000 and flat_local[-1][1] == flat.rindex("}") + 1]
+        print(round(took, 1), said)
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("six thousand definitions each in the one before, and twenty thousand side by side, "
+             "read in time", lambda: said != "" and float(took) < 10 and rest == repr([True] * 4))]
+
+
+def check_brace_index_answers():
+    """latexsource.BraceIndex answers matching_brace and closing_bracket
+    as they read the text: at every { and [ of random texts of braces,
+    brackets, and backslashes, an escaped one where an answer starts too,
+    and where none closes it."""
+    import random
+    import latexsource
+    rng = random.Random(7)
+    tokens = ["{", "}", "[", "]", "\\", "\\\\", "\\{", "\\}", "\\]", "x", " ", "\n", "%"]
+    answers, asked = [], 0
+    for _ in range(3000):
+        text = "".join(rng.choice(tokens) for _ in range(rng.randrange(0, 50)))
+        index = latexsource.BraceIndex(text)
+        for pos, c in enumerate(text):
+            if c == "{":
+                asked += 1
+                answers.append(index.matching_brace(pos) == latexsource.matching_brace(text, pos))
+            elif c == "[":
+                asked += 1
+                answers.append(index.closing_bracket(pos)
+                               == latexsource.closing_bracket(text, pos))
+    cases = latexsource.BraceIndex("a\\{b}c{d[}]{")
+    return [("each answer matching_brace's or closing_bracket's", lambda: asked > 10000
+             and all(answers)),
+            ("an escaped brace where an answer starts, a ] in a group, and none closing",
+             lambda: (cases.matching_brace(2), cases.matching_brace(6), cases.closing_bracket(8),
+                      cases.matching_brace(11)) == (5, 10, -1, -1))]
+
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -23336,6 +23406,10 @@ GROUPS = [
      check_latex_spans_in_time),
     ("a Spans list of a LaTeX source's comments and formulas answers as a list is read",
      check_spans_answer_as_read),
+    ("a LaTeX source's definitions each in the one before, read in time",
+     check_nested_definitions_in_time),
+    ("a BraceIndex answers as matching_brace and closing_bracket read the text",
+     check_brace_index_answers),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

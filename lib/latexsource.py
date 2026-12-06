@@ -482,6 +482,57 @@ def matching_brace(text, start):
     return -1
 
 
+# What matching_brace and closing_bracket count, a character a backslash
+# escapes passed over with it.
+BRACKET_TOKEN = re.compile(r"\\.|[{}\]]", re.S)
+
+
+class BraceIndex:
+    """matching_brace and closing_bracket for one text, the braces counted
+    once: a scan of the text from any place pairs a backslash with what it
+    escapes as the scan from its start does from there, so each answer is
+    the first brace, or ], after start at the depth the scan from the start
+    has there, found by bisection. Where a stranger's groups nest, a scan
+    from each to its end is the square of their number."""
+
+    def __init__(self, text):
+        self.text = text
+        self.places, self.depths = [], []
+        closes, brackets, depth = {}, {}, 0
+        for m in BRACKET_TOKEN.finditer(text):
+            c, pos = m.group(0), m.start()
+            if c == "]":
+                brackets.setdefault(depth, []).append(pos)
+                continue
+            if c == "}":
+                closes.setdefault(depth, []).append(pos)
+            elif c != "{":
+                continue
+            depth += 1 if c == "{" else -1
+            self.places.append(pos)
+            self.depths.append(depth)
+        self.closes, self.brackets = closes, brackets
+
+    def depth(self, pos):
+        """The depth the scan from the start has before pos."""
+        k = bisect.bisect_left(self.places, pos)
+        return self.depths[k - 1] if k else 0
+
+    def _first_after(self, lists, depth, start):
+        found = lists.get(depth, ())
+        k = bisect.bisect_right(found, start)
+        return found[k] if k < len(found) else -1
+
+    def matching_brace(self, start):
+        """matching_brace(text, start)."""
+        close = self._first_after(self.closes, self.depth(start + 1), start)
+        return close + 1 if close >= 0 else -1
+
+    def closing_bracket(self, start):
+        """closing_bracket(text, start)."""
+        return self._first_after(self.brackets, self.depth(start + 1), start)
+
+
 VERBATIM_BEGIN = re.compile(r"\\begin\s*\{(" + "|".join(re.escape(v) for v in VERBATIM) + r")\}")
 VERB = re.compile(r"\\verb\*?([^a-zA-Z\s*])")
 
@@ -1094,31 +1145,41 @@ LOCAL_CODE = re.compile(
     r"|pretocmd|patchcmd|(?:re)?newcommand|providecommand|DeclareRobustCommand|[gex]?def)"
     r"(?![A-Za-z@])\*?")
 COMMENT = re.compile(r"(?<!\\)%[^\n]*")
+SPACES = re.compile(r"\s*")
+CONTROL_SEQUENCE = re.compile(r"\\(?:[A-Za-z@]+|.)")
 
 
 def local_code_spans(text):
     """(start, end) of each LOCAL_CODE command with its arguments, braced,
     bracketed, or a control sequence named; a hook run at
-    \\begin{document} left out."""
-    spans = []
+    \\begin{document} left out. Each argument is read where it is, not
+    from a copy of the rest of the text, and groups' and brackets' ends
+    are found once (BraceIndex, the ]s' places)."""
+    spans, found = [], []
+
+    def braces():
+        if not found:
+            found.append((BraceIndex(text), [m.start() for m in re.finditer(r"\]", text)]))
+        return found[0]
     for m in LOCAL_CODE.finditer(text):
         at, arguments, first = m.end(), 0, None
         while at < len(text) and arguments < 8:
-            space = re.match(r"\s*", text[at:]).end()
+            space = SPACES.match(text, at).end() - at
             ch = text[at + space:at + space + 1]
             if ch == "{":
-                end = matching_brace(text, at + space)
+                end = braces()[0].matching_brace(at + space)
                 if end < 0:
                     break
                 if first is None:
                     first = text[at + space + 1:end - 1].strip()
             elif ch == "[":
-                end = text.find("]", at + space)
-                if end < 0:
+                closes = braces()[1]
+                k = bisect.bisect_left(closes, at + space)
+                if k == len(closes):
                     break
-                end += 1
+                end = closes[k] + 1
             elif ch == "\\" and arguments == 0:
-                name = re.match(r"\\(?:[A-Za-z@]+|.)", text[at + space:])
+                name = CONTROL_SEQUENCE.match(text, at + space)
                 end = at + space + len(name.group(0))
             elif ch == "#":
                 end = at + space + 2
@@ -6074,17 +6135,23 @@ def definitions_in(text, skip):
     body's closing brace, default the first argument's when it's optional,
     else None, provide whether it's \\providecommand or
     \\ProvideDocumentCommand, and delimiters a \\def's parameter text's
-    (parameter_delimiters), or None."""
-    found = []
+    (parameter_delimiters), or None. Each group's end is found by one
+    BraceIndex, made when the first definition is."""
+    found, index = [], []
+
+    def braces():
+        if not index:
+            index.append(BraceIndex(text))
+        return index[0]
     for m in DOCUMENT_COMMAND.finditer(text):
         if in_spans(m.start(), skip):
             continue
-        close = matching_brace(text, m.end() - 1)
+        close = braces().matching_brace(m.end() - 1)
         spec = DOCUMENT_SPEC.fullmatch(text, m.end(), close - 1) if close > 0 else None
         if not spec:
             continue
         at = argument_space(text, close)
-        body = matching_brace(text, at) if text.startswith("{", at) else -1
+        body = braces().matching_brace(at) if text.startswith("{", at) else -1
         if body < 0:
             continue
         default = spec.group(1)
@@ -6096,7 +6163,7 @@ def definitions_in(text, skip):
             continue
         pos, default = m.end(), None
         if text.startswith("[", pos):
-            close = closing_bracket(text, pos)
+            close = braces().closing_bracket(pos)
             if close < 0:
                 continue
             default = text[pos + 1:close]
@@ -6105,7 +6172,7 @@ def definitions_in(text, skip):
                 pos += 1
         if not text.startswith("{", pos):
             continue
-        close = matching_brace(text, pos)
+        close = braces().matching_brace(pos)
         if close < 0:
             continue
         found.append((m.start(), close, m.group(1) or m.group(2), int(m.group(3) or 0),
@@ -6115,7 +6182,7 @@ def definitions_in(text, skip):
         if in_spans(m.start(), skip):
             continue
         arguments, delimiters = parameter_delimiters(m.group(2))
-        close = matching_brace(text, m.end() - 1)
+        close = braces().matching_brace(m.end() - 1)
         if close < 0 or arguments is None:
             continue
         found.append((m.start(), close, m.group(1), arguments, None, text[m.end():close - 1],
@@ -10060,11 +10127,12 @@ def definitions(texts):
     the book's files define with \\newcommand and its kin, in code."""
     found = {}
     for text in texts:
-        spans = skip_spans(text)
+        spans, braces = skip_spans(text), None
         for m in NEWCOMMAND.finditer(text):
             if in_spans(m.start(), spans):
                 continue
-            close = matching_brace(text, m.end() - 1)
+            braces = braces or BraceIndex(text)
+            close = braces.matching_brace(m.end() - 1)
             if close < 0:
                 continue
             found[m.group(1)] = (int(m.group(2) or 0), text[m.end():close - 1],
