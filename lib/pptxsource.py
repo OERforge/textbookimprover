@@ -413,10 +413,12 @@ class Reader:
     """One deck, read slide by slide into Pandoc's blocks."""
 
     def __init__(self, path, base, alts=None, tables=None, titles=None, orders=None,
-                 media=MEDIA, marks=None):
+                 media=MEDIA, marks=None, lists=None):
         self.path, self.base, self.media_dir = path, base, media
         self.alts, self.tables = alts or {}, tables or {}
         self.titles, self.orders = titles or {}, orders or {}
+        # The drawn-lists sidecar's lists (pptxremediate.list_rows).
+        self.lists = lists or {}
         self.deck = pptxparse.read(path)
         self.name = pptxremediate.deck_name(path)
         self.record = Record()
@@ -935,13 +937,68 @@ class Reader:
         queue = [by_id[i] for i in order]
         return [queue.pop(0) if s.id in by_id else s for s in slide.shapes]
 
+    def drawn_lists(self, slide):
+        """The lists the drawn-lists sidecar decides on a slide, each
+        (items, kind, marks, start): the items' and marks' shapes, at the
+        top of the slide's tree, each id one shape's, the items holding
+        text; a numbered list starts at its first mark's number. A row
+        whose ids aren't so is left as it is, and said."""
+        prefix = pptxremediate.slide_key(self.name, slide) + "/shape-"
+        tops = {}
+        for shape in slide.shapes:
+            if shape.id:
+                tops.setdefault(shape.id, []).append(shape)
+        out, taken = [], set()
+        for key in sorted(k for k in self.lists if k.startswith(prefix)):
+            ids, kind, mark_ids = self.lists[key]
+            if not ids:
+                continue
+            named = ids + mark_ids
+            if len(set(named)) != len(named) or any(len(tops.get(i, ())) != 1 for i in named) \
+                    or any(not tops[i][0].text.strip() for i in ids) or taken & set(named):
+                self.record.lose("drawn-list", "%s, %s" % (self.where(slide), key))
+                continue
+            taken.update(named)
+            marks = [tops[i][0] for i in mark_ids]
+            start = 1
+            if kind == "numbered" and marks:
+                number = pptxcheck.NUMBER_TEXT.fullmatch(marks[0].text.strip())
+                start = int(number.group(1)) if number else 1
+            out.append(([tops[i][0] for i in ids], kind, marks, start))
+        return out
+
+    def drawn_list(self, slide, items, kind, start):
+        """A list drawn with marks as Pandoc's list: each item its text
+        box's blocks, a paragraph made plain where every item is one."""
+        entries = [self.text_blocks(slide, shape) for shape in items]
+        if all(len(blocks) == 1 and blocks[0]["t"] in ("Para", "Plain") for blocks in entries):
+            for blocks in entries:
+                blocks[0]["t"] = "Plain"
+        if kind == "numbered":
+            return {"t": "OrderedList", "c": [[start, {"t": "Decimal"}, {"t": "Period"}], entries]}
+        return {"t": "BulletList", "c": entries}
+
     def content(self, slide, skip=()):
         """A slide's content, in reading order, without its title and the
-        shapes in skip."""
+        shapes in skip. A list the drawn-lists sidecar decides is read
+        where its first item is, its items one list, its marks left out."""
         out = []
+        lists = self.drawn_lists(slide)
+        marked = {id(m) for _items, _kind, marks, _start in lists for m in marks}
+        item_of = {id(shape): n for n, (items, _k, _m, _s) in enumerate(lists) for shape in items}
+        emitted = set()
 
         def visit(shape):
             if id(shape) in skip or shape.malformed and not shape.children:
+                return
+            if id(shape) in marked:
+                return
+            if id(shape) in item_of:
+                n = item_of[id(shape)]
+                if n not in emitted:
+                    emitted.add(n)
+                    items, kind, _marks, start = lists[n]
+                    out.append(self.drawn_list(slide, items, kind, start))
                 return
             if shape.kind == "grpSp":
                 if shape.descr and not shape.decorative:
@@ -1330,12 +1387,12 @@ def split_displays(node):
 # --------------------------------------------------------------------------
 
 def read(path, base, work, alts=None, tables=None, titles=None, orders=None, pandoc="pandoc",
-         api_version=None, env=None, marks=None):
+         api_version=None, env=None, marks=None, lists=None):
     """(Pandoc's JSON document, Record) for a deck: its pictures written to
     base's media/, its equations read through Pandoc. marks, a dict, is
     given each paragraph and picture the document marks (MINUS_MARK), for the
     copy to find it by (deckrun.minus_signs)."""
-    reader = Reader(path, base, alts, tables, titles, orders, marks=marks)
+    reader = Reader(path, base, alts, tables, titles, orders, marks=marks, lists=lists)
     try:
         doc = reader.read()
     finally:
@@ -1416,6 +1473,8 @@ LOSSES = OrderedDict([
               "are their words")),
     ("numbering", ("NOTE", "list(s) numbered in a scheme Pandoc has no style for",
                    "are numbered 1, 2, 3")),
+    ("drawn-list", ("WARNING", "row(s) of drawn-lists.csv naming shapes a slide hasn't, or "
+                    "naming one twice", "are left as they are, their items read one by one")),
     ("equation", ("WARNING", "equation(s) Pandoc's Word reader couldn't read",
                   "are their characters, as PowerPoint's linear format writes them")),
 ])

@@ -263,6 +263,11 @@ CHECKS = OrderedDict([
                             "reader reads one by one; group and describe it, or replace it with "
                             "a picture with alt text", "warning", "WCAG 2.0 SC 1.1.1 (A)",
                             "manual")),
+    ("pptx-drawn-list", ("a list drawn with a shape or a number in a box of its own for each "
+                         "item, beside the item's text box, not PowerPoint's bullets or "
+                         "numbering, so a screen reader announces no list; drawn-lists.csv makes "
+                         "it a list in a converted deck, and the copy keeps it as it is",
+                         "warning", "WCAG 2.0 SC 1.3.1 (A)", "sidecar")),
     ("pptx-tab-table", ("text laid out in columns with tabs, which is read as a run of words "
                         "rather than as a table", "warning", "WCAG 2.0 SC 1.3.1 (A)", "manual")),
     ("pptx-font-restricted", ("a font the deck embeds for preview and print only, as its license "

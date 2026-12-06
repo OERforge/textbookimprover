@@ -164,7 +164,7 @@ def slide_key(deck, slide):
 
 # The first cell of a report's header row, which pasting its rows into a
 # sidecar again and again carries along each time.
-HEADER_CELLS = {"image", "key", "slide", "label", "table", "file", "url"}
+HEADER_CELLS = {"image", "key", "slide", "label", "table", "file", "url", "list"}
 
 
 def sidecar_rows(path):
@@ -234,6 +234,39 @@ def order_rows(path, bad=None):
             found[row[0]] = []
             if bad is not None:
                 bad.append((row[0], str(exc)))
+    return found
+
+
+# The kinds a drawn-lists sidecar's row can make a list.
+LIST_KINDS = ("bulleted", "numbered")
+
+
+def list_rows(path, bad=None):
+    """{list key (its first item's shape, object_key()): (item ids, kind,
+    mark ids)} from a drawn-lists sidecar, read by position (List, Items,
+    Kind, Marks): a list drawn with marks (pptxcheck.drawn_lists), its
+    items the text boxes it reads as one list's items, in order, and its
+    marks the shapes or numbers it leaves out. A blank Items, or one that
+    isn't a list of ids, or a kind that isn't one (bad, a list, is told
+    the key and why), leaves the slide as it is, as a decision, and isn't
+    reported again."""
+    found = {}
+    for row in sidecar_rows(path):
+        row = row + [""] * 4
+        kind = row[2].strip().lower() or "bulleted"
+        try:
+            items, marks = pptxorder.parse_order(row[1]), pptxorder.parse_order(row[3])
+        except ValueError as exc:
+            found[row[0]] = ([], kind, [])
+            if bad is not None:
+                bad.append((row[0], "%r isn't a shape id" % str(exc)))
+            continue
+        if kind not in LIST_KINDS:
+            found[row[0]] = ([], kind, [])
+            if bad is not None:
+                bad.append((row[0], "%r isn't a kind of list (%s)" % (kind, ", ".join(LIST_KINDS))))
+            continue
+        found[row[0]] = (items, kind, marks)
     return found
 
 

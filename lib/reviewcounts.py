@@ -50,10 +50,11 @@ COLUMNS = {
     "bare_links": ((1, 2), 5, 6),
     "slide_titles": ((1,), 3, 4),
     "reading_order": ((1,), 5, 6),
+    "drawn_lists": ((1, 2), 6, 7),
     "languages": languages.REVIEW,
 }
 # A row whose first cell is one of these is a header row.
-HEADER_WORDS = {"image", "label", "table", "file", "key", "url", "slide", "source"}
+HEADER_WORDS = {"image", "label", "table", "file", "key", "url", "slide", "source", "list"}
 # What a value of each kind is, for the colophon: (what of, one, many).
 KINDS = {
     "image_alt": ("the descriptions of", "image", "images"),
@@ -63,6 +64,7 @@ KINDS = {
     "languages": ("the language of", "page", "pages"),
     "slide_titles": ("the titles of", "slide", "slides"),
     "reading_order": ("the reading order of", "slide", "slides"),
+    "drawn_lists": ("the items of", "list drawn with marks", "lists drawn with marks"),
 }
 LONGEST_NAME = 80
 

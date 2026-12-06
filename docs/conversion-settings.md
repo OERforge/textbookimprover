@@ -406,6 +406,10 @@ Alt text, keyed on the image path with the extension ignored. Use [decorative] f
 
 Titles for a PowerPoint deck's slides, keyed on deck/slide-N, N the id PowerPoint gave the slide. A source target makes an untitled slide's heading its title, in place, as PowerPoint's Set as Slide Title does, when the row's title is that heading's text, or that text with a number added; writes any other title for an untitled slide above the slide, read by a screen reader and not seen, as PowerPoint's Add Hidden Slide Title does; and puts the title of a slide whose title another slide in its deck has in place of that title, on the slide.
 
+**`sidecars.drawn_lists`**—`path`; default `drawn-lists.csv`
+
+The lists a PowerPoint deck draws with a shape or a number in a box of its own for each item, beside the item's text box, in place of PowerPoint's bullets or numbering, keyed on the first item's shape (deck/slide-N/shape-M): the ids of the items' text boxes, in order, separated by spaces or commas; bulleted or numbered; and the ids of the marks. A conversion reads the items as one list, of that kind, and leaves the marks out. A blank Items leaves the slide as it is. The copy keeps every list as it's drawn.
+
 **`sidecars.reading_order`**—`path`; default `reading-order.csv`
 
 The order a screen reader should read a PowerPoint slide's shapes in, keyed on deck/slide-N: the ids of the shapes at the top of the slide's tree, separated by spaces or commas. A source target puts the shapes named in that order, in the places they had, unless two that overlap would be drawn the other way round, since PowerPoint draws in the order it reads; a blank order leaves the slide as it is.
@@ -447,6 +451,10 @@ Images, and a deck's pictures and other objects, with no alt text, or with alt t
 **`reports.slide_titles_new`**—`path`; default `slide-titles-new.csv`
 
 A PowerPoint deck's slides with no title, each drafted from the heading it shows where it shows one, and those whose title an earlier slide has, drafted with a number (Title (2)), for slide-titles.csv.
+
+**`reports.drawn_lists_new`**—`path`; default `drawn-lists-new.csv`
+
+The lists a PowerPoint deck draws with a shape or a number for each item, each with its items and marks drafted from where they sit, for drawn-lists.csv.
 
 **`reports.reading_order_new`**—`path`; default `reading-order-new.csv`
 

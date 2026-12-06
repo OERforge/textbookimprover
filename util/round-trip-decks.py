@@ -59,7 +59,7 @@ from names import safe_stem     # noqa: E402
 CONVERT = os.path.join(ROOT, "bin", "convert.py")
 # The sidecars a deck's conversion reads its decisions from.
 SIDECARS = ("image-alt.csv", "table-headers.csv", "slide-titles.csv", "reading-order.csv",
-            "bare-links.csv", "math-keep.csv")
+            "drawn-lists.csv", "bare-links.csv", "math-keep.csv")
 
 
 def deck_names(given):
@@ -168,6 +168,7 @@ def main():
         tables = pptxremediate.header_rows(given.sidecar("table-headers.csv"))
         titles = pptxremediate.title_rows(given.sidecar("slide-titles.csv"))
         orders = pptxremediate.order_rows(given.sidecar("reading-order.csv"))
+        lists = pptxremediate.list_rows(given.sidecar("drawn-lists.csv"))
         decks = deck_names(given)
         differing = 0
         for name in decks:
@@ -177,7 +178,7 @@ def main():
                 continue
             found = deckcompare.compare(
                 deckcompare.read(given.source(name), work, alts=alts, tables=tables,
-                                 titles=titles, orders=orders),
+                                 titles=titles, orders=orders, lists=lists),
                 deckcompare.read(made[name], work))
             print("%s: %s" % (name, "the same" if not found else
                               "%d difference(s)" % len(found)))

@@ -5379,6 +5379,118 @@ def case_untitled_deck_title(work):
                                                  sorted(checks), result.stderr[-400:])
 
 
+def drawn_list_slides():
+    """Three slides: four items drawn with a small square for each bullet,
+    on a card behind them (slide 1); three with a box for each number, 03
+    to 05 (slide 2); and what isn't a list (slide 3): a lone mark beside a
+    text box, and an icon with two text boxes beside it."""
+    pt = 12700
+
+    def rows(first_id, items, mark, top=1600000):
+        shapes = []
+        for n, text in enumerate(items):
+            y = top + n * 600000
+            sid = first_id + 2 * n
+            if mark is None:
+                shapes.append(rect(sid, "Bullet %d" % sid, (600000, y + 140000, 12 * pt, 12 * pt)))
+            else:
+                shapes.append(textbox(sid, "Number %d" % sid, ["%02d" % (mark + n)],
+                                      (600000, y, 30 * pt, 400000)))
+            right = 600000 + (12 if mark is None else 30) * pt + 10 * pt
+            shapes.append(textbox(sid + 1, "Item %d" % (sid + 1), [text], (right, y, 6000000, 400000)))
+        return shapes
+    card = rect(3, "Card", (500000, 1500000, 7500000, 2600000))
+    return [{"shapes": [title(2, "Goals", box=TITLE_BOX), card]
+             + rows(4, ["Confidentiality first", "Integrity next", "Availability always",
+                        "Accountability too"], None)},
+            {"shapes": [title(2, "Steps", box=TITLE_BOX)]
+             + rows(4, ["Find the assets", "Name the threats", "Choose the controls"], 3)},
+            {"shapes": [title(2, "Neither", box=TITLE_BOX),
+                        rect(4, "Bullet 4", (600000, 1740000, 12 * pt, 12 * pt)),
+                        textbox(5, "Alone", ["One thing only"], (879400, 1600000, 6000000, 400000)),
+                        rect(6, "Icon", (600000, 3000000, 12 * pt, 12 * pt)),
+                        textbox(7, "Upper", ["Above the middle"], (879400, 2900000, 3000000, 400000)),
+                        textbox(8, "Lower", ["Beside it as well"], (879400, 2950000, 3000000,
+                                                                   400000))]}]
+
+
+def case_drawn_lists(work):
+    """A list drawn with a shape or a number in a box of its own for each
+    item, not PowerPoint's bullets: found, and not read as a drawn diagram;
+    drafted into drawn-lists-new.csv; and, once a row decides it, read as
+    a list in a page, a numbered one from its first number, its marks left
+    out, while the copy keeps it as it's drawn. A blank row leaves the
+    slide as it is; a row naming shapes the slide hasn't is said."""
+    path = os.path.join(work, "drawn.pptx")
+    deck(path, drawn_list_slides())
+    parsed = pptxparse.read(path)
+    lists = [pptxcheck.drawn_lists(slide) for slide in parsed.slides]
+    found = [(f.check, f.where) for f in pptxcheck.check(parsed)]
+    yield "a column of small shapes, and one of numbers in boxes, each beside a text box, are " \
+        "found as lists, and a lone mark or a mark beside two boxes isn't", \
+        [[(one.kind, [s.id for s in one.items], [s.id for s in one.marks], one.start)
+          for one in ones] for ones in lists] == [
+            [("bulleted", ["5", "7", "9", "11"], ["4", "6", "8", "10"], 1)],
+            [("numbered", ["5", "7", "9"], ["4", "6", "8"], 3)], []], lists
+    pieces = [s.name for s in pptxcheck.drawn(parsed.slides[0])]
+    yield "each is a pptx-drawn-list finding, and neither a list's marks and items nor the card " \
+        "behind them are a drawn diagram's pieces", \
+        sorted(c for c, _ in found if c in ("pptx-drawn-list", "pptx-drawn-diagram")) \
+        == ["pptx-drawn-list", "pptx-drawn-list"] and pieces == [], (found, pieces)
+    if not pandoc_ok():
+        return
+    folder = project(place(work, "project"))
+    deck(place(folder, "drawn.pptx"), drawn_list_slides())
+    with open(place(folder, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  copy:\n    format: source\n  pages:\n    format: html\n")
+    result = convert(folder, "--quick")
+    drafted = rows_of(place(folder, "drawn-lists-new.csv"))
+    yield "drawn-lists-new.csv drafts a row for each, keyed on its first item, with its items, " \
+        "kind, and marks, drafted by TI", result.returncode == 0 and \
+        [row[:4] + row[6:7] for row in drafted] == [
+            ["drawn/slide-256/shape-5", "5 7 9 11", "bulleted", "4 6 8 10", "TI"],
+            ["drawn/slide-257/shape-5", "5 7 9", "numbered", "4 6 8", "TI"]], \
+        (drafted, result.stderr[-400:])
+    if len(drafted) != 2:
+        return
+
+    def page():
+        where = place(folder, "pages", "drawn.html")
+        return open(where, encoding="utf-8").read() if os.path.isfile(where) else ""
+    before = page()
+    yield "undecided, the items are read one by one, the numbers as text", \
+        "<li>" not in before and "<p>03</p>" in before, re.findall(r"<(?:ul|ol|li)[^>]*>", before)
+    with open(place(folder, "drawn-lists.csv"), "w", encoding="utf-8") as fh:
+        fh.write("List,Items,Kind,Marks\n" + "".join(",".join(row[:4]) + "\n" for row in drafted))
+    result = convert(folder, "--quick")
+    after = page()
+    with zipfile.ZipFile(place(folder, "copy", "drawn.pptx")) as z:
+        copied = z.read("ppt/slides/slide1.xml").decode("utf-8")
+    yield "decided, a page reads each as a list, a numbered one from its first number, its " \
+        "marks left out", result.returncode == 0 \
+        and re.search(r"<ul>\s*<li>Confidentiality first</li>\s*<li>Integrity next</li>"
+                      r"\s*<li>Availability always</li>\s*<li>Accountability too</li>\s*</ul>",
+                      after) is not None \
+        and re.search(r'<ol start="3" type="1">\s*<li>Find the assets</li>', after) is not None \
+        and "<p>03</p>" not in after and "<p>Confidentiality first</p>" not in after \
+        and not rows_of(place(folder, "drawn-lists-new.csv")), \
+        (re.findall(r"<(?:ul|ol|li|p)[^>]*>[^<]*", after), result.stderr[-400:])
+    yield "and the copy keeps the list as it's drawn", 'name="Bullet 4"' in copied \
+        and 'name="Item 11"' in copied, copied[:300]
+    with open(place(folder, "drawn-lists.csv"), "w", encoding="utf-8") as fh:
+        fh.write("List,Items,Kind,Marks\n%s,,,\n%s,5 7 99,numbered,4 6 8\n"
+                 % (drafted[0][0], drafted[1][0]))
+    result = convert(folder, "--quick")
+    after = page()
+    said = result.stdout + result.stderr
+    yield "a blank row leaves its slide as it is, and off the report; a row naming a shape the " \
+        "slide hasn't is said, and its items read one by one", result.returncode == 0 \
+        and "<li>" not in after and "<p>Integrity next</p>" in after and "<p>04</p>" in after \
+        and not rows_of(place(folder, "drawn-lists-new.csv")) \
+        and "drawn-lists.csv naming shapes a slide hasn't" in said \
+        and "drawn/slide-257/shape-5" in said, (re.findall(r"<(?:ul|ol|li)[^>]*>", after), said[-600:])
+
+
 def case_other_formats(work):
     """Decks in other formats, an ODP or a PowerPoint 97-2003 deck, saved as
     PowerPoint into the part's work folder through LibreOffice before a
@@ -6483,6 +6595,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("the round trip", case_round_trip),
          ("the title slide as LibreOffice saves one", case_saved_title),
          ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),
+         ("a list drawn with marks found, drafted, and read as a list", case_drawn_lists),
          ("decks in other formats", case_other_formats),
          ("a deck in ODP, saved by LibreOffice", case_other_formats_libreoffice),
          ("a table's blank rows at the top", case_blank_rows),

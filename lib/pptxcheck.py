@@ -60,6 +60,16 @@ SECTION_DEFAULTS = re.compile(r"(default section|untitled section|section \d+)$"
 # A slide with this many loose shapes without text or alt text, or tiny
 # labels, is a diagram drawn with shapes.
 DRAWN_SHAPES = 8
+# A list drawn with marks (drawn_lists): a mark is a shape no larger than
+# MARK_SIZE each way, beside its item's text box, which starts no further
+# than MARK_GAP to its right and spans the mark's middle, give or take
+# MARK_SLACK; a numbered item's number is a box no wider than NUMBER_WIDTH.
+POINT = 12700
+MARK_SIZE = 16 * POINT
+MARK_GAP = 40 * POINT
+MARK_SLACK = 4 * POINT
+NUMBER_WIDTH = 40 * POINT
+NUMBER_TEXT = re.compile(r"\(?0?(\d{1,2})[.)]?\)?")
 
 
 _clean = alttext.clean
@@ -174,13 +184,99 @@ def reading_order(slide, width=0, height=0, decorative=()):
     return shapes, pptxorder.visual(shapes)
 
 
+class DrawnList:
+    """A list drawn on a slide with marks, not PowerPoint's bullets: kind,
+    "bulleted" (a column of small shapes with nothing in them) or
+    "numbered" (a column of boxes holding 1, 2, 3); marks, those shapes or
+    boxes, top to bottom; items, the text box beside each, in order."""
+
+    __slots__ = ("kind", "marks", "items")
+
+    def __init__(self, kind, marks, items):
+        self.kind, self.marks, self.items = kind, marks, items
+
+    @property
+    def start(self):
+        """A numbered list's first number."""
+        found = NUMBER_TEXT.fullmatch(self.marks[0].text.strip()) if self.kind == "numbered" \
+            else None
+        return int(found.group(1)) if found else 1
+
+    def shapes(self):
+        return list(self.marks) + list(self.items)
+
+
+def _texts_beside(mark, texts):
+    middle = mark.box.y + mark.box.cy / 2
+    right = mark.box.x + mark.box.cx
+    return [t for t in texts if t is not mark and right - 2 * POINT <= t.box.x <= right + MARK_GAP
+            and t.box.y - MARK_SLACK <= middle <= t.box.y + t.box.cy]
+
+
+def drawn_lists(slide):
+    """The lists a slide draws with marks (DrawnList), each a column of two
+    or more marks, at one place across, each beside exactly one text box,
+    the boxes at one place across too and each in one list only, top to
+    bottom. A numbered list's numbers run on, one by one. Shapes at the top
+    of the slide's tree only, shown and placed, not placeholders; a group's
+    pieces, a picture, and a table aren't read as either."""
+    tops = [s for s in slide.shapes if s.kind == "sp" and s.box is not None and not s.hidden
+            and not s.placeholder and not s.image and not s.math]
+    texts = [s for s in tops if s.text.strip()]
+    marks = {"bulleted": [s for s in tops if not s.text.strip()
+                          and s.box.cx <= MARK_SIZE and s.box.cy <= MARK_SIZE],
+             "numbered": [s for s in texts if s.box.cx <= NUMBER_WIDTH
+                          and NUMBER_TEXT.fullmatch(s.text.strip())]}
+    out, used = [], set()
+    for kind in ("numbered", "bulleted"):
+        pairs = []
+        for mark in marks[kind]:
+            beside = [t for t in _texts_beside(mark, texts) if id(t) not in used
+                      and not (kind == "numbered" and t in marks["numbered"])]
+            if len(beside) == 1:
+                pairs.append((mark, beside[0]))
+        columns = {}
+        for mark, text in pairs:
+            columns.setdefault((round(mark.box.x / (2 * POINT)),
+                                round(text.box.x / (2 * POINT))), []).append((mark, text))
+        for column in columns.values():
+            column.sort(key=lambda pair: pair[1].box.y)
+            boxes = [text for _, text in column]
+            if len(column) < 2 or len({id(t) for t in boxes}) < len(boxes) \
+                    or any(a.box.y + a.box.cy > b.box.y + MARK_SLACK
+                           for a, b in zip(boxes, boxes[1:])):
+                continue
+            if kind == "numbered":
+                numbers = [int(NUMBER_TEXT.fullmatch(m.text.strip()).group(1)) for m, _ in column]
+                if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+                    continue
+            out.append(DrawnList(kind, [m for m, _ in column], boxes))
+            used.update(id(t) for t in boxes)
+            used.update(id(m) for m, _ in column)
+    out.sort(key=lambda found: found.items[0].box.y)
+    return out
+
+
 def drawn(slide):
     """The loose shapes on a slide that look like the pieces of a drawn
     diagram: lines, connectors, and shapes without text or alt text, and
-    labels of a word or two, outside placeholders and groups."""
+    labels of a word or two, outside placeholders and groups; a list drawn
+    with marks (drawn_lists) isn't one, nor are its marks and items, nor a
+    shape with nothing in it behind one of them, its background."""
     pieces = []
+    found = [s for one in drawn_lists(slide) for s in one.shapes()]
+    listed = {id(s) for s in found}
+
+    def behind(shape):
+        box = shape.box
+        slack = 2 * POINT
+        return box is not None and not shape.text.strip() and any(
+            box.x <= s.box.x + slack and box.y <= s.box.y + slack
+            and s.box.x + s.box.cx <= box.x + box.cx + slack
+            and s.box.y + s.box.cy <= box.y + box.cy + slack for s in found)
+    listed.update(id(s) for s in slide.shapes if behind(s))
     for s in slide.shapes:
-        if s.placeholder or s.decorative or s.descr:
+        if s.placeholder or s.decorative or s.descr or id(s) in listed:
             continue
         if s.kind in ("cxnSp",) or (s.kind == "sp" and not s.image and not s.text.strip()):
             pieces.append(s)
@@ -358,6 +454,12 @@ def check(deck, name=None, kind="source-pptx", alt_max_chars=ALT_MAX_CHARS,
                 "no title" + (" (layout %s)" % slide.layout if slide.layout else ""))
         if slide.hidden:
             add(where(slide), "pptx-hidden-slide", title or "untitled")
+        for found in drawn_lists(slide):
+            add(where(slide, found.items[0]), "pptx-drawn-list",
+                "%s, %d items drawn with %s (%s)" % (
+                    found.kind, len(found.items), "numbers in boxes of their own"
+                    if found.kind == "numbered" else "shapes for bullets",
+                    "; ".join(" ".join(t.text.split())[:40] for t in found.items[:3])[:160]))
         pieces = loose_pieces(slide)
         if pieces:
             add(where(slide), "pptx-drawn-diagram",

@@ -17,7 +17,7 @@ A part's reports and drafts are written to `output/reports/<part>/` (`output/rep
 | `math-keep.csv` | Math the repairs should leave as it was | `math-repaired.csv` | [Math kept as it was](#math-kept-as-it-was) |
 | `languages.csv` | A page's language, where it isn't the book's | `languages-new.csv` | [A page's language](#a-pages-language) |
 | `page-names.csv` | The name of a page cut from a longer source | `page-names-new.csv` | [Naming the pages](splitting.md#naming-the-pages) |
-| `slide-titles.csv`, `reading-order.csv` | A deck's slide titles and the order its slides are read in | `slide-titles-new.csv`, `reading-order-new.csv` | [Slides](slides.md#the-reports-and-the-sidecars) |
+| `slide-titles.csv`, `reading-order.csv`, `drawn-lists.csv` | A deck's slide titles, the order its slides are read in, and its lists drawn with marks | `slide-titles-new.csv`, `reading-order-new.csv`, `drawn-lists-new.csv` | [Slides](slides.md#the-reports-and-the-sidecars) |
 
 The sections below take the less common sidecars first. [Reports](#reports) lists every report, and [Sidecar files](#sidecar-files) has the three most books need, after what applies to all of them: opening one in a spreadsheet, and what the run does with one it can't read or change.
 
@@ -92,6 +92,7 @@ Each run writes only the reports that have something in them, and deletes the ot
 | `fidelity.csv` | Nothing in the book: it says what a target's files can't carry, a row per page and kind, so reading them back won't restore it. See [Word output](formats.md#word-output). |
 | `slide-titles-new.csv` | Filling in the `Title` column and appending the rows to `slide-titles.csv`: a PowerPoint deck's slides with no title, and those with a title an earlier slide has, whose rows are drafted ([Slides](slides.md#the-reports-and-the-sidecars)). |
 | `reading-order-new.csv` | Checking each drafted `Order` and appending the rows to `reading-order.csv`: a PowerPoint deck's slides read in another order than they're laid out ([Slides](slides.md#the-reports-and-the-sidecars)). |
+| `drawn-lists-new.csv` | Checking each drafted list and appending the rows to `drawn-lists.csv`: a PowerPoint deck's lists drawn with a shape or a number for each item, not PowerPoint's bullets ([Slides](slides.md#the-reports-and-the-sidecars)). |
 | `slides-check.csv` | Fixing what it names, in the deck or through the sidecars: every finding in a folder of PowerPoint decks, written every slides run ([Slides](slides.md#whats-checked)). |
 | `languages-new.csv` | Checking each drafted `language` and appending the rows to `languages.csv`: a page in another language than the book's, as its own file says, that the sidecar has no row for ([A page's language](#a-pages-language)). |
 
@@ -158,7 +159,7 @@ A `source` target writes each description into a Markdown file's copy as the tab
 
 One alt per image file. If the same image appears twice on a page with different alt text, you get a warning and the first entry wins.
 
-A PowerPoint deck's rows are in the same `image-alt.csv`, with the same four states, keyed differently: a picture on its image's content (`media/` and the first 16 characters of its SHA-256), so one row covers every copy of it in every deck, and any other object on its deck, slide, and shape (`deck/slide-N/shape-M`), as is a copy of a picture cropped to show another part of its image than the image's other copies show. Its tables are in `table-headers.csv` as a book's are, its untitled slides, and slides titled as an earlier one is, get titles from `slide-titles.csv`, its slides a reading order from `reading-order.csv`, and its bare links and the equations it keeps as they were are in `bare-links.csv` and `math-keep.csv`, as a book's are ([Slides](slides.md#the-reports-and-the-sidecars)).
+A PowerPoint deck's rows are in the same `image-alt.csv`, with the same four states, keyed differently: a picture on its image's content (`media/` and the first 16 characters of its SHA-256), so one row covers every copy of it in every deck, and any other object on its deck, slide, and shape (`deck/slide-N/shape-M`), as is a copy of a picture cropped to show another part of its image than the image's other copies show. Its tables are in `table-headers.csv` as a book's are, its untitled slides, and slides titled as an earlier one is, get titles from `slide-titles.csv`, its slides a reading order from `reading-order.csv`, its lists drawn with marks their items from `drawn-lists.csv`, and its bare links and the equations it keeps as they were are in `bare-links.csv` and `math-keep.csv`, as a book's are ([Slides](slides.md#the-reports-and-the-sidecars)).
 
 #### A sidecar that isn't UTF-8
 

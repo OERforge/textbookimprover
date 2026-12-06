@@ -256,7 +256,8 @@ def slides_of(doc):
 # Reading a deck as a conversion does
 # --------------------------------------------------------------------------
 
-def read(path, work, pandoc="pandoc", alts=None, tables=None, titles=None, orders=None):
+def read(path, work, pandoc="pandoc", alts=None, tables=None, titles=None, orders=None,
+         lists=None):
     """A deck's intermediate, as a conversion reads it, with the sidecars'
     decisions (as pptxremediate's alt_rows() and the rest read them), and
     its math repaired as the filter repairs a page's, by default: its
@@ -266,7 +267,8 @@ def read(path, work, pandoc="pandoc", alts=None, tables=None, titles=None, order
     folder = projectpaths.mkdtemp(prefix="compare-", dir=work)
     try:
         doc, _record = pptxsource.read(path, folder, folder, alts, tables, titles, orders,
-                                       pandoc=pandoc, api_version=pptxsource.api_version(pandoc))
+                                       pandoc=pandoc, api_version=pptxsource.api_version(pandoc),
+                                       lists=lists)
         source = os.path.join(folder, "deck.json")
         with open(source, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)

@@ -4377,13 +4377,15 @@ def read_pptx_to_json(base, decks, env, work, paths):
     tables = pptxremediate.header_rows(paths.get("table_headers"))
     titles = pptxremediate.title_rows(paths.get("slide_titles"))
     orders = pptxremediate.order_rows(paths.get("reading_order"))
+    lists = pptxremediate.list_rows(paths.get("drawn_lists"))
     version = pptxsource.api_version()
     stems, records = [], []
     for name in decks:
         stem = safe_stem(name[:-5])
         try:
             doc, record = pptxsource.read(deckrun.deck_path(base, name), base, work, alts, tables,
-                                          titles, orders, api_version=version, env=env)
+                                          titles, orders, api_version=version, env=env,
+                                          lists=lists)
         except Exception:               # its checks said why
             continue
         with open(P(base).raw(stem), "w", encoding="utf-8") as fh:
@@ -5187,7 +5189,7 @@ def make_sidecars_utf8(base):
     it again inside, finding nothing to do)."""
     for default in ("table-captions.csv", "image-alt.csv", "bare-links.csv",
                     "table-headers.csv", "page-names.csv", "math-keep.csv",
-                    "slide-titles.csv", "reading-order.csv", "languages.csv"):
+                    "slide-titles.csv", "reading-order.csv", "drawn-lists.csv", "languages.csv"):
         path = P(base).sidecar(default)
         # As check_sidecar has it: a pipe, or a link to nothing, said to be
         # gone without; a folder left for it to stop on.
@@ -10489,7 +10491,7 @@ def main():
     paths = {key: P(base).sidecar(first[f"sidecars.{key}"])
              for key in ("table_captions", "image_alt", "table_headers",
                          "page_names", "bare_links", "math_keep", "slide_titles",
-                         "reading_order", "languages")}
+                         "reading_order", "drawn_lists", "languages")}
     for key, default in (("table_captions", "table-captions.csv"),
                          ("image_alt", "image-alt.csv"),
                          ("bare_links", "bare-links.csv"),
@@ -10498,6 +10500,7 @@ def main():
                          ("math_keep", "math-keep.csv"),
                          ("slide_titles", "slide-titles.csv"),
                          ("reading_order", "reading-order.csv"),
+                         ("drawn_lists", "drawn-lists.csv"),
                          ("languages", "languages.csv")):
         check_sidecar(paths[key], f"sidecars.{key}", default, base)
     # How many of the sidecars' values were drafted, and checked, for a
@@ -10534,7 +10537,8 @@ def main():
                            "page_names_new", "page_names_report",
                            "media_unresolved", "spacer_images",
                            "output_check", "math_repaired", "ids_renamed",
-                           "slide_titles_new", "reading_order_new", "slides_check",
+                           "slide_titles_new", "reading_order_new", "drawn_lists_new",
+                           "slides_check",
                            "languages_new")}
     pptx_code, pptx_targets = 0, targets
     if slides and not DECK_RUN:

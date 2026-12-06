@@ -143,6 +143,7 @@ SIDECAR_KEYS = {
     "table_captions": "caption",
     "slide_titles": "deck",
     "reading_order": "deck",
+    "drawn_lists": "deck",
     "page_names": "source",
     "languages": "source",
     "table_headers": "content",

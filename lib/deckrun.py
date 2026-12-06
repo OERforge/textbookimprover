@@ -28,6 +28,11 @@ each deck (pptxremediate.py). The reports:
   out, keyed on deck/slide-N, with an order drafted for a person to
   review, as near to the layout as it can come without drawing two
   shapes that overlap the other way round (pptxorder.py);
+- drawn-lists-new.csv: each list a slide draws with a shape or a number
+  in a box of its own for each item, not PowerPoint's bullets, keyed on
+  its first item's shape (deck/slide-N/shape-M), its items and marks
+  drafted from where they sit (pptxcheck.drawn_lists), which a conversion
+  reads as a list once a row decides it;
 - bare-links-new.csv: each address a deck's link shows as its text, as
   a book's report has them, for the bare-links sidecar a book's run reads;
 - slides-check.csv: every finding, in the output check's format; and,
@@ -84,6 +89,7 @@ TABLE_COLUMNS = ["key", "headers", "split-at", "caption-rows", "part-captions", 
                  "label", "preview", "drafted-by", "reviewed"]
 TITLE_COLUMNS = ["Slide", "Title", "Source", "Drafted by", "Reviewed"]
 ORDER_COLUMNS = ["Slide", "Order", "Source", "Shapes", "Note", "Drafted by", "Reviewed"]
+LIST_COLUMNS = ["List", "Items", "Kind", "Marks", "Source", "Text", "Drafted by", "Reviewed"]
 LINK_COLUMNS = ["URL", "Replacement", "Title", "Source", "Context", "Drafted by", "Reviewed"]
 MATH_COLUMNS = ["Kind", "Page", "Before", "After"]
 # What the math report's hint adds when an equation of it is written out
@@ -295,7 +301,7 @@ def deck_key(key):
     return key.startswith("media/") or "/media/" in key or "/slide-" in key
 
 
-def unmatched(paths, alts, tables, titles, present, say, orders=(), links=()):
+def unmatched(paths, alts, tables, titles, present, say, orders=(), links=(), lists=()):
     """Said once for each sidecar: rows whose key no deck has. A picture's
     key is its content, so a row stops matching only when the picture is
     replaced; an object's and a slide's are the ids PowerPoint gave them,
@@ -306,6 +312,7 @@ def unmatched(paths, alts, tables, titles, present, say, orders=(), links=()):
             ("table", list(tables), "table_headers", "table"),
             ("slide", list(titles), "slide_titles", "slide"),
             ("slide", list(orders), "reading_order", "slide"),
+            ("list", list(lists), "drawn_lists", "list drawn with marks"),
             ("link", list(links), "bare_links", "bare link")):
         stale = sorted(k for k in rows if k not in present[kind])
         if stale and paths.get(setting):
@@ -591,6 +598,10 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
     for key, token in bad:
         say("WARNING: %s: the order for %s isn't a list of shape ids (%r isn't one); its slide is "
             "left as it is." % (paths.get("reading_order"), key, token))
+    bad = []
+    lists = pptxremediate.list_rows(paths.get("drawn_lists"), bad)
+    for key, why in bad:
+        say("WARNING: %s: the list %s is left as it is: %s." % (paths.get("drawn_lists"), key, why))
     rules = pptxcheck.placeholder_rules(alt_placeholders)
     clashes = clashing(decks)
     if clashes:
@@ -605,9 +616,10 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
     headings = set()    # the keys of rows drafted from a slide's heading
     own_titles = []     # rows for slides with a title no other slide has
     order_report = []
+    list_report = []
     link_report = OrderedDict()     # address: [title, [sources], context]
     images = {}
-    present = {"alt": set(), "table": set(), "slide": set(), "link": set()}  # every key the decks have
+    present = {"alt": set(), "table": set(), "slide": set(), "link": set(), "list": set()}  # every key the decks have
     copies = {}       # image digest: {where: what each copy's alt text is now}
     placed = OrderedDict()  # image digest: [(deck, slide, shape, where)], every copy
     image_found = {}  # image digest: [(name, deck, slide, shape, check, detail)] to decide
@@ -726,6 +738,7 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
                     if where not in entry[1]:
                         entry[1].append(where)
         order_report += order_rows(path, name, dname, deck, orders, alts)
+        list_report += list_rows(name, dname, deck, lists, present["list"])
         own_titles += kept_titles(dname, deck, titles)
         for shape, check, detail in pptxcheck.master_items(deck, rules, alt_max_chars):
             note(shape, check, detail, None)
@@ -738,7 +751,7 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
             with zipfile.ZipFile(path) as zf, open(target, "wb") as out:
                 out.write(bags.read_member(zf, part))
     if not failed:
-        unmatched(paths, alts, tables, titles, present, say, orders, links)
+        unmatched(paths, alts, tables, titles, present, say, orders, links, lists)
     split = cropped_apart(placed)
     parts = one_alt_for_parts(alts, placed, split)
     if parts:
@@ -806,6 +819,13 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
                "Each Order is drafted from the slide's layout; a blank one leaves the slide as it "
                "is. Shapes that overlap keep their order, since PowerPoint draws in the order a "
                "screen reader reads.")
+    if reports.get("drawn_lists_new"):
+        report(reports["drawn_lists_new"], LIST_COLUMNS, list_report,
+               "list(s) drawn with a shape or a number for each item, not PowerPoint's bullets",
+               paths["drawn_lists"], say,
+               "Each row's Items are the text boxes a converted deck reads as one list's items, in "
+               "order, and its Marks the shapes or numbers it leaves out; a blank Items leaves the "
+               "slide as it is. The copy keeps every list as it's drawn.")
     if check_only:
         return 1 if failed else 0
     copies = []
@@ -1161,6 +1181,27 @@ def sidecar_decorative(alts, dname, slide):
     count = Counter(s.id for s in slide.all_shapes() if s.id)
     return {s.id for s in slide.shapes if s.id and count[s.id] == 1
             and pptxremediate.decision(alts, dname, slide, s) == (True, None)}
+
+
+def list_rows(name, dname, deck, lists, present=None):
+    """drawn-lists-new.csv's rows for a deck: each list a slide draws with
+    marks (pptxcheck.drawn_lists) that the sidecar hasn't decided, keyed on
+    its first item's shape, with its items and marks drafted. present, a
+    set, is given every list's key."""
+    rows = []
+    for slide in deck.slides:
+        for found in pptxcheck.drawn_lists(slide):
+            key = pptxremediate.object_key(dname, slide, found.items[0])
+            if present is not None:
+                present.add(key)
+            if key in lists:
+                continue
+            rows.append([key, " ".join(s.id for s in found.items), found.kind,
+                         " ".join(s.id for s in found.marks),
+                         "%s slide %d" % (name, slide.number),
+                         " | ".join(" ".join(s.text.split())[:50] for s in found.items[:3])
+                         + (" | ..." if len(found.items) > 3 else ""), "TI", ""])
+    return rows
 
 
 def order_rows(path, name, dname, deck, orders, alts=None):
