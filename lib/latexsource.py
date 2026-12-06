@@ -578,6 +578,99 @@ def code_brace(text, start):
     return -1
 
 
+# What code_brace reads a token at: a backslash, a comment's %, or a brace.
+CODE_TOKEN = re.compile(r"[\\%{}]")
+
+
+def _code_token_end(text, i):
+    """Where code_brace's scan goes on after the token at text[i], a
+    backslash or a %, as it reads it."""
+    n = len(text)
+    if text[i] == "%":
+        end = text.find("\n", i)
+        return n if end < 0 else end
+    m = VERBATIM_BEGIN.match(text, i)
+    if m:
+        end = text.find("\\end{" + m.group(1) + "}", m.end())
+        return n if end < 0 else end + len("\\end{" + m.group(1) + "}")
+    m = VERB.match(text, i)
+    end = closing_on_line(text, m.end(), m.group(1)) if m else -1
+    if end < 0:
+        m = INLINE_CODE.match(text, i)
+        end = inline_code_end(text, m) if m else -1
+    if end < 0:
+        m = ADDRESS_ARGUMENT.match(text, i)
+        end = address_end(text, m) if m else -1
+    return end if end > 0 else i + 2
+
+
+class CodeBraces:
+    """code_brace for one text, read once: its scan from any place reads
+    tokens as the scan from the text's start does once it comes to a place
+    that scan comes to too (one not inside a token of that scan's, a
+    comment, a verbatim, or a backslash's pair), its depth from there
+    differing by what it was there, so each answer is the first } after
+    that place at the depth that makes it, found by bisection; the scan
+    from a place inside such a token reads its own tokens up to there.
+    Where a stranger's groups nest, a scan from each to its end is the
+    square of their number."""
+
+    def __init__(self, text):
+        self.text = text
+        self.inside, self.after = [], []        # tokens past one character
+        self.places, self.depths = [], []       # each brace, the depth after it
+        closes, depth, i, n = {}, 0, 0, len(text)
+        while i < n:
+            found = CODE_TOKEN.search(text, i)
+            if not found:
+                break
+            i = found.start()
+            c = text[i]
+            if c in "\\%":
+                end = _code_token_end(text, i)
+                self.inside.append(i)
+                self.after.append(end)
+                i = end
+                continue
+            if c == "}":
+                closes.setdefault(depth, []).append(i)
+            depth += 1 if c == "{" else -1
+            self.places.append(i)
+            self.depths.append(depth)
+            i += 1
+        self.closes = closes
+
+    def _read(self, pos):
+        """Whether the scan from the start comes to pos."""
+        k = bisect.bisect_right(self.inside, pos) - 1
+        return k < 0 or not self.inside[k] < pos < self.after[k]
+
+    def code_brace(self, start):
+        """code_brace(text, start)."""
+        text, n = self.text, len(self.text)
+        depth, i = 0, start
+        while i < n:
+            found = CODE_TOKEN.search(text, i)
+            if not found:
+                return -1
+            i = found.start()
+            if self._read(i):
+                k = bisect.bisect_left(self.places, i)
+                there = self.depths[k - 1] if k else 0
+                closing = self.closes.get(there - depth + 1, ())
+                k = bisect.bisect_left(closing, i)
+                return closing[k] + 1 if k < len(closing) else -1
+            c = text[i]
+            if c in "\\%":
+                i = _code_token_end(text, i)
+                continue
+            depth += 1 if c == "{" else -1
+            if c == "}" and depth == 0:
+                return i + 1
+            i += 1
+        return -1
+
+
 # --------------------------------------------------------------------------
 # the master and the files it reaches
 # --------------------------------------------------------------------------
@@ -3460,7 +3553,7 @@ def top_level(pattern, text):
 GROUP_TOKEN = re.compile(r"[\\{}]")
 
 
-def command_words(text, m):
+def command_words(text, m, index=None, braces=None):
     """(head, language, start, close) for a FOREIGN_LANGUAGE,
     POLYGLOSSIA_TEXT, TEXTLANG, QUOTATION, SOUL, LINE_BOX, FORMATTING, or
     TEXTCOLOR match in text: the command as it's written again around a
@@ -3471,15 +3564,19 @@ def command_words(text, m):
     for its language, which the reader knows, or \\foreignlanguage, for
     one it doesn't; the language it names, or None; and its words,
     text[start:close - 1], close past their brace. None where they aren't
-    braced, or a brace isn't matched."""
+    braced, or a brace isn't matched. index and braces: text's BraceIndex
+    and CodeBraces, for a caller that reads many of its commands, the
+    braces otherwise counted from each."""
+    matching = index.matching_brace if index else functools.partial(matching_brace, text)
+    bracketed = index.closing_bracket if index else functools.partial(closing_bracket, text)
     if m.re is TEXTCOLOR:
         at = argument_space(text, m.end())
         if text.startswith("[", at):
-            bracket = closing_bracket(text, at)
+            bracket = bracketed(at)
             if bracket < 0:
                 return None
             at = argument_space(text, bracket + 1)
-        named = matching_brace(text, at) if text.startswith("{", at) else -1
+        named = matching(at) if text.startswith("{", at) else -1
         start = argument_space(text, named) if named > 0 else -1
         if start < 0 or not text.startswith("{", start):
             return None
@@ -3497,7 +3594,7 @@ def command_words(text, m):
             head = "\\text%s%s" % (language, options or "")
         start = at + 1
     elif m.re is FOREIGN_LANGUAGE:
-        named = matching_brace(text, m.end() - 1)
+        named = matching(m.end() - 1)
         opening = re.compile(r"\s*\{").match(text, named) if named >= 0 else None
         if not opening:
             return None
@@ -3509,7 +3606,7 @@ def command_words(text, m):
             head = SOUL_READ.get(m.group(1), head)
         if m.group(1) == "href":
             at = argument_space(text, pos)
-            address = matching_brace(text, at) if text.startswith("{", at) else -1
+            address = matching(at) if text.startswith("{", at) else -1
             if address < 0:
                 return None
             head += text[at:address]
@@ -3518,7 +3615,7 @@ def command_words(text, m):
             head += m.group(2)
             if m.group(1) != "enquote":
                 at = argument_space(text, pos)
-                named = matching_brace(text, at) if text.startswith("{", at) else -1
+                named = matching(at) if text.startswith("{", at) else -1
                 if named < 0:
                     return None
                 language = text[at + 1:named - 1]
@@ -3526,7 +3623,7 @@ def command_words(text, m):
                 pos = named
             at = argument_space(text, pos)
             if text.startswith("[", at):        # skipped by the reader
-                bracket = closing_bracket(text, at)
+                bracket = bracketed(at)
                 if bracket < 0:
                     return None
                 pos = bracket + 1
@@ -3534,7 +3631,7 @@ def command_words(text, m):
         if not text.startswith("{", at):
             return None
         start = at + 1
-    close = code_brace(text, start - 1)
+    close = braces.code_brace(start - 1) if braces else code_brace(text, start - 1)
     return None if close < 0 else (head, language, start, close)
 
 
@@ -4706,18 +4803,57 @@ def quotation_marks(text, counter, style, context=None):
 
 
 def author_line(text, line, command, words):
-    """The line of the author's file, text, that a command inline_passages
-    named at line of the text it read starts on: the nearest one where the
-    command's words, read as it reads them (command_words), begin with
+    """author_lines for one place."""
+    return author_lines(text, [(line, command, words)])[0]
+
+
+def author_lines(text, places):
+    """For each of places, (line, command, words) as inline_passages names
+    them at line of the text it read, the line of the author's file, text,
+    that the command starts on: the nearest one where the command, in
+    code, has words, read as it reads them (command_words), that begin with
     words (whitespace run together), as the rewrites before it may have
-    moved lines; line where none does."""
-    found = []
+    moved lines; line where none does, and of two as near, the first
+    found. The text is read once: each command's words, from its braces
+    counted once (BraceIndex, CodeBraces), and for each command and words
+    the lines where they begin; it had been read again for each place, each
+    command's words from its brace, and a command in a comment taken."""
+    wanted = {command for _, command, _ in places}
+    spans, index, braces = skip_spans(text), BraceIndex(text), CodeBraces(text)
+    ends = [m.start() for m in re.finditer("\n", text)]
+    said = {}           # command: [(its words, the order found, its line)]
+    order = 0
     for pattern in (QUOTATION, SOUL, LINE_BOX, FORMATTING):
         for m in pattern.finditer(text):
-            parsed = command_words(text, m) if m.group(1) == command else None
-            if parsed and " ".join(text[parsed[2]:parsed[2] + 400].split()).startswith(words):
-                found.append(text.count("\n", 0, m.start()) + 1)
-    return min(found, key=lambda n: abs(n - line)) if found else line
+            if m.group(1) not in wanted or in_spans(m.start(), spans):
+                continue
+            parsed = command_words(text, m, index, braces)
+            if parsed:
+                said.setdefault(m.group(1), []).append(
+                    (" ".join(text[parsed[2]:parsed[2] + 400].split()), order,
+                     bisect.bisect_left(ends, m.start()) + 1))
+                order += 1
+    for found in said.values():
+        found.sort()
+    nearest = {}        # (command, words): sorted lines, each's first order
+    out = []
+    for line, command, words in places:
+        if (command, words) not in nearest:
+            found = said.get(command, [])
+            k, first = bisect.bisect_left(found, (words,)), {}
+            while k < len(found) and found[k][0].startswith(words):
+                first[found[k][2]] = min(first.get(found[k][2], order), found[k][1])
+                k += 1
+            nearest[command, words] = (sorted(first), first)
+        lines, first = nearest[command, words]
+        if not lines:
+            out.append(line)
+            continue
+        k = bisect.bisect_left(lines, line)
+        near = [n for n in lines[max(k - 1, 0):k + 1]]
+        best = min(abs(n - line) for n in near)
+        out.append(min((n for n in near if abs(n - line) == best), key=lambda n: first[n]))
+    return out
 
 
 # The PDF target's group around a table or a formula for latexbuild's
@@ -9802,8 +9938,8 @@ def prepare(base, work, master, say, macros=""):
                                   environments, places, tag_environments,
                                   block_macros=macros_blocks, language_aliases=aliases,
                                   quotes=quotes, quote_text=quote_text)
-        dropped += sorted((name, author_line(text, line, command, words), command, words)
-                          for line, command, words in places)
+        dropped += sorted((name, found, command, words) for (_, command, words), found
+                          in zip(places, author_lines(text, places)))
     # A chapter \include-d by the book's own macro, written out, so the
     # pages are cut where it begins; the book's environments as the
     # commands LaTeX makes of them, which Pandoc's reader can balance; its

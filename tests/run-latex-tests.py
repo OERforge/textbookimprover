@@ -2638,12 +2638,15 @@ def case_inline_blocks(work):
              "one.tex, line 16; \\foreignquote in one.tex, line 18 (\"one\"); \\textbf in "
              "one.tex, line 22; ..." in said),
         ("a place's line is the author's, the nearest where the command's words are, as "
-         "rewrites before may move lines, or the one read where none are",
+         "rewrites before may move lines, the first of two as near, not a comment's, or the "
+         "one read where none are",
          lambda: latexsource.author_line("a\nb\n\\textbf{x}\nc\n\\textbf{bold start}\n", 3,
                                          "textbf", "bold start") == 5
          and latexsource.author_line("\\emph{a}\n\\emph{a}\n\n\n\\emph{a}\n", 4, "emph", "a") == 5
          and latexsource.author_line("x\n", 7, "textbf", "y") == 7
-         and latexsource.author_line("\\href{u}{x}\n\\href{v}{y}\n", 1, "href", "y") == 2),
+         and latexsource.author_line("\\href{u}{x}\n\\href{v}{y}\n", 1, "href", "y") == 2
+         and latexsource.author_line("\\emph{a}\n\n\\emph{a}\n", 2, "emph", "a") == 1
+         and latexsource.author_line("% \\textbf{x}\n\\textbf{x}\n", 1, "textbf", "x") == 2),
         ("and the author's files are as they were",
          lambda: all(read(work, name) == text for name, text in files.items())),
     ]

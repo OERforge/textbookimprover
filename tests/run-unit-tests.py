@@ -15585,6 +15585,60 @@ def check_nested_colors_in_time():
              lambda: said != "" and float(took) < 20 and rest == repr([True] * 3))]
 
 
+def check_author_lines_in_time():
+    """latexsource.author_line found the line of the author's file that a
+    command around a block starts on by reading each of the file's
+    commands' words from its brace, again for each such command, so
+    \\textbf nested three hundred deep around a list (3 KB) took 15 seconds
+    to copy, a thousand deep not done in five minutes. author_lines reads
+    the file once for all of them, each command's words from its braces
+    counted once, a command in a comment not taken. Four thousand nested
+    and twenty thousand in a comment, each nested one a place to find, in
+    a child with a time limit."""
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n = 4000
+        text = ("% " + "\\textbf{" * 20000 + "\n"
+                + "".join("\\textbf{w%d \n" % k for k in range(n))
+                + "\\begin{itemize}\\item x\\end{itemize}" + "}" * n + "\n")
+        places = [(k % 50 + 1, "textbf", "") for k in range(n)] + [
+            (50, "textbf", "w1"), (5, "textbf", "w2 \\textbf{w3"), (9, "textbf", "y"),
+            (1, "textbf", "\\textbf")]
+        started = time.process_time()
+        got = latexsource.author_lines(text, places)
+        took = time.process_time() - started
+        print(round(took, 1), [got[:n] == [max(k % 50 + 1, 2) for k in range(n)],
+                               got[n:] == [21, 4, 9, 1]])
+    """)
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("four thousand places in a LaTeX source of commands nested four thousand deep, and "
+             "twenty thousand in a comment, found in the author's file in time",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 2))]
+
+
+def check_code_braces_answer():
+    """latexsource.CodeBraces answers as code_brace reads the text, from
+    every place in texts of braces, comments, verbatim, \\verb, inline
+    code, and an address's argument, a place inside one of them among
+    them."""
+    import latexsource
+    texts = ["{a{b}c}d}", "{%}\n}x{\\}}", "{\\verb|}|}{", "{\\begin{verbatim}}\\end{verbatim}}",
+             "%{\n{\\lstinline{}}}", "\\href{a%}{b}}{c}", "}{{}\\", "{\\url{x}}%\n}",
+             "\\verb+{+}{\\begin{verbatim}{\n}\\end{verbatim}}"]
+    return [("CodeBraces answers as code_brace reads the text, from every place",
+             lambda: all(latexsource.CodeBraces(t).code_brace(s) == latexsource.code_brace(t, s)
+                         for t in texts for s in range(len(t) + 1)))]
+
+
 def check_local_code_symbols():
     """latexsource.local_code_spans read a control symbol after \\def
     and its kin with a pattern whose . doesn't take a line's end, and
@@ -23643,6 +23697,9 @@ GROUPS = [
      check_minipages_in_time),
     ("a LaTeX source's \\textcolor nested hundreds deep around a list, read in time",
      check_nested_colors_in_time),
+    ("a LaTeX source's commands around a list found in the author's file in time",
+     check_author_lines_in_time),
+    ("a CodeBraces answers as code_brace reads the text", check_code_braces_answer),
     ("a LaTeX \\def\\ at a line's end or a file's end, read as TeX reads it",
      check_local_code_symbols),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",
