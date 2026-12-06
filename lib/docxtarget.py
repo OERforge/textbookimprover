@@ -1788,6 +1788,11 @@ def _id_map_xml(mapping, listed_tables=()):
 # links there are: JAWS's table header names, and a code block's language.
 OWN_BOOKMARKS = re.compile(r"(?:Title|ColumnTitle|RowTitle)_\d+$|" + re.escape(CODE_BOOKMARK))
 BOOKMARK_START = re.compile(r'<w:bookmarkStart w:id="(\d+)" w:name="([^"]*)"\s*/>')
+# Either end of a bookmark and the white space before it, read in one pass:
+# a pass for each bookmark dropped read the document again each time, and
+# the space before each from each place in a run of it.
+BOOKMARK_TAG = re.compile(r'(?<!\s)\s*(?:<w:bookmarkStart w:id="(\d+)" w:name="[^"]*"'
+                          r'|<w:bookmarkEnd w:id="(\d+)")\s*/>')
 
 
 def linked_ids(docs):
@@ -1821,9 +1826,8 @@ def prune_bookmarks(xml, keep):
     not, so one that nothing uses is only noise to a screen reader."""
     drop = [ident for ident, name in BOOKMARK_START.findall(xml)
             if name not in keep and not OWN_BOOKMARKS.match(name)]
-    for ident in drop:
-        xml = re.sub(r'\s*<w:bookmarkStart w:id="%s" w:name="[^"]*"\s*/>' % ident, "", xml)
-        xml = re.sub(r'\s*<w:bookmarkEnd w:id="%s"\s*/>' % ident, "", xml)
+    gone = set(drop)
+    xml = BOOKMARK_TAG.sub(lambda m: "" if (m.group(1) or m.group(2)) in gone else m.group(0), xml)
     return xml, len(drop)
 
 

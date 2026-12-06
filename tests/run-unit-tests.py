@@ -15010,6 +15010,68 @@ def check_markup_patterns_in_time():
              and rest == f"True 0 0 True {pair} {pair}")]
 
 
+def check_stranger_runs_in_time():
+    """Patterns that tried a match from each place in a stranger's long run
+    (of space, full stops, hyphens, "<", blank lines, or "#"), its square,
+    each read in about its length now and giving what it gave: the report's
+    one line for a file's own text (findings), alttext.clean, an AsciiDoc
+    author's address (convert.py's asciidoc_header), sourcecheck's language, latexsource's
+    macro parameter, pptxtarget's relation signs, texremediate's paragraph
+    breaks, an image's title (mdremediate), and names' hyphens; and a Word
+    target's unlinked bookmarks, which docxtarget took out by reading the
+    document again for each. Run in a child with a time limit, since a
+    pattern that backtracks can't be stopped from within."""
+    work = tempfile.mkdtemp(prefix="stranger-runs-")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("\n" * 200000 + "title: x\n  language: fr\n")
+    code = textwrap.dedent('''
+        import importlib.util, sys, time
+        sys.path.insert(0, sys.argv[1])
+        import alttext, docxtarget, findings, latexsource, mdremediate, names, pptxtarget
+        import sourcecheck, texremediate
+        spec = importlib.util.spec_from_file_location("convert", sys.argv[2])
+        convert = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(convert)
+        n, spaces = 200000, " " * 200000
+        marks = "".join('<w:p><w:bookmarkStart w:id="%d" w:name="h%d"/><w:t>x</w:t>'
+                        '<w:bookmarkEnd w:id="%d"/></w:p>' % (k, k, k) for k in range(20000))
+        started = time.monotonic()
+        pruned, gone = docxtarget.prune_bookmarks(marks, {"h7"})
+        spaced, one = docxtarget.prune_bookmarks('<w:bookmarkStart w:id="1" w:name="a"/>' + spaces + "x", set())
+        said = [
+            findings.md_text("a" + spaces + "b\\nc") == "a" + spaces + "b c",
+            "x" in findings.md_code(spaces + "x\\n"),
+            alttext.clean("A" + "." * n + "b.") == "a" + "." * n + "b",
+            convert.asciidoc_header("= T\\nAnn" + "<" * n + "x; Cy" + spaces + "x; Bo <bo@example.org>\\n")
+            == {"title": "T", "authors": ["Ann" + "<" * n + "x", "Cy" + spaces + "x", "Bo"]},
+            sourcecheck.book_language(sys.argv[3]) == "fr",
+            not latexsource.holds_parameter("#" * n + "x") and latexsource.holds_parameter("#1"),
+            pptxtarget.RELATION.sub(lambda m: " %s " % m.group(1), "a" + spaces + "b") == "a" + spaces + "b",
+            texremediate.PARAGRAPH_BREAK.search("a" + spaces + "b") is None,
+            mdremediate.scan_images("![a](b.png" + spaces + "x)")[0]["alt"] == (2, 3),
+            names.safe_path("a" + "-" * n + "b.png") == "a" + "-" * n + "b.png",
+            gone == 19999 and pruned.count("bookmarkStart") == 1 and pruned.count("bookmarkEnd") == 1,
+            one == 1 and spaced == spaces + "x",
+        ]
+        print(round(time.monotonic() - started, 1), said)
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib"),
+                               os.path.join(ROOT, "bin", "convert.py"),
+                               os.path.join(work, "page.md")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    shutil.rmtree(work, ignore_errors=True)
+    took, _, rest = said.partition(" ")
+    return [("runs of two hundred thousand spaces, stops, hyphens, \"<\", blank lines, and \"#\" in "
+             "a stranger's text, and twenty thousand bookmarks no link goes to, each read in time, "
+             "each giving what it gave",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 12))]
+
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -22931,6 +22993,8 @@ GROUPS = [
      check_markup_patterns_in_time),
     ("a Word source's places read and made in time, a paragraph's text once",
      check_word_places_in_time),
+    ("a stranger's runs of space, stops, hyphens, and #, and a Word target's bookmarks, read in time",
+     check_stranger_runs_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

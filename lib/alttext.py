@@ -165,7 +165,7 @@ OWN_WORK = re.compile(r"own work", re.I)
 def clean(text):
     """Text as two are compared: its spacing, its closing punctuation,
     and its case aside."""
-    return re.sub(r"[\s.!?;:,]+$", "", " ".join((text or "").split())).lower()
+    return " ".join((text or "").split()).rstrip(" .!?;:,").lower()
 
 
 def placeholder_rules(extra=()):

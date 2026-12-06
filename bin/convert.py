@@ -3670,6 +3670,17 @@ def asciidoc_sources(base):
     return sources, order, imagesdir, header
 
 
+def without_address(part):
+    """part without the <address> it ends with and the space around it, as
+    re.sub(r"\\s*<[^>]*>\\s*$", "", part) gave, found from its end: that
+    pattern tried each place in a long run of space or of "<"."""
+    text = part.rstrip()
+    if not text.endswith(">"):
+        return part
+    opened = text.find("<", text.rfind(">", 0, len(text) - 1) + 1)
+    return text[:opened].rstrip() if opened >= 0 else part
+
+
 def asciidoc_header(text):
     """What a master file's header says about the book: its = title, the
     author line beneath it (names separated by ";", an email in angle
@@ -3682,8 +3693,7 @@ def asciidoc_header(text):
             found["title"] = line[2:].strip()
             after = lines[index + 1].strip() if index + 1 < len(lines) else ""
             if after and not after.startswith((":", "//", "=")):
-                names = [re.sub(r"\s*<[^>]*>\s*$", "", part).strip()
-                         for part in after.split(";")]
+                names = [without_address(part).strip() for part in after.split(";")]
                 found["authors"] = [n for n in names if n]
             break
     m = re.search(r"^:lang:\s*(\S+)\s*$", text, re.M)

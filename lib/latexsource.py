@@ -3304,8 +3304,9 @@ ITEM = re.compile(r"\\item(?![A-Za-z@])")
 # another's), group 1, which only a definition's code holds, of whatever
 # kind, \newcommand, \DeclareRobustCommand, xparse's, or \def, LaTeX taking
 # a # in running text for an error; and a control symbol, so an escaped #
-# (\#1) isn't one.
-PARAMETER = re.compile(r"\\.|(#+[1-9])", re.S)
+# (\#1) isn't one. A run of # with no digit after it is taken whole, group
+# 1 empty, so a long one is read once rather than from each of its places.
+PARAMETER = re.compile(r"\\.|(#+[1-9])|#+", re.S)
 # A command whose argument is an address, where a # is a character.
 ADDRESS = re.compile(r"\\(?:url|nolinkurl|path|href)(?![A-Za-z@])\s*\{")
 

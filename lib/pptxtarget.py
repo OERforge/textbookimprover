@@ -1552,7 +1552,7 @@ SUBSCRIPTS = dict(zip("0123456789+-=()aeoxhklmnpstijruv", "\u2080\u2081\u2082\u2
                       "\u2085\u2086\u2087\u2088\u2089\u208a\u208b\u208c\u208d\u208e\u2090"
                       "\u2091\u2092\u2093\u2095\u2096\u2097\u2098\u2099\u209a\u209b\u209c"
                       "\u1d62\u2c7c\u1d63\u1d64\u1d65"))
-RELATION = re.compile("\\s*([=<>\u2264\u2265\u2260\u2248\u2261\u2192\u221d])\\s*")
+RELATION = re.compile("(?:(?<!\\s)\\s*)?([=<>\u2264\u2265\u2260\u2248\u2261\u2192\u221d])\\s*")
 # An accent's spacing character, as the combining one that goes after the
 # letter in a line of text.
 COMBINING = {"\u00af": "\u0304", "\u203e": "\u0305", "^": "\u0302", "\u02c6": "\u0302",

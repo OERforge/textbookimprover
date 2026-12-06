@@ -602,14 +602,26 @@ def md_text(text, heading=False):
     [text](javascript:...) (its manual's note on security), so a page's
     text had come out of audit.html as markup."""
     special = HEADING_SPECIAL if heading else MARKDOWN_SPECIAL
-    text = re.sub(r"\s*[\r\n]+\s*", " ", str(text))
+    text = one_line(str(text))
     return "".join("\\" + ch if ch in special else ch for ch in text)
+
+
+# A run of white space; one that holds a line break is made a space.
+WHITE_RUN = re.compile(r"\s+")
+
+
+def one_line(text):
+    """text with each run of white space that holds a line break made one
+    space: read run by run, where a pattern from each place in a long run
+    of spaces tried the rest of it, the run's square."""
+    return WHITE_RUN.sub(lambda m: " " if "\n" in m.group() or "\r" in m.group() else m.group(),
+                         text)
 
 
 def md_code(text):
     """A file's own text as a code span in the Markdown report, on one
     line, fenced by one backtick more than its longest run of them."""
-    text = re.sub(r"\s*[\r\n]+\s*", " ", str(text))
+    text = one_line(str(text))
     fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
     pad = " " if text[:1] == "`" or text[-1:] == "`" else ""
     return f"{fence}{pad}{text}{pad}{fence}"

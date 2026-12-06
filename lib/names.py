@@ -39,7 +39,7 @@ UNSAFE = re.compile(r"[^A-Za-z0-9._/-]+")
 
 def _segment(part):
     part = UNSAFE.sub("-", part)
-    part = re.sub(r"-+(?=\.)", "", part)      # no hyphen before an extension
+    part = re.sub(r"(?<!-)-+(?=\.)", "", part)      # no hyphen before an extension
     return part.strip("-") or "-"
 
 

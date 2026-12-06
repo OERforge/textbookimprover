@@ -250,7 +250,7 @@ def main():
                   if hp.local(e.tag) == "meta"
                   and (e.get("name") or "").lower() == "author"]
         for text in found:
-            for name in re.split(r",\s*(?:and\s+)?|\s+and\s+", text):
+            for name in re.split(r",\s*(?:and\s+)?|(?<!\s)\s+and\s+", text):
                 if name.strip() and name.strip() not in authors:
                     authors.append(name.strip())
         if authors:

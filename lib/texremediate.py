@@ -206,7 +206,7 @@ def _moving_spans(text, skip):
 
 
 # A paragraph break in an argument: a blank line, or \par.
-PARAGRAPH_BREAK = re.compile(r"[ \t]*\n[ \t]*\n\s*|\s*\\par(?![A-Za-z@])\s*")
+PARAGRAPH_BREAK = re.compile(r"(?<![ \t])[ \t]*\n[ \t]*\n\s*|(?:(?<!\s)\s*)?\\par(?![A-Za-z@])\s*")
 
 
 def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,

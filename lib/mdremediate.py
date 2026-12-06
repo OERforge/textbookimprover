@@ -125,7 +125,7 @@ def scan_images(text):
                     continue
                 p += {"(": 1, ")": -1}.get(text[k], 0)
                 k += 1
-            inner = re.sub(r'\s+("[^"]*"|\'[^\']*\')\s*$', "", text[j + 1:k - 1]).strip()
+            inner = re.sub(r'(?<!\s)\s+("[^"]*"|\'[^\']*\')\s*$', "", text[j + 1:k - 1]).strip()
             if inner.startswith("<") and inner.endswith(">"):
                 inner = inner[1:-1]
             dest, end = unescape(inner), k
@@ -334,7 +334,7 @@ def table_stretches(text, doc):
             # A stretch with an unclosed div or code fence would swallow
             # the rest of the batch, and can't be a whole table anyway.
             if len(re.findall(r"^:{3,}\s*\S", chunk, re.M)) != len(re.findall(r"^:{3,}\s*$", chunk, re.M)) \
-                    or len(re.findall(r"^\s*(```|~~~)", chunk, re.M)) % 2:
+                    or len(re.findall(r"^[^\S\n]*(```|~~~)", chunk, re.M)) % 2:
                 continue
             if "|" in chunk or "--" in chunk or "+-" in chunk:
                 candidates.append((a, b, chunk))

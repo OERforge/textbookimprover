@@ -143,7 +143,7 @@ def book_language(path):
                              "project.yaml")
     try:
         with open(candidate, encoding="utf-8") as fh:
-            m = re.search(r"^\s*language:\s*(\S+)", fh.read(), re.M)
+            m = re.search(r"^[^\S\n]*language:\s*(\S+)", fh.read(), re.M)
             return m.group(1).strip("'\"") if m else ""
     except OSError:
         return ""

@@ -1013,7 +1013,7 @@ def _rewritten_docx(data, change):
 
         def relation(m):
             attrs = dict((key, a if a or not b else b) for key, a, b in re.findall(
-                r"""(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", m.group(0)))
+                r"""(?<!\w)(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", m.group(0)))
             if attrs.get("TargetMode") != "External":
                 return m.group(0)
             target = html.unescape(attrs.get("Target", ""))

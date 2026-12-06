@@ -255,7 +255,7 @@ def remediate_images(xml, alts):
             return drawing
         # An author's own title stays with a described image; a decorative
         # one has neither, not even empty ones, as Word leaves it.
-        attrs = re.sub(r'\s+descr="[^"]*"' if alt else r'\s+(?:descr|title)="[^"]*"',
+        attrs = re.sub(r'(?<!\s)\s+descr="[^"]*"' if alt else r'(?<!\s)\s+(?:descr|title)="[^"]*"',
                        "", doc_pr.group(1)).rstrip()
         if alt is not None:
             attrs += ' descr="%s"' % html.escape(alt, quote=True)
