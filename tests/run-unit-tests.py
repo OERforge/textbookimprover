@@ -15541,6 +15541,50 @@ def check_minipages_in_time():
              == twice.replace("\\\\", "\\newline ") and counts == {"minipage_breaks": 1})]
 
 
+def check_nested_colors_in_time():
+    """latexsource.inline_blocks asked whether a \\textcolor's words hold a
+    block the reader stops on by calling itself on them, and inline_passages
+    asked it again for each command whose words hold the \\textcolor, so
+    \\textcolor nested three hundred deep around a list in a command's words
+    took 65 seconds to copy, and a thousand deep ended in a RecursionError.
+    It asks from a stack of its own, each words' answer kept for the rest
+    of the text. Four hundred deep in a \\textbf, and three hundred deep
+    asked of with Python's limit of calls lowered to a hundred and fifty,
+    in a child with a time limit."""
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        block, n, counts = "\\begin{itemize}\\item b\\end{itemize}", 400, {}
+        nested = "\\textbf{" + "\\textcolor{red}{" * n + block + "}" * n + "}"
+        started = time.process_time()
+        said = [latexsource.inline_passages(nested, counts)
+                == "\\textcolor{red}{" * n + block + "}" * n,
+                counts == {"color_blocks": n, "inline_blocks": 1}]
+        took = time.process_time() - started
+        deep = "\\textcolor{red}{" * 300 + block + "}" * 300
+        sys.setrecursionlimit(150)
+        try:
+            said.append(latexsource.inline_blocks(deep, latexsource.skip_spans(deep),
+                                                  latexsource.formula_spans(deep), {})
+                        == [(0, len(deep))])
+        except RecursionError:
+            said.append("RecursionError")
+        print(round(took, 1), said)
+    """)
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("\\textcolor nested four hundred deep around a list in a command's words read in "
+             "time, and three hundred deep without a call for each level",
+             lambda: said != "" and float(took) < 20 and rest == repr([True] * 3))]
+
+
 def check_local_code_symbols():
     """latexsource.local_code_spans read a control symbol after \\def
     and its kin with a pattern whose . doesn't take a line's end, and
@@ -23597,6 +23641,8 @@ GROUPS = [
      check_latex_loops_in_time),
     ("a LaTeX source's minipages nested in thousands, read in time, each \\\\ taken once",
      check_minipages_in_time),
+    ("a LaTeX source's \\textcolor nested hundreds deep around a list, read in time",
+     check_nested_colors_in_time),
     ("a LaTeX \\def\\ at a line's end or a file's end, read as TeX reads it",
      check_local_code_symbols),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",

@@ -3419,13 +3419,24 @@ def formula_spans(text, names=()):
 
 
 def top_level(pattern, text):
-    """pattern's matches in text's code outside every group text holds."""
+    """pattern's matches in text's code outside every group text holds.
+    The text is read from one backslash or brace, or one span's start, to
+    the next, the span a place is in found by bisection: it had been read
+    a character at a time, and each span looked for from the first."""
     spans = skip_spans(text)
-    groups, depth, opened, i = [], 0, 0, 0
-    while i < len(text):
-        if in_spans(i, spans):
-            i = next(end for start, end in spans if start <= i < end)
+    starts = [start for start, _ in spans]
+    groups, depth, opened, i, n = [], 0, 0, 0, len(text)
+    while i < n:
+        k = bisect.bisect_right(starts, i) - 1
+        if k >= 0 and spans[k][1] > i:
+            i = spans[k][1]
             continue
+        after = starts[k + 1] if k + 1 < len(starts) else n
+        found = GROUP_TOKEN.search(text, i, after)
+        if not found:
+            i = after
+            continue
+        i = found.start()
         c = text[i]
         if c == "\\":
             i += 2
@@ -3439,8 +3450,14 @@ def top_level(pattern, text):
             if depth == 0:
                 groups.append((opened, i + 1))
         i += 1
+    groups = Spans(groups)
     return [m for m in pattern.finditer(text)
             if not in_spans(m.start(), spans) and not in_spans(m.start(), groups)]
+
+
+# What top_level reads between: a backslash, which takes the character
+# after it, or a brace.
+GROUP_TOKEN = re.compile(r"[\\{}]")
 
 
 def command_words(text, m):
@@ -3716,7 +3733,7 @@ def block_macros(texts, environments=()):
         found.update(more)
 
 
-def inline_blocks(words, skipped, formulas, environments, macros=()):
+def inline_blocks(words, skipped, formulas, environments, macros=(), asked=None):
     """The (start, end) of each outermost environment in words' code,
     outside every group in them, that the reader doesn't take inside a
     paragraph: one not a formula's or in one (formulas: formula_spans) and
@@ -3724,7 +3741,39 @@ def inline_blocks(words, skipped, formulas, environments, macros=()):
     holding such an environment; of each call there of one of macros,
     the book's that make one (block_macros), its arguments with it; and
     of each \\textcolor there whose words hold one (TEXTCOLOR). None where
-    an environment isn't closed."""
+    an environment isn't closed. Whether a \\textcolor's words hold one is
+    asked of them as of words, once for words alike (asked, which a caller
+    may share across calls: {their digest: the answer}), the innermost
+    first, without a call for each level, so that \\textcolor nested
+    thousands deep is neither read again at each level for each level
+    nor past Python's limit of calls."""
+    asked = {} if asked is None else asked
+    names = [n for n, kind in dict(environments).items() if kind == "formula"]
+    frames = [(_inline_block_steps(words, skipped, formulas, environments, macros), None)]
+    answer = None
+    while True:
+        steps, key = frames[-1]
+        try:
+            inner = steps.send(answer)
+        except StopIteration as done:
+            frames.pop()
+            if not frames:
+                return done.value
+            asked[key] = answer = bool(done.value)
+            continue
+        key = hashlib.sha256(inner.encode("utf-8", "surrogatepass")).digest()
+        if key in asked:
+            answer = asked[key]
+            continue
+        frames.append((_inline_block_steps(inner, skip_spans(inner), formula_spans(inner, names),
+                                           environments, macros), key))
+        answer = None
+
+
+def _inline_block_steps(words, skipped, formulas, environments, macros):
+    """inline_blocks for words, as a generator that yields a \\textcolor's
+    words where it asks whether they hold such a block, and is sent the
+    answer; it returns what inline_blocks gives."""
     found, past = [], 0
     for b in top_level(BEGIN_ENVIRONMENT, words):
         if b.start() < past or in_spans(b.start(), formulas):
@@ -3741,22 +3790,26 @@ def inline_blocks(words, skipped, formulas, environments, macros=()):
         past = end
     if macros:
         tops = {m.start() for m in top_level(macro_pattern(macros), words)}
+        blocks = Spans(found[:])
         found += [(start, end) for start, end, _, _ in macro_calls(words, macros, skipped)
                   if start in tops and not in_spans(start, formulas)
-                  and not any(s <= start < e for s, e in found)]
+                  and not in_spans(start, blocks)]
     # \textcolor around such a block, which the reader reads as a colored
     # division, in another command's words (\textbf{a \textcolor{red}{b
     # \begin{itemize}...}}), where it stopped it: whole, its words cut at
-    # the block already (inline_passages, the inner command first).
-    names = [n for n, kind in dict(environments).items() if kind == "formula"]
+    # the block already (inline_passages, the inner command first). One
+    # inside a span found here isn't asked of: the spans so far, by
+    # bisection, and those found for a \textcolor, which begin before the
+    # next and so hold it where it's before the furthest end among them.
+    before, reach = Spans(sorted(found)), -1
     for m in top_level(TEXTCOLOR, words):
-        if in_spans(m.start(), formulas) or any(s <= m.start() < e for s, e in found):
+        if in_spans(m.start(), formulas) or in_spans(m.start(), before) or m.start() < reach:
             continue
         parsed = command_words(words, m)
         inner = words[parsed[2]:parsed[3] - 1] if parsed else ""
-        if inner and inline_blocks(inner, skip_spans(inner), formula_spans(inner, names),
-                                   environments, macros):
+        if inner and (yield inner):
             found.append((m.start(), parsed[3]))
+            reach = max(reach, parsed[3])
     return sorted(found)
 
 
@@ -4079,6 +4132,9 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
                     for m in pattern.finditer(text) if not in_spans(m.start(), spans)
                     and (pattern is FOREIGN_LANGUAGE or not in_spans(m.start(), math))),
                    key=lambda m: m.start())
+    # Whether a \textcolor's words hold a block, for each words alike, by
+    # inline_blocks, whose words are those of the commands in turn.
+    asked = {}
     for m in reversed(found):
         parsed = command_words(text, m)
         if not parsed:
@@ -4096,7 +4152,7 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
             words, keys = box_line(words), ["box_breaks"]
             skipped = skip_spans(words)
         blocks = inline_blocks(words, skipped, formula_spans(words, formula_names),
-                               environments, macros)
+                               environments, macros, asked)
         if blocks is None:
             continue
         held = Spans(sorted(blocks))
@@ -4971,6 +5027,7 @@ def vbox_paragraphs(text, counter, environments=(), macros=()):
     division of paragraphs (3.12.1, measured); the others as they are."""
     spans = skip_spans(text)
     found = [m for m in VBOX.finditer(text) if not in_spans(m.start(), spans)]
+    asked = {}
     for m in reversed(found):
         close = code_brace(text, m.end() - 1)
         if close < 0:
@@ -4979,7 +5036,7 @@ def vbox_paragraphs(text, counter, environments=(), macros=()):
         skipped = skip_spans(words)
         names = [name for name, kind in dict(environments).items() if kind == "formula"]
         blocks = inline_blocks(words, skipped, formula_spans(words, names), environments,
-                               macros)
+                               macros, asked)
         breaks = [b for b in top_level(PASSAGE_BREAK, words)
                   if passage_break(words, b, skipped)]
         if not (blocks or breaks):
