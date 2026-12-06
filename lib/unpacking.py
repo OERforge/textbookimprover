@@ -67,7 +67,7 @@ def hashes(folder):
     return found
 
 
-def part_folders(folder):
+def part_folders(folder, nothing="Nothing was converted."):
     """Make the folder of each part project.yaml names with a from, in a
     project that has no src/ yet: a project of settings and an upstream
     file or a repository's address alone is laid out by the first run,
@@ -75,7 +75,10 @@ def part_folders(folder):
     run's own (projectpaths.claim_output) and which one run at a time
     writes (projectpaths.lock). Nothing where the folder holds a book's
     sources itself, as a book kept in one folder does. Returns the
-    parts' names, none where nothing was made."""
+    parts' names, none where nothing was made. A folder that can't be
+    made (a project folder that can't be written) stops the program
+    (projectpaths.Refused, ending with nothing), the folders made before
+    it taken away again, so a later run finds the project as it was."""
     import oerconfig
     import yaml
     project = projectpaths.of(folder)
@@ -89,11 +92,27 @@ def part_folders(folder):
                  and projectpaths.PART_NAME.match(str(name))]
     except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError):
         return []
-    if not named or any(n.lower().endswith(FLAT_SOURCES)
-                        for n in os.listdir(project.top()) if os.path.isfile(project.top(n))):
+    try:
+        flat = any(n.lower().endswith(FLAT_SOURCES)
+                   for n in os.listdir(project.top()) if os.path.isfile(project.top(n)))
+    except OSError:
+        flat = False
+    if not named or flat:
         return []
-    for name in named:
-        os.makedirs(project.top("src", name))
+    made = []
+    try:
+        for wanted in [project.top("src")] + [project.top("src", name) for name in named]:
+            os.mkdir(wanted)
+            made.append(wanted)
+    except OSError as error:
+        for path in reversed(made):
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+        raise projectpaths.Refused(
+            f"{wanted} couldn't be made ({error.strerror or error}), where a project keeps the "
+            f"part's sources: is the project's folder one you can write? {nothing}") from None
     projectpaths.forget(folder)
     return named
 

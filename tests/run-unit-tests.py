@@ -21936,6 +21936,56 @@ def check_unpacker_paths():
     ]
 
 
+def check_part_folders():
+    """unpacking.part_folders, which a first run and a fetch call in a
+    project of its settings alone: each part with a from gets its folder
+    under src/, and none without one; and where a folder can't be made
+    (a project folder that can't be written), the program stops with a
+    line ending as its caller asks, not a traceback, and src/ is taken
+    away again, so the next run finds the project as it was."""
+    import projectpaths
+    import unpacking
+    work = scratch("part-folders-")
+    settings = ("project:\n  parts:\n    book:\n      kind: book\n      from: upstream/b.epub\n"
+                "    slides:\n      kind: slides\n      from: upstream/s.pptx\n"
+                "    notes:\n      kind: book\n")
+    made_root, stopped_root = os.path.join(work, "made"), os.path.join(work, "stopped")
+    for root in (made_root, stopped_root):
+        os.makedirs(root)
+        with open(os.path.join(root, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write(settings)
+    made = unpacking.part_folders(made_root)
+    made_listing = sorted(os.listdir(os.path.join(made_root, "src")))
+    real_mkdir, calls = unpacking.os.mkdir, []
+
+    def failing(path, *rest):
+        calls.append(path)
+        if len(calls) == 3:
+            raise PermissionError(13, "Permission denied")
+        return real_mkdir(path, *rest)
+    unpacking.os.mkdir = failing
+    try:
+        unpacking.part_folders(stopped_root, "Nothing was fetched.")
+        stop = None
+    except projectpaths.Refused as error:
+        stop = str(error)
+    finally:
+        unpacking.os.mkdir = real_mkdir
+    projectpaths.forget(made_root)
+    projectpaths.forget(stopped_root)
+    return [
+        ("each part with a from gets its folder, and none without one",
+         lambda: sorted(made) == ["book", "slides"] and made_listing == ["book", "slides"]
+         or fail(repr((made, made_listing)))),
+        ("a folder that can't be made stops with a line ending as asked, naming it",
+         lambda: stop is not None and "Permission denied" in stop
+         and stop.endswith("Nothing was fetched.") and "slides" in stop or fail(repr(stop))),
+        ("and what was made before it is taken away again",
+         lambda: not os.path.exists(os.path.join(stopped_root, "src")) or fail(
+             repr(os.listdir(stopped_root)))),
+    ]
+
+
 def check_unpacker_limits():
     """How much an unpacker takes from an archive: no more files or bytes
     than a project archive (bags.MOST_FILES, bags.MOST_BYTES), and no zip
@@ -22923,6 +22973,8 @@ GROUPS = [
     ("what a part may read, and the links that lead out of it", check_reads),
     ("the files a run writes outside the sandbox, through no link", check_own_writes),
     ("where an unpacker writes what an archive names", check_unpacker_paths),
+    ("a project of its settings alone laid out, or stopped where it can't be",
+     check_part_folders),
     ("how much an unpacker takes from an archive", check_unpacker_limits),
     ("the LibreOffice profile a deck is saved with", check_deck_profile),
     ("a book's PDF figure reached by two names", check_figure_names),

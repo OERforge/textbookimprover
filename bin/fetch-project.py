@@ -418,7 +418,7 @@ def main():
         # A project of settings and a from alone is laid out as its first
         # run lays it out, so that what's fetched goes into an output/
         # marked as a run's, and no run writes it meanwhile.
-        unpacking.part_folders(top)
+        unpacking.part_folders(top, "Nothing was fetched.")
         if isinstance(projectpaths.of(top), projectpaths.Tree):
             projectpaths.claim_output(top, "Nothing was fetched.")
             projectpaths.lock(top, "Nothing was fetched.")
