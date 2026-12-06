@@ -2149,22 +2149,22 @@ def captionof_floats(text, counter):
     environment of that kind right before the caption, nothing but space
     between, is what it captions, and so is one right before that. One in
     a macro's definition is read inside the definition's body, as the
-    macro sets it where it's used."""
+    macro sets it where it's used. What each caption needs is worked out
+    once for the text (_CaptionPlaces), not read again from the start for
+    each."""
     spans = skip_spans(text)
     found = [m for m in CAPTIONOF.finditer(text) if not in_spans(m.start(), spans)]
     if not found:
         return text
     # Each definition's body, a region of its own.
     bodies = [(d[1] - 1 - len(d[5]), d[1] - 1) for d in definitions_in(text, spans)]
-
-    def region(pos):
-        return next(((a, b) for a, b in bodies if a <= pos < b), None)
+    braces = BraceIndex(text)
 
     def options_end(pos):
         """Past the [options] at pos, if any."""
         at = argument_space(text, pos)
         while text.startswith("[", at):
-            close = closing_bracket(text, at)
+            close = braces.closing_bracket(at)
             if close < 0:
                 break
             pos, at = close + 1, argument_space(text, close + 1)
@@ -2182,43 +2182,27 @@ def captionof_floats(text, counter):
         elif name == "item":
             end = options_end(e.end())
         else:
-            end = _arguments_span(text, e.end())
+            end = _arguments_span(text, e.end(), braces)
             label = re.compile(r"\s*\\label\s*\{[^{}]*\}").match(text, end)
             end = label.end() if label else end
         bounds.append((e.start(), end))
-
-    def matching_begin(close):
-        """The \\begin an \\end edge closes, or None."""
-        depth = 0
-        for e in reversed([e for e in edges if e.start() < close.start()]):
-            if e.group(2) != close.group(2):
-                continue
-            if e.group(1) == "end":
-                depth += 1
-            elif depth:
-                depth -= 1
-            else:
-                return e
-        return None
+    places_of = _CaptionPlaces(text, bodies, edges, bounds)
 
     def paragraph(m, low, high):
         """The paragraph m is in, within low and high."""
         pos = m.start()
         while True:
             # An environment ending right before what's taken so far.
-            before = len(text[low:pos].rstrip()) + low
-            close = next((e for e in edges if e.group(1) == "end" and e.end() == before
-                          and e.group(2) not in INLINE_BOXES), None)
-            begin = matching_begin(close) if close else None
+            before = pos
+            while before > low and text[before - 1].isspace():
+                before -= 1
+            close = places_of.ending_at(before)
+            begin = places_of.matching_begin(close) if close else None
             if begin is None or begin.start() < low:
                 break
             pos = begin.start()
-        breaks = [b.end() for b in PARAGRAPH_BREAK.finditer(text, low, pos)]
-        start = max([low] + breaks[-1:] + [stop for begin, stop in bounds
-                                           if low <= stop <= pos])
-        after = PARAGRAPH_BREAK.search(text, m.end(), high)
-        end = min([after.start() if after else high]
-                  + [begin for begin, _ in bounds if m.end() <= begin < high])
+        start = max(low, places_of.last_break(low, high, pos), places_of.last_stop(low, pos))
+        end = min(places_of.next_break(m.end(), high), places_of.next_begin(m.end(), high))
         return start, end
 
     def own(m):
@@ -2227,26 +2211,14 @@ def captionof_floats(text, counter):
         for opener in "[{":
             pos = argument_space(text, at)
             if text.startswith(opener, pos):
-                close = closing_bracket(text, pos) + 1 if opener == "[" \
-                    else matching_brace(text, pos)
+                close = braces.closing_bracket(pos) + 1 if opener == "[" \
+                    else braces.matching_brace(pos)
                 if close > 0:
                     at = close
         label = re.compile(r"\s*\\label\s*\{[^{}]*\}").match(text, at)
         return m.start(), label.end() if label else at
     places, edits = {}, []
-    for m in found:
-        low, high = region(m.start()) or (0, len(text))
-        stack = []
-        for e in edges:
-            if e.start() >= m.start():
-                break
-            if not low <= e.start() < high:
-                continue
-            if e.group(1) == "begin":
-                stack.append(e)
-            elif stack and stack[-1].group(2) == e.group(2):
-                stack.pop()
-        env = stack[-1] if stack else None
+    for m, (low, high), env in places_of.open_at(found):
         if env is not None and env.group(2) in ("figure", "figure*", "table", "table*"):
             # In a float already: its caption.
             edits.append((m.start(), m.end(), 1, "\\caption" + m.group(1)))
@@ -2254,7 +2226,7 @@ def captionof_floats(text, counter):
         if env is None or env.group(2) not in CAPTION_BOXES:
             place = paragraph(m, low, high)
         else:
-            end = environment_end(text, env.group(2), env.start())
+            end = places_of.box_end(env)
             if end < 0 or end > high:
                 continue
             place = (env.start(), end)
@@ -2274,10 +2246,148 @@ def captionof_floats(text, counter):
                 wrap(*own(m), m)
         else:
             wrap(start, end, held[0])
-    for start, end, _, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[end:]
+    text = _edited(text, sorted(edits, reverse=True))
     counter["captionof"] = counter.get("captionof", 0) + len(found)
     return text
+
+
+def _edited(text, edits):
+    """text with each of edits, (start, end, rank, replacement) in the order
+    given, made in turn, each at its places in text as it was: joined once
+    where each ends at or before the start of the one before it, as making
+    them in turn does, and made in turn where one doesn't."""
+    if any(later[1] > earlier[0] for earlier, later in zip(edits, edits[1:])):
+        for start, end, _, replacement in edits:
+            text = text[:start] + replacement + text[end:]
+        return text
+    pieces, last = [], len(text)
+    for start, end, _, replacement in edits:
+        pieces += [text[end:last], replacement]
+        last = start
+    pieces.append(text[:last])
+    return "".join(reversed(pieces))
+
+
+class _CaptionPlaces:
+    """What captionof_floats asks of a text about each caption, worked out
+    once: it had read each definition's body, every environment before a
+    caption, the paragraph breaks from its region's start, and every
+    bound, for each caption, the square of a stranger's many captions."""
+
+    def __init__(self, text, bodies, edges, bounds):
+        self.text, self.edges, self.bodies = text, edges, bodies
+        self.edge_starts = [e.start() for e in edges]
+        # The first end edge, of an environment that ends a paragraph, at
+        # each place it ends; and the \begin each end edge closes, of its
+        # own name, walked back as matching_begin did: one stack a name.
+        self.ends = {}
+        for e in edges:
+            if e.group(1) == "end" and e.group(2) not in INLINE_BOXES:
+                self.ends.setdefault(e.end(), e)
+        self.begins, stacks = {}, {}
+        for e in edges:
+            stack = stacks.setdefault(e.group(2), [])
+            if e.group(1) == "begin":
+                stack.append(e)
+            else:
+                self.begins[e.start()] = stack.pop() if stack else None
+        self.stops = sorted(stop for _, stop in bounds)
+        self.starts = sorted(start for start, _ in bounds)
+        # The paragraph breaks a scan from the start finds, and every place
+        # one starts with where it ends: a break's run of spaces and tabs
+        # is all there is to match, so each place has one or none.
+        chain = [(m.start(), m.end()) for m in PARAGRAPH_BREAK.finditer(text)]
+        self.chain_starts = [start for start, _ in chain]
+        self.chain_ends = [end for _, end in chain]
+        self.from_low = {}
+        self.break_at = [(m.start(), m.end(1)) for m in
+                         re.finditer(r"(?=(\n[ \t]*\n))", text)]
+        self.break_starts = [start for start, _ in self.break_at]
+        self.box_ends = {}
+
+    def regions(self, found):
+        """The first body, in bodies' order, that holds each of found, or
+        None: the bodies taken up in order of their starts, the open one
+        first in order on top, as each of found is reached."""
+        order = sorted(range(len(self.bodies)), key=lambda k: self.bodies[k][0])
+        heap, k = [], 0
+        for m in found:
+            pos = m.start()
+            while k < len(order) and self.bodies[order[k]][0] <= pos:
+                heapq.heappush(heap, (order[k], self.bodies[order[k]]))
+                k += 1
+            while heap and heap[0][1][1] <= pos:
+                heapq.heappop(heap)
+            yield heap[0][1] if heap else None
+
+    def open_at(self, found):
+        """(m, its region, the innermost environment open at m within it,
+        or None) for each of found, in order: each region's edges walked
+        once, as they were for each caption from the region's start."""
+        walks = {}
+        for m, region in zip(found, self.regions(found)):
+            low, high = region or (0, len(self.text))
+            walk = walks.get((low, high))
+            if walk is None:
+                walk = walks[(low, high)] = [bisect.bisect_left(self.edge_starts, low), []]
+            k, stack = walk
+            while k < len(self.edges) and self.edges[k].start() < m.start():
+                e = self.edges[k]
+                k += 1
+                if not low <= e.start() < high:
+                    continue
+                if e.group(1) == "begin":
+                    stack.append(e)
+                elif stack and stack[-1].group(2) == e.group(2):
+                    stack.pop()
+            walk[0] = k
+            yield m, (low, high), stack[-1] if stack else None
+
+    def ending_at(self, pos):
+        return self.ends.get(pos)
+
+    def matching_begin(self, close):
+        return self.begins.get(close.start())
+
+    def box_end(self, env):
+        """environment_end of env, once for each."""
+        if env.start() not in self.box_ends:
+            self.box_ends[env.start()] = environment_end(self.text, env.group(2), env.start())
+        return self.box_ends[env.start()]
+
+    def last_break(self, low, high, pos):
+        """The end of the last of PARAGRAPH_BREAK.finditer(text, low, pos),
+        or low, for pos within low and high. Where nothing before low but
+        the start of text is a break's space or newline, the scan from low
+        finds what the scan from the start does from there, none of whose
+        breaks runs past low; else the scan from low is made once."""
+        if low == 0 or self.text[low - 1] not in "\n \t":
+            k = bisect.bisect_right(self.chain_ends, pos)
+            return self.chain_ends[k - 1] if k and self.chain_starts[k - 1] >= low else low
+        ends = self.from_low.get((low, high))
+        if ends is None:
+            ends = self.from_low[(low, high)] = [
+                m.end() for m in PARAGRAPH_BREAK.finditer(self.text, low, high)]
+        k = bisect.bisect_right(ends, pos)
+        return ends[k - 1] if k else low
+
+    def next_break(self, pos, high):
+        """PARAGRAPH_BREAK.search(text, pos, high)'s start, or high: the
+        first place at or after pos where one starts, if it ends by high."""
+        k = bisect.bisect_left(self.break_starts, pos)
+        if k < len(self.break_at) and self.break_at[k][1] <= high:
+            return self.break_at[k][0]
+        return high
+
+    def last_stop(self, low, pos):
+        """The last bound's stop within low and pos, or low."""
+        k = bisect.bisect_right(self.stops, pos)
+        return self.stops[k - 1] if k and self.stops[k - 1] >= low else low
+
+    def next_begin(self, pos, high):
+        """The first bound's begin at or after pos and before high, or high."""
+        k = bisect.bisect_left(self.starts, pos)
+        return self.starts[k] if k < len(self.starts) and self.starts[k] < high else high
 
 
 # hyperref's \autoref and cleveref's commands, which print a name before
@@ -7327,19 +7437,19 @@ STANDARD_COUNTERS = ("part", "chapter", "section", "subsection", "subsubsection"
                      "footnote", "enumi", "enumii", "enumiii", "enumiv")
 
 
-def _arguments_span(text, start):
+def _arguments_span(text, start, braces=None):
     """The end of the [optional] and {mandatory} arguments that begin at
-    start, as far as they go."""
+    start, as far as they go; braces, text's BraceIndex, if there is one."""
     pos = start
     while True:
         at = argument_space(text, pos)
         if text.startswith("[", at):
-            close = closing_bracket(text, at)
+            close = braces.closing_bracket(at) if braces else closing_bracket(text, at)
             if close < 0:
                 return pos
             pos = close + 1
         elif text.startswith("{", at):
-            close = matching_brace(text, at)
+            close = braces.matching_brace(at) if braces else matching_brace(text, at)
             if close < 0:
                 return pos
             pos = close

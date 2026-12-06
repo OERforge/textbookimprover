@@ -15394,6 +15394,65 @@ def check_nested_definitions_in_time():
              "read in time", lambda: said != "" and float(took) < 10 and rest == repr([True] * 4))]
 
 
+def check_captions_in_time():
+    """captionof_floats read, for each \\captionof, every environment
+    before it from its region's start, the paragraph breaks and every
+    bound from there, and the environments before it again to find the
+    one it captions; looked for each caption's definition body from the
+    first; read each caption's arguments and each heading's and item's
+    from where they open to their end, though nested in each other; and
+    copied the whole text for each edit. A stranger's thousands of
+    captions cost their square: 4,000 after centers took 10 seconds, as
+    many nested in each other's arguments 12, and after headings or in
+    item options nested 4,000 deep 6 each. Each now worked out once
+    (_CaptionPlaces), and the edits joined once where none overlaps the
+    next. Six shapes of 4,000 each, the old copy's output each, in a child
+    with a time limit."""
+    code = textwrap.dedent(r'''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+
+        def caption(text):
+            return latexsource.captionof_floats(text, {})
+
+        def defined(k):
+            name = "".join(chr(97 + k // 26 ** j % 26) for j in range(3))
+            return "\\newcommand{\\m%s}{\\captionof{table}{x}}\n" % name
+        n = 4000
+        unit = "\\begin{center}x\\end{center}\\captionof{figure}{c}\n\n"
+        started = time.process_time()
+        said = [caption(unit * n) == caption(unit) * n,
+                caption("\\captionof{figure}{" * n + "x" + "}" * n)
+                == "\\begin{figure}\\caption{" * n + "x" + "}\\end{figure}" * n,
+                caption("\\section{" * n + "x" + "}" * n + "\\captionof{figure}{c}")
+                == "\\section{" * n + "x" + "}" * n + "\\begin{figure}\\caption{c}\\end{figure}",
+                caption("\\item[{" * n + "\\captionof{figure}{x}" + "}]" * n)
+                == "\\begin{figure}" + "\\item[{" * n + "\\caption{x}" + "}]" * n
+                + "\\end{figure}",
+                caption("".join(defined(k) for k in range(n)))
+                == "".join(defined(k).replace("\\captionof{table}{x}",
+                                              "\\begin{table}\\caption{x}\\end{table}")
+                           for k in range(n)),
+                caption("\\begin{minipage}{1in}" + "\\captionof{figure}{c} x " * n
+                        + "\\end{minipage}")
+                == "\\begin{minipage}{1in}" + "\\begin{figure}\\caption{c}\\end{figure} x " * n
+                + "\\end{minipage}"]
+        print(round(time.process_time() - started, 1), said)
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("four thousand captions after centers, nested in arguments, after nested headings, "
+             "in nested item options, in definitions, and in one minipage, each made a float "
+             "in time", lambda: said != "" and float(took) < 10 and rest == repr([True] * 6))]
+
+
 def check_brace_index_answers():
     """latexsource.BraceIndex answers matching_brace and closing_bracket
     as they read the text: at every { and [ of random texts of braces,
@@ -23408,6 +23467,8 @@ GROUPS = [
      check_spans_answer_as_read),
     ("a LaTeX source's definitions each in the one before, read in time",
      check_nested_definitions_in_time),
+    ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
+     check_captions_in_time),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",
      check_brace_index_answers),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
