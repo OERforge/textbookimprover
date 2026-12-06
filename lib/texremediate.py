@@ -64,6 +64,7 @@ paths and with the same file modes, ready to be laid over the author's
 tree.
 """
 
+import bisect
 import os
 import re
 import shutil
@@ -1392,6 +1393,14 @@ BLOCK_FORMULA = re.compile(
     r"(\\begin\s*\{(?:center|flushleft|flushright)\}\s*|\n[ \t]*\n\s*)"
     r"(?=\\\[|\\begin\s*\{(?:equation|align|alignat|flalign|gather|multline"
     r"|displaymath|eqnarray)\*?\})")
+# BLOCK_FORMULA's two ways in, read apart: its blank line's match takes
+# the white space after it to the run's end, where the formula must start,
+# so each run is read once rather than from each of its line breaks.
+CENTER_OPENING = re.compile(r"\\begin\s*\{(?:center|flushleft|flushright)\}\s*")
+DISPLAY_OPENING = re.compile(r"\\\[|\\begin\s*\{(?:equation|align|alignat|flalign|gather|multline"
+                             r"|displaymath|eqnarray)\*?\}")
+BLANK_LINE = re.compile(r"\n[ \t]*\n")
+WHITE_RUN = re.compile(r"\s+")
 CENTERLINE_DEFINITION = (
     "% Written for LaTeX's tagging: \\centerline on a line of its own is a\n"
     "% centered paragraph, which tagging takes; in a paragraph it's as before.\n"
@@ -2330,19 +2339,58 @@ def _opening_formulas(text):
     a paragraph inside a center, flushleft, or flushright environment
     (BLOCK_FORMULA), in code."""
     skip = latexsource.skip_spans(text)
+    skipped = _within(skip)
     inside = []
     for m in CENTERED.finditer(text):
-        if latexsource.in_spans(m.start(), skip) or any(s <= m.start() < e for s, e in inside):
+        # The environments are found in order and none in another, so
+        # only the last can hold this one.
+        if skipped(m.start()) or (inside and inside[-1][0] <= m.start() < inside[-1][1]):
             continue
         end = latexsource.environment_end(text, m.group(1), m.start())
         if end > 0:
             inside.append((m.start(), end))
-    at = [m.end(1) for m in BLOCK_FORMULA.finditer(text)
-          if not latexsource.in_spans(m.start(), skip)
-          and any(s <= m.start() < e for s, e in inside)]
-    for pos in reversed(at):
-        text = text[:pos] + "\\leavevmode" + text[pos:]
-    return text, len(at)
+    centered = _within(inside)
+    at = [end for start, end in _block_formulas(text)
+          if not skipped(start) and centered(start)]
+    pieces, last = [], 0
+    for pos in at:
+        pieces += [text[last:pos], "\\leavevmode"]
+        last = pos
+    return "".join(pieces) + text[last:], len(at)
+
+
+def _within(spans):
+    """Whether a place is in one of spans, ordered by their starts, as
+    latexsource.in_spans says, found by bisection rather than read from
+    the list's start for each place."""
+    starts, reach, most = [], [], -1
+    for start, end in spans:
+        most = max(most, end)
+        starts.append(start)
+        reach.append(most)
+
+    def held(pos):
+        k = bisect.bisect_right(starts, pos)
+        return k > 0 and reach[k - 1] > pos
+    return held
+
+
+def _block_formulas(text):
+    """(start, end of group 1) of each match of BLOCK_FORMULA, in order,
+    each run of white space read once: a center's opening and the space
+    after it where a display formula follows; and, in any other run that
+    one follows, from its first blank line to its end."""
+    found, opened = [], set()
+    for m in CENTER_OPENING.finditer(text):
+        if DISPLAY_OPENING.match(text, m.end()):
+            found.append((m.start(), m.end()))
+            opened.add(m.end())
+    for run in WHITE_RUN.finditer(text):
+        if run.end() not in opened and DISPLAY_OPENING.match(text, run.end()):
+            blank = BLANK_LINE.search(text, run.start(), run.end())
+            if blank:
+                found.append((blank.start(), run.end()))
+    return sorted(found)
 
 
 # The packages that load fancyvrb, whose lists a tagged copy has keep an

@@ -15017,9 +15017,12 @@ def check_stranger_runs_in_time():
     one line for a file's own text (findings), alttext.clean, an AsciiDoc
     author's address (convert.py's asciidoc_header), sourcecheck's language, latexsource's
     macro parameter, pptxtarget's relation signs, texremediate's paragraph
-    breaks, an image's title (mdremediate), and names' hyphens; and a Word
+    breaks, an image's title (mdremediate), and names' hyphens; a Word
     target's unlinked bookmarks, which docxtarget took out by reading the
-    document again for each. Run in a child with a time limit, since a
+    document again for each; and texremediate's \\leavevmode before a
+    formula that opens a paragraph in a center, which read a run of blank
+    lines from each of them, each center and comment again for each
+    formula, and the whole text again for each placed. Run in a child with a time limit, since a
     pattern that backtracks can't be stopped from within."""
     work = tempfile.mkdtemp(prefix="stranger-runs-")
     with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
@@ -15052,6 +15055,9 @@ def check_stranger_runs_in_time():
             names.safe_path("a" + "-" * n + "b.png") == "a" + "-" * n + "b.png",
             gone == 19999 and pruned.count("bookmarkStart") == 1 and pruned.count("bookmarkEnd") == 1,
             one == 1 and spaced == spaces + "x",
+            texremediate._opening_formulas("\\\\begin{center}" + "\\n\\n" * 100000 + "x\\\\end{center}")[1] == 0,
+            texremediate._opening_formulas("".join("%% note %d\\n\\\\begin{center}\\n\\n\\\\[ x \\\\]\\n"
+                                                   "\\\\end{center}\\n" % k for k in range(20000)))[1] == 20000,
         ]
         print(round(time.monotonic() - started, 1), said)
     ''')
@@ -15067,9 +15073,9 @@ def check_stranger_runs_in_time():
     shutil.rmtree(work, ignore_errors=True)
     took, _, rest = said.partition(" ")
     return [("runs of two hundred thousand spaces, stops, hyphens, \"<\", blank lines, and \"#\" in "
-             "a stranger's text, and twenty thousand bookmarks no link goes to, each read in time, "
-             "each giving what it gave",
-             lambda: said != "" and float(took) < 10 and rest == repr([True] * 12))]
+             "a stranger's text, twenty thousand bookmarks no link goes to, and twenty thousand "
+             "formulas opening a paragraph in a center, each read in time, each giving what it gave",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 14))]
 
 
 def check_word_places_in_time():
