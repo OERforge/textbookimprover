@@ -59,8 +59,9 @@ def opened_matches(pattern, text, closing, opening=OPENING):
     last closing's start. finditer tried each opening and read on to the
     text's end where none could close, so a stranger's run of "<a" with
     no ">" or no "</a>" after it cost the run's square. An opening whose
-    match fails fails for every opening after it that shares its ">": it
-    can find no more after it than they can."""
+    match fails fails for every opening after it that shares its ">" and
+    its name (a <td> and a <th> close apart): it can find no more after it
+    than they can."""
     closings = list(closing.finditer(text))
     if not closings:
         return []
@@ -72,14 +73,15 @@ def opened_matches(pattern, text, closing, opening=OPENING):
         if start < after:
             continue
         k = bisect.bisect_left(ends, start)
-        if k == len(ends) or ends[k] >= last or ends[k] in failed:
+        key = (ends[k], m.group(0).lower()) if k < len(ends) else None
+        if k == len(ends) or ends[k] >= last or key in failed:
             continue
         match = pattern.match(text, start, stop)
         if match:
             found.append(match)
             after = match.end()
         else:
-            failed.add(ends[k])
+            failed.add(key)
     return found
 
 

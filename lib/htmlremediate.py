@@ -50,6 +50,8 @@ ROW_TAG = re.compile(r"<table\b[^>]*>|</table\s*>|<tr\b[^>]*>|</tr\s*>", re.I)
 LINK = re.compile(r"<a\b([^>]*)>(.*?)</a\s*>", re.I | re.S)
 LINK_CLOSE = re.compile(r"</a\s*>", re.I)
 CELL = re.compile(r"<(td|th)\b([^>]*)>(.*?)</\1\s*>", re.I | re.S)
+CELL_OPENING = re.compile(r"<(?:td|th)\b", re.I)
+CELL_CLOSE = re.compile(r"</t[dh]\s*>", re.I)
 # A table's role, any, and a layout table's: presentation, or none, ARIA's
 # other name for it.
 ROLE = re.compile(r"""\srole\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+)""", re.I)
@@ -98,6 +100,14 @@ def _header_cell(match, scope):
     return headercells.empty_as_data(header)[0]
 
 
+def _first_cell(row):
+    """CELL.search(row), each cell's opening tried once at most for its
+    tag's end (htmlparse.opened_matches): the search read on to the row's
+    end from each <td> in a run with no </td>."""
+    cells = htmlparse.opened_matches(CELL, row, CELL_CLOSE, CELL_OPENING)
+    return cells[0] if cells else None
+
+
 def _row_cells(row, scope, first_only):
     count = 0
 
@@ -107,7 +117,7 @@ def _row_cells(row, scope, first_only):
         if first_only and count > 1:
             return m.group(0)
         return _header_cell(m, scope)
-    return CELL.sub(one, row)
+    return htmlparse.opened_sub(CELL, one, row, CELL_CLOSE, CELL_OPENING)
 
 
 def _with_role(table, layout):
@@ -143,7 +153,7 @@ def remediate_tables(page, resolved):
         start, end = spans[index]
         table = page[start:end]
         rows = _own_rows(table)
-        first = CELL.search(table[rows[0][0]:rows[0][1]]) if rows else None
+        first = _first_cell(table[rows[0][0]:rows[0][1]]) if rows else None
         if len(rows) != entry.get("rows") or (entry.get("first") and not (
                 first and _text(first.group(3)).startswith(entry["first"][:30]))):
             counts["skipped"] += 1
@@ -224,7 +234,7 @@ def remediate_captions(page, applied, resolved):
         start, end = spans[position]
         table = page[start:end]
         rows = _own_rows(table)
-        first = CELL.search(table[rows[0][0]:rows[0][1]]) if rows else None
+        first = _first_cell(table[rows[0][0]:rows[0][1]]) if rows else None
         opening = TABLE_TAG.match(table)
         if len(rows) != entry.get("rows") or not opening \
                 or re.match(r"\s*<caption\b", table[opening.end():], re.I) \

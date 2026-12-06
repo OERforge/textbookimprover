@@ -15080,7 +15080,8 @@ def check_stranger_runs_in_time():
 
 def check_stranger_links_in_time():
     """The patterns that read a stranger's HTML links (htmlremediate's,
-    cartridgesource's, and importpages' unwrap) tried each "<a" and read
+    cartridgesource's, and importpages' unwrap) and table cells
+    (htmlremediate.CELL) tried each opening and read
     on to the text's end where no "</a>" or ">" could close it; a link's
     words in a cartridge had their tags taken out from each "<" to the
     end, and alttext's Markdown links each "[" to the end: each a run's
@@ -15104,6 +15105,8 @@ def check_stranger_links_in_time():
             importpages.rewrite_markup('<a href="x">y</a>' + "<a " * n, lambda value, link: None, {"x"})
             == "y" + "<a " * n,
             alttext.credit("Photo by Ann Smith" + "[" * m + ".") is True,
+            htmlremediate._row_cells("<tr><td>a</td>" + "<td>x" * n + "</tr>", "col", False)
+            == '<tr><th scope="col">a</th>' + "<td>x" * n + "</tr>",
         ]
         print(round(time.monotonic() - started, 1), said)
     ''')
@@ -15115,10 +15118,10 @@ def check_stranger_links_in_time():
         said = ""
         print("  not done in 60 s")
     took, _, rest = said.partition(" ")
-    return [("forty thousand links with no end after one that has, a link's words of three hundred "
-             "thousand \"<\", and a run of three hundred thousand \"[\", each read in time, each "
-             "giving what it gave",
-             lambda: said != "" and float(took) < 10 and rest == repr([True] * 5))]
+    return [("forty thousand links and table cells with no end after one that has, a link's words of "
+             "three hundred thousand \"<\", and a run of three hundred thousand \"[\", each read in "
+             "time, each giving what it gave",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 6))]
 
 
 def check_latex_runs_in_time():
@@ -23097,7 +23100,7 @@ GROUPS = [
      check_word_places_in_time),
     ("a stranger's runs of space, stops, hyphens, and #, and a Word target's bookmarks, read in time",
      check_stranger_runs_in_time),
-    ("a stranger's links with no end, each opening tried once at most, read in time",
+    ("a stranger's links and table cells with no end, each opening tried once at most, read in time",
      check_stranger_links_in_time),
     ("a LaTeX source's minipages, \\includepdf, and code among comments, read in time",
      check_latex_runs_in_time),
