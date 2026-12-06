@@ -1146,7 +1146,8 @@ LOCAL_CODE = re.compile(
     r"(?![A-Za-z@])\*?")
 COMMENT = re.compile(r"(?<!\\)%[^\n]*")
 SPACES = re.compile(r"\s*")
-CONTROL_SEQUENCE = re.compile(r"\\(?:[A-Za-z@]+|.)")
+# A control word or symbol, a line's end a symbol's too (TeX's \^^M).
+CONTROL_SEQUENCE = re.compile(r"\\(?:[A-Za-z@]+|.)", re.S)
 
 
 def local_code_spans(text):
@@ -1180,6 +1181,9 @@ def local_code_spans(text):
                 end = closes[k] + 1
             elif ch == "\\" and arguments == 0:
                 name = CONTROL_SEQUENCE.match(text, at + space)
+                if not name:
+                    # A backslash that ends the text names nothing.
+                    break
                 end = at + space + len(name.group(0))
             elif ch == "#":
                 end = at + space + 2

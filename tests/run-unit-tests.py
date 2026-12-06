@@ -15453,6 +15453,42 @@ def check_captions_in_time():
              "in time", lambda: said != "" and float(took) < 10 and rest == repr([True] * 6))]
 
 
+def check_local_code_symbols():
+    """latexsource.local_code_spans read a control symbol after \\def
+    and its kin with a pattern whose . doesn't take a line's end, and
+    found none after a backslash that ends the text, so a \\def\\ at a
+    line's end, which defines TeX's \\^^M, or at a file's end, ended the
+    copy of a LaTeX book in a traceback. The line's end is a symbol's
+    name now, and a backslash that ends the text names nothing."""
+    import latexsource
+    work = tempfile.mkdtemp(prefix="local-code-")
+    try:
+        with open(os.path.join(work, "book.tex"), "w", encoding="utf-8") as fh:
+            fh.write("\\documentclass{book}\n\\def\\\n{x}\n\\input{more}\n"
+                     "\\begin{document}\ny\n\\end{document}\n")
+        with open(os.path.join(work, "more.tex"), "w", encoding="utf-8") as fh:
+            fh.write("\\newcommand{\\a}{b}\n\\def\\")
+        made = latexsource.prepare(work, os.path.join(work, "work"), "book.tex",
+                                   lambda *a, **k: None)
+        with open(made["master"], encoding="utf-8") as fh:
+            copied = "\\begin{document}\ny" in fh.read()
+    except Exception as error:
+        print(f"  {type(error).__name__}: {error}")
+        copied = False
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    plain = [("m.tex", "\\documentclass{book}\n\\begin{document}\nx\n\\end{document}\n")]
+    defined = [("m.tex", "\\documentclass{book}\n\\def\\\n{x}\n\\begin{document}\nx\n"
+                         "\\end{document}\n")]
+    return [("a \\def\\ at a line's end takes the line's end as its name, and its body",
+             lambda: latexsource.local_code_spans("\\def\\\n{x}y") == [(0, 9)]),
+            ("a \\def\\ at the text's end is read to its backslash",
+             lambda: latexsource.local_code_spans("x\\def\\") == [(1, 5)]),
+            ("a preamble with such a \\def gives the page layout it would without it",
+             lambda: latexsource.page_layout(defined) == latexsource.page_layout(plain)),
+            ("a book with both copied", lambda: copied)]
+
+
 def check_brace_index_answers():
     """latexsource.BraceIndex answers matching_brace and closing_bracket
     as they read the text: at every { and [ of random texts of braces,
@@ -23469,6 +23505,8 @@ GROUPS = [
      check_nested_definitions_in_time),
     ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
      check_captions_in_time),
+    ("a LaTeX \\def\\ at a line's end or a file's end, read as TeX reads it",
+     check_local_code_symbols),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",
      check_brace_index_answers),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
