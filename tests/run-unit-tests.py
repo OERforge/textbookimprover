@@ -254,11 +254,26 @@ def check_cartridge_data_pictures():
     ]
 
 
+def processor_time():
+    """Seconds of the processor's this process and the programs it has
+    waited for have taken, user and system: what a check of how long
+    something takes counts, since a busy machine (a run's suites side by
+    side, run-all.sh -j) stretches the clock's seconds but hardly these.
+    The clock's where Python can't count them (no resource module)."""
+    try:
+        import resource
+    except ImportError:
+        return time.monotonic()
+    own, programs = (resource.getrusage(resource.RUSAGE_SELF),
+                     resource.getrusage(resource.RUSAGE_CHILDREN))
+    return own.ru_utime + own.ru_stime + programs.ru_utime + programs.ru_stime
+
+
 def timed(work, seconds):
     """work()'s result where it took under seconds, else None (said)."""
-    started = time.monotonic()
+    started = processor_time()
     result = work()
-    took = time.monotonic() - started
+    took = processor_time() - started
     if took >= seconds:
         print(f"  took {took:.1f} s")
         return None
@@ -5123,9 +5138,9 @@ def check_compare_projects():
     halves_old = "".join(f"l{i}\n" for i in range(20000)).encode()
     halves_new = ("".join(f"l{i}\n" for i in range(0, 20000, 2))
                   + "".join(f"m{i}\n" for i in range(10000))).encode()
-    began = time.monotonic()
+    began = processor_time()
     halves = compareprojects._line_counts(halves_old, halves_new)
-    took = time.monotonic() - began
+    took = processor_time() - began
     work = scratch("compare-")
     outside = os.path.join(work, "outside")
     os.makedirs(outside)
@@ -5895,9 +5910,9 @@ def check_import_pages():
                "media/x&y.png": "econ/media/x&y.png", "media/a b.png": "econ/media/a b.png"}
     rewritten = ip.rewrite_markdown(md, changes, {"ch3-a.md"})
     unclosed = "<p>" + '<a href="ch3-a.md">x ' * 20000 + "</p>"
-    started = time.monotonic()
+    started = processor_time()
     ip.rewrite_html(unclosed, {}, {"ch3-a.md"})
-    seconds = time.monotonic() - started
+    seconds = processor_time() - started
     import io
     import zipfile
 
@@ -5980,11 +5995,11 @@ def check_import_pages():
     # A page of many links, to fragments of a page not imported and of one
     # imported, rewritten in time near its length.
     many = "".join(f"[g{i}](ch3-a.md#t{i}) [k{i}](ch2.html#k{i})\n\n" for i in range(16000))
-    started = time.monotonic()
+    started = processor_time()
     many_out = ip.rewrite_markdown(
         many, {f"ch2.html#k{i}": f"econ-ch2.html#k{i}" for i in range(16000)},
         {f"ch3-a.md#t{i}" for i in range(16000)})
-    many_seconds = time.monotonic() - started
+    many_seconds = processor_time() - started
     # A Word page of as many links to a page not imported, each its own
     # relationship, unwrapped in one pass over the page.
     many_rels = ("<Relationships>" + "".join(
@@ -5994,10 +6009,10 @@ def check_import_pages():
         f'<w:p><w:hyperlink r:id="rId{i}"><w:r><w:t>g{i}</w:t></w:r></w:hyperlink></w:p>'
         for i in range(16000)) + '<w:p><w:hyperlink r:id="rIdKept"><w:t>k</w:t>'
         "</w:hyperlink></w:p></w:body>")
-    started = time.monotonic()
+    started = processor_time()
     many_word, _ = ip.rewrite_docx(docx(many_rels, many_body),
                                    lambda v, link: ip.REMOVE if v.startswith("ch3-a.md") else None)
-    word_seconds = time.monotonic() - started
+    word_seconds = processor_time() - started
     with zipfile.ZipFile(io.BytesIO(many_word)) as z:
         many_word_body = z.read("word/document.xml").decode()
     # Pandoc in its own sandbox: a stand-in on the path that tries a file
@@ -14529,10 +14544,10 @@ def check_page_styles():
                "@media{" * 100000]
 
     def quickly():
-        started = time.monotonic()
+        started = processor_time()
         for text in hostile:
             pagestyles.display_rules(text)
-        return time.monotonic() - started < 10
+        return processor_time() - started < 10
 
     quoted = ('span[title="]"]{display:block} b[title=\'a]\']{display:block} '
               'i[title="x"], u[lang=en] > em[title=\'y\']{display:block}')
@@ -14672,10 +14687,10 @@ def check_pages_in_time():
     def one_by_one():
         content, parent_of = tree("lxml", "<p>" + "<script>x</script>t" * 20000 + "</p>")
         gone = [e for e in content.iter() if hp.local(e.tag) == "script"]
-        started = time.monotonic()
+        started = processor_time()
         for element in gone:
             hp.drop(element, parent_of)
-        took = time.monotonic() - started
+        took = processor_time() - started
         p = next(e for e in content.iter() if hp.local(e.tag) == "p")
         if took >= 5:
             print(f"  took {took:.1f} s")
@@ -14796,13 +14811,13 @@ def check_filters_in_time():
     with open(page, "w", encoding="utf-8") as fh:
         fh.write('<html><head><title>T</title></head><body><p>Words.</p><p><img src="a.png" '
                  'alt="A picture." width="' + "1" * 3000 + 'x!"></p></body></html>')
-    started = time.monotonic()
+    started = processor_time()
     try:
         done = subprocess.run(["pandoc", "-f", "html", "-L",
                                os.path.join(ROOT, "bin", "figures-and-tables.lua"),
                                page, "-t", "html"], capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=120)
-        took, out = time.monotonic() - started, done.stdout
+        took, out = processor_time() - started, done.stdout
     except subprocess.TimeoutExpired:
         took, out = 120, ""
 
@@ -14830,12 +14845,12 @@ def check_filters_in_time():
         with open(path, "wb" if binary else "w", **({} if binary else {"encoding": "utf-8"})) \
                 as fh:
             fh.write(text)
-        started = time.monotonic()
+        started = processor_time()
         try:
             done = subprocess.run(["pandoc"] + arguments + [path], capture_output=True,
                                   text=True, stdin=subprocess.DEVNULL, timeout=120,
                                   env=dict(os.environ, **(env or {})), preexec_fn=capped(data))
-            return time.monotonic() - started, done.stdout
+            return processor_time() - started, done.stdout
         except subprocess.TimeoutExpired:
             return 120, ""
     lua = lambda name: os.path.join(ROOT, "bin", name)
@@ -14946,11 +14961,11 @@ def check_latex_reading_in_time():
         import sys, time
         sys.path.insert(0, sys.argv[1])
         import latexsource
-        started, counts, found = time.monotonic(), {}, {}
+        started, counts, found = time.process_time(), {}, {}
         latexsource.keep_groups("A \\\\relax" + "%" * 60 + "x\\nB", counts)
         spaced = latexsource.word_spaces("A\\\\hspace{" + "1" * 200000 + "}B", counts)
         number = latexsource.keep_groups("A \\\\relax  %c\\n  12pt B", found)
-        print(round(time.monotonic() - started, 1), sorted(counts.items()), sorted(found.items()),
+        print(round(time.process_time() - started, 1), sorted(counts.items()), sorted(found.items()),
               spaced.startswith("A \\\\hspace{1"), repr(number))
     ''')
     try:
@@ -14984,14 +14999,14 @@ def check_markup_patterns_in_time():
         import sys, time
         sys.path.insert(0, sys.argv[1])
         import activecontent, docxremediate, headercells, pptxfonts, pptxtitle
-        started = time.monotonic()
+        started = time.process_time()
         cleaned = activecontent.clean_html('<p><a' + ' ' * 200000 + 'x onclick="y" href="#a">t</a></p>')[0]
         tags = list(docxremediate.TAG.finditer("<w:" * 100000))
         values = list(docxremediate.TAG.finditer('<a b="' * 100000))
         header = headercells.HEADER_ONLY.sub("", " " * 200000 + 'class="x" scope="col"')
         fonts = [m.groups() for m in pptxfonts.ATTR.finditer("a" * 200000 + ' b="1"')]
         titles = [m.groups() for m in pptxtitle.ATTR.finditer("a" * 200000 + ' b="1"')]
-        print(round(time.monotonic() - started, 1), "onclick" not in cleaned and 'href="#a"' in cleaned,
+        print(round(time.process_time() - started, 1), "onclick" not in cleaned and 'href="#a"' in cleaned,
               len(tags), len(values), header == " " * 200000 + 'class="x"', fonts, titles)
     ''')
     try:
@@ -15038,7 +15053,7 @@ def check_stranger_runs_in_time():
         n, spaces = 200000, " " * 200000
         marks = "".join('<w:p><w:bookmarkStart w:id="%d" w:name="h%d"/><w:t>x</w:t>'
                         '<w:bookmarkEnd w:id="%d"/></w:p>' % (k, k, k) for k in range(20000))
-        started = time.monotonic()
+        started = time.process_time()
         pruned, gone = docxtarget.prune_bookmarks(marks, {"h7"})
         spaced, one = docxtarget.prune_bookmarks('<w:bookmarkStart w:id="1" w:name="a"/>' + spaces + "x", set())
         said = [
@@ -15059,7 +15074,7 @@ def check_stranger_runs_in_time():
             texremediate._opening_formulas("".join("%% note %d\\n\\\\begin{center}\\n\\n\\\\[ x \\\\]\\n"
                                                    "\\\\end{center}\\n" % k for k in range(20000)))[1] == 20000,
         ]
-        print(round(time.monotonic() - started, 1), said)
+        print(round(time.process_time() - started, 1), said)
     ''')
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib"),
@@ -15095,7 +15110,7 @@ def check_stranger_links_in_time():
         sys.path.insert(0, sys.argv[1])
         import alttext, cartridgesource, htmlremediate, importpages
         n, m = 40000, 300000
-        started = time.monotonic()
+        started = time.process_time()
         said = [
             htmlremediate.remediate_links('<a href="http://x.org">http://x.org</a>' + "<a>x" * n,
                                           {"http://x.org": ("", "T")})
@@ -15114,7 +15129,7 @@ def check_stranger_links_in_time():
                                        lambda value, link: None, {"x"})
             == "<a" + " href=x" * n + ">" + "w" * m + "y",
         ]
-        print(round(time.monotonic() - started, 1), said)
+        print(round(time.process_time() - started, 1), said)
     ''')
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
@@ -15159,7 +15174,7 @@ def check_latex_runs_in_time():
         opened = minipage + "\\\\begin{" * (4 * n) + "\\\\end{minipage}"
         broken = minipage + "a\\\\\\\\\\n" * (10 * n) + "\\\\end{minipage}"
         included = "".join("%% c\\n\\\\includepdf{a%d.pdf}\\n" % k for k in range(n))
-        started = time.monotonic()
+        started = time.process_time()
         first, second, third = {}, {}, {}
         said = [
             latexsource.minipage_breaks(commented, first) == commented.replace("\\\\\\\\", "\\\\newline ")
@@ -15171,7 +15186,7 @@ def check_latex_runs_in_time():
             latexsource.binder(sys.argv[2], "spaced.tex") == ["a" + " " * 400000 + "b.pdf"],
             len(latexsource.code_matches(latexsource.INCLUDEPDF, included)) == n,
         ]
-        print(round(time.monotonic() - started, 1), said)
+        print(round(time.process_time() - started, 1), said)
     ''')
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib"), work],
@@ -15220,10 +15235,10 @@ def check_latex_spans_in_time():
             with open(os.path.join(base, "book.tex"), "w", encoding="utf-8") as fh:
                 fh.write("\\documentclass{book}\n\\begin{document}\n" + ("" if last else comments)
                          + unit * r + (comments if last else "") + "\\end{document}\n")
-            started = time.monotonic()
+            started = time.process_time()
             made = latexsource.prepare(base, os.path.join(base, "work"), "book.tex",
                                        lambda *a, **k: None)
-            took = time.monotonic() - started
+            took = time.process_time() - started
             with open(made["master"], encoding="utf-8") as fh:
                 return fh.read(), made["counts"], took
         one, _, _ = copied("one", 1, 1)
@@ -15363,11 +15378,11 @@ def check_word_places_in_time():
         xml = '<w:body><w:p><w:r><w:t xml:space="preserve">%s</w:t></w:r></w:p></w:body>' % (
             "x = 1, " * n + "end")
         text = d._normalize(d._units(xml[8:-9])[1])[0]
-        started = time.monotonic()
+        started = time.process_time()
         _, made, _ = d.remediate_text_math(xml, [(1, text, "x = 1", k, "x") for k in range(1, n + 1)],
                                            {"x": "<m:oMath/>"})
         _, signs, _ = d.remediate_text_minus(xml, [(1, text, k, ",", ";") for k in range(1, n + 1)])
-        print(round(time.monotonic() - started, 1), made["text_equations"], signs["text_minus"])
+        print(round(time.process_time() - started, 1), made["text_equations"], signs["text_minus"])
     ''')
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib"),
@@ -15458,7 +15473,7 @@ end
     source = os.path.join(ROOT, "bin", "html-source.lua")
 
     def read(page):
-        started = time.monotonic()
+        started = processor_time()
         try:
             done = subprocess.run(["pandoc", "-f", "html", "-L", source, page, "-t", "json"],
                                   capture_output=True, text=True, stdin=subprocess.DEVNULL,
@@ -15466,7 +15481,7 @@ end
         except subprocess.TimeoutExpired:
             print(f"  {os.path.basename(page)}: nothing in two minutes")
             return None
-        took = time.monotonic() - started
+        took = processor_time() - started
         if took >= 10 or done.returncode:
             print(f"  {os.path.basename(page)}: {took:.1f} s, {done.stderr.strip()[-300:]}")
             return None
