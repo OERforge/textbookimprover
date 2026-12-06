@@ -1154,8 +1154,14 @@ class Reader:
             blocks += self.notes(slide)
             self.record.counts["slides"] += 1
         self.slide = self.part = None
-        if title_slide is None and deck.core_title:
-            meta["title-meta"] = {"t": "MetaString", "c": deck.core_title}
+        # A deck with no title slide is titled in its outputs' metadata
+        # (a page's <title>, a PDF's and a PowerPoint file's properties) by
+        # its properties' title, else by its first slide's, as its copy's
+        # properties are (pptxremediate.first_title).
+        named = None if title_slide is not None else (
+            deck.core_title or pptxremediate.first_title(deck, self.name, self.titles))
+        if named:
+            meta["title-meta"] = {"t": "MetaString", "c": named}
         if deck.language:
             meta["lang"] = {"t": "MetaString", "c": deck.language}
         resolved = self.resolve_links({"blocks": blocks, "meta": dict(meta)})

@@ -1088,6 +1088,16 @@ def set_master_language(xml, language, replace=False):
                         lambda region: _lang_on_defaults(region, language, replace))
 
 
+def first_title(parsed, deck, titles):
+    """The title a deck with none in its properties is given there: its
+    first slide's, the slide-titles sidecar's where that slide has none of
+    its own; None where neither gives one. The copy writes it into the
+    file's properties, and a conversion takes it for the deck's title in
+    its outputs' metadata, so the two say the same (pptxsource.Reader)."""
+    first = parsed.slides[0] if parsed.slides else None
+    return (first and (first.title or titles.get(slide_key(deck, first)))) or None
+
+
 def set_core_title(xml, title):
     """core.xml with a title when it has none."""
     if re.search(r"<dc:title>\s*[^\s<]", xml):
@@ -1230,8 +1240,7 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
     deck = deck or deck_name(source)
     parsed = pptxparse.read(source)
     if core_title is True:
-        first = parsed.slides[0] if parsed.slides else None
-        core_title = first and (first.title or titles.get(slide_key(deck, first)))
+        core_title = first_title(parsed, deck, titles)
     counts = {"described": 0, "decorative": 0, "header_rows": 0, "header_columns": 0,
               "titles": 0, "titles_in_place": 0, "language": 0, "core_title": 0, "repaired": 0,
               "skipped": 0, "orders": 0, "orders_refused": 0, "retitled": 0, "titles_kept": 0,

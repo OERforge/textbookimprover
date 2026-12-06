@@ -5326,6 +5326,59 @@ def case_saved_title(work):
         None, None, ["Just a Slide", "Next"], False), title_slide(empty)
 
 
+def case_untitled_deck_title(work):
+    """A deck with no title slide and no title in its properties is titled
+    in its outputs' metadata as its copy's properties are: by its first
+    slide's title, the slide-titles sidecar's where the slide has none of
+    its own. Its properties' title, where it has one, comes first."""
+    import pptxparse
+    import pptxremediate
+    import pptxsource
+    heading = '<a:p><a:r><a:rPr lang="en-US"/><a:t>Week One Overview</a:t></a:r></a:p>'
+    slides = [{"shapes": [shape(2, "TextBox 1", [heading], box=TITLE_BOX),
+                          content(3, ["What we cover"])]},
+              {"shapes": [title(2, "Next", box=TITLE_BOX), content(3, ["Text"])]}]
+    path = os.path.join(work, "untitled.pptx")
+    deck(path, slides, core_title=None)
+    key = pptxremediate.slide_key("untitled", pptxparse.read(path).slides[0])
+    decided = {key: "Week One Overview"}
+
+    def meta_title(where, titles=None):
+        doc, _record = pptxsource.read(where, work, work, titles=titles)
+        found = doc["meta"].get("title-meta")
+        return found and found["c"]
+    yield "a deck with no title slide and none in its properties is titled by its first " \
+        "slide's title, the sidecar's", meta_title(path, decided) == "Week One Overview", \
+        meta_title(path, decided)
+    yield "and by nothing where the sidecar gives the slide none", \
+        meta_title(path) is None, meta_title(path)
+    named = os.path.join(work, "named.pptx")
+    deck(named, slides, core_title="From the Properties")
+    yield "its properties' title comes first, as the copy keeps it", \
+        meta_title(named, {key.replace("untitled", "named"): "Week One Overview"}) \
+        == "From the Properties", meta_title(named)
+    if not pandoc_ok():
+        return
+    folder = project(place(work, "project"))
+    deck(place(folder, "untitled.pptx"), slides, core_title=None)
+    with open(place(folder, "slide-titles.csv"), "w", encoding="utf-8") as fh:
+        fh.write("Slide,Title\n%s,Week One Overview\n" % key)
+    with open(place(folder, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  copy:\n    format: source\n  pages:\n    format: html\n")
+    result = convert(folder, "--quick")
+    page = open(place(folder, "pages", "untitled.html"), encoding="utf-8").read() \
+        if os.path.isfile(place(folder, "pages", "untitled.html")) else ""
+    with zipfile.ZipFile(place(folder, "copy", "untitled.pptx")) as z:
+        core = z.read("docProps/core.xml").decode("utf-8")
+    checks = {row[1] for row in rows_of(place(folder, "output-check.csv"))}
+    yield "the page's <title> is the first slide's title, the copy's properties' title too, and " \
+        "the page isn't named by its file", \
+        result.returncode == 0 and "<title>Week One Overview</title>" in page \
+        and "<dc:title>Week One Overview</dc:title>" in core \
+        and "title-is-file-name" not in checks, (re.findall(r"<title>.*?</title>", page),
+                                                 sorted(checks), result.stderr[-400:])
+
+
 def case_other_formats(work):
     """Decks in other formats, an ODP or a PowerPoint 97-2003 deck, saved as
     PowerPoint into the part's work folder through LibreOffice before a
@@ -6429,6 +6482,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a deck rebuilt on a template", case_rebuild),
          ("the round trip", case_round_trip),
          ("the title slide as LibreOffice saves one", case_saved_title),
+         ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),
          ("decks in other formats", case_other_formats),
          ("a deck in ODP, saved by LibreOffice", case_other_formats_libreoffice),
          ("a table's blank rows at the top", case_blank_rows),

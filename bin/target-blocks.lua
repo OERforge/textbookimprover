@@ -872,7 +872,14 @@ end
 
 local function drop_title_block(meta)
   link_color(meta)
-  if meta.title == nil and meta.pagetitle == nil and own_name() ~= '' then
+  -- A page with no title is named in <title> by title-meta, the title for
+  -- its metadata, where it has one (a deck with no title slide, from its
+  -- properties or its first slide's title: pptxsource.py), else by its
+  -- file's name, which Pandoc would give it anyway, saying so.
+  local named = meta['title-meta'] and pandoc.utils.stringify(meta['title-meta']) or ''
+  if meta.title == nil and meta.pagetitle == nil and named:match('%S') then
+    meta.pagetitle = pandoc.MetaString(named)
+  elseif meta.title == nil and meta.pagetitle == nil and own_name() ~= '' then
     meta.pagetitle = pandoc.MetaString(own_name())
     if TITLE_BLOCK then return meta end
   end
