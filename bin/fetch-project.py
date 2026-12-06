@@ -34,7 +34,9 @@ no private address, limits, in a sandbox; --insecure-urls and
 --no-sandbox as unpack-project.py takes them. A repository is fetched
 with git, which has to be installed. Before anything is fetched, it
 makes the checks a run makes before it writes (projectpaths.by_hand's
-links among them), since it's run before a run.
+links among them), since it's run before a run; a project of settings
+alone has its parts' folders made, as its first run would make them,
+and output/ is marked as a run's and held while the fetch goes.
 
 Exits 0 when every file is there, 1 when a fetch failed, a proposal was
 written, or a link stands where the project keeps a folder of its own,
@@ -72,6 +74,7 @@ import oerconfig  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
 import tiversion  # noqa: E402
+import unpacking  # noqa: E402
 import yaml  # noqa: E402
 
 PROPOSAL = "project-fetched.yaml"
@@ -412,6 +415,10 @@ def main():
         return 0
     options = dict(store=store, sandboxed=not args.no_sandbox, insecure=args.insecure_urls)
     try:
+        # A project of settings and a from alone is laid out as its first
+        # run lays it out, so that what's fetched goes into an output/
+        # marked as a run's, and no run writes it meanwhile.
+        unpacking.part_folders(top)
         if isinstance(projectpaths.of(top), projectpaths.Tree):
             projectpaths.claim_output(top, "Nothing was fetched.")
             projectpaths.lock(top, "Nothing was fetched.")

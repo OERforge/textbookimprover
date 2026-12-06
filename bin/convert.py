@@ -2073,26 +2073,9 @@ def unpacked_elsewhere(base):
 
 def part_folders(base):
     """Make the folder of each part project.yaml names with a from, in a
-    project that has none yet: a project of settings and an upstream file
-    alone is laid out by its first run, which unpacks into them. Nothing
-    where the folder holds a book's sources itself."""
-    import yaml
+    project that has none yet (unpacking.part_folders)."""
     import unpacking
-    if os.path.lexists(P(base).top("src")):
-        return
-    try:
-        with open(P(base).project_file(), encoding="utf-8") as fh:
-            parts = (oerconfig.safe_load(fh) or {})["project"]["parts"]
-        named = [str(name) for name, value in parts.items()
-                 if isinstance(value, dict) and value.get("from")
-                 and projectpaths.PART_NAME.match(str(name))]
-    except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError):
-        return
-    if not named or any(n.lower().endswith(unpacking.FLAT_SOURCES)
-                        for n in os.listdir(P(base).top()) if os.path.isfile(P(base).top(n))):
-        return
-    for name in named:
-        os.makedirs(P(base).top("src", name))
+    unpacking.part_folders(P(base).top())
     projectpaths.forget(base)
 
 

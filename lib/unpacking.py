@@ -67,6 +67,37 @@ def hashes(folder):
     return found
 
 
+def part_folders(folder):
+    """Make the folder of each part project.yaml names with a from, in a
+    project that has no src/ yet: a project of settings and an upstream
+    file or a repository's address alone is laid out by the first run,
+    or the first fetch, so that it's a project whose output/ is the
+    run's own (projectpaths.claim_output) and which one run at a time
+    writes (projectpaths.lock). Nothing where the folder holds a book's
+    sources itself, as a book kept in one folder does. Returns the
+    parts' names, none where nothing was made."""
+    import oerconfig
+    import yaml
+    project = projectpaths.of(folder)
+    if os.path.lexists(project.top("src")):
+        return []
+    try:
+        with open(project.project_file(), encoding="utf-8") as fh:
+            parts = (oerconfig.safe_load(fh) or {})["project"]["parts"]
+        named = [str(name) for name, value in parts.items()
+                 if isinstance(value, dict) and value.get("from")
+                 and projectpaths.PART_NAME.match(str(name))]
+    except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError):
+        return []
+    if not named or any(n.lower().endswith(FLAT_SOURCES)
+                        for n in os.listdir(project.top()) if os.path.isfile(project.top(n))):
+        return []
+    for name in named:
+        os.makedirs(project.top("src", name))
+    projectpaths.forget(folder)
+    return named
+
+
 def write_record(out, part, unpacker, options, source, folder=None):
     """Record what a part's upstream file was unpacked to: each file of
     the part's sources (or of folder, a fresh unpacking elsewhere) and
@@ -244,6 +275,9 @@ class Placed:
         self.out, self.part, self.from_run = out, part, from_run
         self.unpacker, self.options = unpacker, list(options)
         self.kept, self.copy, self.source, self.unrecorded = [], None, None, None
+        # What the record names as read, where it isn't the part's from:
+        # a folder in output/, such as a repository a fetch wrote there.
+        self.read_from = None
         if not part or not projectpaths.PART_NAME.match(part):
             sys.exit(f"--part {part}: a part's name is a lowercase letter, then lowercase "
                      "letters, digits, - and _ (book, for a book).")
@@ -312,6 +346,7 @@ class Placed:
                 self.unrecorded = (f"{upstream} is in the project's output/, which a "
                                    "part's from can't name, so the part's from isn't "
                                    "written.")
+                self.read_from = inside
                 return
             self.source = inside
             return
@@ -403,7 +438,8 @@ class Placed:
     def finish(self):
         """Copy the upstream file in, record what was unpacked, and say
         what was left as it was."""
-        write_record(self.out, self.part, self.unpacker, self.options, self.source)
+        write_record(self.out, self.part, self.unpacker, self.options,
+                     self.source or self.read_from)
         if self.copy and os.path.isdir(self.copy[0]):
             files, left = copy_folder(*self.copy)
             print(f"{os.path.basename(self.copy[1])}/ copied to "

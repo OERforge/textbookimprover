@@ -970,7 +970,10 @@ def case_from_address(work):
     """A part whose from names a repository's address and commit: a run
     never fetches it, and stops naming fetch-project.py, which fetches
     the commit from the suite's server by git into the run's own
-    folder; the run unpacks it from there. A commit that isn't a full
+    folder; the run unpacks it from there, its record naming that
+    folder. Fetched before any run, a project of its settings alone is
+    laid out and its output/ marked; a fetch while another run holds the
+    project stops. A commit that isn't a full
     hash, and one that holds a link, a submodule, or Git LFS's pointer,
     are refused."""
     sys.path.insert(0, HERE)
@@ -1027,6 +1030,7 @@ def case_from_address(work):
     proj = project("proj", "site", commit)
     unfetched = convert(proj)
     unfetched_src = listing(os.path.join(proj, "src"))
+    unfetched_marked = os.path.isfile(os.path.join(proj, "output", ".textbookimprover"))
     listed = fetch(proj, "--list")
     listed_left = os.path.exists(os.path.join(proj, "output", "work", "fetched"))
     from_cli = subprocess.run(["python3", os.path.join(BIN, "fetch-project.py"), "-d", proj,
@@ -1054,6 +1058,30 @@ def case_from_address(work):
     moved_on = fetch(proj)
     later_files = listing(fetched_folder)
     later_record = read(proj, "output", "work", "fetched", "book.yaml")
+    # A project of its settings alone, fetched before any run: the fetch
+    # lays it out as a run would and marks output/, so the first run
+    # takes what was fetched.
+    first = project("first", "site", commit)
+    first_fetched = fetch(first)
+    first_marked = os.path.isfile(os.path.join(first, "output", ".textbookimprover"))
+    first_laid = os.path.isdir(os.path.join(first, "src", "book"))
+    first_built = convert(first)
+    first_record = read(first, "output", "work", "unpacked", "book.txt") \
+        if os.path.isfile(os.path.join(first, "output", "work", "unpacked", "book.txt")) else ""
+    # One whose output/work/lock another run holds: the fetch stops, and
+    # fetches nothing.
+    held = project("held", "site", commit)
+    os.makedirs(os.path.join(held, "output", "work"))
+    with open(os.path.join(held, "output", ".textbookimprover"), "w") as fh:
+        fh.write("Made by a run.\n")
+    import fcntl
+    holder = open(os.path.join(held, "output", "work", "lock"), "a+")
+    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        held_out = fetch(held)
+    finally:
+        holder.close()
+    held_fetched = os.path.exists(os.path.join(held, "output", "work", "fetched", "book"))
     short = convert(project("short", "site", commit[:12]))
     missing = fetch(project("missing", "site", "0" * 40))
     # git follows no redirect: one to the same server's repository refused.
@@ -1082,9 +1110,10 @@ def case_from_address(work):
     led_asked = len(server.asked)
     server.stop()
     return [
-        ("a run doesn't fetch: it stops, naming fetch-project.py, and unpacks nothing",
+        ("a run doesn't fetch: it stops, naming fetch-project.py, and unpacks nothing, "
+         "the project laid out and its output/ marked as a run's",
          lambda: unfetched[0] != 0 and "fetch-project.py" in unfetched[1]
-         and not unfetched_src or fail(unfetched[1])),
+         and not unfetched_src and unfetched_marked or fail(unfetched[1])),
         ("--list says the commit is fetched by git, and from where, and fetches nothing",
          lambda: listed[0] == 0 and commit[:12] in listed[1] and "by git" in listed[1]
          and "sees this computer's address" in listed[1] and not listed_left
@@ -1105,7 +1134,20 @@ def case_from_address(work):
          and os.path.exists(os.path.join(proj, "src", "book", "sec-page.md"))
          and os.path.exists(os.path.join(proj, "output", "html", "sec-page.html"))
          and "# unpacker: jekyll" in read(proj, "output", "work", "unpacked", "book.txt")
+         and "# from: output/work/fetched/book\n" in read(proj, "output", "work", "unpacked",
+                                                         "book.txt")
          or fail(built[1])),
+        ("fetched before any run, a project of its settings alone is laid out, its output/ "
+         "marked as a run's, and the first run unpacks what was fetched",
+         lambda: first_fetched[0] == 0 and first_marked and first_laid
+         and first_built[0] == 0
+         and os.path.exists(os.path.join(first, "output", "html", "sec-page.html"))
+         and "# from: output/work/fetched/book\n" in first_record
+         or fail(first_fetched[1] + first_built[1])),
+        ("a fetch while another run holds the project stops, and fetches nothing",
+         lambda: held_out[0] == 1 and "Another run is going" in held_out[1]
+         and "Nothing was fetched" in held_out[1] and not held_fetched
+         or fail(held_out[1])),
         ("a later commit named in its place is fetched in place of the first, and the "
          "record says so",
          lambda: moved_on[0] == 0 and "later.md" in later_files
