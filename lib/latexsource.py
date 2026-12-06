@@ -225,16 +225,96 @@ def skip_spans(text, inline_code=True):
             i = end
             continue
         i += 1
-    return spans
+    return Spans(spans)
 
 
-def in_spans(pos, spans):
+def _scan(pos, spans):
+    """in_spans by reading spans from the start."""
     for start, end in spans:
         if start <= pos < end:
             return True
         if start > pos:
             return False
     return False
+
+
+def _ordered(spans):
+    """(starts, reach) for spans in order of their starts, reach[k] the
+    furthest end among the first k + 1; or None where they aren't."""
+    starts = [start for start, _ in spans]
+    if starts != sorted(starts):
+        return None
+    reach, most = [], None
+    for _, end in spans:
+        most = end if most is None else max(most, end)
+        reach.append(most)
+    return starts, reach
+
+
+def _held(order, pos):
+    starts, reach = order
+    k = bisect.bisect_right(starts, pos)
+    return k > 0 and reach[k - 1] > pos
+
+
+class Spans(list):
+    """A list of (start, end) spans, as skip_spans and its kin give them,
+    that answers in_spans by bisection over its starts and the furthest end
+    so far where they're in order: worked out on the first question and
+    again after any change through a list method, so a caller that tests
+    many places, or calls a function that does for each of many items,
+    reads the list once rather than from its start for each place. Where
+    they aren't in order it reads them as in_spans always has. A slice, a
+    sum, or a sorted copy is a plain list."""
+
+    __slots__ = ("_order",)
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._order = None
+
+    def holds(self, pos):
+        """Whether in_spans(pos, self)."""
+        if self._order is None:
+            self._order = _ordered(self) or False
+        return _held(self._order, pos) if self._order else _scan(pos, self)
+
+    def test(self):
+        """A test of a place against the spans as they are now, kept as they
+        are whatever the list does after."""
+        if self._order is None:
+            self._order = _ordered(self) or False
+        order = self._order
+        if order:
+            return lambda pos: _held(order, pos)
+        items = list(self)
+        return lambda pos: _scan(pos, items)
+
+
+def _forgetting(name):
+    method = getattr(list, name)
+
+    def changed(self, *args, **keywords):
+        result = method(self, *args, **keywords)
+        self._order = None
+        return self if name in ("__iadd__", "__imul__") else result
+    changed.__name__ = name
+    changed.__doc__ = method.__doc__
+    return changed
+
+
+for _name in ("append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse",
+              "__setitem__", "__delitem__", "__iadd__", "__imul__"):
+    setattr(Spans, _name, _forgetting(_name))
+del _name
+
+
+def in_spans(pos, spans):
+    """Whether pos is in one of spans, read in order: the first span that
+    holds it, or one that starts past it, answers."""
+    if isinstance(spans, Spans):
+        return spans.holds(pos)
+    return _scan(pos, spans)
 
 
 def in_sorted_spans(pos, spans, starts):
@@ -249,19 +329,13 @@ def within(spans):
     does, which reads the list from its start for each place: by bisection
     over the starts and the furthest end so far where the spans are in
     order of their starts, as skip_spans gives them, and by in_spans
-    itself where they aren't."""
-    starts = [start for start, _ in spans]
-    if any(a > b for a, b in zip(starts, starts[1:])):
-        return lambda pos: in_spans(pos, spans)
-    reach, most = [], None
-    for _, end in spans:
-        most = end if most is None else max(most, end)
-        reach.append(most)
-
-    def held(pos):
-        k = bisect.bisect_right(starts, pos)
-        return k > 0 and reach[k - 1] > pos
-    return held
+    itself where they aren't; a Spans list's own, worked out once."""
+    if isinstance(spans, Spans):
+        return spans.test()
+    order = _ordered(spans)
+    if order is None:
+        return lambda pos: _scan(pos, spans)
+    return lambda pos: _held(order, pos)
 
 
 def code_matches(pattern, text, spans=None):
@@ -282,7 +356,7 @@ def math_spans(text, spans=None, pattern=None):
         last = end
     pieces.append(text[last:])
     pattern = MATH_SPANS if pattern is None else pattern
-    return [(m.start(), m.end()) for m in pattern.finditer("".join(pieces))]
+    return Spans((m.start(), m.end()) for m in pattern.finditer("".join(pieces)))
 
 
 def escaped(text, pos):
@@ -691,8 +765,8 @@ def reached(base, master):
         # master, defined in a file the master \include-s later.
         macros = include_macros([(name, texts[name]) for name in files])
         for name in files:
-            skip = sorted(skip_spans(texts[name])
-                          + [(d[0], d[1]) for d in definitions_in(texts[name], ())])
+            skip = Spans(sorted(skip_spans(texts[name])
+                                + [(d[0], d[1]) for d in definitions_in(texts[name], ())]))
             for _, _, targets in include_calls(texts[name], macros, skip):
                 for target in targets:
                     add(target, queue)
@@ -1564,7 +1638,7 @@ def floatrow_boxes(text, counter):
         stop = environment_end(text, "subfloatrow", m.start())
         if stop > 0 and not in_spans(m.start(), spans):
             inner.append((m.start(), stop))
-    skip = sorted(spans + inner)
+    skip = Spans(sorted(spans + inner))
     edits = []
     for m in FLOATROW_BOX.finditer(text):
         if in_spans(m.start(), skip) or escaped(text, m.start()):
@@ -1729,9 +1803,13 @@ def split_floats(text, counter):
             parts.append((p.start(), _arguments_span(text, p.end())))
         for p in SUBCAPTIONBOX.finditer(text, m.end(), close.start()):
             parts.append((p.start(), _arguments_span(text, p.end())))
-        skip = sorted(spans + parts)
+        # The float's parts beside the text's own spans, rather than both
+        # sorted again for each float: in_spans of a sorted list asks only
+        # whether one of its spans holds the place.
+        inside = Spans(sorted(parts))
         captions = [c for c in CAPTION_COMMAND.finditer(text, m.end(), close.start())
-                    if not in_spans(c.start(), skip) and not escaped(text, c.start())]
+                    if not in_spans(c.start(), spans) and not in_spans(c.start(), inside)
+                    and not escaped(text, c.start())]
 
         def caption_end(c):
             stop = _arguments_span(text, c.end())
@@ -1936,7 +2014,7 @@ def table_floats(text, counter):
             continue
         body = text[m.end():end]
         body_spans = skip_spans(body)
-        body_spans = sorted(body_spans + math_spans(body, body_spans))
+        body_spans = Spans(sorted(body_spans + math_spans(body, body_spans)))
         if not re.search(r"\\caption(?![A-Za-z@])", body):
             continue
         tables = top_tables(body, body_spans)
@@ -2142,7 +2220,7 @@ REFERENCE_COMMAND = re.compile(r"\\(autoref|cref|Cref|crefrange|Crefrange|labelc
 def reference_commands(text, counter):
     # One in a formula is the counting's math_refs's, which texmath reads.
     spans = skip_spans(text)
-    spans = sorted(spans + math_spans(text, spans))
+    spans = Spans(sorted(spans + math_spans(text, spans)))
     edits = []
     for m in REFERENCE_COMMAND.finditer(text):
         if in_spans(m.start(), spans) or escaped(text, m.start()):
@@ -2305,7 +2383,7 @@ def group_commands(text, counter, math_macros=()):
     # One the walk stepped over follows a backslash (\\begingroup is a
     # line break and a word); one in a formula is texmath's, which doesn't
     # read \/.
-    math = sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros))
+    math = Spans(sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros)))
     found = [m for m in found if m.start() in group_at and not in_spans(m.start(), math)]
     pairs, stack = [], []
     for m in found:
@@ -2395,7 +2473,7 @@ def word_spaces(text, counter, math_macros=()):
     the words apart; not in a formula, nor in the definition of a macro a
     formula uses (math_macros' names), which is left as the book wrote it."""
     spans = skip_spans(text)
-    math = sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros))
+    math = Spans(sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros)))
     edits = []
     for m in WORD_SPACING.finditer(text):
         if in_spans(m.start(), spans) or in_spans(m.start(), math) or escaped(text, m.start()) \
@@ -2440,7 +2518,7 @@ def unwrap_boxes(text, counter, math_macros=()):
     innermost first, so a box in a box is read too."""
     while True:
         spans = skip_spans(text)
-        math = sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros))
+        math = Spans(sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros)))
         found = None
         for m in BOX.finditer(text):
             if in_spans(m.start(), spans) or in_spans(m.start(), math) \
@@ -2528,7 +2606,7 @@ def keep_groups(text, counter, math_macros=()):
     the definition of a macro in math_macros, which texmath reads in a
     formula, and it doesn't read \\/."""
     spans = skip_spans(text)
-    math = sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros))
+    math = Spans(sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros)))
     inserts = []
     for m in RAW_COMMAND.finditer(text):
         if in_spans(m.start(), spans) or in_spans(m.start(), math) \
@@ -2607,7 +2685,7 @@ def language_marks(text, counter):
         close = matching_brace(text, second.end() - 1) if second else -1
         if close < 0:
             # Not as the target writes it: left for the reader.
-            spans = sorted(spans + [(m.start(), m.end())])
+            spans = Spans(sorted(spans + [(m.start(), m.end())]))
             continue
         text = text[:m.start()] + text[second.end():close - 1] + text[close:]
         counter["language_spans"] = counter.get("language_spans", 0) + 1
@@ -2941,7 +3019,7 @@ def opens_formula(code, formulas):
     a $, \\(, or \\[, or a formula's environment begun (INLINE_ENVIRONMENTS,
     or the book's, formulas), that code doesn't close itself."""
     spans = skip_spans(code)
-    closed = sorted(math_spans(code, spans) + math_spans(code, spans, INLINE_SPANS))
+    closed = Spans(sorted(math_spans(code, spans) + math_spans(code, spans, INLINE_SPANS)))
     for m in code_matches(FORMULA_OPENING, code, spans):
         if escaped(code, m.start()) or in_spans(m.start(), closed):
             continue
@@ -3399,8 +3477,9 @@ def holds_parameter(words):
         close = code_brace(words, m.end() - 1) if not in_spans(m.start(), skipped) else -1
         if close > 0:
             addresses.append((m.end() - 1, close))
+    addresses = Spans(sorted(addresses))
     return any(m.group(1) and not in_spans(m.start(), skipped)
-               and not any(s <= m.start() < e for s, e in addresses)
+               and not in_spans(m.start(), addresses)
                for m in PARAMETER.finditer(words))
 
 
@@ -3434,10 +3513,11 @@ def block_content(words, formula_names=(), environments=(), macros=()):
     if blocks is None:
         return None
     notes = note_spans(words, skipped)
+    held = Spans(sorted(blocks))
 
     def outside(pos):
         return (not in_spans(pos, formulas) and not in_spans(pos, notes)
-                and not any(s <= pos < e for s, e in blocks))
+                and not in_spans(pos, held))
     return any(outside(m.start()) for m in BLOCK_COMMAND.finditer(words)
                if not in_spans(m.start(), skipped)) or any(
         outside(start) for start, _ in skipped if words.startswith("\\begin", start)) or (
@@ -3563,9 +3643,9 @@ def language_environments(text, counter, tags=None, environments=(), macros=(), 
         nested = outermost_environments(body, skipped)
         if nested is None:
             return text[start:opened] + body + text[closing:end]
-        cuts = []
+        cuts, nested = [], Spans(sorted(nested))
         for i in top_level(ITEM, body):
-            if in_spans(i.start(), formulas) or any(s <= i.start() < e for s, e in nested):
+            if in_spans(i.start(), formulas) or in_spans(i.start(), nested):
                 continue
             past, label, item = i.end(), argument_space(body, i.end()), body[i.start():i.end()]
             if body.startswith("[", label) and closing_bracket(body, label) >= 0:
@@ -3675,9 +3755,9 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
                                environments, macros)
         if blocks is None:
             continue
+        held = Spans(sorted(blocks))
         breaks = [(b.start(), b.end(), b.group(0)) for b in top_level(PASSAGE_BREAK, words)
-                  if passage_break(words, b, skipped)
-                  and not any(s <= b.start() < e for s, e in blocks)]
+                  if passage_break(words, b, skipped) and not in_spans(b.start(), held)]
         if language is not None:
             def block(code, language=language):
                 return "\\begin{otherlanguage}{%s}%s\\end{otherlanguage}" % (language, code)
@@ -6063,7 +6143,7 @@ def reading_order(texts, includes=None, after_preamble=None, at=None, watch=None
         skip = skip_spans(text)
         found = definitions_in(text, skip)
         yield "spans", name, [(d[0], d[1]) for d in found]
-        inside = sorted(skip + [(d[0], d[1]) for d in found])
+        inside = Spans(sorted(skip + [(d[0], d[1]) for d in found]))
         events = [(d[0], 1, "define", d) for d in found]
         events += [(m.start(), 0, "input", m.group(2) or m.group(3) or "")
                    for m in INPUT.finditer(text) if not in_spans(m.start(), inside)]
@@ -6439,8 +6519,9 @@ def environment_definitions(texts, files, counter, environments=(), math_macros=
         spans = skip_spans(text)
         math = formula_spans(text, formula_names)
         if math_macros:
-            math = sorted(math + [(d[1] - 1 - len(d[5]), d[1] - 1)
-                                  for d in definitions_in(text, spans) if d[2] in math_macros])
+            math = Spans(sorted(math + [(d[1] - 1 - len(d[5]), d[1] - 1)
+                                        for d in definitions_in(text, spans)
+                                        if d[2] in math_macros]))
         edges = []
         for m in ENVIRONMENT_EDGE.finditer(text):
             if m.group(2) in defined and not in_spans(m.start(), spans):
@@ -6694,8 +6775,8 @@ def resolve_colors(texts, files, counter):
     for name in files:
         text = texts[name]
         spans = skip_spans(text)
-        latex = sorted(math_spans(text, spans) + environment_spans(text, DRAWINGS, spans)
-                       + [(d[0], d[1]) for d in definitions_in(text, spans)])
+        latex = Spans(sorted(math_spans(text, spans) + environment_spans(text, DRAWINGS, spans)
+                             + [(d[0], d[1]) for d in definitions_in(text, spans)]))
 
         def write(m):
             if not m.group(2) or in_spans(m.start(), latex):
@@ -6782,7 +6863,7 @@ def expand_include_macros(texts, files, counter):
         return
     for name in files:
         text = texts[name]
-        skip = sorted(skip_spans(text) + [(d[0], d[1]) for d in definitions_in(text, ())])
+        skip = Spans(sorted(skip_spans(text) + [(d[0], d[1]) for d in definitions_in(text, ())]))
         for start, end, macro_name, args in reversed(macro_calls(text, macros, skip)):
             text = text[:start] + with_arguments(macros[macro_name]["body"], args) + text[end:]
             counter["include_macro_calls"] = counter.get("include_macro_calls", 0) + 1
@@ -6813,7 +6894,7 @@ def expand_cite_macros(texts, files, counter):
         return
     for name in files:
         text = texts[name]
-        skip = sorted(skip_spans(text) + [(d[0], d[1]) for d in definitions_in(text, ())])
+        skip = Spans(sorted(skip_spans(text) + [(d[0], d[1]) for d in definitions_in(text, ())]))
         for start, end, macro_name, args in reversed(macro_calls(text, macros, skip)):
             text = text[:start] + with_arguments(macros[macro_name]["body"], args) + text[end:]
             counter["cite_macro_calls"] = counter.get("cite_macro_calls", 0) + 1
@@ -7202,13 +7283,14 @@ def counter_marks(text, counter, math_macros=(), counters=()):
     label's or a reference's key, which is counted as written, after the
     reading."""
     spans = skip_spans(text)
-    keep = sorted(spans + math_spans(text, spans) + math_definitions(text, spans, math_macros)
-                  + environment_spans(text, DRAWINGS, spans)
-                  + [(m.start(), _arguments_span(text, m.end() - 1))
-                     for m in KEY_COMMAND.finditer(text)]
-                  + [(m.start(), _arguments_span(text, m.end())) for m in
-                     re.finditer(r"\\(?:(?:re)?newcommand\*?\s*\{?\s*|def\s*)\\the[A-Za-z@]+"
-                                 r"\s*\}?", text)])
+    keep = Spans(sorted(
+        spans + math_spans(text, spans) + math_definitions(text, spans, math_macros)
+        + environment_spans(text, DRAWINGS, spans)
+        + [(m.start(), _arguments_span(text, m.end() - 1))
+           for m in KEY_COMMAND.finditer(text)]
+        + [(m.start(), _arguments_span(text, m.end())) for m in
+           re.finditer(r"\\(?:(?:re)?newcommand\*?\s*\{?\s*|def\s*)\\the[A-Za-z@]+"
+                       r"\s*\}?", text)]))
     edits = []                          # (start, end, replacement)
     for m in COUNTER_COMMAND.finditer(text):
         if in_spans(m.start(), keep) or escaped(text, m.start()):
@@ -8955,7 +9037,7 @@ def full_citations(base, work, texts, files, master, originals, resources, count
     for name in files:
         text = texts[name]
         spans = skip_spans(text)
-        skip = sorted(spans + [(d[0], d[1]) for d in definitions_in(text, spans)])
+        skip = Spans(sorted(spans + [(d[0], d[1]) for d in definitions_in(text, spans)]))
         edits = []
         for m in FULLCITE.finditer(text):
             if in_spans(m.start(), skip) or escaped(text, m.start()):
@@ -9172,7 +9254,7 @@ def bibliographies(base, work, texts, files, master, originals, counts, say):
         spans = skip_spans(text)
         # A citation in a definition is the reader's, which resolve_citations
         # writes once the macro's made it.
-        skip = sorted(spans + [(d[0], d[1]) for d in definitions_in(text, spans)])
+        skip = Spans(sorted(spans + [(d[0], d[1]) for d in definitions_in(text, spans)]))
         edits = []
         for m in CITE_COMMAND.finditer(text):
             if in_spans(m.start(), skip) or escaped(text, m.start()):
@@ -9463,10 +9545,10 @@ def table_spans(text):
     \\begin, nested ones too; none inside a drawing, which becomes an
     image. The order a remediated copy finds the same tables in."""
     spans = skip_spans(text)
-    inside = [(s, e) for s, e, _ in drawings(text)]
+    inside = Spans(sorted((s, e) for s, e, _ in drawings(text)))
     found = []
     for m in TABLE_BEGIN.finditer(text):
-        if in_spans(m.start(), spans) or any(s <= m.start() < e for s, e in inside):
+        if in_spans(m.start(), spans) or in_spans(m.start(), inside):
             continue
         end = environment_end(text, m.group(1), m.start())
         if end > 0:

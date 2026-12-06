@@ -15177,6 +15177,155 @@ def check_latex_runs_in_time():
              lambda: said != "" and float(took) < 10 and rest == repr([True] * 5))]
 
 
+def check_latex_spans_in_time():
+    """latexsource's readers checked each match against a source's
+    comments, verbatim text, and formulas by in_spans, which read the list
+    from its start, so a book of many comments before many commands cost
+    their product, in some eighty functions; and split_floats sorted the
+    spans again for each float. skip_spans and its kin now give Spans
+    lists, which answer by bisection, worked out once. A book of
+    twenty-four thousand comments before six hundred paragraphs of
+    commands through prepare, the copy the one each paragraph's own copy
+    makes, in not much more than the time of the same book with its
+    comments after the paragraphs, where reading from the start finds
+    none before a match. The old reading took eight times as long; a
+    busy machine slows both copies alike, where it could take one past a
+    limit in seconds. Run in a child with a time limit."""
+    work = tempfile.mkdtemp(prefix="latex-spans-")
+    code = textwrap.dedent(r'''
+        import os, sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        unit = (r"\section{A}\label{x} \ref{x} \cite{k} \emph{e} $x$ \(y\) \footnote{f} "
+                r"\index{i} \begin{itemize}\item a\end{itemize} \newcommand{\foo}{x} "
+                r"\foreignlanguage{french}{oui} \begin{minipage}{1in}a\\b\end{minipage} "
+                r"\vspace{1em} \setcounter{section}{2}" "\n\n")
+
+        def copied(name, n, r, last=False):
+            base = os.path.join(sys.argv[2], name)
+            os.makedirs(base)
+            comments = "%c\n" * n
+            with open(os.path.join(base, "book.tex"), "w", encoding="utf-8") as fh:
+                fh.write("\\documentclass{book}\n\\begin{document}\n" + ("" if last else comments)
+                         + unit * r + (comments if last else "") + "\\end{document}\n")
+            started = time.monotonic()
+            made = latexsource.prepare(base, os.path.join(base, "work"), "book.tex",
+                                       lambda *a, **k: None)
+            took = time.monotonic() - started
+            with open(made["master"], encoding="utf-8") as fh:
+                return fh.read(), made["counts"], took
+        one, _, _ = copied("one", 1, 1)
+        head, _, rest = one.partition("%c\n")
+        own = rest[:-len("\\end{document}\n")]
+        n, r = 24000, 600
+        first, first_counts, before = copied("first", n, r)
+        last, last_counts, after = copied("last", n, r, last=True)
+        said = [first == head + "%c\n" * n + own * r + "\\end{document}\n",
+                last == head + own * r + "%c\n" * n + "\\end{document}\n",
+                all(counts.get("minipage_breaks") == r and counts.get("counter_marks") == r
+                    for counts in (first_counts, last_counts))]
+        print(round(before, 1), round(after, 1), said)
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib"), work],
+                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 120 s")
+    shutil.rmtree(work, ignore_errors=True)
+    before, after, rest = (said.split(" ", 2) + ["", "", ""])[:3]
+    held = said != "" and float(before) < 2 * float(after) + 1
+    if said != "" and not held:
+        print(f"  comments first took {before} s, last {after} s")
+    return [("a book of twenty-four thousand comments before six hundred paragraphs of commands "
+             "copied in about the time of the same book with its comments after them, each "
+             "paragraph as it's copied alone", lambda: held and rest == repr([True] * 3))]
+
+
+def check_spans_answer_as_read():
+    """latexsource.Spans, the list skip_spans and its kin give, answers
+    in_spans by bisection where its spans are in order of their starts,
+    nested or overlapping too, and reads the list from its start as
+    in_spans always has where they aren't; a change through any list
+    method is taken in, within's test is the list's as it was, and a
+    slice, a sum, a sorted copy, a deep copy, and a pickled one read the
+    same."""
+    import copy
+    import pickle
+    import random
+    import latexsource
+
+    def read(pos, spans):
+        for start, end in spans:
+            if start <= pos < end:
+                return True
+            if start > pos:
+                return False
+        return False
+
+    def agrees(held, items):
+        return all(latexsource.in_spans(pos, held) == read(pos, items) for pos in range(-2, 50))
+
+    rng = random.Random(11)
+    answers, changes = [], []
+    for _ in range(1500):
+        items = sorted((a, a + rng.randrange(0, 9)) for a in (rng.randrange(40)
+                                                              for _ in range(rng.randrange(9))))
+        if rng.random() < 0.3:
+            rng.shuffle(items)
+        held = latexsource.Spans(items)
+        answers.append(agrees(held, items))
+        test = latexsource.within(held)
+        before = list(held)
+        span = (rng.randrange(45), rng.randrange(45))
+        change = rng.randrange(12)
+        if change == 0:
+            held.append(span)
+        elif change == 1:
+            held.extend([span, (span[0] + 1, span[1] + 3)])
+        elif change == 2:
+            held.insert(rng.randrange(len(held) + 1), span)
+        elif change == 3:
+            held.sort(reverse=rng.random() < 0.5)
+        elif change == 4 and held:
+            del held[rng.randrange(len(held))]
+        elif change == 5:
+            held[0:1] = [span]
+        elif change == 6:
+            held += [span]
+        elif change == 7:
+            held *= 2
+        elif change == 8 and held:
+            held.pop()
+        elif change == 9:
+            held.reverse()
+        elif change == 10:
+            held.clear()
+        elif held:
+            held.remove(held[-1])
+        changes.append(agrees(held, list(held))
+                       and all(test(pos) == read(pos, before) for pos in range(-2, 50)))
+    sample = latexsource.Spans([(0, 5), (2, 3), (8, 9)])
+    sample.holds(4)
+    return [("a Spans list answers in_spans as it reads a list, in order, nested, and not",
+             lambda: all(answers)),
+            ("each change through a list method is taken in, and within's test is the list's "
+             "as it was", lambda: all(changes)),
+            ("a slice, a sum, and a sorted copy are plain lists; a deep copy and a pickled one "
+             "read the same",
+             lambda: type(sample[:2]) is list and type(sample + []) is list
+             and type(sorted(sample)) is list
+             and all(latexsource.in_spans(pos, copy.deepcopy(sample)) == read(pos, sample)
+                     and latexsource.in_spans(pos, pickle.loads(pickle.dumps(sample)))
+                     == read(pos, sample)
+                     and latexsource.in_spans(pos, copy.deepcopy(latexsource.Spans()))
+                     is False for pos in range(-1, 12))),
+            ("skip_spans and math_spans give Spans lists",
+             lambda: isinstance(latexsource.skip_spans("a % b\nc"), latexsource.Spans)
+             and isinstance(latexsource.math_spans("$x$"), latexsource.Spans))]
+
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -23156,6 +23305,10 @@ GROUPS = [
      check_stranger_links_in_time),
     ("a LaTeX source's minipages, \\includepdf, and code among comments, read in time",
      check_latex_runs_in_time),
+    ("a LaTeX source's comments and formulas, against which each match is checked, read in time",
+     check_latex_spans_in_time),
+    ("a Spans list of a LaTeX source's comments and formulas answers as a list is read",
+     check_spans_answer_as_read),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

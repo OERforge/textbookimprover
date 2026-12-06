@@ -265,9 +265,9 @@ def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
         if generated(base, name):
             counts["generated"] += 1
     spans = latexsource.skip_spans(text)
+    drawn = latexsource.Spans(sorted(inside))
     for m in INCLUDEGRAPHICS.finditer(text):
-        if latexsource.in_spans(m.start(), spans) or \
-                any(s <= m.start() < e for s, e in inside):
+        if latexsource.in_spans(m.start(), spans) or latexsource.in_spans(m.start(), drawn):
             continue
         key = _image_key(base, name, m.group(2), dirs)
         if key is None or key not in alts:
@@ -283,8 +283,8 @@ def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
     moving = None
     flat = {}
     for start, end, macro_name, args in latexsource.macro_calls(
-            text, macros or {}, sorted(spans + list(definitions))):
-        if any(s <= start < e for s, e in inside):
+            text, macros or {}, latexsource.Spans(sorted(spans + list(definitions)))):
+        if latexsource.in_spans(start, drawn):
             continue
         macro = macros[macro_name]
         if macro["alt"] is not None and macro["alt"] <= len(args):
@@ -310,8 +310,8 @@ def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
             continue
         alt = alts[key]
         if moving is None:
-            moving = _moving_spans(text, spans)
-        if macro["keyed"] or any(s <= start < e for s, e in moving) or (
+            moving = latexsource.Spans(sorted(_moving_spans(text, spans)))
+        if macro["keyed"] or latexsource.in_spans(start, moving) or (
                 macro["alt"] is not None and (alt is None or macro.get("alt_shared"))):
             # The body's own key wins over one set before the call; a
             # moving argument would expand \setkeys; an alt argument
@@ -2491,6 +2491,7 @@ def paragraph_breaks(text):
                 rows.append((start, m.end()))
     if depth > 0:
         rows.append((start, len(text)))
+    rows = latexsource.Spans(rows)
     maths = latexsource.math_spans(text, spans)
     return [m for m in latexsource.code_matches(LINE_BREAK, text, spans)
             if not latexsource.in_spans(m.start(), rows)
