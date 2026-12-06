@@ -64,7 +64,6 @@ paths and with the same file modes, ready to be laid over the author's
 tree.
 """
 
-import bisect
 import os
 import re
 import shutil
@@ -2339,7 +2338,7 @@ def _opening_formulas(text):
     a paragraph inside a center, flushleft, or flushright environment
     (BLOCK_FORMULA), in code."""
     skip = latexsource.skip_spans(text)
-    skipped = _within(skip)
+    skipped = latexsource.within(skip)
     inside = []
     for m in CENTERED.finditer(text):
         # The environments are found in order and none in another, so
@@ -2349,7 +2348,7 @@ def _opening_formulas(text):
         end = latexsource.environment_end(text, m.group(1), m.start())
         if end > 0:
             inside.append((m.start(), end))
-    centered = _within(inside)
+    centered = latexsource.within(inside)
     at = [end for start, end in _block_formulas(text)
           if not skipped(start) and centered(start)]
     pieces, last = [], 0
@@ -2357,22 +2356,6 @@ def _opening_formulas(text):
         pieces += [text[last:pos], "\\leavevmode"]
         last = pos
     return "".join(pieces) + text[last:], len(at)
-
-
-def _within(spans):
-    """Whether a place is in one of spans, ordered by their starts, as
-    latexsource.in_spans says, found by bisection rather than read from
-    the list's start for each place."""
-    starts, reach, most = [], [], -1
-    for start, end in spans:
-        most = max(most, end)
-        starts.append(start)
-        reach.append(most)
-
-    def held(pos):
-        k = bisect.bisect_right(starts, pos)
-        return k > 0 and reach[k - 1] > pos
-    return held
 
 
 def _block_formulas(text):

@@ -244,10 +244,30 @@ def in_sorted_spans(pos, spans, starts):
     return k >= 0 and pos < spans[k][1]
 
 
+def within(spans):
+    """A test of whether a place is in one of spans, answering as in_spans
+    does, which reads the list from its start for each place: by bisection
+    over the starts and the furthest end so far where the spans are in
+    order of their starts, as skip_spans gives them, and by in_spans
+    itself where they aren't."""
+    starts = [start for start, _ in spans]
+    if any(a > b for a, b in zip(starts, starts[1:])):
+        return lambda pos: in_spans(pos, spans)
+    reach, most = [], None
+    for _, end in spans:
+        most = end if most is None else max(most, end)
+        reach.append(most)
+
+    def held(pos):
+        k = bisect.bisect_right(starts, pos)
+        return k > 0 and reach[k - 1] > pos
+    return held
+
+
 def code_matches(pattern, text, spans=None):
     """pattern's matches that begin in code, not in a comment or verbatim."""
-    spans = skip_spans(text) if spans is None else spans
-    return [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
+    held = within(skip_spans(text) if spans is None else spans)
+    return [m for m in pattern.finditer(text) if not held(m.start())]
 
 
 def math_spans(text, spans=None, pattern=None):
@@ -514,6 +534,33 @@ def chosen_masters(base, main):
 
 
 INCLUDEPDF = re.compile(r"\\includepdf\s*(?:\[[^]]*\])?\s*\{\s*([^}]+?)\s*\}")
+INCLUDEPDF_START = re.compile(r"\\includepdf(\s*)")
+
+
+def includepdf_matches(text):
+    """INCLUDEPDF.finditer(text)'s matches, each \\includepdf tried only
+    where a "}" is still to come, and one whose options open with "[" only
+    where a "]" closes them, once for each "]": one that fails there fails
+    for every other whose options close at the same "]". The pattern read
+    on to the text's end from each in a run of them with none."""
+    last = text.rfind("}")
+    found, after, failed = [], 0, set()
+    for m in INCLUDEPDF_START.finditer(text):
+        start = m.start()
+        if start < after or start >= last:
+            continue
+        closed = None
+        if text.startswith("[", m.end()):
+            closed = text.find("]", m.end() + 1)
+            if closed < 0 or closed in failed:
+                continue
+        match = INCLUDEPDF.match(text, start)
+        if match:
+            found.append(match)
+            after = match.end()
+        elif closed is not None:
+            failed.add(closed)
+    return found
 
 
 def binder(base, master):
@@ -524,7 +571,9 @@ def binder(base, master):
     text = read_text(P(base).source(master))
     if not is_master(text):
         return []
-    found = [m.group(1) for m in code_matches(INCLUDEPDF, split_master(text)[1])]
+    code = split_master(text)[1]
+    held = within(skip_spans(code))
+    found = [m.group(1) for m in includepdf_matches(code) if not held(m.start())]
     if not found or len(reached(base, master)[0]) > 1:
         return []
     return found
@@ -1274,32 +1323,62 @@ def stacked_lines(text, counter):
     return text
 
 
+MINIPAGE_TOKEN = re.compile(r"\\begin\s*\{[^}]*\}|\\end\s*\{[^}]*\}|\\\\(?!\[)")
+LINE_BREAK = re.compile(r"\\\\(?!\[)")
+
+
+def minipage_tokens(text, start, stop):
+    """MINIPAGE_TOKEN's matches in text[start:stop], as finditer over that
+    slice gave them, at their places in text: an environment's name read
+    only before the last "}" there, after which no name can close, where
+    the pattern read on to the slice's end from each \\begin{ in a run."""
+    cut = text.rfind("}", start, stop) + 1
+    found = list(MINIPAGE_TOKEN.finditer(text, start, cut)) if cut else []
+    return found + list(LINE_BREAK.finditer(text, max(start, cut), stop))
+
+
+def replaced_at(text, places, new, width):
+    """text with new put at each of places in place of the width
+    characters there, one place after another from the last, as
+    text[:at] + new + text[at + width:] for each did, the text copied
+    once rather than for each."""
+    rest, after = [], len(text)
+    for at in sorted(places, reverse=True):
+        rest.append(text[at:after])
+        need = width
+        while need and rest:
+            if len(rest[-1]) <= need:
+                need -= len(rest.pop())
+            else:
+                rest[-1] = rest[-1][need:]
+                need = 0
+        rest.append(new)
+        after = at
+    return text[:after] + "".join(reversed(rest))
+
+
 def minipage_breaks(text, counter):
     """\\\\ in a minipage, not in an environment inside it, as \\newline,
     which in a minipage it is: Pandoc's LaTeX writer breaks a table cell's
     lines that way, and in a cell the reader takes \\\\ for the row's end."""
-    spans = skip_spans(text)
+    skipped = within(skip_spans(text))
     edits = []
     for m in re.finditer(r"\\begin\s*\{minipage\}", text):
-        if in_spans(m.start(), spans):
+        if skipped(m.start()):
             continue
         end = environment_end(text, "minipage", m.start())
         if end < 0:
             continue
         depth = 0
-        for tok in re.finditer(r"\\begin\s*\{[^}]*\}|\\end\s*\{[^}]*\}|\\\\(?!\[)",
-                               text[m.end():end - len("\\end{minipage}")]):
+        for tok in minipage_tokens(text, m.end(), end - len("\\end{minipage}")):
             word = tok.group(0)
             if word.startswith("\\begin"):
                 depth += 1
             elif word.startswith("\\end"):
                 depth -= 1
-            elif depth == 0:
-                at = m.end() + tok.start()
-                if not in_spans(at, spans):
-                    edits.append(at)
-    for at in sorted(edits, reverse=True):
-        text = text[:at] + "\\newline " + text[at + 2:]
+            elif depth == 0 and not skipped(tok.start()):
+                edits.append(tok.start())
+    text = replaced_at(text, edits, "\\newline ", 2)
     if edits:
         counter["minipage_breaks"] = counter.get("minipage_breaks", 0) + len(edits)
     return text

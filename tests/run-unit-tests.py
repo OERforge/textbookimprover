@@ -15121,6 +15121,59 @@ def check_stranger_links_in_time():
              lambda: said != "" and float(took) < 10 and rest == repr([True] * 5))]
 
 
+def check_latex_runs_in_time():
+    """latexsource's minipage_breaks checked each minipage and line break
+    against every comment before it, read its tokens on to the minipage's
+    end from each \\begin{ in a run of them with no "}", and copied the
+    whole text for each \\newline; INCLUDEPDF read on to the end from each
+    \\includepdf{ with no "}" after it, through binder; and code_matches
+    checked each match against every comment. Each now in about the
+    text's length (within, minipage_tokens, replaced_at, and
+    includepdf_matches), giving what it gave. Run in a child with a time
+    limit."""
+    work = tempfile.mkdtemp(prefix="latex-runs-")
+    with open(os.path.join(work, "book.tex"), "w", encoding="utf-8") as fh:
+        fh.write("\\documentclass{article}\n\\begin{document}\n\\includepdf{a.pdf}\n"
+                 + "\\includepdf{" * 40000)
+    code = textwrap.dedent('''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n = 40000
+        minipage = "\\\\begin{minipage}{1in}"
+        commented = "".join("%% c\\n" + minipage + "a\\\\\\\\ b\\\\end{minipage}\\n" for _ in range(n))
+        opened = minipage + "\\\\begin{" * (4 * n) + "\\\\end{minipage}"
+        broken = minipage + "a\\\\\\\\\\n" * (10 * n) + "\\\\end{minipage}"
+        included = "".join("%% c\\n\\\\includepdf{a%d.pdf}\\n" % k for k in range(n))
+        started = time.monotonic()
+        first, second, third = {}, {}, {}
+        said = [
+            latexsource.minipage_breaks(commented, first) == commented.replace("\\\\\\\\", "\\\\newline ")
+            and first == {"minipage_breaks": n},
+            latexsource.minipage_breaks(opened, second) == opened and second == {},
+            latexsource.minipage_breaks(broken, third) == broken.replace("\\\\\\\\", "\\\\newline ")
+            and third == {"minipage_breaks": 10 * n},
+            latexsource.binder(sys.argv[2], "book.tex") == ["a.pdf"],
+            len(latexsource.code_matches(latexsource.INCLUDEPDF, included)) == n,
+        ]
+        print(round(time.monotonic() - started, 1), said)
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib"), work],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    shutil.rmtree(work, ignore_errors=True)
+    took, _, rest = said.partition(" ")
+    return [("forty thousand minipages among comments, a run of a hundred and sixty thousand "
+             "\\begin{, four hundred thousand line breaks in a minipage, forty thousand "
+             "\\includepdf{ with no end, and forty thousand matches among comments, each read "
+             "in time, each giving what it gave",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 5))]
+
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -23046,6 +23099,8 @@ GROUPS = [
      check_stranger_runs_in_time),
     ("a stranger's links with no end, each opening tried once at most, read in time",
      check_stranger_links_in_time),
+    ("a LaTeX source's minipages, \\includepdf, and code among comments, read in time",
+     check_latex_runs_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",
