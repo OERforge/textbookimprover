@@ -15086,7 +15086,10 @@ def check_stranger_links_in_time():
     words in a cartridge had their tags taken out from each "<" to the
     end, and alttext's Markdown links each "[" to the end: each a run's
     square. Each now read once (htmlparse.opened_matches), giving what it
-    gave. Run in a child with a time limit."""
+    gave. And the import's unwrap tried each href in one tag in turn and
+    read the words after the tag for each, their product: each href's
+    value and the tag's end now found by position (importpages._Unwrapped).
+    Run in a child with a time limit."""
     code = textwrap.dedent('''
         import sys, time
         sys.path.insert(0, sys.argv[1])
@@ -15107,6 +15110,9 @@ def check_stranger_links_in_time():
             alttext.credit("Photo by Ann Smith" + "[" * m + ".") is True,
             htmlremediate._row_cells("<tr><td>a</td>" + "<td>x" * n + "</tr>", "col", False)
             == '<tr><th scope="col">a</th>' + "<td>x" * n + "</tr>",
+            importpages.rewrite_markup("<a" + " href=x" * n + ">" + "w" * m + '<a href="x">y</a>',
+                                       lambda value, link: None, {"x"})
+            == "<a" + " href=x" * n + ">" + "w" * m + "y",
         ]
         print(round(time.monotonic() - started, 1), said)
     ''')
@@ -15119,9 +15125,10 @@ def check_stranger_links_in_time():
         print("  not done in 60 s")
     took, _, rest = said.partition(" ")
     return [("forty thousand links and table cells with no end after one that has, a link's words of "
-             "three hundred thousand \"<\", and a run of three hundred thousand \"[\", each read in "
-             "time, each giving what it gave",
-             lambda: said != "" and float(took) < 10 and rest == repr([True] * 6))]
+             "three hundred thousand \"<\", a run of three hundred thousand \"[\", and a tag of "
+             "forty thousand hrefs before words that meet another link, each read in time, each "
+             "giving what it gave",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 7))]
 
 
 def check_latex_runs_in_time():

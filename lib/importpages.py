@@ -60,6 +60,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
 import collections
 import copy
 import fnmatch
@@ -114,6 +115,90 @@ SIDECARS = ("image-alt.csv", "table-captions.csv", "table-headers.csv", "languag
 UNWRAPPED = re.compile(r"""(<a\b[^>]*?\bhref\s*=\s*)("[^"]*"|'[^']*'|[^\s>"']+)[^>]*>"""
                        r"""((?:(?!</?a\b).)*)</a\s*>""", re.I | re.S)
 UNWRAPPED_CLOSE = re.compile(r"</a\s*>", re.I)
+# UNWRAPPED's parts, which _Unwrapped reads by position.
+UNWRAPPED_HREF = re.compile(r"\bhref\s*=\s*", re.I)
+UNWRAPPED_EDGE = re.compile(r"</?a\b", re.I)
+VALUE_BREAK = re.compile(r"[\s>\"']")
+
+
+class _Unwrapped:
+    """UNWRAPPED's match at a place, for htmlparse.opened_sub, worked out by
+    position. The pattern tried each href in an opening's tag in turn and,
+    for each, read the words after the tag's end on to the next anchor, so
+    a stranger's tag of thousands of hrefs before words that meet another
+    anchor cost their product. Here each href's value and the first ">"
+    after it are found by bisection, and whether the words after a ">"
+    reach an anchor's end is asked once for each ">": the pattern's match,
+    the first href in order that gives one."""
+
+    def __init__(self, text):
+        self.ends = [m.start() for m in re.finditer(">", text)]
+        self.quotes = {q: [m.start() for m in re.finditer(q, text)] for q in "\"'"}
+        self.breaks = [m.start() for m in VALUE_BREAK.finditer(text)]
+        self.edges = [m.start() for m in UNWRAPPED_EDGE.finditer(text)]
+        self.hrefs = [(m.start(), m.end()) for m in UNWRAPPED_HREF.finditer(text)]
+        self.starts = [start for start, _ in self.hrefs]
+
+    @staticmethod
+    def _after(places, pos):
+        """The first of places at or after pos, or None."""
+        k = bisect.bisect_left(places, pos)
+        return places[k] if k < len(places) else None
+
+    def match(self, text, pos, endpos):
+        """UNWRAPPED.match(text, pos, endpos), pos an opening's place."""
+        tag_end = self._after(self.ends, pos)
+        if tag_end is None or tag_end >= endpos:
+            return None
+        closed = {}
+        for k in range(bisect.bisect_left(self.starts, pos + 2),
+                       bisect.bisect_left(self.starts, tag_end)):
+            value = self.hrefs[k][1]
+            quote = text[value:value + 1]
+            if quote in ("\"", "'"):
+                last = self._after(self.quotes[quote], value + 1)
+                if last is None or last >= endpos:
+                    continue
+                stop = last + 1
+            elif value < endpos and not VALUE_BREAK.match(text, value):
+                stop = self._after(self.breaks, value)
+                stop = endpos if stop is None else min(stop, endpos)
+            else:
+                continue
+            end = self._after(self.ends, stop)
+            if end is None or end >= endpos:
+                continue
+            if end not in closed:
+                edge = self._after(self.edges, end + 1)
+                close = UNWRAPPED_CLOSE.match(text, edge, endpos) \
+                    if edge is not None and edge < endpos else None
+                closed[end] = (edge, close.end()) if close else None
+            if closed[end]:
+                return _Anchor(text, pos, value, stop, end, *closed[end])
+        return None
+
+
+class _Anchor:
+    """_Unwrapped's match: an anchor from pos to finish, its href's value
+    from value to stop, its tag ending at end, its words to edge."""
+    __slots__ = ("text", "pos", "value", "stop", "end_at", "edge", "finish")
+
+    def __init__(self, text, pos, value, stop, end_at, edge, finish):
+        self.text, self.pos, self.value, self.stop = text, pos, value, stop
+        self.end_at, self.edge, self.finish = end_at, edge, finish
+
+    def start(self):
+        return self.pos
+
+    def end(self):
+        return self.finish
+
+    def group(self, number=0):
+        start, stop = {0: (self.pos, self.finish), 1: (self.pos, self.value),
+                       2: (self.value, self.stop), 3: (self.end_at + 1, self.edge)}[number]
+        return self.text[start:stop]
+
+
 PREFIX = re.compile(r"[a-z](?:[a-z0-9]|-(?=[a-z0-9]))*\Z")
 LONGEST_PREFIX = 40
 PANDOC_SECONDS = 300
@@ -538,9 +623,10 @@ def rewrite_markup(text, change, removes=()):
         def unwrap(m):
             return m.group(3) if value_of(m.group(2)) in removes else m.group(0)
         # The words up to the anchor's end, never past another anchor's
-        # start, so that unclosed anchors can't make it quadratic; and each
-        # opening tried once for its tag's end, none after the last closing.
-        text = htmlparse.opened_sub(UNWRAPPED, unwrap, text, UNWRAPPED_CLOSE)
+        # start, so that unclosed anchors can't make it quadratic; each
+        # opening tried once for its tag's end, none after the last closing;
+        # and each tried by position (_Unwrapped), the pattern's match.
+        text = htmlparse.opened_sub(_Unwrapped(text), unwrap, text, UNWRAPPED_CLOSE)
 
     def attribute(m):
         old = value_of(m.group(2))
