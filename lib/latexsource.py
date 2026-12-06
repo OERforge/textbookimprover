@@ -1948,14 +1948,15 @@ FLOATROW_EDGE = re.compile(r"\\(begin|end)\s*\{floatrow\}")
 def floatrow_boxes(text, counter):
     """Each of floatrow's boxes outside a subfloatrow written as a minipage
     of what it holds, and a floatrow's edges left out, so split_floats
-    makes a float of each box with a caption."""
+    makes a float of each box with a caption. A box in another's words is
+    written in the minipage written for that one (_nested_edits), and the
+    text read once: each subfloatrow's end (environment_ends) and each
+    box's arguments' (BraceIndex) found from the text's counted once."""
     spans = skip_spans(text)
-    inner = []
-    for m in re.finditer(r"\\begin\s*\{subfloatrow\}", text):
-        stop = environment_end(text, "subfloatrow", m.start())
-        if stop > 0 and not in_spans(m.start(), spans):
-            inner.append((m.start(), stop))
+    inner = [(start, stop) for start, stop in environment_ends(text, "subfloatrow").items()
+             if stop > 0 and not in_spans(start, spans)]
     skip = Spans(sorted(spans + inner))
+    index = BraceIndex(text)
     edits = []
     for m in FLOATROW_BOX.finditer(text):
         if in_spans(m.start(), skip) or escaped(text, m.start()):
@@ -1965,7 +1966,7 @@ def floatrow_boxes(text, counter):
             at = argument_space(text, pos)
             if not text.startswith("[", at):
                 break
-            close = closing_bracket(text, at)
+            close = index.closing_bracket(at)
             if close < 0:
                 break
             pos = close + 1
@@ -1973,14 +1974,14 @@ def floatrow_boxes(text, counter):
             at = argument_space(text, pos)
             if not text.startswith("{", at):
                 break
-            close = matching_brace(text, at)
+            close = index.matching_brace(at)
             if close < 0:
                 break
-            args.append(text[at + 1:close - 1])
+            args.append((at + 1, close - 1))
             pos = close
         if len(args) == 2:
-            edits.append((m.start(), pos, "\\begin{minipage}{\\linewidth}%s\n%s\\end{minipage}"
-                          % tuple(args)))
+            edits.append((m.start(), pos, ["\\begin{minipage}{\\linewidth}", args[0], "\n",
+                                           args[1], "\\end{minipage}"]))
     boxes = len(edits)
     if edits:
         for m in FLOATROW_EDGE.finditer(text):
@@ -1989,14 +1990,54 @@ def floatrow_boxes(text, counter):
             pos = m.end()
             at = argument_space(text, pos)
             if m.group(1) == "begin" and text.startswith("[", at):
-                close = closing_bracket(text, at)
+                close = index.closing_bracket(at)
                 pos = close + 1 if close > 0 else pos
-            edits.append((m.start(), pos, ""))
-    for start, end, words in sorted(edits, reverse=True):
-        text = text[:start] + words + text[end:]
+            edits.append((m.start(), pos, []))
+        text = _nested_edits(text, edits)
     if boxes:
         counter["floatrow_boxes"] = counter.get("floatrow_boxes", 0) + boxes
     return text
+
+
+def _nested_edits(text, edits):
+    """text with each of edits, (start, end, parts), put in place of
+    text[start:end]: its parts joined, each a string, or a (start, end) of
+    the text written with the edits inside it, as an edit in another's
+    words is written in what's put for it; an edit that begins where
+    nothing of the text is written (another's options, which its parts
+    leave out), or inside another and ends past it, is left out. The text
+    is joined once, from a stack of its own. They had been put in from the
+    last, each over the text as it stood with the positions found before,
+    so one inside another's words put the other's words over the text
+    after it, garbled, and each copied the whole text."""
+    edits = sorted(edits, key=lambda e: (e[0], -e[1]))
+    out, k, pos, stop, stack = [], 0, 0, len(text), []
+    while True:
+        while k < len(edits) and edits[k][0] < pos:
+            k += 1
+        if k < len(edits) and edits[k][0] < stop:
+            begin, end, parts = edits[k]
+            k += 1
+            if end > stop:
+                continue
+            out.append(text[pos:begin])
+            stack += [("text", end, stop), ("parts", parts, 0)]
+        else:
+            out.append(text[pos:stop])
+        while stack:
+            kind, a, b = stack.pop()
+            if kind == "text":
+                pos, stop = a, b
+                break
+            while b < len(a) and isinstance(a[b], str):
+                out.append(a[b])
+                b += 1
+            if b < len(a):
+                stack.append(("parts", a, b + 1))
+                pos, stop = a[b]
+                break
+        else:
+            return "".join(out)
 
 
 WRAP_EDGE = re.compile(r"\\(begin|end)\s*\{(wrapfigure|wraptable)\}")
@@ -5679,6 +5720,21 @@ def environment_end(text, name, start):
         if depth == 0:
             return m.end()
     return -1
+
+
+def environment_ends(text, name):
+    """environment_end(text, name, start) for each \\begin{name} in text,
+    {its start: that end}, the text read once: each \\end{name} closes the
+    latest \\begin{name} not yet closed, as counting from each finds, one
+    with none open closing none; -1 for one never closed."""
+    ends, opened = {}, []
+    for m in re.finditer(r"\\(begin|end)\s*\{" + re.escape(name) + r"\}", text):
+        if m.group(1) == "begin":
+            ends[m.start()] = -1
+            opened.append(m.start())
+        elif opened:
+            ends[opened.pop()] = m.end()
+    return ends
 
 
 def drawings(text):

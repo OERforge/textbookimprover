@@ -15639,6 +15639,58 @@ def check_code_braces_answer():
                          for t in texts for s in range(len(t) + 1)))]
 
 
+def check_floatrow_in_time():
+    """latexsource.floatrow_boxes found each subfloatrow's end and each
+    box's arguments from where it begins, and put each edit in by copying
+    the whole text, so a stranger's 80,000 boxes took 33 seconds, 4,000
+    each in the one before 7.9, and 4,000 subfloatrows nested 2.9; and a
+    box in another's words garbled the text after it, the other's words put
+    over it by positions found before. The subfloatrows' ends and the
+    arguments are found from the text's read once, and the text is joined
+    once, a box in another's words written in the minipage written for
+    that one. Eighty thousand boxes, sixteen thousand each in the one
+    before, and sixteen thousand subfloatrows nested, in a child with a
+    time limit, and two boxes one in the other."""
+    import latexsource
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n, counts = 16000, {}
+        box = "\\begin{minipage}{\\linewidth}"
+        many = "\\begin{floatrow}" + "\\ffigbox{a}{b}\n" * (5 * n) + "\\end{floatrow}"
+        nested = "\\ffigbox{" * n + "a" + "}{b}" * n
+        subrows = ("\\begin{subfloatrow}" * n + "\\ffigbox{a}{b}" + "\\end{subfloatrow}" * n
+                   + "\\ffigbox{a}{b}")
+        started = time.process_time()
+        said = [latexsource.floatrow_boxes(many, counts)
+                == (box + "a\nb\\end{minipage}\n") * (5 * n),
+                latexsource.floatrow_boxes(nested, counts)
+                == box * n + "a" + "\nb\\end{minipage}" * n,
+                latexsource.floatrow_boxes(subrows, counts)
+                == subrows[:-len("\\ffigbox{a}{b}")] + box + "a\nb\\end{minipage}",
+                counts == {"floatrow_boxes": 5 * n + n + 1}]
+        print(round(time.process_time() - started, 1), said)
+    """)
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    counts = {}
+    return [("eighty thousand of floatrow's boxes, sixteen thousand nested, and sixteen thousand "
+             "subfloatrows nested, read in time", lambda: said != "" and float(took) < 10
+             and rest == repr([True] * 4)),
+            ("a floatrow box in another's words is written in the other's minipage",
+             lambda: latexsource.floatrow_boxes(
+                 "\\begin{floatrow}\\ffigbox{\\ttabbox{a}{b}}{c}\\end{floatrow}", counts)
+             == "\\begin{minipage}{\\linewidth}\\begin{minipage}{\\linewidth}a\nb\\end{minipage}"
+                "\nc\\end{minipage}" and counts == {"floatrow_boxes": 2})]
+
+
 def check_local_code_symbols():
     """latexsource.local_code_spans read a control symbol after \\def
     and its kin with a pattern whose . doesn't take a line's end, and
@@ -23700,6 +23752,8 @@ GROUPS = [
     ("a LaTeX source's commands around a list found in the author's file in time",
      check_author_lines_in_time),
     ("a CodeBraces answers as code_brace reads the text", check_code_braces_answer),
+    ("a LaTeX source's floatrow boxes, thousands of them and nested, read in time, one "
+     "inside another written inside it", check_floatrow_in_time),
     ("a LaTeX \\def\\ at a line's end or a file's end, read as TeX reads it",
      check_local_code_symbols),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",
