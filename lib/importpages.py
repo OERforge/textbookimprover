@@ -80,6 +80,7 @@ import activecontent
 import archives
 import bags
 import compareprojects
+import htmlparse
 import licenses
 import lineage
 import oerconfig
@@ -108,6 +109,11 @@ REPOSITORY_FILES = ("readme.md", "license.md", "contributing.md", "changelog.md"
 REFERRERS = (".css", ".svg", ".html", ".htm", ".xhtml")
 SIDECARS = ("image-alt.csv", "table-captions.csv", "table-headers.csv", "languages.csv",
             "page-names.csv", "math-keep.csv", "bare-links.csv")
+
+# A link to unwrap, and where one ends, read through htmlparse.opened_matches.
+UNWRAPPED = re.compile(r"""(<a\b[^>]*?\bhref\s*=\s*)("[^"]*"|'[^']*'|[^\s>"']+)[^>]*>"""
+                       r"""((?:(?!</?a\b).)*)</a\s*>""", re.I | re.S)
+UNWRAPPED_CLOSE = re.compile(r"</a\s*>", re.I)
 PREFIX = re.compile(r"[a-z](?:[a-z0-9]|-(?=[a-z0-9]))*\Z")
 LONGEST_PREFIX = 40
 PANDOC_SECONDS = 300
@@ -532,9 +538,9 @@ def rewrite_markup(text, change, removes=()):
         def unwrap(m):
             return m.group(3) if value_of(m.group(2)) in removes else m.group(0)
         # The words up to the anchor's end, never past another anchor's
-        # start, so that unclosed anchors can't make it quadratic.
-        text = re.sub(r"""(<a\b[^>]*?\bhref\s*=\s*)("[^"]*"|'[^']*'|[^\s>"']+)[^>]*>"""
-                      r"""((?:(?!</?a\b).)*)</a\s*>""", unwrap, text, flags=re.I | re.S)
+        # start, so that unclosed anchors can't make it quadratic; and each
+        # opening tried once for its tag's end, none after the last closing.
+        text = htmlparse.opened_sub(UNWRAPPED, unwrap, text, UNWRAPPED_CLOSE)
 
     def attribute(m):
         old = value_of(m.group(2))

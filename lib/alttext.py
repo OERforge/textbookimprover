@@ -141,6 +141,30 @@ PAGE_TITLE = (
 # credit on two pictures.
 URL = re.compile(r"\bhttps?://\S+|\bwww\.\S+", re.I)
 MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+
+
+def link_texts(text):
+    """text with each Markdown link given as its words, as
+    MARKDOWN_LINK.sub(r"\\1", text) gave, read once: the pattern read on
+    from each "[" to the next "]", and a run of "[" with none after cost
+    its square. Each "[" before the same "]" fails as the first does."""
+    pieces, last, at = [], 0, 0
+    while True:
+        opened = text.find("[", at)
+        if opened < 0:
+            break
+        closed = text.find("]", opened + 1)
+        if closed < 0:
+            break
+        if text.startswith("(", closed + 1):
+            ends = text.find(")", closed + 2)
+            if ends < 0:
+                break
+            pieces += [text[last:opened], text[opened + 1:closed]]
+            last = at = ends + 1
+        else:
+            at = closed
+    return "".join(pieces) + text[last:]
 KINDS = (r"(?i:(?:photo(?:graph)?|image|picture|illustration|graphic|drawing|painting|map|"
          r"art(?:work)?|figure|screenshot|video)s?\s+)")
 CREDIT_LABEL = re.compile(
@@ -193,7 +217,7 @@ def credit(text):
     """Whether alt text is only a credit (CREDIT_LABEL, BYLINE, LICENSE):
     who made the picture, its license, and where it's from."""
     marked = bool(URL.search(text))
-    plain = URL.sub(" ", MARKDOWN_LINK.sub(r"\1", text))
+    plain = URL.sub(" ", link_texts(text))
     for sentence in re.split(r"(?<=[.;])\s+", plain):
         sentence = sentence.strip(" ,;:.-\u2013\u2014")
         # A credit in parentheses, "(credit: ...)", but not "(c) 2021".

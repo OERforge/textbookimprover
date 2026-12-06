@@ -28,6 +28,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
+import re
 import sys
 
 BACKEND = None
@@ -43,6 +45,51 @@ except ImportError:                               # pragma: no cover
         BACKEND = "lxml"
     except ImportError:
         BACKEND = None
+
+
+OPENING = re.compile(r"<a\b", re.I)
+TAG_END = re.compile(r">")
+
+
+def opened_matches(pattern, text, closing, opening=OPENING):
+    """pattern.finditer(text)'s matches, for a pattern that begins with
+    opening, whose tag runs at least to the first ">" after it, and that
+    can match from one only where closing begins after that ">": each
+    opening tried once for each ">", and none whose ">" is at or after the
+    last closing's start. finditer tried each opening and read on to the
+    text's end where none could close, so a stranger's run of "<a" with
+    no ">" or no "</a>" after it cost the run's square. An opening whose
+    match fails fails for every opening after it that shares its ">": it
+    can find no more after it than they can."""
+    closings = list(closing.finditer(text))
+    if not closings:
+        return []
+    last, stop = closings[-1].start(), closings[-1].end()
+    ends = [m.start() for m in TAG_END.finditer(text)]
+    found, after, failed = [], 0, set()
+    for m in opening.finditer(text):
+        start = m.start()
+        if start < after:
+            continue
+        k = bisect.bisect_left(ends, start)
+        if k == len(ends) or ends[k] >= last or ends[k] in failed:
+            continue
+        match = pattern.match(text, start, stop)
+        if match:
+            found.append(match)
+            after = match.end()
+        else:
+            failed.add(ends[k])
+    return found
+
+
+def opened_sub(pattern, function, text, closing, opening=OPENING):
+    """pattern.sub(function, text), for a pattern opened_matches can read."""
+    pieces, last = [], 0
+    for m in opened_matches(pattern, text, closing, opening):
+        pieces += [text[last:m.start()], function(m)]
+        last = m.end()
+    return "".join(pieces) + text[last:]
 
 
 def require(backend=None):

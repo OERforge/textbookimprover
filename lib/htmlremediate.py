@@ -37,6 +37,7 @@ import shutil
 from urllib.parse import unquote
 
 import headercells
+import htmlparse
 import sidecars
 from names import case_match
 import projectpaths
@@ -45,6 +46,9 @@ P = projectpaths.of
 
 TABLE_TAG = re.compile(r"<table\b[^>]*>|</table\s*>", re.I)
 ROW_TAG = re.compile(r"<table\b[^>]*>|</table\s*>|<tr\b[^>]*>|</tr\s*>", re.I)
+# A link and where one ends, read through htmlparse.opened_matches.
+LINK = re.compile(r"<a\b([^>]*)>(.*?)</a\s*>", re.I | re.S)
+LINK_CLOSE = re.compile(r"</a\s*>", re.I)
 CELL = re.compile(r"<(td|th)\b([^>]*)>(.*?)</\1\s*>", re.I | re.S)
 # A table's role, any, and a layout table's: presentation, or none, ARIA's
 # other name for it.
@@ -310,7 +314,7 @@ def remediate_links(page, links):
             attrs += ' title="%s"' % htmllib.escape(title, quote=True)
             counts["links"] += 1
         return "<a%s>%s</a>" % (attrs, text)
-    return re.sub(r"<a\b([^>]*)>(.*?)</a\s*>", one, page, flags=re.I | re.S), counts
+    return htmlparse.opened_sub(LINK, one, page, LINK_CLOSE), counts
 
 
 def replace_language_of(page, language):

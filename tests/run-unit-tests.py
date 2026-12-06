@@ -15078,6 +15078,49 @@ def check_stranger_runs_in_time():
              lambda: said != "" and float(took) < 10 and rest == repr([True] * 14))]
 
 
+def check_stranger_links_in_time():
+    """The patterns that read a stranger's HTML links (htmlremediate's,
+    cartridgesource's, and importpages' unwrap) tried each "<a" and read
+    on to the text's end where no "</a>" or ">" could close it; a link's
+    words in a cartridge had their tags taken out from each "<" to the
+    end, and alttext's Markdown links each "[" to the end: each a run's
+    square. Each now read once (htmlparse.opened_matches), giving what it
+    gave. Run in a child with a time limit."""
+    code = textwrap.dedent('''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import alttext, cartridgesource, htmlremediate, importpages
+        n, m = 40000, 300000
+        started = time.monotonic()
+        said = [
+            htmlremediate.remediate_links('<a href="http://x.org">http://x.org</a>' + "<a>x" * n,
+                                          {"http://x.org": ("", "T")})
+            == ('<a href="http://x.org" title="T">http://x.org</a>' + "<a>x" * n,
+                {"links": 1, "replaced": 0}),
+            cartridgesource.local_links('<a href="p.html">P</a>' + '<a href="x">' * n, "w/i.html")
+            == [("w/p.html", "P")],
+            cartridgesource.local_links('<a href="q.html">' + "<" * m + "Q</a>", "w/i.html")
+            == [("w/q.html", "<" * m + "Q")],
+            importpages.rewrite_markup('<a href="x">y</a>' + "<a " * n, lambda value, link: None, {"x"})
+            == "y" + "<a " * n,
+            alttext.credit("Photo by Ann Smith" + "[" * m + ".") is True,
+        ]
+        print(round(time.monotonic() - started, 1), said)
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("forty thousand links with no end after one that has, a link's words of three hundred "
+             "thousand \"<\", and a run of three hundred thousand \"[\", each read in time, each "
+             "giving what it gave",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 5))]
+
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -23001,6 +23044,8 @@ GROUPS = [
      check_word_places_in_time),
     ("a stranger's runs of space, stops, hyphens, and #, and a Word target's bookmarks, read in time",
      check_stranger_runs_in_time),
+    ("a stranger's links with no end, each opening tried once at most, read in time",
+     check_stranger_links_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

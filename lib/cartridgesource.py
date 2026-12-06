@@ -27,6 +27,7 @@ import xml.etree.ElementTree as ET
 from urllib.parse import unquote
 
 import bags
+import htmlparse
 
 
 def local(tag):
@@ -238,7 +239,19 @@ def path_in(archive_names, href):
     return decoded if decoded in archive_names else href
 
 
+# A link to a file, and where one ends, read through htmlparse.opened_matches.
+LINK = re.compile(r'<a\b[^>]*\bhref="([^"]*)"[^>]*>(.*?)</a>', re.S | re.I)
+LINK_CLOSE = re.compile(r"</a>", re.I)
+
 CONVERTIBLE = (".docx", ".md", ".adoc", ".asciidoc", ".html", ".htm")
+
+
+def _without_tags(text):
+    """text with each tag a space, as re.sub(r"<[^>]+>", " ", text) gave,
+    nothing tried past the last ">": that pattern read a run of "<" with
+    no ">" after it to its end from each."""
+    cut = text.rfind(">") + 1
+    return re.sub(r"<[^>]+>", " ", text[:cut]) + text[cut:]
 
 
 def local_links(markup, page_path):
@@ -247,8 +260,7 @@ def local_links(markup, page_path):
     resolved, a query or fragment dropped."""
     here = posixpath.dirname(page_path)
     out = []
-    for match in re.finditer(r'<a\b[^>]*\bhref="([^"]*)"[^>]*>(.*?)</a>', markup,
-                             re.S | re.I):
+    for match in htmlparse.opened_matches(LINK, markup, LINK_CLOSE):
         href = html.unescape(match.group(1))
         if not href or re.match(r"^[a-zA-Z][\w+.-]*:|^//|^#", href):
             continue
@@ -256,6 +268,6 @@ def local_links(markup, page_path):
         if not target:
             continue
         path = posixpath.normpath(posixpath.join(here, unquote(target)))
-        text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", match.group(2))).split())
+        text = " ".join(html.unescape(_without_tags(match.group(2))).split())
         out.append((path, text))
     return out
