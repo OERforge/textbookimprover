@@ -49,7 +49,7 @@ The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-
 
 - **--exercises-cache** _DIR_
 
-  Where exercises from OpenStax's exercise bank are kept (default: /root/.cache/textbookimprover/cnx-exercises).
+  Where exercises from OpenStax's exercise bank are kept (default: \~/.cache/textbookimprover/cnx-exercises).
 
 - **--offline**
 

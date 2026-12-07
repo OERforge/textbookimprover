@@ -29,7 +29,7 @@ What is in the cache is replaced only by a file that reads as a range message, a
 
 - **--output** _FILE_
 
-  Where to keep it (default: /root/.cache/textbookimprover/isbn/RangeMessage.xml).
+  Where to keep it (default: \~/.cache/textbookimprover/isbn/RangeMessage.xml).
 <!-- /generated -->
 
 # ENVIRONMENT

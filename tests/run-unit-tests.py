@@ -23041,6 +23041,13 @@ def check_man_pages():
                              link("#here"))], "https://example.org/repo/")
     targets = [i["c"][2][0] if i["t"] == "Link" else i["c"] for i in made[2]["c"]]
     read = man.describe("util", "man-pages.py")
+    home = os.path.expanduser("~").rstrip(os.sep)
+    # The sources as another person's machine would have them written: a
+    # home folder and a cache folder of their own.
+    elsewhere = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "util", "man-pages.py"), "--check"],
+        capture_output=True, text=True,
+        env=dict(os.environ, HOME=scratch(), XDG_CACHE_HOME=scratch(), COLUMNS="40"))
     checks = [
         ("an argument's term gives every spelling with its value, a choice by its values, and "
          "an optional value in brackets",
@@ -23092,6 +23099,14 @@ def check_man_pages():
          lambda: [a["options"] for a in read["actions"]]
          == [["-h", "--help"], ["--check"], ["--build"], ["--docs-url"]]
          and "%" not in read["actions"][3]["help"] or fail(repr(read["actions"]))),
+        ("a default made from the home folder is written from ~, the folder's own name in "
+         "a sentence left, and the sources are current for a person with another home and "
+         "cache folder",
+         lambda: man._anywhere("(default: %s) never %s" % (os.path.join(home, ".cache", "x"), home))
+         == "(default: %s) never %s" % (os.path.join("~", ".cache", "x"), home)
+         and elsewhere.returncode == 0
+         and not [line for line in elsewhere.stdout.splitlines() if "skip" not in line]
+         or fail(elsewhere.stdout + elsewhere.stderr)),
     ]
 
     def page_built():

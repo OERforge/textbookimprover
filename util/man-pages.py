@@ -166,7 +166,7 @@ def _described(path):
             values["prog"] = parser.prog
             if action.choices is not None:
                 values["choices"] = ", ".join(str(choice) for choice in action.choices)
-            said = said % values
+            said = _anywhere(said % values)
         metavar = action.metavar
         if isinstance(metavar, tuple):
             metavar = " ".join(metavar)
@@ -191,6 +191,21 @@ def _described(path):
             "actions": actions, "exclusive": exclusive}
 
 
+def _anywhere(text):
+    """TEXT with a path under the home folder written from ~, so a
+    default a program makes from it reads the same on every machine."""
+    home = os.path.expanduser("~").rstrip(os.sep)
+    if not home or home == os.path.dirname(home):
+        return text
+    return text.replace(home + os.sep, "~" + os.sep)
+
+
+# What's taken out of a program's environment while its parser is read:
+# each says where a person keeps things, and a program may make an
+# option's default from it.
+PLACES = ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+
+
 def describe(folder, file_name):
     """The parser of a program, read in a process of its own: a program's
     main() may change what it's started in before it parses anything."""
@@ -199,7 +214,10 @@ def describe(folder, file_name):
         return None
     done = subprocess.run([sys.executable, os.path.abspath(__file__), "--describe", path],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True, cwd=ROOT)
+                          universal_newlines=True, cwd=ROOT,
+                          env={name: value for name, value in os.environ.items()
+                               if name not in PLACES
+                               and not name.startswith("TEXTBOOKIMPROVER_")})
     marked = [line for line in done.stdout.splitlines() if line.startswith("man-pages: ")]
     if done.returncode != 0 or not marked:
         raise Unread((done.stderr or done.stdout).strip() or "it said nothing")
