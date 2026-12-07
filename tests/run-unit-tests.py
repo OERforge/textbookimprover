@@ -15436,6 +15436,86 @@ def check_nested_definitions_in_time():
              "read in time", lambda: said != "" and float(took) < 10 and rest == repr([True] * 4))]
 
 
+def check_book_macros_in_time():
+    """Which of a LaTeX book's macros make a block (block_macros), which of
+    its environments the reader takes in a paragraph and which hold a
+    formula (book_environments), how the two answer each other (prepare,
+    by calling each with the other's answer until neither changed), and
+    which macros make a list's item (item_macro_calls) were each found in
+    rounds that read every body again, so a stranger's chain of them, each
+    calling the one before, cost the cube of its length: a thousand block
+    macros in a file of 25 KB took 16 seconds to copy. A walk over which
+    calls which, each body read once (block_kinds, item_macros). Chains of
+    three thousand block macros, environments holding the one before, item
+    macros, environments each opening the one before's formula, and
+    environments and macros calling each other in turn, and twenty
+    thousand \newenvironment side by side (environment_definitions_in,
+    which asked each of every other whether it was inside it), each
+    found. Run in a child with a time limit."""
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n = 3000
+        def name(i):
+            s, i = "", i + 1
+            while i:
+                i, d = divmod(i - 1, 26)
+                s = chr(97 + d) + s
+            return "x" + s
+        macros = ("\\newcommand{\\%s}{\\begin{itemize}\\item a\\end{itemize}}\n" % name(0)
+                  + "".join("\\newcommand{\\%s}{\\%s}\n" % (name(i), name(i - 1))
+                            for i in range(1, n)))
+        environments = ("\\newenvironment{%s}{\\begin{itemize}}{\\end{itemize}}\n" % name(0)
+                        + "".join("\\newenvironment{%s}{\\begin{%s}}{\\end{%s}}\n"
+                                  % (name(i), name(i - 1), name(i - 1)) for i in range(1, n)))
+        items = ("\\newcommand{\\%s}{\\item a}\n" % name(0)
+                 + "".join("\\newcommand{\\%s}{\\%s}\n" % (name(i), name(i - 1))
+                           for i in range(1, n)))
+        opening = ("\\newenvironment{%s}{\\[}{\\]}\n" % name(0)
+                   + "".join("\\newenvironment{%s}{\\begin{%s}}{\\end{%s}}\n"
+                             % (name(i), name(i - 1), name(i - 1)) for i in range(1, n)))
+        # An environment holding a call of the macro before it, a macro
+        # holding the environment before it, and so on.
+        turns = "\\newcommand{\\y%s}{\\section{x}}\n" % name(0)
+        for i in range(1, n):
+            if i % 2:
+                turns += "\\newenvironment{e%s}{\\y%s}{}\n" % (name(i), name(i - 1))
+            else:
+                turns += "\\newcommand{\\y%s}{\\begin{e%s}x\\end{e%s}}\n" % (
+                    name(i), name(i - 1), name(i - 1))
+        side = "".join("\\newenvironment{s%s}{x}{y}\n" % name(i) for i in range(20000))
+        started = time.process_time()
+        kinds, blocks = latexsource.block_kinds([("book.tex", macros)])
+        envs = latexsource.book_environments([environments])
+        _, item_blocks = latexsource.block_kinds([("book.tex", items)])
+        listed = latexsource.item_macros(item_blocks)
+        formulas = latexsource.book_environments([opening])
+        turn_kinds, turn_blocks = latexsource.block_kinds([("book.tex", turns)])
+        defined = latexsource.environment_definitions_in(side)
+        took = time.process_time() - started
+        said = [len(blocks) == n and list(blocks)[:2] == [name(0), name(1)],
+                envs == {},
+                len(listed) == n,
+                len(formulas) == n and set(formulas.values()) == {"formula"},
+                not turn_kinds and len(turn_blocks) == n // 2,
+                len(defined) == 20000]
+        print(round(took, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("chains of three thousand of a book's macros and environments, each calling the "
+             "one before, and twenty thousand environments side by side, read in time",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 6)
+             or fail(said or err[-600:]))]
+
+
 def check_captions_in_time():
     """captionof_floats read, for each \\captionof, every environment
     before it from its region's start, the paragraph breaks and every
@@ -23976,6 +24056,8 @@ GROUPS = [
      check_spans_answer_as_read),
     ("a LaTeX source's definitions each in the one before, read in time",
      check_nested_definitions_in_time),
+    ("a LaTeX book's macros and environments in chains, each calling the one before, read in time",
+     check_book_macros_in_time),
     ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
      check_captions_in_time),
     ("a LaTeX source's thousands of wrappers and boxes, taken out in time",

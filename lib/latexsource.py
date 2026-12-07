@@ -3472,7 +3472,23 @@ def book_environments(texts, macros=()):
     (block_macros), or an environment it doesn't take there, a list's or
     another of the book's that does, nor a copy of one the book doesn't
     define, such as itemize. Definitions and copies are read in order,
-    each replacing what came before it."""
+    each replacing what came before it. Each code is read once, and which
+    of the book's hold one another found by a walk over them (walked):
+    rounds had read every code again until no more were found, the cube
+    of a chain of them each holding the one before."""
+    codes, copies = environment_codes(texts)
+    readings = environment_readings(codes, copies)
+    own = {name: read[0] or any(call in macros for call in read[2])
+           for name, read in readings.items()}
+    blocks = set(walked(list(codes), own, {name: read[1] for name, read in readings.items()}))
+    return formula_kinds(codes, copies, blocks)
+
+
+def environment_codes(texts):
+    """(codes, copies): {name: [code, ...]} for the environments the book
+    defines, or copies of them, with the code each argument after the
+    name gives (environment_code), and the names of its copies of a
+    formula's environment, as book_environments reads them."""
     codes, formulas = {}, set()
     for text in texts:
         found = sorted(code_matches(BOOK_ENVIRONMENT, text)
@@ -3490,60 +3506,117 @@ def book_environments(texts, macros=()):
                 codes[name] = codes[source]
             elif source in INLINE_ENVIRONMENTS or source in formulas:
                 formulas.add(name)
-    blocks = set()
+    return codes, formulas
 
-    def block(part):
-        """Whether code holds what the reader doesn't take in a paragraph,
-        a command it reads only as a block among it (BLOCK_COMMAND), but in
-        a note's text, which it reads inline (note_spans)."""
-        spans = skip_spans(part)
-        notes = note_spans(part, spans)
-        inner = [b.group(1).strip() for b in code_matches(BEGIN_ENVIRONMENT, part, spans)
-                 if not in_spans(b.start(), notes)]
-        return any(passage_break(part, b, spans)
-                   for b in code_matches(PASSAGE_BREAK, part, spans)
-                   if not in_spans(b.start(), notes)) or any(
-            name not in INLINE_ENVIRONMENTS and name not in formulas
-            and (name not in codes or name in blocks) for name in inner) or any(
-            not in_spans(m.start(), notes) for m in code_matches(BLOCK_COMMAND, part, spans)) \
-            or bool(macros) and any(not in_spans(m.start(), notes)
-                                    for m in code_matches(calls, part, spans))
-    calls = macro_pattern(macros) if macros else None
 
-    # Until no more are found, since one of the book's may hold another.
-    while True:
-        found = {name for name, parts in codes.items()
-                 if name not in blocks and any(block(part) for part in parts)}
-        if not found:
-            break
-        blocks |= found
+def environment_readings(codes, copies):
+    """{name: (own, environments, calls)} for each environment of codes:
+    whether its code holds of its own what the reader doesn't take in a
+    paragraph, a paragraph break, a command it reads only as a block
+    (BLOCK_COMMAND), or an environment it doesn't take there that the
+    book doesn't define, as a list's; the book's environments it begins,
+    which make it one where one of them is; and the commands it calls,
+    which make it one where one of them is a block macro. Each in code,
+    but in a note's text, which the reader reads inline (note_spans). A
+    copy is read with what it copies, once."""
+    readings, by_code = {}, {}
+    for name, parts in codes.items():
+        if id(parts) not in by_code:
+            own, environments, calls = False, [], []
+            for part in parts:
+                spans = skip_spans(part)
+                notes = note_spans(part, spans)
+                inner = [b.group(1).strip()
+                         for b in code_matches(BEGIN_ENVIRONMENT, part, spans)
+                         if not in_spans(b.start(), notes)]
+                inner = [n for n in inner if n not in INLINE_ENVIRONMENTS and n not in copies]
+                own = own or any(passage_break(part, b, spans)
+                                 for b in code_matches(PASSAGE_BREAK, part, spans)
+                                 if not in_spans(b.start(), notes)) \
+                    or any(n not in codes for n in inner) \
+                    or any(not in_spans(m.start(), notes)
+                           for m in code_matches(BLOCK_COMMAND, part, spans))
+                environments += [n for n in inner if n in codes]
+                calls += [m.group(1) for m in code_matches(COMMAND_NAME, part, spans)
+                          if not in_spans(m.start(), notes)]
+            by_code[id(parts)] = (own, environments, calls)
+        readings[name] = by_code[id(parts)]
+    return readings
+
+
+def formula_kinds(codes, copies, blocks):
+    """book_environments' {name: kind} once blocks, the environments of
+    codes that the reader doesn't take in a paragraph, are known: "text"
+    for the rest of codes, "formula" for copies of a formula's, and for
+    one whose opening code leaves a formula open (opening_reading), as
+    one of the book's may open another's, found by a walk over which
+    opens which (walked), each opening read once."""
     kinds = {name: "text" for name in codes if name not in blocks}
-    kinds.update((name, "formula") for name in formulas)
-    # One whose opening code leaves a formula open holds a formula, as one
-    # of the book's may open another's.
-    while True:
-        opened = {name for name, kind in kinds.items() if kind == "text"
-                  and len(codes[name]) >= 2 and opens_formula(
-                      codes[name][-2], {n for n, k in kinds.items() if k == "formula"})}
-        if not opened:
-            return kinds
-        kinds.update((name, "formula") for name in opened)
+    kinds.update((name, "formula") for name in copies)
+    order = [name for name, kind in kinds.items() if kind == "text" and len(codes[name]) >= 2]
+    opened, by_code = {}, {}
+    for name in order:
+        code = codes[name][-2]
+        if id(code) not in by_code:
+            by_code[id(code)] = opening_reading(code)
+        opened[name] = by_code[id(code)]
+    own = {name: opened[name][0] for name in order}
+    own.update((name, True) for name in copies)
+    refs = {name: opened[name][1] for name in order}
+    found = walked(order + [name for name in copies if name not in opened], own, refs)
+    kinds.update((name, "formula") for name in order if name in found)
+    return kinds
+
+
+def walked(order, own, refs):
+    """{name: round} for each name of order that holds what's looked for
+    of its own (own: {name: bool}), round 0, or reads, by refs ({name:
+    names}), one found in an earlier round, as rounds that each read
+    every name not yet found give them, but by a walk once over who reads
+    whom, so a chain of them costs its length and not its square."""
+    readers = {}
+    for name in order:
+        for ref in refs.get(name, ()):
+            readers.setdefault(ref, []).append(name)
+    found = {name: 0 for name in order if own.get(name)}
+    frontier, step = list(found), 0
+    while frontier:
+        step += 1
+        nearer = []
+        for ref in frontier:
+            for name in readers.get(ref, ()):
+                if name not in found:
+                    found[name] = step
+                    nearer.append(name)
+        frontier = nearer
+    return found
 
 
 def opens_formula(code, formulas):
     """Whether code, an environment's opening code, leaves a formula open:
     a $, \\(, or \\[, or a formula's environment begun (INLINE_ENVIRONMENTS,
     or the book's, formulas), that code doesn't close itself."""
+    own, begun = opening_reading(code)
+    return own or any(name in formulas for name in begun)
+
+
+def opening_reading(code):
+    """(own, begun): whether code, an environment's opening code, leaves a
+    formula open of its own, a $, \\(, or \\[, or a formula's environment
+    begun (INLINE_ENVIRONMENTS), that it doesn't close itself; and the
+    other environments it begins so, which leave one open where they're
+    the book's formulas (opens_formula)."""
     spans = skip_spans(code)
     closed = Spans(sorted(math_spans(code, spans) + math_spans(code, spans, INLINE_SPANS)))
+    begun = []
     for m in code_matches(FORMULA_OPENING, code, spans):
         if escaped(code, m.start()) or in_spans(m.start(), closed):
             continue
         name = (m.group(1) or "").strip()
-        if not m.group(0).startswith("\\begin") or name in INLINE_ENVIRONMENTS \
-                or name in formulas:
-            return True
-    return False
+        if not m.group(0).startswith("\\begin") or name in INLINE_ENVIRONMENTS:
+            return True, []
+        begun.append(name)
+    return False, begun
 
 
 def after_line_break(text, pos, spans):
@@ -3607,10 +3680,18 @@ def formula_spans(text, names=()):
     spans = skip_spans(text)
     found = math_spans(text, spans) + math_spans(text, spans, INLINE_SPANS)
     if names:
-        book = re.compile(r"\\begin\s*\{(%s)\}.*?\\end\s*\{\1\}" % "|".join(
-            re.escape(n) for n in sorted(names, key=len, reverse=True)), re.S)
-        found += math_spans(text, spans, book)
+        found += math_spans(text, spans, _book_formulas(
+            names if isinstance(names, frozenset) else frozenset(names)))
     return sorted(found)
+
+
+@functools.lru_cache(maxsize=32)
+def _book_formulas(names):
+    """The pattern formula_spans finds the book's formulas' environments
+    by, made once for names, a frozenset, which a caller asking of many
+    texts gives each time."""
+    return re.compile(r"\\begin\s*\{(%s)\}.*?\\end\s*\{\1\}" % "|".join(
+        re.escape(n) for n in sorted(names, key=len, reverse=True)), re.S)
 
 
 def top_level(pattern, text):
@@ -3889,13 +3970,31 @@ def note_spans(text, skipped):
 
 
 def macro_pattern(macros):
-    """A call of one of macros (their names): the command's name whole."""
-    return _macro_pattern(tuple(sorted(macros, key=lambda n: (-len(n), n))))
+    """A call of one of macros (their names, TeX's letters and @, as the
+    book's definitions give them): the command's name whole. A command
+    is found by its name among macros, where a pattern of all their names
+    had been sorted for each text asked of and tried name by name at each
+    backslash, the product of the macros and the backslashes."""
+    return _MacroCalls(macros if isinstance(macros, (dict, set, frozenset)) else set(macros))
 
 
-@functools.lru_cache(maxsize=64)
-def _macro_pattern(names):
-    return re.compile(r"\\(%s)(?![A-Za-z@])" % "|".join(re.escape(n) for n in names))
+# A command's name, TeX's letters and @, group 1.
+COMMAND_NAME = re.compile(r"\\([A-Za-z@]+)")
+
+
+class _MacroCalls:
+    """What macro_pattern gives: finditer as a compiled pattern's, each
+    command whose whole name is one of names."""
+    __slots__ = ("names",)
+
+    def __init__(self, names):
+        self.names = names
+
+    def finditer(self, text, pos=0, endpos=None):
+        names = self.names
+        found = COMMAND_NAME.finditer(text, pos) if endpos is None \
+            else COMMAND_NAME.finditer(text, pos, endpos)
+        return (m for m in found if m.group(1) in names)
 
 
 def holds_block(words, environments=(), macros=()):
@@ -3905,9 +4004,9 @@ def holds_block(words, environments=(), macros=()):
     (passage_break), verbatim, an environment it doesn't take in a
     paragraph (not a formula's, nor one of environments, {name: kind}, the
     book's own it takes), or a call of one of macros."""
+    kinds = environments if isinstance(environments, dict) else dict(environments)
     skipped = skip_spans(words)
-    formulas = formula_spans(words, [n for n, k in dict(environments).items()
-                                     if k == "formula"])
+    formulas = formula_spans(words, [n for n, k in kinds.items() if k == "formula"])
     notes = note_spans(words, skipped)
 
     def code(pos):
@@ -3918,10 +4017,36 @@ def holds_block(words, environments=(), macros=()):
                    for b in PASSAGE_BREAK.finditer(words))
             or any(words.startswith("\\begin", start) for start, _ in skipped)
             or any(code(b.start()) and b.group(1).strip() not in INLINE_ENVIRONMENTS
-                   and b.group(1).strip() not in dict(environments)
+                   and b.group(1).strip() not in kinds
                    for b in BEGIN_ENVIRONMENT.finditer(words))
             or bool(macros) and any(code(m.start())
                                     for m in macro_pattern(macros).finditer(words)))
+
+
+def body_reading(words, formula_names=frozenset()):
+    """(own, begun, calls): whether words, a macro's body, hold of their own
+    what the reader reads only as a block, as holds_block reads them, a
+    command it reads only so (BLOCK_COMMAND), a paragraph break, or
+    verbatim; the environments they begin that the reader doesn't take as
+    formulas (INLINE_ENVIRONMENTS), which make them one where it doesn't
+    take one in a paragraph; and the commands they call, which make them
+    one where one of them is a block macro. Each in code outside formulas
+    (formula_spans, by formula_names, the book's) and a note's text."""
+    skipped = skip_spans(words)
+    formulas = formula_spans(words, formula_names)
+    notes = note_spans(words, skipped)
+
+    def code(pos):
+        return (not in_spans(pos, skipped) and not in_spans(pos, formulas)
+                and not in_spans(pos, notes))
+    own = (any(code(m.start()) for m in BLOCK_COMMAND.finditer(words))
+           or any(code(b.start()) and passage_break(words, b, skipped)
+                  for b in PASSAGE_BREAK.finditer(words))
+           or any(words.startswith("\\begin", start) for start, _ in skipped))
+    begun = [b.group(1).strip() for b in BEGIN_ENVIRONMENT.finditer(words) if code(b.start())]
+    begun = [name for name in begun if name not in INLINE_ENVIRONMENTS]
+    calls = [m.group(1) for m in COMMAND_NAME.finditer(words) if code(m.start())]
+    return own, begun, calls
 
 
 def block_macros(texts, environments=()):
@@ -3933,18 +4058,84 @@ def block_macros(texts, environments=()):
     holds what the reader reads only as a block (holds_block), a call of
     another such macro among it, so a call of one in an inline command's
     words is set between them as the environment it makes is. texts:
-    [(name, text)], the master first; environments: book_environments'."""
-    defined = macro_walk(texts, lambda body, arguments, default: {
-        "arguments": arguments, "default": default, "body": body})[0]
-    found = {}
-    while True:
-        more = {name: {"arguments": m["arguments"], "default": m["default"],
-                       "delimiters": m.get("delimiters"), "body": m["body"]}
-                for name, m in defined.items()
-                if name not in found and holds_block(m["body"], environments, found)}
-        if not more:
-            return found
-        found.update(more)
+    [(name, text)], the master first; environments: book_environments'.
+    Each body is read once (body_reading), and which call one that makes
+    a block found by a walk over them (walked), in the order rounds that
+    read every body again had found them."""
+    kinds = environments if isinstance(environments, dict) else dict(environments)
+    defined = macro_walk(texts, _macro_entry)[0]
+    names = frozenset(n for n, k in kinds.items() if k == "formula")
+    readings = {name: body_reading(m["body"], names) for name, m in defined.items()}
+    return _block_macros(defined, {name: read[0] or any(n not in kinds for n in read[1])
+                                   for name, read in readings.items()}, readings)
+
+
+def _macro_entry(body, arguments, default):
+    return {"arguments": arguments, "default": default, "body": body}
+
+
+def _block_macros(defined, own, readings):
+    """block_macros' answer from each macro's own (whether its body makes
+    a block of its own) and its readings (body_reading's), in the order
+    of the rounds that find them, then of their definitions."""
+    found = walked(list(defined), own,
+                    {name: [c for c in read[2] if c in defined] for name, read in readings.items()})
+    order = {name: i for i, name in enumerate(defined)}
+    return {name: {"arguments": defined[name]["arguments"], "default": defined[name]["default"],
+                   "delimiters": defined[name].get("delimiters"), "body": defined[name]["body"]}
+            for name in sorted(found, key=lambda n: (found[n], order[n]))}
+
+
+# How many times block_kinds reads the book's macros again for the
+# environments that hold formulas, which a block among them changes.
+BLOCK_KIND_ROUNDS = 8
+
+
+def block_kinds(texts):
+    """(environments, macros): book_environments' kinds and block_macros'
+    macros for the book, each answering the other, as an environment whose
+    code calls one of the book's commands that makes a block makes one,
+    and so does a command whose code holds that environment. Read together
+    by a walk over the environments and macros, each code and body read
+    once (environment_readings, body_reading), where each had been found
+    again with the other's answer until neither changed. A body is read
+    again only where an environment the book makes a formula's is found to
+    make a block, and so no formula's, since a formula hides what's in it
+    from the reading; that, at most BLOCK_KIND_ROUNDS times, which a book
+    that isn't made to defeat it never comes near. texts: [(name, text)],
+    the master first."""
+    codes, copies = environment_codes([t for _, t in texts])
+    env_read = environment_readings(codes, copies)
+    defined = macro_walk(texts, _macro_entry)[0]
+    env_own = {name: read[0] for name, read in env_read.items()}
+    blocks = set(walked(list(codes), env_own, {n: r[1] for n, r in env_read.items()}))
+    kinds = formula_kinds(codes, copies, blocks)
+    names = readings = None
+    for _ in range(BLOCK_KIND_ROUNDS):
+        now = frozenset(n for n, k in kinds.items() if k == "formula")
+        if now == names:
+            break
+        names = now
+        readings = {name: body_reading(m["body"], names) for name, m in defined.items()}
+        order = [("e", name) for name in codes] + [("m", name) for name in defined]
+        own = {("e", name): read[0] for name, read in env_read.items()}
+        own.update((("m", name), read[0] or any(n not in codes and n not in copies
+                                                for n in read[1]))
+                   for name, read in readings.items())
+        refs = {("e", name): [("e", n) for n in read[1]]
+                + [("m", c) for c in read[2] if c in defined]
+                for name, read in env_read.items()}
+        refs.update((("m", name), [("e", n) for n in read[1] if n in codes]
+                     + [("m", c) for c in read[2] if c in defined])
+                    for name, read in readings.items())
+        blocks = {name for kind, name in walked(order, own, refs) if kind == "e"}
+        kinds = formula_kinds(codes, copies, blocks)
+    now = frozenset(n for n, k in kinds.items() if k == "formula")
+    if now != names:
+        readings = {name: body_reading(m["body"], now) for name, m in defined.items()}
+    macros = _block_macros(defined, {name: read[0] or any(n not in kinds for n in read[1])
+                                     for name, read in readings.items()}, readings)
+    return kinds, macros
 
 
 def inline_blocks(words, skipped, formulas, environments, macros=(), asked=None):
@@ -4142,22 +4333,7 @@ def item_macro_calls(text, macros):
     groups and environments, or calls another that does, written out, its
     arguments in it, as TeX expands it, and how many were; a body with a
     parameter of a definition inside it (##1) left."""
-    items, defined = {}, {name: m for name, m in dict(macros).items()
-                          if "##" not in m.get("body", "##")}
-    while True:
-        more = {}
-        for name, m in defined.items():
-            if name in items:
-                continue
-            body = m["body"]
-            nested = outermost_environments(body, skip_spans(body)) or []
-            outside = [i.start() for i in top_level(ITEM, body)
-                       + (top_level(macro_pattern(items), body) if items else [])]
-            if any(not any(s <= at < e for s, e in nested) for at in outside):
-                more[name] = m
-        if not more:
-            break
-        items.update(more)
+    items = item_macros(macros)
     written = 0
     # One call's body may hold another's: as TeX expands them, a few deep.
     for _ in range(8):
@@ -4168,6 +4344,37 @@ def item_macro_calls(text, macros):
             text = text[:start] + with_arguments(items[name]["body"], args) + text[end:]
         written += len(calls)
     return text, written
+
+
+def item_macros(macros):
+    """{name: macro} of macros (block_macros') whose body makes a list's
+    item, an \\item outside its groups and environments, or calls another
+    that does there, in the order rounds that read every body again had
+    found them, a body with ##1 left out (item_macro_calls). Each body is
+    read once, and which call another found by a walk over them (walked);
+    the answer kept for the macros, which each passage of a book asks of."""
+    held = _ITEM_MACROS.get(id(macros))
+    if held is not None and held[0] is macros:
+        return held[1]
+    defined = {name: m for name, m in dict(macros).items() if "##" not in m.get("body", "##")}
+    own, refs = {}, {}
+    calls = macro_pattern(defined)
+    for name, m in defined.items():
+        body = m["body"]
+        nested = Spans(outermost_environments(body, skip_spans(body)) or [])
+        own[name] = any(not in_spans(i.start(), nested) for i in top_level(ITEM, body))
+        refs[name] = [c.group(1) for c in top_level(calls, body) if not in_spans(c.start(), nested)]
+    found = walked(list(defined), own, refs)
+    order = {name: i for i, name in enumerate(defined)}
+    items = {name: defined[name] for name in sorted(found, key=lambda n: (found[n], order[n]))}
+    if len(_ITEM_MACROS) >= 8:
+        _ITEM_MACROS.clear()
+    _ITEM_MACROS[id(macros)] = (macros, items)
+    return items
+
+
+# item_macros' answers, by the macros' id, the macros kept with each.
+_ITEM_MACROS = {}
 
 
 def language_environments(text, counter, tags=None, environments=(), macros=(), aliases=()):
@@ -7270,7 +7477,14 @@ def environment_definitions_in(text, spans=None):
             pos = close
         if len(bodies) == 2:
             found.append((m.start(), pos, bool(m.group(1)), m.group(2), spec, bodies))
-    return [d for d in found if not any(o[0] < d[0] < o[1] for o in found)]
+    # One made inside another's codes: one before it ends past its start,
+    # the furthest end so far kept, where each had asked every other.
+    outermost, furthest = [], -1
+    for d in found:
+        if furthest <= d[0]:
+            outermost.append(d)
+        furthest = max(furthest, d[1])
+    return outermost
 
 
 def environment_definitions(texts, files, counter, environments=(), math_macros=()):
@@ -10185,17 +10399,10 @@ def prepare(base, work, master, say, macros=""):
     aliases = language_aliases([t for _, t in originals])
     quotes = quote_style("".join(t for _, t in preamble_parts)) if begin else None
     quote_text = quote_context("".join(t for _, t in preamble_parts)) if begin else None
-    environments = book_environments([t for _, t in originals])
-    macros_blocks = block_macros(originals, environments)
     # An environment whose code calls one of the book's commands that
     # makes a block makes one, and so does a command whose code holds
-    # that environment: until no more are found.
-    while True:
-        more = book_environments([t for _, t in originals], macros_blocks)
-        if more == environments:
-            break
-        environments = more
-        macros_blocks = block_macros(originals, environments)
+    # that environment: both read at once.
+    environments, macros_blocks = block_kinds(originals)
     dropped = []
     # What the files' passages may cost past their lengths' share, for all
     # of them (inline_passages).
