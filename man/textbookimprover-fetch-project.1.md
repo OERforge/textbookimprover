@@ -1,0 +1,103 @@
+---
+title: TEXTBOOKIMPROVER-FETCH-PROJECT
+section: 1
+header: TextbookImprover
+---
+
+# NAME
+
+textbookimprover-fetch-project - fetch the files a project lacks and its settings say where to fetch
+
+# SYNOPSIS
+
+<!-- generated: synopsis -->
+**bin/fetch-project.py** \[_options_\]
+<!-- /generated -->
+
+# DESCRIPTION
+
+A run never fetches anything. `fetch-project.py` is the fetch step, run by name before a run: it fetches the files `project.fetch` covers, and a part's upstream repository where the part's `from` names it by address and commit.
+
+It says first which hosts it will ask, for how much, and that each host sees this computer's address. It then fetches into a store kept by hash (`~/.cache/textbookimprover/fetched/`, or the folder `--store` names) and puts each file the project lacks at its path, never over a file the project has. Each file is accepted by a hash the project already holds: the one the manifest (`ti-archive.yaml`) gives it, an entry's own `sha256` or `digest`, or a repository's commit. An entry with nothing to check against is fetched once and put nowhere: the program writes `project-fetched.yaml` beside `project.yaml`, the settings with the hash added, for a person to read and put in place.
+
+The download uses `https:` alone, refuses a private address, and runs under limits in a sandbox. A repository is fetched with Git, which has to be installed.
+
+# OPTIONS
+
+<!-- generated: options -->
+- **-h**, **--help**
+
+  Print the program's own summary of its arguments and options, and stop.
+
+- **-d** _DIR_, **--dir** _DIR_
+
+  The project's folder (.).
+
+- **--list**
+
+  Say what would be fetched, and fetch nothing.
+
+- **--store** _FOLDER_
+
+  Where fetched files are kept by hash (\~/.cache/textbookimprover/fetched).
+
+- **--insecure-urls**
+
+  Take http: addresses and certificates that aren't valid; each file is still checked.
+
+- **--no-sandbox**
+
+  Fetch where neither bubblewrap nor Landlock can keep the download from the rest of the computer.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
+<!-- /generated -->
+
+# EXIT STATUS
+
+0 when every file is there; 1 when a fetch failed, a proposal was written, or a link stands where the project keeps a folder of its own; 2 when the settings, the project's folder, or the command line cannot be used.
+
+# FILES
+
+- `~/.cache/textbookimprover/fetched/`
+
+  The store of fetched files, kept by hash.
+
+- `output/work/fetched/`_part_`/`
+
+  A part's upstream repository at the commit its `from` names.
+
+# EXAMPLES
+
+In these commands, `$T` is the folder TextbookImprover is in.
+
+Say what would be fetched, and fetch nothing:
+
+```sh
+python3 $T/bin/fetch-project.py -d ~/books/econ --list
+```
+
+Fetch it:
+
+```sh
+python3 $T/bin/fetch-project.py -d ~/books/econ
+```
+
+# SEE ALSO
+
+[**textbookimprover**(7)](textbookimprover.7.md), [**textbookimprover-convert**(1)](textbookimprover-convert.1.md), [**textbookimprover-unpack-project**(1)](textbookimprover-unpack-project.1.md), [**textbookimprover-pack-project**(1)](textbookimprover-pack-project.1.md)
+
+In the documentation: [Project archives](../docs/archives.md), [Configuration](../docs/configuration.md).

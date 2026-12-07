@@ -488,7 +488,8 @@ def main():
                          "with who decided it, for a remediated source")
     ap.add_argument("--resolved", default=None,
                     help="JSON of the value in effect per table, for the filter")
-    ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--verbose", action="store_true",
+                    help="taken, and changes nothing: nothing reads it")
     # convert.py, which runs this, has made the sidecar UTF-8 already, or
     # said why it couldn't, which this would only say again.
     ap.add_argument("--sidecar-checked", action="store_true", help=argparse.SUPPRESS)

@@ -1,0 +1,95 @@
+---
+title: TEXTBOOKIMPROVER-BUILD-EPUB
+section: 1
+header: TextbookImprover
+---
+
+# NAME
+
+textbookimprover-build-epub - assemble a book's pages into an EPUB 3
+
+# SYNOPSIS
+
+<!-- generated: synopsis -->
+**bin/build-epub.py** \[_options_\]
+<!-- /generated -->
+
+# DESCRIPTION
+
+`build-epub.py` builds the `epub3` targets `conversion.yaml` declares, or the one `--target` names. [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) runs it; run by itself, it needs the filtered intermediates a conversion wrote (_page_`.filtered.json`), which it reads in place of the HTML pages.
+
+The book's structure is `project.contents`, the tree the cartridge's organization is built from, or the packager's guess from the files' names where there is none. A group becomes a heading, a page a heading at its depth, and the page's own headings continue below it. The accessibility metadata in the package document is computed from what the run found: the EPUB says its images have alternative text only when every one does.
+
+# OPTIONS
+
+<!-- generated: options -->
+- **-h**, **--help**
+
+  Print the program's own summary of its arguments and options, and stop.
+
+- **-d** _DIR_, **--dir** _DIR_
+
+  The content directory (default: .).
+
+- **--target** _TARGET_
+
+  Build this epub3 target only.
+
+- **--intermediates** _INTERMEDIATES_
+
+  Read the filtered intermediates from here rather than from the content directory.
+
+- **--if-declared**
+
+  Exit quietly when no epub3 target is declared.
+
+- **--keep**
+
+  Leave the assembled book.json beside the EPUB.
+
+- **--allow-unknown-keys**
+
+  Report settings this version does not know about instead of refusing them.
+
+- **--title** _TITLE_
+
+  The book's title when no configuration gives one: convert.py passes what it read from the sources, a master file's title, and says so.
+
+- **--part** _NAME_
+
+  The part of the project to work on, as convert.py passes it; the book's when left out.
+
+- **--no-sandbox**
+
+  Build without the sandbox (bubblewrap, or Landlock) that keeps the build to the project, its programs, and output/, with no network, as convert.py keeps a run; for a book you trust, on a machine where neither works.
+
+- **--sandbox-env** _NAME_
+
+  Keep the environment variable NAME inside the sandbox, which keeps only TextbookImprover's own list; may be given again.
+
+- **--sandbox-read** _PATH_
+
+  Show the file or folder PATH inside the sandbox, read-only, for a program that needs it; may be given again.
+<!-- /generated -->
+
+# EXAMPLES
+
+In these commands, `$T` is the folder TextbookImprover is in.
+
+Build every `epub3` target of the project in the current folder:
+
+```sh
+python3 $T/bin/build-epub.py
+```
+
+Build one target:
+
+```sh
+python3 $T/bin/build-epub.py --target epub
+```
+
+# SEE ALSO
+
+[**textbookimprover**(7)](textbookimprover.7.md), [**textbookimprover-convert**(1)](textbookimprover-convert.1.md), [**textbookimprover-build-pdf**(1)](textbookimprover-build-pdf.1.md), [**textbookimprover-check-output**(1)](textbookimprover-check-output.1.md), [**textbookimprover-unpack-epub**(1)](textbookimprover-unpack-epub.1.md)
+
+In the documentation: [EPUB](../docs/epub.md).

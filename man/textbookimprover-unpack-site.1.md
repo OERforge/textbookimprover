@@ -1,0 +1,79 @@
+---
+title: TEXTBOOKIMPROVER-UNPACK-SITE
+section: 1
+header: TextbookImprover
+---
+
+# NAME
+
+textbookimprover-unpack-site - unpack a book saved from the web into a project's sources, or into an offline copy
+
+# SYNOPSIS
+
+<!-- generated: synopsis -->
+**bin/unpack-site.py** **-o** _OUTPUT_ \[**--whole-pages**\] \[**--third-party** _HOST_\] \[**--profile** **just-the-docs**|**scribble**|**oercommons**|**asciidoctor**|**wordpress**|**libretexts**|**generic**\] \[**--part** _NAME_\] _INPUTS_...
+<!-- /generated -->
+
+# DESCRIPTION
+
+`unpack-site.py` reads pages saved from the web: a folder of a browser's saved pages or of `.mhtml` files, `.mhtml` files, or a web archive (a WARC or a WACZ file). Nothing is fetched: what the save does not hold is reported, not looked for.
+
+By default it writes a book: each page's content and nothing around it. The program that generated the site is recognized from what the pages say of themselves, and its profile (`--profile`) says where the content is and what inside it belongs to the site, not the book, such as a page's own table of contents. With `--whole-pages` it writes a copy of the site that works offline, each page whole, with its stylesheets and scripts.
+
+In both, every reference points to what the project holds: a link between pages to the page's file, an image or a stylesheet to its one copy under `assets/`, and anything not held to the address it had. `project.yaml` holds the book's title and language and, as `contents`, the order the site's own menus give.
+
+The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) builds. What the unpacking noticed and did not decide is listed in `unpack-report.csv`.
+
+# OPTIONS
+
+<!-- generated: options -->
+- _INPUTS_...
+
+  A directory of saved pages or .mhtml files, or .mhtml files.
+
+- **-h**, **--help**
+
+  Print the program's own summary of its arguments and options, and stop.
+
+- **-o** _OUTPUT_, **--output** _OUTPUT_
+
+  The folder to write the project in.
+
+- **--whole-pages**
+
+  Keep each page whole: an offline copy of the site rather than a book's sources.
+
+- **--third-party** _HOST_
+
+  A host serving frameworks or fonts that pages may load from where they are (repeatable; added to a built-in list).
+
+- **--profile** **just-the-docs**|**scribble**|**oercommons**|**asciidoctor**|**wordpress**|**libretexts**|**generic**
+
+  The generator's profile, when it isn't recognized.
+
+- **--part** _NAME_
+
+  The part of the project to write (default: book). -o names the project's folder: the sources go to src/NAME/, a drafted sidecar to sidecars/NAME/, the report to output/reports/NAME/, and project.yaml to the top, with the file this was unpacked from as the part's from.
+<!-- /generated -->
+
+# EXAMPLES
+
+In these commands, `$T` is the folder TextbookImprover is in.
+
+Unpack a folder of saved pages as a book:
+
+```sh
+python3 $T/bin/unpack-site.py saved-pages/ -o book
+```
+
+Write an offline copy of the site:
+
+```sh
+python3 $T/bin/unpack-site.py saved-pages/ -o site --whole-pages
+```
+
+# SEE ALSO
+
+[**textbookimprover**(7)](textbookimprover.7.md), [**textbookimprover-convert**(1)](textbookimprover-convert.1.md), [**textbookimprover-unpack-jekyll**(1)](textbookimprover-unpack-jekyll.1.md)
+
+In the documentation: [A site as the source](../docs/site-input.md), [Making a WARC](../docs/making-warcs.md).

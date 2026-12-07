@@ -124,7 +124,8 @@ def main():
                     "one: pieces renamed without '--', links rewritten, "
                     "the split's provenance removed, contents written.")
     parser.add_argument("pages", help="a target's output directory")
-    parser.add_argument("-o", "--output", required=True)
+    parser.add_argument("-o", "--output", required=True,
+                        help="the folder to write the new book's project in")
     parser.add_argument("--book", help="the book's directory (default: the "
                                        "pages' parent, or the project the "
                                        "pages are in)")

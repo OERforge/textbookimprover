@@ -220,7 +220,8 @@ def main():
     projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Validate an IMS Common Cartridge 1.1 manifest.")
-    parser.add_argument("manifest", nargs="?", default="imsmanifest.xml")
+    parser.add_argument("manifest", nargs="?", default="imsmanifest.xml",
+                        help="the manifest to check (default: %(default)s)")
     parser.add_argument("--quiet", action="store_true",
                         help="say nothing when the manifest is valid")
     args = parser.parse_args()

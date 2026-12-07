@@ -63,8 +63,9 @@ def main():
     projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Unpack an IMS Common Cartridge into a book's sources.")
-    parser.add_argument("cartridge")
-    parser.add_argument("-o", "--output", required=True)
+    parser.add_argument("cartridge", help="the Common Cartridge (.imscc) to unpack")
+    parser.add_argument("-o", "--output", required=True,
+                        help="the folder to write the project in")
     parser.add_argument("--linked-documents", action="store_true",
                         help="make each document a page links to, when the "
                         "pipeline can convert it, a page of the book")

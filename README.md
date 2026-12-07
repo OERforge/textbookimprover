@@ -64,6 +64,7 @@ A project is one folder: the settings at its top, the sources in `src/book/`, th
 | Page | What it covers |
 | --- | --- |
 | [Installation](docs/installation.md) | Prerequisites and how to check them |
+| [Manual pages](man/textbookimprover.7.md) | A page for each program, with every option it takes, also built for `man` |
 | [Terms these pages use](docs/glossary.md) | What a target, a sidecar, an intermediate, and the other words these pages rely on mean; the other programs and standards they name; and the books they measure on |
 | [A project's folders](docs/layout.md) | Where the settings, each part's sources and sidecars, and everything a run writes are kept; parts; unpacking from `upstream/`; moving a book kept in one folder |
 | [Project archives](docs/archives.md) | `pack-project.py`, `unpack-project.py`, and `compare-projects.py`: a project packed as a BagIt bag holding an RO-Crate, what it holds and refuses, checking and extracting one, or any bag or crate, replicating its build, comparing and merging two versions, `import-pages.py`, which takes chosen pages of another book into a project, fetching what a thin archive lists by URL, packing one, `fetch-project.py`, which fetches what a project's settings say where to fetch from, a part's Git repository among them, and `convert.py` building an archive given first |

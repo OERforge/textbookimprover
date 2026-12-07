@@ -126,7 +126,7 @@ def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser()
-    parser.add_argument("manifest")
+    parser.add_argument("manifest", help="the imsmanifest.xml to read")
     parser.add_argument("-d", "--dir", default=".",
                         help="directory holding the pages; the configs are "
                              "written here too (default: .)")

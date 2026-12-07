@@ -225,7 +225,7 @@ def main():
     projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(
         description="Read or set the Word compatibility mode of a .docx.")
-    ap.add_argument("files", nargs="+")
+    ap.add_argument("files", nargs="+", help="a Word file (.docx) to read or set")
     ap.add_argument("--set", dest="mode",
                     help="compatibility mode to declare, e.g. 15")
     ap.add_argument("-o", "--output",

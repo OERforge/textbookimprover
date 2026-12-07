@@ -863,7 +863,8 @@ def main():
                     "single Word document.")
     ap.add_argument("files", nargs="*",
                     help="source .docx files, or directories to search for them")
-    ap.add_argument("-o", "--output", default="table-samples.docx")
+    ap.add_argument("-o", "--output", default="table-samples.docx",
+                    help="the Word file to write (default: %(default)s)")
     ap.add_argument("--case", action="append", default=[],
                     help="only this case (repeatable)")
     ap.add_argument("--per-case", type=int, default=1,

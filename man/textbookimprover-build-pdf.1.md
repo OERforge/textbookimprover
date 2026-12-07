@@ -1,0 +1,111 @@
+---
+title: TEXTBOOKIMPROVER-BUILD-PDF
+section: 1
+header: TextbookImprover
+---
+
+# NAME
+
+textbookimprover-build-pdf - assemble a book's pages into a tagged PDF
+
+# SYNOPSIS
+
+<!-- generated: synopsis -->
+**bin/build-pdf.py** \[_options_\]
+<!-- /generated -->
+
+# DESCRIPTION
+
+`build-pdf.py` builds the `pdf` targets `conversion.yaml` declares, or the one `--target` names. [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) runs it; run by itself, it needs the filtered intermediates a conversion wrote, and places the pages by the same tree as [**textbookimprover-build-epub**(1)](textbookimprover-build-epub.1.md).
+
+Pandoc's LaTeX writer and LuaLaTeX write the PDF, with LaTeX's tagging switched on by the PDF/UA standard the target declares. LaTeX numbers the book; a page's role becomes the division command it stands for (`\frontmatter`, `\mainmatter`, `\appendix`, `\backmatter`); and a contents page that `project.contents` generates is `\tableofcontents`.
+
+# OPTIONS
+
+<!-- generated: options -->
+- **-h**, **--help**
+
+  Print the program's own summary of its arguments and options, and stop.
+
+- **-d** _DIR_, **--dir** _DIR_
+
+  The content directory (default: .).
+
+- **--target** _TARGET_
+
+  Build this pdf target only.
+
+- **--intermediates** _INTERMEDIATES_
+
+  Read the filtered intermediates from here rather than from the content directory.
+
+- **--if-declared**
+
+  Exit quietly when no pdf target is declared.
+
+- **--keep**
+
+  Leave book.json and book.tex beside the PDF.
+
+- **--latex-only**
+
+  Write book.json and book.tex beside where the PDF would go, and don't make the PDF (LuaLaTeX still measures the page, where it's installed).
+
+- **--latex-target**
+
+  Build the latex targets (format: latex): the book's LaTeX as a master and a file per chapter.
+
+- **--allow-unknown-keys**
+
+  Report settings this version does not know about instead of refusing them.
+
+- **--title** _TITLE_
+
+  The book's title when no configuration gives one: convert.py passes what it read from the sources, a master file's title, and says so.
+
+- **--part** _NAME_
+
+  The part of the project to work on, as convert.py passes it; the book's when left out.
+
+- **--allow-read** _FOLDER_
+
+  Let LaTeX read the book's own LaTeX files (a package, a class, a bibliography, an \\input) in FOLDER, outside the project, for this run; may be given again. Not a picture, nor the system's folders, the home folder, or a dot folder. A build made with it can't be packed.
+
+- **--allow-read-anyway** _FOLDER_
+
+  As --allow-read, for a folder it refuses (a system folder, a drive's, one behind a dot name), with your eyes open: never the whole file system, the home folder or one holding it, nor /root.
+
+- **--no-sandbox**
+
+  Build without the sandbox (bubblewrap, or Landlock) that keeps the build to the project, its programs, and output/, with no network, as convert.py keeps a run; for a book you trust, on a machine where neither works.
+
+- **--sandbox-env** _NAME_
+
+  Keep the environment variable NAME inside the sandbox, which keeps only TextbookImprover's own list; may be given again.
+
+- **--sandbox-read** _PATH_
+
+  Show the file or folder PATH inside the sandbox, read-only, for a program that needs it; may be given again.
+<!-- /generated -->
+
+# EXAMPLES
+
+In these commands, `$T` is the folder TextbookImprover is in.
+
+Build every `pdf` target of the project in the current folder:
+
+```sh
+python3 $T/bin/build-pdf.py
+```
+
+Write `book.json` and `book.tex` and stop before LaTeX runs:
+
+```sh
+python3 $T/bin/build-pdf.py --latex-only
+```
+
+# SEE ALSO
+
+[**textbookimprover**(7)](textbookimprover.7.md), [**textbookimprover-convert**(1)](textbookimprover-convert.1.md), [**textbookimprover-build-epub**(1)](textbookimprover-build-epub.1.md), [**textbookimprover-check-output**(1)](textbookimprover-check-output.1.md), [**textbookimprover-fix-empty-paragraphs**(1)](textbookimprover-fix-empty-paragraphs.1.md)
+
+In the documentation: [Formats](../docs/formats.md), [LaTeX](../docs/latex.md).

@@ -37,6 +37,8 @@
 #                          meaningless on someone else's machine.
 #   settings-reference.py  the docs/*-settings.md pages are current with
 #                          the schemas they're written from.
+#   man-pages.py           the manual pages' sources in man/ are current
+#                          with the options each program takes.
 #   run-spelling-tests.py  US spelling in every tracked text file.
 #   run-config-tests.py    the configuration cascade, a fixture a decision.
 #   run-roundtrip-test.py  writing a configuration and reading it back
@@ -212,6 +214,10 @@ suite run-portability-test.py
 # The three settings reference pages under docs/ are written from the
 # schemas; this fails when a schema changed and nobody regenerated them.
 suite settings-reference.py
+# Each program's manual page has its SYNOPSIS and OPTIONS written from
+# the program's own parser; this fails when a program's options changed
+# and nobody regenerated its page.
+suite man-pages.py
 suite run-spelling-tests.py
 suite run-config-tests.py
 suite run-roundtrip-test.py
@@ -248,14 +254,18 @@ else
   suite run-pdf-tests.py cases
 fi
 
-# A suite's command, in the array `command`: the settings pages' check is
-# a utility's, the rest are this folder's. What follows the suite's kind
+# Whether a suite is a utility's own check of what it writes, run from
+# util/ with --check: the settings pages', and the manual pages'.
+written () { [ "$1" = settings-reference.py ] || [ "$1" = man-pages.py ]; }
+
+# A suite's command, in the array `command`: a check of what a utility
+# writes is the utility's, the rest are this folder's. What follows the suite's kind
 # goes before its script: parallel.py, side by side.
 command_of () {
   local script="$1" kind="$2"
   shift 2
-  if [ "$script" = settings-reference.py ]; then
-    command=(python3 -u "$@" "$here/../util/settings-reference.py" --check)
+  if written "$script"; then
+    command=(python3 -u "$@" "$here/../util/$script" --check)
   elif [ "$kind" = cases ]; then
     command=(python3 -u "$@" "$here/$script" -j "$jobs")
   else
@@ -263,9 +273,9 @@ command_of () {
   fi
 }
 
-# Run what command_of set. The settings pages' check prints nothing when
-# the pages are current, so it's given a check's line here, to be counted
-# and listed as any suite's is.
+# Run what command_of set. A check of what a utility writes prints
+# nothing when it's current, so it's given a check's line here, to be
+# counted and listed as any suite's is.
 run_command () {
   local script="$1" status=0
   "${command[@]}" || status=$?
@@ -274,6 +284,12 @@ run_command () {
       echo "  ok    the settings pages are current"
     else
       echo "  FAIL  the settings pages aren't current (python3 util/settings-reference.py writes them)"
+    fi
+  elif [ "$script" = man-pages.py ]; then
+    if [ "$status" -eq 0 ]; then
+      echo "  ok    the manual pages' sources are current"
+    else
+      echo "  FAIL  the manual pages' sources aren't current (python3 util/man-pages.py writes what's generated in them)"
     fi
   fi
   return "$status"
@@ -309,7 +325,7 @@ account () {
 }
 
 heading () {
-  if [ "$1" = settings-reference.py ]; then
+  if written "$1"; then
     printf '\n=== %s --check\n' "$1"
   else
     printf '\n=== %s\n' "$1"

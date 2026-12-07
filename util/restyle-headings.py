@@ -103,7 +103,7 @@ def main():
     projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Report or rewrite the heading styles of a .docx.")
-    parser.add_argument("file")
+    parser.add_argument("file", help="the Word file (.docx) to read")
     parser.add_argument("-o", "--output",
                         help="write the restyled document here")
     parser.add_argument("--in-place", action="store_true",

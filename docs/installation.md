@@ -601,6 +601,18 @@ python3 $T/bin/audit.py --wcag book.epub
 
 Ace belongs to the Node it was installed with: a Node nvm installs later has no Ace until the `npm install -g` line runs with it. The run finds `ace-puppeteer` on the path; `ACE` names another command, or Ace's `bin/ace.js`, which runs with `node`. Ace 1.4.6 ran so under WSL 2, set up as above, on _Principles of Marketing_'s EPUB, and with Node 26.13.0 and 22.23.4 and Playwright 1.63's headless Chromium in an Ubuntu 24.04 container.
 
+## Optional: manual pages
+
+Each program has a manual page, whose source is a Markdown file in [`man/`](../man/), readable there as it is. To read the pages with `man`, build them with Pandoc into a folder `man` searches:
+
+```bash
+python3 $T/util/man-pages.py --build ~/.local/share/man
+man textbookimprover            # the overview, which lists every page
+man textbookimprover-convert    # convert.py's
+```
+
+`--build` writes `man1/` and `man7/` under the folder it's given, replacing the pages an earlier build wrote there. On Debian and Ubuntu, `man` searches `~/.local/share/man` when `~/.local/bin` is on the path; `man -M FOLDER textbookimprover` reads from any folder. Build them again after updating TextbookImprover, since a page describes the options of the version it was built from. A link in a page to the documentation points to GitHub; `--docs-url file://$T/` points it to the clone.
+
 ## Checking the whole setup
 
 From the directory you cloned into:
@@ -609,4 +621,4 @@ From the directory you cloned into:
 bash tests/run-all.sh
 ```
 
-Twenty-one suites run, side by side, and a check that the settings pages are current. Each prints a letter a check under its name, `P` for one that passed, `S` for one skipped, and `F` for one that failed, and then its count, as `60 passed, 0 failed, 0 skipped` (`--verbose` prints a line for every check). A check that needs something not installed prints `skip` with the reason and what to install, a validator whose jar isn't set, say, or the checks that open a page in a browser, without the optional Playwright, and `run-all.sh` lists every skip at its end, so a pass without Java means the pipeline is sound and the validators are simply absent.
+Twenty-one suites run, side by side, and two checks, that the settings pages and the manual pages' sources are current. Each prints a letter a check under its name, `P` for one that passed, `S` for one skipped, and `F` for one that failed, and then its count, as `60 passed, 0 failed, 0 skipped` (`--verbose` prints a line for every check). A check that needs something not installed prints `skip` with the reason and what to install, a validator whose jar isn't set, say, or the checks that open a page in a browser, without the optional Playwright, and `run-all.sh` lists every skip at its end, so a pass without Java means the pipeline is sound and the validators are simply absent.

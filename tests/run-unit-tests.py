@@ -1820,6 +1820,7 @@ def check_audit_tools_bounded():
     import zipfile
     # What reads nothing it didn't write, or only TextbookImprover's own.
     exempt = {"util/settings-reference.py": "the repository's schemas",
+              "util/man-pages.py": "the repository's programs and manual pages",
               "util/known-attachments.py": "the TeX installation's files",
               "util/make-import-tests.py": "writes cartridges, reads none",
               "util/make-role-tests.py": "writes cartridges, reads none"}
@@ -22983,6 +22984,133 @@ def check_shared_workers():
     ]
 
 
+def check_man_pages():
+    """The manual pages' sources (util/man-pages.py): a parser's argument
+    written as a term and in a SYNOPSIS, by its options, its value, how
+    many it takes, and whether it's required, more options than a
+    SYNOPSIS lists made [options], and a parser's own usage kept; help
+    escaped for Markdown and made a sentence; only what's between the
+    comments rewritten, and a part nobody writes refused; a link to a
+    file that isn't there found; in a built page, a list of terms made
+    one and any other list left, a link to a page's source made its
+    name, one to the repository's file put under the address given, and
+    one out of the repository dropped; a program's parser read without
+    the program going on, a help left out where it's suppressed; and,
+    with Pandoc, an option's two hyphens kept in the page man reads."""
+    man = load(os.path.join(ROOT, "util", "man-pages.py"), "manpages")
+
+    def action(options, **given):
+        made = {"options": options, "dest": "dest", "metavar": None, "nargs": None,
+                "choices": None, "required": False, "help": "what it does"}
+        made.update(given)
+        return made
+    flag = action(["-q", "--quiet"], nargs=0, dest="quiet")
+    valued = action(["--into"], metavar="FOLDER", dest="into", required=True)
+    chosen = action(["--level"], choices=["a", "b"], nargs="?", dest="level")
+    several = action([], dest="paths", nargs="+")
+    one, other = action(["--one"], nargs=0, dest="one"), action(["--other"], nargs=0, dest="other")
+    described = {"prog": "x_y.py", "usage": None, "description": None, "epilog": "the <rest>",
+                 "actions": [action(["-h", "--help"], nargs=0), flag, valued, chosen, several,
+                             one, other],
+                 "exclusive": [{"required": False, "dests": ["one", "other"]}]}
+    many = dict(described, actions=[valued, several]
+                + [action(["--o%d" % n], nargs=0, dest="o%d" % n) for n in range(9)],
+                exclusive=[])
+    own = dict(described, usage="x_y.py [ARCHIVE] [options]")
+    listed = man.options(described)
+    text = "before\n<!-- generated: options -->\nold\n<!-- /generated -->\nafter\n"
+
+    def refused(call):
+        try:
+            call()
+        except SystemExit as stopped:
+            return str(stopped)
+        return None
+    inlines = [{"t": "Str", "c": "term"}]
+
+    def link(target):
+        return {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "words"}], [target, ""]]}
+
+    def para(*inside):
+        return {"t": "Para", "c": list(inside)}
+    terms = {"t": "BulletList", "c": [[para(*inlines), para({"t": "Str", "c": "said"})]]}
+    plain = {"t": "BulletList", "c": [[para(*inlines)]]}
+    made = man._blocks([terms, plain, {"t": "RawBlock", "c": ["html", "<!-- x -->"]},
+                        para(link("textbookimprover-convert.1.md"), link("../docs/layout.md#a"),
+                             link("../../elsewhere.md"), link("https://example.org/"),
+                             link("#here"))], "https://example.org/repo/")
+    targets = [i["c"][2][0] if i["t"] == "Link" else i["c"] for i in made[2]["c"]]
+    read = man.describe("util", "man-pages.py")
+    checks = [
+        ("an argument's term gives every spelling with its value, a choice by its values, and "
+         "an optional value in brackets",
+         lambda: man.term(flag) == "**-q**, **--quiet**" and man.term(valued) == "**--into** _FOLDER_"
+         and man.term(chosen) == "**--level** \\[**a**|**b**\\]" and man.term(several) == "_PATHS_..."
+         or fail(repr([man.term(a) for a in (flag, valued, chosen, several)]))),
+        ("a SYNOPSIS names the program by its folder, an option once, in brackets unless it's "
+         "required, options that exclude each other together, and the arguments last",
+         lambda: man.synopsis("bin", described)
+         == "**bin/x\\_y.py** \\[**-q**\\] **--into** _FOLDER_ \\[**--level** \\[**a**|**b**\\]\\] "
+            "\\[**--one** | **--other**\\] _PATHS_...\n" or fail(man.synopsis("bin", described))),
+        ("more than eight options are [options], a required one still named, and a parser's "
+         "own usage is kept",
+         lambda: man.synopsis("bin", many)
+         == "**bin/x\\_y.py** **--into** _FOLDER_ \\[_options_\\] _PATHS_...\n"
+         and man.synopsis("bin", own) == "**bin/x\\_y.py** \\[_ARCHIVE_\\] \\[_options_\\]\n"
+         or fail(man.synopsis("bin", many) + man.synopsis("bin", own))),
+        ("the list has the arguments first, each a term and its help as a sentence, and the "
+         "parser's epilog after, what Markdown would read as markup escaped",
+         lambda: listed.startswith("- _PATHS_...\n\n  What it does.\n\n- **-h**, **--help**\n")
+         and listed.endswith("The \\<rest\\>.\n")
+         and man.escaped("a*b_c <d> [e] `f` \\g  h") == "a\\*b\\_c \\<d\\> \\[e\\] \\`f\\` \\\\g h"
+         or fail(listed)),
+        ("an argument with no help stops it, naming the argument",
+         lambda: "--into has no help" in (refused(lambda: man.options(
+             dict(described, actions=[dict(valued, help=None)]))) or "")),
+        ("only what's between the comments is rewritten, and a part that isn't written there "
+         "is refused",
+         lambda: man.regenerated(text, {"options": "new\n"}, "x")
+         == "before\n<!-- generated: options -->\nnew\n<!-- /generated -->\nafter\n"
+         and "isn't one" in (refused(lambda: man.regenerated(text, {"synopsis": ""}, "x")) or "")),
+        ("a link to a file that isn't there is found, one to a file that is, an address, and "
+         "a place in the page aren't",
+         lambda: man.dangling("[a](textbookimprover.7.md) [b](../docs/layout.md#x) "
+                              "[c](https://example.org/) [d](#e) [f](no-such-page.1.md)")
+         == ["no-such-page.1.md"]),
+        ("in a built page, a list whose items are each a first line and more is a list of "
+         "terms, any other list is left, and the comments are gone",
+         lambda: [block["t"] for block in made] == ["DefinitionList", "BulletList", "Para"]
+         and made[0]["c"] == [[inlines, [[para({"t": "Str", "c": "said"})]]]]
+         or fail(repr(made[:2]))),
+        ("a link to a page's source is its words, one to the repository's file is under the "
+         "address given, one out of the repository or to a place in the page its words, and "
+         "an address is kept",
+         lambda: targets == ["words", "https://example.org/repo/docs/layout.md#a", "words",
+                             "https://example.org/", "words"] or fail(repr(targets))),
+        ("a program's parser is read without the program going on: its options, its hidden "
+         "one left out",
+         lambda: [a["options"] for a in read["actions"]]
+         == [["-h", "--help"], ["--check"], ["--build"], ["--docs-url"]]
+         and "%" not in read["actions"][3]["help"] or fail(repr(read["actions"]))),
+    ]
+
+    def page_built():
+        if shutil.which("pandoc") is None:
+            print("  skip  no Pandoc to build a manual page with")
+            return True
+        page = man.built(man.read(os.path.join(ROOT, "man", "textbookimprover-man-pages.1.md")),
+                         "https://example.org/repo/", "TextbookImprover test").decode("utf-8")
+        return (".TH \"TEXTBOOKIMPROVER\\-MAN\\-PAGES\" \"1\" \"\" \"TextbookImprover test\"" in page
+                and ".TP\n\\f[B]\\-\\-check\\f[R]\n" in page and ".SH OPTIONS" in page
+                and "https://example.org/repo/docs/utilities.md" in page
+                and "generated: options" not in page.split(".SH OPTIONS")[1].split(".TP")[0]
+                or fail(page[:600]))
+    checks.append(("built with Pandoc, a page has its title line, its options as a list of "
+                   "terms with their two hyphens, and its links to the repository's files",
+                   page_built))
+    return checks
+
+
 def check_run_all():
     """run-all.sh on stand-ins for the suites it lists, each saying when
     it started and ended: side by side, the suites that do one thing at a
@@ -23040,8 +23168,11 @@ def check_run_all():
                 "        time.sleep(0.05)\n"
                 "note('end %d' % len(os.listdir(slots)) if slots else 'end')\n"
                 "sys.exit(1 if failing else 0)\n")
+    # The checks of what a utility writes, which run-all.sh runs from util/
+    # with --check and gives a check's line.
+    written = ("settings-reference.py", "man-pages.py")
     for name in names:
-        folder = "util" if name == "settings-reference.py" else "tests"
+        folder = "util" if name in written else "tests"
         with open(os.path.join(work, folder, name), "w", encoding="utf-8") as fh:
             fh.write(stand_in)
     # A Pandoc new enough, whatever the machine has, so every suite is run.
@@ -23121,10 +23252,10 @@ def check_run_all():
                           "  ERROR another case: stopped by signal 9\nits heading\n"
                           "  ok    two\n\nOutput left in /tmp/x\n\n1 check(s) failed\n")
     _, silent = as_letters("Compiling 3 file(s).\n\nall 3 file(s) are portable to Python 3.9\n")
-    # The settings pages' check is given a check's line by run-all.sh.
+    # A check of what a utility writes is given a check's line by run-all.sh.
     settled = "PP\n2 passed, 0 failed, 0 skipped"
     side_expected = dict({name: passed for name in names},
-                         **{"settings-reference.py": settled,
+                         **{"settings-reference.py": settled, "man-pages.py": settled,
                             "run-cnx-tests.py": "P" + "S" * 12 + "\n1 passed, 0 failed, 12 skipped",
                             "run-epub-tests.py": "PFP\n  FAIL  run-epub-tests.py found something\n"
                                                  "        what it got\n"
@@ -23133,7 +23264,8 @@ def check_run_all():
         ("run-all.sh lists every suite here, the ones that share the run's workers among "
          "their cases as the ones that do",
          lambda: names[0] == "run-portability-test.py"
-         and sorted(name for name in names if name != "settings-reference.py") == here
+         and sorted(name for name in names if name not in written) == here
+         and [name for name in names if name in written] == list(written)
          and cases == sharing or fail(f"got: {names}, {sorted(cases)}, {sorted(sharing)}")),
         ("side by side, every suite runs though one fails: the ones that do one thing at a "
          "time in turn, in the list's order, beside the ones that take -j",
@@ -23182,9 +23314,10 @@ def check_run_all():
                         "1 passed, 0 failed, 0 skipped\n")
          and noted == "SP\n1 passed, 0 failed, 1 skipped\n"
          or fail(f"got: {many!r}, {mixed!r}, {silent!r}, {missed!r}, {noted!r}")),
-        ("-j goes to the suites that take it, and --check to the settings pages' check",
+        ("-j goes to the suites that take it, and --check to the settings pages' check and "
+         "the manual pages'",
          lambda: all(side_given[name] == (["-j", "3"] if name in cases else
-                                          ["--check"] if name == "settings-reference.py"
+                                          ["--check"] if name in written
                                           else []) for name in names)
          or fail(f"got: {side_given}")),
         ("the failed suite is named at the end with its FAIL line, the skip counted as its "
@@ -23199,7 +23332,7 @@ def check_run_all():
          lambda: turn.returncode == 0 and turn_most["all"] == 1
          and "side by side" not in turn.stdout and headings(turn.stdout) == names
          and letters(turn.stdout) == dict({name: passed for name in names},
-                                          **{"settings-reference.py": settled})
+                                          **{name: settled for name in written})
          and turn.stdout.rstrip().endswith("All suites passed.")
          and all(turn_given[name] == ["-j", "1"] for name in cases)
          or fail(f"got: {turn.returncode}, {turn_most} at once, " + turn.stdout + turn.stderr)),
@@ -24684,6 +24817,7 @@ GROUPS = [
     ("a one-page book's title page, its page in another language", check_title_page_languages),
     ("the warning for a class's own contents", check_own_contents_warning),
     ("the workers a run's suites share", check_shared_workers),
+    ("the manual pages' sources and the pages built from them", check_man_pages),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
 ]
 

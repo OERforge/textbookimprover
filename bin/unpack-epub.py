@@ -89,7 +89,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Unpack an EPUB into HTML sources, its media, and a "
                     "project.yaml with the book's metadata and contents.")
-    parser.add_argument("epub")
+    parser.add_argument("epub", help="the EPUB to unpack")
     parser.add_argument("-o", "--output",
                         help="directory to write (default: the EPUB's name)")
     add_part_option(parser)

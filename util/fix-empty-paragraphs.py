@@ -41,8 +41,9 @@ def main():
     projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(description="Remove content-free paragraph "
                                  "structure elements from a tagged PDF.")
-    ap.add_argument("input")
-    ap.add_argument("output", nargs="?")
+    ap.add_argument("input", help="the tagged PDF to read")
+    ap.add_argument("output", nargs="?",
+                    help="the PDF to write; needed unless --list is given")
     ap.add_argument("--list", action="store_true",
                     help="report what would be removed and exit")
     args = ap.parse_args()

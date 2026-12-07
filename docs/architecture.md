@@ -187,6 +187,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 | `docx-compat.py` | Reads, and optionally sets, the Word compatibility mode of a DOCX. |
 | `restyle-headings.py` | Rewrites a DOCX's heading styles from a map or from its TOC field, for a book whose top level is styled `Title`. |
 | `settings-reference.py` | Writes the settings reference pages under `docs/` from the schemas. |
+| `man-pages.py` | Writes each manual page's SYNOPSIS and OPTIONS (`man/*.md`) from the program's own argument parser, read by starting the program with the parsing replaced, and builds the pages `man` reads with Pandoc. |
 | `remediate.py` | Writes remediated copies of a book's Word files, Markdown files, and hand-maintained HTML pages, and of PowerPoint decks, as a `format: source` target does. |
 | `strip-metadata.py` | Strips pictures, PDFs, and Office files of their people's metadata outside a project, in the sandbox: `lib/metastrip.py` through `lib/sourcestrip.py`'s sandboxed program. |
 | `shortdoi.py` | Fills in shortDOIs for the DOIs in a bare-links sidecar. |

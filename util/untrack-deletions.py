@@ -53,10 +53,11 @@ def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser()
-    parser.add_argument("docx")
+    parser.add_argument("docx", help="the Word file (.docx) to read")
     # Not required with --check: naming an output file that will never be
     # written just gets in the way of scanning a whole directory.
-    parser.add_argument("-o", "--output")
+    parser.add_argument("-o", "--output",
+                        help="the Word file to write; needed unless --check is given")
     parser.add_argument("--check", action="store_true",
                         help="report what would change; write nothing")
     args = parser.parse_args()

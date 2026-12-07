@@ -235,8 +235,9 @@ def main():
         description="Turn a Jekyll site's Markdown source into a book "
                     "directory: flat pages, relative paths, contents from "
                     "the front matter.")
-    parser.add_argument("source")
-    parser.add_argument("-o", "--output", required=True)
+    parser.add_argument("source", help="the folder of the Jekyll site's sources")
+    parser.add_argument("-o", "--output", required=True,
+                        help="the folder to write the project in")
     add_part_option(parser)
     args = parser.parse_args()
     src, out = os.path.abspath(args.source), args.output

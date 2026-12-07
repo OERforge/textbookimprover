@@ -114,8 +114,12 @@ def main():
                          "(APA: a long or complex DOI)")
     ap.add_argument("--wait", type=float, default=1.0,
                     help="seconds between requests (default 1)")
-    ap.add_argument("--retries", type=int, default=3)
-    ap.add_argument("--timeout", type=float, default=30.0)
+    ap.add_argument("--retries", type=int, default=3,
+                    help="how many more times a lookup the service refused or failed is "
+                         "tried (default: %(default)s)")
+    ap.add_argument("--timeout", type=float, default=30.0,
+                    help="seconds to wait for the service's answer to a lookup "
+                         "(default: %(default)s)")
     ap.add_argument("--service", default="https://shortdoi.org",
                     help=argparse.SUPPRESS)
     args = ap.parse_args()
