@@ -2479,7 +2479,7 @@ def captionof_floats(text, counter):
     if not found:
         return text
     # Each definition's body, a region of its own.
-    bodies = [(d[1] - 1 - len(d[5]), d[1] - 1) for d in definitions_in(text, spans)]
+    bodies = [d[5] for d in definitions_in(text, spans)]
     braces = BraceIndex(text)
 
     def options_end(pos):
@@ -3407,7 +3407,7 @@ def language_aliases(texts):
     before it: such an environment is otherlanguage* in that language,
     where the reader expanded it to one, printing its language's name and
     giving the passage none."""
-    found = {}
+    found, reading = {}, _CodeReading(texts)
     for text in texts:
         for m in sorted(code_matches(BOOK_ENVIRONMENT, text)
                         + code_matches(ENVIRONMENT_COPY, text), key=lambda m: m.start()):
@@ -3417,7 +3417,10 @@ def language_aliases(texts):
                 if m.group(2) in found:
                     found[name] = found[m.group(2)]
                 continue
-            parts = [COMMENT.sub("", part) for part in environment_code(text, m)]
+            codes = reading.codes(text, m)
+            if codes is None:
+                continue
+            parts = [COMMENT.sub("", part) for part in codes]
             if "Document" in m.group(0):
                 if len(parts) != 3 or parts[0].strip() not in ("", "m"):
                     continue
@@ -3435,16 +3438,18 @@ def language_aliases(texts):
     return found
 
 
-def environment_code(text, m):
+def environment_code(text, m, braces=None):
     """What a BOOK_ENVIRONMENT match defines its environment with: the
-    text of each braced argument after the name, \\newenvironment's
-    [n][default] passed over."""
+    place in text, (start, end), of each braced argument after the name,
+    inside its braces, \\newenvironment's [n][default] passed over; each
+    group's end found by braces, a BraceIndex of text, where given."""
+    braces = braces or BraceIndex(text)
     pos, count = m.end(), 3 if "Document" in m.group(0) else 2
     for _ in range(2 if count == 2 else 0):
         at = argument_space(text, pos)
         if not text.startswith("[", at):
             break
-        close = closing_bracket(text, at)
+        close = braces.closing_bracket(at)
         if close < 0:
             break
         pos = close + 1
@@ -3453,12 +3458,36 @@ def environment_code(text, m):
         at = argument_space(text, pos)
         if not text.startswith("{", at):
             break
-        close = matching_brace(text, at)
+        close = braces.matching_brace(at)
         if close < 0:
             break
-        parts.append(text[at + 1:close - 1])
+        parts.append((at + 1, close - 1))
         pos = close
     return parts
+
+
+class _CodeReading:
+    """What a reader of the book's environments' codes may copy and read
+    of them, for the texts it reads: DEFINITION_WORK times their length and
+    DEFINITION_WORK_MORE characters more, as macro_walk's. An environment
+    defined in another's code is read with it, so a stranger's each in the
+    one before cost the square of their depth. codes(text, m), the codes
+    of a match, or None past it."""
+
+    def __init__(self, texts):
+        self.left = DEFINITION_WORK * sum(len(t) for t in texts) + DEFINITION_WORK_MORE
+        self.braces = {}
+
+    def codes(self, text, m):
+        braces = self.braces.get(id(text))
+        if braces is None:
+            braces = self.braces[id(text)] = (text, BraceIndex(text))
+        places = environment_code(text, m, braces[1])
+        size = sum(end - start for start, end in places)
+        if size > self.left:
+            return None
+        self.left -= size
+        return [text[start:end] for start, end in places]
 
 
 def book_environments(texts, macros=()):
@@ -3484,19 +3513,28 @@ def book_environments(texts, macros=()):
     return formula_kinds(codes, copies, blocks)
 
 
-def environment_codes(texts):
+def environment_codes(texts, counter=None):
     """(codes, copies): {name: [code, ...]} for the environments the book
     defines, or copies of them, with the code each argument after the
     name gives (environment_code), and the names of its copies of a
-    formula's environment, as book_environments reads them."""
-    codes, formulas = {}, set()
+    formula's environment, as book_environments reads them. Past what the
+    codes may cost to read (_CodeReading), an environment is read as one
+    the book doesn't define, and counter, where given, counts it
+    (definitions_unread, as macro_walk's)."""
+    codes, formulas, reading = {}, set(), _CodeReading(texts)
+    unread = 0
     for text in texts:
         found = sorted(code_matches(BOOK_ENVIRONMENT, text)
                        + code_matches(ENVIRONMENT_COPY, text), key=lambda m: m.start())
         for m in found:
             name = m.group(1)
             if m.re is BOOK_ENVIRONMENT:
-                codes[name] = environment_code(text, m)
+                read = reading.codes(text, m)
+                if read is None:
+                    codes.pop(name, None)
+                    unread += 1
+                else:
+                    codes[name] = read
                 formulas.discard(name)
                 continue
             codes.pop(name, None)
@@ -3506,6 +3544,8 @@ def environment_codes(texts):
                 codes[name] = codes[source]
             elif source in INLINE_ENVIRONMENTS or source in formulas:
                 formulas.add(name)
+    if counter is not None and unread:
+        counter["definitions_unread"] = max(counter.get("definitions_unread", 0), unread)
     return codes, formulas
 
 
@@ -4091,7 +4131,7 @@ def _block_macros(defined, own, readings):
 BLOCK_KIND_ROUNDS = 8
 
 
-def block_kinds(texts):
+def block_kinds(texts, counter=None):
     """(environments, macros): book_environments' kinds and block_macros'
     macros for the book, each answering the other, as an environment whose
     code calls one of the book's commands that makes a block makes one,
@@ -4103,10 +4143,10 @@ def block_kinds(texts):
     make a block, and so no formula's, since a formula hides what's in it
     from the reading; that, at most BLOCK_KIND_ROUNDS times, which a book
     that isn't made to defeat it never comes near. texts: [(name, text)],
-    the master first."""
-    codes, copies = environment_codes([t for _, t in texts])
+    the master first; counter, macro_walk's."""
+    codes, copies = environment_codes([t for _, t in texts], counter)
     env_read = environment_readings(codes, copies)
-    defined = macro_walk(texts, _macro_entry)[0]
+    defined = macro_walk(texts, _macro_entry, counter=counter)[0]
     env_own = {name: read[0] for name, read in env_read.items()}
     blocks = set(walked(list(codes), env_own, {n: r[1] for n, r in env_read.items()}))
     kinds = formula_kinds(codes, copies, blocks)
@@ -7082,11 +7122,16 @@ def definitions_in(text, skip):
     its kin, \\DeclareRobustCommand, xparse's with a spec \\newcommand's
     could be (DOCUMENT_SPEC), or \\def, in order: (start, end, name,
     arguments, default, body, provide, delimiters), end just past the
-    body's closing brace, default the first argument's when it's optional,
-    else None, provide whether it's \\providecommand or
-    \\ProvideDocumentCommand, and delimiters a \\def's parameter text's
-    (parameter_delimiters), or None. Each group's end is found by one
-    BraceIndex, made when the first definition is."""
+    body's closing brace, default the place in text of the first
+    argument's when it's optional, (start, end), else None, body the
+    place of the body inside its braces, provide whether it's
+    \\providecommand or \\ProvideDocumentCommand, and delimiters a
+    \\def's parameter text's (parameter_delimiters), or None. Each group's
+    end is found by one BraceIndex, made when the first definition is.
+    The places, where each body had been copied: definitions each in the
+    one before held the square of their length, 370 MB for a file of
+    95 KB, in each of the fifteen calls a copy makes (read them with
+    definition_text)."""
     found, index = [], []
 
     def braces():
@@ -7104,10 +7149,10 @@ def definitions_in(text, skip):
         body = braces().matching_brace(at) if text.startswith("{", at) else -1
         if body < 0:
             continue
-        default = spec.group(1)
+        default = (spec.start(1), spec.end(1)) if spec.group(1) is not None else None
         arguments = spec.group(2).count("m") + (default is not None)
         found.append((m.start(), body, m.group(2) or m.group(3), arguments, default,
-                      text[at + 1:body - 1], m.group(1) == "Provide", None))
+                      (at + 1, body - 1), m.group(1) == "Provide", None))
     for m in MACRO_DEFINITION.finditer(text):
         if in_spans(m.start(), skip):
             continue
@@ -7116,7 +7161,7 @@ def definitions_in(text, skip):
             close = braces().closing_bracket(pos)
             if close < 0:
                 continue
-            default = text[pos + 1:close]
+            default = (pos + 1, close)
             pos = close + 1
             while pos < len(text) and text[pos].isspace():
                 pos += 1
@@ -7126,7 +7171,7 @@ def definitions_in(text, skip):
         if close < 0:
             continue
         found.append((m.start(), close, m.group(1) or m.group(2), int(m.group(3) or 0),
-                      default, text[pos + 1:close - 1],
+                      default, (pos + 1, close - 1),
                       text.startswith("\\providecommand", m.start()), None))
     for m in PLAIN_DEFINITION.finditer(text):
         if in_spans(m.start(), skip):
@@ -7135,9 +7180,15 @@ def definitions_in(text, skip):
         close = braces().matching_brace(m.end() - 1)
         if close < 0 or arguments is None:
             continue
-        found.append((m.start(), close, m.group(1), arguments, None, text[m.end():close - 1],
+        found.append((m.start(), close, m.group(1), arguments, None, (m.end(), close - 1),
                       False, delimiters))
     return sorted(found)
+
+
+def definition_text(text, place):
+    """The text at a place definitions_in gives, a body or a default, or
+    None for none."""
+    return None if place is None else text[place[0]:place[1]]
 
 
 def _input_target(by_name, name, target):
@@ -7200,48 +7251,98 @@ def reading_order(texts, includes=None, after_preamble=None, at=None, watch=None
         yield from walk(name)
 
 
-def macro_walk(texts, describe, includes=None, after_preamble=None, at=None, macros=None):
+# What macro_walk may read of the bodies and defaults of the book's
+# definitions, for each walk: DEFINITION_WORK times the length of the
+# book's files and DEFINITION_WORK_MORE characters more. A definition in
+# another's body is read with it, so a stranger's definitions each in
+# the one before cost the square of their depth: 2,000 in a file of
+# 21 KB took 18 seconds to copy, each walk reading every body whole. A
+# book's bodies come to a fraction of its length.
+DEFINITION_WORK = 8
+DEFINITION_WORK_MORE = 1000000
+
+
+def macro_walk(texts, describe, includes=None, after_preamble=None, at=None, macros=None,
+               counter=None):
     """The book's definitions, read as LaTeX reads them (reading_order, which
     takes texts, includes, after_preamble, and at), so a later definition
     replaces an earlier one, and \\providecommand defines only a name
     nothing has defined yet. describe(body, arguments, default) is what a
-    definition makes of its macro, or None for one of no interest.
+    definition makes of its macro, or None for one of no interest; with
+    describe None, no body is read, for the values alone.
 
     Returns (macros, spans, values): {name: description}; {text's name:
     [(start, end)]}, the span of every definition in each text; and for
     each (text's name, position) in at, a list of positions by text, the
-    value there of each macro defined without arguments, {name: body}, as
-    \\chapterfolder is set at each chapter's start (OpenIntro Statistics).
-    macros: the dict the descriptions are kept in as they're read, where
-    describe reads the ones before (image_macros), a new one if None."""
+    value there of each macro defined without arguments, a mapping that
+    gives {name: body}'s get, as \\chapterfolder is set at each chapter's
+    start (OpenIntro Statistics), each body read when it's asked for, where
+    a dict of them all had been copied for each position. macros: the dict
+    the descriptions are kept in as they're read, where describe reads the
+    ones before (image_macros), a new one if None. What's read of the
+    bodies and defaults is held to DEFINITION_WORK: past it, a definition
+    is one of no interest, and counter, where given, counts them
+    (definitions_unread, the most any walk left)."""
     macros = {} if macros is None else macros
-    defined, values, spans_by_text, snapshots = set(), {}, {}, {}
+    by_name = dict(texts)
+    left = DEFINITION_WORK * sum(len(t) for _, t in texts) + DEFINITION_WORK_MORE
+    defined, spans_by_text, snapshots, history = set(), {}, {}, {}
+    clock = unread = 0
 
-    def define(found, arguments, default, body, provide, delimiters=None):
+    def define(text_name, found, arguments, default, body, provide, delimiters=None):
+        nonlocal left, clock, unread
         if provide and found in defined:
             return
         defined.add(found)
-        macro = describe(body, arguments, default)
+        text = by_name[text_name]
+        macro = None
+        if describe is not None:
+            size = body[1] - body[0] + (default[1] - default[0] if default else 0)
+            if size > left:
+                unread += 1
+            else:
+                left -= size
+                macro = describe(text[body[0]:body[1]], arguments, definition_text(text, default))
         if macro:
             # A \\def's delimiters, which its calls are read by.
             macros[found] = dict(macro, delimiters=delimiters) if delimiters else macro
         else:
             macros.pop(found, None)
-        if arguments == 0 and default is None and not delimiters:
-            values[found] = body
-        else:
-            values.pop(found, None)
+        clock += 1
+        times, kept = history.setdefault(found, ([], []))
+        times.append(clock)
+        kept.append((text, body[0], body[1])
+                    if arguments == 0 and default is None and not delimiters else None)
     for kind, name, value in reading_order(texts, includes, after_preamble, at):
         if kind == "spans":
             spans_by_text[name] = value
         elif kind == "define":
-            define(*value[2:])
+            define(name, *value[2:])
         elif kind == "at":
-            snapshots[(name, value)] = dict(values)
+            snapshots[(name, value)] = _ValuesAt(history, clock)
+    if counter is not None and unread:
+        counter["definitions_unread"] = max(counter.get("definitions_unread", 0), unread)
     return macros, spans_by_text, snapshots
 
 
-def image_macros(texts, includes=None, after_preamble=None):
+class _ValuesAt:
+    """macro_walk's values at a place: get(name), the body of the macro
+    without arguments defined last before it, read from its text."""
+    __slots__ = ("history", "clock")
+
+    def __init__(self, history, clock):
+        self.history, self.clock = history, clock
+
+    def get(self, name, default=None):
+        times, kept = self.history.get(name, ((), ()))
+        k = bisect.bisect_right(times, self.clock) - 1
+        if k < 0 or kept[k] is None:
+            return default
+        text, start, end = kept[k]
+        return text[start:end]
+
+
+def image_macros(texts, includes=None, after_preamble=None, counter=None):
     """({name: macro}, {text's name: [(start, end)]}): each macro the book
     defines, with \\newcommand and its kin or \\def with plain arguments,
     whose body holds one \\includegraphics with its file made from one of
@@ -7253,7 +7354,7 @@ def image_macros(texts, includes=None, after_preamble=None):
     of another's written out; alt, the argument the body's own alt key
     takes, or None; keyed, whether the body gives alt text or artifact of
     its own. texts, includes, and after_preamble are as macro_walk reads
-    them."""
+    them; counter, macro_walk's."""
     known = {}
 
     def describe(body, arguments, default):
@@ -7263,7 +7364,8 @@ def image_macros(texts, includes=None, after_preamble=None):
             if found is not None:
                 found["composed"] = True
         return found
-    return macro_walk(texts, describe, includes, after_preamble, macros=known)[:2]
+    return macro_walk(texts, describe, includes, after_preamble, macros=known,
+                      counter=counter)[:2]
 
 
 def composed(body, macros):
@@ -7303,11 +7405,11 @@ def include_macro(body, arguments, default):
     return {"arguments": arguments, "default": default, "body": body, "targets": targets}
 
 
-def include_macros(texts):
+def include_macros(texts, counter=None):
     """{name: macro}: each macro the book defines that \\include-s or
     \\input-s a file named by its arguments (include_macro). texts is as
     macro_walk reads it."""
-    return macro_walk(texts, include_macro)[0]
+    return macro_walk(texts, include_macro, counter=counter)[0]
 
 
 def with_arguments(body, args):
@@ -7548,31 +7650,37 @@ def environment_definitions_in(text, spans=None):
     """(start, stop, renew, name, spec, bodies) for each \\newenvironment and
     \\renewenvironment in text's code whose codes are both braced, spec its
     [n][default] as written and bodies its two codes, braces and all, and
-    none made inside another's codes."""
+    none made inside another's codes. Each group's end is found by one
+    BraceIndex, and only the outermost's spec and codes are copied, where
+    each had been read from its brace and copied, definitions each in the
+    one before the square of their depth."""
     spans = skip_spans(text) if spans is None else spans
-    found = []
+    found, index = [], []
     for m in NEWENVIRONMENT.finditer(text):
         if in_spans(m.start(), spans):
             continue
-        pos, spec = m.end(), ""
+        if not index:
+            index.append(BraceIndex(text))
+        braces = index[0]
+        pos, spec = m.end(), []
         for _ in range(2):          # [n] and [default]
             at = argument_space(text, pos)
             if not text.startswith("[", at):
                 break
-            close = closing_bracket(text, at)
+            close = braces.closing_bracket(at)
             if close < 0:
                 break
-            spec += text[at:close + 1]
+            spec.append((at, close + 1))
             pos = close + 1
         bodies = []
         for _ in range(2):          # {opening} and {closing}
             at = argument_space(text, pos)
             if not text.startswith("{", at):
                 break
-            close = matching_brace(text, at)
+            close = braces.matching_brace(at)
             if close < 0:
                 break
-            bodies.append(text[at:close])
+            bodies.append((at, close))
             pos = close
         if len(bodies) == 2:
             found.append((m.start(), pos, bool(m.group(1)), m.group(2), spec, bodies))
@@ -7581,7 +7689,8 @@ def environment_definitions_in(text, spans=None):
     outermost, furthest = [], -1
     for d in found:
         if furthest <= d[0]:
-            outermost.append(d)
+            outermost.append(d[:4] + ("".join(text[a:b] for a, b in d[4]),
+                                      [text[a:b] for a, b in d[5]]))
         furthest = max(furthest, d[1])
     return outermost
 
@@ -7640,7 +7749,7 @@ def environment_definitions(texts, files, counter, environments=(), math_macros=
         spans = skip_spans(text)
         math = formula_spans(text, formula_names)
         if math_macros:
-            math = Spans(sorted(math + [(d[1] - 1 - len(d[5]), d[1] - 1)
+            math = Spans(sorted(math + [d[5]
                                         for d in definitions_in(text, spans)
                                         if d[2] in math_macros]))
         edges = []
@@ -7989,7 +8098,7 @@ def expand_include_macros(texts, files, counter, work=None):
     \\include in it is where the pages are cut and the book's order read.
     texts: {name: text}, changed in place; work, macro_work's (written_calls),
     the texts' own if None."""
-    macros = include_macros([(name, texts[name]) for name in files])
+    macros = include_macros([(name, texts[name]) for name in files], counter)
     if not macros:
         return
     _expand_calls(texts, files, counter, work, macros, "include_macro_calls")
@@ -8031,7 +8140,7 @@ def expand_cite_macros(texts, files, counter, work=None):
     Pandoc expands it, so its citation is among the book's for BibTeX, in
     LaTeX's order, and written out as the others are. texts: {name: text},
     changed in place; work, as expand_include_macros takes it."""
-    macros = macro_walk([(name, texts[name]) for name in files], cite_macro)[0]
+    macros = macro_walk([(name, texts[name]) for name in files], cite_macro, counter=counter)[0]
     if not macros:
         return
     _expand_calls(texts, files, counter, work, macros, "cite_macro_calls")
@@ -8085,14 +8194,14 @@ def expand_image_macros(texts, files, counter, definitions_file=None, work=None)
     if definitions_file:
         order.append(definitions_file)
         after = definitions_file[0]
-    macros, spans = image_macros(order, after_preamble=after)
+    macros, spans = image_macros(order, after_preamble=after, counter=counter)
     macros = {n: m for n, m in macros.items() if not TABLE_OR_DRAWING.search(m["body"])}
     if not macros:
         return
     calls = {name: macro_calls(texts[name], macros,
                                sorted(skip_spans(texts[name]) + spans.get(name, [])))
              for name in files}
-    values = macro_walk(order, lambda *_: None, after_preamble=after,
+    values = macro_walk(order, None, after_preamble=after,
                         at={name: [c[0] for c in found] for name, found in calls.items()})[2]
     for name in files:
         def write(start, macro_name, args, name=name):
@@ -8604,15 +8713,26 @@ def book_counters(texts, master_text):
             ref_names["capitalise"] = ref_names.get("capitalise") or bool(
                 {"capitalise", "capitalize"} & set(options))
             ref_names["noabbrev"] = ref_names.get("noabbrev") or "noabbrev" in options
-    for kind, _, item in reading_order(texts, at=at, watch=pattern):
+    by_name = dict(texts)
+    # The bodies read, as macro_walk's, no more than DEFINITION_WORK: only
+    # those of a \\the or a name without arguments.
+    left = DEFINITION_WORK * sum(len(t) for _, t in texts) + DEFINITION_WORK_MORE
+    for kind, where, item in reading_order(texts, at=at, watch=pattern):
         if kind == "at":
             in_body = True
         elif kind == "define":
-            if item[2].startswith("the") and len(item[2]) > 3 and item[3] == 0:
-                formats[item[2][3:]] = item[5].strip()
-            words = re.sub(r"\\S(?![A-Za-z@])\s*", "\u00a7", item[5]).replace("~", "\u00a0")
+            if item[3] != 0 or not ((item[2].startswith("the") and len(item[2]) > 3)
+                                    or item[2].endswith("name")):
+                continue
+            left -= item[5][1] - item[5][0]
+            if left < 0:
+                continue
+            body = definition_text(by_name[where], item[5])
+            if item[2].startswith("the") and len(item[2]) > 3:
+                formats[item[2][3:]] = body.strip()
+            words = re.sub(r"\\S(?![A-Za-z@])\s*", "\u00a7", body).replace("~", "\u00a0")
             words = re.sub(r"[{}]", "", words).strip()
-            if item[3] == 0 and "\\" not in words and words:
+            if "\\" not in words and words:
                 if item[2].endswith("autorefname") and len(item[2]) > 11:
                     ref_names["autoref"][item[2][:-11]] = words
                 elif item[2].endswith("name") and len(item[2]) > 4:
@@ -10524,7 +10644,7 @@ def prepare(base, work, master, say, macros=""):
     # An environment whose code calls one of the book's commands that
     # makes a block makes one, and so does a command whose code holds
     # that environment: both read at once.
-    environments, macros_blocks = block_kinds(originals)
+    environments, macros_blocks = block_kinds(originals, counts)
     dropped = []
     # What the files' passages may cost past their lengths' share, for all
     # of them (inline_passages).
@@ -11188,7 +11308,10 @@ def points(length):
 
 def definitions(texts):
     """{name: (arguments, body, definition as written)} for every macro
-    the book's files define with \\newcommand and its kin, in code."""
+    the book's files define with \\newcommand and its kin, in code, the
+    body and the definition read from the text when they're asked for
+    (_Definition), where each had been copied: definitions each in the
+    one before held the square of their length."""
     found = {}
     for text in texts:
         spans, braces = skip_spans(text), None
@@ -11199,9 +11322,46 @@ def definitions(texts):
             close = braces.matching_brace(m.end() - 1)
             if close < 0:
                 continue
-            found[m.group(1)] = (int(m.group(2) or 0), text[m.end():close - 1],
-                                 text[m.start():close])
+            found[m.group(1)] = _Definition(text, int(m.group(2) or 0), m.start(), m.end(),
+                                            close)
     return found
+
+
+class _Definition:
+    """definitions' (arguments, body, definition as written), the last two
+    read from the text when they're asked for."""
+    __slots__ = ("text", "arguments", "start", "opened", "close")
+
+    def __init__(self, text, arguments, start, opened, close):
+        self.text, self.arguments = text, arguments
+        self.start, self.opened, self.close = start, opened, close
+
+    @property
+    def size(self):
+        """The body's length."""
+        return self.close - 1 - self.opened
+
+    def __len__(self):
+        return 3
+
+    def __getitem__(self, k):
+        if isinstance(k, slice):
+            return tuple(self)[k]
+        k = range(3)[k]
+        if k == 0:
+            return self.arguments
+        if k == 1:
+            return self.text[self.opened:self.close - 1]
+        return self.text[self.start:self.close]
+
+    def __iter__(self):
+        return iter((self[0], self[1], self[2]))
+
+    def __eq__(self, other):
+        return tuple(self) == tuple(other) if isinstance(other, (tuple, _Definition)) \
+            else NotImplemented
+
+    __hash__ = None
 
 
 def math_macros(texts):
@@ -11212,8 +11372,14 @@ def math_macros(texts):
     uses = math_uses(texts, sorted(found_defs))
     found = {n for n, k in uses.items() if k}
     queue = sorted(found)
+    # The bodies read, as macro_walk's, no more than DEFINITION_WORK.
+    left = DEFINITION_WORK * sum(len(t) for t in texts) + DEFINITION_WORK_MORE
     while queue:
-        for m in re.finditer(r"\\([A-Za-z@]+)", found_defs[queue.pop()][1]):
+        definition = found_defs[queue.pop()]
+        left -= definition.size
+        if left < 0:
+            break
+        for m in COMMAND_NAME.finditer(definition[1]):
             if m.group(1) in found_defs and m.group(1) not in found:
                 found.add(m.group(1))
                 queue.append(m.group(1))
@@ -11225,14 +11391,15 @@ def math_uses(texts, names):
     uses = dict.fromkeys(names, 0)
     if not names:
         return uses
-    pattern = re.compile(r"\\(" + "|".join(re.escape(n) for n in names)
-                         + r")(?![A-Za-z@])")
     for text in texts:
         # math_spans, so a $ in a comment pairs with nothing: OpenIntro's
         # sample listed \section and three others as used in formulas.
+        # Each command looked up by its name, where a pattern of them all
+        # was tried name by name at each backslash.
         for start, end in math_spans(text):
-            for u in pattern.finditer(text, start, end):
-                uses[u.group(1)] += 1
+            for u in COMMAND_NAME.finditer(text, start, end):
+                if u.group(1) in uses:
+                    uses[u.group(1)] += 1
     return uses
 
 
@@ -11395,7 +11562,15 @@ def macro_sample(base, preps, filter_path, macros_file, say):
         # sets \actmean to 21 in the section that uses it): the probe, which
         # has only the preamble, gets the definition too, or its formula
         # would fail for the macro being unknown.
-        in_text = "".join(own[n][2] + "\n" for n, _ in used if own[n][2] not in copy_preamble)
+        # As written, the definitions read no more than DEFINITION_WORK.
+        left, pieces = DEFINITION_WORK * sum(len(t) for t in texts) + DEFINITION_WORK_MORE, []
+        for n, _ in used:
+            left -= own[n].close - own[n].start
+            if left < 0:
+                break
+            if own[n][2] not in copy_preamble:
+                pieces.append(own[n][2] + "\n")
+        in_text = "".join(pieces)
         own_failing = probe(copy, copy_preamble, used, filter_path, in_text)
         for name in own_failing:
             defined.setdefault(name, own[name][:2] + (authors.get(name, own[name])[2],))

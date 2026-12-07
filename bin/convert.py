@@ -3040,6 +3040,18 @@ def macro_calls_left(count):
             "done for these.")
 
 
+def definitions_unread(count):
+    """What the run says of a LaTeX book's definitions that latexsource
+    read as of no interest, past what reading them may cost."""
+    import latexsource
+    return (f"{count} of the book's own definitions of macros or environments read as of no "
+            "interest, their code not read: reading the definitions' code came to more than "
+            f"{latexsource.DEFINITION_WORK} times the book's length, as definitions nested "
+            "hundreds deep in each other make it. What the copy does with a call of the book's "
+            "macro for an image, a citation, an \\include, or a block, and with its "
+            "environments, isn't done for these; Pandoc's reader expands them.")
+
+
 LATEX_READ_CHANGES = (
     ("ifthenelse", "\\ifthenelse on a boolean read as a toggle"),
     ("unbraced_input", "\\input without braces braced"),
@@ -3639,6 +3651,8 @@ def read_latex_to_json(base, masters, env, work, titles=None):
         say("WARNING: " + passages_left(counts["passages_left"]))
     if counts.get("macro_calls_left"):
         say("WARNING: " + macro_calls_left(counts["macro_calls_left"]))
+    if counts.get("definitions_unread"):
+        say("WARNING: " + definitions_unread(counts["definitions_unread"]))
     suggested, left, alt = latexsource.macro_sample(base, preps, LATEX_FILTER,
                                                     LATEX_MACROS, say)
     if suggested or left or alt:

@@ -1169,7 +1169,7 @@ def remediate(base, out_dir, master, files, alts, tagging=False, language=None,
         originals[name], macros, sorted(latexsource.skip_spans(originals[name])
                                         + definition_spans.get(name, [])))]
         for name in files}
-    values = latexsource.macro_walk(order, lambda *_: None, includes, after, calls)[2] \
+    values = latexsource.macro_walk(order, None, includes, after, calls)[2] \
         if macros else {}
     accounted, unplaced = set(), set()
     keyed = False

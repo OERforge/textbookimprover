@@ -3031,9 +3031,10 @@ def case_reading_macros(work):
              "pt": {"arguments": 2, "default": None, "delimiters": ("(", ",", ")")}},
              []) == [(2, 15, "vocab", [("a;b", 10, 13)]),
                      (18, 31, "pt", [("1", 23, 24), ("2,3", 26, 29)])]
-         and [d[2:] for d in latexsource.definitions_in(
-             "\\def\\a#1 #2\\end {A}\\expandafter\\def\\csname b\\endcsname{B}"
-             "\\NewDocumentCommand\\c{s m}{C}\\def\\d#1#{D}", [])]
+         and [d[2:5] + (defined[d[5][0]:d[5][1]],) + d[6:]
+              for defined in ["\\def\\a#1 #2\\end {A}\\expandafter\\def\\csname b\\endcsname{B}"
+                              "\\NewDocumentCommand\\c{s m}{C}\\def\\d#1#{D}"]
+              for d in latexsource.definitions_in(defined, [])]
          == [("a", 2, None, "A", False, ("", " ", "\\end "))]),
         ("and so is an environment of the book's whose code calls one",
          lambda: around("D <strong>gras</strong>",

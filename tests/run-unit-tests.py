@@ -15418,7 +15418,8 @@ def check_nested_definitions_in_time():
         flat_local = latexsource.local_code_spans(flat)
         took = time.process_time() - started
         said = [len(found) == n and found[0][:5] == (0, len(text), "m", 0, None)
-                and found[0][5] == text[16:-1] and found[-1][5] == "x",
+                and latexsource.definition_text(text, found[0][5]) == text[16:-1]
+                and latexsource.definition_text(text, found[-1][5]) == "x",
                 local == [(16 * k, len(text) - k) for k in range(n)],
                 defined == {"m": (0, "x", "\\newcommand{\\m}{x}")},
                 len(flat_local) == 20000 and flat_local[-1][1] == flat.rindex("}") + 1]
@@ -15585,6 +15586,64 @@ def check_macro_calls_bounded():
              "time, a call inside another's arguments and a #0 written as they should be, and "
              "what writing out may add held to its allowance",
              lambda: said != "" and float(took) < 10 and rest == repr([True] * 6)
+             or fail(said or err[-600:]))]
+
+
+def check_nested_definitions_read_within():
+    """A LaTeX source's definitions each in the one before, copied
+    (prepare): definitions_in copied each body, which holds the ones
+    inside it, in each of the fifteen calls a copy makes, the square of
+    their depth (370 MB for 8,000 in a file of 95 KB), and each walk over
+    the definitions read every body whole for what it looks for, as did
+    the readers of the book's counters, its formulas' macros, and its
+    environments' codes (2,000 took 18 seconds to copy, 4,000 75). The
+    bodies are places now, read as asked for, and what each reader reads
+    of them is held to DEFINITION_WORK, past which a definition is one of
+    no interest, counted. Six thousand \\def and two thousand
+    \\newenvironment, each in the one before, copied in a child with a time
+    limit and its memory held to 2 GB."""
+    code = textwrap.dedent(r"""
+        import os, resource, shutil, sys, tempfile, time
+        resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        def name(i):
+            s, i = "", i + 1
+            while i:
+                i, d = divmod(i - 1, 26)
+                s = chr(97 + d) + s
+            return "x" + s
+        n, m = 6000, 2000
+        nested = "".join("\\def\\%s{" % name(i) for i in range(n)) + "word" + "}" * n
+        environments = ("".join("\\newenvironment{e%s}{" % name(i) for i in range(m))
+                        + "a" + "}{b}" * m)
+        base = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(base, "book.tex"), "w") as fh:
+                fh.write("\\documentclass{book}\n" + nested + "\n" + environments
+                         + "\n\\begin{document}\nSome text.\n\\end{document}\n")
+            started = time.process_time()
+            prepared = latexsource.prepare(base, os.path.join(base, "work"), "book.tex",
+                                           lambda *a, **k: None)
+            took = time.process_time() - started
+            counts = prepared["counts"]
+            said = [0 < counts.get("definitions_unread", 0) < n,
+                    resource.getrusage(resource.RUSAGE_SELF).ru_maxrss < 400 * 1024]
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+        print(round(took, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("six thousand definitions and two thousand environments each in the one before, "
+             "copied in time and in memory, those past what's read counted",
+             lambda: said != "" and float(took) < 15 and rest == repr([True] * 2)
              or fail(said or err[-600:]))]
 
 
@@ -24132,6 +24191,8 @@ GROUPS = [
      check_book_macros_in_time),
     ("a LaTeX book's macros' calls written out in time, within what they may add",
      check_macro_calls_bounded),
+    ("a LaTeX source's definitions each in the one before, copied in time and in memory",
+     check_nested_definitions_read_within),
     ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
      check_captions_in_time),
     ("a LaTeX source's thousands of wrappers and boxes, taken out in time",
