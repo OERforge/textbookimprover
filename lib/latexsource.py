@@ -265,13 +265,15 @@ class Spans(list):
     many places, or calls a function that does for each of many items,
     reads the list once rather than from its start for each place. Where
     they aren't in order it reads them as in_spans always has. A slice, a
-    sum, or a sorted copy is a plain list."""
+    sum, or a sorted copy is a plain list. It keeps what a caller works out
+    from them and their text too (memo), forgotten after any change."""
 
-    __slots__ = ("_order",)
+    __slots__ = ("_order", "_memo")
 
     def __init__(self, *args):
         super().__init__(*args)
         self._order = None
+        self._memo = None
 
     def holds(self, pos):
         """Whether in_spans(pos, self)."""
@@ -290,13 +292,49 @@ class Spans(list):
         items = list(self)
         return lambda pos: _scan(pos, items)
 
+    def comment_before(self, text, end):
+        """The start of the first comment in text among the spans that end
+        is in, past its start and up to its end (start < end <= stop), or
+        None: by bisection where they're in order and none before the
+        last to start before end reaches it."""
+        if self._order is None:
+            self._order = _ordered(self) or False
+        if self._order:
+            starts, reach = self._order
+            k = bisect.bisect_left(starts, end) - 1
+            if k < 0:
+                return None
+            if k == 0 or reach[k - 1] < end:
+                start, stop = self[k]
+                return start if end <= stop and text.startswith("%", start) else None
+        return next((start for start, stop in self
+                     if start < end <= stop and text.startswith("%", start)), None)
+
+    def comment_at(self, text, start):
+        """The end of the first comment in text among the spans that starts
+        at start, or None: by bisection where they're in order."""
+        if self._order is None:
+            self._order = _ordered(self) or False
+        if self._order:
+            k = bisect.bisect_left(self._order[0], start)
+            found = k < len(self) and self[k][0] == start and text.startswith("%", start)
+            return self[k][1] if found else None
+        return next((e for s, e in self if s == start and text.startswith("%", s)), None)
+
+    def memo(self, text):
+        """A dict kept with the spans for what's worked out from them and
+        text, a new one for another text."""
+        if self._memo is None or self._memo[0] is not text:
+            self._memo = (text, {})
+        return self._memo[1]
+
 
 def _forgetting(name):
     method = getattr(list, name)
 
     def changed(self, *args, **keywords):
         result = method(self, *args, **keywords)
-        self._order = None
+        self._order = self._memo = None
         return self if name in ("__iadd__", "__imul__") else result
     changed.__name__ = name
     changed.__doc__ = method.__doc__
@@ -3513,18 +3551,41 @@ def after_line_break(text, pos, spans):
     nothing between but spaces, line ends, and comments, which Pandoc's
     reader takes with it (Readers/LaTeX/Inline.hs, its spaces), a blank
     line among them: there a blank line is no paragraph break to it.
-    spans: skip_spans(text)."""
+    spans: skip_spans(text). Read back from pos only to the code before
+    it, by a character at a time, the comments read back past each
+    remembered with spans (Spans.memo) for the code they come after, and
+    the [ before a ] found by bisection, so a stranger's breaks one after
+    another, each after a run of comments or a ], aren't each read back
+    to the text's start."""
+    kept = isinstance(spans, Spans)
+    memo = spans.memo(text) if kept else {}
+    passed, end = [], pos
     while True:
-        end = len(text[:pos].rstrip(" \t\n"))
-        comment = next((start for start, stop in spans
-                        if start < end <= stop and text.startswith("%", start)), None)
+        while end and text[end - 1] in " \t\n":
+            end -= 1
+        comment = (spans.comment_before(text, end) if kept
+                   else next((start for start, stop in spans
+                              if start < end <= stop and text.startswith("%", start)), None))
         if comment is None:
             break
-        pos = comment
-    before = text[:end]
-    if before.endswith("]") and "[" in before:
-        before = before[:before.rfind("[")].rstrip(" \t\n")
-    run = len(before) - len(before.rstrip("\\"))
+        if ("comment", comment) in memo:
+            end = memo[("comment", comment)]
+            break
+        passed.append(comment)
+        end = comment
+    for comment in passed:
+        memo[("comment", comment)] = end
+    if end and text[end - 1] == "]":
+        if "brackets" not in memo:
+            memo["brackets"] = [m.start() for m in re.finditer(r"\[", text)]
+        k = bisect.bisect_left(memo["brackets"], end) - 1
+        if k >= 0:
+            end = memo["brackets"][k]
+            while end and text[end - 1] in " \t\n":
+                end -= 1
+    run = 0
+    while run < end and text[end - run - 1] == "\\":
+        run += 1
     return run >= 2 and run % 2 == 0
 
 
@@ -3679,12 +3740,16 @@ def command_words(text, m, index=None, braces=None):
 def comment_tail(words, last, stop, skipped):
     """Where the comments that end words[last:stop] begin, with the spaces
     and line ends between them, past the piece's last words; stop where
-    none do. skipped: skip_spans(words)."""
+    none do. skipped: skip_spans(words). Read back a character at a time,
+    the comment found by bisection where skipped is Spans, so a piece
+    ending in thousands of comments isn't read again for each."""
     tail = end = stop
     while True:
-        end = last + len(words[last:end].rstrip())
-        start = next((s for s, e in skipped
-                      if s < end <= e and words.startswith("%", s)), None)
+        while end > last and words[end - 1].isspace():
+            end -= 1
+        start = (skipped.comment_before(words, end) if isinstance(skipped, Spans)
+                 else next((s for s, e in skipped
+                            if s < end <= e and words.startswith("%", s)), None))
         if start is None or start < last:
             return tail
         tail = end = start
@@ -3693,11 +3758,16 @@ def comment_tail(words, last, stop, skipped):
 def comment_head(words, last, stop, skipped):
     """Where the comments that begin words[last:stop] end, with the spaces
     and line ends before and between them, before the piece's first words;
-    last where none do. skipped: skip_spans(words)."""
+    last where none do. skipped: skip_spans(words). Read on a character at
+    a time, the comment found by bisection where skipped is Spans, so a
+    piece beginning with thousands of comments isn't read again for each."""
     head = at = last
     while True:
-        at += len(words[at:stop]) - len(words[at:stop].lstrip())
-        end = next((e for s, e in skipped if s == at and words.startswith("%", s)), None)
+        while at < stop and words[at].isspace():
+            at += 1
+        end = (skipped.comment_at(words, at) if isinstance(skipped, Spans)
+               else next((e for s, e in skipped
+                          if s == at and words.startswith("%", s)), None))
         if end is None or end > stop:
             return head
         head = at = end

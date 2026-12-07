@@ -15699,6 +15699,68 @@ def check_passages_in_time():
              lambda: said != "" and float(took) < 15 and rest == repr([True] * 4))]
 
 
+def check_passage_breaks_in_time():
+    """Whether a paragraph break in a passage's words follows \\\\, which the
+    reader takes it with (latexsource.after_line_break), was asked by
+    copying the words before it, and again past each comment before it,
+    found by reading the comments from the first, and the [ before a ]
+    from the end of a copy; and the comments that begin or end a piece of
+    the words written again (comment_head, comment_tail) were each found
+    by copying the rest of the piece, and reading the comments from the
+    first. So one passage's paragraphs cost the square of their number,
+    or more: a stranger's \\foreignlanguage of 300,000 paragraphs took 16
+    seconds, of as many after a ] 17, of 1,000 after a comment each 9.5,
+    and of 5,000 wasn't done in 100; a box's 20,000 comments around a list
+    took 20. Each is read back or on a character at a time now, the
+    comments and the [ found by bisection, those read past remembered.
+    In a child with a time limit, each written as before."""
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n, item = 20000, "\\begin{itemize}\\item a\\end{itemize}"
+        head = "\\foreignlanguage{french}"
+        many = head + "{a" + "\n\nb" * (15 * n) + "}"
+        bracketed = head + "{[a" + "]\n\n" * (15 * n) + "}"
+        commented = head + "{a" + "\n\n%c" * n + "\n}"
+        boxed = "\\mbox{x " + item + "%c\n" * n + "y " + item + "z %c\n" + "%c\n" * n + "}"
+        started = time.process_time()
+        said = []
+        counts = {}
+        said.append(latexsource.inline_passages(many, counts)
+                    == head + "{a}" + ("\n\n" + head + "{b}") * (15 * n)
+                    and counts == {"babel_paragraphs": 1})
+        counts = {}
+        said.append(latexsource.inline_passages(bracketed, counts)
+                    == head + "{[a]}" + ("\n\n" + head + "{]}") * (15 * n - 1) + "\n\n"
+                    and counts == {"babel_paragraphs": 1})
+        counts = {}
+        said.append(latexsource.inline_passages(commented, counts)
+                    == head + "{a}" + "\n\n%c" * n + "\n"
+                    and counts == {"babel_paragraphs": 1})
+        counts = {}
+        said.append(latexsource.inline_passages(boxed, counts)
+                    == "\\mbox{x }" + item + "%c\n" * n + "\\mbox{y }" + item + "\\mbox{z }%c\n"
+                    + "%c\n" * n
+                    and counts == {"inline_blocks": 1})
+        print(round(time.process_time() - started, 1), said)
+    """)
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    if said and float(took) >= 15:
+        print(f"  took {took} s")
+    return [("a \\foreignlanguage of 300,000 paragraphs, of as many after a ], and of 20,000 "
+             "after a comment each, and a box's 40,000 comments around two lists, read in "
+             "time, each written as before",
+             lambda: said != "" and float(took) < 15 and rest == repr([True] * 4))]
+
+
 def check_floatrow_in_time():
     """latexsource.floatrow_boxes found each subfloatrow's end and each
     box's arguments from where it begins, and put each edit in by copying
@@ -23816,6 +23878,8 @@ GROUPS = [
      "inside another written inside it", check_floatrow_in_time),
     ("a LaTeX source's passages, thousands of them one after another, read in time",
      check_passages_in_time),
+    ("a LaTeX passage's paragraph breaks and comments, thousands of them, read in time",
+     check_passage_breaks_in_time),
     ("a LaTeX \\def\\ at a line's end or a file's end, read as TeX reads it",
      check_local_code_symbols),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",
