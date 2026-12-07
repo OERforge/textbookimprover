@@ -9181,7 +9181,8 @@ DISPLAY_NUMBERED = {"equation": False, "multline": False, "dmath": False,
 DISPLAY_BEGIN = re.compile(r"\\begin\s*\{(%s)(\*?)\}" % "|".join(DISPLAY_NUMBERED))
 ANY_EDGE = re.compile(r"\\(begin|end)\s*\{[^{}]*\}")
 ROW_COMMAND = re.compile(r"\\(nonumber|notag|tag\*?|label)(?![A-Za-z@])")
-DISPLAY_ROW_END = re.compile(r"\*?\s*(?:\[[^]]*\])?")
+# After a row's \\\\, its * and the spaces before a [length].
+ROW_STAR_SPACE = re.compile(r"\*?\s*")
 MATH_REF = re.compile(r"\\(eqref|ref|autoref|cref|Cref)\*?\s*\{([^{}]*)\}")
 
 
@@ -9202,6 +9203,10 @@ def display_rows(tex, at=0):
         if columns:
             start = i = columns.end()
     rows, row_start, depth, n = [], start, 0, len(tex)
+    # The first ] after the last [ looked at, or -1 where there's none,
+    # so each is looked for once: a stranger's thousands of \\\\[ never
+    # closed would each read on to the formula's end.
+    bracket = -2
     while i < n:
         ch = tex[i]
         if ch == "%":
@@ -9218,7 +9223,14 @@ def display_rows(tex, at=0):
                 i = edge.end()
             elif tex.startswith("\\\\", i) and depth == 0:
                 rows.append((row_start, i))
-                i = row_start = DISPLAY_ROW_END.match(tex, i + 2).end()
+                # Past its * and its [length], to the first ] after the [.
+                i = ROW_STAR_SPACE.match(tex, i + 2).end()
+                if tex.startswith("[", i):
+                    if bracket != -1 and bracket < i:
+                        bracket = tex.find("]", i + 1)
+                    if bracket >= 0:
+                        i = bracket + 1
+                row_start = i
             else:
                 i += 2
         else:
@@ -9479,8 +9491,14 @@ def resolve_counters(blocks, setup, counts=None):
                 number_rows(None, True, [(0, len(tex))])
             else:
                 return
-        for start, stop, replacement in sorted(edits, reverse=True):
-            tex = tex[:start] + replacement + tex[stop:]
+        # Made in one join, as they're apart: one by one, each copied the
+        # whole formula, the square of a stranger's thousands of rows.
+        edits.sort()
+        if all(a[1] <= b[0] for a, b in zip(edits, edits[1:])):
+            tex = _joined(tex, edits)
+        else:
+            for start, stop, replacement in reversed(edits):
+                tex = tex[:start] + replacement + tex[stop:]
         node["c"][1] = tex
         if keys or any(s is not None for s in shown) or sub:
             node["equation"] = {"labels": keys, "shown": shown, "sub": sub,

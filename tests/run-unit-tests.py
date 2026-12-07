@@ -14899,6 +14899,44 @@ def check_mathjax_tex_in_time():
     ]
 
 
+def check_formula_rows_in_time():
+    """A display formula's rows read and numbered in about its length
+    (latexsource.display_rows, which a MathJax site's pages and a LaTeX
+    book's formulas are read with, and resolve_counters): each row's
+    \\\\[ never closed read on to the formula's end for its [length]
+    (80,000 rows, 9 s before), and each numbered row's \\tag written into
+    a new copy of the whole formula (80,000, 9 s). Each timed alone, and
+    what it gives checked."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import latexsource
+    n = 160000
+
+    def rows():
+        tex = "\\begin{align}" + "a\\\\[" * n + "b\\end{align}"
+        found = timed(lambda: latexsource.display_rows(tex), 2)
+        spaced = latexsource.display_rows("\\begin{align}a\\\\* [2pt] b\\\\[c\\end{align}")
+        return found is not None and len(found[2]) == n + 1 and found[3] == len(tex) \
+            and found[2][-1] == (len(tex) - len("[b\\end{align}"), len(tex) - len("\\end{align}")) \
+            and spaced == ("align", False, [(13, 14), (23, 25), (27, 29)], 40)
+
+    def numbered():
+        book = "\\documentclass{book}\n\\begin{document}\n\\chapter{A}\n\\end{document}\n"
+        setup = latexsource.book_counters([("m.tex", book)], book)
+        tex = "\\begin{align}" + "a \\\\ " * n + "a\\end{align}"
+        blocks = [{"t": "Para", "c": [{"t": "Math", "c": [{"t": "DisplayMath"}, tex]}]}]
+        if timed(lambda: latexsource.resolve_counters(blocks, setup, {}) or True, 15) is None:
+            return False
+        made = blocks[0]["c"][0]["c"][1][0]["c"][1]
+        return made == "\\begin{align}" + "".join(
+            "a  \\tag{%d}\\\\ " % k for k in range(1, n + 1)) + "a \\tag{%d}\\end{align}" % (n + 1)
+
+    return [
+        ("a formula's hundred and sixty thousand rows ending in \\\\[ never closed read in "
+         "time, a row's [length] after its * and spaces taken with it, and an unclosed one not", rows),
+        ("a LaTeX book's formula of a hundred and sixty thousand numbered rows numbered in time",
+         numbered),
+    ]
+
 def check_filters_in_time():
     """No filter trims a stranger's text with a pattern that tries the rest
     at each character it takes ('^%s*(.-)%s*$', gsub('%s+$', ''), and their
@@ -24853,6 +24891,7 @@ GROUPS = [
      check_pages_in_time),
     ("a MathJax page's labels, \\ce, \\text, and numbered formulas read in time",
      check_mathjax_tex_in_time),
+    ("a display formula's rows read and numbered in time", check_formula_rows_in_time),
     ("a stranger's text trimmed and a width read by the filters in time",
      check_filters_in_time),
     ("a stranger's LaTeX read in time by two patterns that matched in many ways",
