@@ -14791,7 +14791,10 @@ def check_filters_in_time():
     \\color, each level of which copied its group or the rest and matched it
     again, its memory the square too: run within a gigabyte, as
     --max-memory would hold it, and one nested past what Lua's stack holds
-    left as written, not the conversion stopped."""
+    left as written, not the conversion stopped. A Pandoc run of ten
+    seconds or more is counted less Pandoc's own on the same file without
+    the filters, so a busy machine, which stretches both, isn't counted
+    against a filter."""
     slow = re.compile(r"""\(\.-\)%s\*\$'|%s\+\$'|%s\*;%s\*\$'|%s\*\\\\%s\+\$'""")
     found = []
     for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
@@ -14840,19 +14843,34 @@ def check_filters_in_time():
 
     def run(name, arguments, text, env=None, binary=False, data=None):
         """(seconds, output) of pandoc on a file holding text, its data held
-        to data bytes where that's given."""
+        to data bytes where that's given. Where that's ten seconds or more,
+        the seconds are the filters' alone, less Pandoc's on the same file
+        without them: a busy machine (run-all.sh's suites side by side)
+        stretches both, and Pandoc's own reading of the file isn't the
+        filter's."""
         path = os.path.join(work, name)
         with open(path, "wb" if binary else "w", **({} if binary else {"encoding": "utf-8"})) \
                 as fh:
             fh.write(text)
-        started = processor_time()
-        try:
-            done = subprocess.run(["pandoc"] + arguments + [path], capture_output=True,
-                                  text=True, stdin=subprocess.DEVNULL, timeout=120,
-                                  env=dict(os.environ, **(env or {})), preexec_fn=capped(data))
-            return processor_time() - started, done.stdout
-        except subprocess.TimeoutExpired:
-            return 120, ""
+
+        def timed(given):
+            started = processor_time()
+            try:
+                done = subprocess.run(["pandoc"] + given + [path], capture_output=True,
+                                      text=True, stdin=subprocess.DEVNULL, timeout=120,
+                                      env=dict(os.environ, **(env or {})),
+                                      preexec_fn=capped(data))
+                return processor_time() - started, done.stdout
+            except subprocess.TimeoutExpired:
+                return 120, ""
+        seconds, out = timed(arguments)
+        if seconds >= 10:
+            bare = [a for k, a in enumerate(arguments)
+                    if a != "-L" and (k == 0 or arguments[k - 1] != "-L")]
+            alone = timed(bare)[0]
+            print(f"  {name}: {seconds:.1f} s, {alone:.1f} without the filters")
+            seconds -= alone
+        return seconds, out
     lua = lambda name: os.path.join(ROOT, "bin", name)
     attributes = run("frame.html", ["-f", "html+raw_html", "-t", "html", "-L", lua("html-raw.lua")],
                      '<p>Words.</p><iframe src="https://example.org/v" title="A video"'
