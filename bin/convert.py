@@ -3029,13 +3029,15 @@ def passages_left(count):
 
 def macro_calls_left(count):
     """What the run says of the calls of a LaTeX book's own macros that
-    latexsource.written_calls left as they were, past its work."""
+    latexsource.macro_calls or written_calls left as they were, past
+    their work."""
     import latexsource
     return (f"{count} call(s) of the book's own macros (for an image, a citation, an "
             "\\include, or a list's item) left as the book wrote them, not written out: "
-            "writing out its calls came to more than "
-            f"{latexsource.MACRO_WORK} times the book's length, as a macro that names its "
-            "argument thousands of times, or calls another many times over, makes them. "
+            "reading their arguments or writing out the calls came to more than "
+            f"{latexsource.MACRO_WORK} times the book's length, as calls nested in each "
+            "other's arguments thousands deep, a macro that names its argument thousands of "
+            "times, or one that calls another many times over, make them. "
             "What the copy does with such a call's picture, citation, file, or item isn't "
             "done for these.")
 

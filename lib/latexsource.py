@@ -4679,10 +4679,10 @@ def item_macro_calls(text, macros, work=None, counter=None):
     # each level written in one join, and in all no more than work allows,
     # since a level calling the one below many times multiplies them.
     for _ in range(8):
-        calls = macro_calls(text, items, skip_spans(text)) if items else []
+        left = counter.get("macro_calls_left", 0)
+        calls = macro_calls(text, items, skip_spans(text), counter) if items else []
         if not calls:
             break
-        left = counter.get("macro_calls_left", 0)
         text, done = written_calls(text, calls, write, work, counter)
         written += done
         if counter.get("macro_calls_left", 0) > left:
@@ -7911,46 +7911,81 @@ def delimited_arguments(text, pos, delimiters):
     return args, pos
 
 
-def macro_calls(text, macros, skip):
+def macro_calls(text, macros, skip, counter=None):
     """(start, end, name, arguments) for each call in text of one of
     macros, outside the spans in skip; each argument (text, start, end)
     as written, an optional one not given its default with no place. A
     call whose arguments aren't each braced is left out, but a \\def's
-    delimited ones (delimited_arguments)."""
+    delimited ones (delimited_arguments). The text's braces are counted
+    once for the arguments (BraceIndex), where each had been read from
+    its brace to its close; and what the arguments copied come to is held
+    to MACRO_WORK times the text's length and MACRO_WORK_MORE characters,
+    past which the calls not yet read are left out, counted
+    (macro_calls_left, in counter if given): calls nested in each other's
+    arguments had cost the square of their depth to read, image macros
+    4,000 deep 20 seconds in each of the readers that find them, and held
+    it, 16,000 deep, a file of 432 KB, 3.4 GB."""
     if not macros:
         return []
-    calls = []
-    for m in macro_pattern(macros).finditer(text):
+    calls, braces = [], None
+    left = MACRO_WORK * len(text) + MACRO_WORK_MORE
+    found = macro_pattern(macros).finditer(text)
+    for m in found:
         if in_spans(m.start(), skip):
             continue
-        macro, pos, args = macros[m.group(1)], m.end(), []
+        macro = macros[m.group(1)]
         if macro.get("delimiters"):
-            read = delimited_arguments(text, pos, macro["delimiters"])
-            if read:
-                calls.append((m.start(), read[1], m.group(1), read[0]))
-            continue
-        if macro["default"] is not None:
-            p = argument_space(text, pos)
-            if text.startswith("[", p):
-                close = closing_bracket(text, p)
-                if close < 0:
-                    continue
-                args.append((text[p + 1:close], p + 1, close))
-                pos = close + 1
-            else:
-                args.append((macro["default"], None, None))
-        while len(args) < macro["arguments"]:
-            p = argument_space(text, pos)
-            if not text.startswith("{", p):
-                break
-            close = matching_brace(text, p)
-            if close < 0:
-                break
-            args.append((text[p + 1:close - 1], p + 1, close - 1))
-            pos = close
-        if len(args) == macro["arguments"]:
-            calls.append((m.start(), pos, m.group(1), args))
+            # Read and copied as TeX reads them, and counted after.
+            read = delimited_arguments(text, m.end(), macro["delimiters"])
+            copied = sum(stop - start for _, start, stop in read[0]) if read else 0
+        else:
+            braces = braces or BraceIndex(text)
+            places = _argument_places(text, m.end(), macro, braces)
+            copied = sum(stop - start for start, stop in places[0] if start is not None) \
+                if places else 0
+        if copied > left:
+            if counter is not None:
+                counter["macro_calls_left"] = counter.get("macro_calls_left", 0) + 1 + sum(
+                    1 for r in found if not in_spans(r.start(), skip))
+            break
+        left -= copied
+        if not macro.get("delimiters"):
+            read = ([(text[start:stop], start, stop) if start is not None
+                     else (macro["default"], None, None) for start, stop in places[0]],
+                    places[1]) if places else None
+        if read:
+            calls.append((m.start(), read[1], m.group(1), read[0]))
     return calls
+
+
+def _argument_places(text, pos, macro, braces):
+    """([(start, end)], end): where each of a call's arguments is, as
+    macro_calls copies them, read from pos, just past its name, an
+    optional one first where macro has a default ((None, None) where it
+    isn't given); or None where one isn't braced. braces, text's
+    BraceIndex."""
+    places = []
+    if macro["default"] is not None:
+        p = argument_space(text, pos)
+        if text.startswith("[", p):
+            close = braces.closing_bracket(p)
+            if close < 0:
+                return None
+            places.append((p + 1, close))
+            pos = close + 1
+        else:
+            places.append((None, None))
+    while len(places) < macro["arguments"]:
+        p = argument_space(text, pos)
+        if not text.startswith("{", p):
+            return None
+        close = braces.matching_brace(p)
+        if close < 0:
+            return None
+        places.append((p + 1, close - 1))
+        pos = close
+    return places, pos
+
 
 
 NEWENVIRONMENT = re.compile(r"\\(re)?newenvironment\s*\{\s*([A-Za-z@]+)\s*\}")
@@ -8431,8 +8466,8 @@ def _expand_calls(texts, files, counter, work, macros, key):
     for name in files:
         text = texts[name]
         skip = Spans(sorted(skip_spans(text) + [(d[0], d[1]) for d in definitions_in(text, ())]))
-        texts[name], written = written_calls(text, macro_calls(text, macros, skip), write,
-                                             work, counter)
+        texts[name], written = written_calls(text, macro_calls(text, macros, skip, counter),
+                                             write, work, counter)
         if written:
             counter[key] = counter.get(key, 0) + written
 
@@ -8519,7 +8554,8 @@ def expand_image_macros(texts, files, counter, definitions_file=None, work=None)
     # start: a book of 16,000 such macros, each called once, took 38
     # seconds to copy, 17 now.
     calls = {name: macro_calls(texts[name], macros,
-                               Spans(sorted(skip_spans(texts[name]) + spans.get(name, []))))
+                               Spans(sorted(skip_spans(texts[name]) + spans.get(name, []))),
+                               counter)
              for name in files}
     values = macro_walk(order, None, after_preamble=after,
                         at={name: [c[0] for c in found] for name, found in calls.items()})[2]

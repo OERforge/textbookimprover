@@ -1165,9 +1165,12 @@ def remediate(base, out_dir, master, files, alts, tagging=False, language=None,
         order.append((after, definitions))
     includes = latexsource.include_macros(order)
     macros, definition_spans = latexsource.image_macros(order, includes, after)
+    # The comments, verbatim text, and definitions a call isn't read in,
+    # asked of by bisection, where each call had read the list from its
+    # start.
     calls = {name: [c[0] for c in latexsource.macro_calls(
-        originals[name], macros, sorted(latexsource.skip_spans(originals[name])
-                                        + definition_spans.get(name, [])))]
+        originals[name], macros, latexsource.Spans(sorted(
+            latexsource.skip_spans(originals[name]) + definition_spans.get(name, []))))]
         for name in files}
     values = latexsource.macro_walk(order, None, includes, after, calls)[2] \
         if macros else {}

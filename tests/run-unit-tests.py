@@ -15845,6 +15845,58 @@ def check_alt_arguments_in_time():
              or fail(said or err[-600:]))]
 
 
+def check_nested_calls_within():
+    """macro_calls read each call's arguments from their brace to their
+    close, and copied them, so a LaTeX book's macro called in its own
+    argument thousands deep cost the square of the depth in each reading
+    that finds such calls (4,000 deep, 20 seconds each in alt_arguments
+    and expand_image_macros, 35 in the tagged copy's remediate), and held
+    it (16,000 deep, 3.4 GB). The braces are counted once, and what the
+    arguments copied come to is held to MACRO_WORK, past which the calls
+    not yet read are counted. Sixty-four thousand image calls nested,
+    read for alt text, written out, and read for the tagged copy, in a
+    child with a time limit and its memory held to 2 GB."""
+    code = textwrap.dedent(r"""
+        import os, resource, shutil, sys, tempfile, time
+        resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+        sys.path.insert(0, sys.argv[1])
+        import latexsource, texremediate
+        n = 64000
+        text = ("\\documentclass{book}\n\\newcommand{\\fig}[2]{\\includegraphics{#2}}\n"
+                "\\begin{document}\n" + "\\fig{a picture of things}{" * n + "x" + "}" * n
+                + "\n\\end{document}\n")
+        started = time.process_time()
+        found = latexsource.alt_arguments([("book.tex", text)])
+        texts, counts = {"book.tex": text}, {}
+        latexsource.expand_image_macros(texts, ["book.tex"], counts)
+        base = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(base, "book.tex"), "w") as fh:
+                fh.write(text)
+            texremediate.remediate(base, os.path.join(base, "out"), "book.tex",
+                                   ["book.tex"], {})
+            copied = os.path.isfile(os.path.join(base, "out", "book.tex"))
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+        print(round(time.process_time() - started, 1),
+              [0 < counts.get("macro_calls_left", 0) < n, counts.get("image_macro_calls") == 1,
+               copied])
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("sixty-four thousand image calls each in the one before's argument read for alt "
+             "text, written out, and read for the tagged copy in time and memory, those past "
+             "what's copied counted",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 3)
+             or fail(said or err[-600:]))]
+
+
 def check_captions_in_time():
     """captionof_floats read, for each \\captionof, every environment
     before it from its region's start, the paragraph breaks and every
@@ -24399,6 +24451,8 @@ GROUPS = [
      check_float_nesting_answer),
     ("a LaTeX book's thousands of macros for an image read for alt text and written out in time",
      check_alt_arguments_in_time),
+    ("a LaTeX book's macro called in its own argument thousands deep read in time and memory",
+     check_nested_calls_within),
     ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
      check_captions_in_time),
     ("a LaTeX source's thousands of wrappers and boxes, taken out in time",
