@@ -3052,6 +3052,18 @@ def definitions_unread(count):
             "environments, isn't done for these; Pandoc's reader expands them.")
 
 
+def floats_left(count):
+    """What the run says of a LaTeX book's floats that
+    latexsource.split_floats left as they were, past its work."""
+    import latexsource
+    return (f"{count} figure or table float(s) left as the book wrote them, not read for "
+            "captions of their own: reading the book's floats came to more than "
+            f"{latexsource.FLOAT_WORK} times its length, as floats nested hundreds deep, or "
+            "captions in as many wrappers nested around them, make it. A float of these "
+            "with two captions or more is one float with the last caption, as Pandoc reads "
+            "it.")
+
+
 LATEX_READ_CHANGES = (
     ("ifthenelse", "\\ifthenelse on a boolean read as a toggle"),
     ("unbraced_input", "\\input without braces braced"),
@@ -3653,6 +3665,8 @@ def read_latex_to_json(base, masters, env, work, titles=None):
         say("WARNING: " + macro_calls_left(counts["macro_calls_left"]))
     if counts.get("definitions_unread"):
         say("WARNING: " + definitions_unread(counts["definitions_unread"]))
+    if counts.get("floats_left"):
+        say("WARNING: " + floats_left(counts["floats_left"]))
     suggested, left, alt = latexsource.macro_sample(base, preps, LATEX_FILTER,
                                                     LATEX_MACROS, say)
     if suggested or left or alt:

@@ -15686,6 +15686,114 @@ def check_formulas_in_time():
              or fail(said or err[-600:]))]
 
 
+def check_floats_in_time():
+    """environment_end read from an environment's \\begin to its \\end for
+    each one asked of, so environments of a name nested in thousands cost
+    the square of their depth for each of its twenty readers (4,000 nested
+    figures, 4.3 seconds to copy). And split_floats read each float's
+    text for each float around it, each caption's nesting from the float's
+    start, each caption's box among them all, and each box's arguments to
+    their end, or the text's, though nested in each other, made each edit
+    into a new copy of the text, and wrote each wrapper again at each cut:
+    32,000 floats of two captions (1.6 MB) took 16 seconds, one float of
+    8,000 captions 60, 2,000 captions in a center 7.8, in a \\parbox each
+    11, and in 2,000 nested centers 54, writing 104 MB. environment_end
+    answers from one reading kept for the text (environment_ends), the
+    captions' nesting is read once as they come (_Nesting), the boxes are
+    taken in and let go as the captions reach them, the braces counted
+    once (BraceIndex), the edits made in one join, and what's read and
+    written held to FLOAT_WORK, past which the floats are left as they
+    are, counted. Sixteen thousand figures nested, 32,000 floats of two
+    captions each cut, one float's 16,000 captions cut, in a center, in a
+    \\parbox each, and in a minipage each, 4,000 nested centers around as
+    many captions left as they are, and the end of each of 16,000 nested
+    minipages, in time in a child process."""
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n = 16000
+        F = lambda body: "\\begin{figure}" + body + "\\end{figure}"
+        cut = "\\end{figure}\\begin{figure}"
+        nested = "\\begin{figure}" * n + "x\\caption{a}\\caption{b}" + "\\end{figure}" * n
+        many = (F("\\caption{a}x\\caption{b}") + "\n") * (2 * n)
+        one = F("x\\caption{a}" * n)
+        center = F("\\begin{center}" + "\\includegraphics{x}\\caption{a}" * n + "\\end{center}")
+        parboxes = F("\\parbox{1cm}{\\caption{a}}" * n)
+        minipages = F("\\begin{minipage}{1cm}\\caption{a}\\end{minipage}" * n)
+        centers = F("\\begin{center}" * (n // 4) + "\\includegraphics{x}\\caption{a}" * (n // 4)
+                    + "\\end{center}" * (n // 4))
+        boxes = "\\begin{minipage}{1cm}" * n + "x" + "\\end{minipage}" * n
+        started = time.process_time()
+        said = []
+        for text, check in [
+                (nested, lambda out, counts: out == nested
+                 and 0 < counts.get("floats_left", 0) < n),
+                (many, lambda out, counts: counts == {"split_floats": 2 * n}
+                 and out.count(cut) == 2 * n),
+                (one, lambda out, counts: counts == {"split_floats": 1}
+                 and out.count(cut) == n - 1),
+                (center, lambda out, counts: counts == {"split_floats": 1}
+                 and out.count("\\end{center}" + cut + "\\begin{center}") == n - 1),
+                (parboxes, lambda out, counts: counts == {"split_floats": 1}
+                 and out.count("\\begin{figure}\\caption{a}\\end{figure}") == n),
+                (minipages, lambda out, counts: counts == {"split_floats": 1}
+                 and out.count("\\begin{figure}\\caption{a}\\end{figure}") == n),
+                (centers, lambda out, counts: out == centers
+                 and counts == {"floats_left": 1})]:
+            counts = {}
+            said.append(check(latexsource.split_floats(text, counts), counts))
+        width = len("\\begin{minipage}{1cm}")
+        said.append(all(latexsource.environment_end(boxes, "minipage", k * width)
+                        == len(boxes) - k * len("\\end{minipage}") for k in range(n)))
+        print(round(time.process_time() - started, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("sixteen thousand figures nested, thirty-two thousand floats of two captions cut, "
+             "one float's sixteen thousand captions cut, in a center, in a \\parbox each, and "
+             "in a minipage each, four thousand nested centers around as many captions left "
+             "as they are, and sixteen thousand nested minipages' ends, read in time",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 8)
+             or fail(said or err[-600:]))]
+
+
+def check_float_nesting_answer():
+    """split_floats' reader of the environments and braces open at each
+    caption (_Nesting) reads once from the float's start for places that
+    come in order, and from the start again for one that doesn't; at
+    each place of texts of environments, braces, comments, verbatim, and
+    escapes, in order and back, and inside a \\begin, which nesting_at
+    reads only up to the place, it answers as nesting_at does."""
+    import latexsource
+    texts = ["\\begin{figure}{a\\begin{center}b}\\end{center}c\\{d\\}%x}\n"
+             "\\begin { minipage } \\verb|}|e\\end{minipage}\\\\{f}\\end{figure}",
+             "\\begin{center}\\end{flushleft}{}}\\begin{center}",
+             "{\\begin{a}{\\begin{b}\\end{b}}\\end{a}}\\begin{ c }"]
+    wrong = []
+    for text in texts:
+        spans = latexsource.skip_spans(text)
+        for start in range(len(text) + 1):
+            places = list(range(start, len(text) + 2)) + [len(text), start, start + 3]
+            reader = latexsource._Nesting(text, start, len(text) - 2, spans, lambda n: None)
+            for pos in places:
+                found = reader.at(pos)
+                want = latexsource.nesting_at(text, start, pos, spans)
+                plain = [None if f is None else ([e.span() for e in f[0]], f[1])
+                         for f in (found, want)]
+                if plain[0] != plain[1]:
+                    wrong.append((text, start, pos))
+    return [("split_floats' reader of what's open at each caption answers as nesting_at does, "
+             "at each place, in order and back",
+             lambda: not wrong or fail(repr(wrong[:3])))]
+
+
 def check_captions_in_time():
     """captionof_floats read, for each \\captionof, every environment
     before it from its region's start, the paragraph breaks and every
@@ -24234,6 +24342,10 @@ GROUPS = [
      check_nested_definitions_read_within),
     ("a LaTeX source's formulas opened and never closed, found in time",
      check_formulas_in_time),
+    ("a LaTeX source's environments nested in thousands and its floats of thousands of captions, "
+     "read in time", check_floats_in_time),
+    ("split_floats' reader of what's open at each caption answers as nesting_at does",
+     check_float_nesting_answer),
     ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
      check_captions_in_time),
     ("a LaTeX source's thousands of wrappers and boxes, taken out in time",

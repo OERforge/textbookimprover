@@ -2164,7 +2164,115 @@ def nesting_at(text, start, pos, spans):
     return stack, depth
 
 
-def split_floats(text, counter):
+PARBOX = re.compile(r"\\parbox(?![A-Za-z@])")
+# A caption's \label after it, which the float it's cut into keeps.
+LABEL_AFTER = re.compile(r"(?:\s|%[^\n]*\n)*\\label\s*\{[^{}]*\}")
+
+
+# How much split_floats may read of a book's floats, in all: FLOAT_WORK
+# times each file's length, and FLOAT_WORK_MORE characters more for a
+# book's files together, what one leaves the next's (prepare). A float is
+# read whole, with the floats inside it, which are read again for
+# themselves, so a stranger's floats nested thousands deep cost the
+# square of their depth (4,000 figures, 4.3 seconds to copy); and a cut
+# writes again each wrapper around its caption, so thousands of captions
+# in as many nested centers write their product. A book's floats are
+# read about once, and their wrappers are few.
+FLOAT_WORK = 8
+FLOAT_WORK_MORE = 1000000
+
+
+class _Spent(Exception):
+    """split_floats' reading past its allowance (FLOAT_WORK)."""
+
+
+def _end_match(text, name, end, start):
+    """The \\end{name} (\\end\\s*\\{name\\}) that ends at end and begins at
+    start or after it, its span as a match gives it (_Found), or None:
+    read back from end, where a pattern had searched from start to end,
+    the square of environments nested in thousands."""
+    head = end - len(name) - 2
+    if head < start or text[head:end] != "{" + name + "}":
+        return None
+    at = head
+    while at > start and text[at - 1].isspace():
+        at -= 1
+    return _Found(at - 4, end) if at - 4 >= start and text.startswith("\\end", at - 4) \
+        else None
+
+
+class _Nesting:
+    """nesting_at(text, start, pos, spans) for each pos of a run, from one
+    reading of text from start up to limit while each pos is at or past
+    the last; from start again where one isn't. Each had been read from
+    start, so a float's thousands of captions cost their square (8,000
+    in one, 60 seconds to split). spend(n) is told what each reading and
+    each answer costs."""
+
+    def __init__(self, text, start, limit, spans, spend):
+        self.text, self.start, self.limit = text, start, limit
+        self.spans, self.spend = spans, spend
+        self._again()
+
+    def _again(self):
+        self.found = NESTING.finditer(self.text, self.start, self.limit)
+        self.reached = self.start
+        self.ahead = self._next()
+        self.stack, self.depth, self.pos = [], 0, self.start
+
+    def _next(self):
+        e = next(self.found, None)
+        reached = e.end() if e is not None else self.limit
+        self.spend(reached - self.reached)
+        self.reached = reached
+        return e
+
+    def _after(self, e, stack, depth):
+        """The brace depth after e, with stack, the environments open,
+        changed as nesting_at changes it, or None where they don't nest."""
+        if in_spans(e.start(), self.spans) or escaped(self.text, e.start()):
+            return depth
+        if e.group(1) == "begin":
+            stack.append(e)
+        elif e.group(1) == "end":
+            if not stack or stack[-1].group(2) != e.group(2):
+                return None
+            stack.pop()
+        else:
+            depth += 1 if e.group(0) == "{" else -1
+            if depth < 0:
+                return None
+        return depth
+
+    def at(self, pos):
+        """nesting_at(text, start, pos, spans)."""
+        if pos > self.limit:
+            self.spend(pos - self.start)
+            found = nesting_at(self.text, self.start, pos, self.spans)
+            self.spend(len(found[0]) if found else 0)
+            return found
+        if pos < self.pos:
+            self._again()
+        self.pos = pos
+        while self.depth is not None and self.ahead is not None and self.ahead.end() <= pos:
+            self.depth = self._after(self.ahead, self.stack, self.depth)
+            self.ahead = self._next()
+        if self.depth is None:
+            return None
+        self.spend(len(self.stack))
+        stack, depth = list(self.stack), self.depth
+        if self.ahead is not None and self.ahead.start() < pos:
+            # A \begin or \end that holds pos, which nesting_at, reading the
+            # text up to pos, doesn't read whole: what it reads there.
+            self.spend(pos - self.ahead.start())
+            for e in NESTING.finditer(self.text, self.ahead.start(), pos):
+                depth = self._after(e, stack, depth)
+                if depth is None:
+                    return None
+        return stack, depth
+
+
+def split_floats(text, counter, work=None):
     """A figure or table float holding two captions or more of its own (two
     figures side by side, each in a minipage with its caption), which LaTeX
     numbers apart and the reader makes one float of, the last caption's
@@ -2176,205 +2284,272 @@ def split_floats(text, counter):
     again there. A layout of any other kind is left as it is. A
     subfigure's or a subtable's caption is the float's part's, not its
     own; the float's own above its parts goes after them, where the reader
-    gives the float the last caption it meets."""
+    gives the float the last caption it meets. work, a list of one number,
+    what the book's files may still spend past their lengths' share of
+    FLOAT_WORK, which a file's reading spends and leaves the next's: past
+    it, the float being read and those after it are left as they are,
+    and counted (floats_left)."""
     spans = skip_spans(text)
     edits = []
+    shared = work if work is not None else [FLOAT_WORK_MORE]
+    budget = [FLOAT_WORK * len(text) + shared[0]]
+
+    def spend(n):
+        budget[0] -= n
+        if budget[0] < 0:
+            raise _Spent
+
+    # The text's braces counted once, for each float's arguments and
+    # boxes, which had each been read from where it opens to where it
+    # closes, or the text's end, though nested in each other.
+    braces = None
     for m in FLOAT_BEGIN.finditer(text):
         if in_spans(m.start(), spans):
             continue
-        kind = m.group(1)
-        end = environment_end(text, kind, m.start())
-        close = re.compile(r"\\end\s*\{" + re.escape(kind) + r"\}\Z").search(
-            text, m.end(), end) if end > 0 else None
-        if not close:
-            continue
-        # Its parts' spans: subcaption's environments, and \subfloat's and
-        # \subfigure's arguments.
-        parts = []
-        for p in SUBFLOAT_ENVIRONMENT.finditer(text, m.end(), close.start()):
-            stop = environment_end(text, p.group(1), p.start())
-            if stop > 0:
-                parts.append((p.start(), stop))
-        for p in SUBFIGURE_COMMAND.finditer(text, m.end(), close.start()):
-            parts.append((p.start(), _arguments_span(text, p.end())))
-        for p in SUBCAPTIONBOX.finditer(text, m.end(), close.start()):
-            parts.append((p.start(), _arguments_span(text, p.end())))
-        # The float's parts beside the text's own spans, rather than both
-        # sorted again for each float: in_spans of a sorted list asks only
-        # whether one of its spans holds the place.
-        inside = Spans(sorted(parts))
-        captions = [c for c in CAPTION_COMMAND.finditer(text, m.end(), close.start())
-                    if not in_spans(c.start(), spans) and not in_spans(c.start(), inside)
-                    and not escaped(text, c.start())]
+        braces = braces or BraceIndex(text)
+        try:
+            _split_float(text, m, spans, braces, spend, edits, counter)
+        except _Spent:
+            counter["floats_left"] = counter.get("floats_left", 0) + 1 + sum(
+                1 for f in FLOAT_BEGIN.finditer(text, m.end()) if not in_spans(f.start(), spans))
+            break
+    shared[0] = max(budget[0], 0)
+    # In one join, where each had made a new copy of the text, from the
+    # last; edits that overlap, as a float's inside another's may, as
+    # before.
+    edits.sort()
+    if any(edits[k][0] < edits[k - 1][1] for k in range(1, len(edits))):
+        for start, stop, replacement in reversed(edits):
+            text = text[:start] + replacement + text[stop:]
+        return text
+    return _joined(text, edits)
 
-        def caption_end(c):
-            stop = _arguments_span(text, c.end())
-            label = re.compile(r"(?:\s|%[^\n]*\n)*\\label\s*\{[^{}]*\}").match(text, stop)
-            return label.end() if label else stop
-        if len(captions) == 1 and parts and captions[0].start() < min(a for a, _ in parts):
-            stop = caption_end(captions[0])
-            found = nesting_at(text, m.end(), captions[0].start(), spans)
-            if found and not found[0] and not found[1] and stop <= min(a for a, _ in parts):
-                edits.append((captions[0].start(), stop, ""))
-                edits.append((close.start(), close.start(), text[captions[0].start():stop]))
-                counter["captions_moved"] = counter.get("captions_moved", 0) + 1
-            continue
-        if len(captions) < 2:
-            continue
-        nest = [nesting_at(text, m.end(), c.start(), spans) for c in captions]
-        if any(n is None for n in nest):
-            continue
-        # Each caption in a minipage of the float's own, one each.
-        boxes = [n[0][0] if len(n[0]) == 1 and n[0][0].group(2) == "minipage" else None
-                 for n in nest]
-        if all(boxes) and len({b.start() for b in boxes}) == len(boxes) \
-                and all(nesting_at(text, b.end(), c.start(), spans) == ([], 0)
-                        for b, c in zip(boxes, captions)):
-            at = argument_space(text, m.end())
-            bracket = closing_bracket(text, at) if text.startswith("[", at) else -1
-            mine = [(m.start(), bracket + 1 if bracket > 0 else m.end(), ""),
-                    (close.start(), close.end(), "")]
-            for box in boxes:
-                stop = environment_end(text, "minipage", box.start())
-                inner = re.compile(r"\\end\s*\{minipage\}\Z").search(text, box.end(), stop) \
-                    if stop > 0 else None
-                # \begin{minipage}[pos][height][inner]{width}
-                pos = box.end()
-                for _ in range(3):
-                    at = argument_space(text, pos)
-                    bracket = closing_bracket(text, at) if text.startswith("[", at) else -1
-                    if bracket < 0:
-                        break
-                    pos = bracket + 1
-                at = argument_space(text, pos)
-                width = matching_brace(text, at) if text.startswith("{", at) else -1
-                if not inner or width < 0:
-                    break
-                mine += [(box.start(), width, "\\begin{%s}" % kind),
-                         (inner.start(), stop, "\\end{%s}" % kind)]
-            else:
-                edits += mine
-                counter["split_floats"] = counter.get("split_floats", 0) + 1
-            continue
-        # Each caption in a minipage of one tabular of the float's own that
-        # holds nothing else, a row of figures: each minipage a float of its
-        # own, the tabular left out.
-        rows = [n[0] for n in nest]
-        if all(len(r) == 2 and r[0].group(2) in GRID_REST and r[1].group(2) == "minipage"
-               for r in rows) and len({r[0].start() for r in rows}) == 1 \
-                and len({r[1].start() for r in rows}) == len(rows) \
-                and nesting_at(text, m.end(), rows[0][0].start(), spans) == ([], 0) \
-                and all(nesting_at(text, r[1].end(), c.start(), spans) == ([], 0)
-                        for r, c in zip(rows, captions)):
-            grid = rows[0][0]
-            stop = environment_end(text, grid.group(2), grid.start())
-            last = re.compile(r"\\end\s*\{" + re.escape(grid.group(2)) + r"\}\Z").search(
-                text, grid.end(), stop) if stop > 0 else None
-            made, rest, pos = [], [], grid.end()
-            for box in [r[1] for r in rows] if last else []:
-                end = environment_end(text, "minipage", box.start())
-                inner = re.compile(r"\\end\s*\{minipage\}\Z").search(text, box.end(), end) \
-                    if end > 0 else None
-                at = box.end()
-                for _ in range(3):
-                    skip_to = argument_space(text, at)
-                    bracket = closing_bracket(text, skip_to) if text.startswith("[", skip_to) \
-                        else -1
-                    if bracket < 0:
-                        break
-                    at = bracket + 1
-                at = argument_space(text, at)
-                width = matching_brace(text, at) if text.startswith("{", at) else -1
-                if not inner or width < 0:
-                    break
-                rest.append(text[pos:box.start()])
-                made.append("\\begin{%s}%s\\end{%s}" % (kind, text[width:inner.start()], kind))
-                pos = end
-            else:
-                if last and GRID_REST[grid.group(2)].fullmatch(
-                        "".join(rest) + text[pos:last.start()]):
-                    at = argument_space(text, m.end())
-                    bracket = closing_bracket(text, at) if text.startswith("[", at) else -1
-                    edits += [(m.start(), bracket + 1 if bracket > 0 else m.end(), ""),
-                              (close.start(), close.end(), ""),
-                              (grid.start(), stop, "\n".join(made))]
-                    counter["split_floats"] = counter.get("split_floats", 0) + 1
-                    continue
-        # Each caption in a \\parbox of the float's own, one each: the box's
-        # text a float of its own.
-        boxed = []
-        for box in re.finditer(r"\\parbox(?![A-Za-z@])", text[:close.start()]):
-            if box.start() < m.end() or in_spans(box.start(), spans):
-                continue
-            # \\parbox[pos][height][inner]{width}{text}
-            pos, groups = box.end(), []
-            while len(groups) < 2:
-                at = argument_space(text, pos)
-                if text.startswith("[", at) and not groups:
-                    bracket = closing_bracket(text, at)
-                    if bracket < 0:
-                        break
-                    pos = bracket + 1
-                elif text.startswith("{", at):
-                    stop = matching_brace(text, at)
-                    if stop < 0:
-                        break
-                    groups.append((at, stop))
-                    pos = stop
-                else:
-                    break
-            if len(groups) == 2:
-                boxed.append((box, groups[1][0], groups[1][1]))
-        holders = []
-        for c in captions:
-            holder = next((b for b in boxed if b[1] < c.start() < b[2]), None)
-            if holder is None or nesting_at(text, m.end(), holder[0].start(), spans) != ([], 0) \
-                    or nesting_at(text, holder[1] + 1, c.start(), spans) != ([], 0):
+
+def _split_float(text, m, spans, braces, spend, edits, counter):
+    """split_floats' reading of the float whose \\begin is m, its edits put
+    in edits: each reading told to spend, which raises _Spent past the
+    allowance, before any edit is put in; braces, the text's BraceIndex."""
+    kind = m.group(1)
+    end = environment_end(text, kind, m.start())
+    close = _end_match(text, kind, end, m.end()) if end > 0 else None
+    if not close:
+        return
+    # The float read whole, for its captions, parts, and boxes, and again
+    # for each float inside it.
+    spend(close.start() - m.end())
+
+    def nest(start, pos):
+        spend(max(pos - start, 0))
+        found = nesting_at(text, start, pos, spans)
+        spend(len(found[0]) if found else 0)
+        return found
+
+    def ends(name, start):
+        # environment_end, which reads from start where it isn't a
+        # \begin{name} as environment_ends reads them, as NESTING's
+        # \begin{ center } isn't.
+        if not re.compile(r"\\begin\s*\{" + re.escape(name) + r"\}").match(text, start):
+            spend(len(text) - start)
+        return environment_end(text, name, start)
+    # Its parts' spans: subcaption's environments, and \subfloat's and
+    # \subfigure's arguments.
+    parts = []
+    for p in SUBFLOAT_ENVIRONMENT.finditer(text, m.end(), close.start()):
+        stop = environment_end(text, p.group(1), p.start())
+        if stop > 0:
+            parts.append((p.start(), stop))
+    for p in SUBFIGURE_COMMAND.finditer(text, m.end(), close.start()):
+        parts.append((p.start(), _arguments_span(text, p.end(), braces)))
+    for p in SUBCAPTIONBOX.finditer(text, m.end(), close.start()):
+        parts.append((p.start(), _arguments_span(text, p.end(), braces)))
+    # The float's parts beside the text's own spans, rather than both
+    # sorted again for each float: in_spans of a sorted list asks only
+    # whether one of its spans holds the place.
+    inside = Spans(sorted(parts))
+    captions = [c for c in CAPTION_COMMAND.finditer(text, m.end(), close.start())
+                if not in_spans(c.start(), spans) and not in_spans(c.start(), inside)
+                and not escaped(text, c.start())]
+
+    def caption_end(c):
+        stop = _arguments_span(text, c.end(), braces)
+        label = LABEL_AFTER.match(text, stop)
+        return label.end() if label else stop
+
+    def option_end():
+        # Past the float's [placement], if it has one.
+        at = argument_space(text, m.end())
+        bracket = braces.closing_bracket(at) if text.startswith("[", at) else -1
+        return bracket + 1 if bracket > 0 else m.end()
+    if len(captions) == 1 and parts and captions[0].start() < min(a for a, _ in parts):
+        stop = caption_end(captions[0])
+        found = nest(m.end(), captions[0].start())
+        if found and not found[0] and not found[1] and stop <= min(a for a, _ in parts):
+            edits.append((captions[0].start(), stop, ""))
+            edits.append((close.start(), close.start(), text[captions[0].start():stop]))
+            counter["captions_moved"] = counter.get("captions_moved", 0) + 1
+        return
+    if len(captions) < 2:
+        return
+    # Each caption's nesting from the float's start, read once for them
+    # all, as they come.
+    reach = _Nesting(text, m.end(), close.start(), spans, spend)
+    nesting = []
+    for c in captions:
+        nesting.append(reach.at(c.start()))
+        if nesting[-1] is None:
+            return
+    # Each caption in a minipage of the float's own, one each.
+    boxes = [n[0][0] if len(n[0]) == 1 and n[0][0].group(2) == "minipage" else None
+             for n in nesting]
+    if all(boxes) and len({b.start() for b in boxes}) == len(boxes) \
+            and all(nest(b.end(), c.start()) == ([], 0) for b, c in zip(boxes, captions)):
+        mine = [(m.start(), option_end(), ""), (close.start(), close.end(), "")]
+        for box in boxes:
+            stop = ends("minipage", box.start())
+            inner = _end_match(text, "minipage", stop, box.end()) if stop > 0 else None
+            width = _minipage_width(text, box.end(), braces)
+            if not inner or width < 0:
                 break
-            holders.append(holder)
+            mine += [(box.start(), width, "\\begin{%s}" % kind),
+                     (inner.start(), stop, "\\end{%s}" % kind)]
         else:
-            if len({h[0].start() for h in holders}) == len(holders):
-                at = argument_space(text, m.end())
-                bracket = closing_bracket(text, at) if text.startswith("[", at) else -1
-                edits.append((m.start(), bracket + 1 if bracket > 0 else m.end(), ""))
-                edits.append((close.start(), close.end(), ""))
-                for box, content, arguments in holders:
-                    edits.append((box.start(), content + 1, "\\begin{%s}" % kind))
-                    edits.append((arguments - 1, arguments, "\\end{%s}" % kind))
-                counter["split_floats"] = counter.get("split_floats", 0) + 1
-                continue
-        # Outside any box: cut, a wrapper around the captions closed and
-        # opened again at each cut.
-        above = not (TABLE_EDGE.search(text, m.end(), captions[0].start())
-                     or HOLDS_IMAGE.search(text, m.end(), captions[0].start()))
-        cuts = []
-        for at, c in enumerate(captions[:-1]):
-            stop = captions[at + 1].start() if above else caption_end(c)
-            found = nesting_at(text, m.end(), stop, spans)
-            if found is None or found[1] or any(e.group(2) not in CUT_WRAPPERS
-                                                for e in found[0]):
-                break
-            wrappers = list(found[0])
-            # A wrapper with nothing left in it ends where it does, not
-            # opened again empty.
-            while wrappers:
-                end = environment_end(text, wrappers[-1].group(2), wrappers[-1].start())
-                tail = re.compile(r"\\end\s*\{" + re.escape(wrappers[-1].group(2))
-                                  + r"\}\Z").search(text, stop, end) if end > 0 else None
-                if not tail or text[stop:tail.start()].strip():
-                    break
-                stop = end
-                wrappers.pop()
-            cuts.append((stop, stop, "".join("\\end{%s}" % e.group(2)
-                                             for e in reversed(wrappers))
-                         + "\\end{%s}\\begin{%s}" % (kind, kind)
-                         + "".join(text[e.start():e.end()] for e in wrappers)))
-        else:
-            edits += cuts
+            edits += mine
             counter["split_floats"] = counter.get("split_floats", 0) + 1
-    for start, stop, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[stop:]
-    return text
+        return
+    # Each caption in a minipage of one tabular of the float's own that
+    # holds nothing else, a row of figures: each minipage a float of its
+    # own, the tabular left out.
+    rows = [n[0] for n in nesting]
+    if all(len(r) == 2 and r[0].group(2) in GRID_REST and r[1].group(2) == "minipage"
+           for r in rows) and len({r[0].start() for r in rows}) == 1 \
+            and len({r[1].start() for r in rows}) == len(rows) \
+            and nest(m.end(), rows[0][0].start()) == ([], 0) \
+            and all(nest(r[1].end(), c.start()) == ([], 0) for r, c in zip(rows, captions)):
+        grid = rows[0][0]
+        stop = ends(grid.group(2), grid.start())
+        last = _end_match(text, grid.group(2), stop, grid.end()) if stop > 0 else None
+        made, rest, pos = [], [], grid.end()
+        for box in [r[1] for r in rows] if last else []:
+            end = ends("minipage", box.start())
+            inner = _end_match(text, "minipage", end, box.end()) if end > 0 else None
+            width = _minipage_width(text, box.end(), braces)
+            if not inner or width < 0:
+                break
+            rest.append(text[pos:box.start()])
+            made.append("\\begin{%s}%s\\end{%s}" % (kind, text[width:inner.start()], kind))
+            pos = end
+        else:
+            if last:
+                spend(last.start() - grid.end())
+            if last and GRID_REST[grid.group(2)].fullmatch(
+                    "".join(rest) + text[pos:last.start()]):
+                edits += [(m.start(), option_end(), ""), (close.start(), close.end(), ""),
+                          (grid.start(), stop, "\n".join(made))]
+                counter["split_floats"] = counter.get("split_floats", 0) + 1
+                return
+    # Each caption in a \\parbox of the float's own, one each: the box's
+    # text a float of its own.
+    boxed = []
+    # In the float's own text, which had been read from the file's start
+    # for each float.
+    for box in PARBOX.finditer(text, m.end(), close.start()):
+        if in_spans(box.start(), spans):
+            continue
+        # \\parbox[pos][height][inner]{width}{text}
+        pos, groups = box.end(), []
+        while len(groups) < 2:
+            at = argument_space(text, pos)
+            if text.startswith("[", at) and not groups:
+                bracket = braces.closing_bracket(at)
+                if bracket < 0:
+                    break
+                pos = bracket + 1
+            elif text.startswith("{", at):
+                stop = braces.matching_brace(at)
+                if stop < 0:
+                    break
+                groups.append((at, stop))
+                pos = stop
+            else:
+                break
+        if len(groups) == 2:
+            boxed.append((box, groups[1][0], groups[1][1]))
+    # Each caption's box, the first by where it starts whose text holds
+    # it, where each had been looked for among them all: the boxes taken
+    # in by where their text begins as the captions reach it, and let go
+    # once the captions are past their end.
+    order = sorted(range(len(boxed)), key=lambda k: boxed[k][1])
+    held, taken, holders, seen = [], 0, [], set()
+    reach = _Nesting(text, m.end(), close.start(), spans, spend)
+    for c in captions:
+        while taken < len(order) and boxed[order[taken]][1] < c.start():
+            heapq.heappush(held, order[taken])
+            taken += 1
+        while held and boxed[held[0]][2] <= c.start():
+            heapq.heappop(held)
+        holder = boxed[held[0]] if held else None
+        # One box holding two captions is no split.
+        if holder is None or holder[0].start() in seen \
+                or reach.at(holder[0].start()) != ([], 0) \
+                or nest(holder[1] + 1, c.start()) != ([], 0):
+            break
+        seen.add(holder[0].start())
+        holders.append(holder)
+    else:
+        edits.append((m.start(), option_end(), ""))
+        edits.append((close.start(), close.end(), ""))
+        for box, content, arguments in holders:
+            edits.append((box.start(), content + 1, "\\begin{%s}" % kind))
+            edits.append((arguments - 1, arguments, "\\end{%s}" % kind))
+        counter["split_floats"] = counter.get("split_floats", 0) + 1
+        return
+    # Outside any box: cut, a wrapper around the captions closed and
+    # opened again at each cut.
+    above = not (TABLE_EDGE.search(text, m.end(), captions[0].start())
+                 or HOLDS_IMAGE.search(text, m.end(), captions[0].start()))
+    cuts, wrapper_ends = [], {}
+    reach = _Nesting(text, m.end(), close.start(), spans, spend)
+    for at, c in enumerate(captions[:-1]):
+        stop = captions[at + 1].start() if above else caption_end(c)
+        found = reach.at(stop)
+        if found is None or found[1] or any(e.group(2) not in CUT_WRAPPERS for e in found[0]):
+            break
+        wrappers = found[0]
+        # A wrapper with nothing left in it ends where it does, not
+        # opened again empty: read from the cut, where it had been looked
+        # for from the cut to the wrapper's end, for each caption in it.
+        while wrappers:
+            e = wrappers[-1]
+            if e.start() not in wrapper_ends:
+                wrapper_ends[e.start()] = ends(e.group(2), e.start())
+            end = wrapper_ends[e.start()]
+            tail = re.compile(r"\s*\\end\s*\{" + re.escape(e.group(2)) + r"\}").match(
+                text, stop) if end > 0 else None
+            if not tail or tail.end() != end:
+                break
+            stop = end
+            wrappers.pop()
+        # What the cut writes, worked out before it's written.
+        spend(sum(len(e.group(2)) + 6 + e.end() - e.start() for e in wrappers))
+        cuts.append((stop, stop, "".join("\\end{%s}" % e.group(2) for e in reversed(wrappers))
+                     + "\\end{%s}\\begin{%s}" % (kind, kind)
+                     + "".join(text[e.start():e.end()] for e in wrappers)))
+    else:
+        edits += cuts
+        counter["split_floats"] = counter.get("split_floats", 0) + 1
+
+
+def _minipage_width(text, pos, braces):
+    """The end of a minipage's {width}, after up to three [options] read
+    from pos, just past its \\begin, or -1; braces, text's BraceIndex."""
+    for _ in range(3):
+        at = argument_space(text, pos)
+        bracket = braces.closing_bracket(at) if text.startswith("[", at) else -1
+        if bracket < 0:
+            break
+        pos = bracket + 1
+    at = argument_space(text, pos)
+    return braces.matching_brace(at) if text.startswith("{", at) else -1
 
 
 def top_tables(body, spans=()):
@@ -3341,7 +3516,8 @@ INLINE_ENVIRONMENTS = frozenset("""displaymath math equation equation* gather ga
 
 
 class _Found:
-    """A formula's span, as a pattern's match gives it: start() and end()."""
+    """A span, a formula's or an environment's end, as a pattern's match
+    gives it: start() and end()."""
     __slots__ = ("span_",)
 
     def __init__(self, start, end):
@@ -5900,7 +6076,8 @@ def substitute_in_code(pattern, text, spans, make, counter, key):
 
 def repair_text(text, counter, math_macros=(), counters=(), tags=None, environments=(),
                 places=None, tag_environments=None, block_macros=(), language_aliases=(),
-                quotes=None, quote_text=None, passage_work=None, macro_work=None):
+                quotes=None, quote_text=None, passage_work=None, macro_work=None,
+                float_work=None):
     """The rewrites every file of the copy gets: booleans as toggles,
     \\input braced, artifact images marked, and the rest. math_macros: the
     names of the macros formulas use (math_macros); counters, the book's
@@ -5913,7 +6090,9 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
     quotations (quote_style), and quote_text, what a \\setquotestyle in the
     text needs (quote_context); passage_work, what the book's files'
     passages may still cost (inline_passages' work); macro_work, what
-    writing out the book's item macros may still add (macro_work)."""
+    writing out the book's item macros may still add (macro_work);
+    float_work, what reading the book's floats may still cost
+    (split_floats' work)."""
     # First, so no rewrite after takes the code for LaTeX: an lstlisting
     # and \verb are verbatim to them all.
     text = inline_code_marks(text, counter)
@@ -5970,7 +6149,7 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
     # what numbers them.
     text = wrapped_floats(text, counter)
     text = captionof_floats(text, counter)
-    text = split_floats(text, counter)
+    text = split_floats(text, counter, float_work)
     text = table_floats(text, counter)
     text = reference_commands(text, counter)
     text = unwrap_boxes(text, counter, math_macros)
@@ -6301,7 +6480,21 @@ GLUE = re.compile(r"(?:\s|%[^\n]*\n|\\setlength\s*\{\\unitlength\}\s*\{[^}]*\}"
 
 def environment_end(text, name, start):
     """The index just past the \\end{name} that closes the environment
-    whose \\begin{name} is at start, counting nested ones."""
+    whose \\begin{name} is at start, counting nested ones. Where a
+    \\begin{name} is at start, it's environment_ends' answer, the text read
+    once for every one of them and kept for the next asked of it
+    (_ENVIRONMENT_ENDS): each had been read from its start to its end, so
+    environments of a name nested in thousands, figures in a float's
+    split (split_floats) and the rest of the twenty readers' each, cost
+    the square of their depth, 4,000 figures 4.3 seconds to copy."""
+    held = _ENVIRONMENT_ENDS.get((id(text), name))
+    if held is None or held[0] is not text:
+        if len(_ENVIRONMENT_ENDS) >= 64:
+            _ENVIRONMENT_ENDS.clear()
+        held = _ENVIRONMENT_ENDS[(id(text), name)] = (text, environment_ends(text, name))
+    end = held[1].get(start)
+    if end is not None:
+        return end
     pattern = re.compile(r"\\(begin|end)\s*\{" + re.escape(name) + r"\}")
     depth = 0
     for m in pattern.finditer(text, start):
@@ -6309,6 +6502,11 @@ def environment_end(text, name, start):
         if depth == 0:
             return m.end()
     return -1
+
+
+# environment_ends' answers, by the text's id and the name, the text kept
+# with each, the last 64.
+_ENVIRONMENT_ENDS = {}
 
 
 def environment_ends(text, name):
@@ -10767,6 +10965,8 @@ def prepare(base, work, master, say, macros=""):
     # What the files' passages may cost past their lengths' share, for all
     # of them (inline_passages).
     passage_work = [PASSAGE_WORK_MORE]
+    # And their floats (split_floats).
+    float_work = [FLOAT_WORK_MORE]
     # What writing out the calls of the book's own macros may add to the
     # copy, for all of them (written_calls).
     calls_work = macro_work([t for _, t in originals])
@@ -10776,7 +10976,8 @@ def prepare(base, work, master, say, macros=""):
                                   environments, places, tag_environments,
                                   block_macros=macros_blocks, language_aliases=aliases,
                                   quotes=quotes, quote_text=quote_text,
-                                  passage_work=passage_work, macro_work=calls_work)
+                                  passage_work=passage_work, macro_work=calls_work,
+                                  float_work=float_work)
         dropped += sorted((name, found, command, words) for (_, command, words), found
                           in zip(places, author_lines(text, places)))
     # A chapter \include-d by the book's own macro, written out, so the
