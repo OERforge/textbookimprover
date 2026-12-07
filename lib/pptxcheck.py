@@ -38,6 +38,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
 import os
 import re
 from collections import Counter
@@ -206,11 +207,15 @@ class DrawnList:
         return list(self.marks) + list(self.items)
 
 
-def _texts_beside(mark, texts):
+def _texts_beside(mark, texts, starts):
+    """The text boxes beside a mark: texts sorted by where each starts
+    across, starts those places, so only those starting near the mark's
+    right are read."""
     middle = mark.box.y + mark.box.cy / 2
     right = mark.box.x + mark.box.cx
-    return [t for t in texts if t is not mark and right - 2 * POINT <= t.box.x <= right + MARK_GAP
-            and t.box.y - MARK_SLACK <= middle <= t.box.y + t.box.cy]
+    near = texts[bisect.bisect_left(starts, right - 2 * POINT):
+                 bisect.bisect_right(starts, right + MARK_GAP)]
+    return [t for t in near if t is not mark and t.box.y - MARK_SLACK <= middle <= t.box.y + t.box.cy]
 
 
 def drawn_lists(slide):
@@ -227,12 +232,15 @@ def drawn_lists(slide):
                           and s.box.cx <= MARK_SIZE and s.box.cy <= MARK_SIZE],
              "numbered": [s for s in texts if s.box.cx <= NUMBER_WIDTH
                           and NUMBER_TEXT.fullmatch(s.text.strip())]}
+    across = sorted(texts, key=lambda s: s.box.x)
+    starts = [s.box.x for s in across]
+    numbers = {id(s) for s in marks["numbered"]}
     out, used = [], set()
     for kind in ("numbered", "bulleted"):
         pairs = []
         for mark in marks[kind]:
-            beside = [t for t in _texts_beside(mark, texts) if id(t) not in used
-                      and not (kind == "numbered" and t in marks["numbered"])]
+            beside = [t for t in _texts_beside(mark, across, starts) if id(t) not in used
+                      and not (kind == "numbered" and id(t) in numbers)]
             if len(beside) == 1:
                 pairs.append((mark, beside[0]))
         columns = {}

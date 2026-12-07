@@ -417,10 +417,21 @@ class Reader:
         self.path, self.base, self.media_dir = path, base, media
         self.alts, self.tables = alts or {}, tables or {}
         self.titles, self.orders = titles or {}, orders or {}
-        # The drawn-lists sidecar's lists (pptxremediate.list_rows).
-        self.lists = lists or {}
         self.deck = pptxparse.read(path)
         self.name = pptxremediate.deck_name(path)
+        # The drawn-lists sidecar's lists (pptxremediate.list_rows), and
+        # their keys by the slide's key and "/shape-" each starts with, so
+        # a slide's are found without reading every row: each key's start
+        # at each length such a start has.
+        self.lists = lists or {}
+        self.list_keys = {}
+        if self.lists:
+            starts = {pptxremediate.slide_key(self.name, s) + "/shape-" for s in self.deck.slides}
+            lengths = {len(start) for start in starts}
+            for key in self.lists:
+                for n in lengths:
+                    if key[:n] in starts:
+                        self.list_keys.setdefault(key[:n], []).append(key)
         self.record = Record()
         self.zip = zipfile.ZipFile(path)
         self.texts = {}
@@ -937,25 +948,31 @@ class Reader:
         queue = [by_id[i] for i in order]
         return [queue.pop(0) if s.id in by_id else s for s in slide.shapes]
 
-    def drawn_lists(self, slide):
+    def drawn_lists(self, slide, skip=()):
         """The lists the drawn-lists sidecar decides on a slide, each
         (items, kind, marks, start): the items' and marks' shapes, at the
-        top of the slide's tree, each id one shape's, the items holding
-        text; a numbered list starts at its first mark's number. A row
-        whose ids aren't so is left as it is, and said."""
-        prefix = pptxremediate.slide_key(self.name, slide) + "/shape-"
+        top of the slide's tree, each id one shape's on the slide (as a
+        decision for a shape whose id the slide repeats is skipped), the
+        items holding text and shown, not the slide's title, its date,
+        footer, or number, nor a shape in skip, which the slide's reading
+        leaves out; a numbered list starts at its first mark's number. A
+        row whose ids aren't so is left as it is, and said."""
         tops = {}
         for shape in slide.shapes:
             if shape.id:
                 tops.setdefault(shape.id, []).append(shape)
         out, taken = [], set()
-        for key in sorted(k for k in self.lists if k.startswith(prefix)):
+        for key in sorted(self.list_keys.get(pptxremediate.slide_key(self.name, slide) + "/shape-",
+                                             ())):
             ids, kind, mark_ids = self.lists[key]
             if not ids:
                 continue
             named = ids + mark_ids
             if len(set(named)) != len(named) or any(len(tops.get(i, ())) != 1 for i in named) \
-                    or any(not tops[i][0].text.strip() for i in ids) or taken & set(named):
+                    or any(i in self.repeated for i in named) or taken & set(named) \
+                    or any(not tops[i][0].text.strip() or tops[i][0].hidden
+                           or tops[i][0].is_title or tops[i][0].furniture
+                           or id(tops[i][0]) in skip for i in ids):
                 self.record.lose("drawn-list", "%s, %s" % (self.where(slide), key))
                 continue
             taken.update(named)
@@ -983,7 +1000,7 @@ class Reader:
         shapes in skip. A list the drawn-lists sidecar decides is read
         where its first item is, its items one list, its marks left out."""
         out = []
-        lists = self.drawn_lists(slide)
+        lists = self.drawn_lists(slide, skip)
         marked = {id(m) for _items, _kind, marks, _start in lists for m in marks}
         item_of = {id(shape): n for n, (items, _k, _m, _s) in enumerate(lists) for shape in items}
         emitted = set()
@@ -1474,7 +1491,9 @@ LOSSES = OrderedDict([
     ("numbering", ("NOTE", "list(s) numbered in a scheme Pandoc has no style for",
                    "are numbered 1, 2, 3")),
     ("drawn-list", ("WARNING", "row(s) of drawn-lists.csv naming shapes a slide hasn't, or "
-                    "naming one twice", "are left as they are, their items read one by one")),
+                    "has more than one of, naming one twice, or naming as an item a shape the "
+                    "slide's reading leaves out (hidden, its title, its date, footer, or number)",
+                    "are left as they are, their items read one by one")),
     ("equation", ("WARNING", "equation(s) Pandoc's Word reader couldn't read",
                   "are their characters, as PowerPoint's linear format writes them")),
 ])

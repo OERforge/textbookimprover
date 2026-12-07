@@ -65,6 +65,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 import zlib
 from xml.etree import ElementTree as ET
@@ -85,6 +86,7 @@ import pptxcheck  # noqa: E402
 import pptxfonts  # noqa: E402
 import pptxorder  # noqa: E402
 import pptxparse  # noqa: E402
+import pptxsource  # noqa: E402
 import pptxremediate as rem  # noqa: E402
 import pptxtitle  # noqa: E402
 
@@ -5383,7 +5385,8 @@ def drawn_list_slides():
     """Three slides: four items drawn with a small square for each bullet,
     on a card behind them (slide 1); three with a box for each number, 03
     to 05 (slide 2); and what isn't a list (slide 3): a lone mark beside a
-    text box, and an icon with two text boxes beside it."""
+    text box, an icon with two text boxes beside it, and a hidden text
+    box."""
     pt = 12700
 
     def rows(first_id, items, mark, top=1600000):
@@ -5411,7 +5414,23 @@ def drawn_list_slides():
                         rect(6, "Icon", (600000, 3000000, 12 * pt, 12 * pt)),
                         textbox(7, "Upper", ["Above the middle"], (879400, 2900000, 3000000, 400000)),
                         textbox(8, "Lower", ["Beside it as well"], (879400, 2950000, 3000000,
-                                                                   400000))]}]
+                                                                   400000)),
+                        textbox(9, "Secret", ["Hidden words"], (879400, 4000000, 3000000, 400000))
+                        .replace('name="Secret"', 'name="Secret" hidden="1"')]}]
+
+
+def many_marks_slide(count):
+    """A slide of count boxes holding 1, each beside count tall text boxes
+    that span every one of them: no list, and every mark's neighbors to
+    read."""
+    pt = 12700
+    shapes = [title(2, "Many", box=TITLE_BOX)]
+    for n in range(count):
+        shapes.append(textbox(3 + 2 * n, "Number", ["1"], (600000, 1600000 + n * 1000, 30 * pt,
+                                                            1000)))
+        shapes.append(textbox(4 + 2 * n, "Tall", ["tall"], (600000 + 40 * pt, 1500000, 3000000,
+                                                            4000000)))
+    return {"shapes": shapes}
 
 
 def case_drawn_lists(work):
@@ -5437,6 +5456,26 @@ def case_drawn_lists(work):
         "behind them are a drawn diagram's pieces", \
         sorted(c for c, _ in found if c in ("pptx-drawn-list", "pptx-drawn-diagram")) \
         == ["pptx-drawn-list", "pptx-drawn-list"] and pieces == [], (found, pieces)
+    many = os.path.join(work, "many.pptx")
+    deck(many, [many_marks_slide(1500)])
+    slide = pptxparse.read(many).slides[0]
+    started = time.process_time()
+    none = pptxcheck.drawn_lists(slide)
+    took = time.process_time() - started
+    yield "1,500 boxes of a number, each beside 1,500 tall text boxes, read in time and no list " \
+        "(each mark's neighbors found by where they start, not by reading every box for each, " \
+        "nor every mark for each neighbor)", none == [] and took < 3, (len(none), round(took, 2))
+    junk = {"other/slide-%d/shape-%d" % (n // 50, n % 50): (["5"], "bulleted", ["4"])
+            for n in range(100000)}
+    junk["drawn/slide-256/shape-11"] = (["11"], "bulleted", ["10"])
+    reader = pptxsource.Reader(path, work, lists=junk)
+    started = time.process_time()
+    asked = [len(reader.drawn_lists(s)) for _ in range(1400) for s in reader.deck.slides]
+    took = time.process_time() - started
+    reader.zip.close()
+    yield "a sidecar of 100,000 rows for another deck's slides, a slide's rows found for each " \
+        "of 4,200 slides in time, by its key", asked == [1, 0, 0] * 1400 and took < 1, \
+        (asked[:3], round(took, 2))
     if not pandoc_ok():
         return
     folder = project(place(work, "project"))
@@ -5479,16 +5518,27 @@ def case_drawn_lists(work):
         and 'name="Item 11"' in copied, copied[:300]
     with open(place(folder, "drawn-lists.csv"), "w", encoding="utf-8") as fh:
         fh.write("List,Items,Kind,Marks\n%s,,,\n%s,5 7 99,numbered,4 6 8\n"
+                 "drawn/slide-258/shape-7,7 8,bulleted,6\n"
+                 "drawn/slide-258/shape-9,9 5,bulleted,4\n"
                  % (drafted[0][0], drafted[1][0]))
     result = convert(folder, "--quick")
     after = page()
     said = result.stdout + result.stderr
     yield "a blank row leaves its slide as it is, and off the report; a row naming a shape the " \
         "slide hasn't is said, and its items read one by one", result.returncode == 0 \
-        and "<li>" not in after and "<p>Integrity next</p>" in after and "<p>04</p>" in after \
+        and "<li>Confidentiality first" not in after and "<li>Find the assets" not in after \
+        and "<p>Integrity next</p>" in after and "<p>04</p>" in after \
         and not rows_of(place(folder, "drawn-lists-new.csv")) \
         and "drawn-lists.csv naming shapes a slide hasn't" in said \
         and "drawn/slide-257/shape-5" in said, (re.findall(r"<(?:ul|ol|li)[^>]*>", after), said[-600:])
+    yield "a row a person wrote for a list the drafts don't find is read, and not said to match " \
+        "nothing; one naming a hidden shape as an item is left as it is and said, its words not " \
+        "read", re.search(r"<ul>\s*<li>Above the middle</li>\s*<li>Beside it as well</li>\s*</ul>",
+                          after) is not None \
+        and "match no list drawn with marks" not in said \
+        and "drawn/slide-258/shape-9" in said and "Hidden words" not in after \
+        and "<p>One thing only</p>" in after, \
+        (re.findall(r"<(?:ul|ol|li|p)[^>]*>[^<]*", after), said[-600:])
 
 
 def case_other_formats(work):

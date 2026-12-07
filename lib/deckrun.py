@@ -1187,13 +1187,15 @@ def list_rows(name, dname, deck, lists, present=None):
     """drawn-lists-new.csv's rows for a deck: each list a slide draws with
     marks (pptxcheck.drawn_lists) that the sidecar hasn't decided, keyed on
     its first item's shape, with its items and marks drafted. present, a
-    set, is given every list's key."""
+    set, is given the key of each shape at the top of a slide's tree, any
+    of which a row can name, since a conversion reads a row a person wrote
+    for a list the drafts don't find too."""
     rows = []
     for slide in deck.slides:
+        if present is not None:
+            present.update(pptxremediate.object_key(dname, slide, s) for s in slide.shapes if s.id)
         for found in pptxcheck.drawn_lists(slide):
             key = pptxremediate.object_key(dname, slide, found.items[0])
-            if present is not None:
-                present.add(key)
             if key in lists:
                 continue
             rows.append([key, " ".join(s.id for s in found.items), found.kind,
