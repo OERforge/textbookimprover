@@ -15696,50 +15696,62 @@ def check_passages_in_time():
     and 5,000 quotations of two paragraphs in one \\mbox 39. The text is
     joined once now, each command's words and the boxes are found in the
     author's text once, and lines and formulas are found by bisection.
-    Each in a child with a time limit, and each written as before."""
+    Each written as before. In a child, the four timed at full size and
+    at a quarter of it, the quarter twice and the quicker taken: the time
+    a linear reading takes grows four times, the old reading's sixteen,
+    and a machine busy with other suites slows both alike, where a limit
+    of 15 seconds failed under run-all.sh -j 18 (2.8 here, alone)."""
     code = textwrap.dedent(r"""
         import sys, time
         sys.path.insert(0, sys.argv[1])
         import latexsource
+
+        def run(n):
+            many = "\\foreignlanguage{french}{a\n\nb} " * (2 * n)
+            blocks = "\\textbf{a \\begin{itemize}\\item x\\end{itemize} b}\n" * n
+            formulas = "$x$ " * n + "\\textbf{a} " * n
+            boxed = "\\mbox{" + "\\enquote{a\n\nb} " * (n // 2) + "}"
+            started = time.process_time()
+            said, places = [], []
+            counts = {}
+            said.append(latexsource.inline_passages(many, counts)
+                        == "\\foreignlanguage{french}{a}\n\n\\foreignlanguage{french}{b} "
+                        * (2 * n) and counts == {"babel_paragraphs": 2 * n})
+            counts = {}
+            said.append(latexsource.inline_passages(blocks, counts, places=places)
+                        == "\\textbf{a} \\begin{itemize}\\item x\\end{itemize} \\textbf{b}\n" * n
+                        and counts == {"inline_blocks": n}
+                        and sorted(places) == [(k + 1, "textbf", "a") for k in range(n)])
+            counts = {}
+            said.append(latexsource.inline_passages(formulas, counts) == formulas
+                        and counts == {})
+            counts = {}
+            said.append(latexsource.inline_passages(boxed, counts)
+                        == "\\mbox{" + "".join("\\enquote{%%TIQ quotation %d piece\na\nb} " % k
+                                               for k in reversed(range(n // 2))) + "}"
+                        and counts == {"box_breaks": n // 2, "_quotation_splits": n // 2})
+            return time.process_time() - started, said
         n = 15000
-        many = "\\foreignlanguage{french}{a\n\nb} " * (2 * n)
-        blocks = "\\textbf{a \\begin{itemize}\\item x\\end{itemize} b}\n" * n
-        formulas = "$x$ " * n + "\\textbf{a} " * n
-        boxed = "\\mbox{" + "\\enquote{a\n\nb} " * (n // 2) + "}"
-        started = time.process_time()
-        said, places = [], []
-        counts = {}
-        said.append(latexsource.inline_passages(many, counts)
-                    == "\\foreignlanguage{french}{a}\n\n\\foreignlanguage{french}{b} " * (2 * n)
-                    and counts == {"babel_paragraphs": 2 * n})
-        counts = {}
-        said.append(latexsource.inline_passages(blocks, counts, places=places)
-                    == "\\textbf{a} \\begin{itemize}\\item x\\end{itemize} \\textbf{b}\n" * n
-                    and counts == {"inline_blocks": n}
-                    and sorted(places) == [(k + 1, "textbf", "a") for k in range(n)])
-        counts = {}
-        said.append(latexsource.inline_passages(formulas, counts) == formulas and counts == {})
-        counts = {}
-        said.append(latexsource.inline_passages(boxed, counts)
-                    == "\\mbox{" + "".join("\\enquote{%%TIQ quotation %d piece\na\nb} " % k
-                                           for k in reversed(range(n // 2))) + "}"
-                    and counts == {"box_breaks": n // 2, "_quotation_splits": n // 2})
-        print(round(time.process_time() - started, 1), said)
+        quarter = min(run(n // 4)[0] for _ in range(2))
+        took, said = run(n)
+        print(round(took, 2), round(quarter, 2), said)
     """)
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
-                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
         said = done.stdout.strip()
     except subprocess.TimeoutExpired:
         said = ""
-        print("  not done in 60 s")
-    took, _, rest = said.partition(" ")
-    if said and float(took) >= 15:
-        print(f"  took {took} s")
+        print("  not done in 300 s")
+    took, quarter, rest = (said.split(" ", 2) + ["", ""])[:3] if said else ("", "", "")
+    grew = float(took) / max(float(quarter), 0.05) if said else 0
+    if said and grew >= 10:
+        print(f"  took {took} s, and {quarter} s at a quarter of the size")
     return [("thirty thousand \\foreignlanguage of two paragraphs, fifteen thousand \\textbf around "
              "a list, fifteen thousand \\textbf after as many formulas, and seventy-five hundred "
              "quotations of two paragraphs in one \\mbox, read in time, each written as before",
-             lambda: said != "" and float(took) < 15 and rest == repr([True] * 4))]
+             lambda: said != "" and grew < 10 and float(took) < 60
+             and rest == repr([True] * 4))]
 
 
 def check_passage_breaks_in_time():
