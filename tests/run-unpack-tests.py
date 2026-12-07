@@ -845,6 +845,24 @@ def case_from(work):
     yaml_then = read(proj, "project.yaml")
     would = convert(proj, "--check-only")
     empty_after_check = os.listdir(os.path.join(proj, "src", "book"))
+    # Two parts, one written already and one still to unpack: a check
+    # before the first run checks the first and passes over the second.
+    two = os.path.join(work, "two")
+    os.makedirs(os.path.join(two, "upstream"))
+    os.makedirs(os.path.join(two, "src", "book"))
+    shutil.copy(course, os.path.join(two, "upstream"))
+    with open(os.path.join(two, "src", "book", "one.md"), "w") as fh:
+        fh.write("# One\n\nA page.\n")
+    with open(os.path.join(two, "project.yaml"), "w") as fh:
+        fh.write("project:\n  identifier: a-course\n  title: A Course\n  parts:\n"
+                 "    book:\n      kind: book\n"
+                 "    second:\n      kind: book\n      identifier: a-second\n"
+                 "      from: upstream/course.imscc\n")
+    with open(os.path.join(two, "conversion.yaml"), "w") as fh:
+        fh.write(settings + "  more:\n    format: html\n    part: second\n")
+    two_checked = convert(two, "--check-only")
+    two_left = os.path.isdir(os.path.join(two, "src", "second")) \
+        and os.listdir(os.path.join(two, "src", "second"))
     first = convert(proj)
     record = os.path.join(proj, "output", "work", "unpacked", "book.txt")
     recorded = read(record) if os.path.exists(record) else ""
@@ -889,6 +907,13 @@ def case_from(work):
         ("a check-only run says the upstream file would be unpacked, and unpacks nothing",
          lambda: "would be unpacked" in would[1]
          and empty_after_check == []),
+        ("and passes, saying the part isn't checked, where it stopped on a folder with "
+         "nothing in it to read; a part beside it that has its sources is checked",
+         lambda: would[0] == 0 and "the part book isn't checked" in would[1]
+         and two_checked[0] == 0 and "the part second isn't checked" in two_checked[1]
+         and "the part book isn't checked" not in two_checked[1]
+         and not two_left
+         or fail(would[1][-400:] + two_checked[1][-600:])),
         ("a run unpacks a part's upstream file into its folder, which the project didn't "
          "have, and builds from it; project.yaml is as it was, and what the unpacker would "
          "have written, the outline with it, is beside the report",
@@ -899,6 +924,12 @@ def case_from(work):
          and read(proj, "project.yaml") == yaml_then
          and "page: a" in read(proj, "output", "reports", "book", "project-unpacked.yaml")
          and "Add the part" not in first[1]),
+        ("and the run says where, so an outline the file gave isn't lost on the person",
+         lambda: re.search(r"NOTE: project\.yaml is left as it is; the settings unpacking "
+                           r"would have written there are in "
+                           r"output/reports/book/project-unpacked\.yaml", first[1])
+         and "NOTE: project.yaml is left" not in again[1]
+         or fail(first[1][-600:])),
         ("what was unpacked is recorded, each file with its hash, under the unpacker and "
          "the file's name",
          lambda: "# unpacker: cartridge" in recorded

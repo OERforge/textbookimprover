@@ -419,7 +419,8 @@ def browser_save(directory):
 
 def pass_on(run):
     """An unpacker's notes and warnings, which say something worth knowing
-    even when it succeeds (that lxml, not html5lib, parsed the pages)."""
+    even when it succeeds (that lxml, not html5lib, parsed the pages; where
+    the settings it would have written are, the project's being kept)."""
     for line in (run.stderr or "").splitlines():
         if line.startswith(("NOTE", "WARNING")):
             say(line)
@@ -1848,7 +1849,8 @@ def unpack_upstream(base, part, check_only=False, status=False):
     no longer matches. With status, what was added, changed, and removed
     is listed and the run ends (--src-status). Where the upstream file
     isn't there and the folder holds the sources, as in an archive packed
-    without it, the folder is read as it is."""
+    without it, the folder is read as it is. Returns whether a check-only
+    run found the folder empty, with nothing of the part's to check."""
     import unpacking
     upstream = part_upstream(base, part)
     sources = P(base).sources(part)
@@ -1866,9 +1868,14 @@ def unpack_upstream(base, part, check_only=False, status=False):
                      " (a project archive records the file without holding it)."))
         return
     if not held:
-        if check_only or status:
+        if status:
             say(f"{where} is empty: {name} would be unpacked into it.")
-            return
+            return False
+        if check_only:
+            say(f"{where} is empty: {name} would be unpacked into it, so the part {part} "
+                "isn't checked. A --check-only run unpacks nothing; a run that builds "
+                "unpacks the file and checks the part as it reads it.")
+            return True
         report = run_unpacker(base, part, upstream)
         count = len(unpacking.hashes(sources))
         say(f"{name} unpacked into {where} ({count} file(s)), which was empty."
@@ -10335,8 +10342,10 @@ def main():
         say(line)
 
     # Unpacked before the sandbox, which shows the sources read-only.
-    if not again:
-        unpack_upstream(base, PART, check_only=args.check_only, status=args.src_status)
+    if not again and unpack_upstream(base, PART, check_only=args.check_only,
+                                     status=args.src_status):
+        # Nothing of the part's is there to check until a run unpacks it.
+        return 0
     if args.src_status:
         return 0
     # A part reads only its own folders: a link among its sources or its

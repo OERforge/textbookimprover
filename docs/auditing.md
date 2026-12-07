@@ -57,4 +57,4 @@ An audit reads its files under the limits a run gives its programs: `--max-memor
 
 ## `convert.py --check-only`
 
-The conversion's own reports (media unresolved, table headers, captions, alt text, page names) come from the steps before rendering. `convert.py --check-only` runs those steps and stops: no output directory, nothing packaged. It's the audit from the conversion's point of view, with the sidecars applied; `audit.py` is the source's own view, with nothing applied.
+The conversion's own reports (media unresolved, table headers, captions, alt text, page names) come from the steps before rendering. `convert.py --check-only` runs those steps and stops: no output directory, nothing packaged. It's the audit from the conversion's point of view, with the sidecars applied; `audit.py` is the source's own view, with nothing applied. A part still to be unpacked from its upstream file ([Unpacking a part from upstream](layout.md#unpacking-a-part-from-upstream)) has nothing to check yet: the check says so and passes over it.

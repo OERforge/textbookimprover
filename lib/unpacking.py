@@ -476,17 +476,25 @@ class Placed:
 
     def say_kept(self):
         """Say what of the project's was left as it was, and the lines
-        that add the part where its project.yaml was."""
+        that add the part where its project.yaml was. A run that started
+        the unpacker has the part in its project.yaml already, and passes
+        on only notes: it's told where the settings it kept its own in
+        place of were written, which is all it would otherwise hear of
+        an outline the upstream file gave."""
+        if self.from_run:
+            for name, sample in self.kept:
+                if sample:
+                    print(f"NOTE: {name} is left as it is; the settings unpacking would "
+                          f"have written there are in {sample}, to copy from.",
+                          file=sys.stderr)
+            return
         for name, sample in self.kept:
-            if self.from_run:
-                continue
             if sample:
                 print(f"{name} is there already and is left as it is; what this would have "
                       f"written is {sample}.")
             else:
                 print(f"{name} is there already and is left as it is.")
-        if not self.from_run and any(name == projectpaths.PROJECT_NAME
-                                     for name, _ in self.kept):
+        if any(name == projectpaths.PROJECT_NAME for name, _ in self.kept):
             print(f"Add the part to {projectpaths.PROJECT_NAME}, under project:\n"
                   + "\n".join(self.from_lines()))
 
