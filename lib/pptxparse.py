@@ -82,6 +82,10 @@ GRAPHIC_KINDS = {
     "http://schemas.openxmlformats.org/presentationml/2006/ole": "ole",
 }
 TITLE_TYPES = ("title", "ctrTitle")
+# A text body's insets when its a:bodyPr gives none (ECMA-376, 21.1.2.1.1):
+# a tenth of an inch at the sides, a twentieth at the top and bottom.
+DEFAULT_INSETS = (91440, 45720, 91440, 45720)
+FILLS = ("a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill")
 # Placeholders a screen reader isn't meant to read as the slide's content.
 FURNITURE = ("dt", "ftr", "sldNum", "hdr")
 EMU_PER_INCH = 914400
@@ -267,7 +271,7 @@ class Shape:
                  "ph_type", "ph_idx", "text", "paragraphs", "box", "children", "image",
                  "links", "table", "prog_id", "media", "depth", "alternate", "math",
                  "malformed", "rotation", "stroke", "extent", "tracks", "styled", "crop",
-                 "element")
+                 "element", "paints", "insets")
 
     def __init__(self, kind):
         self.kind = kind            # sp, pic, graphicFrame, grpSp, cxnSp, contentPart
@@ -304,6 +308,14 @@ class Shape:
         self.styled = False
         # The part of its image a picture or picture fill shows (_crop).
         self.crop = None
+        # Whether it paints anything but its text's glyphs: a fill, an
+        # outline, or an effect, its own, its placeholder's on the layout
+        # or master, or the theme style's it names; true when not known.
+        self.paints = True
+        # Where its text is held, (left, top, right, bottom) in EMU in from
+        # its box: its text body's insets, for a text body that wraps
+        # across, upright; None where its text isn't held so (_look).
+        self.insets = None
         # Its element in the part's tree, for reading its text as the
         # deck's converter does (pptxsource.py).
         self.element = None
@@ -875,6 +887,12 @@ class _Reader:
         if box is not None and mapper is not None:
             box = mapper(box)
         shape.box = box
+        if kind == "sp":
+            look = _look(el)
+            if shape.placeholder:
+                look = _over(look, self.inherited.get(("look", "idx", shape.ph_idx)) or
+                             self.inherited.get(("look", "type", _base_type(shape.ph_type))))
+            _settle(shape, look)
         if kind == "pic":
             fill = el.find(q("p:blipFill"))
             shape.image = self.image(fill.find(q("a:blip")) if fill is not None else None)
@@ -925,6 +943,81 @@ class _Reader:
         return shape
 
 
+def _look(el):
+    """What a shape's own markup says of how it looks: {"fill", "line",
+    "effects", "insets", "held"}, each None where it says nothing. fill and
+    line are whether it's filled and outlined; effects whether it has a
+    shadow, glow, or 3-D look, its text's included; insets a list of four,
+    left, top, right, bottom, each None where unsaid; held whether its text
+    wraps across and runs upright, None where unsaid."""
+    look = {"fill": None, "line": None, "effects": None, "insets": [None] * 4, "held": None}
+    sppr = el.find(q("p:spPr"))
+    if sppr is not None:
+        if sppr.find(q("a:noFill")) is not None:
+            look["fill"] = False
+        elif any(sppr.find(q(f)) is not None for f in FILLS):
+            look["fill"] = True
+        ln = sppr.find(q("a:ln"))
+        if ln is not None:
+            if ln.find(q("a:noFill")) is not None:
+                look["line"] = False
+            elif any(ln.find(q(f)) is not None for f in FILLS):
+                look["line"] = True
+        effects = sppr.find(q("a:effectLst"))
+        if effects is not None:
+            look["effects"] = len(effects) > 0
+        if sppr.find(q("a:effectDag")) is not None or sppr.find(q("a:scene3d")) is not None \
+                or sppr.find(q("a:sp3d")) is not None:
+            look["effects"] = True
+    style = el.find(q("p:style"))
+    if style is not None:
+        # A style's reference of index 0 is none (ECMA-376, 20.1.4.2.10).
+        for key, ref in (("fill", "a:fillRef"), ("line", "a:lnRef"), ("effects", "a:effectRef")):
+            found = style.find(q(ref))
+            if look[key] is None and found is not None:
+                look[key] = (found.get("idx") or "0") != "0"
+    body = el.find(q("p:txBody"))
+    if body is not None:
+        if any(len(e) for e in body.iter(q("a:effectLst"))) or \
+                next(body.iter(q("a:effectDag")), None) is not None:
+            look["effects"] = True
+        pr = body.find(q("a:bodyPr"))
+        if pr is not None:
+            for n, name in enumerate(("lIns", "tIns", "rIns", "bIns")):
+                try:
+                    look["insets"][n] = int(pr.get(name)) if pr.get(name) is not None else None
+                except ValueError:
+                    look["insets"][n] = -1
+            said = [pr.get("wrap"), pr.get("vert"), pr.get("rot"), pr.get("upright")]
+            if any(v is not None for v in said) or pr.find(q("a:scene3d")) is not None:
+                look["held"] = (pr.get("wrap") in (None, "square")
+                                and pr.get("vert") in (None, "horz")
+                                and pr.get("rot") in (None, "0")
+                                and pr.find(q("a:scene3d")) is None)
+    return look
+
+
+def _over(look, under):
+    """look, with what it leaves unsaid taken from under, a placeholder's
+    on the layout or master."""
+    if not under:
+        return look
+    out = {key: look[key] if look[key] is not None else under[key]
+           for key in ("fill", "line", "effects", "held")}
+    out["insets"] = [a if a is not None else b for a, b in zip(look["insets"], under["insets"])]
+    return out
+
+
+def _settle(shape, look):
+    """Sets a shape's paints and insets from what its markup and its
+    placeholder's say; what nobody says is no fill, no outline, no effect,
+    the default insets, and text that wraps upright, as PowerPoint draws
+    a shape with no style."""
+    shape.paints = bool(look["fill"] or look["line"] or look["effects"])
+    insets = [d if v is None else v for v, d in zip(look["insets"], DEFAULT_INSETS)]
+    shape.insets = tuple(insets) if look["held"] in (None, True) and min(insets) >= 0 else None
+
+
 def _base_type(ph_type):
     """The master placeholder a slide's placeholder takes its place from."""
     if ph_type in TITLE_TYPES:
@@ -936,7 +1029,9 @@ def _base_type(ph_type):
 
 def _placeholder_boxes(zf, part, parent=None):
     """{("idx", n) or ("type", t): Box} for a layout's or master's
-    placeholders, falling back to the parent's."""
+    placeholders, falling back to the parent's; and {("look", "idx", n)
+    or ("look", "type", t): _look()} for each, with what it leaves unsaid
+    taken from the parent's of its type."""
     found = dict(parent or {})
     root = parse_xml(bags.read_member(zf, part))
     tree = root.find(".//" + q("p:spTree"))
@@ -948,6 +1043,11 @@ def _placeholder_boxes(zf, part, parent=None):
         ph = el.find(".//" + q("p:nvPr") + "/" + q("p:ph"))
         if ph is None:
             continue
+        if el.tag == q("p:sp"):
+            kind = _base_type(ph.get("type") or "obj")
+            look = _over(_look(el), (parent or {}).get(("look", "type", kind)))
+            found[("look", "idx", ph.get("idx") or "0")] = look
+            found[("look", "type", kind)] = look
         xfrm = el.find(q("p:xfrm")) if el.tag == q("p:graphicFrame") else \
             (el.find(q("p:spPr")).find(q("a:xfrm")) if el.find(q("p:spPr")) is not None else None)
         box = _offset(xfrm)

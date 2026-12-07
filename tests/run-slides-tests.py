@@ -178,10 +178,18 @@ def textbox(shape_id, name, paragraphs, box, link=None, lang=None):
             % (nv("sp", shape_id, name), xfrm(*box), body(paragraphs, lang, link)))
 
 
+def painted(xml, color="DDDDDD"):
+    """A shape's XML with a solid fill of its own after its geometry, so
+    that it paints its whole box, as a shape PowerPoint draws does."""
+    return re.sub(r"(</a:prstGeom>|</a:custGeom>)",
+                  lambda m: m.group(1) + '<a:solidFill><a:srgbClr val="%s"/></a:solidFill>' % color,
+                  xml, count=1)
+
+
 def rect(shape_id, name, box, descr=None, decorative=False):
-    """A shape with no text."""
-    return ("<p:sp>%s<p:spPr>%s<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:sp>"
-            % (nv("sp", shape_id, name, descr, decorative), xfrm(*box)))
+    """A shape with no text, filled."""
+    return painted("<p:sp>%s<p:spPr>%s<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>"
+                   "</p:sp>" % (nv("sp", shape_id, name, descr, decorative), xfrm(*box)))
 
 
 def line(shape_id, box):
@@ -1456,8 +1464,8 @@ def case_order(work):
         "</p:spPr>", '<a:ln w="254000"/></p:spPr>')
     edges = deck(os.path.join(work, "edges.pptx"), [
         {"shapes": [title(2, "Touch"),
-                    textbox(4, "TextBox 3", ["Upper"], (457200, 3000000, 3000000, 600000)),
-                    textbox(5, "TextBox 4", ["Lower"], (457200, 3600000, 3000000, 600000))]},
+                    painted(textbox(4, "TextBox 3", ["Upper"], (457200, 3000000, 3000000, 600000))),
+                    painted(textbox(5, "TextBox 4", ["Lower"], (457200, 3600000, 3000000, 600000)))]},
         {"shapes": [title(2, "Thick"), thick,
                     textbox(5, "TextBox 4", ["Under"], (457200, 3150000, 3000000, 600000))]},
         {"shapes": [title(2, "Thin"), thick.replace('<a:ln w="254000"/>',
@@ -1522,17 +1530,18 @@ def case_order(work):
     def shaped(xml, prst, adjustments=()):
         guides = "".join('<a:gd name="adj%d" fmla="val %d"/>' % (n, v)
                          for n, v in enumerate(adjustments, 1))
-        return re.sub(r'<a:prstGeom prst="\w+"><a:avLst/></a:prstGeom>',
-                      lambda _m: '<a:prstGeom prst="%s"><a:avLst>%s</a:avLst></a:prstGeom>'
-                      % (prst, guides), xml, count=1)
+        return painted(re.sub(r'<a:prstGeom prst="\w+"><a:avLst/></a:prstGeom>',
+                              lambda _m: '<a:prstGeom prst="%s"><a:avLst>%s</a:avLst></a:prstGeom>'
+                              % (prst, guides), xml, count=1))
 
     def freeform(xml, points):
         path = "".join('<a:%s><a:pt x="%s" y="%s"/></a:%s>' % (verb, x, y, verb)
                        for verb, x, y in points)
-        return re.sub(r'<a:prstGeom prst="\w+"><a:avLst/></a:prstGeom>',
-                      lambda _m: '<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>'
-                      '<a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" h="100">'
-                      + path + '<a:close/></a:path></a:pathLst></a:custGeom>', xml, count=1)
+        return painted(re.sub(r'<a:prstGeom prst="\w+"><a:avLst/></a:prstGeom>',
+                              lambda _m: '<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>'
+                              '<a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" '
+                              'h="100">' + path + '<a:close/></a:path></a:pathLst></a:custGeom>',
+                              xml, count=1))
     near = textbox(5, "TextBox 4", ["Near"], (4000000, 1700000, 2000000, 400000))
     box = (457200, 1600200, 2000000, 600000)
     reach = deck(os.path.join(work, "reach.pptx"), [
@@ -1558,10 +1567,10 @@ def case_order(work):
         {"shapes": [title(2, "Plain"), textbox(4, "TextBox 3", ["Says"], box), near]},
         {"shapes": [title(2, "Cloud"), shaped(textbox(4, "Callout 3", ["Says"], box),
                                               "cloudCallout", (150000, 0)),
-                    textbox(5, "TextBox 4", ["Beyond"], (4600000, 1700000, 1000000, 400000))]},
+                    painted(textbox(5, "TextBox 4", ["Beyond"], (4600000, 1700000, 1000000, 400000)))]},
         {"shapes": [title(2, "Below"), shaped(textbox(4, "Callout 3", ["Says"], box),
                                               "cloudCallout", (0, 150000)),
-                    textbox(5, "TextBox 4", ["Under"], (457200, 2930000, 2000000, 400000))]},
+                    painted(textbox(5, "TextBox 4", ["Under"], (457200, 2930000, 2000000, 400000)))]},
         {"shapes": [title(2, "Hid"),
                     group(6, [textbox(8, "TextBox 7", ["Shown"], (0, 0, 4000000, 1200000)),
                               shaped(textbox(7, "Callout 6", ["Gone"], (0, 0, 4000000, 1200000)),
@@ -1638,6 +1647,116 @@ def drafted(path, alts=None):
     return {int(r[2].rsplit(" ", 1)[1]): (r[1], r[4])
             for r in deckrun.order_rows(path, os.path.basename(path), rem.deck_name(path), d, {},
                                         alts)}
+
+
+def case_order_text(work):
+    """Shapes that paint nothing but their text: two overlap only where
+    their text areas do (each box less its insets), so a title after its
+    body box in the tree, the two boxes a hairline apart or over each
+    other, can be read first; a fill, an outline, or an effect of a
+    shape's own, its layout's, or its style's, or text that doesn't wrap,
+    keeps the boxes' rule."""
+    head, low = (457200, 300000, 11000000, 1000000), 1300000
+
+    def pair(name, overlap, body_xml=None, title_xml=None):
+        """A slide whose title (2) follows its body (3) in the tree, the
+        body's box overlapping the title's by overlap EMU."""
+        return {"shapes": [body_xml or content(3, ["Body of " + name],
+                                               box=(457200, low - overlap, 11000000, 4000000)),
+                           title_xml or title(2, name, box=head)]}
+
+    def boxes(name, a_xml, b_xml):
+        """Text box 4 drawn after text box 5, which is above it."""
+        return {"shapes": [b_xml, a_xml]}
+
+    def tb(shape_id, text, y, height=600000, bodypr=None, extra=""):
+        xml = textbox(shape_id, "TextBox %d" % shape_id, [text], (457200, y, 6000000, height))
+        if bodypr:
+            xml = xml.replace("<a:bodyPr/>", bodypr, 1)
+        if extra:
+            xml = xml.replace("</p:spPr>", "</p:spPr>" + extra, 1)
+        return xml
+
+    style = ('<p:style><a:lnRef idx="%s"><a:schemeClr val="accent1"/></a:lnRef>'
+             '<a:fillRef idx="%s"><a:schemeClr val="accent1"/></a:fillRef>'
+             '<a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef>'
+             '<a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style>')
+    filled_title = title(2, "Own fill", box=head).replace(
+        "</p:spPr>", '<a:solidFill><a:srgbClr val="FFFFCC"/></a:solidFill></p:spPr>', 1)
+    shadow = tb(4, "Shadowed", 1899999).replace(
+        "</a:prstGeom>", '</a:prstGeom><a:effectLst><a:outerShdw blurRad="50800" dist="38100" '
+        'dir="2700000"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst>', 1)
+    zero = '<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>'
+    path = deck(os.path.join(work, "text.pptx"), [
+        pair("Hairline", 1),                                                       # 1
+        pair("Half a millimeter", 16933),                                          # 2
+        pair("Over", 600000),                                                      # 3
+        pair("Own fill", 1, title_xml=filled_title),                               # 4
+        boxes("Styled", tb(4, "Lower", 1899999, extra=style % (0, 1)),
+              tb(5, "Upper", 1300000)),                                            # 5
+        boxes("Unstyled", tb(4, "Lower", 1899999, extra=style % (0, 0)),
+              tb(5, "Upper", 1300000)),                                            # 6
+        boxes("Shadow", shadow, tb(5, "Upper", 1300000)),                          # 7
+        boxes("No insets", tb(4, "Lower", 1880000, bodypr=zero),
+              tb(5, "Upper", 1300000, bodypr=zero)),                               # 8
+        boxes("No wrap", tb(4, "Lower", 1899999, bodypr='<a:bodyPr wrap="none"/>'),
+              tb(5, "Upper", 1300000)),                                            # 9
+        boxes("Touching", tb(4, "Lower", 1900000), tb(5, "Upper", 1300000)),       # 10
+        boxes("Empty", tb(4, "Lower", 1300000).replace("<a:t>Lower</a:t>", "<a:t> </a:t>"),
+              tb(5, "Upper", 1300000)),                                            # 11
+    ])
+    d = pptxparse.read(path)
+    first = d.slides[0].shapes
+    yield "a placeholder and a text box with no fill, outline, or effect paint only their text, " \
+        "held by the default insets; a style's fill or a shadow paints", \
+        [(s.paints, s.insets) for s in first] == [(False, pptxparse.DEFAULT_INSETS)] * 2 \
+        and d.slides[4].shapes[1].paints and not d.slides[5].shapes[1].paints \
+        and d.slides[6].shapes[1].paints and d.slides[7].shapes[0].insets == (0, 0, 0, 0) \
+        and d.slides[8].shapes[1].insets is None, \
+        [[(s.id, s.paints, s.insets) for s in slide.shapes] for slide in d.slides]
+    orders = {rem.slide_key("text", slide): (["2", "3"] if slide.number <= 4 else ["4", "5"])
+              for slide in d.slides}
+    problems = []
+    counts = rem.remediate(path, os.path.join(work, "text-out.pptx"), orders=orders,
+                           problems=problems, deck="text")
+    refused = sorted(int(k.rsplit("-", 1)[1]) - 255 for k, _why in problems)
+    yield "a title after its body, the boxes a hairline or half a millimeter over each other, " \
+        "is read first; so are text boxes that touch, or one holding no text", \
+        all(n not in refused for n in (1, 2, 6, 10, 11)), (refused, problems)
+    yield "but not where the text areas meet, or one paints a fill of its own or its style's, " \
+        "a shadow, or text that doesn't wrap", refused == [3, 4, 5, 7, 8, 9] \
+        and counts["orders"] == 5, (refused, problems)
+    # A fill the layout's placeholder gives paints as the slide's own does.
+    layout = layout_xml().replace(
+        '<p:spPr>%s</p:spPr>' % xfrm(*BODY_BOX),
+        '<p:spPr>%s<a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill></p:spPr>'
+        % xfrm(*BODY_BOX), 1)
+    inherited = deck(os.path.join(work, "inherited.pptx"), [pair("Layout's fill", 1)],
+                     layout=layout)
+    e = pptxparse.read(inherited)
+    problems = []
+    counts = rem.remediate(inherited, os.path.join(work, "inherited-out.pptx"), problems=problems,
+                           orders={rem.slide_key("inherited", e.slides[0]): ["2", "3"]},
+                           deck="inherited")
+    yield "a fill the layout's placeholder gives the body keeps the boxes' rule", \
+        "solidFill" in layout and e.slides[0].shapes[0].paints and len(problems) == 1 \
+        and "3 and 2 overlap" in problems[0][1], (problems, [s.paints for s in e.slides[0].shapes])
+    # The draft reads the title first where it can.
+    folder = os.path.join(work, "run")
+    os.makedirs(folder)
+    shutil.copy(path, folder)
+    reports = {k: os.path.join(folder, v) for k, v in (
+        ("image_alt_missing", "a.csv"), ("table_headers_new", "t.csv"),
+        ("slide_titles_new", "s.csv"), ("reading_order_new", "reading-order-new.csv"),
+        ("slides_check", "check.csv"))}
+    paths = {name: os.path.join(folder, name.replace("_", "-") + ".csv")
+             for name in ("image_alt", "table_headers", "slide_titles", "reading_order")}
+    deckrun.run(folder, ["text.pptx"], [], paths, reports, check_only=True, say=lambda _l: None)
+    rows = {r[0]: r for r in rows_of(reports["reading_order_new"])}
+    drafted = {int(k.rsplit("-", 1)[1]) - 255: r[1] for k, r in rows.items()}
+    yield "the report drafts the title first for the hairline's slides, and none where the " \
+        "boxes' rule holds", drafted.get(1) == "2 3" and drafted.get(2) == "2 3" \
+        and drafted.get(3) == "" and drafted.get(4) == "", drafted
 
 
 def case_draft(work):
@@ -6617,7 +6736,8 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("the copy", case_remediate), ("the copy, more", case_remediate_more),
          ("the sidecars", case_sidecars), ("what a review found", case_edges),
          ("what PowerPoint made of Pandoc's decks", case_powerpoint),
-         ("the reading order", case_order), ("drafting an order", case_draft),
+         ("the reading order", case_order),
+         ("an order where shapes paint only their text", case_order_text), ("drafting an order", case_draft),
          ("titles another slide has", case_retitle),
          ("a heading made a slide's title", case_set_title),
          ("a heading styled by the theme made a slide's title", case_styled_title),
