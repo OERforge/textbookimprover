@@ -4626,7 +4626,7 @@ def case_people_cartridge(work):
     write("project.yaml", "project:\n  identifier: org.example.people\n  title: People\n"
           "  authors:\n    - name: 'Szarka, Robert; Jr.'\n      given: Robert\n"
           "      family: Szarka\n      orcid: 0000-0002-1825-0097\n"
-          "      affiliation: {name: Shepherd University, ror: 05dxps055}\n"
+          "      affiliation: {name: Shepherd University, ror: 00y93ak93}\n"
           "    - B. Writer & Co\n  adapters: [Ana Adapter]\n  editors: [E. Ditor]\n"
           "  contributors:\n    - {name: Ill Ustrator, role: ill}\n"
           "  publisher: {name: OERforge Press, ror: 02mhbdp94}\n  published: 2026-11-14\n"

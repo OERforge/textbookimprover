@@ -249,7 +249,7 @@ keys:
     default: ""
     description: >
       Who published the book: a name, or a mapping with name and ror, the
-      organization's ROR ID (https://ror.org/05dxps055 or 05dxps055),
+      organization's ROR ID (https://ror.org/00y93ak93 or 00y93ak93),
       checked for its checksum. An EPUB records the name as its publisher,
       as a PDF's XMP does, and a cartridge's manifest the publisher, with
       the date.
@@ -369,7 +369,8 @@ keys:
       the sentence as written, as import-pages.py writes it. From the
       parts a sentence is written at the end of the last of its pages in
       the book's order, or of each with each_page: true (a deck's on a
-      slide of their own at its end, Credits): "Adapted from
+      slide of their own at its end, Credits, and each deck it names
+      given it, each_page or not): "Adapted from
       Title by Author, licensed under CC BY 4.0. Changes: ...", the title
       linked to the source and the license to its deed, in English. Each
       page's license is its entries' and otherwise the book's: an HTML

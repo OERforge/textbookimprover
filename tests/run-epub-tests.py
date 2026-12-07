@@ -948,7 +948,7 @@ PEOPLE = """\
       given: Robert
       family: Szarka
       orcid: 0000-0002-1825-0097
-      affiliation: {name: Shepherd University, ror: 05dxps055}
+      affiliation: {name: Shepherd University, ror: 00y93ak93}
   adapters:
     - name: Ana Adapter
       given: Ana

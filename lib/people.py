@@ -168,7 +168,7 @@ def ror(value):
     found = ROR_RE.match(str(value).strip())
     if not found:
         raise ValueError(f"{value!r} isn't a ROR ID, which is a 0, six letters and digits, "
-                         "and two digits (https://ror.org/05dxps055)")
+                         "and two digits (https://ror.org/00y93ak93)")
     unique, checksum = found.group(1).lower(), found.group(2)
     number = 0
     for character in unique:

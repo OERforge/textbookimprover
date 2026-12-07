@@ -82,7 +82,7 @@ Words a catalog can find the book by. An EPUB records each as a subject, a PDF a
 
 **`publisher`**—`organization`; default `""` (empty)
 
-Who published the book: a name, or a mapping with name and ror, the organization's ROR ID (https://ror.org/05dxps055 or 05dxps055), checked for its checksum. An EPUB records the name as its publisher, as a PDF's XMP does, and a cartridge's manifest the publisher, with the date.
+Who published the book: a name, or a mapping with name and ror, the organization's ROR ID (https://ror.org/00y93ak93 or 00y93ak93), checked for its checksum. An EPUB records the name as its publisher, as a PDF's XMP does, and a cartridge's manifest the publisher, with the date.
 
 ## place
 
@@ -130,7 +130,7 @@ The license the book is published under, as its SPDX identifier where it has one
 
 **`licenses`**—`list`; default `[]`
 
-Pages with a license of their own, or adapted from another work, one entry for each work: pages, the pages' names as the run names them or patterns (ch03-*), and either the work's parts, title, author (a name or a list), source (its address, checked), license (its SPDX identifier or its name), and changes (what you changed), or a statement in your own words, with a license or not; and permission, the right to use the work so where its license doesn't give it (its holder's own, or a permission obtained), printed after the sentence as written, as import-pages.py writes it. From the parts a sentence is written at the end of the last of its pages in the book's order, or of each with each_page: true (a deck's on a slide of their own at its end, Credits): "Adapted from Title by Author, licensed under CC BY 4.0. Changes: ...", the title linked to the source and the license to its deed, in English. Each page's license is its entries' and otherwise the book's: an HTML page and an EPUB's content document link to its deed (rel=license), and the book's rights say "except where otherwise noted" where any differs. An entry that names no page stops the run. A part may have its own list (parts), in place of the project's.
+Pages with a license of their own, or adapted from another work, one entry for each work: pages, the pages' names as the run names them or patterns (ch03-*), and either the work's parts, title, author (a name or a list), source (its address, checked), license (its SPDX identifier or its name), and changes (what you changed), or a statement in your own words, with a license or not; and permission, the right to use the work so where its license doesn't give it (its holder's own, or a permission obtained), printed after the sentence as written, as import-pages.py writes it. From the parts a sentence is written at the end of the last of its pages in the book's order, or of each with each_page: true (a deck's on a slide of their own at its end, Credits, and each deck it names given it, each_page or not): "Adapted from Title by Author, licensed under CC BY 4.0. Changes: ...", the title linked to the source and the license to its deed, in English. Each page's license is its entries' and otherwise the book's: an HTML page and an EPUB's content document link to its deed (rel=license), and the book's rights say "except where otherwise noted" where any differs. An entry that names no page stops the run. A part may have its own list (parts), in place of the project's.
 
 **`based_on`**—`list`; default `[]`
 

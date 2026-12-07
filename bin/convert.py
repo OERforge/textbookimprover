@@ -5930,12 +5930,14 @@ def license_inlines(entry):
     return out
 
 
-def add_license_statements(project, pages):
+def add_license_statements(project, pages, decks=False):
     """Each entry of project.licenses (a part's own in its run) as its
     sentence at the end of the last of its pages in the book's order, or
     of each with each_page: a div of class oer-license, marked English
     where the page isn't, since the sentence's fixed form is; a deck's on
-    a slide of their own at its end, "Credits". An entry
+    a slide of their own at its end, "Credits", and in a run of decks at
+    the end of each deck it names, whatever each_page says, since each
+    deck is a file of its own. An entry
     that names none of the pages stops the run, a page left without the
     credit its license asks for being worse than no build. Returns the
     pages given one."""
@@ -5957,7 +5959,7 @@ def add_license_statements(project, pages):
     order = [stem for stem in flatten_pages(unsaid_tree(project, pages)[0]) if stem in known]
     order += sorted(known - set(order))
     by_stem = dict(zip(stems, pages))
-    placed = licenses.statement_pages(entries, order)
+    placed = licenses.statement_pages(entries, order, each=decks)
     for stem, chosen in placed.items():
         with open(by_stem[stem], encoding="utf-8") as fh:
             doc = json.load(fh)
@@ -10875,7 +10877,7 @@ def main():
             strip_deck_colophons(pages_by_dir)
         credited = set()
         for pages in pages_by_dir.values():
-            credited.update(add_license_statements(project, pages))
+            credited.update(add_license_statements(project, pages, decks=DECK_RUN))
         if credited:
             say(f"{len(credited)} page(s) given the sentence their licenses entry "
                 "asks for: " + ", ".join(sorted(credited)))

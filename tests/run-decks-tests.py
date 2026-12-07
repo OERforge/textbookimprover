@@ -1490,7 +1490,7 @@ def case_credits(work):
     write(place(work, "project.yaml"),
           "project:\n  identifier: org.example.decks\n  title: The Decks\n"
           "  language: en-US\n  kind: slides\n  license: CC-BY-4.0\n  licenses:\n"
-          "    - {pages: [Flat-Deck*, flat*], title: Old Deck, author: A. Lecturer, "
+          "    - {pages: [Flat-Deck*, flat*, sectioned], title: Old Deck, author: A. Lecturer, "
           "license: CC-BY-SA-4.0}\n")
     result = convert(work, "--quick")
     stem = next((os.path.splitext(n)[0] for n in sorted(os.listdir(place(work, "slides")))
@@ -1498,7 +1498,12 @@ def case_credits(work):
         if os.path.isdir(place(work, "slides")) else ""
     slides = pptx_slides(pptx_parts(place(work, "slides", stem + ".pptx"))) if stem else []
     others = [n for n in os.listdir(place(work, "slides"))
-              if n.endswith(".pptx") and n != stem + ".pptx"] if stem else []
+              if n.endswith(".pptx") and n not in (stem + ".pptx", "sectioned.pptx")] \
+        if stem else []
+    # The entry names a second deck: each deck is a file of its own, so
+    # each carries the credit, not only the last in the part's order.
+    second = pptx_slides(pptx_parts(place(work, "slides", "sectioned.pptx"))) \
+        if os.path.exists(place(work, "slides", "sectioned.pptx")) else []
     other_texts = [re.findall(r"<a:t>([^<]*)</a:t>", "".join(pptx_slides(pptx_parts(
         place(work, "slides", n))))) for n in others]
 
@@ -1522,6 +1527,12 @@ def case_credits(work):
          lambda: re.search(r"<h\d[^>]*>Credits</h\d>", sections[-1])
          and "Adapted from" in sections[-1] and "Adapted from" not in sections[-2]
          or fail(sections[-1][:600] if sections else shown[:600])),
+        ("a second deck the entry names given the credits too, on a slide of their own "
+         "(before its notes' slide, which Pandoc puts last)",
+         lambda: any(re.findall(r"<a:t>([^<]*)</a:t>", s)[:1] == ["Credits"]
+                     and "Adapted from " in re.findall(r"<a:t>([^<]*)</a:t>", s)
+                     for s in second)
+         or fail(repr([re.findall(r"<a:t>([^<]*)</a:t>", s) for s in second[-2:]]))),
         ("a deck no entry names given no credits",
          lambda: others and not any("Credits" in t for t in other_texts)
          or fail(repr(other_texts))),

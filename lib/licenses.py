@@ -280,7 +280,7 @@ def check_entry(value, where):
     permission, a statement of the right to use the work so where its
     license doesn't give it, printed after the sentence; and each_page,
     true for the sentence at the end of every page it names and not only
-    the last."""
+    the last (in a part of decks, every deck has it anyway)."""
     import identifiers
     if not isinstance(value, dict):
         return None, [f"{where} is {value!r}; give a mapping with pages and either title "
@@ -397,13 +397,15 @@ def unmatched(entries, stems):
             if not any(covers(entry, stem) for stem in stems)]
 
 
-def statement_pages(entries, ordered):
+def statement_pages(entries, ordered, each=False):
     """{page: [the entries whose sentence goes at its end]}: an entry's
-    last page in the book's order, or each of its pages with each_page."""
+    last page in the book's order, or each of its pages with each_page,
+    or with each, as a part of decks has it: a deck is handed out alone,
+    as its own file, so each one an entry names carries the credit."""
     out = {}
     for entry in entries or []:
         pages = [stem for stem in ordered if covers(entry, stem)]
-        for stem in (pages if entry.get("each_page") else pages[-1:]):
+        for stem in (pages if each or entry.get("each_page") else pages[-1:]):
             out.setdefault(stem, []).append(entry)
     return out
 

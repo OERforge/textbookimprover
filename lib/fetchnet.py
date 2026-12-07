@@ -366,10 +366,11 @@ def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), de
                            "ls-tree": "git couldn't list the commit's files",
                            "archive": "git couldn't write the commit's files"}.get(
                                doing, "git couldn't run")
-                          + (f" ({_printable(said[-1])})" if said else "")
+                          + _git_said(said)
                           + ("; git follows no redirect, so give the address it moves to "
-                             "(GitLab's ends in .git)" if said and re.search(
-                                 r"returned error: 30[1278]\b", said[-1]) else ""))
+                             "(GitLab's ends in .git)" if any(re.search(
+                                 r"returned error: 30[1278]\b", line) for line in said)
+                             else ""))
         return done.stdout
     form = ["--object-format=sha256"] if len(commit) == 64 else []
     git(["init", "-q", "--bare"] + form + [repo])
@@ -393,6 +394,21 @@ def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), de
         stdout=out)
     out.flush()
     return os.fstat(out.fileno()).st_size
+
+
+def _git_said(said):
+    """What a failed git says, as the end of a message: the first line it
+    gives as an error of its own (error: ..., which for a fetch over HTTPS
+    names the connection's failure, such as curl 56, a reset) and its
+    last, which is all a fetch cut short says otherwise ("fatal:
+    fetch-pack: invalid index-pack output"), each printable and bounded.
+    A server's own lines, which git prints after remote:, aren't taken as
+    the cause."""
+    if not said:
+        return ""
+    cause = next((line for line in said if line.startswith("error:")), None)
+    shown = [cause, said[-1]] if cause and cause != said[-1] else [said[-1]]
+    return " (" + "; ".join(_printable(line) for line in shown) + ")"
 
 
 def _printable(value, longest=200):

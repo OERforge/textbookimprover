@@ -2855,7 +2855,7 @@ def check_page_licenses():
     statement checked, each mistake named by its place; its pages by name
     or pattern; each page's licenses its entries' or the part's; the
     sentence's fixed form, the license by Creative Commons' short name;
-    an entry's last page, or each; the rights "except where otherwise
+    an entry's last page, or each, and each deck in a part of decks; the rights "except where otherwise
     noted"; what isn't open; and a part's own list in place of the
     project's."""
     import licenses
@@ -2881,6 +2881,7 @@ def check_page_licenses():
     order = ["ch01", "ch03-intro", "ch03-body", "ch07", "ch08"]
     owned = licenses.page_licenses(entries, order, "CC-BY-SA-4.0")
     placed = licenses.statement_pages(entries, order)
+    placed_each = licenses.statement_pages(entries, order, each=True)
     conversion = oerconfig.load_schema(os.path.join(ROOT, "bin", "schema-conversion.yaml"))
     project_schema = oerconfig.load_schema(os.path.join(ROOT, "lib", "schema-project.yaml"))
     import projectpaths
@@ -2944,6 +2945,13 @@ def check_page_licenses():
          == {"ch03-body": ["Principles of Economics 3e"], "ch03-intro": ["Other"],
              "ch07": ["Used with permission."], "ch08": ["Used with permission."]}
          or fail(repr(placed))),
+        ("in a part of decks, on each deck an entry names, each_page or not",
+         lambda: {stem: [e.get("title") or e.get("statement") for e in chosen]
+                  for stem, chosen in placed_each.items()}
+         == {"ch03-intro": ["Principles of Economics 3e", "Other"],
+             "ch03-body": ["Principles of Economics 3e"],
+             "ch07": ["Used with permission."], "ch08": ["Used with permission."]}
+         or fail(repr(placed_each))),
         ("an entry naming no page found by its place, and the rights except where otherwise "
          "noted only where a license differs from the part's",
          lambda: licenses.unmatched(entries + [{"pages": ["nothing*"]}], order) == [4]
@@ -3661,7 +3669,7 @@ def check_people():
     import people
     ids = [people.orcid(v) for v in ("0000-0002-1825-0097", "https://orcid.org/0000-0002-1694-233x",
                                      "0000000218250097")]
-    rors = [people.ror(v) for v in ("05dxps055", "https://ror.org/02MHBDP94")]
+    rors = [people.ror(v) for v in ("00y93ak93", "https://ror.org/02MHBDP94")]
     refused = []
     for check, value in ((people.orcid, "0000-0002-1825-0098"), (people.orcid, "1234"),
                          (people.ror, "01k4yrm30"), (people.ror, "11k4yrm29"),
@@ -3687,7 +3695,7 @@ def check_people():
             return str(error)
     plain = resolved("  authors: [A. Writer]\n  publisher: OERforge\n")
     full = resolved("  authors:\n    - name: Robert Szarka\n      orcid: 0000-0002-1825-0097\n"
-                    "      affiliation: {name: Shepherd University, ror: 05dxps055}\n"
+                    "      affiliation: {name: Shepherd University, ror: 00y93ak93}\n"
                     "  contributors:\n    - {name: Ill Ustrator, role: Illustrator}\n")
     wrong = resolved("  authors:\n    - A. Writer\n    - {given: Robert, orcid: 1234}\n"
                      "  editors:\n    - {name: E. Ditor, email: e@example.org}\n"
@@ -3708,7 +3716,7 @@ def check_people():
                          "https://orcid.org/0000-0002-1694-233X",
                          "https://orcid.org/0000-0002-1825-0097"] or fail(repr(ids))),
         ("a ROR ID bare or as its address is its address, in lowercase",
-         lambda: rors == ["https://ror.org/05dxps055", "https://ror.org/02mhbdp94"]
+         lambda: rors == ["https://ror.org/00y93ak93", "https://ror.org/02mhbdp94"]
          or fail(repr(rors))),
         ("a wrong check digit, a short iD, a wrong checksum, a ROR ID not opening with 0, "
          "and one with an O are refused, the first and third saying it's the check",
@@ -3724,7 +3732,7 @@ def check_people():
          lambda: not isinstance(full, str) and full.project["authors"] == [{
              "name": "Robert Szarka", "orcid": "https://orcid.org/0000-0002-1825-0097",
              "affiliation": {"name": "Shepherd University",
-                             "ror": "https://ror.org/05dxps055"}}]
+                             "ror": "https://ror.org/00y93ak93"}}]
          and full.project["contributors"] == [{"name": "Ill Ustrator", "role": "Illustrator"}]
          or fail(repr(full))),
         ("each mistake named by its place: no name, a bad iD, a key not taken, a "
@@ -6308,12 +6316,28 @@ def check_fetch_settings():
                                "https://xn--bcher-kva.invalid/r.git",
                                "https://who:pw@example.org/r.git")]
     import fetchnet
+    said_cut = fetchnet._git_said([
+        "error: RPC failed; curl 56 Recv failure: Connection reset by peer",
+        "error: 5729 bytes of body are still expected",
+        "fetch-pack: unexpected disconnect while reading sideband packet",
+        "fatal: early EOF", "fatal: fetch-pack: invalid index-pack output"])
+    said_remote = fetchnet._git_said(["remote: error: \x1b[31mlook here", "fatal: x"])
+    said_one = fetchnet._git_said(["fatal: repository not found"])
     try:
         fetchnet.git_get("https://bücher.invalid/r.git", commit, "", store, None, 1)
         git_refused = ""
     except fetchnet.Refused as error:
         git_refused = str(error)
     return [
+        ("a failed git's message: its first error of its own, which names a connection "
+         "reset, and its last line; a server's remote: line not taken as the cause, and "
+         "its control characters made printable",
+         lambda: said_cut == " (error: RPC failed; curl 56 Recv failure: Connection reset "
+         "by peer; fatal: fetch-pack: invalid index-pack output)"
+         and said_remote == " (fatal: x)" and said_one == " (fatal: repository not found)"
+         and fetchnet._git_said([]) == ""
+         and "\x1b" not in fetchnet._git_said(["error: a\x1bb", "fatal: y"])
+         or fail(repr((said_cut, said_remote, said_one)))),
         ("a part's from address held to a manifest's rule: a host outside ASCII refused, "
          "named in its xn-- form taken; git refusing one before it's looked up",
          lambda: all("printable ASCII" in " ".join(p) and "xn--" in " ".join(p)
@@ -7277,7 +7301,7 @@ def check_colophon():
         "contributors": [{"name": "Ed Fox", "role": "ill"}, {"name": "Fay Gu",
                                                              "role": "illustrator"},
                          {"name": "Gil Ho", "role": "author of introduction, etc."}],
-        "publisher": {"name": "OpenStax", "ror": "05dxps055"},
+        "publisher": {"name": "Rice University", "ror": "008zs3103"},
         "place": {"city": "Houston", "country": "USA"},
         "series": {"name": "Econ", "position": "3"},
         "copyright": {"holder": "Rice University", "year": "2024"},
@@ -7302,7 +7326,7 @@ def check_colophon():
         "By [Ann Lee](https://orcid.org/0000-0002-1825-0097), Bo Chen, and Cy Dee.",
         "Adapted by Rob Szarka.", "Edited by Ed Itor.",
         "Illustrators: Ed Fox and Fay Gu.", "Author of introduction, etc.: Gil Ho.",
-        "Published by [OpenStax](https://ror.org/05dxps055), Houston, USA.",
+        "Published by [Rice University](https://ror.org/008zs3103), Houston, USA.",
         "Part of the series *Econ*, number 3.",
         "Copyright 2024 Rice University. Except where otherwise noted, licensed under "
         "[Creative Commons Attribution 4.0 International]"
@@ -7527,7 +7551,7 @@ def check_rights():
         {"copyright": {"holder": ["Shepherd University"], "year": "2024"},
          "authors": ["A"], "publisher": "P"},
         {"copyright": "© 2024 Robert Szarka", "authors": ["A", "B"], "publisher": "P"},
-        {"publisher": {"name": "OpenStax", "ror": "https://ror.org/05dxps055"}},
+        {"publisher": {"name": "Rice University", "ror": "https://ror.org/008zs3103"}},
         {"author": ["Entry Author"]}, {})]
     same = [lineage.same_holder(a, b) for a, b in (
         ({"name": "Ann Lee", "orcid": orcid}, {"name": "A. Lee", "orcid": orcid}),
@@ -7562,7 +7586,7 @@ def check_rights():
          lambda: keyed[0] == keyed[1] != keyed[2] and keyed[3] == keyed[4] or fail(repr(keyed))),
         ("who holds the rights: the copyright's holders, else the authors (a copyright line "
          "names no one), else the publisher, a licenses: entry's author",
-         lambda: holders == [["Shepherd University"], ["A", "B"], ["OpenStax"],
+         lambda: holders == [["Shepherd University"], ["A", "B"], ["Rice University"],
                              ["Entry Author"], []] or fail(repr(holders))),
         ("one holder: by ORCID iD where both give one, whatever the names, and two ORCID iDs "
          "two people; else by name",
