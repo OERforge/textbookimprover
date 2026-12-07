@@ -14794,6 +14794,111 @@ def check_pages_in_time():
     ]
 
 
+def check_mathjax_tex_in_time():
+    """What a MathJax page's formulas say read in about their length
+    (lib/mathjaxtex.py, which every MathJax site's pages now go through,
+    and the readers it calls): a display formula of thousands of \\label{
+    never closed (113 s for 20,000 before) or nested (8,000, 21 s), in
+    latexsource.row_commands; thousands of \\ce{ never closed (40 s) and
+    brackets nested hundreds deep in one, past Python's recursion limit,
+    in mhchem.rewrite; thousands of \\text{ never closed in a formula with
+    a % (90 s); and thousands of numbered formulas in one paragraph, put
+    in place one by one (84 s with lxml), as were LibreTexts' \\PageIndex
+    formulas made text (10,000, 5.5 s). Each timed alone, and what it
+    gives checked."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import htmlparse as hp
+    import latexsource
+    import mathjaxtex
+    import mhchem
+    n = 20000
+
+    def labels():
+        unclosed = "x " + "\\label{" * n + "\\label{a}"
+        nested = "x " + "\\label{" * 8000 + "a" + "}" * 8000
+        first = timed(lambda: latexsource.row_commands(unclosed, 0, len(unclosed)), 5)
+        second = timed(lambda: latexsource.row_commands(nested, 0, len(nested)), 3)
+        return first is not None and second is not None \
+            and [c[1] for c in first] == ["a"] \
+            and len(second) == 1 and second[0][1].startswith("\\label{\\label{")
+
+    def chemistry():
+        unclosed = timed(lambda: mhchem.rewrite("\\ce{" * n + "\\ce{H2O}"), 5)
+        deep = "\\ce{" + "[" * 2000 + "H" + "]" * 2000 + "}"
+        nested = timed(lambda: mhchem.rewrite(deep), 5)
+        return unclosed is not None and nested is not None \
+            and unclosed[0].endswith("{\\mathrm{H}_{2}\\mathrm{O}}") \
+            and nested == (deep, ["[" * 2000 + "H" + "]" * 2000])
+
+    def text():
+        out = timed(lambda: mathjaxtex.text_percent("% " + "\\text{" * n + "\\text{a % b}"), 5)
+        return out is not None and out.endswith("\\text{a \\% b}")
+
+    def siblings():
+        # With lxml, where listing an element's siblings costs the most,
+        # the module's own choice of parser put back after; html5lib's
+        # serializer takes the square of such a page's siblings itself,
+        # so the result is read from the tree.
+        kept, saved = (hp.BACKEND, hp._WARNED), sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            if importlib.util.find_spec("lxml"):
+                hp.require("lxml")
+            root = hp.parse("<html><body><main><p>" + '<script type="math/tex; mode=display">'
+                            'x \\label{k}</script>t' * n + "</p><p>\\eqref{k}</p></main>"
+                            "</body></html>")
+        finally:
+            sys.stderr = saved
+            hp.BACKEND, hp._WARNED = kept
+        content = hp.select(root, "main")[0]
+        tally = mathjaxtex.Tally([])
+        labels = timed(lambda: mathjaxtex.number("p.html", content, tally, "all"), 5)
+        if labels is None:
+            return False
+        mathjaxtex.references("p.html", content, labels, tally)
+        spans = [e for e in content.iter() if hp.local(e.tag) == "span"
+                 and e.get("class") == "equation"]
+        links = [e for e in content.iter() if hp.local(e.tag) == "a"]
+        return (tally.counts == {"numbered-formulas": n, "references": 1}
+                and len(spans) == n and all(e.tail == "t" for e in spans)
+                and hp.text_of(spans[-1]).endswith("(%d)" % n)
+                and [(a.get("href"), a.text) for a in links] == [("#eq-k", "(%d)" % n)])
+
+    def page_index():
+        # A LibreTexts page's \\PageIndex formulas made text one by one, each
+        # listing its siblings again: 10,000 took 5.5 s with lxml.
+        kept, saved = (hp.BACKEND, hp._WARNED), sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            if importlib.util.find_spec("lxml"):
+                hp.require("lxml")
+            root = hp.parse("<html><body><main><p>a" + '<script type="math/tex">'
+                            "\\PageIndex{2}</script>t" * n + "</p></main></body></html>")
+        finally:
+            sys.stderr = saved
+            hp.BACKEND, hp._WARNED = kept
+        import libretexts
+        content = hp.select(root, "main")[0]
+        book = libretexts.Book.__new__(libretexts.Book)
+        book.counts = {}
+        if timed(lambda: book.page_index(content, "1.") or True, 5) is None:
+            return False
+        p = content[0]
+        return book.counts == {"page-index": n} and len(p) == 0 and p.text == "a" + "1.2t" * n
+
+    return [
+        ("a formula's twenty thousand \\label{ never closed, and eight thousand nested, read "
+         "in time, one inside another's argument part of it", labels),
+        ("twenty thousand \\ce{ never closed read in time, and one nested two thousand deep "
+         "left as it was", chemistry),
+        ("twenty thousand \\text{ never closed in a formula with a % read in time", text),
+        ("twenty thousand numbered formulas in one paragraph put in place in time, each "
+         "one's text after it kept", siblings),
+        ("twenty thousand LibreTexts \\PageIndex formulas in one paragraph made text in time",
+         page_index),
+    ]
+
+
 def check_filters_in_time():
     """No filter trims a stranger's text with a pattern that tries the rest
     at each character it takes ('^%s*(.-)%s*$', gsub('%s+$', ''), and their
@@ -24746,6 +24851,8 @@ GROUPS = [
      "ping found and held or taken off", check_frame_grants),
     ("a stranger's page read in time where the import drops, replaces, and finds elements",
      check_pages_in_time),
+    ("a MathJax page's labels, \\ce, \\text, and numbered formulas read in time",
+     check_mathjax_tex_in_time),
     ("a stranger's text trimmed and a width read by the filters in time",
      check_filters_in_time),
     ("a stranger's LaTeX read in time by two patterns that matched in many ways",

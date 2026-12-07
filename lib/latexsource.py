@@ -9227,22 +9227,55 @@ def display_rows(tex, at=0):
     return None
 
 
+def _row_closes(tex, start, end):
+    """{i: j} for each { at i in tex[start:end] whose group closes before
+    end, j just past its }, as matching_brace(tex, i) gives it where that's
+    at most end: a character a backslash escapes passed over with it. Read
+    from start, the same characters are passed over as from any { after a
+    command's name and the spaces after it, since neither ends in a
+    backslash."""
+    closes, opened, i = {}, [], start
+    while i < end:
+        c = tex[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "{":
+            opened.append(i)
+        elif c == "}" and opened:
+            closes[opened.pop()] = i + 1
+        i += 1
+    return closes
+
+
 def row_commands(tex, start, end):
     """What tex[start:end], a row of a display formula, says of its number:
     [(command, argument, start, end)] for \\nonumber, \\notag, \\tag,
-    \\tag*, and \\label, outside comments, an argument's span its braces'."""
-    found, spans = [], skip_spans(tex[start:end])
+    \\tag*, and \\label, outside comments, an argument's span its braces'.
+    The row's groups are matched in one pass and its spans bisected, so a
+    stranger's row of thousands of \\label{ never closed, or of thousands
+    of \\verb, costs no more than its length."""
+    found, spans, closes, past = [], Spans(skip_spans(tex[start:end])), None, start
     for m in ROW_COMMAND.finditer(tex, start, end):
-        if in_spans(m.start() - start, spans) or escaped(tex, m.start()):
+        # One inside another's argument is part of it, as \\label{\\label{a}}
+        # is a label named \\label{a}; read apart, thousands nested would
+        # each hold the rest of the row.
+        if m.start() < past or in_spans(m.start() - start, spans) \
+                or escaped(tex, m.start()):
             continue
         name, argument, stop = m.group(1), None, m.end()
         if name not in ("nonumber", "notag"):
             at = argument_space(tex, m.end())
-            close = matching_brace(tex, at) if tex.startswith("{", at) else -1
+            if closes is None:
+                closes = _row_closes(tex, start, end)
+            # A group closing past the row's end is no argument, as one
+            # never closing isn't.
+            close = closes.get(at, -1) if tex.startswith("{", at) else -1
             if close < 0 or close > end:
                 continue
             argument, stop = tex[at + 1:close - 1], close
         found.append((name, argument, m.start(), stop))
+        past = stop
     return found
 
 

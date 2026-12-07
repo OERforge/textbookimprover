@@ -59,6 +59,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 | `lib/docxremediate.py`, `lib/mdremediate.py`, `lib/htmlremediate.py` | A `source` target: the sidecars' decisions written into the author's own Word, Markdown, or HTML file, the rest of it as the author wrote it. |
 | `lib/pdfretag.py`, `lib/pdfparagraphs.py`, `lib/pdfheadings.py` | Repairs to the tagged PDF after LaTeX: a longtable's caption made its Caption and the empty repeated head taken out, empty paragraph elements removed, and each heading's marked content given as plain MCIDs. |
 | `lib/mathjax.py` | Formulas a saved page holds only as MathJax drew them, made math again. |
+| `lib/mathjaxtex.py` | What a page's MathJax reads in a formula and texmath doesn't, done as MathJax does it with the page's own setup: display formulas numbered and labeled, `\ref` and `\eqref` in the text made links, mhchem's `\ce` written as plain TeX (`lib/mhchem.py`), a `%` in `\text` escaped. |
 | `lib/cartridgesource.py` | A Common Cartridge read as a book's source: its outline, its pages, and the files they use. |
 | `lib/notes.py` | Footnote numbering and placement across pages, after rendering, for HTML and EPUB alike. |
 | `lib/headercells.py` | An empty header cell, which Pandoc's HTML writer makes a `<th>` whatever it holds, written as a `<td>` on a page, in an EPUB's chapters, and in a presentation, marked on a page and in an EPUB for `page.css` to draw as a header cell, and in an HTML source's copy where a declared header row or column holds one. |

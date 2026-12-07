@@ -61,6 +61,7 @@ APART = {"+": "+", "v": r"\downarrow", "^": r"\uparrow",
 BONDS = {"-": "{-}", "\u2013": "{-}", "=": "{=}", "#": r"{\equiv}"}
 NUMBER = re.compile(r"(\d+)/(\d+)|\d+(?:\.\d+)?|\.\d+")
 CE = re.compile(r"\\ce(?![A-Za-z])\s*\{")
+MAX_DEPTH = 16
 
 
 class Unread(ValueError):
@@ -195,7 +196,13 @@ def _expression(text):
 def ce_tex(argument):
     """The TeX \\ce{argument} stands for, or None when something in it
     isn't read here. A formula is one group, as mhchem makes it; an arrow
-    stands alone, so it still spaces as a relation."""
+    stands alone, so it still spaces as a relation. Brackets nested deeper
+    than MAX_DEPTH aren't read: a formula nests a few, and each level is
+    read again inside the one around it, so a stranger's thousands would
+    cost the square of their number and more than Python's recursion
+    allows."""
+    if _depth(argument) > MAX_DEPTH:
+        return None
     try:
         tex = _expression(argument)
     except Unread:
@@ -206,15 +213,43 @@ def ce_tex(argument):
         else "{" + tex + "}"
 
 
+def _depth(text):
+    """How deep the text's brackets of any kind nest."""
+    depth = deepest = 0
+    for ch in text:
+        if ch in "([{":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif ch in ")]}":
+            depth -= 1
+    return deepest
+
+
+def _closes(text):
+    """{i: j} for each { at i that closes, j just past its }, as
+    _close(text, i, "{", "}") gives it, for the whole text in one pass."""
+    closes, opened = {}, []
+    for i, ch in enumerate(text):
+        if ch == "{":
+            opened.append(i)
+        elif ch == "}" and opened:
+            closes[opened.pop()] = i + 1
+    return closes
+
+
 def rewrite(tex):
-    """(TeX with each \\ce rewritten, [arguments left as they were])."""
-    out, unread, at = [], [], 0
+    """(TeX with each \\ce rewritten, [arguments left as they were]).
+    Each \\ce's argument is found in one pass over the whole text, so a
+    stranger's thousands of \\ce{ never closed cost no more than their
+    length."""
+    out, unread, at, closes = [], [], 0, None
     for m in CE.finditer(tex):
         if m.start() < at:
             continue
-        try:
-            end = _close(tex, m.end() - 1, "{", "}")
-        except Unread:
+        if closes is None:
+            closes = _closes(tex)
+        end = closes.get(m.end() - 1)
+        if end is None:
             continue
         argument = tex[m.end():end - 1]
         new = ce_tex(argument)

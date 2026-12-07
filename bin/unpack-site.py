@@ -52,6 +52,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import htmlparse as hp
+    import mathjaxtex
     import pagestyles
     import sitesource
     from unpacking import (Placed, add_part_option, contents_tree, project_yaml,
@@ -263,6 +264,7 @@ def main():
 
     os.makedirs(out, exist_ok=True)
     used, missing, markup, transformed, formulas = set(), [], {}, {}, 0
+    tally = mathjaxtex.Tally(notes)
     lines, capped = {}, []
     for url, page in site.pages.items():
         root = page.root
@@ -306,6 +308,11 @@ def main():
                     transformed[kind] = transformed.get(kind, 0) + count
             if book:
                 book.transform(page, content)
+            elif sitesource.USES_MATHJAX.search(page.text):
+                # What MathJax reads in a formula and the import doesn't
+                # (\label, \ce), as the page's MathJax reads it.
+                mathjaxtex.read_page(page.name + ".html", content, tally,
+                                     mathjaxtex.tags_of(page.text))
             # <a name="x"> with no href: an anchor Pandoc's reader drops.
             # Ids and fragments take one form (see fragment_id).
             for element in content.iter():
@@ -340,6 +347,7 @@ def main():
         notes.append(("site", "mathjax-tex",
                       f"{formulas} formula(s) written as TeX the run reads "
                       "as math; a browser's save has only the rendering"))
+    notes += tally.summary()
     for kind, count in sorted(transformed.items()):
         if count:
             notes.append(("site", "table-" + kind,

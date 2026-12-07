@@ -62,6 +62,10 @@ default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src
 
 **MathJax's FindTeX reads a formula across `<br>`, `<wbr>`, and comments.** A formula split by one of them in a page's HTML is still one formula to MathJax. `sitesource.py`'s `_join_breaks` joins it as MathJax does (2026-10-17, with the LibreTexts profile).
 
+**MathJax numbers display formulas by its `tags` setting, and a `\label` on a formula with no number names nothing.** Read in MathJax 4.1.3's `Tags.ts` and run with each setting on the same formulas (2026-12-07): `none`, the default, numbers only a formula with a `\tag`; `ams` numbers each row of `equation`, `align`, `gather`, `multline`, and their kin, unless starred or `\nonumber`, and not a bare formula or one holding only `aligned`; `all` numbers each other display formula as a whole too, one holding such an environment by its rows alone (`AllTags.finalize`). A label is recorded only when its formula's tag is made, so `\ref` to one on an unnumbered formula shows "???", and with `none` two labels in one `align` are an error ("Multiple \label"). `\label{\label{a}}` is one label, named `\label{a}`. MathJax 2 sets the same with `TeX: {equationNumbers: {autoNumber: ...}}` (`none`, `AMS`, `all`); not run. `lib/mathjaxtex.py` reads either from the page's HTML, not from a file the page loads.
+
+**MathJax drops a `%` and what follows it inside `\text{...}` from what it shows, but not from what it reads.** In 4.1.3, `\text{yield (%)}` shows "yield (", and `\text{a % b} \nonumber` shows "a " and is unnumbered: the argument is found with its braces counted first, so the `%` hides neither its closing brace nor what follows, and then the text drops the rest of the argument from the `%`. LaTeX and texmath read the `%` as a comment to the line's end. `mathjaxtex.text_percent` escapes it, so the `%` the author wrote shows (2026-12-07).
+
 **Chromium draws `\bar` and `\overline` alike on a page.** On a page the HTML target wrote, a screenshot showed the two drawn alike (2026-10-10), where LaTeX draws `\overline` as a longer, higher rule over the whole base, a subscript included.
 
 ## reveal.js

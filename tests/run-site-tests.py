@@ -1428,6 +1428,111 @@ def case_mhchem(work):
     ]
 
 
+def case_mathjax_site(work):
+    """A site, not LibreTexts, whose formulas MathJax numbers, labels,
+    and reads mhchem in: three pages, one for each way its setup may
+    number them (or not say). The numbers are MathJax 4.1.3's own for
+    the same formulas with each setting."""
+    import html as html_module
+    import importpages
+    os.makedirs(work)
+    formulas = ("<p>\\[a \\label{a}\\]</p>"
+                "<p>\\[b \\tag{T} \\label{b}\\]</p>"
+                "<p>\\[\\begin{equation} c \\label{c} \\end{equation}\\]</p>"
+                "<p>\\[\\begin{align} e &amp;= 1 \\label{e} \\\\ f &amp;= 2 \\nonumber \\\\ "
+                "g &amp;= 3 \\label{g} \\end{align}\\]</p>"
+                "<p>\\[\\begin{aligned} l &amp;= 1 \\\\ m &amp;= 2 \\end{aligned} \\label{l}\\]</p>"
+                "<p>\\[\\begin{gather} j \\\\ k \\end{gather}\\]</p>"
+                "<p>\\[p\\]</p>"
+                "<p>Refs: \\ref{a} \\ref{b} \\eqref{c} \\ref{e} \\ref{g} \\ref{l} \\eqref{zz}</p>"
+                "<p>\\[\\ce{2H2 + O2 -> 2H2O} \\label{water}\\] and \\(\\ce{Fe^{3+}}\\) "
+                "and \\(\\ce{A ->[x] B}\\) and \\(\\text{yield (%)}\\)</p>")
+    setups = {
+        "ams": "<script>MathJax = {tex: {tags: 'ams'}};</script>",
+        "all": '<script type="text/x-mathjax-config">MathJax.Hub.Config({TeX: '
+               '{equationNumbers: {autoNumber: "all"}}});</script>',
+        "unsaid": "",
+    }
+    records = [warc_record(
+        f"{SITE}math/{name}.html", "200 OK\r\nContent-Type: text/html",
+        (f"<html><head><title>{name}</title>{setup}<script src="
+         f"'https://cdn.jsdelivr.net/npm/mathjax@4/tex-chtml.js'></script></head>"
+         f"<body><main><h1>{name}</h1>{formulas}</main></body></html>").encode())
+        for name, setup in setups.items()]
+    warc = os.path.join(work, "math.warc.gz")
+    with open(warc, "wb") as fh:
+        fh.write(b"".join(records))
+    out = os.path.join(work, "book")
+    result = unpack([warc], out)
+    pages = {name: read(out, name + ".html") if os.path.exists(place(out, name + ".html"))
+             else "" for name in setups}
+    notes = report(out) if result.returncode == 0 else []
+
+    def numbers(page):
+        """Each display formula's number, in order: what its equation
+        span shows, "-" where it has none."""
+        found = []
+        for p in re.findall(r"<p>(.*?)</p>", page, re.S):
+            if "<math" in p or "mode=display" in p:
+                n = re.search(r'<span class="equation-number">(.*?)</span>', p)
+                found.append(n.group(1).replace("<br>", "|") if n else "-")
+        return found
+
+    def refs(page):
+        line = re.search(r"<p>Refs: (.*?)</p>", page, re.S)
+        return re.sub(r'<a href="#[^"]*">([^<]*)</a>', r"[\1]", line.group(1)) if line else ""
+
+    def noted(check, page, text=""):
+        return any(n["Check"] == check and n["Where"] == page + ".html" and text in n["Detail"]
+                   for n in notes)
+
+    def problems():
+        """What the import's check says of each formula on the pages."""
+        found = []
+        for page in pages.values():
+            for pair in re.findall(r'<annotation encoding="application/x-tex">(.*?)</annotation>'
+                                   r'|<script type="math/tex[^"]*">(.*?)</script>', page, re.S):
+                tex = html_module.unescape(pair[0] or pair[1])
+                if importpages.formula_problem(tex):
+                    found.append(tex)
+        return found
+    return [
+        ("the run completes", lambda: result.returncode == 0),
+        ("with tags: 'ams', MathJax 3's and 4's setup, an equation and an align's rows "
+         "are numbered, not a bare formula or one with an aligned; \\tag is its number",
+         lambda: numbers(pages["ams"]) == ["-", "(T)", "(1)", "(2)||(3)", "-", "(4)|(5)", "-",
+                                             "-"]),
+        ("so \\ref and \\eqref are its links, one to a label with no number left and "
+         "reported, as MathJax shows ???",
+         lambda: refs(pages["ams"]) == "\\ref{a} [T] [(1)] [2] [3] \\ref{l} \\eqref{zz}"
+         and noted("mathjax-reference", "ams", "\\ref{a}")),
+        ("with MathJax 2's autoNumber: \"all\", every display formula is numbered",
+         lambda: numbers(pages["all"]) == ["(1)", "(T)", "(2)", "(3)||(4)", "(5)", "(6)|(7)",
+                                           "(8)", "(9)"]
+         and refs(pages["all"]) == "[1] [T] [(2)] [3] [4] [5] \\eqref{zz}"),
+        ("with no setting, as MathJax's default, only \\tag numbers, and the page is "
+         "reported; a labeled formula keeps its label's anchor, an unlabeled one is as "
+         "it was", lambda: numbers(pages["unsaid"])[:3] == ["-", "(T)", "-"]
+         and '<span id="eq-c"></span>' in pages["unsaid"]
+         and "\\begin{equation*}" in pages["unsaid"]
+         and "\\begin{gather} j" in pages["unsaid"]
+         and noted("mathjax-numbering", "unsaid")),
+        ("a label is an anchor, and a numbered formula is set as a LaTeX book's is",
+         lambda: '<span id="eq-c"></span>' in pages["ams"] and "\\label" not in pages["ams"]
+         and "\\begin{equation*} c   \\tag{1}\\end{equation*}" in pages["ams"]),
+        ("\\ce is plain TeX, and one mhchem.py doesn't read is left and reported",
+         lambda: "{\\mathrm{Fe}^{3+}}" in pages["ams"] and "\\longrightarrow" in pages["ams"]
+         and noted("mhchem-unread", "ams", "A ->[x] B")),
+        ("a % in \\text{} is escaped", lambda: "yield (\\%)" in pages["ams"]),
+        ("every formula but the \\ce mhchem.py doesn't read passes the import's check",
+         lambda: problems() == ["\\ce{A ->[x] B}"] * 3),
+        ("the report counts what was done",
+         lambda: any(n["Check"] == "mathjax-numbered-formulas" for n in notes)
+         and any(n["Check"] == "mathjax-references" for n in notes)
+         and any(n["Check"] == "mathjax-mhchem" for n in notes)),
+    ]
+
+
 CASES = [
     ("a browser's saves", case_browser_save),
     ("an MHTML set", case_mhtml),
@@ -1442,6 +1547,7 @@ CASES = [
     ("what a page's own stylesheet sets on a line of its own", case_stylesheet_lines),
     ("LibreTexts", case_libretexts),
     ("mhchem", case_mhchem),
+    ("a MathJax site's numbers, labels, and mhchem", case_mathjax_site),
 ]
 
 

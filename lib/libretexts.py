@@ -32,15 +32,15 @@ So read() does each from what the archive holds, as the scripts do it
     the archive holds it, and left out when it doesn't;
   - the home page is left out too: its listing is the contents, and its
     text is the book's description;
-  - each page's formulas are numbered and its references resolved as
-    MathJax does it, \\PageIndex expanded (in text, formulas, alt
-    text), and \\ce rewritten (mhchem.py). A display formula with a
-    number or a label is written as a LaTeX book's is read (an
-    equation span: the labels' anchors, the formula with its number as
-    a \\tag, the number), so every target sets the numbers where a LaTeX
-    book's go; the formula is a <math> carrying its TeX as an
-    annotation, which Pandoc's reader takes as the formula (3.4 and
-    later), where a <script> would close the span around it.
+  - \\PageIndex is expanded (in text, formulas, alt text); each page's
+    formulas are numbered and its references resolved as MathJax does
+    it, and \\ce rewritten (mhchem.py), by mathjaxtex.py, which does the
+    same on any site's MathJax pages with their own setting: here the
+    pages' tags: "all", with the page's number before each count. A
+    display formula with a number or a label is written as a LaTeX
+    book's is read (an equation span: the labels' anchors, the formula
+    with its number as a \\tag, the number), so every target sets the
+    numbers where a LaTeX book's go.
 
 Verified on Instrumental Analysis (chem.libretexts.org, archived with
 ArchiveWeb.page in October 2026): the numbers and references match
@@ -69,8 +69,7 @@ import re
 from urllib.parse import unquote, urljoin, urlsplit
 
 import htmlparse as hp
-import latexsource
-import mhchem
+import mathjaxtex
 import sitesource
 
 MATTER = {"Front Matter": "front", "Back Matter": "back"}
@@ -79,23 +78,12 @@ MATTER = {"Front Matter": "front", "Back Matter": "back"}
 # where a section was transcluded from.
 NOISE = ("data-th", "mt-section-origin", "data-page-id",
          "data-user-can-edit", "data-title-editor-available")
-REF = re.compile(r"\\(eq)?ref\s*\{([^{}]*)\}")
 PAGE_INDEX = re.compile(r"\\PageIndex\s*\{([^{}]*)\}")
 ONLY_PAGE_INDEX = re.compile(r"\s*\\PageIndex\s*\{([^{}]*)\}\s*")
 DELIMITED_PAGE_INDEX = re.compile(r"\\\(\s*\\PageIndex\s*\{([^{}]*)\}\s*\\\)")
-STRIP = re.compile(r"\\(?:nonumber|notag)(?![A-Za-z@])")
-# MathJax's environments that take tags: one numbered among them suppresses
-# the display formula's own number (AllTags.finalize), and each numbers its
-# rows, or not when it's starred, as LaTeX does.
-TAGGABLE = re.compile(r"\\begin\s*\{(equation|align|gather|multline|alignat|"
-                      r"flalign|eqnarray|xalignat|xxalignat)\*?\}")
-COUNTS = {
-    "numbered-formulas": "display formula(s) numbered or labeled as MathJax "
-                         "does it, set as a LaTeX book's numbered formula is",
-    "references": "\\ref or \\eqref in the text made a link to its formula",
+COUNTS = dict(mathjaxtex.COUNTS, **{
     "page-index": "\\PageIndex expanded to the page's number",
     "page-index-attribute": "alt or title text with \\PageIndex expanded",
-    "mhchem": "\\ce written as plain TeX (mhchem.py)",
     "index-terms": "Index entries made from the site's tag directory",
     "boxes": "example, exercise, note, and other box(es) given class box, "
              "which an HTML target and an EPUB draw",
@@ -103,7 +91,7 @@ COUNTS = {
                    "takes and texmath and LaTeX don't, set in a gathered environment",
     "editor-marks": "mark(s) the site's editor draws between paragraphs, saved into "
                     "a page, taken out",
-}
+})
 
 
 def _classes(element):
@@ -159,7 +147,11 @@ def numbering(text):
 class Book:
     """What read() found: the book's title, authors, description, and
     identifier; its contents; the pages left out of it, with why; and the
-    numbering of each page's formulas, done in transform()."""
+    numbering of each page's formulas, done in transform(). It's the
+    tally mathjaxtex counts in and notes to, its notes' kinds named
+    libretexts-."""
+
+    prefix = "libretexts"
 
     def __init__(self, site, root, notes):
         self.site, self.root, self.notes = site, root, notes
@@ -516,15 +508,17 @@ class Book:
         self.page_index(content, front)
         for element in content.iter():
             if hp.local(element.tag) == "script" and "%" in (element.text or ""):
-                element.text = text_percent(element.text)
+                element.text = mathjaxtex.text_percent(element.text)
             if hp.local(element.tag) == "script" and "\\\\" in (element.text or ""):
                 new = bare_breaks(element.text)
                 if new != element.text:
                     element.text = new
                     self.count("line-breaks")
-        self.chemistry(page, content)
-        labels = self.number(page, content, front, offset)
-        self.references(page, content, labels)
+        # The pages' setup numbers every display formula (tags: "all").
+        name = page.name + ".html"
+        mathjaxtex.chemistry(name, content, self)
+        labels = mathjaxtex.number(name, content, self, "all", front, offset)
+        mathjaxtex.references(name, content, labels, self)
 
     def editor_marks(self, content, parent_of):
         """CKEditor's magic line, the red mark its editor draws between two
@@ -576,7 +570,7 @@ class Book:
         MathJax never looks, the delimited form is expanded too."""
         def value(arg):
             return front + "".join(arg.split())
-        parent_of = hp.parents(content)
+        parent_of, gone = hp.parents(content), []
         for element in list(content.iter()):
             if not isinstance(element.tag, str):
                 continue
@@ -590,133 +584,18 @@ class Book:
                 continue
             whole = ONLY_PAGE_INDEX.fullmatch(element.text)
             if whole:
-                _replace_with_text(element, value(whole.group(1)), parent_of)
+                # The number joins the text before it, with the formula's
+                # tail, when the formulas go, all at once.
+                element.tail = value(whole.group(1)) + (element.tail or "")
+                gone.append(element)
                 self.count("page-index")
             else:
                 element.text = PAGE_INDEX.sub(lambda m: value(m.group(1)), element.text)
                 self.count("page-index")
-
-    def chemistry(self, page, content):
-        for element in content.iter():
-            if hp.local(element.tag) == "script" and "\\ce" in (element.text or ""):
-                found = len(mhchem.CE.findall(element.text))
-                element.text, unread = mhchem.rewrite(element.text)
-                self.count("mhchem", found - len(unread))
-                for argument in unread:
-                    self.notes.append((page.name + ".html", "mhchem-unread",
-                                       "\\ce{%s} is left as it was: mhchem.py doesn't "
-                                       "read it" % argument))
-
-    def number(self, page, content, front, offset):
-        """Each display formula numbered as MathJax numbers it with the
-        pages' tags: "all": {label: number}, the number "" for a label
-        on a formula with none."""
-        counter = [0]
-        labels = {}
-
-        def auto():
-            counter[0] += 1
-            n = counter[0] + offset
-            return front + str(n)
-
-        parent_of = hp.parents(content)
-        for script in [e for e in content.iter() if hp.local(e.tag) == "script"
-                       and "mode=display" in (e.get("type") or "")]:
-            tex = script.text or ""
-            edits, keys, shown = [], [], []
-            found = TAGGABLE.search(tex)
-            rows = latexsource.display_rows(tex, found.start()) if found else None
-            if found and rows:
-                name, starred, row_spans, stop = rows
-                if not starred:
-                    # Numbered by \tag from here on, starred, so LaTeX's
-                    # own count never runs.
-                    ends = list(re.finditer(r"\\end\s*\{%s\}" % name, tex[:stop]))
-                    edits.append((found.start(), found.end(), "\\begin{%s*}" % name))
-                    if ends:
-                        edits.append((ends[-1].start(), ends[-1].end(), "\\end{%s*}" % name))
-                for start, end in row_spans:
-                    self.row(tex, start, end, starred, auto, edits, keys, labels, shown)
-            elif found:
-                self.notes.append((page.name + ".html", "libretexts-unnumbered",
-                                   "a formula's %s environment isn't read; it has "
-                                   "no number" % found.group(1)))
-            else:
-                self.row(tex, 0, len(tex), False, auto, edits, keys, labels, shown)
-            for start, stop, new in sorted(edits, reverse=True):
-                tex = tex[:start] + new + tex[stop:]
-            tex = STRIP.sub("", tex)
-            if not keys and not any(s for s in shown):
-                script.text = tex
-                continue
-            self.count("numbered-formulas")
-            _replace(script, _equation(content, tex, keys, shown), parent_of)
-        return labels
-
-    def row(self, tex, start, stop, starred, auto, edits, keys, labels, shown):
-        commands = latexsource.row_commands(tex, start, stop)
-        names = [c[0] for c in commands]
-        tag = next((c for c in commands if c[0].startswith("tag")), None)
-        if tag:
-            number = tag[1]
-            shown.append(number if tag[0] == "tag*" else "(%s)" % number)
-        elif starred or "nonumber" in names or "notag" in names:
-            number = None
-            shown.append(None)
-        else:
-            number = auto()
-            shown.append("(%s)" % number)
-            edits.append((stop, stop, " \\tag{%s}" % number))
-        for command, argument, cstart, cstop in commands:
-            if command == "label":
-                labels[argument] = number or ""
-                keys.append(argument)
-                edits.append((cstart, cstop, ""))
-        return number
-
-    def references(self, page, content, labels):
-        """\\ref{key} and \\eqref{key} written in the text, which MathJax
-        resolves on the page (processRefs), as links to the formula: its
-        number, and for \\eqref the number in parentheses. One to a label
-        the page doesn't number is left as it was, and reported."""
-        def make(m):
-            key = m.group(2)
-            number = labels.get(key)
-            if not number:
-                self.notes.append((page.name + ".html", "libretexts-reference",
-                                   f"{m.group(0)}: no numbered formula on the page "
-                                   "has this label; left as it was"))
-                return None
-            link = content.makeelement("a", {"href": "#" + anchor(key)})
-            link.text = "(%s)" % number if m.group(1) else number
-            self.count("references")
-            return link
-        _replace_in_text(content, REF, make)
+        hp.drop_all(gone, parent_of)
 
 
-TEXT_MODE = re.compile(r"\\(?:text|textrm|textit|textbf|textsf|texttt|textup|"
-                       r"textnormal|mbox)\s*\{")
-
-
-def text_percent(tex):
-    """A % inside \\text{...}, which MathJax takes as itself (the
-    argument is read as text, braces counted, before anything else) and
-    LaTeX and texmath as the start of a comment, escaped: \\%. On
-    Instrumental Analysis, \\text{confidence interval (%)} \\nonumber was
-    numbered for want of it."""
-    out, at = [], 0
-    for m in TEXT_MODE.finditer(tex):
-        if m.start() < at:
-            continue
-        close = latexsource.matching_brace(tex, m.end() - 1)
-        if close < 0:
-            continue
-        inner = re.sub(r"(?<!\\)%", r"\\%", tex[m.end():close - 1])
-        out.append(tex[at:m.end()] + inner + "}")
-        at = close
-    out.append(tex[at:])
-    return "".join(out)
-
+# ---------------------------------------------------------------- formulas
 
 def bare_breaks(tex):
     """The formula with a \\\\ outside any group and environment, which
@@ -740,53 +619,6 @@ def bare_breaks(tex):
         depth += 1 if tex[i] == "{" else -1 if tex[i] == "}" else 0
         i += 1
     return tex
-
-
-def anchor(key):
-    """A label's anchor: MathJax's mjx-eqn:key, as an id that needs no
-    escaping in a link."""
-    return "eq-" + "-".join(key.replace("{}", "").split())
-
-
-def _equation(content, tex, keys, shown):
-    """A numbered display formula as a LaTeX book's is read: a span of
-    class equation holding its labels' anchors, the formula, and its
-    numbers, a row's under the row before's."""
-    span = content.makeelement("span", {"class": "equation"})
-    for key in keys:
-        span.append(content.makeelement("span", {"id": anchor(key)}))
-    math = content.makeelement("math", {"display": "block"})
-    semantics = content.makeelement("semantics", {})
-    annotation = content.makeelement("annotation", {"encoding": "application/x-tex"})
-    annotation.text = tex
-    semantics.append(annotation)
-    math.append(semantics)
-    span.append(math)
-    while shown and shown[-1] is None:
-        shown.pop()
-    if shown:
-        number = content.makeelement("span", {"class": "equation-number"})
-        last = None
-        for index, text in enumerate(shown):
-            if index:
-                last = content.makeelement("br", {})
-                number.append(last)
-            if text:
-                if last is None:
-                    number.text = (number.text or "") + text
-                else:
-                    last.tail = (last.tail or "") + text
-        span.append(number)
-    return span
-
-
-def _replace(element, new, parent_of):
-    parent = parent_of[element]
-    index = list(parent).index(element)
-    new.tail = element.tail
-    parent.remove(element)
-    parent.insert(index, new)
-    parent_of[new] = parent
 
 
 def _unwrap(element, parent_of):
@@ -813,65 +645,6 @@ def _unwrap(element, parent_of):
         parent[index - 1].tail = (parent[index - 1].tail or "") + tail
     else:
         parent.text = (parent.text or "") + tail
-
-
-def _replace_with_text(element, text, parent_of):
-    parent = parent_of[element]
-    index = list(parent).index(element)
-    joined = text + (element.tail or "")
-    parent.remove(element)
-    if index:
-        before = parent[index - 1]
-        before.tail = (before.tail or "") + joined
-    else:
-        parent.text = (parent.text or "") + joined
-
-
-def _replace_in_text(root, pattern, make):
-    """Each match of pattern in the text under root (outside code and
-    scripts) replaced by the element make returns, or left when it
-    returns None."""
-    skip = sitesource.NO_MATH_IN
-
-    def split(text):
-        parts, last = [], 0
-        for m in pattern.finditer(text):
-            new = make(m)
-            if new is None:
-                continue
-            parts.append((text[last:m.start()], new))
-            last = m.end()
-        return parts, text[last:]
-
-    def walk(element):
-        if hp.local(element.tag) in skip:
-            return
-        for child in list(element):
-            walk(child)
-        children = []
-        if element.text:
-            parts, rest = split(element.text)
-            if parts:
-                element.text = parts[0][0]
-                for index, (before, new) in enumerate(parts):
-                    if index:
-                        children[-1].tail = before
-                    children.append(new)
-                children[-1].tail = rest
-        for child in list(element):
-            children.append(child)
-            if child.tail:
-                parts, rest = split(child.tail)
-                if parts:
-                    child.tail = parts[0][0]
-                    for index, (before, new) in enumerate(parts):
-                        if index:
-                            children[-1].tail = before
-                        children.append(new)
-                    children[-1].tail = rest
-        if children:
-            element[:] = children
-    walk(root)
 
 
 # ------------------------------------------------------------------ entry
