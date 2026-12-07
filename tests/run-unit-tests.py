@@ -15548,14 +15548,15 @@ def check_nested_colors_in_time():
     \\textcolor nested three hundred deep around a list in a command's words
     took 65 seconds to copy, and a thousand deep ended in a RecursionError.
     It asks from a stack of its own, each words' answer kept for the rest
-    of the text. Four hundred deep in a \\textbf, and three hundred deep
-    asked of with Python's limit of calls lowered to a hundred and fifty,
-    in a child with a time limit."""
+    of the text. Two hundred deep in a \\textbf (19.8 seconds before),
+    within what inline_passages may cost (PASSAGE_WORK), and three hundred
+    deep asked of with Python's limit of calls lowered to a hundred and
+    fifty, in a child with a time limit."""
     code = textwrap.dedent(r"""
         import sys, time
         sys.path.insert(0, sys.argv[1])
         import latexsource
-        block, n, counts = "\\begin{itemize}\\item b\\end{itemize}", 400, {}
+        block, n, counts = "\\begin{itemize}\\item b\\end{itemize}", 200, {}
         nested = "\\textbf{" + "\\textcolor{red}{" * n + block + "}" * n + "}"
         started = time.process_time()
         said = [latexsource.inline_passages(nested, counts)
@@ -15580,9 +15581,9 @@ def check_nested_colors_in_time():
         said = ""
         print("  not done in 60 s")
     took, _, rest = said.partition(" ")
-    return [("\\textcolor nested four hundred deep around a list in a command's words read in "
+    return [("\\textcolor nested two hundred deep around a list in a command's words read in "
              "time, and three hundred deep without a call for each level",
-             lambda: said != "" and float(took) < 20 and rest == repr([True] * 3))]
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 3))]
 
 
 def check_author_lines_in_time():
@@ -15759,6 +15760,64 @@ def check_passage_breaks_in_time():
              "after a comment each, and a box's 40,000 comments around two lists, read in "
              "time, each written as before",
              lambda: said != "" and float(took) < 15 and rest == repr([True] * 4))]
+
+
+def check_passages_nested_in_time():
+    """latexsource.inline_passages reads each passage's words with those of
+    the passages inside them as they're written again, and writes a
+    paragraph in the words of passages nested in each other again in each
+    of them, so a stranger's passages nested a thousand deep cost the
+    square of the depth: \\textbf around a list took 7.2 seconds,
+    \\emph 6.5, \\textcolor 36, and \\foreignlanguage around a paragraph
+    break 20.5, files of 7 to 26 KB. What it reads and writes again in
+    all is limited now (PASSAGE_WORK), the commands past it left as they
+    are and counted, a book's files sharing what's past their lengths'
+    share. The four in a child with a time limit, each with commands
+    left, and 100 \\foreignlanguage nested around a paragraph break
+    written in full, as before, none left, but after a file that spent
+    what the two share."""
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n, item = 1000, "\\begin{itemize}\\item x\\end{itemize}"
+        fl = "\\foreignlanguage{french}{"
+        texts = ["\\textbf{" * n + "a " + item + " b" + "}" * n,
+                 "\\emph{" * n + "a " + item + " b" + "}" * n,
+                 "\\textcolor{red}{" * n + "a " + item + " b" + "}" * n,
+                 fl * n + "a\n\nb" + "}" * n]
+        started = time.process_time()
+        said = []
+        for text in texts:
+            counts = {}
+            latexsource.inline_passages(text, counts)
+            said.append(0 < counts.get("passages_left", 0) < n)
+        took = time.process_time() - started
+        counts = {}
+        said.append(latexsource.inline_passages(fl * 100 + "a\n\nb" + "}" * 100, counts)
+                    == fl * 100 + "a" + "}" * 100 + "\n\n" + fl * 100 + "b" + "}" * 100
+                    and counts == {"babel_paragraphs": 100})
+        shared, counts = [latexsource.PASSAGE_WORK_MORE], {}
+        latexsource.inline_passages(texts[3], {}, work=shared)
+        latexsource.inline_passages(fl * 100 + "a\n\nb" + "}" * 100, counts, work=shared)
+        said.append(counts.get("passages_left", 0) > 0)
+        print(round(took, 1), said)
+    """)
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    if said and float(took) >= 15:
+        print(f"  took {took} s")
+    return [("\\textbf, \\emph, and \\textcolor nested a thousand deep around a list, and "
+             "\\foreignlanguage around a paragraph break, read in time, those past the work "
+             "left as they are and counted, and a hundred nested written in full, but after "
+             "a file that spent what the two share",
+             lambda: said != "" and float(took) < 15 and rest == repr([True] * 6))]
 
 
 def check_floatrow_in_time():
@@ -23880,6 +23939,8 @@ GROUPS = [
      check_passages_in_time),
     ("a LaTeX passage's paragraph breaks and comments, thousands of them, read in time",
      check_passage_breaks_in_time),
+    ("LaTeX passages nested a thousand deep read in time, those past the work left as they "
+     "are and counted", check_passages_nested_in_time),
     ("a LaTeX \\def\\ at a line's end or a file's end, read as TeX reads it",
      check_local_code_symbols),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",

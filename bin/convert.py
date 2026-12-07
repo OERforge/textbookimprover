@@ -3009,6 +3009,17 @@ def adoc_root_index_text(path):
     return fixed if fixed != text else None
 
 
+def passages_left(count):
+    """What the run says of a LaTeX book's inline commands that
+    latexsource.inline_passages left as they were, past its work."""
+    import latexsource
+    return (f"{count} inline command(s) (\\foreignlanguage, \\enquote, \\textbf, \\mbox, and "
+            "their kin) left as the book wrote them, their words not read for a paragraph "
+            "break or a list: reading and writing again the commands inside them came to "
+            f"more than {latexsource.PASSAGE_WORK} times their file's length, as commands "
+            "nested hundreds deep do. Pandoc stops on one whose words hold either.")
+
+
 LATEX_READ_CHANGES = (
     ("ifthenelse", "\\ifthenelse on a boolean read as a toggle"),
     ("unbraced_input", "\\input without braces braced"),
@@ -3358,6 +3369,9 @@ def read_latex_to_json(base, masters, env, work, titles=None):
                    + ". LaTeX can't build it as it is either, if it's in the preamble "
                    "(\"Loading a class or package in a group\"). Match it in the "
                    "book's file, and run again." if braces else "")
+                + (" " + passages_left(prep["counts"]["passages_left"])
+                   + " It may be where Pandoc stopped." if prep["counts"].get("passages_left")
+                   else "")
                 + " Nothing was converted.")
         # A book's citations Pandoc's citeproc makes: one under biblatex, or
         # with no BibTeX here to make its bibliography as it does.
@@ -3601,6 +3615,8 @@ def read_latex_to_json(base, masters, env, work, titles=None):
         say(f"WARNING: {counts['ifthenelse_left']} \\ifthenelse with a "
             "condition other than a boolean, which Pandoc drops, both "
             "branches with it.")
+    if counts.get("passages_left"):
+        say("WARNING: " + passages_left(counts["passages_left"]))
     suggested, left, alt = latexsource.macro_sample(base, preps, LATEX_FILTER,
                                                     LATEX_MACROS, say)
     if suggested or left or alt:

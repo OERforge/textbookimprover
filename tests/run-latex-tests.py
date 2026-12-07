@@ -2484,6 +2484,53 @@ def case_inline_breaks(work):
     ]
 
 
+def case_passages_left(work):
+    """Inline commands nested so deep that reading and writing again
+    those inside them comes to more than latexsource.PASSAGE_WORK times
+    their file's length, those past it left as the book wrote them:
+    twenty \\textbf around 200 KB of words, which the reader reads, the run
+    warning of them; and a thousand \\foreignlanguage around a paragraph
+    break, which the reader stops on, the run naming them where it says
+    it stopped."""
+    def book(folder, chapter):
+        project(folder)
+        files = {"book.tex": "\\documentclass{book}\n\\usepackage[french,english]{babel}\n"
+                             "\\begin{document}\n\\include{one}\n\\end{document}\n",
+                 "one.tex": "\\chapter{One}\nWords.\n\n" + chapter + "\n\nEnd.\n"}
+        for name, text in files.items():
+            with open(place(folder, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        with open(place(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  identifier: org.example.nested\n  title: Nested\n"
+                     "  language: en\n")
+        with open(place(folder, "conversion.yaml"), "w") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+        result = convert(folder)
+        return result, result.stdout + result.stderr
+
+    result, said = book(work, "\\textbf{" * 20 + "word " * 40000 + "}" * 20)
+    page = re.sub(r"\s+", " ", read(work, "html", "one.html")) if os.path.exists(
+        place(work, "html", "one.html")) else ""
+    stopped = beside(work, "stopped")
+    stop, stop_said = book(stopped, "\\foreignlanguage{french}{" * 1000 + "un\n\ndeux"
+                           + "}" * 1000)
+    left = ("inline command(s) (\\foreignlanguage, \\enquote, \\textbf, \\mbox, and their kin) "
+            "left as the book wrote them, their words not read for a paragraph break or a "
+            "list: reading and writing again the commands inside them came to more than 8 "
+            "times their file's length")
+    return [
+        ("a book whose commands nested in each other come to more than the work is read, "
+         "the commands past it left as the book wrote them, and the run warns of them",
+         lambda: result.returncode == 0 and "<strong>" in page and "word word word" in page
+         and re.search(r"WARNING: \d+ " + re.escape(left), said) is not None),
+        ("one whose commands past it hold a paragraph break, which the reader stops on, "
+         "isn't, the run naming them where it says it stopped",
+         lambda: stop.returncode != 0 and re.search(
+             r"\d+ " + re.escape(left) + r".*It may be where Pandoc stopped\. Nothing was "
+             r"converted\.", stop_said, re.S) is not None),
+    ]
+
+
 def case_inline_blocks(work):
     """A list or another environment the reader doesn't take inside a
     paragraph, in the words of a command it reads as inlines, which
@@ -11485,6 +11532,7 @@ CASES = [("a LaTeX book", case_book),
          ("otherlanguage* and babeltags' environment", case_babel_environments),
          ("the line a stop on a book is at", case_stop_line),
          ("a paragraph break in a box's or a quotation's words", case_inline_breaks),
+         ("inline commands nested past the work they may cost", case_passages_left),
          ("a list or another environment in an inline command's words", case_inline_blocks),
          ("an address, a box, soul's commands, and polyglossia's passages the reader stopped "
           "on, or dropped", case_reading_forms),

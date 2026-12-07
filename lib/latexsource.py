@@ -4286,6 +4286,24 @@ def language_environments(text, counter, tags=None, environments=(), macros=(), 
         return new
     return region(0, len(text), passages)
 
+
+# How much inline_passages may read of its commands' words, and write
+# again, in all: PASSAGE_WORK times each file's length, and
+# PASSAGE_WORK_MORE characters more for a book's files together, what one
+# leaves the next's (prepare). Each command's words are read with those of the
+# commands inside them as they're written again, and a paragraph in the
+# words of passages nested in each other is written again in each of
+# them, so a stranger's passages nested hundreds deep cost the square of
+# the depth to read and write: \textbf nested 1,000 deep around a list,
+# a file of 9 KB, took 7.2 seconds, \textcolor 36, and \foreignlanguage
+# 64 deep around short paragraphs, 51 KB, 11.5, writing 460 KB. A book's
+# commands are read a fraction of its length (under a hundredth in the
+# PDF suite's books); a passage around a whole file reads and writes it
+# about twice, so four nested around one fit.
+PASSAGE_WORK = 8
+PASSAGE_WORK_MORE = 1000000
+
+
 class _Moved:
     """A match, as read in a copy of its text that begins where it does:
     what command_words asks of it."""
@@ -4323,7 +4341,7 @@ def _in_merged(pos, merged, starts):
 
 
 def inline_passages(text, counter, tags=None, environments=(), places=None,
-                    tag_environments=None, macros=(), aliases=()):
+                    tag_environments=None, macros=(), aliases=(), work=None):
     """The commands whose words the reader reads as inlines, in code, as
     it can read them, where they hold what it stops on, or are dropped.
     babel's for a passage in another language (FOREIGN_LANGUAGE):
@@ -4375,7 +4393,12 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
     written again after it join that line with the next; a command whose
     words end elsewhere once those inside them are written again, or
     hold the start of a passage written again that goes on past them, is
-    left as it is."""
+    left as it is. And past PASSAGE_WORK, read and written again in all,
+    the commands not yet read, those before, are left as they are,
+    counted (passages_left); work, a list of one number, what the book's
+    files may still spend past their lengths' share, PASSAGE_WORK_MORE
+    for the first, given what this one leaves (a new allowance for the
+    text alone without it)."""
     if tags:
         command = re.compile(r"\\text(%s)(?![A-Za-z@])(?=\s*\{)" % "|".join(
             re.escape(t) for t in sorted(tags, key=len, reverse=True)))
@@ -4485,7 +4508,11 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
     # text is copied once, at the end, and a command's words with the
     # rewrites inside them are put together from those alone.
     edits = []
-    for m, parsed in zip(reversed(found), reversed(extents)):
+    # What the commands may come to, read and written again, in all
+    # (PASSAGE_WORK): past it, those not yet read are left as they are.
+    shared = work if work is not None else [PASSAGE_WORK_MORE]
+    work = PASSAGE_WORK * len(text) + shared[0]
+    for k, (m, parsed) in enumerate(zip(reversed(found), reversed(extents))):
         if not parsed:
             continue
         at, close = m.start(), parsed[3]
@@ -4497,6 +4524,13 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
             # it is.
             edits.extend(reversed(inside))
             continue
+        size = close - at + sum(len(piece) - (e - s) for s, e, piece in inside)
+        if size > work:
+            edits.extend(reversed(inside))
+            counter["passages_left"] = counter.get("passages_left", 0) + sum(
+                1 for extent in extents[:len(found) - k] if extent)
+            break
+        work -= size
         if inside:
             pieces, pos = [], at
             for s, e, piece in inside:
@@ -4518,11 +4552,13 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
         done = rewritten(m, head, language, words)
         if done:
             new, keys = done
+            work -= len(new)
             edits.append((at, close, new))
             for key in keys:
                 counter[key] = counter.get(key, 0) + 1
         elif local is not None:
             edits.append((at, close, local))
+    shared[0] = max(work, 0)
     pieces, pos = [], 0
     for s, e, piece in reversed(edits):
         pieces += [text[pos:s], piece]
@@ -5486,7 +5522,7 @@ def substitute_in_code(pattern, text, spans, make, counter, key):
 
 def repair_text(text, counter, math_macros=(), counters=(), tags=None, environments=(),
                 places=None, tag_environments=None, block_macros=(), language_aliases=(),
-                quotes=None, quote_text=None):
+                quotes=None, quote_text=None, passage_work=None):
     """The rewrites every file of the copy gets: booleans as toggles,
     \\input braced, artifact images marked, and the rest. math_macros: the
     names of the macros formulas use (math_macros); counters, the book's
@@ -5497,7 +5533,8 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
     make a block (block_macros); language_aliases, its environments for
     otherlanguage* (language_aliases); quotes, how csquotes sets its
     quotations (quote_style), and quote_text, what a \\setquotestyle in the
-    text needs (quote_context)."""
+    text needs (quote_context); passage_work, what the book's files'
+    passages may still cost (inline_passages' work)."""
     # First, so no rewrite after takes the code for LaTeX: an lstlisting
     # and \verb are verbatim to them all.
     text = inline_code_marks(text, counter)
@@ -5530,7 +5567,7 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
     text = language_marks(text, counter)
     text = vbox_paragraphs(text, counter, environments, block_macros)
     text = inline_passages(text, counter, tags, environments, places, tag_environments,
-                           macros=block_macros, aliases=language_aliases)
+                           macros=block_macros, aliases=language_aliases, work=passage_work)
     # After them, which write a passage's command with its name as written.
     text = babel_names(text, counter)
     text = quotation_marks(text, counter, quotes, quote_text)
@@ -10160,12 +10197,16 @@ def prepare(base, work, master, say, macros=""):
         environments = more
         macros_blocks = block_macros(originals, environments)
     dropped = []
+    # What the files' passages may cost past their lengths' share, for all
+    # of them (inline_passages).
+    passage_work = [PASSAGE_WORK_MORE]
     for name, text in originals:
         places = []
         texts[name] = repair_text(text, counts, in_math, counting["counters"], tags,
                                   environments, places, tag_environments,
                                   block_macros=macros_blocks, language_aliases=aliases,
-                                  quotes=quotes, quote_text=quote_text)
+                                  quotes=quotes, quote_text=quote_text,
+                                  passage_work=passage_work)
         dropped += sorted((name, found, command, words) for (_, command, words), found
                           in zip(places, author_lines(text, places)))
     # A chapter \include-d by the book's own macro, written out, so the
