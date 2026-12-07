@@ -1054,11 +1054,14 @@ def case_from_address(work):
                               stdin=subprocess.DEVNULL)
         return done.returncode, done.stdout + done.stderr
 
-    def convert(folder):
-        done = tool("convert.py", "-d", folder, "--quick", "--quiet")
+    def convert(folder, *arguments):
+        done = tool("convert.py", "-d", folder, "--quick", "--quiet", *arguments)
         return done.returncode, done.stdout + done.stderr
 
     proj = project("proj", "site", commit)
+    # A check before the first fetch stops as a run does: a run that
+    # builds would stop too, so the part isn't one to pass over.
+    unfetched_check = convert(proj, "--check-only")
     unfetched = convert(proj)
     unfetched_src = listing(os.path.join(proj, "src"))
     unfetched_marked = os.path.isfile(os.path.join(proj, "output", ".textbookimprover"))
@@ -1145,6 +1148,10 @@ def case_from_address(work):
          "the project laid out and its output/ marked as a run's",
          lambda: unfetched[0] != 0 and "fetch-project.py" in unfetched[1]
          and not unfetched_src and unfetched_marked or fail(unfetched[1])),
+        ("and --check-only before the fetch stops too, naming it, where a part still to "
+         "unpack from a file is passed over",
+         lambda: unfetched_check[0] != 0 and "fetch-project.py" in unfetched_check[1]
+         and "isn't checked" not in unfetched_check[1] or fail(unfetched_check[1])),
         ("--list says the commit is fetched by git, and from where, and fetches nothing",
          lambda: listed[0] == 0 and commit[:12] in listed[1] and "by git" in listed[1]
          and "sees this computer's address" in listed[1] and not listed_left
