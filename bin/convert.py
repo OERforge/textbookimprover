@@ -3027,6 +3027,19 @@ def passages_left(count):
             "nested hundreds deep do. Pandoc stops on one whose words hold either.")
 
 
+def macro_calls_left(count):
+    """What the run says of the calls of a LaTeX book's own macros that
+    latexsource.written_calls left as they were, past its work."""
+    import latexsource
+    return (f"{count} call(s) of the book's own macros (for an image, a citation, an "
+            "\\include, or a list's item) left as the book wrote them, not written out: "
+            "writing out its calls came to more than "
+            f"{latexsource.MACRO_WORK} times the book's length, as a macro that names its "
+            "argument thousands of times, or calls another many times over, makes them. "
+            "What the copy does with such a call's picture, citation, file, or item isn't "
+            "done for these.")
+
+
 LATEX_READ_CHANGES = (
     ("ifthenelse", "\\ifthenelse on a boolean read as a toggle"),
     ("unbraced_input", "\\input without braces braced"),
@@ -3624,6 +3637,8 @@ def read_latex_to_json(base, masters, env, work, titles=None):
             "branches with it.")
     if counts.get("passages_left"):
         say("WARNING: " + passages_left(counts["passages_left"]))
+    if counts.get("macro_calls_left"):
+        say("WARNING: " + macro_calls_left(counts["macro_calls_left"]))
     suggested, left, alt = latexsource.macro_sample(base, preps, LATEX_FILTER,
                                                     LATEX_MACROS, say)
     if suggested or left or alt:

@@ -300,9 +300,13 @@ def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
         # The file as the call makes it: its arguments, and a macro without
         # arguments as it's defined there (\chapterfolder, set at each
         # chapter's start).
-        path = latexsource.with_arguments(
-            latexsource.with_values(macro["file"], (values or {}).get(start, {})),
-            [(a[0].strip(),) for a in args])
+        valued = latexsource.with_values(macro["file"], (values or {}).get(start, {}),
+                                         latexsource.LONGEST_NAME)
+        named = [(a[0].strip(),) for a in args]
+        # Past the longest name a file can have, none, worked out first.
+        if valued is None or latexsource.written_size(valued, named) > latexsource.LONGEST_NAME:
+            continue
+        path = latexsource.with_arguments(valued, named)
         if "\\" in path or "#" in path:
             continue
         key = _image_key(base, name, path, dirs)

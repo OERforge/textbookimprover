@@ -15516,6 +15516,78 @@ def check_book_macros_in_time():
              or fail(said or err[-600:]))]
 
 
+def check_macro_calls_bounded():
+    """A LaTeX book's own macros' calls written out (written_calls): each
+    had been written into a new copy of the whole file, from the last,
+    so forty thousand citation macros' calls in a file of 2.3 MB cost
+    the square of the file, and so did forty thousand uses of an
+    environment the book defines (environment_definitions); and a call
+    holding another in its arguments was written with its end read after
+    what it held had changed, the text after it written twice. A body
+    naming #0, which TeX refuses, ended the copy in a traceback. What
+    writing out may add is held to an allowance (macro_work), since a
+    body that names its argument many times, given a long one, writes
+    their product, and item macros written out eight levels deep, each
+    calling the one below many times, the product of the levels: given
+    an allowance of 10,000 characters, a call holding a hundred times a
+    50 KB argument is left as written and counted, and nine levels of
+    item macros four calls each stop near it. Run in a child with a time
+    limit."""
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n = 40000
+        cites = {"b.tex": "\\newcommand{\\see}[1]{see \\cite{#1}}\n\\begin{document}\n"
+                 + "".join("Words %d, \\see{k%d} more.\n" % (i, i) for i in range(n))
+                 + "\\end{document}\n"}
+        uses = {"b.tex": "\\newenvironment{bx}{\\textbf\\bgroup}{\\egroup}\n\\begin{document}\n"
+                + "".join("Words %d \\begin{bx}in\\end{bx} more.\n" % i for i in range(n))
+                + "\\end{document}\n"}
+        inside = {"b.tex": "\\newcommand{\\see}[1]{see \\cite{#1}}\n\\begin{document}\n"
+                  "A \\see{x \\see{y} z} tail.\n\\end{document}\n"}
+        zero = {"b.tex": "\\newcommand{\\see}{see \\cite{x}#0}\n\\begin{document}\n"
+                "A \\see{} tail.\n\\end{document}\n"}
+        product = {"b.tex": "\\newcommand{\\see}[1]{\\cite{k}%s}\n\\begin{document}\n"
+                   "A \\see{%s} tail.\n\\end{document}\n" % ("#1" * 100, "w" * 50000)}
+        levels = ["lv" + chr(97 + i) for i in range(9)]
+        items = {levels[0]: {"arguments": 0, "default": None, "body": "\\item x"}}
+        for i in range(1, 9):
+            items[levels[i]] = {"arguments": 0, "default": None,
+                                "body": ("\\" + levels[i - 1] + " ") * 4}
+        listed = "\\begin{itemize}\\" + levels[-1] + "\\end{itemize}"
+        started = time.process_time()
+        counts = [{} for _ in range(6)]
+        latexsource.expand_cite_macros(cites, ["b.tex"], counts[0])
+        latexsource.environment_definitions(uses, ["b.tex"], counts[1])
+        latexsource.expand_cite_macros(inside, ["b.tex"], counts[2])
+        latexsource.expand_cite_macros(zero, ["b.tex"], counts[3])
+        latexsource.expand_cite_macros(product, ["b.tex"], counts[4], [10000])
+        written, done = latexsource.item_macro_calls(listed, items, [10000], counts[5])
+        took = time.process_time() - started
+        said = [counts[0].get("cite_macro_calls") == n and cites["b.tex"].count("see \\cite{k") == n,
+                counts[1].get("environment_edges") == 2 * n and "\\begin{bx}" not in uses["b.tex"],
+                "A \\see{x see \\cite{y} z} tail." in inside["b.tex"],
+                "A see \\cite{x}#0{} tail." in zero["b.tex"],
+                counts[4].get("macro_calls_left") == 1 and len(product["b.tex"]) < 51000,
+                counts[5].get("macro_calls_left", 0) > 0 and len(written) < 25000]
+        print(round(took, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("forty thousand calls of a book's macro and uses of its environment written out in "
+             "time, a call inside another's arguments and a #0 written as they should be, and "
+             "what writing out may add held to its allowance",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 6)
+             or fail(said or err[-600:]))]
+
+
 def check_captions_in_time():
     """captionof_floats read, for each \\captionof, every environment
     before it from its region's start, the paragraph breaks and every
@@ -24058,6 +24130,8 @@ GROUPS = [
      check_nested_definitions_in_time),
     ("a LaTeX book's macros and environments in chains, each calling the one before, read in time",
      check_book_macros_in_time),
+    ("a LaTeX book's macros' calls written out in time, within what they may add",
+     check_macro_calls_bounded),
     ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
      check_captions_in_time),
     ("a LaTeX source's thousands of wrappers and boxes, taken out in time",

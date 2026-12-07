@@ -4327,22 +4327,32 @@ def block_content(words, formula_names=(), environments=(), macros=()):
                              if not in_spans(m.start(), skipped)))
 
 
-def item_macro_calls(text, macros):
+def item_macro_calls(text, macros, work=None, counter=None):
     """(text, n): text with each call in its code of one of macros
     (block_macros') whose body makes a list's item, an \\item outside its
     groups and environments, or calls another that does, written out, its
     arguments in it, as TeX expands it, and how many were; a body with a
     parameter of a definition inside it (##1) left."""
     items = item_macros(macros)
+    work = macro_work([text]) if work is None else work
+    counter = {} if counter is None else counter
     written = 0
-    # One call's body may hold another's: as TeX expands them, a few deep.
+
+    def write(start, name, args):
+        body = items[name]["body"]
+        return written_size(body, args), lambda: with_arguments(body, args)
+    # One call's body may hold another's: as TeX expands them, a few deep,
+    # each level written in one join, and in all no more than work allows,
+    # since a level calling the one below many times multiplies them.
     for _ in range(8):
         calls = macro_calls(text, items, skip_spans(text)) if items else []
         if not calls:
             break
-        for start, end, name, args in reversed(calls):
-            text = text[:start] + with_arguments(items[name]["body"], args) + text[end:]
-        written += len(calls)
+        left = counter.get("macro_calls_left", 0)
+        text, done = written_calls(text, calls, write, work, counter)
+        written += done
+        if counter.get("macro_calls_left", 0) > left:
+            break
     return text, written
 
 
@@ -4377,7 +4387,8 @@ def item_macros(macros):
 _ITEM_MACROS = {}
 
 
-def language_environments(text, counter, tags=None, environments=(), macros=(), aliases=()):
+def language_environments(text, counter, tags=None, environments=(), macros=(), aliases=(),
+                          work=None):
     """otherlanguage* (OTHERLANGUAGE_STAR), and babeltags' environment, by
     tags ({tag: language}, babel_tags' environments), and the book's own
     for otherlanguage*, aliases (language_aliases), among tags too, each
@@ -4400,7 +4411,8 @@ def language_environments(text, counter, tags=None, environments=(), macros=(), 
     the spaces and comments at a piece's ends outside (passage_pieces).
     Not one whose end isn't in its group, as in a definition, nor one
     holding an environment it doesn't close. environments: {name: kind},
-    book_environments. Each found in the text as it was, one inside
+    book_environments; work, what writing out item macros may add
+    (item_macro_calls, macro_work). Each found in the text as it was, one inside
     another's read first."""
     spans = skip_spans(text)
     found = [m for m in OTHERLANGUAGE_STAR.finditer(text) if not in_spans(m.start(), spans)]
@@ -4453,7 +4465,7 @@ def language_environments(text, counter, tags=None, environments=(), macros=(), 
         start, opened, closing, end, language = p
         body = region(opened, closing, inside)
         # The items one of the book's commands makes, so they're cut at.
-        body, written = item_macro_calls(body, macros)
+        body, written = item_macro_calls(body, macros, work, counter)
         if written:
             counter["item_macro_calls"] = counter.get("item_macro_calls", 0) + written
         skipped = skip_spans(body)
@@ -4548,7 +4560,7 @@ def _in_merged(pos, merged, starts):
 
 
 def inline_passages(text, counter, tags=None, environments=(), places=None,
-                    tag_environments=None, macros=(), aliases=(), work=None):
+                    tag_environments=None, macros=(), aliases=(), work=None, macro_work=None):
     """The commands whose words the reader reads as inlines, in code, as
     it can read them, where they hold what it stops on, or are dropped.
     babel's for a passage in another language (FOREIGN_LANGUAGE):
@@ -4605,14 +4617,15 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
     counted (passages_left); work, a list of one number, what the book's
     files may still spend past their lengths' share, PASSAGE_WORK_MORE
     for the first, given what this one leaves (a new allowance for the
-    text alone without it)."""
+    text alone without it); macro_work, what writing out the book's item
+    macros may add (language_environments, macro_work)."""
     if tags:
         command = re.compile(r"\\text(%s)(?![A-Za-z@])(?=\s*\{)" % "|".join(
             re.escape(t) for t in sorted(tags, key=len, reverse=True)))
         text = substitute(command, text, lambda m: "\\foreignlanguage{%s}" % tags[m.group(1)],
                           counter, "babel_tags")
     text = language_environments(text, counter, dict(tag_environments or {}, **dict(aliases)),
-                                 environments, macros, aliases)
+                                 environments, macros, aliases, macro_work)
     spans = skip_spans(text)
     formula_names = [name for name, kind in dict(environments).items() if kind == "formula"]
     math = Spans(formula_spans(text, formula_names))
@@ -5729,7 +5742,7 @@ def substitute_in_code(pattern, text, spans, make, counter, key):
 
 def repair_text(text, counter, math_macros=(), counters=(), tags=None, environments=(),
                 places=None, tag_environments=None, block_macros=(), language_aliases=(),
-                quotes=None, quote_text=None, passage_work=None):
+                quotes=None, quote_text=None, passage_work=None, macro_work=None):
     """The rewrites every file of the copy gets: booleans as toggles,
     \\input braced, artifact images marked, and the rest. math_macros: the
     names of the macros formulas use (math_macros); counters, the book's
@@ -5741,7 +5754,8 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
     otherlanguage* (language_aliases); quotes, how csquotes sets its
     quotations (quote_style), and quote_text, what a \\setquotestyle in the
     text needs (quote_context); passage_work, what the book's files'
-    passages may still cost (inline_passages' work)."""
+    passages may still cost (inline_passages' work); macro_work, what
+    writing out the book's item macros may still add (macro_work)."""
     # First, so no rewrite after takes the code for LaTeX: an lstlisting
     # and \verb are verbatim to them all.
     text = inline_code_marks(text, counter)
@@ -5774,7 +5788,8 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
     text = language_marks(text, counter)
     text = vbox_paragraphs(text, counter, environments, block_macros)
     text = inline_passages(text, counter, tags, environments, places, tag_environments,
-                           macros=block_macros, aliases=language_aliases, work=passage_work)
+                           macros=block_macros, aliases=language_aliases, work=passage_work,
+                           macro_work=macro_work)
     # After them, which write a passage's command with its name as written.
     text = babel_names(text, counter)
     text = quotation_marks(text, counter, quotes, quote_text)
@@ -7266,6 +7281,8 @@ def composed(body, macros):
     if len(calls) != 1:
         return body
     start, end, name, args = calls[0]
+    if written_size(macros[name]["body"], args) > MACRO_WORK * len(body) + LONGEST_NAME:
+        return body
     return body[:start] + with_arguments(macros[name]["body"], args) + body[end:]
 
 
@@ -7294,16 +7311,98 @@ def include_macros(texts):
 
 
 def with_arguments(body, args):
-    """body with each #n the call's nth argument, as TeX expands it."""
+    """body with each #n the call's nth argument, as TeX expands it; #0,
+    which TeX refuses, and one past the call's arguments as written. (#0
+    had been read as the last argument, and with none had ended the copy
+    in a traceback.)"""
     return re.sub(r"#(\d)", lambda m: args[int(m.group(1)) - 1][0]
-                  if int(m.group(1)) <= len(args) else m.group(0), body)
+                  if 1 <= int(m.group(1)) <= len(args) else m.group(0), body)
+
+
+def written_size(body, args):
+    """The length of with_arguments(body, args), worked out before it's
+    written: a body that names an argument thousands of times, given a
+    long one, would write their product."""
+    size = len(body)
+    for number, count in _parameter_counts(body):
+        if 1 <= number <= len(args):
+            size += count * (len(args[number - 1][0]) - 2)
+    return size
+
+
+@functools.lru_cache(maxsize=256)
+def _parameter_counts(body):
+    """((n, how many times body names #n), ...)."""
+    counts = {}
+    for m in re.finditer(r"#(\d)", body):
+        counts[int(m.group(1))] = counts.get(int(m.group(1)), 0) + 1
+    return tuple(sorted(counts.items()))
+
+
+# What writing out the calls of the book's own macros may add to the
+# copy, in all: MACRO_WORK times the book's length and MACRO_WORK_MORE
+# characters more, the include, citation, image, and item macros' calls
+# together (prepare). A call is written as its macro's body with its
+# arguments, so a body that names an argument thousands of times, given
+# a long one, writes their product, and a list's item macros, each
+# calling the one below many times, written out a few levels deep, the
+# product of the levels: a file of 478 bytes, four calls a level,
+# written out as 137 KB, and at ten calls a level, hundreds of MB. A
+# book's calls add a fraction of its length.
+MACRO_WORK = 8
+MACRO_WORK_MORE = 1000000
+# The longest file name a call's arguments may make, as Linux's PATH_MAX:
+# past it, no file.
+LONGEST_NAME = 4096
+
+
+def macro_work(texts):
+    """The allowance for writing out the calls of the book's own macros
+    (MACRO_WORK), a list of one number that each writing takes from, for
+    the book's texts."""
+    return [MACRO_WORK * sum(len(t) for t in texts) + MACRO_WORK_MORE]
+
+
+def written_calls(text, calls, write, work, counter):
+    """(text, written): text with each of calls, (start, end, name,
+    arguments) in order (macro_calls'), written as write(start, name,
+    arguments) gives it, (size, writer), the length it will be and what
+    writes it, or None for one left as it is; in one join, where each had
+    been written into a new copy of the whole text, from the last. A call
+    holding another in its arguments is left as the book wrote it, the
+    one inside it written, as written from the last its end had been read
+    after what it holds had changed, the text after it written twice.
+    work, macro_work's list, what writing may still add: past it, the
+    calls not yet written are left as they are, and counted
+    (macro_calls_left)."""
+    keep, last = [], len(text) + 1
+    for k in range(len(calls) - 1, -1, -1):
+        if calls[k][1] <= last:
+            keep.append(k)
+            last = calls[k][0]
+    pieces, pos, written = [], 0, 0
+    for n, k in enumerate(reversed(keep)):
+        start, end, name, args = calls[k]
+        planned = write(start, name, args)
+        if planned is None:
+            continue
+        size, writer = planned
+        grows = size - (end - start)
+        if grows > work[0]:
+            counter["macro_calls_left"] = counter.get("macro_calls_left", 0) + len(keep) - n
+            break
+        work[0] -= max(grows, 0)
+        pieces += [text[pos:start], writer()]
+        pos, written = end, written + 1
+    return "".join(pieces + [text[pos:]]), written
 
 
 def include_calls(text, macros, skip):
     """(start, end, targets) for each call in text, outside skip, of one
     of macros (include_macros): the names the call \\include-s or
     \\input-s, as it makes them."""
-    return [(start, end, [with_arguments(t, args).strip() for t in macros[name]["targets"]])
+    return [(start, end, [with_arguments(t, args).strip() for t in macros[name]["targets"]
+                          if written_size(t, args) <= LONGEST_NAME])
             for start, end, name, args in macro_calls(text, macros, skip)]
 
 
@@ -7555,8 +7654,7 @@ def environment_definitions(texts, files, counter, environments=(), math_macros=
                 edges.append((m.start(), m.end(), "\\%s%s%s" % (
                     "" if begin else "end", env,
                     "{}" if spaced and not taken and not in_spans(m.start(), math) else " ")))
-        for start, stop, replacement in reversed(edges):
-            text = text[:start] + replacement + text[stop:]
+        text = _joined(text, edges)
         edits = []                      # (start, stop, replacement)
         for start, stop, renew, env, spec, bodies in environment_definitions_in(text):
             if env not in defined:
@@ -7565,10 +7663,20 @@ def environment_definitions(texts, files, counter, environments=(), math_macros=
             edits.append((start, stop, "%s{\\%s}%s%s%s{\\end%s}%s" % (
                 command, env, spec, bodies[0], command, env, bodies[1])))
             counter["environment_definitions"] = counter.get("environment_definitions", 0) + 1
-        for start, stop, replacement in reversed(edits):
-            text = text[:start] + replacement + text[stop:]
+        text = _joined(text, edits)
         counter["environment_edges"] = counter.get("environment_edges", 0) + len(edges)
         texts[name] = text
+
+
+def _joined(text, edits):
+    """text with each of edits, (start, stop, replacement) in order and
+    apart, made in one join, where each had made a new copy of the whole
+    text."""
+    pieces, pos = [], 0
+    for start, stop, replacement in edits:
+        pieces += [text[pos:start], replacement]
+        pos = stop
+    return "".join(pieces + [text[pos:]])
 
 
 DEFINECOLOR = re.compile(r"\\(definecolor|providecolor)\s*(?:\[[^]]*\])?\s*\{\s*([^{}]+?)\s*\}"
@@ -7874,22 +7982,34 @@ def color_spans(node, values, sets=None):
     return changed
 
 
-def expand_include_macros(texts, files, counter):
+def expand_include_macros(texts, files, counter, work=None):
     """Each call of one of the book's macros that \\include-s a file
     (include_macros), outside any definition, replaced in the reading copy
     by the macro's body with its arguments, as Pandoc expands it, so the
     \\include in it is where the pages are cut and the book's order read.
-    texts: {name: text}, changed in place."""
+    texts: {name: text}, changed in place; work, macro_work's (written_calls),
+    the texts' own if None."""
     macros = include_macros([(name, texts[name]) for name in files])
     if not macros:
         return
+    _expand_calls(texts, files, counter, work, macros, "include_macro_calls")
+
+
+def _expand_calls(texts, files, counter, work, macros, key):
+    """Each call of one of macros, outside any definition, in each file of
+    texts written out (written_calls), counted under key."""
+    work = macro_work([texts[name] for name in files]) if work is None else work
+
+    def write(start, name, args):
+        body = macros[name]["body"]
+        return written_size(body, args), lambda: with_arguments(body, args)
     for name in files:
         text = texts[name]
         skip = Spans(sorted(skip_spans(text) + [(d[0], d[1]) for d in definitions_in(text, ())]))
-        for start, end, macro_name, args in reversed(macro_calls(text, macros, skip)):
-            text = text[:start] + with_arguments(macros[macro_name]["body"], args) + text[end:]
-            counter["include_macro_calls"] = counter.get("include_macro_calls", 0) + 1
-        texts[name] = text
+        texts[name], written = written_calls(text, macro_calls(text, macros, skip), write,
+                                             work, counter)
+        if written:
+            counter[key] = counter.get(key, 0) + written
 
 
 def cite_macro(body, arguments, default):
@@ -7904,47 +8024,49 @@ def cite_macro(body, arguments, default):
     return None
 
 
-def expand_cite_macros(texts, files, counter):
+def expand_cite_macros(texts, files, counter, work=None):
     """Each call of one of the book's macros that cites
     (\\newcommand{\\see}[1]{see \\cite{#1}}), outside any definition,
     replaced in the reading copy by the macro's body with its arguments, as
     Pandoc expands it, so its citation is among the book's for BibTeX, in
     LaTeX's order, and written out as the others are. texts: {name: text},
-    changed in place."""
+    changed in place; work, as expand_include_macros takes it."""
     macros = macro_walk([(name, texts[name]) for name in files], cite_macro)[0]
     if not macros:
         return
-    for name in files:
-        text = texts[name]
-        skip = Spans(sorted(skip_spans(text) + [(d[0], d[1]) for d in definitions_in(text, ())]))
-        for start, end, macro_name, args in reversed(macro_calls(text, macros, skip)):
-            text = text[:start] + with_arguments(macros[macro_name]["body"], args) + text[end:]
-            counter["cite_macro_calls"] = counter.get("cite_macro_calls", 0) + 1
-        texts[name] = text
+    _expand_calls(texts, files, counter, work, macros, "cite_macro_calls")
 
 
 SIMPLE_VALUE = re.compile(r"[^\\#{}%]*")
 
 
-def with_values(text, values):
+def with_values(text, values, most=None):
     """text with each macro of values, the book's macros without arguments
     as they're defined there (macro_walk), written as its value, when that
     is plain text: \\chapterfolder/figures/#3/#3 as
-    ch_intro_to_data/figures/#3/#3."""
+    ch_intro_to_data/figures/#3/#3. None where it would come to more than
+    most characters, as a file's name naming a long value thousands of
+    times would, worked out before it's written."""
     def value(m):
         found = values.get(m.group(1))
         if found is not None and SIMPLE_VALUE.fullmatch(found):
             return found.strip()
         return m.group(0)
     for _ in range(3):
-        changed = re.sub(r"\\([A-Za-z@]+)(?![A-Za-z@])(?:\{\})?", value, text)
+        if most is not None and len(text) + sum(
+                len(value(m)) - len(m.group(0)) for m in VALUE_NAME.finditer(text)) > most:
+            return None
+        changed = VALUE_NAME.sub(value, text)
         if changed == text:
             break
         text = changed
     return text
 
 
-def expand_image_macros(texts, files, counter, definitions_file=None):
+VALUE_NAME = re.compile(r"\\([A-Za-z@]+)(?![A-Za-z@])(?:\{\})?")
+
+
+def expand_image_macros(texts, files, counter, definitions_file=None, work=None):
     """Each call of one of the book's macros for an image, outside any
     definition, replaced in the reading copy by the macro's body with its
     arguments, as Pandoc expands it, so the \\includegraphics in it is
@@ -7954,7 +8076,10 @@ def expand_image_macros(texts, files, counter, definitions_file=None):
     is, since its file's tables and drawings are counted in the author's
     text. texts: {name: text}, changed in place; definitions_file, (name,
     text) of a person's definitions, read after the preamble, so they win
-    over the book's (macro_walk's after_preamble)."""
+    over the book's (macro_walk's after_preamble); work, as
+    expand_include_macros takes it. A file's name its macros' values make
+    past LONGEST_NAME leaves the call as it is."""
+    work = macro_work([texts[name] for name in files]) if work is None else work
     order = [(name, texts[name]) for name in files]
     after = None
     if definitions_file:
@@ -7970,23 +8095,20 @@ def expand_image_macros(texts, files, counter, definitions_file=None):
     values = macro_walk(order, lambda *_: None, after_preamble=after,
                         at={name: [c[0] for c in found] for name, found in calls.items()})[2]
     for name in files:
-        text = texts[name]
-        last = len(text) + 1
-        for start, end, macro_name, args in reversed(calls[name]):
-            if end > last:              # one call inside another's arguments
-                continue
-            macro = macros[macro_name]
-            body = macro["body"]
+        def write(start, macro_name, args, name=name):
+            body = macros[macro_name]["body"]
             # The file's name with the values its macros have at the call.
             m = BODY_GRAPHICS.search(body)
             close = matching_brace(body, m.end() - 1)
-            body = (body[:m.end()] + with_values(body[m.end():close - 1],
-                                                 values.get((name, start), {}))
-                    + body[close - 1:])
-            text = text[:start] + with_arguments(body, args) + text[end:]
-            last = start
-            counter["image_macro_calls"] = counter.get("image_macro_calls", 0) + 1
-        texts[name] = text
+            valued = with_values(body[m.end():close - 1], values.get((name, start), {}),
+                                 LONGEST_NAME)
+            if valued is None:
+                return None
+            body = body[:m.end()] + valued + body[close - 1:]
+            return written_size(body, args), lambda: with_arguments(body, args)
+        texts[name], written = written_calls(texts[name], calls[name], write, work, counter)
+        if written:
+            counter["image_macro_calls"] = counter.get("image_macro_calls", 0) + written
 
 
 # --------------------------------------------------------------------------
@@ -10407,21 +10529,24 @@ def prepare(base, work, master, say, macros=""):
     # What the files' passages may cost past their lengths' share, for all
     # of them (inline_passages).
     passage_work = [PASSAGE_WORK_MORE]
+    # What writing out the calls of the book's own macros may add to the
+    # copy, for all of them (written_calls).
+    calls_work = macro_work([t for _, t in originals])
     for name, text in originals:
         places = []
         texts[name] = repair_text(text, counts, in_math, counting["counters"], tags,
                                   environments, places, tag_environments,
                                   block_macros=macros_blocks, language_aliases=aliases,
                                   quotes=quotes, quote_text=quote_text,
-                                  passage_work=passage_work)
+                                  passage_work=passage_work, macro_work=calls_work)
         dropped += sorted((name, found, command, words) for (_, command, words), found
                           in zip(places, author_lines(text, places)))
     # A chapter \include-d by the book's own macro, written out, so the
     # pages are cut where it begins; the book's environments as the
     # commands LaTeX makes of them, which Pandoc's reader can balance; its
     # colors as CSS.
-    expand_include_macros(texts, files, counts)
-    expand_cite_macros(texts, files, counts)
+    expand_include_macros(texts, files, counts, calls_work)
+    expand_cite_macros(texts, files, counts, calls_work)
     environment_definitions(texts, files, counts, environments, in_math)
     resolve_colors(texts, files, counts)
     write_out_columns(texts, counts)
@@ -10479,7 +10604,7 @@ def prepare(base, work, master, say, macros=""):
     definitions_file = None
     if macros and os.path.isfile(P(base).named(macros, setting="latex.macros")):
         definitions_file = (macros, read_text(P(base).named(macros, setting="latex.macros")))
-    expand_image_macros(texts, files, counts, definitions_file)
+    expand_image_macros(texts, files, counts, definitions_file, calls_work)
     record_path = P(base).media(RENDERED, ".rendered.json")
     try:
         with open(record_path, encoding="utf-8") as fh:
