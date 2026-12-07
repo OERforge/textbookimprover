@@ -183,15 +183,45 @@ def inline_code_end(text, m):
     return closing_on_line(text, m.end(), "}" if m.group(1) == "{" else m.group(1))
 
 
+# What skip_spans passes over: a character that isn't a backslash or a
+# %, and a backslash with the character after it where no span it reads
+# can begin (\begin, \verb, \lstinline, \mintinline, \Verb, \url,
+# \nolinkurl, \path, \href), as it passes over each. A thousand runs at a
+# time: a pattern keeps a record of each time round a group it repeats,
+# and without a bound, 10 million backslashes each before a letter held
+# 1.2 GB.
+NO_SPAN = re.compile(r"(?:[^\\%]+|\\[^bvlmVunph]){1,1000}")
+
+# skip_spans' last answer for a text of SKIP_HELD characters or more, the
+# text kept with it, by inline_code: a copy of a book reads its whole
+# text some hundred times, nine in ten of them as the reading before left
+# it.
+_SKIP_HELD = {}
+SKIP_HELD = 4096
+
+
 def skip_spans(text, inline_code=True):
     """Spans of text no rewrite may touch, as (start, end) pairs, in
     order: comments, verbatim environments, \\verb, and inline code
     (INLINE_CODE), each on its line (closing_on_line), and an address's
     argument (ADDRESS_ARGUMENT), braced or on its line, a % in it none;
-    without inline code where inline_code is false."""
+    without inline code where inline_code is false. What can't begin one
+    is passed over by a pattern (NO_SPAN), where each character had been
+    read one by one in Python, and the answer for a long text kept for
+    the next asked of the same text (_SKIP_HELD): a copy of a book reads
+    its text whole some hundred times, and a book of 1 MB took 8.6
+    seconds to copy."""
+    held = _SKIP_HELD.get(inline_code)
+    if held is not None and held[0] is text:
+        return Spans(held[1])
     spans = []
     i, n = 0, len(text)
     while i < n:
+        m = NO_SPAN.match(text, i)
+        if m:
+            i = m.end()
+            if i >= n:
+                break
         c = text[i]
         if c == "\\":
             m = VERBATIM_BEGIN.match(text, i)
@@ -225,6 +255,8 @@ def skip_spans(text, inline_code=True):
             i = end
             continue
         i += 1
+    if n >= SKIP_HELD:
+        _SKIP_HELD[inline_code] = (text, tuple(spans))
     return Spans(spans)
 
 

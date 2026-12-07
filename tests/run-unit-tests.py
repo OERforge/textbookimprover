@@ -15252,6 +15252,73 @@ def check_latex_runs_in_time():
              lambda: said != "" and float(took) < 30 and rest == repr([True] * 6))]
 
 
+
+def check_skip_spans_in_time():
+    """skip_spans, which finds a LaTeX source's comments, verbatim text,
+    and inline code, read each character one by one in Python, and a
+    copy of a book reads its whole text with it some hundred times, nine
+    in ten as the reading before left it: a book of 1 MB took 8.6 seconds
+    to copy. What can't begin such a span is passed over by a pattern
+    now, a thousand runs at a time, and the answer for a long text kept
+    for the next asked of the same text. A book of 2 MB of paragraphs
+    copied in time, its text read a hundred times in time, and 10
+    million backslashes, each before a letter, read in time within 1 GB,
+    in a child process; and a kept answer given as a list of its own, and
+    a text changed read again."""
+    import latexsource
+    code = textwrap.dedent(r"""
+        import os, resource, shutil, sys, tempfile, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        work = tempfile.mkdtemp(prefix="skip-spans-")
+        para = ("Some words of a paragraph, with $x^2$ and \\emph{a phrase} in it, "
+                "and more words after.\n\n")
+        with open(os.path.join(work, "book.tex"), "w") as out:
+            out.write("\\documentclass{book}\n\\begin{document}\n"
+                      + para * (2 * 1024 * 1024 // len(para)) + "\\end{document}\n")
+        times = []
+        started = time.process_time()
+        latexsource.prepare(work, os.path.join(work, "copy"), "book.tex",
+                            lambda *a, **k: None)
+        times.append(time.process_time() - started)
+        shutil.rmtree(work, ignore_errors=True)
+        text = para * (2 * 1024 * 1024 // len(para))
+        started = time.process_time()
+        for _ in range(100):
+            latexsource.skip_spans(text)
+        times.append(time.process_time() - started)
+        resource.setrlimit(resource.RLIMIT_AS, (2 ** 30, 2 ** 30))
+        text = "\\x" * 10000000
+        started = time.process_time()
+        spans = latexsource.skip_spans(text)
+        times.append(time.process_time() - started)
+        print(" ".join("%.1f" % t for t in times), len(spans) == 0)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 120 s")
+    times = said.split()
+    text = "x" * 5000 + "% a\n" + "\\verb|y|"
+
+    def kept():
+        first = latexsource.skip_spans(text)
+        first.append((0, 1))
+        again = latexsource.skip_spans(text)
+        changed = latexsource.skip_spans(text + "%b")
+        return (again is not first and list(again) == [(5000, 5003), (5004, 5012)]
+                and list(changed) == [(5000, 5003), (5004, 5012), (5012, 5014)])
+    return [("a LaTeX book of 2 MB of paragraphs copied, its text read a hundred times for "
+             "comments and verbatim text, and 10 million backslashes each before a letter read "
+             "within 1 GB, in time",
+             lambda: len(times) == 4 and float(times[0]) < 12 and float(times[1]) < 1
+             and float(times[2]) < 4 and times[3] == "True" or fail(said or err[-600:])),
+            ("skip_spans' kept answer given as a list of its own, and a text changed read again",
+             kept)]
+
 def check_latex_spans_in_time():
     """latexsource's readers checked each match against a source's
     comments, verbatim text, and formulas by in_spans, which read the list
@@ -24695,6 +24762,8 @@ GROUPS = [
      check_latex_runs_in_time),
     ("a LaTeX source's comments and formulas, against which each match is checked, read in time",
      check_latex_spans_in_time),
+    ("a LaTeX book's comments and verbatim text found in its long text in time and memory, "
+     "the answer kept for the same text", check_skip_spans_in_time),
     ("a Spans list of a LaTeX source's comments and formulas answers as a list is read",
      check_spans_answer_as_read),
     ("a LaTeX source's definitions each in the one before, read in time",
