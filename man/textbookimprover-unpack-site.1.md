@@ -29,7 +29,7 @@ The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-
 <!-- generated: options -->
 - _INPUTS_...
 
-  A directory of saved pages or .mhtml files, or .mhtml files.
+  A directory of saved pages or .mhtml files, .mhtml files, or web archives (WARC or WACZ files).
 
 - **-h**, **--help**
 

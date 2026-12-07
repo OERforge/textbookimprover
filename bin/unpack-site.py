@@ -121,7 +121,8 @@ def main():
                     "here.")
     parser.add_argument("inputs", nargs="+",
                         help="a directory of saved pages or .mhtml files, "
-                             "or .mhtml files")
+                             ".mhtml files, or web archives (WARC or WACZ "
+                             "files)")
     parser.add_argument("-o", "--output", required=True,
                         help="the folder to write the project in")
     parser.add_argument("--whole-pages", action="store_true",
