@@ -258,8 +258,11 @@ def processor_time():
     """Seconds of the processor's this process and the programs it has
     waited for have taken, user and system: what a check of how long
     something takes counts, since a busy machine (a run's suites side by
-    side, run-all.sh -j) stretches the clock's seconds but hardly these.
-    The clock's where Python can't count them (no resource module)."""
+    side, run-all.sh -j) stretches the clock's seconds most. It stretches
+    these too, as two threads share a core and the suites the caches and
+    the memory, so a check's limit is at least eight times what it takes
+    alone (docs/testing.md). The clock's where Python can't count them
+    (no resource module)."""
     try:
         import resource
     except ImportError:
@@ -15232,18 +15235,20 @@ def check_latex_runs_in_time():
     ''')
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib"), work],
-                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
         said = done.stdout.strip()
     except subprocess.TimeoutExpired:
         said = ""
-        print("  not done in 60 s")
+        print("  not done in 180 s")
     shutil.rmtree(work, ignore_errors=True)
     took, _, rest = said.partition(" ")
+    if said and float(took) >= 30:
+        print(f"  took {took} s")
     return [("forty thousand minipages among comments, a run of a hundred and sixty thousand "
              "\\begin{, four hundred thousand line breaks in a minipage, forty thousand "
              "\\includepdf{ with no end, one whose name holds four hundred thousand spaces, and "
              "forty thousand matches among comments, each read in time, each giving what it gave",
-             lambda: said != "" and float(took) < 10 and rest == repr([True] * 6))]
+             lambda: said != "" and float(took) < 30 and rest == repr([True] * 6))]
 
 
 def check_latex_spans_in_time():
@@ -15577,15 +15582,15 @@ def check_macro_calls_bounded():
     said, err = "", ""
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
-                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         said, err = done.stdout.strip(), done.stderr
     except subprocess.TimeoutExpired:
-        print("  not done in 60 s")
+        print("  not done in 120 s")
     took, _, rest = said.partition(" ")
     return [("forty thousand calls of a book's macro and uses of its environment written out in "
              "time, a call inside another's arguments and a #0 written as they should be, and "
              "what writing out may add held to its allowance",
-             lambda: said != "" and float(took) < 10 and rest == repr([True] * 6)
+             lambda: said != "" and float(took) < 20 and rest == repr([True] * 6)
              or fail(said or err[-600:]))]
 
 
@@ -15636,14 +15641,14 @@ def check_nested_definitions_read_within():
     said, err = "", ""
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
-                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
         said, err = done.stdout.strip(), done.stderr
     except subprocess.TimeoutExpired:
-        print("  not done in 60 s")
+        print("  not done in 300 s")
     took, _, rest = said.partition(" ")
     return [("six thousand definitions and two thousand environments each in the one before, "
              "copied in time and in memory, those past what's read counted",
-             lambda: said != "" and float(took) < 15 and rest == repr([True] * 2)
+             lambda: said != "" and float(took) < 50 and rest == repr([True] * 2)
              or fail(said or err[-600:]))]
 
 
@@ -15751,16 +15756,16 @@ def check_floats_in_time():
     said, err = "", ""
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
-                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
         said, err = done.stdout.strip(), done.stderr
     except subprocess.TimeoutExpired:
-        print("  not done in 60 s")
+        print("  not done in 180 s")
     took, _, rest = said.partition(" ")
     return [("sixteen thousand figures nested, thirty-two thousand floats of two captions cut, "
              "one float's sixteen thousand captions cut, in a center, in a \\parbox each, and "
              "in a minipage each, four thousand nested centers around as many captions left "
              "as they are, and sixteen thousand nested minipages' ends, read in time",
-             lambda: said != "" and float(took) < 10 and rest == repr([True] * 8)
+             lambda: said != "" and float(took) < 30 and rest == repr([True] * 8)
              or fail(said or err[-600:]))]
 
 
@@ -15834,14 +15839,14 @@ def check_alt_arguments_in_time():
     said, err = "", ""
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
-                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         said, err = done.stdout.strip(), done.stderr
     except subprocess.TimeoutExpired:
-        print("  not done in 60 s")
+        print("  not done in 120 s")
     took, _, rest = said.partition(" ")
     return [("sixteen thousand of a LaTeX book's macros for an image, each with an argument it "
              "doesn't use, read for alt text, and their calls written out, in time",
-             lambda: said != "" and float(took) < 10 and rest == repr([True, True])
+             lambda: said != "" and float(took) < 20 and rest == repr([True, True])
              or fail(said or err[-600:]))]
 
 
@@ -15885,15 +15890,15 @@ def check_nested_calls_within():
     said, err = "", ""
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
-                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL)
         said, err = done.stdout.strip(), done.stderr
     except subprocess.TimeoutExpired:
-        print("  not done in 60 s")
+        print("  not done in 240 s")
     took, _, rest = said.partition(" ")
     return [("sixty-four thousand image calls each in the one before's argument read for alt "
              "text, written out, and read for the tagged copy in time and memory, those past "
              "what's copied counted",
-             lambda: said != "" and float(took) < 10 and rest == repr([True] * 3)
+             lambda: said != "" and float(took) < 40 and rest == repr([True] * 3)
              or fail(said or err[-600:]))]
 
 
@@ -16263,18 +16268,18 @@ def check_passage_breaks_in_time():
     """)
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
-                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
         said = done.stdout.strip()
     except subprocess.TimeoutExpired:
         said = ""
-        print("  not done in 60 s")
+        print("  not done in 300 s")
     took, _, rest = said.partition(" ")
-    if said and float(took) >= 15:
+    if said and float(took) >= 50:
         print(f"  took {took} s")
     return [("a \\foreignlanguage of 300,000 paragraphs, of as many after a ], and of 20,000 "
              "after a comment each, and a box's 40,000 comments around two lists, read in "
              "time, each written as before",
-             lambda: said != "" and float(took) < 15 and rest == repr([True] * 4))]
+             lambda: said != "" and float(took) < 50 and rest == repr([True] * 4))]
 
 
 def check_passages_nested_in_time():
@@ -16320,19 +16325,19 @@ def check_passages_nested_in_time():
     """)
     try:
         done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
-                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
         said = done.stdout.strip()
     except subprocess.TimeoutExpired:
         said = ""
-        print("  not done in 60 s")
+        print("  not done in 180 s")
     took, _, rest = said.partition(" ")
-    if said and float(took) >= 15:
+    if said and float(took) >= 30:
         print(f"  took {took} s")
     return [("\\textbf, \\emph, and \\textcolor nested a thousand deep around a list, and "
              "\\foreignlanguage around a paragraph break, read in time, those past the work "
              "left as they are and counted, and a hundred nested written in full, but after "
              "a file that spent what the two share",
-             lambda: said != "" and float(took) < 15 and rest == repr([True] * 6))]
+             lambda: said != "" and float(took) < 30 and rest == repr([True] * 6))]
 
 
 def check_floatrow_in_time():

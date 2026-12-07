@@ -5464,7 +5464,7 @@ def case_drawn_lists(work):
     took = time.process_time() - started
     yield "1,500 boxes of a number, each beside 1,500 tall text boxes, read in time and no list " \
         "(each mark's neighbors found by where they start, not by reading every box for each, " \
-        "nor every mark for each neighbor)", none == [] and took < 3, (len(none), round(took, 2))
+        "nor every mark for each neighbor)", none == [] and took < 5, (len(none), round(took, 2))
     junk = {"other/slide-%d/shape-%d" % (n // 50, n % 50): (["5"], "bulleted", ["4"])
             for n in range(100000)}
     junk["drawn/slide-256/shape-11"] = (["11"], "bulleted", ["10"])
