@@ -4216,6 +4216,42 @@ def language_environments(text, counter, tags=None, environments=(), macros=(), 
         return new
     return region(0, len(text), passages)
 
+class _Moved:
+    """A match, as read in a copy of its text that begins where it does:
+    what command_words asks of it."""
+
+    def __init__(self, m):
+        self.re, self._m, self._at = m.re, m, m.start()
+
+    def start(self):
+        return 0
+
+    def end(self):
+        return self._m.end() - self._at
+
+    def group(self, *numbers):
+        return self._m.group(*numbers)
+
+
+def _merged(spans):
+    """Spans in order of their starts, those that overlap made one: the
+    places strictly inside one of them, as strictly inside one of these."""
+    merged = []
+    for start, end in spans:
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _in_merged(pos, merged, starts):
+    """Whether pos is strictly inside one of merged (_merged), starts their
+    starts."""
+    k = bisect.bisect_left(starts, pos) - 1
+    return k >= 0 and pos < merged[k][1]
+
+
 def inline_passages(text, counter, tags=None, environments=(), places=None,
                     tag_environments=None, macros=(), aliases=()):
     """The commands whose words the reader reads as inlines, in code, as
@@ -4262,7 +4298,14 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
     \\foreignlanguage, nor after an odd run of backslashes (escaped:
     \\\\so is a line break and a word). From the last, so one inside
     another's words is read first, and the places before it stay where
-    they are."""
+    they are. Each command's words, and each box's, end where the author's
+    text ends them, found in it once (BraceIndex, CodeBraces): a \\verb,
+    inline code, or address between two of a character that its line
+    doesn't close is read on the author's line, though a box's words
+    written again after it join that line with the next; a command whose
+    words end elsewhere once those inside them are written again, or
+    hold the start of a passage written again that goes on past them, is
+    left as it is."""
     if tags:
         command = re.compile(r"\\text(%s)(?![A-Za-z@])(?=\s*\{)" % "|".join(
             re.escape(t) for t in sorted(tags, key=len, reverse=True)))
@@ -4272,36 +4315,40 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
                                  environments, macros, aliases)
     spans = skip_spans(text)
     formula_names = [name for name, kind in dict(environments).items() if kind == "formula"]
-    math = formula_spans(text, formula_names)
+    math = Spans(formula_spans(text, formula_names))
     found = sorted((m for pattern in (FOREIGN_LANGUAGE, POLYGLOSSIA_TEXT, TEXTLANG, QUOTATION,
                                       SOUL, LINE_BOX, FORMATTING, TEXTCOLOR)
                     for m in pattern.finditer(text) if not in_spans(m.start(), spans)
                     and not escaped(text, m.start())
                     and (pattern is FOREIGN_LANGUAGE or not in_spans(m.start(), math))),
                    key=lambda m: m.start())
+    # Each command's words, and the boxes, where the author's text has them,
+    # read once (BraceIndex, CodeBraces); a line by the line ends before it.
+    index, braces = BraceIndex(text), CodeBraces(text)
+    extents = [command_words(text, m, index, braces) for m in found]
+    boxes = _merged(sorted((b.start(), parsed[3]) for b, parsed in zip(found, extents)
+                           if b.re is LINE_BOX and parsed))
+    box_starts = [s for s, _ in boxes]
+    line_ends = [e.start() for e in re.finditer("\n", text)]
     # Whether a \textcolor's words hold a block, for each words alike, by
     # inline_blocks, whose words are those of the commands in turn.
     asked = {}
-    for m in reversed(found):
-        parsed = command_words(text, m)
-        if not parsed:
-            continue
-        head, language, start, close = parsed
-        words = text[start:close - 1]
+
+    def rewritten(m, head, language, words):
+        """(the command m written again, its keys) for its words as they are
+        now, or None where it stays as it is."""
         skipped = skip_spans(words)
         keys = []
         # In a box's words, a paragraph break in a passage's or a
         # quotation's is the box's, on its one line.
         if m.re in (FOREIGN_LANGUAGE, TEXTLANG, QUOTATION, SOUL) \
-                and box_line(words) != words and any(
-                b.re is LINE_BOX and b.start() < m.start()
-                and m.start() < (command_words(text, b) or (0, 0, 0, -1))[3] for b in found):
+                and box_line(words) != words and _in_merged(m.start(), boxes, box_starts):
             words, keys = box_line(words), ["box_breaks"]
             skipped = skip_spans(words)
         blocks = inline_blocks(words, skipped, formula_spans(words, formula_names),
                                environments, macros, asked)
         if blocks is None:
-            continue
+            return None
         held = Spans(sorted(blocks))
         breaks = [(b.start(), b.end(), b.group(0)) for b in top_level(PASSAGE_BREAK, words)
                   if passage_break(words, b, skipped) and not in_spans(b.start(), held)]
@@ -4346,7 +4393,7 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
                     and places is not None:
                 # The words before the environment up to a command, which
                 # a rewrite inside them may have made.
-                places.append((text.count("\n", 0, m.start()) + 1, m.group(1), " ".join(
+                places.append((bisect.bisect_left(line_ends, m.start()) + 1, m.group(1), " ".join(
                     re.split(r"[\\{}$%]", words[:blocks[0][0]])[0].split())[:40]))
         renamed = ("textlang_passages" if m.re is TEXTLANG
                    else "soul_words" if m.re is SOUL and m.group(1) in SOUL_READ else None)
@@ -4360,11 +4407,57 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
         elif renamed:
             new, keys = "%s{%s}" % (head, words), [renamed]
         else:
+            return None
+        return new, keys
+
+    # The rewrites so far, in the author's text's places, each (start, end,
+    # what's written there now), none inside another, the first last: the
+    # text is copied once, at the end, and a command's words with the
+    # rewrites inside them are put together from those alone.
+    edits = []
+    for m, parsed in zip(reversed(found), reversed(extents)):
+        if not parsed:
             continue
-        text = text[:m.start()] + new + text[close:]
-        for key in keys:
-            counter[key] = counter.get(key, 0) + 1
-    return text
+        at, close = m.start(), parsed[3]
+        inside = []
+        while edits and edits[-1][1] <= close:
+            inside.append(edits.pop())
+        if edits and edits[-1][0] < close:
+            # A rewrite that began in its words and goes on past them: as
+            # it is.
+            edits.extend(reversed(inside))
+            continue
+        if inside:
+            pieces, pos = [], at
+            for s, e, piece in inside:
+                pieces += [text[pos:s], piece]
+                pos = e
+            local = "".join(pieces + [text[pos:close]])
+            parsed = command_words(local, _Moved(m))
+            if not parsed or parsed[3] != len(local):
+                # Words that end elsewhere once those inside them are
+                # rewritten: as they are now.
+                edits.append((at, close, local))
+                continue
+            head, language, start, end = parsed
+            words = local[start:end - 1]
+        else:
+            local = None
+            head, language, start, end = parsed
+            words = text[start:end - 1]
+        done = rewritten(m, head, language, words)
+        if done:
+            new, keys = done
+            edits.append((at, close, new))
+            for key in keys:
+                counter[key] = counter.get(key, 0) + 1
+        elif local is not None:
+            edits.append((at, close, local))
+    pieces, pos = [], 0
+    for s, e, piece in reversed(edits):
+        pieces += [text[pos:s], piece]
+        pos = e
+    return "".join(pieces + [text[pos:]])
 
 
 # csquotes' quotation marks, as csquotes.def (v5.2p, TeX Live 2026)

@@ -15639,6 +15639,66 @@ def check_code_braces_answer():
                          for t in texts for s in range(len(t) + 1)))]
 
 
+def check_passages_in_time():
+    """latexsource.inline_passages, which writes again a passage whose
+    words hold a paragraph break or a list (\\foreignlanguage, \\enquote,
+    \\textbf, \\mbox, and their kin), put each one in by copying the whole
+    text, counted its line from the text's start, asked whether each
+    passage holding a paragraph break was in a box by reading every
+    command before it, and each box's words from its brace, and whether
+    each command was in a formula by reading the formulas from the first,
+    so passages one after another cost the square of their number: 40,000
+    \\foreignlanguage of two paragraphs (1.2 MB) took 56 seconds, 20,000
+    \\textbf around a list 7.3, 20,000 \\textbf after 20,000 formulas 17,
+    and 5,000 quotations of two paragraphs in one \\mbox 39. The text is
+    joined once now, each command's words and the boxes are found in the
+    author's text once, and lines and formulas are found by bisection.
+    Each in a child with a time limit, and each written as before."""
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n = 15000
+        many = "\\foreignlanguage{french}{a\n\nb} " * (2 * n)
+        blocks = "\\textbf{a \\begin{itemize}\\item x\\end{itemize} b}\n" * n
+        formulas = "$x$ " * n + "\\textbf{a} " * n
+        boxed = "\\mbox{" + "\\enquote{a\n\nb} " * (n // 2) + "}"
+        started = time.process_time()
+        said, places = [], []
+        counts = {}
+        said.append(latexsource.inline_passages(many, counts)
+                    == "\\foreignlanguage{french}{a}\n\n\\foreignlanguage{french}{b} " * (2 * n)
+                    and counts == {"babel_paragraphs": 2 * n})
+        counts = {}
+        said.append(latexsource.inline_passages(blocks, counts, places=places)
+                    == "\\textbf{a} \\begin{itemize}\\item x\\end{itemize} \\textbf{b}\n" * n
+                    and counts == {"inline_blocks": n}
+                    and sorted(places) == [(k + 1, "textbf", "a") for k in range(n)])
+        counts = {}
+        said.append(latexsource.inline_passages(formulas, counts) == formulas and counts == {})
+        counts = {}
+        said.append(latexsource.inline_passages(boxed, counts)
+                    == "\\mbox{" + "".join("\\enquote{%%TIQ quotation %d piece\na\nb} " % k
+                                           for k in reversed(range(n // 2))) + "}"
+                    and counts == {"box_breaks": n // 2, "_quotation_splits": n // 2})
+        print(round(time.process_time() - started, 1), said)
+    """)
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    if said and float(took) >= 15:
+        print(f"  took {took} s")
+    return [("thirty thousand \\foreignlanguage of two paragraphs, fifteen thousand \\textbf around "
+             "a list, fifteen thousand \\textbf after as many formulas, and seventy-five hundred "
+             "quotations of two paragraphs in one \\mbox, read in time, each written as before",
+             lambda: said != "" and float(took) < 15 and rest == repr([True] * 4))]
+
+
 def check_floatrow_in_time():
     """latexsource.floatrow_boxes found each subfloatrow's end and each
     box's arguments from where it begins, and put each edit in by copying
@@ -23754,6 +23814,8 @@ GROUPS = [
     ("a CodeBraces answers as code_brace reads the text", check_code_braces_answer),
     ("a LaTeX source's floatrow boxes, thousands of them and nested, read in time, one "
      "inside another written inside it", check_floatrow_in_time),
+    ("a LaTeX source's passages, thousands of them one after another, read in time",
+     check_passages_in_time),
     ("a LaTeX \\def\\ at a line's end or a file's end, read as TeX reads it",
      check_local_code_symbols),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",
