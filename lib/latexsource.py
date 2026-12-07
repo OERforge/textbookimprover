@@ -11827,6 +11827,11 @@ def probe(copy, preamble, macros, filter_path, extra=""):
     return {name for i, (name, _) in enumerate(macros) if "<math" not in after.get(i, "")}
 
 
+# Each \renewcommand's name: every one read, the second of
+# \renewcommand\renewcommand\x too.
+RENEWED = re.compile(r"\\renewcommand(?=\s*\{?\s*\\([A-Za-z@]+))")
+
+
 def alt_arguments(texts, definitions_text=""):
     """[(name, argument, given, calls, example, definition)]: each of the
     book's macros for an image (image_macros) taking an argument its body
@@ -11843,13 +11848,14 @@ def alt_arguments(texts, definitions_text=""):
     macros for an image, each with an argument it doesn't use, took 8.5
     seconds."""
     macros, spans = image_macros(texts)
+    # The macros the person's file redefines, read once for them all.
+    renewed = {m.group(1) for m in RENEWED.finditer(definitions_text)}
     asked = {}
     for name, macro in sorted(macros.items()):
         # One that calls another's for its image (composed) is that one's
         # to pass an argument on, which its definition would hold.
         if macro.get("composed") or macro["alt"] is not None or macro["keyed"] \
-                or definitions_text and re.search(r"\\renewcommand\s*\{?\s*\\%s(?![A-Za-z@])"
-                                                  % re.escape(name), definitions_text):
+                or name in renewed:
             continue
         unused = [k for k in range(1, macro["arguments"] + 1)
                   if not re.search(r"#%d(?!\d)" % k, macro["body"])]
@@ -11894,6 +11900,63 @@ def saved_as(base, macros_file):
     return macros_file if beside else f"{macros_file} in the project's folder"
 
 
+# Each backslash, and the name of the command it begins: its letters, or
+# the one character after it that isn't one. Every backslash is read, the
+# second of \\x too.
+COMMAND_AT = re.compile(r"\\(?=([A-Za-z@]+|[\s\S]))")
+
+
+def not_in_preamble(preamble, asked, left):
+    """The names of asked [(name, definition)], in order, whose
+    definitions as written aren't in preamble, as `written not in
+    preamble` finds, the definitions read and compared within left, the
+    allowance: past it, the rest not asked of. Each looked for where its
+    own command's name is in the preamble, those places found once for
+    them all, and compared there, where each had been searched for through
+    the whole preamble: 16,000 macros defined outside a preamble of 4 MB,
+    35 seconds."""
+    places = {}
+    wanted = {name for name, _ in asked}
+    for m in COMMAND_AT.finditer(preamble):
+        if m.group(1) in wanted:
+            places.setdefault(m.group(1), []).append(m.start())
+    lacking = []
+    for name, definition in asked:
+        left -= definition.close - definition.start
+        if left < 0:
+            break
+        written = definition[2]
+        # The name as written in the definition, where a character not a
+        # letter follows it there, so that it ends there in the preamble
+        # too: a copy of the definition in the preamble has its backslash
+        # among the name's places, at that distance after the copy's start.
+        at = next((m.start() for m in re.finditer(r"\\%s(?![A-Za-z@])" % re.escape(name), written)
+                   if m.end() < len(written)), None)
+        if at is None:
+            left -= len(preamble)
+            found = left >= 0 and written in preamble
+        else:
+            found = False
+            for place in places.get(name, ()):
+                # Compared only where its first and last characters are
+                # the definition's, each comparison counted at its length.
+                start, end = place - at, place - at + len(written)
+                if start < 0 or end > len(preamble) or preamble[start] != written[0] \
+                        or preamble[end - 1] != written[-1]:
+                    continue
+                left -= len(written)
+                if left < 0:
+                    break
+                if preamble.startswith(written, start):
+                    found = True
+                    break
+        if left < 0:
+            break
+        if not found:
+            lacking.append(name)
+    return lacking
+
+
 def macro_sample(base, preps, filter_path, macros_file, say):
     """Write latex-conversion-macros-sample.tex: the book's macros whose
     formulas texmath still can't read, a definition for each whose drawing
@@ -11932,14 +11995,9 @@ def macro_sample(base, preps, filter_path, macros_file, say):
         # has only the preamble, gets the definition too, or its formula
         # would fail for the macro being unknown.
         # As written, the definitions read no more than DEFINITION_WORK.
-        left, pieces = DEFINITION_WORK * sum(len(t) for t in texts) + DEFINITION_WORK_MORE, []
-        for n, _ in used:
-            left -= own[n].close - own[n].start
-            if left < 0:
-                break
-            if own[n][2] not in copy_preamble:
-                pieces.append(own[n][2] + "\n")
-        in_text = "".join(pieces)
+        in_text = "".join(own[n][2] + "\n" for n in not_in_preamble(
+            copy_preamble, [(n, own[n]) for n, _ in used],
+            DEFINITION_WORK * sum(len(t) for t in texts) + DEFINITION_WORK_MORE))
         own_failing = probe(copy, copy_preamble, used, filter_path, in_text)
         for name in own_failing:
             defined.setdefault(name, own[name][:2] + (authors.get(name, own[name])[2],))

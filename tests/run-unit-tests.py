@@ -15850,6 +15850,115 @@ def check_alt_arguments_in_time():
              or fail(said or err[-600:]))]
 
 
+
+def check_preamble_search_in_time():
+    """macro_sample, which the run calls for the sample of a LaTeX book's
+    macros, searched the book's preamble through for each formula macro's
+    definition, and alt_arguments a person's definitions file through for
+    each macro for an image: 24,000 macros defined outside a preamble of
+    6 MB took 37 seconds, and 4,000 macros for an image against a file of
+    4 MB, 42. The preamble's places of the macros' names are found once
+    for them all now, each definition compared there, and the file's
+    \renewcommand's read once. In time in a child process: those two, and
+    a definition of 4 MB compared at each of 400,000 places in a preamble
+    of 8 MB that match it nearly to its end, which the allowance stops.
+    And the answer where a definition doesn't name its own macro, as none
+    \newcommand finds does, and where the allowance is spent."""
+    import latexsource
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        def name(i, prefix):
+            s, i = "", i + 1
+            while i:
+                i, d = divmod(i - 1, 26)
+                s = chr(97 + d) + s
+            return prefix + s
+        times, answers = [], []
+        n, parts, size, k = 24000, ["\\documentclass{book}\n"], 0, 0
+        while size < 6 * 1024 * 1024:
+            parts.append("\\newcommand{\\%s}{y}\n" % name(k, "f"))
+            size, k = size + len(parts[-1]), k + 1
+        preamble = "".join(parts)
+        text = (preamble + "\\begin{document}\n"
+                + "".join("\\newcommand{\\%s}{x_{%d}}\n$\\%s$\n" % (name(i, "m"), i, name(i, "m"))
+                          for i in range(n))
+                + "\\end{document}\n")
+        own = latexsource.definitions([text])
+        asked = [(m, own[m]) for m in sorted(own) if m.startswith("m")]
+        started = time.process_time()
+        lacking = latexsource.not_in_preamble(
+            preamble, asked, latexsource.DEFINITION_WORK * len(text)
+            + latexsource.DEFINITION_WORK_MORE)
+        times.append(time.process_time() - started)
+        answers.append(lacking == [m for m, _ in asked])
+        # Copies of a definition's start, each matching it to past its
+        # middle, its last character too.
+        repeated = "\\newcommand{\\foo}{\n%"
+        preamble = repeated * 400000
+        written = (repeated * 100000 + repeated.replace("newcommand", "newcommqnd")
+                   + repeated * 100000)
+        class Written:
+            start, close = 0, len(written)
+            def __getitem__(self, k):
+                return written
+        started = time.process_time()
+        lacking = latexsource.not_in_preamble(
+            preamble, [("foo", Written())], latexsource.DEFINITION_WORK
+            * (len(preamble) + len(written)) + latexsource.DEFINITION_WORK_MORE)
+        times.append(time.process_time() - started)
+        answers.append(lacking == [])
+        n = 4000
+        text = ("\\documentclass{book}\n"
+                + "".join("\\newcommand{\\%s}[2]{\\includegraphics{#2}}\n" % name(i, "fig")
+                          for i in range(n))
+                + "\\begin{document}\n"
+                + "".join("\\%s{a picture of things}{x}\n" % name(i, "fig") for i in range(n))
+                + "\\end{document}\n")
+        parts, size, k = [], 0, 0
+        while size < 4 * 1024 * 1024:
+            parts.append("\\renewcommand{\\%s}{z}\n" % name(k, "other"))
+            size, k = size + len(parts[-1]), k + 1
+        parts.append("\\renewcommand {\\figb}{z}\n")
+        started = time.process_time()
+        found = latexsource.alt_arguments([("book.tex", text)], "".join(parts))
+        times.append(time.process_time() - started)
+        answers.append(len(found) == n - 1 and "figb" not in {f[0] for f in found})
+        print(" ".join("%.1f" % t for t in times), answers)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 120 s")
+    times, _, rest = said.rpartition(" [")
+    times = times.split()
+
+    class Written:
+        """A definition as not_in_preamble reads one."""
+        def __init__(self, written):
+            self.written, self.start, self.close = written, 0, len(written)
+
+        def __getitem__(self, k):
+            return self.written
+    preamble = "\\documentclass{book}\n\\newcommand{\\bar}{x}\n"
+    asked = [("foo", Written("\\newcommand{\\bar}{x}")), ("baz", Written("\\newcommand{\\bar}{z}")),
+             ("bar", Written("\\newcommand{\\bar}{z}"))]
+    return [("twenty-four thousand of a LaTeX book's formula macros looked for in its preamble of "
+             "6 MB, a definition compared at 400,000 places that match it nearly to its end, and "
+             "four thousand macros for an image looked for in a person's file of 4 MB, in time",
+             lambda: len(times) == 3 and float(times[0]) < 10 and float(times[1]) < 3
+             and float(times[2]) < 3 and rest == "True, True, True]"
+             or fail(said or err[-600:])),
+            ("a definition that doesn't name its own macro looked for through the whole preamble, "
+             "and none past the allowance",
+             lambda: latexsource.not_in_preamble(preamble, asked, 10 ** 6) == ["baz", "bar"]
+             and latexsource.not_in_preamble(preamble, asked, 130) == ["baz"]
+             and latexsource.not_in_preamble(preamble, asked, 0) == [])]
+
 def check_nested_calls_within():
     """macro_calls read each call's arguments from their brace to their
     close, and copied them, so a LaTeX book's macro called in its own
@@ -24456,6 +24565,8 @@ GROUPS = [
      check_float_nesting_answer),
     ("a LaTeX book's thousands of macros for an image read for alt text and written out in time",
      check_alt_arguments_in_time),
+    ("a LaTeX book's thousands of formula macros looked for in its preamble, and its macros for an "
+     "image in a person's file, in time", check_preamble_search_in_time),
     ("a LaTeX book's macro called in its own argument thousands deep read in time and memory",
      check_nested_calls_within),
     ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
