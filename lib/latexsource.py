@@ -3716,7 +3716,9 @@ def passage_pieces(words, cuts, skipped, wrap, box=False):
     piece between them, but one of nothing but space, wrap(piece), the
     spaces at its ends outside, or for a box (box_line) inside, as they're
     the box's: the comments that begin a piece before its command
-    (comment_head), and those that end it after its brace (comment_tail),
+    (comment_head), and for a box the line end that ends them, before the
+    command, which LaTeX takes with the comment, or the command would be
+    in the comment; those that end it after its brace (comment_tail),
     which the last would take, and a piece ending in a backslash of its
     own, a control space with the line's end, keeping its line end, or the
     backslash would take the brace. skipped: skip_spans(words)."""
@@ -3725,7 +3727,7 @@ def passage_pieces(words, cuts, skipped, wrap, box=False):
         stop = cut[0] if cut else len(words)
         head = comment_head(words, last, stop, skipped)
         pieces.append(words[last:head])
-        last = head
+        commented, last = head > last, head
         comment = comment_tail(words, last, stop, skipped)
         piece, tail = words[last:comment], words[comment:stop]
         if box:
@@ -3734,8 +3736,12 @@ def passage_pieces(words, cuts, skipped, wrap, box=False):
         if piece.strip():
             if (len(core) - len(core.rstrip("\\"))) % 2:
                 core += "\n"
-            piece = (wrap(core) if box else piece[:len(piece) - len(piece.lstrip())]
-                     + wrap(core) + piece[len(piece.rstrip()):])
+            if box:
+                ended = "\n" if commented and core.startswith("\n") else ""
+                piece = ended + wrap(core[len(ended):])
+            else:
+                piece = (piece[:len(piece) - len(piece.lstrip())] + wrap(core)
+                         + piece[len(piece.rstrip()):])
         pieces.append(piece + tail)
         if cut:
             pieces.append(cut[2])
@@ -4253,8 +4259,10 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
     (TEXTCOLOR), \\textcolor around the environment too, which the reader
     reads as a colored division, where it made the words before it a
     paragraph of their own. Not in a formula, but
-    \\foreignlanguage. From the last, so one inside another's words is
-    read first, and the places before it stay where they are."""
+    \\foreignlanguage, nor after an odd run of backslashes (escaped:
+    \\\\so is a line break and a word). From the last, so one inside
+    another's words is read first, and the places before it stay where
+    they are."""
     if tags:
         command = re.compile(r"\\text(%s)(?![A-Za-z@])(?=\s*\{)" % "|".join(
             re.escape(t) for t in sorted(tags, key=len, reverse=True)))
@@ -4268,6 +4276,7 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
     found = sorted((m for pattern in (FOREIGN_LANGUAGE, POLYGLOSSIA_TEXT, TEXTLANG, QUOTATION,
                                       SOUL, LINE_BOX, FORMATTING, TEXTCOLOR)
                     for m in pattern.finditer(text) if not in_spans(m.start(), spans)
+                    and not escaped(text, m.start())
                     and (pattern is FOREIGN_LANGUAGE or not in_spans(m.start(), math))),
                    key=lambda m: m.start())
     # Whether a \textcolor's words hold a block, for each words alike, by

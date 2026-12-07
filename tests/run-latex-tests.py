@@ -2336,7 +2336,10 @@ def case_inline_breaks(work):
     quotation on its line, and a paragraph of what the reader reads as
     nothing, a vertical space or a page break, no quotation of its own, a
     brace in a comment, \\verb, verbatim, or inline code none of the
-    words'; a blank
+    words'; a comment that begins a box's words, or its words after a
+    list, before the box's command with the line end LaTeX takes with it,
+    not with the command in the comment; a command after \\\\, a line
+    break and a word to LaTeX, left as it is; a blank
     line after \\\\ left to the reader, which reads a line break; the run
     saying what it read so, and the author's files as they were."""
     sys.path.insert(0, os.path.join(ROOT, "lib"))
@@ -2362,7 +2365,8 @@ def case_inline_breaks(work):
                    "Thirteen \\mbox{\\enquote{un\n\ndeux}} end.\n\n"
                    "Fourteen \\enquote{un.\n\n\\vspace{1ex}\n\ndeux.} end.\n\n"
                    "Fifteen \\enquote{un % }\n\ndeux} end.\n\n"
-                   "Sixteen \\enquote{un.\n\n\\pagebreak[4]\n\n\\medbreak\n\ndeux.} end.\n",
+                   "Sixteen \\enquote{un.\n\n\\pagebreak[4]\n\n\\medbreak\n\ndeux.} end.\n\n"
+                   "Seventeen \\mbox{%\nun.\\par deux.} end.\n",
     }
     for name, text in files.items():
         with open(place(work, name), "w", encoding="utf-8") as fh:
@@ -2459,8 +2463,17 @@ def case_inline_breaks(work):
          and latexsource.code_brace("{\\begin{verbatim}}\\end{verbatim}} c", 0) == 33
          and latexsource.code_brace("{a \\lstinline|}| b} c", 0) == 19
          and latexsource.code_brace("{a \\verb|x\n} b", 0) == 12),
+        ("a comment that begins a box's words, or its words after a list, is before the box's "
+         "command with the line end LaTeX takes with it, not with the command in the comment; "
+         "and a command after \\\\ is left as it is",
+         lambda: paragraph("Seventeen un\\.deux\\. end\\.")
+         and latexsource.inline_passages(
+             "\\mbox{x \\begin{itemize}\\item a\\end{itemize}%c\ny}", {})
+         == "\\mbox{x }\\begin{itemize}\\item a\\end{itemize}%c\n\\mbox{y}"
+         and latexsource.inline_passages("a \\\\so{b} \\\\enquote{c\n\nd} e", {})
+         == "a \\\\so{b} \\\\enquote{c\n\nd} e"),
         ("the run says what it read so",
-         lambda: "7 paragraph break in a box's words (\\mbox, \\underline) read as LaTeX "
+         lambda: "8 paragraph break in a box's words (\\mbox, \\underline) read as LaTeX "
                  "sets it" in said
          and "9 quotation's words holding a paragraph break (\\enquote) read in each "
              "paragraph, which stopped the reader, its opening mark in the first and its "
