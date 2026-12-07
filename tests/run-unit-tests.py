@@ -15647,6 +15647,45 @@ def check_nested_definitions_read_within():
              or fail(said or err[-600:]))]
 
 
+def check_formulas_in_time():
+    """A LaTeX source's formulas were found by patterns that read lazily to
+    their closing delimiters (MATH_SPANS, INLINE_SPANS, and the book's own
+    formulas' environments), so each one opened and never closed read the
+    rest of the text, the square of their number: 20,000 equations begun
+    in 380 KB took 52 seconds, for each of the many readings a copy makes,
+    and 5,000 took 15 seconds to copy. Each closing delimiter is found by
+    bisection now. Twenty thousand of each kind opened and never closed,
+    and one closed after them, found in time in a child process."""
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n = 20000
+        said = []
+        started = time.process_time()
+        for opened, closed in (("\\begin{equation} x ", "\\begin{equation}y\\end{equation}"),
+                               ("\\[ x ", "\\[y\\]"), ("\\( x ", "\\(y\\)"),
+                               ("\\begin{gather*} x ", "\\begin{gather*}y\\end{gather*}"),
+                               ("\\begin{myeq} x ", "\\begin{myeq}y\\end{myeq}")):
+            text = closed + " " + opened * n
+            found = latexsource.formula_spans(text, ["myeq"])
+            said.append(found[:1] == [(0, len(closed))])
+        print(round(time.process_time() - started, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("twenty thousand formulas of each kind opened and never closed, found in time, one "
+             "closed before them found",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 5)
+             or fail(said or err[-600:]))]
+
+
 def check_captions_in_time():
     """captionof_floats read, for each \\captionof, every environment
     before it from its region's start, the paragraph breaks and every
@@ -24193,6 +24232,8 @@ GROUPS = [
      check_macro_calls_bounded),
     ("a LaTeX source's definitions each in the one before, copied in time and in memory",
      check_nested_definitions_read_within),
+    ("a LaTeX source's formulas opened and never closed, found in time",
+     check_formulas_in_time),
     ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
      check_captions_in_time),
     ("a LaTeX source's thousands of wrappers and boxes, taken out in time",

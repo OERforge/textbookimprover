@@ -3338,9 +3338,130 @@ BEGIN_ENVIRONMENT = re.compile(r"\\begin\s*\{([^{}]*)\}")
 INLINE_ENVIRONMENTS = frozenset("""displaymath math equation equation* gather gather*
     multline multline* eqnarray eqnarray* align align* alignat alignat* flalign flalign*
     dmath dmath* dgroup dgroup* darray darray* subequations""".split())
+
+
+class _Found:
+    """A formula's span, as a pattern's match gives it: start() and end()."""
+    __slots__ = ("span_",)
+
+    def __init__(self, start, end):
+        self.span_ = (start, end)
+
+    def start(self):
+        return self.span_[0]
+
+    def end(self):
+        return self.span_[1]
+
+
+def _closers(text, pattern, key):
+    """{key(match): [start, ...]} of pattern's matches in text, each list
+    in order, with {(key, start): end} for each."""
+    starts, ends = {}, {}
+    for m in pattern.finditer(text):
+        starts.setdefault(key(m), []).append(m.start())
+        ends[(key(m), m.start())] = m.end()
+    return starts, ends
+
+
+def _first(starts, at):
+    """The first of starts, in order, at or after at, or None."""
+    k = bisect.bisect_left(starts, at)
+    return starts[k] if k < len(starts) else None
+
+
+class _EnvironmentFormulas:
+    r"""finditer, as a pattern's, of what \\begin\s*\{(names)\}.*?\\end\s*\{\1\}
+    (re.S) matches: each environment of names begun, to the first end of
+    one of its name after it, the next looked for past it. The pattern read
+    the rest of the text for each one begun and never ended, the square of
+    their number: 20,000 equations begun in 380 KB took 52 seconds, for
+    each of the readings a copy makes. Each end is found by bisection over
+    the ends, found once."""
+    BEGIN = re.compile(r"\\begin\s*\{([^{}]*)\}")
+    END = re.compile(r"\\end\s*\{([^{}]*)\}")
+
+    def __init__(self, names):
+        self.names = frozenset(names)
+
+    def finditer(self, text):
+        starts, ends = _closers(text, self.END, lambda m: m.group(1))
+        pos = 0
+        while True:
+            m = self.BEGIN.search(text, pos)
+            if m is None:
+                return
+            name = m.group(1)
+            close = _first(starts.get(name, ()), m.end()) if name in self.names else None
+            if close is None:
+                pos = m.start() + 1
+                continue
+            end = ends[(name, close)]
+            yield _Found(m.start(), end)
+            pos = end
+
+
+class _MathFormulas:
+    r"""finditer, as a pattern's, of what
+    (?<!\\)\$\$(.+?)(?<!\\)\$\$|(?<!\\)\$(.+?)(?<!\\)\$|(?<!\\)\\\((.+?)\\\)
+    |(?<!\\)\\\[(.+?)\\\]|\\begin\{(MATH_NAMES)(\*?)\}(.+?)\\end\{\5\6\} (re.S)
+    matches, each tried in turn where a formula may open: its delimiters,
+    not after a backslash, to the first of its closing ones after a
+    character at least, the next looked for past it. The pattern read the
+    rest of the text for each one opened and never closed, the square of
+    their number: 20,000 \[ in 100 KB took 7 seconds, for each of the
+    readings a copy makes. Each closing one is found by bisection over
+    them, found once."""
+    OPENING = re.compile(r"\$|\\[(\[]|\\begin\{")
+    BEGIN = re.compile(r"\\begin\{(equation|align|alignat|flalign|gather|multline"
+                       r"|eqnarray|displaymath|math)(\*?)\}")
+    END = re.compile(r"\\end\{(equation|alignat|align|flalign|gather|multline"
+                     r"|eqnarray|displaymath|math)(\*?)\}")
+
+    def finditer(self, text):
+        def at(sub, pred):
+            found, k = [], text.find(sub)
+            while k >= 0:
+                if pred(k):
+                    found.append(k)
+                k = text.find(sub, k + 1)
+            return found
+
+        def plain(k):
+            return k == 0 or text[k - 1] != "\\"
+        doubles, singles = at("$$", plain), at("$", plain)
+        rounds, squares = at("\\)", lambda k: True), at("\\]", lambda k: True)
+        starts, ends = _closers(text, self.END, lambda m: m.group(1) + m.group(2))
+        pos = 0
+        while True:
+            m = self.OPENING.search(text, pos)
+            if m is None:
+                return
+            p, found = m.start(), None
+            if plain(p) and text.startswith("$$", p):
+                close = _first(doubles, p + 3)
+                found = None if close is None else close + 2
+            if found is None and plain(p) and text[p] == "$":
+                close = _first(singles, p + 2)
+                found = None if close is None else close + 1
+            if found is None and plain(p) and text.startswith(("\\(", "\\["), p):
+                close = _first(rounds if text[p + 1] == "(" else squares, p + 3)
+                found = None if close is None else close + 2
+            if found is None and text.startswith("\\begin{", p):
+                b = self.BEGIN.match(text, p)
+                if b:
+                    key = b.group(1) + b.group(2)
+                    close = _first(starts.get(key, ()), b.end() + 1)
+                    found = None if close is None else ends[(key, close)]
+            if found is None:
+                pos = p + 1
+                continue
+            yield _Found(p, found)
+            pos = found
+
+
 # Each of them whole, as a formula: breqn's aren't among MATH_SPANS'.
-INLINE_SPANS = re.compile(r"\\begin\s*\{(%s)\}.*?\\end\s*\{\1\}" % "|".join(
-    re.escape(e) for e in sorted(INLINE_ENVIRONMENTS, key=len, reverse=True)), re.S)
+INLINE_SPANS = _EnvironmentFormulas(INLINE_ENVIRONMENTS)
 # A definition of a command, in each form the reader reads one
 # (Readers/LaTeX/Macro.hs), the command's name its first, second, or third
 # group: \NewCommandCopy's and its kin's only where the command copied
@@ -3725,13 +3846,10 @@ def formula_spans(text, names=()):
     return sorted(found)
 
 
-@functools.lru_cache(maxsize=32)
 def _book_formulas(names):
-    """The pattern formula_spans finds the book's formulas' environments
-    by, made once for names, a frozenset, which a caller asking of many
-    texts gives each time."""
-    return re.compile(r"\\begin\s*\{(%s)\}.*?\\end\s*\{\1\}" % "|".join(
-        re.escape(n) for n in sorted(names, key=len, reverse=True)), re.S)
+    """What formula_spans finds the book's formulas' environments by, for
+    names, a frozenset (_EnvironmentFormulas)."""
+    return _EnvironmentFormulas(names)
 
 
 def top_level(pattern, text):
@@ -11287,10 +11405,7 @@ SAMPLE = "latex-conversion-macros-sample.tex"
 NEWCOMMAND = re.compile(r"\\(?:(?:re)?newcommand|providecommand)\*?\s*\{?\s*\\([A-Za-z@]+)"
                         r"\s*\}?\s*(?:\[(\d)\])?\s*(?:\[[^]]*\])?\s*\{")
 # A formula's delimiters; \\[6mm], a line break with its space, isn't \[.
-MATH_SPANS = re.compile(
-    r"(?<!\\)\$\$(.+?)(?<!\\)\$\$|(?<!\\)\$(.+?)(?<!\\)\$|(?<!\\)\\\((.+?)\\\)"
-    r"|(?<!\\)\\\[(.+?)\\\]|\\begin\{(equation|align|alignat|flalign|gather|multline"
-    r"|eqnarray|displaymath|math)(\*?)\}(.+?)\\end\{\5\6\}", re.S)
+MATH_SPANS = _MathFormulas()
 RULE = re.compile(r"\\rule\s*(?:\[[^]]*\])?\s*\{([^}]*)\}\s*\{([^}]*)\}")
 
 
