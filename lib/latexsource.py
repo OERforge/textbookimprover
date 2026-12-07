@@ -8514,8 +8514,12 @@ def expand_image_macros(texts, files, counter, definitions_file=None, work=None)
     macros = {n: m for n, m in macros.items() if not TABLE_OR_DRAWING.search(m["body"])}
     if not macros:
         return
+    # The comments, verbatim text, and definitions a call isn't read in,
+    # asked of by bisection, where each call had read the list from its
+    # start: a book of 16,000 such macros, each called once, took 38
+    # seconds to copy, 17 now.
     calls = {name: macro_calls(texts[name], macros,
-                               sorted(skip_spans(texts[name]) + spans.get(name, [])))
+                               Spans(sorted(skip_spans(texts[name]) + spans.get(name, []))))
              for name in files}
     values = macro_walk(order, None, after_preamble=after,
                         at={name: [c[0] for c in found] for name, found in calls.items()})[2]
@@ -11797,22 +11801,35 @@ def alt_arguments(texts, definitions_text=""):
     of its 318 calls. definition passes the argument on as the image's alt
     text; it's a person's to adopt, since only a person can say that the
     phrase is that. A macro definitions_text, a person's definitions file,
-    redefines already is left out."""
+    redefines already is left out. Each text's comments and verbatim
+    text, and its calls of the macros asked of, are read once for them
+    all, where each had been read again for each macro: a book's 1,000
+    macros for an image, each with an argument it doesn't use, took 8.5
+    seconds."""
     macros, spans = image_macros(texts)
-    found = []
+    asked = {}
     for name, macro in sorted(macros.items()):
         # One that calls another's for its image (composed) is that one's
         # to pass an argument on, which its definition would hold.
-        if macro.get("composed") or macro["alt"] is not None or macro["keyed"] or re.search(
-                r"\\renewcommand\s*\{?\s*\\%s(?![A-Za-z@])" % re.escape(name), definitions_text):
+        if macro.get("composed") or macro["alt"] is not None or macro["keyed"] \
+                or definitions_text and re.search(r"\\renewcommand\s*\{?\s*\\%s(?![A-Za-z@])"
+                                                  % re.escape(name), definitions_text):
             continue
-        body = macro["body"]
         unused = [k for k in range(1, macro["arguments"] + 1)
-                  if not re.search(r"#%d(?!\d)" % k, body)]
-        calls = []
-        for text_name, text in texts if unused else ():
-            calls += macro_calls(text, {name: macro},
-                                 sorted(skip_spans(text) + spans.get(text_name, [])))
+                  if not re.search(r"#%d(?!\d)" % k, macro["body"])]
+        if unused:
+            asked[name] = unused
+    # Each macro's calls in the texts' order, each text's in its own.
+    calls_of = {name: [] for name in asked}
+    wanted = {name: macros[name] for name in asked}
+    for text_name, text in texts if asked else ():
+        for call in macro_calls(text, wanted,
+                                Spans(sorted(skip_spans(text) + spans.get(text_name, [])))):
+            calls_of[call[2]].append(call)
+    found = []
+    for name, unused in asked.items():
+        macro, calls = macros[name], calls_of[name]
+        body = macro["body"]
         for k in unused if calls else ():
             given = [args[k - 1][0].strip() for _, _, _, args in calls
                      if args[k - 1][1] is not None and len(args[k - 1][0].strip()) >= 10

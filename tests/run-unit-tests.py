@@ -15794,6 +15794,57 @@ def check_float_nesting_answer():
              lambda: not wrong or fail(repr(wrong[:3])))]
 
 
+def check_alt_arguments_in_time():
+    """alt_arguments, which the run calls for the sample of a LaTeX book's
+    macros, read each text's comments and verbatim text, and every
+    command in it, again for each of the book's macros for an image with
+    an argument it doesn't use, and asked of each call whether it was in
+    a comment by reading the list of them from its start: 1,000 such
+    macros took 8.5 seconds. And expand_image_macros asked so of each
+    call too: 16,000 calls, 22 seconds. Each text is read once for them
+    all now, its comments by bisection. Sixteen thousand macros, each
+    called once with a phrase, each found and each call written out, in
+    time in a child process."""
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        def name(i):
+            s, i = "", i + 1
+            while i:
+                i, d = divmod(i - 1, 26)
+                s = chr(97 + d) + s
+            return "fig" + s
+        n = 16000
+        text = ("\\documentclass{book}\n"
+                + "".join("\\newcommand{\\%s}[2]{\\includegraphics{#2}}\n" % name(i)
+                          for i in range(n))
+                + "\\begin{document}\n"
+                + "".join("\\%s{a picture of things}{x}\n" % name(i) for i in range(n))
+                + "\\end{document}\n")
+        started = time.process_time()
+        found = latexsource.alt_arguments([("book.tex", text)])
+        texts, counts = {"book.tex": text}, {}
+        latexsource.expand_image_macros(texts, ["book.tex"], counts)
+        print(round(time.process_time() - started, 1),
+              [len(found) == n and all(f[1:4] == (1, 1, 1) for f in found),
+               counts == {"image_macro_calls": n}
+               and texts["book.tex"].count("\\includegraphics{x}") == n])
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("sixteen thousand of a LaTeX book's macros for an image, each with an argument it "
+             "doesn't use, read for alt text, and their calls written out, in time",
+             lambda: said != "" and float(took) < 10 and rest == repr([True, True])
+             or fail(said or err[-600:]))]
+
+
 def check_captions_in_time():
     """captionof_floats read, for each \\captionof, every environment
     before it from its region's start, the paragraph breaks and every
@@ -24346,6 +24397,8 @@ GROUPS = [
      "read in time", check_floats_in_time),
     ("split_floats' reader of what's open at each caption answers as nesting_at does",
      check_float_nesting_answer),
+    ("a LaTeX book's thousands of macros for an image read for alt text and written out in time",
+     check_alt_arguments_in_time),
     ("a LaTeX source's thousands of \\captionof, each made a float, read in time",
      check_captions_in_time),
     ("a LaTeX source's thousands of wrappers and boxes, taken out in time",
