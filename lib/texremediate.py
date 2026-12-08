@@ -1371,7 +1371,8 @@ BABEL_MAIN = ("%% Written for LaTeX's tagging: babel's main language the book's 
               "\\PassOptionsToPackage{main=%s}{babel}\n")
 PROVIDE_MAIN = re.compile(r"\\babelprovide\s*\[[^]]*\bmain\b")
 PASSED_OPTIONS = re.compile(r"\\PassOptionsToPackage\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
-CLASS_OPTIONS = re.compile(r"\\documentclass(?:\s|%[^\n]*)*\[([^]]*)\]")
+CLASS_OPTIONS = re.compile(r"\\documentclass(?:\s|" + latexsource.COMMENT_TO_END
+                           + r")*\[([^]]*)\]")
 # A face with a STAT table that isn't a variable font embedded from its own
 # file by LuaLaTeX, not as luaotfload embeds a variable face, which Acrobat
 # said it couldn't extract (latexbuild.STATIC_FONTS): just after

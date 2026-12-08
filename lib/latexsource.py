@@ -1260,10 +1260,17 @@ def babel_main(options, class_options=()):
     return ""
 
 
+# A comment between a command and its arguments: to its line's end, in one
+# way only (COMMENT_TO_END), since (?:\s|%[^\n]*)* could end a comment at
+# any % in it and took twice as long for each % more in a stranger's line
+# of them (24, 18 seconds).
+COMMENT_TO_END = r"%[^\n]*(?![^\n])"
 LAYOUT_COMMAND = re.compile(
-    r"\\documentclass(?:\s|%[^\n]*)*(?:\[(?P<class_options>[^]]*)\])?(?:\s|%[^\n]*)*"
+    r"\\documentclass(?:\s|" + COMMENT_TO_END + r")*(?:\[(?P<class_options>[^]]*)\])?"
+    r"(?:\s|" + COMMENT_TO_END + r")*"
     r"\{\s*(?P<cls>[^}]*?)\s*\}"
-    r"|\\usepackage(?:\s|%[^\n]*)*(?:\[(?P<package_options>[^]]*)\])?(?:\s|%[^\n]*)*"
+    r"|\\usepackage(?:\s|" + COMMENT_TO_END + r")*(?:\[(?P<package_options>[^]]*)\])?"
+    r"(?:\s|" + COMMENT_TO_END + r")*"
     r"\{(?P<packages>[^}]*)\}"
     r"|\\PassOptionsToPackage\s*\{(?P<passed>[^{}]*)\}\s*\{\s*xcolor\s*\}"
     r"|\\geometry\s*\{(?P<geometry>(?:[^{}]|\{[^{}]*\})*)\}"
@@ -2168,7 +2175,7 @@ CUT_WRAPPERS = ("center", "flushleft", "flushright")
 # nothing else: its arguments, then cells' and rows' ends, rules, and
 # spaces.
 _GRID_CELLS = r"(?:\s|&|\\\\(?:\[[^\]]*\])?|\\(?:hline|centering|hfill|quad|qquad|noindent)" \
-    r"(?![A-Za-z@])|%[^\n]*)*"
+    r"(?![A-Za-z@])|" + COMMENT_TO_END + r")*"
 _GRID_GROUP = r"\s*\{(?:[^{}]|\{[^{}]*\})*\}"
 _GRID_OPTION = r"(?:\s*\[[^\]]*\])?"
 GRID_REST = {"tabular": re.compile(_GRID_OPTION + _GRID_GROUP + _GRID_CELLS),
@@ -3534,7 +3541,8 @@ PASSAGE_BREAK = re.compile(r"\n[ \t]*\n\s*|\\par(?![A-Za-z@])\s*")
 # and \addvspace, which it doesn't know (each measured), with blanks and
 # comments.
 NOTHING_READ = re.compile(
-    r"(?:\s|%[^\n]*|\\(?:(?:add)?vspace\*?\s*\{[^{}]*\}|(?:no)?pagebreak\s*(?:\[[^]]*\])?"
+    r"(?:\s|" + COMMENT_TO_END + r"|\\(?:(?:add)?vspace\*?\s*\{[^{}]*\}"
+    r"|(?:no)?pagebreak\s*(?:\[[^]]*\])?"
     r"|(?:big|med|small)(?:skip|break)(?![A-Za-z@])"
     r"|(?:noindent|newpage|clearpage)(?![A-Za-z@])))*")
 BEGIN_ENVIRONMENT = re.compile(r"\\begin\s*\{([^{}]*)\}")
@@ -8619,7 +8627,7 @@ TITLE_COMMAND = re.compile(r"\\title\s*[\[{]")
 DIVISION_COMMAND = re.compile(r"\\(?:part|chapter)\*?(?![A-Za-z@])")
 TITLE_BLOCK = re.compile(r"\\begin\s*\{(center|titlepage)\}")
 BEFORE_TITLE = re.compile(
-    r"(?:\s+|%[^\n]*|\\(?:vspace|hspace)\*?\s*\{[^}]*\}"
+    r"(?:\s|" + COMMENT_TO_END + r"|\\(?:vspace|hspace)\*?\s*\{[^}]*\}"
     r"|\\(?:thispagestyle|pagestyle)\s*\{[^}]*\}"
     r"|\\(?:noindent|bigskip|medskip|smallskip|par|null|centering)(?![A-Za-z@]))*")
 FONT_SWITCH = re.compile(r"\\(" + "|".join(SIZES) + r"|bfseries|mdseries|itshape|scshape"
@@ -8876,8 +8884,8 @@ CAPTION_STAR = re.compile(r"\\caption\s*\*")
 SECTION_LEVELS = (("part", -1), ("chapter", 0), ("section", 1), ("subsection", 2),
                   ("subsubsection", 3), ("paragraph", 4), ("subparagraph", 5))
 DEPTHS = dict(SECTION_LEVELS)
-DOCUMENT_CLASS = re.compile(r"\\documentclass(?:\s|%[^\n]*)*(?:\[[^]]*\])?(?:\s|%[^\n]*)*"
-                            r"\{\s*([^}\s]+)\s*\}")
+DOCUMENT_CLASS = re.compile(r"\\documentclass(?:\s|" + COMMENT_TO_END + r")*(?:\[[^]]*\])?"
+                            r"(?:\s|" + COMMENT_TO_END + r")*\{\s*([^}\s]+)\s*\}")
 # memoir's depth, by a division's name.
 SETSECNUMDEPTH = re.compile(r"\\(?:setsecnumdepth|maxsecnumdepth)\s*\{\s*([A-Za-z]+)\s*\}")
 # LaTeX's own counters a book may show, and what the standard classes make

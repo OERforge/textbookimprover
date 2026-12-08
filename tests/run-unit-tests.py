@@ -15498,6 +15498,57 @@ def check_latex_reading_in_time():
     ]
 
 
+def check_comment_patterns_in_time():
+    """The patterns lib/latexsource.py and lib/texremediate.py skip a
+    comment with, between a LaTeX command and its arguments, among a
+    tabular's cells, and among what a reader takes for nothing, each
+    ending a comment at its line's end only now (COMMENT_TO_END): they
+    could end one at any % in it, and took twice as long for each % more
+    in a stranger's line of them, 24 of them 18 seconds through prepare.
+    Each still finds a class and its options past comment lines. Run in a
+    child with a time limit, since a pattern that backtracks can't be
+    stopped from within."""
+    code = textwrap.dedent('''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource, texremediate
+        started = time.process_time()
+        line = "%" * 60 + "x\\n"
+        found = [len(latexsource.code_matches(latexsource.DOCUMENT_CLASS, "\\\\documentclass" + line)),
+                 len(list(latexsource.LAYOUT_COMMAND.finditer("\\\\usepackage" + line))),
+                 len(latexsource.code_matches(texremediate.CLASS_OPTIONS, "\\\\documentclass" + line)),
+                 bool(latexsource.NOTHING_READ.fullmatch(line + "x")),
+                 bool(latexsource.GRID_REST["tabular"].fullmatch("{c}" + line + "x")),
+                 latexsource.BEFORE_TITLE.match(" " * 60 + line + "x").end()]
+        took = round(time.process_time() - started, 1)
+        text = "\\\\documentclass % a [b] {c}\\n  % d\\n[11pt]{book}"
+        kept = [[m.group(1) for m in latexsource.code_matches(latexsource.DOCUMENT_CLASS, text)],
+                [m.group("class_options") for m in latexsource.LAYOUT_COMMAND.finditer(text)],
+                [m.group(1) for m in latexsource.code_matches(texremediate.CLASS_OPTIONS, text)],
+                bool(latexsource.NOTHING_READ.fullmatch(" % a \\\\x\\n\\\\bigskip")),
+                bool(latexsource.GRID_REST["tabular"].fullmatch("{c} % a\\n\\\\\\\\ \\\\hline")),
+                latexsource.BEFORE_TITLE.match("  % a\\n\\\\vspace{1pt}x").end()]
+        print(took, found, kept)
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 30 s")
+    took, _, rest = said.partition(" ")
+    return [
+        ("a line of sixty % signs read in time by each pattern that skips a comment, and none taken "
+         "for what follows it",
+         lambda: said != "" and float(took) < 5
+         and rest.startswith("[0, 0, 0, False, False, 122]") or fail(said)),
+        ("a class and its options still found past comment lines, and comments, spaces, a row's end, "
+         "and a rule still skipped",
+         lambda: rest.endswith("[['book'], ['11pt'], ['11pt'], True, True, 18]") or fail(said)),
+    ]
+
+
 def check_markup_patterns_in_time():
     """Four patterns that tried a match from each place in a stranger's run,
     the run's square, each in about its length now and the same matches:
@@ -25225,6 +25276,7 @@ GROUPS = [
      check_filters_in_time),
     ("a stranger's LaTeX read in time by two patterns that matched in many ways",
      check_latex_reading_in_time),
+    ("a stranger's comments skipped in time, each to its line's end", check_comment_patterns_in_time),
     ("a stranger's markup read in time by four patterns tried at each place in a run",
      check_markup_patterns_in_time),
     ("a Word source's places read and made in time, a paragraph's text once",
