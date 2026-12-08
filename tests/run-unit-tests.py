@@ -18006,6 +18006,158 @@ def check_lines_matched_in_time():
              lambda: placed == [None, ("book.tex", 1501), ("book.tex", 2497)] or fail(placed))]
 
 
+def check_markup_read_in_time():
+    """Patterns that read from an opening to its closing, or a tag to its
+    ">", read on from each opening of a stranger's run where none follows
+    to the text's end, the square of the run: a style of 16,000 url( with
+    no ) took the run's check of what a page names 16 seconds, a title of
+    16,000 note marks never closed 28, 8,000 TeX annotations in a heading
+    an EPUB 10, 8,000 latexmath:[ with no ] an AsciiDoc source's check 12,
+    8,000 of the tagging copy's block's first line its rewriting 17, and
+    a log of 16,000 File ` with no ' the advice on a failed build 6; and
+    the site reader read the text of a formula's run again at each of its
+    line breaks (8,000 formulas, 3 seconds). Each now reads each opening
+    to its ">" once, or only to the text's last closing, and the site
+    reader a run once, as MathJax reads it: all of them in a child process
+    in time; the same matches as the patterns on random texts; and a
+    break joined where a formula in its run holds it."""
+    import random
+    import htmlparse
+    import latexbuild
+    import sitesource
+    import texremediate
+    import notes
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_markup")
+    epub = load(os.path.join(ROOT, "bin", "build-epub.py"), "build_epub_markup")
+    code = textwrap.dedent(r"""
+        import importlib.util, os, sys, tempfile, time, zipfile
+        root = sys.argv[1]
+        sys.path.insert(0, os.path.join(root, "lib"))
+
+        def load(path, name):
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+        convert = load(os.path.join(root, "bin", "convert.py"), "convert_timed")
+        epub = load(os.path.join(root, "bin", "build-epub.py"), "build_epub_timed")
+        import htmlparse, latexbuild, notes, sitesource, texremediate
+        folder = tempfile.mkdtemp()
+        book = os.path.join(folder, "book.epub")
+        said = []
+        started = time.process_time()
+        try:
+            said.append(convert.named_in_html('style="' + "url(x" * 16000 + '"'))
+            said.append(convert.shown_by_url('<img src="x ' * 16000))
+            said.append(convert.html_title_text('<a class="footnote-ref">x' * 16000
+                                                + "<math>x" * 16000) == "x" * 32000)
+            run = "latexmath:[x" * 8000
+            said.append(convert.latexmath_sub(lambda m: "", run) == run)
+            log = "File `" * 16000
+            said.append(latexbuild.failure_advice(
+                "\n".join(log[i:i + 79] for i in range(0, len(log), 79))) is not None)
+            run = texremediate.BABEL_BEGIN * 8000
+            said.append(texremediate.without_block(texremediate.BABEL_BLOCK,
+                                                   texremediate.BABEL_END, run) == run)
+            page = htmlparse.parse("<html><body><p>" + "\\( a<br>b \\) " * 8000 + "\\(x" * 32000
+                                   + "</p></body></html>")
+            said.append(sitesource.mathjax_math(page))
+            page = notes.Page("p.xhtml", '<section id="footnotes">' + "<aside " * 16000
+                              + "</section>" + '<section id="footnotes">' * 16000, "g", "G",
+                              "xhtml")
+            page.take_notes()
+            said.append(page.notes)
+            chapter = ('<html><head><title>ch001</title></head><body><section id="c"><h1>T'
+                       + '<annotation encoding="application/x-tex">x' * 8000 + "</h1>"
+                       + "<a " * 16000 + "</section></body></html>")
+            with zipfile.ZipFile(book, "w") as zout:
+                zout.writestr("mimetype", "application/epub+zip")
+                zout.writestr("EPUB/text/ch001.xhtml", chapter)
+            said.append(epub.retitle_chapters(book))
+            said.append(epub.link_across_chapters(book))
+        finally:
+            if os.path.exists(book):
+                os.remove(book)
+            os.rmdir(folder)
+        print(round(time.process_time() - started, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, ROOT], capture_output=True,
+                              text=True, timeout=120, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 120 s")
+    took, _, rest = said.partition(" ")
+    rng = random.Random(9)
+
+    def text(tokens):
+        return "".join(rng.choice(tokens) for _ in range(rng.randint(0, 40)))
+
+    def spans(found):
+        return [(m.span(), m.groups()) for m in found]
+    markup = ["<", ">", " ", "\n", "x", '"', "=", "#", "<a", "<a ", 'href="', ' href="#x"',
+              '<a href="#y">', "</a>", '<a class="footnote-ref">', "<h1", "<h1>", "<h2 ", "</h1>",
+              "</h2>", "<math>", "</math>", "<title>", "</title>", "<img ", "<IMG ", 'src="a"',
+              "<section", ' id="s"', '<section id="footnotes">', "</section>", "<aside",
+              ' id="fn1"', "</aside>", "<nav", ' epub:type="toc"', "</nav>"]
+    patterns = [(convert.H1_ELEMENT, convert.H1_CLOSE, convert.H1_OPENING),
+                (convert.NOTE_MARK, convert.NOTE_CLOSE, convert.NOTE_OPENING),
+                (convert.SHOWN_TAG, None, convert.SHOWN_OPENING),
+                (epub.FRAGMENT_LINK, None, epub.LINK_OPENING),
+                (epub.NAV_LINK, None, epub.LINK_OPENING),
+                (epub.NAV_TOC, epub.NAV_CLOSE, epub.NAV_OPENING),
+                (epub.SECTION, None, epub.SECTION_OPENING),
+                (epub.HEADING, epub.HEADING_CLOSE, epub.HEADING_OPENING),
+                (notes.SECTION, notes.SECTION_CLOSE, notes.SECTION_OPENING),
+                (notes.ASIDE, notes.ASIDE_CLOSE, notes.ASIDE_OPENING)]
+    same = []
+    for trial in range(600):
+        t = text(markup)
+        same += [spans(pattern.finditer(t)) == spans(htmlparse.opened_matches(
+            pattern, t, closing, opening)) for pattern, closing, opening in patterns]
+        cut = htmlparse.to_last(t, "</math>")
+        same.append(convert.FORMULA_ELEMENT.sub("F", t)
+                    == convert.FORMULA_ELEMENT.sub("F", t[:cut]) + t[cut:])
+        c = text(["url(", "URL( ", " ", ")", '"', "'", "x", "(", "\\", "\n"])
+        same.append(convert.CSS_URL.findall(c) == convert.css_urls(c))
+        m = text(["latexmath:[", "]", "\\", "\\]", "\\\\", "x", "\n", "[", ":"])
+        same.append(convert.LATEXMATH.sub(lambda f: "<%s>" % f.group(1), m)
+                    == convert.latexmath_sub(lambda f: "<%s>" % f.group(1), m))
+        f = text(["File `", "'", " not found", "' not found", "x", "\n", "`"])
+        same.append(latexbuild.MISSING_FILE.findall(f) == latexbuild.missing_files(f))
+        x = text(["\\(", "\\)", "\\[", "\\]", "\\", "(", ")", "x", " "])
+        same.append(spans(sitesource.TEX.finditer(x)) == spans(sitesource._tex_matches(x)))
+        b = text([texremediate.BABEL_BEGIN, texremediate.BABEL_END, "x\n", "%"])
+        same.append(texremediate.BABEL_BLOCK.sub("", b) == texremediate.without_block(
+            texremediate.BABEL_BLOCK, texremediate.BABEL_END, b))
+
+    def joined(body):
+        page = htmlparse.parse("<html><body><p>%s</p></body></html>" % body)
+        paragraph = next(e for e in page.iter() if isinstance(e.tag, str)
+                         and htmlparse.local(e.tag) == "p")
+        sitesource._join_breaks(paragraph)
+        return paragraph.text, [htmlparse.local(c.tag) if isinstance(c.tag, str) else "#comment"
+                                for c in paragraph]
+    breaks = [joined("\\(f \\rightleftharpoons \\\\<br>g\\)"),
+              joined("\\( a<br>b \\) x<br>y"),
+              joined("\\( a<br>b"),
+              joined("\\( a \\] b<!--c-->c \\)"),
+              joined("\\( a<b>y</b>b<br>c \\)")]
+    return [("a stranger's runs of openings never closed read in time by the run, the EPUB's "
+             "builder, the notes, the site reader, the tagging copy, and a failed build's advice",
+             lambda: said != "" and float(took) < 10 and rest == repr(
+                 [[], [], True, True, True, True, 8000, [], 1, 0]) or fail(said or err[-600:])),
+            ("the same matches as the patterns on random texts",
+             lambda: same and all(same) or fail(same.count(False))),
+            ("a break joined where a formula in its run holds it, as MathJax reads the run",
+             lambda: breaks == [("\\(f \\rightleftharpoons \\\\\ng\\)", []),
+                                ("\\( a\nb \\) x", ["br"]),
+                                ("\\( a", ["br"]),
+                                ("\\( a \\] bc \\)", []),
+                                ("\\( a", ["b", "br"])] or fail(breaks))]
+
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -26200,6 +26352,8 @@ GROUPS = [
      "a hook's language, and a deck in time", check_readers_kept_in_time),
     ("a stranger's lines alike matched in time for the reader's stop, the merge, and the "
      "comparison", check_lines_matched_in_time),
+    ("a stranger's runs of HTML openings, formulas' breaks, and a log's names read in time",
+     check_markup_read_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

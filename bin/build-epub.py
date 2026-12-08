@@ -69,6 +69,7 @@ import colophon  # noqa: E402
 import editions  # noqa: E402
 import headercells  # noqa: E402
 import highlighting  # noqa: E402
+import htmlparse  # noqa: E402
 import languages  # noqa: E402
 import pagefooter  # noqa: E402
 import pandocversion  # noqa: E402
@@ -401,6 +402,9 @@ def number_notes(text):
 
 
 SUBTITLE_HEADING = re.compile(r'<h1 class="subtitle">(.*?)</h1>', re.S)
+# A heading, and where one opens and closes (htmlparse.opened_matches).
+HEADING = re.compile(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]>", re.S)
+HEADING_OPENING, HEADING_CLOSE = re.compile(r"<h[1-6]\b"), re.compile(r"</h[1-6]>")
 
 
 def retitle_chapters(path, texts=None):
@@ -412,9 +416,11 @@ def retitle_chapters(path, texts=None):
     WCAG 2.4.2 failure on every page and what Ace reports first. The
     archive is rewritten in place, mimetype first and stored as the
     container rules require. texts: a heading formula's TeX to its text,
-    from the pages (title-formulas.lua).
+    from the pages (title-formulas.lua). Each pattern that reads to a
+    closing reads only to the last (htmlparse.to_last), and a heading
+    each opening's ">" once (htmlparse.opened_matches): a stranger's run
+    of openings with none after cost the square of the run.
     """
-    heading = re.compile(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]>", re.S)
     title = re.compile(r"<title>.*?</title>", re.S)
     tex = re.compile(r'<annotation encoding="application/x-tex">(.*?)</annotation>', re.S)
     texts = texts or {}
@@ -425,7 +431,8 @@ def retitle_chapters(path, texts=None):
         # all, escaped; where its MathML's text alone was the formula's
         # letters run together ("ab"). A formula they didn't note is its
         # MathML still, made plain below.
-        found = tex.search(match.group(0))
+        found = tex.search(match.group(0), 0,
+                           htmlparse.to_last(match.group(0), "</annotation>"))
         key = html_unescape(found.group(1)) if found else None
         if key in texts:
             return html_escape(texts[key], quote=False)
@@ -444,18 +451,26 @@ def retitle_chapters(path, texts=None):
                 # The title page's subtitle, which the template's loop over
                 # the titles makes a second h1, is the paragraph Pandoc's
                 # own subtitle variable makes it (book_metadata).
-                text = SUBTITLE_HEADING.sub(r'<p class="subtitle">\1</p>', text)
-                found = heading.search(text)
+                cut = htmlparse.to_last(text, "</h1>")
+                text = SUBTITLE_HEADING.sub(r'<p class="subtitle">\1</p>', text[:cut]) \
+                    + text[cut:]
+                found = next(iter(htmlparse.opened_matches(HEADING, text, HEADING_CLOSE,
+                                                           HEADING_OPENING)), None)
                 if found:
                     # A formula's TeX, kept in its MathML as an annotation,
                     # is no part of the title's text; and the title is put in
                     # as it is, not as a pattern's template, where a
                     # backslash in it (\pmb) was an escape.
-                    words = re.sub(r"<math\b.*?</math>", formula, found.group(1),
-                                   flags=re.S)
-                    words = re.sub(r"<annotation\b.*?</annotation>", "",
-                                   words, flags=re.S)
-                    plain = " ".join(re.sub(r"<[^>]+>", "", words).split())
+                    words = found.group(1)
+                    cut = htmlparse.to_last(words, "</math>")
+                    words = re.sub(r"<math\b.*?</math>", formula, words[:cut],
+                                   flags=re.S) + words[cut:]
+                    cut = htmlparse.to_last(words, "</annotation>")
+                    words = re.sub(r"<annotation\b.*?</annotation>", "", words[:cut],
+                                   flags=re.S) + words[cut:]
+                    cut = words.rfind(">") + 1
+                    plain = " ".join((re.sub(r"<[^>]+>", "", words[:cut])
+                                      + words[cut:]).split())
                     if plain:
                         text = title.sub(lambda m: "<title>" + plain + "</title>",
                                          text, count=1)
@@ -470,6 +485,7 @@ def retitle_chapters(path, texts=None):
 
 ID = re.compile(r'\sid="([^"]+)"')
 FRAGMENT_LINK = re.compile(r'(<a\b[^>]*?\shref=")#([^"]+)(")')
+LINK_OPENING = re.compile(r"<a\b")
 # An XML file's start tags, and what has to be passed over to find them:
 # a comment, a CDATA section, a processing instruction, or a DOCTYPE with
 # its internal subset, any of which can hold text that looks like a tag.
@@ -598,7 +614,9 @@ def link_across_chapters(path):
             fixed += 1
             relative = os.path.relpath(target, os.path.dirname(name)).replace(os.sep, "/")
             return m.group(1) + relative + "#" + m.group(2) + m.group(3)
-        new = FRAGMENT_LINK.sub(fix, text)
+        # Each link read to its ">" once (htmlparse.opened_matches), not
+        # from each <a of a stranger's run to the run's end.
+        new = htmlparse.opened_sub(FRAGMENT_LINK, fix, text, None, LINK_OPENING)
         if new != text:
             changed[name] = new
     nav_math = any(name.endswith("nav.xhtml") and "<math" in text for name, text in files.items())
@@ -643,7 +661,8 @@ def contents_formulas_as_text(path, texts):
 
     def nav_formula(match):
         nonlocal made
-        found = NAV_TEX.search(match.group(0))
+        found = NAV_TEX.search(match.group(0), 0,
+                               htmlparse.to_last(match.group(0), "</annotation>"))
         key = html_unescape(found.group(1)) if found else None
         if key not in texts:
             return match.group(0)
@@ -669,7 +688,8 @@ def contents_formulas_as_text(path, texts):
                  if n.endswith(("nav.xhtml", "toc.ncx"))}
     changed = {}
     for name, text in found.items():
-        new = NAV_MATH.sub(nav_formula, text) if name.endswith("nav.xhtml") \
+        cut = htmlparse.to_last(text, "</math>")
+        new = NAV_MATH.sub(nav_formula, text[:cut]) + text[cut:] if name.endswith("nav.xhtml") \
             else NCX_LABEL.sub(ncx_label, text)
         if new != text:
             changed[name] = new
@@ -847,6 +867,7 @@ class EpubAssembly(Assembly):
 
 
 SECTION = re.compile(r'<section\b[^>]*\bid="([^"]+)"[^>]*>')
+SECTION_OPENING = re.compile(r"<section\b")
 BODY = re.compile(r'<body\b[^>]*>')
 TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 LANDMARKS = re.compile(r'\s*<nav epub:type="landmarks"[^>]*>.*?</nav>', re.S)
@@ -858,8 +879,10 @@ def name_section(text, ident):
     section a landmark, and NVDA lists an unnamed landmark as a blank line
     in its elements list and says only "landmark" on entering it, where a
     named one is listed and announced by its name (tested, Firefox and
-    Chrome)."""
-    tag_at = re.search(r'<section\b[^>]*\bid="%s"[^>]*>' % re.escape(ident), text)
+    Chrome). Each <section read to its ">" once (htmlparse.opened_matches)."""
+    tag_at = next(iter(htmlparse.opened_matches(
+        re.compile(r'<section\b[^>]*\bid="%s"[^>]*>' % re.escape(ident)), text, None,
+        SECTION_OPENING)), None)
     if not tag_at or "aria-label" in tag_at.group(0):
         return text
     heading = re.compile(r"<h[1-6]\b([^>]*)>").search(text, tag_at.end())
@@ -900,7 +923,8 @@ def mark_divisions(path, divisions, contents_id):
                 continue
             if "/text/" not in name:
                 continue
-            section = SECTION.search(text)
+            section = next(iter(htmlparse.opened_matches(SECTION, text, None, SECTION_OPENING)),
+                           None)
             if not section:
                 continue
             # A file the assembly didn't start (a book of one page, a
@@ -1077,6 +1101,7 @@ def chapter_stems(names, texts, stems):
 
 NAV_TOC = re.compile(r'<nav\b[^>]*\bepub:type="toc"[^>]*>.*?</nav>', re.S)
 NAV_LINK = re.compile(r'<a\b[^>]*\bhref="([^"]*)"[^>]*>')
+NAV_OPENING, NAV_CLOSE = re.compile(r"<nav\b"), re.compile(r"</nav>")
 
 
 def mark_page_languages(path, assembly, book):
@@ -1113,7 +1138,10 @@ def mark_page_languages(path, assembly, book):
                 return match.group(0)
             value = html_escape(language)
             return match.group(0)[:-1] + ' lang="%s" xml:lang="%s">' % (value, value)
-        new_nav = NAV_TOC.sub(lambda toc: NAV_LINK.sub(entry, toc.group(0)), nav)
+        # Each tag read to its ">" once (htmlparse.opened_matches).
+        new_nav = htmlparse.opened_sub(
+            NAV_TOC, lambda toc: htmlparse.opened_sub(NAV_LINK, entry, toc.group(0), None,
+                                                      LINK_OPENING), nav, NAV_CLOSE, NAV_OPENING)
         if new_nav != nav:
             changed[nav_name] = new_nav
     for name, stem in stems.items():

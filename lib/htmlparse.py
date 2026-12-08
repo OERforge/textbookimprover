@@ -67,11 +67,17 @@ def opened_matches(pattern, text, closing, opening=OPENING):
     no ">" or no "</a>" after it cost the run's square. An opening whose
     match fails fails for every opening after it that shares its ">" and
     its name (a <td> and a <th> close apart): it can find no more after it
-    than they can."""
-    closings = list(closing.finditer(text))
-    if not closings:
-        return []
-    last, stop = closings[-1].start(), closings[-1].end()
+    than they can. With closing None, for a pattern that reads a tag's
+    attributes ([^>]*) and what follows them, needing no closing: each
+    opening tried once for each ">", or for the text's end where no ">"
+    follows."""
+    if closing is None:
+        last, stop = len(text) + 1, len(text)
+    else:
+        closings = list(closing.finditer(text))
+        if not closings:
+            return []
+        last, stop = closings[-1].start(), closings[-1].end()
     ends = [m.start() for m in TAG_END.finditer(text)]
     found, after, failed = [], 0, set()
     for m in opening.finditer(text):
@@ -79,8 +85,8 @@ def opened_matches(pattern, text, closing, opening=OPENING):
         if start < after:
             continue
         k = bisect.bisect_left(ends, start)
-        key = (ends[k], m.group(0).lower()) if k < len(ends) else None
-        if k == len(ends) or ends[k] >= last or key in failed:
+        key = (ends[k] if k < len(ends) else len(text), m.group(0).lower())
+        if key[0] >= last or key in failed:
             continue
         match = pattern.match(text, start, stop)
         if match:
@@ -89,6 +95,15 @@ def opened_matches(pattern, text, closing, opening=OPENING):
         else:
             failed.add(key)
     return found
+
+
+def to_last(text, closing):
+    """Where text's last closing ends, 0 with none: a pattern that reads
+    from an opening to the first closing after it (.*?) matches nothing
+    past it, and read on to the text's end from each opening after it,
+    the square of a stranger's run, where it's read no further."""
+    at = text.rfind(closing)
+    return at + len(closing) if at >= 0 else 0
 
 
 def opened_sub(pattern, function, text, closing, opening=OPENING):

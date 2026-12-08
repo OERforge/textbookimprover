@@ -540,6 +540,18 @@ BOOK_LANGUAGE = "\\TIQbooklanguage{%s}\n"
 DOCUMENT_LANGUAGE = "\\AddToHook{begindocument/end}[TIQ/language]{\\TIQpagelanguage{%s}}\n"
 LANGUAGES_BLOCK = re.compile(re.escape(LANGUAGES_BEGIN) + r".*?" + re.escape(LANGUAGES_END),
                              re.S)
+
+
+def without_block(pattern, end, text):
+    """pattern.sub("", text), for a block the copy writes that ends with
+    end, read only to the text's last end: the pattern read on from each
+    beginning to the text's end where no end follows, so a stranger's
+    thousands of a block's first line cost their square."""
+    at = text.rfind(end)
+    cut = at + len(end) if at >= 0 else 0
+    return pattern.sub("", text[:cut]) + text[cut:]
+
+
 # What an \include's name can't hold for the copy to name the file as
 # LaTeX's hooks see it: a macro, which LaTeX expands, or a brace, a
 # comment, or a parameter, which TeX reads otherwise.
@@ -1234,7 +1246,7 @@ def remediate(base, out_dir, master, files, alts, tagging=False, language=None,
     # applicable). Against the copy's own language, its \DocumentMetadata's
     # or its preamble's, which a page's elements take where the block
     # gives them none.
-    texts[master] = LANGUAGES_BLOCK.sub("", texts[master])
+    texts[master] = without_block(LANGUAGES_BLOCK, LANGUAGES_END, texts[master])
     begin = latexsource.code_matches(latexsource.BEGIN_DOCUMENT, texts[master])
     reference = languages.tag(latexsource.preamble_language(
         latexsource.split_master(texts[master])[0])) or languages.tag(book_language) or "en"
@@ -1292,7 +1304,7 @@ def remediate(base, out_dir, master, files, alts, tagging=False, language=None,
     # are all in it. In a page marked in another, a passage in the copy's
     # language is in another than the page's. A file another master's copy
     # wrote is counted there.
-    texts[master] = BABEL_BLOCK.sub("", texts[master])
+    texts[master] = without_block(BABEL_BLOCK, BABEL_END, texts[master])
     if master not in written and "babel" in preamble_packages(texts, master, base)[0]:
         begin = latexsource.code_matches(latexsource.BEGIN_DOCUMENT, texts[master])
         found = babel_passages(texts, files)

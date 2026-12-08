@@ -75,6 +75,7 @@ MINIMUM_LATEX = "2026-06-01"
 # tagging hasn't been checked with it.
 TESTED_LATEX = "2026-11-01"
 MISSING_FILE = re.compile(r"File `([^']+)' not found")
+MISSING_FILE_OPENING = re.compile(r"File `")
 MISSING = re.compile(r"Missing character: There is no (\S+)")
 CAPACITY = re.compile(r"TeX capacity exceeded, sorry \[([^\]=]+)")
 # A language babel hasn't installed, which Pandoc's template names for a
@@ -5070,6 +5071,25 @@ def fit_report(output, source, pages):
     return said
 
 
+def missing_files(log):
+    """MISSING_FILE.findall(log), each name read once: the pattern read on
+    from each File ` to the next ', so a run of them, which a book can
+    write to the log, cost the run's square. One inside another's name
+    reads to the other's ' and fails as the other does."""
+    found, after = [], 0
+    for opening in MISSING_FILE_OPENING.finditer(log):
+        if opening.start() < after:
+            continue
+        match = MISSING_FILE.match(log, opening.start())
+        if match:
+            found.append(match.group(1))
+            after = match.end()
+        else:
+            end = log.find("'", opening.end())
+            after = end if end >= 0 else len(log)
+    return found
+
+
 def failure_advice(log):
     """What to do about a failed build, from its log: a file LaTeX can't
     find, the two packages picture mode and a struck-out term need among
@@ -5077,7 +5097,7 @@ def failure_advice(log):
     KOMA-Script class that refuses \\DocumentMetadata, or one of TeX's
     tables outgrown."""
     said = []
-    missing = list(dict.fromkeys(MISSING_FILE.findall(log)))
+    missing = list(dict.fromkeys(missing_files(log)))
     # PICTURE_PATHS loads pict2e at \begin{document} for every PDF, unless
     # picture_paths is off, and for a formula's term struck out, which
     # Pandoc's template loads cancel for in the preamble; neither is in

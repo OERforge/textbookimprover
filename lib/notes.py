@@ -70,6 +70,7 @@ import html
 import re
 
 import highlighting
+import htmlparse
 import languages as languages_lib
 from bookcontents import entry_language, is_generated, numbered_title
 
@@ -83,6 +84,10 @@ SECTION = re.compile(r'<section id="footnotes"[^>]*>.*?</section>\s*', re.S)
 # A note's own item: no item of a list in a note has an id.
 NOTE_ITEM = re.compile(r'<li id="fn(\d+)"[^>]*>')
 ASIDE = re.compile(r'<aside[^>]*\bid="fn(\d+)"[^>]*>(.*?)</aside>\s*', re.S)
+# Where each opens and closes (htmlparse.opened_matches).
+SECTION_OPENING = re.compile(r'<section id="footnotes"')
+SECTION_CLOSE = re.compile(r"</section>\s*")
+ASIDE_OPENING, ASIDE_CLOSE = re.compile(r"<aside"), re.compile(r"</aside>\s*")
 BACK = re.compile(r'href="([^"]*?)#fnref(\d+)"')
 # Pandoc's ids for a code block and its lines (cb3, cb3-1), and a line's
 # link to itself. Each page counts its code from cb1.
@@ -169,13 +174,17 @@ class Page:
             text.split("<body", 1)[0] + "<body>")
 
     def take_notes(self):
-        """Cut the notes out of the page, keeping them."""
-        match = SECTION.search(self.text)
+        """Cut the notes out of the page, keeping them. The section and
+        each note read to their tag's ">" once (htmlparse.opened_matches),
+        not from each opening of a stranger's run to the text's end."""
+        match = next(iter(htmlparse.opened_matches(SECTION, self.text, SECTION_CLOSE,
+                                                   SECTION_OPENING)), None)
         if not match:
             return
         section = match.group(0)
         items = note_items(section) if self.flavor == "html" \
-            else ASIDE.findall(section)
+            else [m.groups() for m in htmlparse.opened_matches(ASIDE, section, ASIDE_CLOSE,
+                                                               ASIDE_OPENING)]
         self.notes = [(int(n), body) for n, body in items]
         self.text = self.text[:match.start()] + self.text[match.end():]
 

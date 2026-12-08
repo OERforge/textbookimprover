@@ -114,6 +114,7 @@ try:
     import docxrepair
     import docxremediate
     import htmlremediate
+    import htmlparse
     import mdremediate
     import texremediate
     import docxtarget
@@ -3021,6 +3022,27 @@ def latex_masters(base, quiet=False, skip=()):
 
 
 LATEXMATH = re.compile(r"latexmath:\[((?:\\.|[^\]\\])*)\]")
+LATEXMATH_OPENING = re.compile(r"latexmath:\[")
+LATEXMATH_READ = re.compile(r"(?:\\.|[^\]\\])*")
+
+
+def latexmath_sub(function, text):
+    """LATEXMATH.sub(function, text), each macro's TeX read once: the
+    pattern read on from each latexmath:[ to the next ] it doesn't escape,
+    so a stranger's run of them with none after cost the run's square. A
+    macro inside another's TeX is read from its [ as the other's is, a
+    plain character before it, so where the other's fails it fails too."""
+    pieces, last, after = [], 0, 0
+    for opening in LATEXMATH_OPENING.finditer(text):
+        if opening.start() < after:
+            continue
+        found = LATEXMATH.match(text, opening.start())
+        if found:
+            pieces += [text[last:found.start()], function(found)]
+            last = after = found.end()
+        else:
+            after = LATEXMATH_READ.match(text, opening.end()).end()
+    return "".join(pieces) + text[last:]
 
 
 def adoc_root_index_text(path):
@@ -3041,7 +3063,7 @@ def adoc_root_index_text(path):
         if "\\]" not in tex:
             return m.group(0)
         return "latexmath:[" + tex.replace("\\]", "&#93;").replace("[", "&#91;") + "]"
-    fixed = LATEXMATH.sub(fix, text)
+    fixed = latexmath_sub(fix, text)
     return fixed if fixed != text else None
 
 
@@ -5045,6 +5067,40 @@ def media_references(path):
 RAW_NAMED = re.compile(r"""\b(src|href|data|poster|srcset)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""",
                        re.I)
 CSS_URL = re.compile(r"""url\(\s*("[^"]*"|'[^']*'|[^)\s]*)\s*\)""", re.I)
+CSS_URL_OPENING = re.compile(r"url\(\s*", re.I)
+CSS_URL_QUOTED = re.compile(r"""("[^"]*"|'[^']*')\s*\)""")
+CSS_URL_BARE = re.compile(r"[^)\s]*")
+CSS_URL_CLOSE = re.compile(r"\s*\)")
+
+
+def css_urls(text):
+    """CSS_URL.findall(text), each url('s value read once where it isn't
+    quoted: the pattern read on from each url( to the next ) or space, so
+    a stranger's run of url( with neither after cost the run's square.
+    Each url( inside another's value ends that value where the other's
+    ends, and is closed or not as it is."""
+    found, after, bare, closed = [], 0, (-1, -1), {}
+    for opening in CSS_URL_OPENING.finditer(text):
+        if opening.start() < after:
+            continue
+        value = opening.end()
+        quoted = CSS_URL_QUOTED.match(text, value)
+        if quoted:
+            found.append(quoted.group(1))
+            after = quoted.end()
+            continue
+        if not bare[0] <= value <= bare[1]:
+            bare = (value, CSS_URL_BARE.match(text, value).end())
+        end = bare[1]
+        if end not in closed:
+            close = CSS_URL_CLOSE.match(text, end)
+            closed[end] = close.end() if close else None
+        if closed[end] is not None:
+            found.append(text[value:end])
+            after = closed[end]
+    return found
+
+
 NAMED_KEYS = ("src", "srcset", "data", "poster")
 
 
@@ -5056,13 +5112,16 @@ NAMED_KEYS = ("src", "srcset", "data", "poster")
 SHOWN_BY_URL = {"img": ("src", "srcset"), "video": ("src", "poster"), "audio": ("src",),
                 "source": ("src", "srcset")}
 SHOWN_TAG = re.compile(r"<(img|video|audio|source)\b([^>]*)>", re.I)
+SHOWN_OPENING = re.compile(r"<(?:img|video|audio|source)\b", re.I)
 
 
 def shown_by_url(text):
     """What a piece of HTML shows that it names by URL (by_url): a
-    picture's, a medium's, or a poster's, as written."""
+    picture's, a medium's, or a poster's, as written. Each tag is read
+    to its ">" once (htmlparse.opened_matches), not from each opening to
+    the text's end where none follows."""
     found = []
-    for tag in SHOWN_TAG.finditer(text or ""):
+    for tag in htmlparse.opened_matches(SHOWN_TAG, text or "", None, SHOWN_OPENING):
         keys = SHOWN_BY_URL[tag.group(1).lower()]
         for name, value in RAW_NAMED.findall(tag.group(2)):
             if name.lower() not in keys:
@@ -5099,7 +5158,7 @@ def named_in_html(text):
                 add(candidate.strip().split(" ")[0] if candidate.strip() else "")
         else:
             add(value, link=name.lower() == "href")
-    for value in CSS_URL.findall(text or ""):
+    for value in css_urls(text or ""):
         add(value)
     return [f for f in found if f]
 
@@ -8756,6 +8815,9 @@ H1_ELEMENT = re.compile(r"(<h1(?:\s[^>]*)?>)(.*?)(</h1>)", re.S)
 FORMULA_ELEMENT = re.compile(r"<math\b.*?</math>", re.S)
 TEX_ANNOTATION = re.compile(r'<annotation encoding="application/x-tex">(.*?)</annotation>', re.S)
 NOTE_MARK = re.compile(r'<a\b[^>]*\bclass="footnote-ref"[^>]*>.*?</a>', re.S)
+# Where each opens and closes, for htmlparse.opened_matches.
+H1_OPENING, H1_CLOSE = re.compile(r"<h1(?=[\s>])"), re.compile(r"</h1>")
+NOTE_OPENING, NOTE_CLOSE = re.compile(r"<a\b"), re.compile(r"</a>")
 
 
 def html_title_text(fragment, texts=None):
@@ -8763,15 +8825,20 @@ def html_title_text(fragment, texts=None):
     title-formulas.lua noted for it, by the TeX its MathML keeps (texts),
     else that TeX; a note's mark, the tags, and the entities gone, so that
     a page Pandoc wrote with --ascii, Newton&#x2019;s, says its title as
-    the title is written."""
+    the title is written. Each read only to its last closing (htmlparse.to_last),
+    or its marks' and tags' ">" (htmlparse.opened_matches)."""
     texts = texts or {}
 
     def formula(match):
-        found = TEX_ANNOTATION.search(match.group(0))
+        found = TEX_ANNOTATION.search(match.group(0), 0,
+                                      htmlparse.to_last(match.group(0), "</annotation>"))
         tex = html_unescape(found.group(1)) if found else ""
         return html_escape(texts.get(tex, tex))
-    text = FORMULA_ELEMENT.sub(formula, NOTE_MARK.sub("", fragment))
-    return " ".join(html_unescape(re.sub(r"<[^>]+>", "", text)).split())
+    text = htmlparse.opened_sub(NOTE_MARK, lambda m: "", fragment, NOTE_CLOSE, NOTE_OPENING)
+    cut = htmlparse.to_last(text, "</math>")
+    text = FORMULA_ELEMENT.sub(formula, text[:cut]) + text[cut:]
+    cut = text.rfind(">") + 1
+    return " ".join(html_unescape(re.sub(r"<[^>]+>", "", text[:cut]) + text[cut:]).split())
 
 
 def page_formula_texts(pages):
@@ -8820,10 +8887,10 @@ def number_page_headings(target, tree, titles, texts=None):
                 return found.group(1) + number + " " + found.group(2) + found.group(3)
             new = text
             # Either may be wrapped across lines by the writer.
-            found = TITLE_ELEMENT.search(new)
+            found = TITLE_ELEMENT.search(new, 0, htmlparse.to_last(new, "</title>"))
             if found and html_title_text(found.group(2)) == title:
                 new = new[:found.start()] + numbered(found) + new[found.end():]
-            for found in H1_ELEMENT.finditer(new):
+            for found in htmlparse.opened_matches(H1_ELEMENT, new, H1_CLOSE, H1_OPENING):
                 if html_title_text(found.group(2), own) == title:
                     new = new[:found.start()] + numbered(found) + new[found.end():]
                     break

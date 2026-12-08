@@ -1417,10 +1417,33 @@ TEX = re.compile(r"\\\((.+?)\\\)|\\\[(.+?)\\\]", re.S)
 NO_MATH_IN = ("pre", "code", "script", "style", "textarea", "kbd", "samp")
 
 
+# What a break MathJax reads into a string is in it (includeHtmlTags'
+# default).
+BREAKS = {"br": "\n", "wbr": "", "#comment": ""}
+TEX_OPENING = re.compile(r"\\[(\[]")
+
+
+def _tex_matches(text):
+    """TEX.finditer(text)'s matches, each delimiter tried only where one of
+    its kind closes after it: the pattern read on from each \\( or \\[ to
+    the text's end where none closed it, the square of a stranger's run."""
+    last = {"(": text.rfind("\\)"), "[": text.rfind("\\]")}
+    found, after = [], 0
+    for opening in TEX_OPENING.finditer(text):
+        start = opening.start()
+        if start < after or last[text[start + 1]] < start + 3:
+            continue
+        match = TEX.match(text, start)
+        if match:
+            found.append(match)
+            after = match.end()
+    return found
+
+
 def _tex_parts(text):
     """[(literal, tex, display)]: the text split at MathJax's delimiters."""
     parts, last = [], 0
-    for m in TEX.finditer(text):
+    for m in _tex_matches(text):
         parts.append((text[last:m.start()], m.group(1) or m.group(2),
                       m.group(1) is None))
         last = m.end()
@@ -1429,12 +1452,8 @@ def _tex_parts(text):
     return parts
 
 
-def _open_formula(text):
-    """Whether text ends inside a formula: a delimiter opens one and
-    nothing after it closes it."""
-    rest = TEX.sub("", text)
-    opened = max(rest.rfind("\\("), rest.rfind("\\["))
-    return opened >= 0 and "\\)" not in rest[opened:] and "\\]" not in rest[opened:]
+def _break_name(child):
+    return hp.local(child.tag) if isinstance(child.tag, str) else "#comment"
 
 
 def _join_breaks(element):
@@ -1442,20 +1461,57 @@ def _join_breaks(element):
     around it, a <br> as a newline. MathJax reads the text on either side
     of one as one string (FindTeX, with includeHtmlTags' default), so a
     formula may span it: on LibreTexts, an editor's line break after a
-    long reaction's \\\\, \\( A \\rightleftharpoons \\\\<br>B \\)."""
-    run, holder = element.text or "", None
-    for child in list(element):
-        name = hp.local(child.tag) if isinstance(child.tag, str) else "#comment"
-        if name in ("br", "wbr", "#comment") and _open_formula(run):
-            joined = ("\n" if name == "br" else "") + (child.tail or "")
+    long reaction's \\\\, \\( A \\rightleftharpoons \\\\<br>B \\). Each
+    such string, the text and the breaks up to the next other element,
+    is read once, as MathJax reads it, and a break joined where a formula
+    in it holds it: read again up to each break, as the text so far, a
+    stranger's thousands of breaks in one cost their square."""
+    children = list(element)
+    owner, at, taken = None, 0, set()
+    while at <= len(children):
+        end = at
+        while end < len(children) and _break_name(children[end]) in BREAKS:
+            end += 1
+        if end > at:
+            taken.update(_join_run(element, owner, children[at:end]))
+        if end < len(children):
+            owner = children[end]
+        at = end + 1
+    if taken:
+        element[:] = [child for child in children if id(child) not in taken]
+
+
+def _join_run(element, owner, breaks):
+    """Join each of breaks, which follow owner (the element's own text
+    where None), that a formula holds into the text before it; returns
+    the ids of those joined, for _join_breaks to take out."""
+    base = (element.text if owner is None else owner.tail) or ""
+    pieces, places, size = [], [], len(base)
+    for child in breaks:
+        piece = BREAKS[_break_name(child)] + (child.tail or "")
+        places.append(size)
+        pieces.append(piece)
+        size += len(piece)
+    formulas = _tex_matches(base + "".join(pieces))
+    taken, holder, kept, k = [], owner, [base], 0
+
+    def keep():
+        if len(kept) > 1:
             if holder is None:
-                element.text = (element.text or "") + joined
+                element.text = "".join(kept)
             else:
-                holder.tail = (holder.tail or "") + joined
-            run += joined
-            element.remove(child)
+                holder.tail = "".join(kept)
+    for child, place, piece in zip(breaks, places, pieces):
+        while k < len(formulas) and formulas[k].end() <= place:
+            k += 1
+        if k < len(formulas) and formulas[k].start() < place:
+            kept.append(piece)
+            taken.append(id(child))
             continue
-        holder, run = child, child.tail or ""
+        keep()
+        holder, kept = child, [child.tail or ""]
+    keep()
+    return taken
 
 
 def mathjax_math(content):
