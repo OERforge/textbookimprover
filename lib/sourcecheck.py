@@ -31,7 +31,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import hashlib
-import json
 import os
 import re
 import subprocess
@@ -55,7 +54,12 @@ def read(path, kind):
                              projectpaths.argument(path)], capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip()[:300])
-    doc = json.loads(result.stdout)
+    try:
+        doc = pandocrun.loads(result.stdout)
+    except pandocrun.TooDeep:
+        # The walks here call themselves at each level.
+        raise RuntimeError(f"Pandoc reads it nested more than {pandocrun.MAX_JSON_DEPTH} levels "
+                           "deep, deeper than a book's pages nest and than the audit reads")
     if reader == "docx":
         # Word's decorative marker, which Pandoc's reader doesn't read.
         import docxrepair

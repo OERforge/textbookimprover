@@ -66,7 +66,15 @@ def read(text):
     """Pandoc's reading of Markdown, as the conversion reads it."""
     result = subprocess.run([*pandocrun.PANDOC, "-f", "markdown", "-t", "json"], input=text,
                             capture_output=True, text=True)
-    return json.loads(result.stdout) if result.returncode == 0 else {"blocks": []}
+    if result.returncode != 0:
+        return {"blocks": []}
+    try:
+        return pandocrun.loads(result.stdout)
+    except pandocrun.TooDeep:
+        # Nested deeper than _all and the walks here go by calling
+        # themselves, nothing found; the run that reads the page stops on
+        # it, saying so.
+        return {"blocks": []}
 
 
 def _all(node, out):

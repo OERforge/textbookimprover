@@ -86,6 +86,89 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+# How deep a source's tree may nest as Pandoc reads it into JSON. Pandoc
+# reads a page as deep as it nests (2,000 block quotes in Markdown, JSON
+# 4,000 deep), and the run's own readers of its JSON walk it by calling
+# themselves at each level, so a kilobyte of 600 block quotes stopped
+# convert.py at Python's limit with a traceback (rawfigure.walk). The
+# repository's own pages and fixtures nest 20 deep at most.
+MAX_JSON_DEPTH = 256
+
+
+def json_depth(value):
+    """How deep a JSON value nests, a list or an object one level and a
+    string or a number none, read a level at a time without recursion: 2
+    seconds for an 87 MB reading of a 14 MB page, which Pandoc took 23 to
+    read."""
+    deepest, level = 0, [value]
+    while True:
+        level = [item for item in level if isinstance(item, (dict, list))]
+        if not level:
+            return deepest
+        deepest += 1
+        below = []
+        for item in level:
+            below.extend(item.values() if isinstance(item, dict) else item)
+        level = below
+
+
+class TooDeep(Exception):
+    """Pandoc's reading of a source nests deeper than MAX_JSON_DEPTH, or
+    than Python's own reader of JSON goes: under Python 3.11 that reader
+    counts against the limit on calls and stops at some 990 levels, which
+    600 block quotes pass; under 3.12 and 3.13 here, near 10,000."""
+
+
+def loads(text):
+    """Pandoc's JSON, text, as Python's; TooDeep where it nests deeper than
+    MAX_JSON_DEPTH or than json.loads goes. Every reader of a source as
+    Pandoc reads it takes the JSON through here, so that its walks, which
+    call themselves at each level, never meet Python's limit."""
+    import json
+    try:
+        value = json.loads(text)
+    except RecursionError:
+        raise TooDeep from None
+    if json_depth(value) > MAX_JSON_DEPTH:
+        raise TooDeep
+    return value
+
+
+def too_deep(path):
+    """Whether the Pandoc JSON at path is too deep for loads(); False where
+    there's no JSON there to read, for what reads it next to say."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            loads(fh.read())
+    except TooDeep:
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def json_reading(command):
+    """(source, output) where command runs Pandoc to read a source in
+    another format into JSON in a file (-f FORMAT -t json -o FILE), the
+    source the command names ('' where it's read from standard input);
+    None for any other command."""
+    if not command or os.path.basename(command[0]) != "pandoc" or "-t" not in command \
+            or "-o" not in command:
+        return None
+    try:
+        to = command[command.index("-t") + 1]
+        given = command[command.index("-f") + 1] if "-f" in command else ""
+        output = command[command.index("-o") + 1]
+    except IndexError:
+        return None
+    if to != "json" or given == "json" or output == os.devnull:
+        return None
+    valued = {"-f", "-t", "-o", "--data-dir"}
+    sources = [c for k, c in enumerate(command[1:], 1)
+               if not c.startswith("-") and command[k - 1] not in valued]
+    return (sources[0] if sources else ""), output
+
+
 def version(program="pandoc"):
     """The command that asks Pandoc (program, the one on the PATH by
     default) its version: --version alone, which reads no data file, as

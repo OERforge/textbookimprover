@@ -548,9 +548,14 @@ def read_json(path, ext):
             raise Stop("Pandoc couldn't read it" + (f" ({lines[-1][:200]})" if lines else ""))
         # Read as data the sandboxed Pandoc wrote, through no link, bounded.
         try:
-            return json.loads(renaming.read_below(work, "page.json", MOST_JSON).decode("utf-8"))
+            return pandocrun.loads(renaming.read_below(work, "page.json", MOST_JSON)
+                                   .decode("utf-8"))
         except (renaming.Refused, OSError, ValueError):
             raise Stop("Pandoc's reading of it isn't JSON, or isn't a file of its own")
+        except pandocrun.TooDeep:
+            # The walks here call themselves at each level.
+            raise Stop(f"Pandoc reads it nested more than {pandocrun.MAX_JSON_DEPTH} levels "
+                       "deep, deeper than a book's pages nest and than the import reads")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

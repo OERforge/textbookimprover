@@ -593,6 +593,9 @@ def run(command, env=None, cwd=None, check=True, capture=False):
         say("+ " + " ".join(shell_quote(c) for c in command))
     result = subprocess.run(command, env=env, cwd=cwd, text=True,
                             capture_output=capture)
+    reading = None if result.returncode else pandocrun.json_reading(command)
+    if reading:
+        stop_if_deep(os.path.join(cwd or ".", reading[1]), reading[0])
     if check and result.returncode:
         why = LIMITS.why(result.returncode, command[0])
         if why:
@@ -600,6 +603,17 @@ def run(command, env=None, cwd=None, check=True, capture=False):
         die(f"{os.path.basename(command[0])} failed with exit code "
             f"{result.returncode}.{why}")
     return result
+
+
+def stop_if_deep(path, source):
+    """The run stopped where Pandoc read source into JSON at path nested
+    deeper than the run's own readers of it go (pandocrun.MAX_JSON_DEPTH),
+    which walk it by calling themselves at each level."""
+    if pandocrun.too_deep(path):
+        name = projectpaths.shown(os.path.basename(source)) if source else "A source"
+        die(f"{name} nests more than {pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc reads it, "
+            "deeper than a book's pages nest and than this run reads. Nothing more was "
+            "converted.")
 
 
 def built_pages(target, folder):
@@ -3844,6 +3858,7 @@ def read_asciidoc_to_json(base, docs, env, imagesdir=""):
             sys.stderr.write(done.stderr)
             if done.returncode:
                 die(f"pandoc couldn't read {name}.")
+            stop_if_deep(P(base).raw(stem), name)
         portable_media_paths(P(base).raw(stem), base, name)
         stems.append(stem)
         PAGE_SOURCES[stem] = ("asciidoc", name)
@@ -4305,7 +4320,13 @@ def raw_figures(path, base, env):
         if done.returncode:
             sys.stderr.write(done.stderr)
             die("pandoc couldn't read the pictures written as raw LaTeX.")
-        return json.loads(done.stdout)["blocks"]
+        try:
+            blocks = pandocrun.loads(done.stdout)["blocks"]
+        except pandocrun.TooDeep:
+            die(f"{projectpaths.shown(os.path.basename(path))}'s pictures written as raw LaTeX "
+                f"nest more than {pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc reads them. "
+                "Nothing more was converted.")
+        return blocks
     if rawfigure.replace(doc, made):
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
@@ -9302,8 +9323,11 @@ def metadata_title(base, setting):
                             text=True, cwd=P(base).run_dir())
     if result.returncode:
         return ""
-    return " ".join(meta_text(json.loads(result.stdout).get("meta", {}),
-                              "title").split())
+    try:
+        meta = pandocrun.loads(result.stdout).get("meta", {})
+    except pandocrun.TooDeep:
+        return ""                 # nested past what meta_text reads
+    return " ".join(meta_text(meta, "title").split())
 
 
 BOOK_KINDS = {"epub3": "EPUB", "pdf": "PDF", "latex": "LaTeX"}

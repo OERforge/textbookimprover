@@ -419,6 +419,92 @@ def check_core_title_written():
     ]
 
 
+def check_pandoc_depth_bounded():
+    """A source Pandoc reads into JSON nested deeper than
+    pandocrun.MAX_JSON_DEPTH stops the reader that would walk it, saying so,
+    where the walks that call themselves at each level stopped with a
+    traceback: 600 block quotes, a kilobyte of Markdown, through
+    convert.py (rawfigure.walk) and unpack-jekyll.py, and the audit's
+    source check; and a page that nests less deep still read. Python 3.11's
+    own reader of JSON stops at some 990 levels, which those 600 pass
+    (1,205), so it stopped the unpacking and the source check there with a
+    traceback until every reader took the JSON through pandocrun.loads."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import mdremediate
+    import pandocrun
+    import sourcecheck
+    deep = "# Deep\n\n" + "> " * 600 + "x\n"
+    most = pandocrun.MAX_JSON_DEPTH
+
+    def depth():
+        reading = pandocrun.json_reading(["pandoc", "--data-dir", "/d", "-f", "markdown", "-t",
+                                          "json", "a.md", "-o", "a.json", "--lua-filter=f.lua"])
+        deepest = "[" * most + "]" * most
+        path = os.path.join(scratch("pandoc-depth-json-"), "deep.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("[" * 20000 + "]" * 20000)
+        return pandocrun.json_depth([[1, {"a": [2]}], "b"]) == 4 and reading == ("a.md", "a.json") \
+            and pandocrun.json_reading(["pandoc", "-f", "json", "-t", "json", "-o", "b"]) is None \
+            and pandocrun.loads(deepest) is not None and too_deep("[" + deepest + "]") \
+            and too_deep("[" * 20000 + "]" * 20000) and pandocrun.too_deep(path)
+
+    def too_deep(text):
+        try:
+            pandocrun.loads(text)
+        except pandocrun.TooDeep:
+            return True
+        return False
+
+    def converted():
+        work = scratch("pandoc-depth-")
+        os.makedirs(os.path.join(work, "src", "book"))
+        with open(os.path.join(work, "src", "book", "01-deep.md"), "w", encoding="utf-8") as fh:
+            fh.write(deep)
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "convert.py"),
+                               "--no-sandbox", "--quick", "--quiet", "-d", work],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        said = done.stdout + done.stderr
+        return done.returncode != 0 and "Traceback" not in said \
+            and "01-deep.md nests more than %d levels deep" % most in said or fail(said[-600:])
+
+    def jekyll():
+        work = scratch("pandoc-depth-jekyll-")
+        site = os.path.join(work, "site")
+        os.makedirs(site)
+        with open(os.path.join(site, "_config.yml"), "w", encoding="utf-8") as fh:
+            fh.write("title: Deep\n")
+        with open(os.path.join(site, "index.md"), "w", encoding="utf-8") as fh:
+            fh.write("---\ntitle: Home\nnav_order: 1\n---\n\n" + deep)
+        out = os.path.join(work, "out")
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "unpack-jekyll.py"),
+                               "-o", out, site], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done.returncode != 0 and "Traceback" not in done.stderr \
+            and "index.md nests more than %d levels deep" % most in done.stderr \
+            and "Nothing was unpacked." in done.stderr \
+            and not os.listdir(os.path.join(out, "src", "book")) or fail(done.stderr[-600:])
+
+    def audited():
+        work = scratch("pandoc-depth-audit-")
+        path = os.path.join(work, "deep.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(deep)
+        found = sourcecheck.check(path, "source-md")
+        shallow = mdremediate.read("> " * 100 + "x\n")["blocks"]
+        return [f.check for f in found] == ["source-unreadable"] \
+            and mdremediate.read(deep)["blocks"] == [] and shallow != []
+
+    return [
+        ("a reading's depth counted without recursion, Pandoc's reading into JSON named, and one "
+         "deeper than Python's own reader goes refused", depth),
+        ("convert.py stops on a page of 600 block quotes, saying so, not with a traceback",
+         converted),
+        ("unpack-jekyll.py stops on such a page before writing anything", jekyll),
+        ("the audit's source check finds such a page unreadable, and the Markdown remediation "
+         "finds nothing in it, where each stopped", audited),
+    ]
+
+
 def check_srcset_candidates():
     """A srcset's candidates as unpack-site.py reads them: an address ends
     at ASCII's white space, as HTML reads a srcset, so a data: address's
@@ -25599,6 +25685,8 @@ GROUPS = [
     ("an element written out by htmlparse in time, as before", check_serialize_in_time),
     ("a deck's copy's title written as XML holds it, and large properties left",
      check_core_title_written),
+    ("a source Pandoc reads nested past what the run's readers go stops them, saying so",
+     check_pandoc_depth_bounded),
     ("a cartridge's pictures given as data: addresses", check_cartridge_data_pictures),
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),

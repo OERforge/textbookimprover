@@ -1004,7 +1004,12 @@ def metadata_file(base, setting):
                             text=True, cwd=P(base).run_dir())
     if result.returncode != 0:
         sys.exit(f"pandoc could not read {path}:\n{result.stderr}")
-    return json.loads(result.stdout).get("meta", {})
+    try:
+        return pandocrun.loads(result.stdout).get("meta", {})
+    except pandocrun.TooDeep:
+        # The walks that write it out call themselves at each level.
+        sys.exit(f"{path} nests more than {pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc reads "
+                 "it, deeper than a book's metadata nests and than this build reads.")
 
 
 # A value LaTeX's XMP code reads as one in a language (pdfmanagement.ltx's

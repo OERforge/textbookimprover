@@ -439,7 +439,12 @@ def pandoc_names(path, reader):
         raise Stop(f"Pandoc couldn't read {path}: "
                    + done.stderr.decode("utf-8", "replace").strip())
     found = []
-    document = json.loads(done.stdout.decode("utf-8"))
+    try:
+        document = pandocrun.loads(done.stdout.decode("utf-8"))
+    except pandocrun.TooDeep:
+        # _walk_json calls itself at each level.
+        raise Stop(f"{path} nests more than {pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc "
+                   "reads it, deeper than a book's pages nest and than this reads")
     _walk_json(document.get("blocks", []), found)
     meta = document.get("meta", {})
     for key in ("bibliography", "css", "csl"):

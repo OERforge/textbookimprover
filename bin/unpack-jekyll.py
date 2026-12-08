@@ -105,13 +105,20 @@ def _text(inlines):
     return "".join(out)
 
 
+def tree_of(arguments, text):
+    """Pandoc's JSON of text, read with arguments; pandocrun.TooDeep where
+    it nests deeper than the walks here go, which call themselves at each
+    level: 600 block quotes, a kilobyte, stopped the unpacking at Python's
+    limit with a traceback."""
+    return pandocrun.loads(pandoc(arguments, text))
+
+
 def code_lines(text):
     """The lines of text that are code blocks, as Pandoc's CommonMark
     reader places them (with sourcepos, each block carries its own line
     range; an end at column 1 is the start of the line after). Fenced and
     indented blocks alike, in a list or out."""
-    doc = json.loads(pandoc(["-f", "commonmark_x+sourcepos", "-t", "json"],
-                            text))
+    doc = tree_of(["-f", "commonmark_x+sourcepos", "-t", "json"], text)
     lines = set()
 
     def walk(node):
@@ -317,14 +324,23 @@ def main():
                           "title": str(meta.get("title") or page_name(relative))})
     by_path = {p["relative"]: p["name"] for p in pages}
 
-    os.makedirs(out, exist_ok=True)
     counts = {"attribute-list": 0, "inline-math": 0, "path": 0}
+    # Every page read before anything is written, so a page that can't be
+    # read leaves nothing behind.
+    bodies = []
     for page in pages:
-        tree = json.loads(pandoc(["-f", "markdown", "-t", "json"],
-                                 drop_attribute_lists(page["body"], counts)))
+        try:
+            tree = tree_of(["-f", "markdown", "-t", "json"],
+                           drop_attribute_lists(page["body"], counts))
+        except pandocrun.TooDeep:
+            sys.exit(f"{projectpaths.shown(page['relative'])} nests more than "
+                     f"{pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc reads it, deeper than a "
+                     "book's pages nest and than this unpacker reads. Nothing was unpacked.")
         fix_tree(tree["blocks"], lambda t: localize(t, by_path), counts)
-        body = pandoc(["-f", "json", "-t", "markdown", "--wrap=none"],
-                      json.dumps(tree))
+        bodies.append(pandoc(["-f", "json", "-t", "markdown", "--wrap=none"],
+                             json.dumps(tree)))
+    os.makedirs(out, exist_ok=True)
+    for page, body in zip(pages, bodies):
         front = yaml.safe_dump({"title": page["title"]}, allow_unicode=True,
                                sort_keys=False)
         with open(P(out).source(page["name"] + ".md"), "w",

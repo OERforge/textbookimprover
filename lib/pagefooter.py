@@ -140,7 +140,10 @@ def _ast(value, base, links=True):
     rendered = html(value, base)
     if rendered is None:
         return None
-    doc = json.loads(_pandoc(["-f", "html", "-t", "json"], rendered))
+    try:
+        doc = pandocrun.loads(_pandoc(["-f", "html", "-t", "json"], rendered))
+    except pandocrun.TooDeep:
+        return None               # deeper than walk, which calls itself, goes
 
     def walk(node):
         if isinstance(node, list):
