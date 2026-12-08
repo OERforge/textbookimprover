@@ -18315,6 +18315,169 @@ def check_markup_read_in_time():
                                 ("\\( a", ["b", "br"])] or fail(breaks))]
 
 
+def check_office_xml_read_in_time():
+    """A Word file's or a deck's part read in time where a stranger writes
+    it so the patterns that edit it as text read on from each of thousands
+    of an element to the part's end, as each did: written as one tag
+    (<m:oMathPara/>, 16,000 in a Word file, 22 seconds; <p:embeddedFont/>,
+    16,000 in a deck, 70), nested in itself (8,000 limits of Word's math,
+    past a minute; 32,000 shapes in a deck's note, which a pass taken again
+    until nothing changed took out one by one, 54), in a comment after a
+    deck's root (16,000 font entries, 64 seconds; shapes in a reference
+    deck's layout, 22), or never closed (a part that isn't well-formed XML,
+    16,000 Word paragraphs of math, 16); and a deck read to Markdown, its
+    slides' ids numbered from 1 each time (32,000 slides of one title) and
+    a title's run of digits copied at each (a million, 12 seconds).
+    The first three in a child process in time; each pattern's element
+    written as one tag taken as that tag; a deck's part read as a parser
+    reads it (pptxparse.part_text); and the fourth refused, naming the
+    part, by the deck reader and the Word copy Pandoc reads, read a piece
+    at a time where nothing else reads the part (xmltext.ill_formed), a
+    deck's properties left to the reader's own telling."""
+    import docxremediate
+    import docxrepair
+    import pptxfonts
+    import pptxparse
+    import pptxremediate
+    import pptxtarget
+    import xmltext
+    code = textwrap.dedent(r"""
+        import os, sys, time
+        sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
+        import docxrepair, docxremediate, docxtarget, htmlrepair
+        import pptxfonts, pptxremediate, pptxsource, pptxtarget
+
+        def doc(body):
+            return '<w:document xmlns:w="w" xmlns:m="m"><w:body>%s</w:body></w:document>' % body
+        said = []
+        started = time.process_time()
+        said.append(docxrepair.math_paragraphs(doc(
+            "<w:p>" + "<m:oMathPara/>" * 16000 + '<m:oMathPara a="1" />' * 16000 + "</w:p>"))[1])
+        said.append(docxrepair.math_paragraphs(doc(
+            "<w:p><m:oMathPara>" + "<m:oMathParaPr/>" * 16000 + "<m:oMath />" * 16000
+            + "</m:oMathPara></w:p>"))[1])
+        nested = doc("<m:oMath>" + "<m:accPr>" * 8000 + "</m:accPr>" * 8000 + "</m:oMath>")
+        said.append(docxrepair.bar_accents(nested)[1])
+        said.append(docxtarget.bar_accents(nested)[1])
+        for opening, closing in (("<m:r>", "</m:r>"),
+                                 ("<m:limUpp><m:e></m:e><m:lim><m:r>",
+                                  "</m:r></m:lim></m:limUpp>"),
+                                 ("<m:sSub><m:sub><m:r>", "</m:r></m:sub></m:sSub>")):
+            eq = doc("<w:p><m:oMath>" + opening * 8000 + closing * 8000 + "</m:oMath></w:p>")
+            said.append(docxremediate.remediate_equations(eq)[0] == eq)
+        said.append(docxremediate.remediate_text_minus(
+            doc("<w:p>" + '<w:r w:rsidR="1"/>' * 16000 + "</w:p>"),
+            [(1, "x", 1, "-", "-")])[1]["text_minus"])
+        pres = ('<p:presentation xmlns:p="p">' + "<p:embeddedFont/>" * 16000
+                + "</p:presentation><!-- " + "<p:embeddedFont>" * 16000 + " -->").encode()
+        said.append(sorted(pptxfonts.read(["ppt/presentation.xml"], lambda name: pres).embedded))
+        parts = {"ppt/slideLayouts/slideLayout1.xml": (
+            '<p:sldLayout><p:cSld name="L"><p:spTree><p:sp><p:nvSpPr><p:nvPr>'
+            '<p:ph type="ftr"/></p:nvPr></p:nvSpPr>' + "<p:txBody>" * 8000
+            + "</p:txBody>" * 8000 + "</p:sp>" + "<p:sp/>" * 16000
+            + "</p:spTree></p:cSld></p:sldLayout><!-- " + "<p:sp>" * 16000 + " -->").encode()}
+        lacking = []
+        pptxtarget._footer_parts(parts, "<a:p>F</a:p>", lacking)
+        said.append(lacking)
+        said.append(pptxremediate.FRAME_EXT.search(
+            "<p:xfrm/>" * 16000 + "<p:xfrm>" * 8000 + "</p:xfrm>" * 8000))
+        said.append(htmlrepair.body_out_of_head(
+            "<table>" + "<thead>" * 8000 + "</thead>" * 8000 + "</table>")[1])
+        said.append(pptxremediate.repair_part(
+            "<p:notes>" + "<p:sp>" * 32000 + "</p:sp>" * 32000 + "</p:notes>")[:2])
+        used = pptxsource.Used()
+        said.append([pptxsource.identifier("Same", used) for _ in range(32000)][-1])
+        said.append(pptxsource.identifier("1" * 1000000 + "a", set()))
+        print(round(time.process_time() - started, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, ROOT], capture_output=True,
+                              text=True, timeout=120, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 120 s")
+    took, _, rest = said.partition(" ")
+    # Each pattern's element written as one tag taken as that tag.
+    one_tag = [
+        docxremediate._units("<w:p><w:r><w:t>a</w:t></w:r><w:r /><w:r w:rsidR=\"1\"/>"
+                             "<w:r><w:t>b</w:t></w:r></w:p>")[1],
+        sorted(pptxfonts.read(["p.xml"], lambda name: (
+            '<p:presentation xmlns:p="p" xmlns:r="r"><p:embeddedFontLst><p:embeddedFont/>'
+            '<p:embeddedFont><p:font typeface="F"/><p:regular r:id="rId1"/></p:embeddedFont>'
+            '</p:embeddedFontLst></p:presentation>').encode(), "p.xml").embedded),
+        pptxremediate.FRAME_EXT.search('<p:xfrm/><p:xfrm><a:off x="0" y="0"/>'
+                                       '<a:ext cx="1" cy="7"/></p:xfrm>').span(),
+        docxrepair.math_paragraphs('<m:oMathPara/><m:oMathPara><m:oMath>a</m:oMath>'
+                                   '<m:oMath>b</m:oMath></m:oMathPara>'),
+    ]
+    # A comment holds nothing a part's reader takes for markup.
+    parts = {"ppt/slideMasters/slideMaster1.xml":
+             b"<p:sldMaster><!-- <p:txStyles --><p:txStyles/></p:sldMaster>",
+             "ppt/slideLayouts/slideLayout1.xml":
+             b'<p:sldLayout><p:cSld name="L"><p:spTree><!-- <p:sp> --><p:sp><p:nvSpPr><p:nvPr>'
+             b'<p:ph type="ftr"/></p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/><a:p/></p:txBody>'
+             b'</p:sp></p:spTree></p:cSld></p:sldLayout>'}
+    lacking = []
+    pptxtarget._footer_parts(parts, "<a:p>F</a:p>", lacking)
+    commented = [pptxparse.part_text(b"<a><!-- <b> --><?x y?><![CDATA[<c>]]></a>"),
+                 pptxparse.part_text("﻿<a><!-- x --></a>".encode("utf-16-le"))[0],
+                 lacking, parts["ppt/slideMasters/slideMaster1.xml"],
+                 b"<a:p>F</a:p>" in parts["ppt/slideLayouts/slideLayout1.xml"]]
+    # A part that isn't well-formed XML refused, naming it.
+    work = tempfile.mkdtemp(prefix="office-xml-")
+    try:
+        deck, word = os.path.join(work, "d.pptx"), os.path.join(work, "w.docx")
+        with zipfile.ZipFile(deck, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", "<Types/>")
+            z.writestr("docProps/core.xml", "<cp:coreProperties>")
+            z.writestr("ppt/theme/theme1.xml", "<a:theme>" + "<a:clrScheme>" * 3 + "</a:theme>")
+        with zipfile.ZipFile(word, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", "<Types/>")
+            z.writestr("word/document.xml", "<w:document><w:body>" + "<w:p>" * 3
+                       + "</w:body></w:document>")
+        refused = []
+        for read in (lambda: pptxparse.read(deck),
+                     lambda: docxrepair.repaired_copy(word, os.path.join(work, "r.docx"))):
+            try:
+                read()
+                refused.append(None)
+            except ValueError as exc:
+                refused.append(str(exc).split(" (")[0])
+            except Exception as exc:
+                refused.append(type(exc).__name__)
+        with zipfile.ZipFile(deck) as z:
+            refused.append(pptxparse.ill_formed_part(z, skip=("docProps/core.xml",))[0])
+        refused += [xmltext.ill_formed(b"<x:a><!-- <b> --></x:a>"),
+                    xmltext.ill_formed("﻿<a/>".encode("utf-16-le")),
+                    xmltext.ill_formed(iter([b"<a><b>", b"</b></a>"])),
+                    xmltext.ill_formed(iter([b"<a><b>", b"</a>"])) is not None]
+    finally:
+        shutil.rmtree(work)
+    return [("a stranger's Word and deck parts read in time where an element is written as one "
+             "tag, nested in itself, or held in a comment",
+             lambda: said != "" and float(took) < 10 and rest == repr(
+                 [0, 0, 0, 0, True, True, True, 0, [], [], None, 0,
+                  ("<p:notes></p:notes>", 32000), "same-31999", "a"])
+             or fail(said or err[-600:])),
+            ("each pattern's element written as one tag taken as that tag, not the opening of "
+             "what follows",
+             lambda: one_tag == ["ab", ["F"], (9, 57), (
+                 "<m:oMathPara/><m:oMathPara><m:oMath>a</m:oMath></m:oMathPara>"
+                 "<m:oMathPara><m:oMath>b</m:oMath></m:oMathPara>", 1)] or fail(one_tag)),
+            ("a deck's part read as a parser reads it, and a footer given where a comment names "
+             "what it looks for",
+             lambda: commented == [("<a>&lt;c&gt;</a>", (b"", "utf-8")), "<a></a>", [],
+                                   b'<p:sldMaster><p:hf hdr="0" dt="0" sldNum="0"/>'
+                                   b"<p:txStyles/></p:sldMaster>", True] or fail(commented)),
+            ("a part that isn't well-formed XML refused by the deck reader and the Word copy, "
+             "naming the part",
+             lambda: refused == ["its part ppt/theme/theme1.xml isn't well-formed XML",
+                                 "its part word/document.xml isn't well-formed XML",
+                                 "ppt/theme/theme1.xml", None, None, None, True]
+             or fail(refused))]
+
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -26515,6 +26678,8 @@ GROUPS = [
      "comparison", check_lines_matched_in_time),
     ("a stranger's runs of HTML openings, formulas' breaks, and a log's names read in time",
      check_markup_read_in_time),
+    ("a stranger's Word and deck parts read in time, and one that isn't well-formed refused",
+     check_office_xml_read_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

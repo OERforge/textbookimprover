@@ -5143,6 +5143,40 @@ def case_rebuild(work):
         and not os.path.exists(place(alone, "slides-check.csv")), result.stderr[-400:]
 
 
+def case_ill_formed_parts(work):
+    """A deck one of whose XML parts isn't well-formed XML is refused,
+    naming the part, before the deck code reads it as text, where it could
+    open thousands of an element it never closes; and so is a template
+    (slides.reference_doc) whose layout isn't, before the footer or
+    Pandoc's writer reads it."""
+    bad = place(work, "bad")
+    project(bad)
+    deck_path = clean_deck(place(bad, "clean.pptx"))
+    with zipfile.ZipFile(deck_path, "a") as z:
+        z.writestr("customXml/item1.xml", "<a>" + "<b>" * 3 + "</a>")
+    result = convert(bad)
+    yield "a deck with a part that isn't well-formed XML isn't read, the run naming the part", \
+        result.returncode != 0 and "clean.pptx couldn't be read as a PowerPoint deck: its part " \
+        "customXml/item1.xml isn't well-formed XML" in result.stderr, result.stderr[-400:]
+    if not pptx_pandoc_ok():
+        return
+    folder = converted_folder(work, "targets:\n  again:\n    format: pptx\n    slides:\n"
+                                    "      reference_doc: template.pptx\n")
+    template = laidout.projectpaths.of(folder).top("template.pptx")
+    with zipfile.ZipFile(reference_deck(place(work, "reference.pptx"))) as zin, \
+            zipfile.ZipFile(template, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info)
+            if info.filename == "ppt/slideLayouts/slideLayout1.xml":
+                data = data.replace(b"</p:cSld>", b"<p:sp></p:cSld>", 1)
+            zout.writestr(info, data)
+    result = convert(folder, "--quick")
+    yield "a template whose layout isn't well-formed XML stops the run, naming the part", \
+        result.returncode != 0 and "whose part ppt/slideLayouts/slideLayout1.xml isn't " \
+        "well-formed XML" in result.stderr and not os.path.exists(place(folder, "again")), \
+        result.stderr[-400:]
+
+
 def pptx_pandoc_ok():
     """Whether a deck written in Markdown can be written as PowerPoint here:
     Pandoc 3.10.1 or later (convert.py's PPTX_PANDOC)."""
@@ -6978,6 +7012,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("each deck's language", case_deck_languages),
          ("a converted deck's PDF and presentation", case_converting_more),
          ("a deck rebuilt on a template", case_rebuild),
+         ("a deck or a template with a part that isn't well-formed XML", case_ill_formed_parts),
          ("the round trip", case_round_trip),
          ("the title slide as LibreOffice saves one", case_saved_title),
          ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),

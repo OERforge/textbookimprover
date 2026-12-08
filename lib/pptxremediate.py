@@ -115,14 +115,24 @@ TBLPR = start_tag("a:tblPr")
 TR = start_tag("a:tr")
 GRAPHIC_FRAME = re.compile(r"<p:graphicFrame(?=[\s>/])")
 # A namespace a part declares, a table row's height, and a frame's
-# height (its p:xfrm's a:ext cy).
+# height (its p:xfrm's a:ext cy, read no further than its end or another
+# p:xfrm's opening; one written as one tag has none).
 XMLNS = re.compile(r"""\sxmlns:([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 ROW_HEIGHT = re.compile(r"""\sh\s*=\s*["'](\d+)["']""")
-FRAME_EXT = re.compile(r"<p:xfrm\b[^>]*>(?:(?!</p:xfrm>).)*?"
-                       r"""<a:ext\b[^>]*?\scy\s*=\s*["'](\d+)["']""", re.S)
+FRAME_EXT = re.compile(r"<p:xfrm\b[^<>]*(?<!/)>(?:(?!</p:xfrm>|<p:xfrm\b).)*?"
+                       r"""<a:ext\b[^<>]*?\scy\s*=\s*["'](\d+)["']""", re.S)
 # A shape with nothing in it, as Pandoc writes one for a field its layout
-# has no placeholder for.
+# has no placeholder for: written as one tag, or holding white space
+# alone. A part's tags are read in turn (_without_empty_shapes), since a
+# group emptied by taking out its shapes is empty too, and a pass taken
+# again until nothing changed cost the square of a stranger's shapes
+# nested in each other (a page's raw OpenXML in a note, 32,000 deep, 54
+# seconds).
 EMPTY_SHAPE = re.compile(r"<p:(sp|pic|graphicFrame|grpSp|cxnSp)%s(?:/>|>\s*</p:\1\s*>)" % ATTRS)
+EMPTY_SHAPE_TAG = re.compile(r"<p:(sp|pic|graphicFrame|grpSp|cxnSp)%s(/?)>" % ATTRS)
+SHAPE_OPENING = re.compile(r"<p:(sp|pic|graphicFrame|grpSp|cxnSp)(?=[\s/>])")
+SHAPE_CLOSING = re.compile(r"</p:(sp|pic|graphicFrame|grpSp|cxnSp)\s*>")
+TAG = re.compile(r"<[^<>]*>")
 HEADERS = ("first-row", "first-column", "both", "none")
 # As the header pre-pass reads a book's sidecar (table-headers.py): two
 # other names for values, and two that leave a table to a person.
@@ -1287,16 +1297,49 @@ def repair_part(xml):
     prefix is declared first among the root's attributes, as the deck
     PowerPoint opened had it; a part that still wouldn't parse keeps its
     prefixes as they were, and its copy's check names it."""
-    removed = 0
-    while True:                 # a group emptied by taking out its shapes
-        xml, n = EMPTY_SHAPE.subn("", xml)
-        if not n:
-            break
-        removed += n
+    xml, removed = _without_empty_shapes(xml)
     fixed, declared = pptxparse.declare_unbound(xml)
     if fixed is None:
         return xml, removed, []
     return fixed, removed, declared
+
+
+def _without_empty_shapes(xml):
+    """(xml, how many taken out): each shape EMPTY_SHAPE matches taken out,
+    and each it matches once those inside it are, as taking it out again
+    until nothing changed did, read once. xml is a part as a parser reads
+    it (pptxparse.part_text), in which a "<" always opens a tag."""
+    out, open_shapes, at, removed = [], [], 0, 0
+    for tag in TAG.finditer(xml):
+        between = xml[at:tag.start()]
+        at = tag.end()
+        if between:
+            out.append(between)
+            if open_shapes and not between.isspace():
+                open_shapes[-1][2] = False
+        text = tag.group(0)
+        closing = SHAPE_CLOSING.fullmatch(text)
+        if closing and open_shapes and open_shapes[-1][0] == closing.group(1):
+            name, start, empty, removable = open_shapes.pop()
+            if empty and removable:
+                del out[start:]
+                removed += 1
+                continue
+        elif not closing and SHAPE_OPENING.match(text):
+            one = EMPTY_SHAPE_TAG.fullmatch(text)
+            if one and one.group(3):
+                removed += 1
+                continue
+            if not text.endswith("/>"):
+                open_shapes.append([SHAPE_OPENING.match(text).group(1), len(out), True,
+                                    one is not None])
+                out.append(text)
+                continue
+        out.append(text)
+        if open_shapes:
+            open_shapes[-1][2] = False
+    out.append(xml[at:])
+    return "".join(out), removed
 
 
 # --------------------------------------------------------------------------

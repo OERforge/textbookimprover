@@ -56,6 +56,8 @@ import re
 import struct
 from collections import Counter, OrderedDict
 
+import xmltext
+
 # An OS/2 table's fsType bits (the OpenType specification's names).
 RESTRICTED_LICENSE, PREVIEW_PRINT, EDITABLE = 0x0002, 0x0004, 0x0008
 FONT_RELATIONSHIP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font"
@@ -66,7 +68,8 @@ ATTR = re.compile(r"""(?<![\w:.-])([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 # The elements that name a typeface: text's (Latin, East Asian, complex
 # script, and symbol), a bullet's, and a theme's fonts for a script.
 TYPEFACE = re.compile(r"<(a:(?:latin|ea|cs|sym|buFont|font))%s\s*(/?)>" % ATTRS)
-EMBEDDED_FONT = re.compile(r"<p:embeddedFont\b[^>]*>.*?</p:embeddedFont>", re.S)
+# An entry of the embedded font list; one written as one tag holds no font.
+EMBEDDED_FONT = re.compile(r"<p:embeddedFont\b[^<>]*(?<!/)>.*?</p:embeddedFont>", re.S)
 STYLES = ("regular", "bold", "italic", "boldItalic")
 # What a typeface carries beside its name, in the order PowerPoint writes it.
 TRAITS = ("panose", "pitchFamily", "charset")
@@ -89,11 +92,12 @@ def escaped(text):
 
 
 def decoded(data):
-    """A part's XML as text, UTF-8 or UTF-16 with its mark, as OPC allows."""
+    """A part's XML as text, UTF-8 or UTF-16 with its mark, as OPC allows,
+    and as a parser reads it (xmltext.plain), its comments taken out."""
     for bom, codec in BOMS:
         if data.startswith(bom):
-            return data[len(bom):].decode(codec, "replace")
-    return data.decode("utf-8", "replace")
+            return xmltext.plain(data[len(bom):].decode(codec, "replace"))
+    return xmltext.plain(data.decode("utf-8", "replace"))
 
 
 def eot_header(data):

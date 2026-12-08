@@ -1617,8 +1617,9 @@ def drop_jaws_titles(xml):
     return BOOKMARK_END.sub(lambda m: "" if m.group(1) in dropped else m.group(0), xml)
 
 
-# An accent's character, the macron, written or as a character reference.
-MACRON_ACCENT = re.compile(r'(<m:accPr>(?:(?!</m:accPr>).)*?<m:chr m:val=")'
+# An accent's character, the macron, written or as a character reference,
+# its properties read no further than another's opening.
+MACRON_ACCENT = re.compile(r'(<m:accPr>(?:(?!</m:accPr>|<m:accPr>).)*?<m:chr m:val=")'
                            r'(?:\u00af|&#175;|&#x0*[aA][fF];)(")', re.S)
 
 
@@ -1629,10 +1630,11 @@ def bar_accents(xml):
 
 
 # A display paragraph of Office math (m:oMathPara), its properties, and
-# each equation in it.
-MATH_PARAGRAPH = re.compile(r"<m:oMathPara\b([^<>]*)>(.*?)</m:oMathPara>", re.S)
-MATH_PARAGRAPH_PROPERTIES = re.compile(r"<m:oMathParaPr\b[^<>]*(?:/>|>.*?</m:oMathParaPr>)", re.S)
-EQUATION = re.compile(r"<m:oMath\b[^<>]*(?:/>|>.*?</m:oMath>)", re.S)
+# each equation in it; one written as one tag (<m:oMathPara/>) holds
+# nothing, and isn't read as the opening of what follows.
+MATH_PARAGRAPH = re.compile(r"<m:oMathPara\b([^<>]*)(?<!/)>(.*?)</m:oMathPara>", re.S)
+MATH_PARAGRAPH_PROPERTIES = re.compile(r"<m:oMathParaPr\b[^<>]*?(?:/>|>.*?</m:oMathParaPr>)", re.S)
+EQUATION = re.compile(r"<m:oMath\b[^<>]*?(?:/>|>.*?</m:oMath>)", re.S)
 
 
 def math_paragraphs(xml):
@@ -1686,18 +1688,35 @@ def linked_pictures(path):
         return []
     return found
 
+
+# The parts the repairs read as text, each refused where it isn't
+# well-formed XML (repaired_copy); the file's others are copied as they are.
+READ_PARTS = ("word/document.xml", "word/footnotes.xml", "word/endnotes.xml",
+              "word/numbering.xml", "word/styles.xml", "word/settings.xml")
+
+
 def repaired_copy(source, destination, headings="keep", deletions="accept", notes=None):
     """Write a copy of the .docx with the repairs applied to
     word/document.xml and word/footnotes.xml, the bar accents and the
     display paragraphs of several equations to word/endnotes.xml too, and every other part byte for byte (its XML as a parser reads it), after the book's word.headings and word.tracked_deletions
     (lib/wordrepairs.py). Returns how many bookmarks moved; a heading
-    setting that can't apply to the file is appended to notes."""
+    setting that can't apply to the file is appended to notes. Raises
+    ValueError where a part the repairs read (READ_PARTS, and the
+    document's relationships) isn't well-formed XML, which Pandoc's reader
+    refuses too: such a part can open thousands of an element it never
+    closes, which the patterns here would each read on from to its end
+    (xmltext.ill_formed)."""
     import wordrepairs
     moved = 0
     with zipfile.ZipFile(source) as zin:
         infos = zin.infolist()
-        parts = {i.filename: xmltext.plain_part(i.filename, bags.read_member(zin, i.filename))
-                 for i in infos}
+        parts = {i.filename: bags.read_member(zin, i.filename) for i in infos}
+    for name, data in parts.items():
+        if name in READ_PARTS or name.startswith("word/_rels/") and name.endswith(".rels"):
+            wrong = xmltext.ill_formed(data)
+            if wrong:
+                raise ValueError(f"its part {name} isn't well-formed XML ({wrong})")
+    parts = {name: xmltext.plain_part(name, data) for name, data in parts.items()}
     _, _, problem = wordrepairs.apply(parts, headings, deletions)
     if problem and notes is not None:
         notes.append(problem)

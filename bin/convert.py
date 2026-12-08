@@ -4733,6 +4733,8 @@ def read_to_json(base, docs, env, work):
         except (zipfile.BadZipFile, zlib.error, EOFError) as error:
             die(f"{name} can't be read as a Word file: a part of it holds more than the "
                 f"file says, or is damaged ({error}). Nothing was converted.")
+        except ValueError as error:
+            die(f"{name} can't be read as a Word file: {error}. Nothing was converted.")
         for note in notes:
             say(f"WARNING: {name}: word.headings not applied: {note}.")
         linked = docxrepair.linked_pictures(P(base).source(name))
@@ -4971,7 +4973,10 @@ def read_variant(base, stem, path, work, env):
     out = os.path.join(out_dir, stem + ".json")
     if name.endswith(".docx"):
         repaired = os.path.join(out_dir, name)
-        docxrepair.repaired_copy(path, repaired, WORD_HEADINGS, WORD_DELETIONS)
+        try:
+            docxrepair.repaired_copy(path, repaired, WORD_HEADINGS, WORD_DELETIONS)
+        except (zipfile.BadZipFile, zlib.error, EOFError, ValueError) as error:
+            die(f"{name} can't be read as a Word file: {error}.")
         # Its pictures in a folder of the variant's own (ch03.instructors/
         # media), not the page's: Pandoc names a Word file's pictures by
         # its relationship ids, which another Word file reuses for other
@@ -8234,6 +8239,7 @@ def deck_pptxs(target, stems, names, base, language, work):
     import zipfile
     from collections import Counter
     import decks as decklib
+    import pptxparse
     import pptxtarget
     version = subprocess.run(pandocrun.VERSION, capture_output=True,
                              text=True).stdout.split()[1]
@@ -8259,6 +8265,17 @@ def deck_pptxs(target, stems, names, base, language, work):
         if not size:
             die(f"slides.reference_doc is {reference} for target {target.name}, which isn't a "
                 "PowerPoint file (.pptx) whose slides have a size.")
+        # Its parts are read as text before Pandoc's writer reads them
+        # (pptxtarget.footer_reference), where one that isn't well-formed
+        # can open thousands of an element it never closes.
+        try:
+            with zipfile.ZipFile(reference) as z:
+                wrong = pptxparse.ill_formed_part(z)
+        except (OSError, zipfile.BadZipFile, zlib.error, EOFError) as error:
+            wrong = ("", str(error))
+        if wrong:
+            die(f"slides.reference_doc is {reference} for target {target.name}, whose part "
+                f"{wrong[0]} isn't well-formed XML ({wrong[1]}).")
         unread = [name for name, given in (("slides.aspect_ratio", ratio != "auto"),
                                            ("slides.size", slide_size != "widescreen"))
                   if given]

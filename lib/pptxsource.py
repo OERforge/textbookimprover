@@ -277,21 +277,35 @@ def text_of(inlines):
     return "".join(out)
 
 
+class Used(set):
+    """The ids given (identifier), and where each numbered one's next
+    number is looked for from: an id given stays given, so every number
+    before the last one found is taken. Looking from 1 each time cost the
+    square of a stranger's slides with one title (8,000, 5 seconds)."""
+
+    def __init__(self):
+        super().__init__()
+        self.after = {}
+
+
 def identifier(text, used):
     """The id Pandoc's Markdown reader gives a heading of this text, and
     its writer leaves out as its own (uniqueIdent and textToIdentifier in
     Shared.hs, 3.12.1, with auto_identifiers): lowercased, its letters,
     numbers, _, -, and . kept, its words joined by -, anything before its
-    first letter dropped; "section" for none; numbered after one used."""
+    first letter dropped; "section" for none; numbered after one used.
+    used: the ids given, a set, or a Used, which keeps where to number
+    from."""
     kept = "".join(c for c in text.lower() if c.isspace() or c.isalnum() or c in "_-.")
     ident = "-".join(kept.split())
-    while ident and not ident[0].isalpha():
-        ident = ident[1:]
-    ident = ident or "section"
+    first = next((i for i, c in enumerate(ident) if c.isalpha()), len(ident))
+    ident = ident[first:] or "section"
     if ident in used:
-        n = 1
+        after = getattr(used, "after", {})
+        n = after.get(ident, 1)
         while "%s-%d" % (ident, n) in used:
             n += 1
+        after[ident] = n + 1
         ident = "%s-%d" % (ident, n)
     used.add(ident)
     return ident
@@ -448,7 +462,7 @@ class Reader:
         self.texts = {}
         self.chains = {}
         self.equations = []         # (OMML element, display, where)
-        self.used_ids = set()
+        self.used_ids = Used()
         self.slide_ids = {}         # slide part: its heading's id
         self.pending_links = []     # (link inline, slide part, where it is)
         self.slide = None

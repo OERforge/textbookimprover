@@ -5422,6 +5422,33 @@ The step at its end.
 """ + "".join(f"- Line {n} of a slide with no title\n" for n in range(1, 11))
 
 
+def case_pptx_ill_formed(work):
+    """A deck whose raw OpenXML, which Pandoc's writer copies as it is,
+    leaves a part that isn't well-formed XML (an element opened in a note
+    and never closed): its PowerPoint file isn't written, the run naming
+    the part, where the deck's patterns read the part as text and its
+    reading stopped the run with a traceback."""
+    def fail(message):
+        raise AssertionError(message)
+    unready = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
+    if unready:
+        print(f"  skip  {unready}; a deck's raw OpenXML isn't checked")
+        return []
+    raw = ("---\ntitle: Raw\n---\n\n# A Slide\n\nText.\n\n::: notes\n"
+           "A `<p:sp>`{=openxml} note.\n:::\n")
+    decks_dir = folder(place(work, "decks"), PPTX, decks_given={"raw.md": raw})
+    result = convert(decks_dir, "--quick")
+    return [
+        ("raw OpenXML the writer copies into a part that isn't well-formed XML: the deck's "
+         "PowerPoint file not written, the run naming the part",
+         lambda: result.returncode != 0 and "Pandoc couldn't write raw's PowerPoint file" in
+         result.stderr and "isn't well-formed XML" in result.stderr
+         and "Traceback" not in result.stderr
+         and not os.path.exists(place(decks_dir, "slides", "raw.pptx"))
+         or fail(result.stderr[-800:])),
+    ]
+
+
 def revealjs_ready():
     """Why a presentation can't be built here, or None: the repository's
     copy of reveal.js, or REVEALJS_DIR's, is what it loads."""
@@ -6103,6 +6130,7 @@ CASES = [("the pieces", case_pieces),
          ("a deck's PowerPoint file", case_pptx),
          ("the PowerPoint files' settings", case_pptx_settings),
          ("what the PowerPoint writer can't do", case_pptx_edges),
+         ("raw OpenXML that leaves a part that isn't well-formed XML", case_pptx_ill_formed),
          ("a deck's reveal.js presentation", case_revealjs),
          ("a deck in another language", case_languages),
          ("the presentations' settings", case_revealjs_settings)]

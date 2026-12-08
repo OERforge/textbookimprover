@@ -290,10 +290,12 @@ def reference_doc(ratio, out, size="widescreen"):
     return out
 
 
-FOOTER_SHAPE = re.compile(r"<p:sp\b[^>]*>(?:(?!</p:sp>).)*</p:sp>", re.S)
+# A shape written as one tag (<p:sp/>) holds nothing, and is passed over;
+# a text body is read no further than another's opening.
+FOOTER_SHAPE = re.compile(r"<p:sp\b[^<>]*(?<!/)>(?:(?!</p:sp>).)*</p:sp>", re.S)
 FOOTER_PLACEHOLDER = re.compile(r'<p:ph\b[^>]*\stype="ftr"')
-TEXT_BODY_PARAGRAPHS = re.compile(r"(<p:txBody\b[^>]*>(?:(?!</p:txBody>).)*?)"
-                                  r"(<a:p\b(?:(?!</p:txBody>).)*)(</p:txBody>)", re.S)
+TEXT_BODY_PARAGRAPHS = re.compile(r"(<p:txBody\b[^<>]*(?<!/)>(?:(?!</p:txBody>|<p:txBody\b).)*?)"
+                                  r"(<a:p\b(?:(?!</p:txBody>|<p:txBody\b).)*)(</p:txBody>)", re.S)
 MASTER_HF = re.compile(r"<p:hf\b[^>]*?/?>")
 FOOTER_PART_LIMIT = 16 << 20
 
@@ -340,7 +342,7 @@ def _footer_parts(parts, paragraph, lacking):
     place; a layout with no footer placeholder named in lacking."""
     for part in sorted(parts):
         if re.match(r"ppt/slideMasters/[^/]+\.xml$", part):
-            xml = parts[part].decode("utf-8", "replace")
+            xml = pptxparse.part_text(parts[part], "replace")[0]
             found = MASTER_HF.search(xml)
             if found:
                 attrs = re.sub(r'\sftr="[^"]*"', "", found.group(0))
@@ -352,7 +354,7 @@ def _footer_parts(parts, paragraph, lacking):
                                   '<p:hf hdr="0" dt="0" sldNum="0"/></p:sldMaster>', 1)
             parts[part] = xml.encode("utf-8")
         elif re.match(r"ppt/slideLayouts/[^/]+\.xml$", part):
-            xml = parts[part].decode("utf-8", "replace")
+            xml = pptxparse.part_text(parts[part], "replace")[0]
             given = [False]
 
             def given_text(shape):
@@ -469,9 +471,9 @@ def table_contrast(path):
     row is one theme color on another (HEADERS); else None."""
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-        styles = bags.read_member(z, "ppt/tableStyles.xml").decode("utf-8", "replace") \
+        styles = pptxparse.part_text(bags.read_member(z, "ppt/tableStyles.xml"), "replace")[0] \
             if "ppt/tableStyles.xml" in names else ""
-        theme = next((bags.read_member(z, n).decode("utf-8", "replace") for n in sorted(names)
+        theme = next((pptxparse.part_text(bags.read_member(z, n), "replace")[0] for n in sorted(names)
                       if re.match(r"ppt/theme/theme\d+\.xml$", n)), "")
     default = re.search(r'<a:tblStyleLst\b[^>]*?\sdef="([^"]*)"', styles)
     style = STYLES.get(default.group(1).upper()) if default else None
@@ -491,7 +493,7 @@ def reference_size(path):
     """(width, height) of a reference document's slides, in EMU."""
     with zipfile.ZipFile(path) as z:
         size = SLIDE_SIZE.search(
-            bags.read_member(z, "ppt/presentation.xml").decode("utf-8", "replace"))
+            pptxparse.part_text(bags.read_member(z, "ppt/presentation.xml"), "replace")[0])
     if size is None:
         return None
     return int(_attr_value(size.group(1), "cx") or 0), int(_attr_value(size.group(1), "cy") or 0)
@@ -607,6 +609,17 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
         if done.returncode:
             result["log"] = done.stderr
             return result
+        # The writer copies a page's raw OpenXML as it is, which can leave
+        # a part that isn't well-formed XML: finish() would read it as text
+        # (its patterns each reading on from thousands of an element never
+        # closed), and PowerPoint couldn't open it.
+        with zipfile.ZipFile(out) as z:
+            wrong = pptxparse.ill_formed_part(z)
+        if wrong:
+            result["log"] = ("its part %s isn't well-formed XML (%s): the writer copies a page's "
+                             "raw OpenXML as it is" % wrong)
+            os.remove(out)
+            return result
         try:
             with open(log_path, encoding="utf-8") as fh:
                 log = json.load(fh)
@@ -670,8 +683,10 @@ SVG_BLIP = ('<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">'
             ' r:embed="%s"/></a:ext></a:extLst>')
 IMAGE_RELATIONSHIP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
 LANG_TAG = re.compile(r"<a:(defRPr|rPr|endParaRPr)" + ATTRS + r"(/?)>")
-TABLE_ROW = re.compile(r"<a:tr\b[^>]*>(.*?)</a:tr>", re.S)
-TABLE_CELL = re.compile(r"<a:tc\b([^>]*)>(.*?)</a:tc>", re.S)
+# A row or a cell written as one tag (a page's raw OpenXML, which the
+# writer copies as it is) holds nothing, and is passed over.
+TABLE_ROW = re.compile(r"<a:tr\b[^<>]*(?<!/)>(.*?)</a:tr>", re.S)
+TABLE_CELL = re.compile(r"<a:tc\b([^<>]*)(?<!/)>(.*?)</a:tc>", re.S)
 GRID_COLUMN = re.compile(r'<a:gridCol\b[^>]*?\sw="(\d+)"')
 PARAGRAPH = re.compile(r"<a:p\b[^>]*?(?:/>|>(.*?)</a:p>)", re.S)
 SHOWN_TEXT = re.compile(r"<a:t(?:\s[^>]*)?>([^<]*)</a:t>|<m:t(?:\s[^>]*)?>([^<]*)</m:t>")
@@ -1538,8 +1553,8 @@ M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 MATH_NAMESPACES = ('xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" '
                    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
                    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"')
-A14_MATH = re.compile(r"<a14:m\b[^>]*>.*?</a14:m>", re.S)
-ALTERNATE = re.compile(r"<mc:AlternateContent\b[^>]*>(.*?)</mc:AlternateContent>", re.S)
+A14_MATH = re.compile(r"<a14:m\b[^<>]*(?<!/)>.*?</a14:m>", re.S)
+ALTERNATE = re.compile(r"<mc:AlternateContent\b[^<>]*(?<!/)>(.*?)</mc:AlternateContent>", re.S)
 CHOICE = re.compile(r"\s*<mc:Choice\b([^>]*)>(.*)</mc:Choice>\s*$", re.S)
 MC = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
 A14 = 'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"'
@@ -1661,7 +1676,10 @@ def _math_run(fragment):
     return "<a:r><a:rPr/><a:t>%s</a:t></a:r>" % pptxremediate._text(text)
 
 
-NOTES_BODY = re.compile(r"<p:sp>(?:(?!</p:sp>).)*?<p:ph\b[^>]*?\stype=\"body\".*?</p:sp>", re.S)
+# The notes' body, read no further than another shape's opening, which a
+# page's raw OpenXML can nest by the thousand.
+NOTES_BODY = re.compile(r"<p:sp>(?:(?!</p:sp>|<p:sp>).)*?<p:ph\b[^<>]*?\stype=\"body\".*?</p:sp>",
+                        re.S)
 NOTES_PARAGRAPH_PROPERTIES = re.compile(r"<a:pPr" + ATTRS + r"(?:/>|>(.*?)</a:pPr>)", re.S)
 # What comes before a bullet in a paragraph's properties (CT_TextParagraphProperties).
 BEFORE_BULLET = re.compile(r"\s*(?:<a:(lnSpc|spcBef|spcAft)>.*?</a:\1>|<a:(?:buClrTx|buSzTx|"

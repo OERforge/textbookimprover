@@ -53,6 +53,7 @@ from xml.etree import ElementTree as ET
 
 import bags
 import pptxfonts
+import xmltext
 
 NS = {
     "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
@@ -142,14 +143,37 @@ BOMS = ((codecs.BOM_UTF8, "utf-8"), (codecs.BOM_UTF16_LE, "utf-16-le"),
         (codecs.BOM_UTF16_BE, "utf-16-be"))
 
 
-def part_text(data):
-    """A part's bytes as text, and its byte-order mark and codec, which
-    encode_part() writes it back with: UTF-8, or UTF-16 with its mark,
-    which is what OPC allows an XML part to be."""
+def part_text(data, errors="strict"):
+    """A part's bytes as text, as a parser reads it (xmltext.plain), and
+    its byte-order mark and codec, which encode_part() writes it back
+    with: UTF-8, or UTF-16 with its mark, which is what OPC allows an XML
+    part to be. A stranger's comment can hold thousands of the tags the
+    deck code's patterns look for, which each would read on from to the
+    part's end: in a deck's presentation part, 16,000 font list entries
+    cost a slides run a minute (xmltext). A part written back from this
+    text loses its comments, which nothing reads."""
     for bom, codec in BOMS:
         if data.startswith(bom):
-            return data[len(bom):].decode(codec), (bom, codec)
-    return data.decode("utf-8"), (b"", "utf-8")
+            return xmltext.plain(data[len(bom):].decode(codec, errors)), (bom, codec)
+    return xmltext.plain(data.decode("utf-8", errors)), (b"", "utf-8")
+
+
+def ill_formed_part(zf, skip=()):
+    """(part, what's wrong) for the first XML part (.xml or .rels) of the
+    zip zf, but those named in skip, that isn't well-formed XML
+    (xmltext.ill_formed), or None. The
+    deck code reads some parts, a theme or the file's properties, only as
+    text, where such a part can open thousands of an element it never
+    closes, each read on from to the part's end. Each is read a piece at a
+    time, a part the deck code never reads no more held whole than before;
+    one that holds more than the zip says raises zipfile.BadZipFile."""
+    for info in zf.infolist():
+        if info.filename.lower().endswith((".xml", ".rels")) and info.filename not in skip:
+            with zf.open(info) as fh:
+                wrong = xmltext.ill_formed(iter(lambda: fh.read(65536), b""))
+            if wrong:
+                return info.filename, wrong
+    return None
 
 
 def encode_part(text, encoding=(b"", "utf-8")):
@@ -1062,7 +1086,10 @@ def _placeholder_boxes(zf, part, parent=None):
 
 
 def read(path):
-    """A Deck from a .pptx file."""
+    """A Deck from a .pptx file. Raises ValueError where one of its XML
+    parts isn't well-formed XML (ill_formed_part), but its properties
+    (core.xml), which are read as XML alone, and are told of as malformed
+    where they don't parse."""
     deck = Deck(path)
     with zipfile.ZipFile(path) as zf:
 
@@ -1075,6 +1102,10 @@ def read(path):
         deck.parts = zf.namelist()
         pres_part = "ppt/presentation.xml"
         root_rels = relationships(zf, "")
+        wrong = ill_formed_part(zf, skip=(rel_target(root_rels, "core-properties")
+                                          or "docProps/core.xml",))
+        if wrong:
+            raise ValueError("its part %s isn't well-formed XML (%s)" % wrong)
         main = rel_target(root_rels, "officeDocument")
         if main:
             pres_part = main

@@ -381,8 +381,10 @@ def remediate_captions(xml, applied, resolved):
 # structure below is what the statistics textbook's equations hold; each
 # replacement is what Pandoc writes for the TeX the filter writes, so the
 # file reads back as the pages already read; the bar, below, by way of
-# docxrepair.
-MATH_RUN = re.compile(r"(<m:r>)((?:(?!</m:r>).)*?)(<m:t(?:\s[^<>]*)?>)([^<]*)(</m:t>)(</m:r>)", re.S)
+# docxrepair. A run of math is read no further than another's opening,
+# which only a stranger's XML nests in it.
+MATH_RUN = re.compile(r"(<m:r>)((?:(?!</m:r>|<m:r>).)*?)(<m:t(?:\s[^<>]*)?>)([^<]*)(</m:t>)(</m:r>)",
+                      re.S)
 # A bar written as an upper limit: the base, and a macron or an en dash as
 # the limit. Pandoc writes \bar{x} as an accent whose character is an
 # overline (U+203E), for which Narrator said nothing in Word or PowerPoint,
@@ -398,7 +400,8 @@ BAR = '<m:acc><m:accPr><m:chr m:val="\u00af" /></m:accPr><m:e>%s</m:e></m:acc>'
 HAT = '<m:acc><m:accPr><m:chr m:val="\u0302" /></m:accPr><m:e>%s</m:e></m:acc>'
 # A subscript's slashed O in a run of math: a run of text (m:nor, m:lit) is
 # \text{} to Pandoc, which the filter's fix doesn't reach; nor its bars.
-SUB_SLASHED_O = re.compile(r"(<m:sub><m:r>(?:(?!</m:r>|<m:nor\b|<m:lit\b).)*?<m:t(?:\s[^<>]*)?>)\u00d8"
+SUB_SLASHED_O = re.compile(r"(<m:sub><m:r>(?:(?!</m:r>|<m:r>|<m:nor\b|<m:lit\b).)*?<m:t(?:\s[^<>]*)?>)"
+                           r"\u00d8"
                            r"(</m:t></m:r></m:sub>)", re.S)
 EQUATION_CHARACTERS = {"\u00b5": "\u03bc", "\u2206": "\u0394"}
 
@@ -660,7 +663,7 @@ def _repair_run(m, counts):
 
 LIMIT_OPEN = re.compile(r"<m:limUpp>")
 LIMIT_HEAD = re.compile(r"(?:<m:limUppPr>(?:(?!</m:limUppPr>).)*</m:limUppPr>)?<m:e>", re.S)
-LIMIT_TAIL = re.compile(r"</m:e><m:lim><m:r>(?:(?!</m:r>|<m:nor\b|<m:lit\b).)*?<m:t(?:\s[^<>]*)?>"
+LIMIT_TAIL = re.compile(r"</m:e><m:lim><m:r>(?:(?!</m:r>|<m:r>|<m:nor\b|<m:lit\b).)*?<m:t(?:\s[^<>]*)?>"
                         r"([\u00af\u2013])</m:t></m:r></m:lim></m:limUpp>", re.S)
 BASE_TAG = re.compile(r"<m:e>|</m:e>")
 
@@ -797,8 +800,10 @@ def remediate_equations(xml, skip=(), pattern=None, macron_bars=False):
 # symbol font is left, and so is a span that crosses a link's edge or holds
 # a note reference or a picture. Each place not written is counted.
 PLACEHOLDER = "\ufffc"
-RUN = re.compile(r"<w:r(?:\s[^<>]*)?>((?:(?!</w:r>).)*)</w:r>", re.S)
-UNIT = re.compile(r"(<m:oMath>(?:(?!</m:oMath>).)*</m:oMath>)|(<w:r(?:\s[^<>]*)?>(?:(?!</w:r>).)*</w:r>)"
+# A run written as one tag (<w:r />) holds nothing, and is passed over.
+RUN = re.compile(r"<w:r(?:\s[^<>]*)?(?<!/)>((?:(?!</w:r>).)*)</w:r>", re.S)
+UNIT = re.compile(r"(<m:oMath>(?:(?!</m:oMath>).)*</m:oMath>)"
+                  r"|(<w:r(?:\s[^<>]*)?(?<!/)>(?:(?!</w:r>).)*</w:r>)"
                   r"|(<w:hyperlink\b[^<>]*>)|(</w:hyperlink>)", re.S)
 RUN_PARTS = re.compile(r"(<w:rPr>(?:(?!</w:rPr>).)*</w:rPr>)|<w:t(?:\s[^<>]*)?>([^<]*)</w:t>|<w:t\s*/>"
                        r"|(<w:tab\s*/>|<w:br\b[^<>]*/>|<w:cr\s*/>)|(<w:lastRenderedPageBreak\s*/>)"

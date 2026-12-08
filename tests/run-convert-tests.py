@@ -10833,6 +10833,32 @@ def case_word_part_lies(work):
     ]
 
 
+def case_word_part_ill_formed(work):
+    """A Word source whose document isn't well-formed XML, which can open
+    thousands of an element it never closes for the repairs' patterns to
+    read on from each to its end, stops the run with a line naming the
+    file and the part, not a traceback, before anything is converted."""
+    os.makedirs(work)
+    path = place(work, "unclosed.docx")
+    with zipfile.ZipFile(os.path.join(FIXTURES, "metadata.docx")) as source, \
+            zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+        for info in source.infolist():
+            data = source.read(info)
+            if info.filename == "word/document.xml":
+                data = data.replace(b"</w:body>", b"<w:p><m:oMathPara></w:body>", 1)
+            out.writestr(info, data)
+    result = convert(work, fixtures=())
+    said = result.stdout + result.stderr
+    return [
+        ("a Word source whose document isn't well-formed XML stops the run with a line naming "
+         "the part, nothing converted",
+         lambda: result.returncode != 0 and "unclosed.docx can't be read as a Word file: its "
+         "part word/document.xml isn't well-formed XML" in said and "Traceback" not in said
+         and not any(f.endswith(".html") for _, _, files in os.walk(work) for f in files)
+         or fail(said[-800:])),
+    ]
+
+
 def case_word_bookmarks(work):
     """A docx target keeps the bookmarks a link goes to, from its own page
     or another, and JAWS's table bookmarks, and drops the rest, which NVDA
@@ -17802,6 +17828,7 @@ CASES = [
     ("a pdf target with an SVG and no rsvg-convert", case_pdf_svg_without_converter),
     ("a pdf target whose LaTeX runs out of room", case_pdf_capacity),
     ("a Word source whose part holds more than it declares", case_word_part_lies),
+    ("a Word source whose document isn't well-formed XML", case_word_part_ill_formed),
     ("a docx target's bookmarks", case_word_bookmarks),
     ("a page's title heading, and the title page", case_title_heading),
     ("who drafted a sidecar value, and whether it's reviewed", case_review_columns),

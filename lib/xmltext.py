@@ -10,10 +10,18 @@ them anything can follow a "<", and a stranger's comment of thousands of
 the square of their number: 40,000 of them, half a kilobyte of a zipped
 Word file, took 53 seconds. plain() takes them out first.
 
+Outside them, a part that isn't well-formed XML can open thousands of an
+element it never closes, which such a pattern reads on from to the part's
+end, each in turn; and one that is can write them each as one tag (<w:r />),
+which a pattern that takes a ">" for the opening of what follows reads the
+same way. ill_formed() finds the first, in one pass, and a pattern written
+for the second takes a tag ending "/>" as the whole element.
+
 Copyright 2026 Robert Szarka
 """
 
 import re
+import xml.parsers.expat
 
 # What opens a comment, a processing instruction, or a CDATA section,
 # with what ends each.
@@ -53,6 +61,25 @@ def plain(text):
         found = OPENER.search(text, at)
     out.append(text[at:])
     return "".join(out)
+
+
+def ill_formed(data):
+    """What expat says of data, a part's bytes or its pieces in turn (an
+    iterable of bytes), where it isn't well-formed XML (a tag never
+    closed, or closed out of turn, say); None where it is. Read in one
+    pass, building nothing; namespaces aren't resolved, so a prefix used
+    without a declaration, which PowerPoint reads, passes."""
+    parser = xml.parsers.expat.ParserCreate()
+    try:
+        if isinstance(data, (bytes, bytearray)):
+            parser.Parse(data, True)
+        else:
+            for piece in data:
+                parser.Parse(piece, False)
+            parser.Parse(b"", True)
+    except xml.parsers.expat.ExpatError as exc:
+        return str(exc)
+    return None
 
 
 def plain_part(name, data):

@@ -1274,7 +1274,8 @@ def own_alignments(xml):
 # a Word file, docxrepair.bar_accents gives the accent the overline again,
 # so the file reads back as \bar. Office's overbar, which Pandoc writes
 # for \overline, isn't an accent, and is left.
-OVERLINE_ACCENT = re.compile(r'(<m:accPr>(?:(?!</m:accPr>).)*?<m:chr m:val=")\u203e(")', re.S)
+OVERLINE_ACCENT = re.compile(r'(<m:accPr>(?:(?!</m:accPr>|<m:accPr>).)*?<m:chr m:val=")\u203e(")',
+                             re.S)
 
 
 def bar_accents(xml):

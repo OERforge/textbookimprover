@@ -274,9 +274,12 @@ def words_as_text(markup):
 
 
 # A table's head that the table ends with: no body after it, nor rows of
-# its own. The head's contents stop at its first </thead>.
+# its own. The head's contents stop at its first </thead>, and a head read
+# no further than another's opening, which a stranger's page can nest by
+# the thousand.
 _HEAD_ONLY = re.compile(r"(<thead\b(?:[^<>\"']|\"[^\"]*\"|'[^']*')*>)"
-                        r"((?:(?!</thead\s*>).)*)(</thead\s*>)(?=\s*</table\s*>)", re.I | re.S)
+                        r"((?:(?!</thead\s*>|<thead\b).)*)(</thead\s*>)(?=\s*</table\s*>)",
+                        re.I | re.S)
 _ROW = re.compile(r"<tr\b", re.I)
 _CELL = re.compile(r"<(td|th)\b(?:[^<>\"']|\"[^\"]*\"|'[^']*')*>", re.I)
 # What a cell shows besides its text.
