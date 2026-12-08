@@ -2426,7 +2426,8 @@ def _bounded_count(node, most=1 << 20):
 
 def _whole_zip_reads(source, makers=("ZipFile",), counted=()):
     """The calls in a module's source that read a member of a zip with no
-    bound: ZipFile.read(name); a member's stream read with no count, a
+    bound: ZipFile.read(name), and ZipFile.read passed on to be called
+    elsewhere; a member's stream read with no count, a
     count that doesn't hold it to what it declares (_bounded_count), by
     lines, or loaded whole; a member's stream handed to anything else, a
     parser, a text wrapper, a variable returned, but a counted read,
@@ -2464,7 +2465,14 @@ def _whole_zip_reads(source, makers=("ZipFile",), counted=()):
             for inner in ast.walk(sub):
                 shadowed.setdefault(id(inner), set()).add(name)
     found = []
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
     for node in ast.walk(tree):
+        # ZipFile.read passed on, to be called where the reading can't see
+        # it: a deck's font reader was handed one (pptxparse.read).
+        if isinstance(node, ast.Attribute) and node.attr == "read" and id(node) not in called \
+                and _zip_ident(node.value) in zips \
+                and _zip_ident(node.value) not in shadowed.get(id(node), ()):
+            found.append(node)
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
         f = node.func
@@ -2581,7 +2589,8 @@ def check_zip_reads_bounded():
     goes through bags.read_member, which never decompresses past what the
     zip declares, as ZipFile.read and a member's stream read with no count
     do (up to 2 GB before anything holds them). Each module in bin/, lib/,
-    and util/ is read for a ZipFile's read(name), a member's stream read
+    and util/ is read for a ZipFile's read(name), or its read passed on to
+    be called elsewhere, a member's stream read
     with no count, with one larger than a MiB that isn't its declared size
     (which costs that much whatever the member declares), by lines, loaded
     whole as JSON, or handed to anything but a counted read, a copy by
@@ -2645,7 +2654,10 @@ def check_zip_reads_bounded():
         "    with Z(path) as y:\n"
         "        return y.read('n.xml')\n"
         "def m(path):\n"
-        "    return zipfile.Path(path, 'o.xml').read_bytes()\n")
+        "    return zipfile.Path(path, 'o.xml').read_bytes()\n"
+        "def n(path, reader):\n"
+        "    with zipfile.ZipFile(path) as z:\n"
+        "        return reader(z.read), reader(lambda name: bags.read_member(z, name))\n")
     flagged = sorted(c.lineno for c in _whole_zip_reads(
         sample, counted=("_write_member", "_Counted")))
     elsewhere = sorted(c.lineno for c in _whole_zip_reads(sample))
@@ -2669,14 +2681,16 @@ def check_zip_reads_bounded():
          lambda: [n for n in flagged if n <= 31] == [4, 6, 8, 9, 19, 23, 26, 27, 28, 29, 31]
          or fail(repr(flagged))),
         ("and a member's stream handed to a parser or a text wrapper, made and parsed, "
-         "returned, or to a GzipFile read whole; a subclass of ZipFile's reads; and "
-         "zipfile.Path; and passes over a copy by shutil.copyfileobj, a stream given to "
-         "_write_member or _Counted, a GzipFile _Counted reads, and a stream closed",
-         lambda: [n for n in flagged if n > 31] == [34, 36, 42, 44, 46, 51, 53]
+         "returned, or to a GzipFile read whole; a subclass of ZipFile's reads; "
+         "zipfile.Path; and ZipFile.read passed on, to be called where the reading can't "
+         "see it; and passes over a copy by shutil.copyfileobj, a stream given to "
+         "_write_member or _Counted, a GzipFile _Counted reads, a stream closed, and a "
+         "reader passed on that reads through bags.read_member",
+         lambda: [n for n in flagged if n > 31] == [34, 36, 42, 44, 46, 51, 53, 56]
          or fail(repr(flagged))),
         ("and a stream given to _write_member or _Counted outside the module that "
          "defines it",
-         lambda: [n for n in elsewhere if n > 31] == [34, 36, 39, 41, 42, 44, 46, 51, 53]
+         lambda: [n for n in elsewhere if n > 31] == [34, 36, 39, 41, 42, 44, 46, 51, 53, 56]
          or fail(repr(elsewhere))),
         ("no module in bin/, lib/, or util/ reads a zip's member whole, or by a count that "
          "doesn't hold it to what it declares",

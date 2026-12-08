@@ -576,10 +576,15 @@ def frame_options(options, counts):
 
 def list_styles(tex):
     """beamer's numbered-list templates as LaTeX's \\labelenumi, ii, ...,
-    by how deep the list is."""
+    by how deep the list is: the lists begun before it and not ended,
+    found once (counted again from the start for each, 32,000 lists cost
+    20 seconds)."""
+    begins = [m.start() for m in re.finditer(re.escape("\\begin{enumerate}"), tex)]
+    ends = [m.start() for m in re.finditer(re.escape("\\end{enumerate}"), tex)]
+
     def one(m):
-        before = tex[:m.start()]
-        depth = before.count("\\begin{enumerate}") - before.count("\\end{enumerate}") + 1
+        depth = (bisect.bisect_left(begins, m.start()) - bisect.bisect_left(ends, m.start())
+                 + 1)
         if not 1 <= depth <= 4:
             return m.group(1) + "\n"
         counter = "enum" + ("i", "ii", "iii", "iv")[depth - 1]

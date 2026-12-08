@@ -52,6 +52,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 import warnings
 import zipfile
@@ -945,6 +946,12 @@ def case_pieces(work):
         "\\begin{enumerate}\n[a.]\n\\item A\n  \\begin{enumerate}\n  [(i)]\n  \\item B\n"
         "  \\end{enumerate}\n\\end{enumerate}\n\\begin{enumerate}[<+->]\n[1)]\n"
         "\\setcounter{enumi}{2}\n\\item C\n\\end{enumerate}\n")[0]
+    # Thousands of numbered lists, each's depth found from where the lists
+    # begin and end, once.
+    many = "\\begin{enumerate}\n[1.]\n\\item x\n\\end{enumerate}\n" * 32000
+    started = time.process_time()
+    many_lists = decks.list_styles(many)
+    many_took = time.process_time() - started
     sections = decks.talkify("\\section{Profit: MR = MC}\\label{p}\n"
                              "\\subsection*[Short]{Long\\footnote{n}}\n"
                              "\\subsubsection[toc={X}]{Y}\n"
@@ -1055,6 +1062,10 @@ def case_pieces(work):
          and "  \\begin{enumerate}\n  \\def\\labelenumii{(\\roman{enumii})}\n" in lists
          and "\\begin{enumerate}[<+->]\n\\def\\labelenumi{\\arabic{enumi})}\n"
              "\\setcounter{enumi}{2}" in lists and "[a.]" not in lists),
+        ("32,000 numbered lists' styles found in time (20 seconds, each list's depth counted "
+         "from the start)",
+         lambda: many_lists.count("\\def\\labelenumi{\\arabic{enumi}.}") == 32000
+         and many_took < 2),
         ("a section's short title is a key, so an = in its title is text",
          lambda: "\\section[shorttitle={Profit: MR = MC}]{Profit: MR = MC}\\label<1>{p}" in sections
          and "\\subsection*[shorttitle={Short}]{Long\\footnote{n}}" in sections

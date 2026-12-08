@@ -461,6 +461,9 @@ class Reader:
         self.zip = zipfile.ZipFile(path)
         self.texts = {}
         self.chains = {}
+        # what the chains read of a layout, its master, and the presentation,
+        # kept for every placeholder whose own chain is read (pptxtitle.kept)
+        self.inherited_read = {}
         self.equations = []         # (OMML element, display, where)
         self.used_ids = Used()
         self.slide_ids = {}         # slide part: its heading's id
@@ -503,7 +506,7 @@ class Reader:
         if key not in self.chains:
             chains = pptxtitle.Chains(ph[0], ph[1], self.text(layout) if layout else None,
                                       self.text(self.master_of(layout)) if layout else None,
-                                      self.text(self.deck.presentation_part))
+                                      self.text(self.deck.presentation_part), memo=self.inherited_read)
             self.chains[key] = chain_levels(chains.lists)
         return self.chains[key]
 
@@ -520,7 +523,7 @@ class Reader:
                 style = re.search(r"<p:notesStyle\b", xml)
                 if style:
                     lists.append(pptxtitle.list_levels(xml, style.start()))
-                body = pptxtitle.matching(xml, "body", None)
+                body = pptxtitle.matching(xml, "body", None, self.inherited_read)
                 if body is not None:
                     span = pptxtitle._sub(xml, body, ["p:txBody", "a:lstStyle"])
                     if span:
@@ -965,13 +968,13 @@ class Reader:
         order = self.orders.get(pptxremediate.slide_key(self.name, slide))
         if not order:
             return list(slide.shapes)
-        ids = [s.id for s in slide.shapes]
-        if len(set(order)) != len(order) or any(ids.count(i) != 1 for i in order):
+        ids = Counter(s.id for s in slide.shapes)
+        if len(set(order)) != len(order) or any(ids[i] != 1 for i in order):
             return list(slide.shapes)
-        named = [s for s in slide.shapes if s.id in order]
-        by_id = {s.id: s for s in named}
-        queue = [by_id[i] for i in order]
-        return [queue.pop(0) if s.id in by_id else s for s in slide.shapes]
+        wanted = set(order)
+        by_id = {s.id: s for s in slide.shapes if s.id in wanted}
+        queue = iter([by_id[i] for i in order])
+        return [next(queue) if s.id in by_id else s for s in slide.shapes]
 
     def drawn_lists(self, slide, skip=()):
         """The lists the drawn-lists sidecar decides on a slide, each

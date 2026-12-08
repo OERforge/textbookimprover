@@ -1050,13 +1050,20 @@ def font_report(parsed, restricted, targets, say):
     fonts.restricted does about it."""
     replacing = [t for t in targets if t.format == "source"
                  and value(t, "fonts.restricted", "keep") == "replace"]
+    # Each deck's restricted fonts, and the nearest to each, read once for
+    # all of them (read again for each, a deck of 4,000 restricted fonts
+    # took a slides run 10 seconds).
+    restricted_of = {id(d): d.fonts.restricted() for _n, _p, d in parsed}
+    nearest_of = {id(d): pptxfonts.nearest_all(
+        d.fonts, [t for t in restricted if d.fonts.used.get(t) or t in d.fonts.embedded],
+        restricted) for _n, _p, d in parsed}
     for typeface, fstype in restricted.items():
         # A deck that embeds it with a license that lets it be edited
         # isn't held back by it.
         users = [d for _n, _p, d in parsed
                  if (d.fonts.used.get(typeface) or typeface in d.fonts.embedded)
                  and (typeface not in d.fonts.embedded or d.fonts.embedded[typeface].restricted)]
-        embedded = sum(1 for d in users if typeface in d.fonts.restricted())
+        embedded = sum(1 for d in users if typeface in restricted_of[id(d)])
         stuck = sum(1 for d in users if typeface not in d.fonts.embedded and d.fonts.embedding)
         loose = sum(1 for d in users if typeface not in d.fonts.embedded and not d.fonts.embedding)
         said = []
@@ -1069,7 +1076,7 @@ def font_report(parsed, restricted, targets, say):
         if loose:
             said.append("%d use it without embedding it, so it's shown in another font there"
                         % loose)
-        nearest = sorted({pptxfonts.nearest(d.fonts, typeface, restricted) or "" for d in users})
+        nearest = sorted({nearest_of[id(d)].get(typeface) or "" for d in users})
         near = ", ".join(n for n in nearest if n) or "none of them have one near it"
         if replacing:
             then = ("%s copies use another font in its place (fonts.restricted: replace): the "

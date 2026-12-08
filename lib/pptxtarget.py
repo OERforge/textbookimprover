@@ -1510,6 +1510,10 @@ def fit_text(xml, slide, styles, layout, counts, master=None, notes=None):
     below SMALL_TEXT, and ("overflow", it) for text too much for its box
     at the smallest."""
     master = master or {}
+    # Each shape found in the part as it is, its edits made in one pass
+    # (pptxremediate._shape_index, _edited), never the part read and
+    # copied again for each.
+    index, edits = pptxremediate._shape_index(xml), []
     for shape in slide.shapes:
         if shape.kind != "sp" or shape.box is None or not shape.text.strip() or not shape.id:
             continue
@@ -1520,7 +1524,7 @@ def fit_text(xml, slide, styles, layout, counts, master=None, notes=None):
         base = styles["title"] if kind == "title" else \
             styles["body"] if kind == "body" else styles["other"]
         levels = _merged(own, inherited, base)
-        spans = pptxremediate._cnvpr_spans(xml, shape.id)
+        spans = index.get(str(shape.id), [])
         if not spans:
             continue
         start = xml.rfind("<p:sp>", 0, spans[0][0])
@@ -1541,12 +1545,12 @@ def fit_text(xml, slide, styles, layout, counts, master=None, notes=None):
             notes.append(("overflow", slide.number))
         elif notes is not None and scale < SMALL_TEXT:
             notes.append(("small", slide.number))
-        # Choice and Fallback alike, from the end, so each one's place holds.
-        for at, _end, _attrs, _closing in reversed(spans):
+        # Choice and Fallback alike.
+        for at, _end, _attrs, _closing, _frame in spans:
             begin, close = xml.rfind("<p:sp>", 0, at), xml.find("</p:sp>", at)
             if begin >= 0 and close >= 0:
-                xml = xml[:begin] + _autofit(xml[begin:close], scale, reduction) + xml[close:]
-    return xml
+                edits.append((begin, close, _autofit(xml[begin:close], scale, reduction), None))
+    return pptxremediate._edited(xml, edits)[0]
 
 
 M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
@@ -1785,6 +1789,7 @@ def list_bullets(xml, slide, bullets, styles, layout, master, counts):
     list's, which hang as notes_bullets' do (_bulleted), at the
     placeholder's levels' margins, its size kept. counts["list_bullets"]
     counts the paragraphs."""
+    index, edits = pptxremediate._shape_index(xml), []
     for shape in slide.shapes:
         if shape.kind != "sp" or not shape.placeholder or not shape.text.strip() \
                 or not shape.id:
@@ -1816,16 +1821,15 @@ def list_bullets(xml, slide, bullets, styles, layout, master, counts):
                 return match.group(0)
             counts["list_bullets"] += 1
             return _bulleted(attrs, inner, level, bullets, margins)
-        spans = pptxremediate._cnvpr_spans(xml, shape.id)
-        # Choice and Fallback alike, from the end, so each one's place holds.
-        for at, _end, _attrs, _closing in reversed(spans):
+        # Choice and Fallback alike, each in one pass (fit_text).
+        for at, _end, _attrs, _closing, _frame in index.get(str(shape.id), []):
             begin, close = xml.rfind("<p:sp>", 0, at), xml.find("</p:sp>", at)
             if begin >= 0 and close >= 0:
-                xml = xml[:begin] + TEXT_BODY.sub(
+                edits.append((begin, close, TEXT_BODY.sub(
                     lambda body: body.group(1) + NOTES_PARAGRAPH_PROPERTIES.sub(
                         paragraph, body.group(2)) + body.group(3),
-                    xml[begin:close], count=1) + xml[close:]
-    return xml
+                    xml[begin:close], count=1), None))
+    return pptxremediate._edited(xml, edits)[0]
 
 
 # A link in a slide's speaker notes, which Pandoc's writer takes out of

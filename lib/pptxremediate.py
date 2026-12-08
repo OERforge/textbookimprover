@@ -78,6 +78,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
 import html
 import os
 import unicodedata
@@ -86,7 +87,7 @@ import re
 import shutil
 import xml.etree.ElementTree as ET
 import zipfile
-from collections import Counter
+from collections import Counter, OrderedDict
 
 import bags
 import docxremediate
@@ -382,18 +383,72 @@ def _set_attr(attrs, name, value):
     return attrs + written
 
 
+# Where an attribute's text says id="...", at each place it does.
+ID_AT = re.compile(r'(?=\sid="([^"]*)")')
+CNVPR_CLOSE = "</p:cNvPr>"
+FRAME_CLOSE = "</p:graphicFrame>"
+
+
+def _shape_index(xml, only=None):
+    """{id: [(start, end, attrs, self_closing, frame)]} of every p:cNvPr
+    whose attributes' text says id="the id", Choice and Fallback alike, in
+    order, as _cnvpr_spans() finds each id's; frame, (start, end) of the
+    p:graphicFrame started last before it, while it's open there, its end
+    where its end tag starts, or None. Read in one pass, every
+    shape's at once: read again for each shape decided, a slide's 4,000
+    shapes given alt text cost a slides run 27 seconds, and 4,000 tables
+    given headers 103. only: the one id wanted, when only one is."""
+    frames = [m.start() for m in GRAPHIC_FRAME.finditer(xml)]
+    frame_closes = [m.start() for m in re.finditer(re.escape(FRAME_CLOSE), xml)]
+    closes = [m.start() for m in re.finditer(re.escape(CNVPR_CLOSE), xml)]
+    index, needle = {}, None if only is None else 'id="%s"' % only
+    for match in CNVPR.finditer(xml):
+        if needle is not None and needle not in match.group(1):
+            continue
+        ids = list(OrderedDict.fromkeys(m.group(1) for m in ID_AT.finditer(match.group(1))
+                                        if only is None or m.group(1) == only))
+        if not ids:
+            continue
+        end = match.end()
+        if not match.group(2):
+            at = bisect.bisect_left(closes, end)
+            end = closes[at] + len(CNVPR_CLOSE) if at < len(closes) else end
+        span = (match.start(), end, match.group(1), bool(match.group(2)),
+                _frame_at(frames, frame_closes, match.start()))
+        for shape_id in ids:
+            index.setdefault(shape_id, []).append(span)
+    return index
+
+
+def _frame_at(frames, closes, start):
+    """(start, end) of the p:graphicFrame started last before start, when
+    it's open there, from where frames start and end, or None."""
+    at = bisect.bisect_left(frames, start) - 1
+    if at < 0 or bisect.bisect_left(closes, frames[at]) < bisect.bisect_left(closes, start):
+        return None
+    end = bisect.bisect_left(closes, start)
+    return (frames[at], closes[end]) if end < len(closes) else None
+
+
 def _cnvpr_spans(xml, shape_id):
     """(start, end, attrs, self_closing) of every p:cNvPr with an id,
     Choice and Fallback alike."""
-    out = []
-    for match in CNVPR.finditer(xml):
-        if re.search(r'\sid="%s"' % re.escape(str(shape_id)), match.group(1)):
-            end = match.end()
-            if not match.group(2):
-                close = xml.find("</p:cNvPr>", end)
-                end = close + len("</p:cNvPr>") if close >= 0 else end
-            out.append((match.start(), end, match.group(1), bool(match.group(2))))
-    return out
+    return [span[:4] for span in _shape_index(xml, str(shape_id)).get(str(shape_id), [])]
+
+
+def _edited(xml, edits):
+    """(xml, Counter of the edits made, by their keys): edits, (start, end,
+    text, key) of the text xml had there, each made but one that overlaps
+    one made before it, as no two of a shape's elements do; all in one
+    pass, never the part copied for each."""
+    out, at, made = [], 0, Counter()
+    for start, end, text, key in sorted(edits, key=lambda e: (e[0], e[1])):
+        if start < at:
+            continue
+        out += [xml[at:start], text]
+        at = end
+        made[key] += 1
+    return "".join(out) + xml[at:], made
 
 
 def _rewrite_cnvpr(element, alt, decorative):
@@ -421,10 +476,8 @@ def _rewrite_cnvpr(element, alt, decorative):
 
 def set_alt(xml, shape_id, alt, decorative):
     """xml with a shape's description and mark set; (xml, count)."""
-    spans = _cnvpr_spans(xml, shape_id)
-    for start, end, _attrs, _closing in reversed(spans):
-        xml = xml[:start] + _rewrite_cnvpr(xml[start:end], alt, decorative) + xml[end:]
-    return xml, len(spans)
+    xml, made, _tables = edit_shapes(xml, {str(shape_id): (alt, decorative)})
+    return xml, made[str(shape_id)]
 
 
 # A tag of a part's XML: a comment, a processing instruction, or CDATA
@@ -491,8 +544,7 @@ def set_minus_signs(xml, wanted, expected):
         found = [span for start, end in texts[n] for span in _dashes(xml, start, end)]
         if len(found) == total:
             spans += [found[k - 1] for k in ordinals if 1 <= k <= total]
-    for start, end in sorted(spans, reverse=True):
-        xml = xml[:start] + MINUS_SIGN + xml[end:]
+    xml = _edited(xml, [(start, end, MINUS_SIGN, None) for start, end in spans])[0]
     return xml, len(spans), asked - len(spans)
 
 
@@ -500,42 +552,45 @@ def set_description_minus(xml, shape_id, ordinals, total):
     """xml with en dashes made minus signs in a shape's description, in its
     Choice and its Fallback alike, where it has total of them, counted
     from 1 as the reading has its alt text; (xml, how many made in one)."""
-    made = 0
-    for start, end, _attrs, _closing in reversed(_cnvpr_spans(xml, shape_id)):
-        tag = CNVPR.match(xml, start)
-        value = DESCR.search(xml, tag.start(1), tag.end(1)) if tag else None
-        if value is None:
-            continue
-        group = 1 if value.group(1) is not None else 2
-        found = _dashes(xml, value.start(group), value.end(group))
-        if len(found) != total:
-            continue
-        chosen = [found[k - 1] for k in ordinals if 1 <= k <= total]
-        for a, b in reversed(chosen):
-            xml = xml[:a] + MINUS_SIGN + xml[b:]
-        made = max(made, len(chosen))
-    return xml, made
+    xml, made = set_descriptions_minus(xml, {str(shape_id): (ordinals, total)})
+    return xml, made[str(shape_id)]
 
 
-def _frame_of(xml, start):
-    """(start, end) of the p:graphicFrame whose cNvPr starts at start, or
-    None when that cNvPr is another kind of shape's, as a Fallback's
-    picture of a table is."""
-    begins = [m.start() for m in GRAPHIC_FRAME.finditer(xml, 0, start)]
-    if not begins or xml.find("</p:graphicFrame>", begins[-1], start) >= 0:
-        return None
-    end = xml.find("</p:graphicFrame>", start)
-    return (begins[-1], end) if end >= 0 else None
+def set_descriptions_minus(xml, wanted):
+    """set_description_minus() for each shape of wanted, {shape id:
+    (ordinals, total)}, in one pass: (xml, {shape id: how many made in
+    one})."""
+    index = _shape_index(xml, next(iter(wanted)) if len(wanted) == 1 else None)
+    edits, made = [], Counter()
+    for shape_id, (ordinals, total) in wanted.items():
+        for start, _end, _attrs, _closing, _frame in index.get(shape_id, []):
+            tag = CNVPR.match(xml, start)
+            value = DESCR.search(xml, tag.start(1), tag.end(1)) if tag else None
+            if value is None:
+                continue
+            group = 1 if value.group(1) is not None else 2
+            found = _dashes(xml, value.start(group), value.end(group))
+            if len(found) != total:
+                continue
+            chosen = [found[k - 1] for k in ordinals if 1 <= k <= total]
+            edits += [(a, b, MINUS_SIGN, shape_id) for a, b in chosen]
+            made[shape_id] = max(made[shape_id], len(chosen))
+    return _edited(xml, edits)[0], made
 
 
-def _blank_tr(row, xml):
-    """Whether a table row's XML holds nothing, as pptxparse.blank_row says
-    of it, the row read with the namespaces its part declares; a row that
-    can't be read holds something."""
+def _declared(xml):
+    """{prefix: namespace} of what a part declares, the first of each."""
     declared = {}
     for match in XMLNS.finditer(xml):
         declared.setdefault(match.group(1), match.group(2) if match.group(2) is not None
                             else match.group(3))
+    return declared
+
+
+def _blank_tr(row, declared):
+    """Whether a table row's XML holds nothing, as pptxparse.blank_row says
+    of it, the row read with the namespaces its part declares (_declared);
+    a row that can't be read holds something."""
     wrapped = "<row %s>%s</row>" % (" ".join('xmlns:%s="%s"' % (prefix, html.escape(uri))
                                              for prefix, uri in declared.items()), row)
     try:
@@ -555,48 +610,61 @@ def delete_blank_rows(xml, shape_id, count):
     gives it to them all: PowerPoint's Choice may have 0 where its
     Fallback has the heights. Returns (xml, the rows deleted from the
     table, count or 0, and why none were, or None)."""
-    edits = []
-    for start, _end, _attrs, _closing in _cnvpr_spans(xml, shape_id):
-        frame = _frame_of(xml, start)
-        if frame is None:
-            continue
-        table = start_tag("a:tbl").search(xml, start, frame[1])
-        if table is None or table.group(2):
-            return xml, 0, "a copy of its frame holds no table"
-        rows = []
-        for tr in TR.finditer(xml, table.end(), frame[1]):
-            close = xml.find("</a:tr>", tr.end(), frame[1])
-            if tr.group(2) or close < 0:
-                return xml, 0, "a copy of its frame has a row that can't be read"
-            rows.append((tr.start(), close + len("</a:tr>"), tr.group(1)))
-            if len(rows) > count:
-                break
-        if not all(_blank_tr(xml[a:b], xml) for a, b, _ in rows[:count]):
-            return xml, 0, ("a copy of its frame, its Choice or its Fallback, has something in "
-                            "those rows")
-        if len(rows) <= count:
-            return xml, 0, ("a copy of its frame, its Choice or its Fallback, has no row after "
-                            "them")
-        height = sum(int(h) for _, _, attrs in rows[:count] for h in ROW_HEIGHT.findall(attrs))
-        edits.append((frame, rows[0][0], rows[count - 1][1], height))
-    height = max((edit[3] for edit in edits), default=0)
-    for (frame_start, _frame_end), cut_start, cut_end, _height in reversed(edits):
-        xml = xml[:cut_start] + xml[cut_end:]
-        ext = FRAME_EXT.search(xml, frame_start, cut_start)
-        if ext and height and int(ext.group(1)) > height:
-            xml = xml[:ext.start(1)] + str(int(ext.group(1)) - height) + xml[ext.end(1):]
-    return xml, count if edits else 0, None
+    xml, _made, tables = edit_shapes(xml, tables={str(shape_id): (None, count)})
+    deleted, why, _n = tables[str(shape_id)]
+    return xml, deleted, why
 
 
 def set_headers(xml, shape_id, headers):
     """xml with a table's firstRow and firstCol as decided: the value is
     the table's headers, whole, so each sets both of PowerPoint's
     checkboxes, Header Row and First Column."""
+    xml, _made, tables = edit_shapes(xml, tables={str(shape_id): (headers, 0)})
+    return xml, tables[str(shape_id)][2]
+
+
+def _blank_rows_edits(xml, spans, count, declared):
+    """(edits, rows deleted, why none were) for delete_blank_rows(), on a
+    shape's spans (_shape_index())."""
+    copies = []
+    for start, _end, _attrs, _closing, frame in spans:
+        if frame is None:
+            continue
+        table = start_tag("a:tbl").search(xml, start, frame[1])
+        if table is None or table.group(2):
+            return [], 0, "a copy of its frame holds no table"
+        rows = []
+        for tr in TR.finditer(xml, table.end(), frame[1]):
+            close = xml.find("</a:tr>", tr.end(), frame[1])
+            if tr.group(2) or close < 0:
+                return [], 0, "a copy of its frame has a row that can't be read"
+            rows.append((tr.start(), close + len("</a:tr>"), tr.group(1)))
+            if len(rows) > count:
+                break
+        if not all(_blank_tr(xml[a:b], declared) for a, b, _ in rows[:count]):
+            return [], 0, ("a copy of its frame, its Choice or its Fallback, has something in "
+                           "those rows")
+        if len(rows) <= count:
+            return [], 0, ("a copy of its frame, its Choice or its Fallback, has no row after "
+                           "them")
+        height = sum(int(h) for _, _, attrs in rows[:count] for h in ROW_HEIGHT.findall(attrs))
+        copies.append((frame, rows[0][0], rows[count - 1][1], height))
+    height = max((copy[3] for copy in copies), default=0)
+    edits = []
+    for (frame_start, _frame_end), cut_start, cut_end, _height in copies:
+        edits.append((cut_start, cut_end, ""))
+        ext = FRAME_EXT.search(xml, frame_start, cut_start)
+        if ext and height and int(ext.group(1)) > height:
+            edits.append((ext.start(1), ext.end(1), str(int(ext.group(1)) - height)))
+    return edits, count if copies else 0, None
+
+
+def _headers_edits(xml, spans, headers):
+    """(edits, copies changed) for set_headers(), on a shape's spans."""
     row = "1" if headers in ("first-row", "both") else None
     column = "1" if headers in ("first-column", "both") else None
-    count = 0
-    for start, end, _attrs, _closing in reversed(_cnvpr_spans(xml, shape_id)):
-        frame = _frame_of(xml, start)
+    edits = []
+    for _start, end, _attrs, _closing, frame in spans:
         if frame is None:
             continue
         frame_end = frame[1]
@@ -609,13 +677,54 @@ def set_headers(xml, shape_id, headers):
             # are any: they're added, with the flags decided.
             flags = (' firstRow="1"' if row else "") + (' firstCol="1"' if column else "")
             if flags:
-                xml = xml[:table.end()] + "<a:tblPr%s/>" % flags + xml[table.end():]
-                count += 1
+                edits.append((table.end(), table.end(), "<a:tblPr%s/>" % flags))
             continue
         attrs = _set_attr(_set_attr(match.group(1), "firstRow", row), "firstCol", column)
-        xml = xml[:match.start()] + "<a:tblPr%s%s>" % (attrs, match.group(2)) + xml[match.end():]
-        count += 1
-    return xml, count
+        edits.append((match.start(), match.end(), "<a:tblPr%s%s>" % (attrs, match.group(2))))
+    return edits, len(edits)
+
+
+# Why a table decided isn't written when another table decided names its
+# frame, which no deck's table does: each would be edited over the other.
+SHARED_FRAME = "a copy of its frame holds another table's id too"
+
+
+def edit_shapes(xml, alts=None, tables=None):
+    """xml with shapes' descriptions and tables as decided, each shape
+    found by its id, Choice and Fallback alike, all in one pass over the
+    part (_shape_index(), _edited()). alts: {shape id: (alt, decorative)},
+    as set_alt() takes them. tables: {shape id: (headers or None, blank
+    rows)}, as set_headers() and delete_blank_rows() take them, the rows
+    deleted first and the headers set only when they are, or there are
+    none to delete; a frame two tables' ids name, which no deck's table
+    has, is left as it is (SHARED_FRAME). Returns (xml, {shape id:
+    descriptions set}, {shape id: (rows deleted, why none were, headers
+    set)})."""
+    alts, tables = alts or {}, tables or {}
+    ids = set(alts) | set(tables)
+    index = _shape_index(xml, next(iter(ids)) if len(ids) == 1 else None)
+    edits, done = [], {}
+    for shape_id, (alt, decorative) in alts.items():
+        edits += [(start, end, _rewrite_cnvpr(xml[start:end], alt, decorative), shape_id)
+                  for start, end, _attrs, _closing, _frame in index.get(shape_id, [])]
+    claimed = Counter(frame for shape_id in tables
+                      for frame in {span[4] for span in index.get(shape_id, [])} if frame)
+    declared = _declared(xml) if any(count for _headers, count in tables.values()) else {}
+    for shape_id, (headers, count) in tables.items():
+        spans = index.get(shape_id, [])
+        if any(claimed[span[4]] > 1 for span in spans if span[4]):
+            done[shape_id] = (0, SHARED_FRAME, 0)
+            continue
+        found, deleted, why = _blank_rows_edits(xml, spans, count, declared) if count \
+            else ([], 0, None)
+        if count and not deleted:
+            done[shape_id] = (0, why, 0)
+            continue
+        set_, n = _headers_edits(xml, spans, headers) if headers else ([], 0)
+        edits += [edit + ((shape_id, "table"),) for edit in found + set_]
+        done[shape_id] = (deleted, why, n)
+    xml, made = _edited(xml, edits)
+    return xml, Counter({shape_id: made[shape_id] for shape_id in alts}), done
 
 
 def _title_run(title, language):
@@ -981,8 +1090,10 @@ def set_links(xml, rels, links):
     # and counted once.
     fallbacks = [m.span() for m in re.finditer(
         r"<mc:Fallback\b[^>]*?(?:/>|>.*?</mc:Fallback>)", xml, re.S)]
+    starts = [a for a, _b in fallbacks]
     for rid, runs in _link_runs(xml):
-        counted = not any(a <= runs[0][0] < b for a, b in fallbacks)
+        at = bisect.bisect_right(starts, runs[0][0]) - 1
+        counted = at < 0 or runs[0][0] >= fallbacks[at][1]
         target = targets.get(rid)
         text = "".join(html.unescape(t.group(2)) for s, e in runs for t in TEXT.finditer(xml, s, e))
         if target not in links or not text.strip() or not pptxcheck.bare(text, target):
@@ -1005,9 +1116,8 @@ def set_links(xml, rels, links):
                     edits.append((click.start(), click.end(), "<a:hlinkClick%s%s>" % (
                         _set_attr(click.group(1), "tooltip", title), click.group(2))))
             titled += counted
-    # From the end, so each edit's place is where it was found.
-    for start, end, new in sorted(edits, key=lambda e: e[0], reverse=True):
-        xml = xml[:start] + new + xml[end:]
+    # Each where it was found, in one pass: a link's runs never overlap.
+    xml = _edited(xml, [edit + (None,) for edit in edits])[0]
     if readdress:
         rels = RELATIONSHIP.sub(lambda m: _readdress(m, readdress), rels)
     return xml, rels, titled, replaced
@@ -1451,6 +1561,7 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
             counts["repaired"] += removed + len(declared)
 
     written = {}    # slide part: the title the copy gives it
+    inherited = {}  # what titles made in place read of layouts and masters (pptxtitle.kept)
     shapes_by_part = [(slide.part, slide, list(slide.all_shapes())) for slide in parsed.slides]
     shapes_by_part += [(part, None, [s for top in tops for s in top.walk()])
                        for part, tops in parsed.masters]
@@ -1460,50 +1571,60 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
         # slide; a file that repeats one would have the edit land on
         # every shape with it, so a decision for such a shape is skipped.
         repeated = {i for i, n in Counter(s.id for s in shapes if s.id).items() if n > 1}
+        # The part's decisions, made in one pass over it (edit_shapes).
+        described, tabled = OrderedDict(), OrderedDict()
         for shape in shapes:
             if not shape.id or shape.id in done:
                 continue
+            done.add(shape.id)
             if shape.id in repeated:
                 found = decision(alts, deck, slide, shape)[0] or (
                     shape.table is not None and shape.table.key() in tables)
                 counts["skipped"] += 1 if found else 0
-                done.add(shape.id)
                 continue
             found, alt = decision(alts, deck, slide, shape)
             if found and alt != "":
-                xml, n = set_alt(text_of(part), shape.id, alt, alt is None)
-                if n:
-                    texts[part] = xml
-                    done.add(shape.id)
-                    counts["decorative" if alt is None else "described"] += 1
+                described[str(shape.id)] = (alt, alt is None)
             if shape.table is not None:
                 headers = tables.get(shape.table.key())
                 if headers in HEADERS:
                     # Its blank rows go first, so the value is the
                     # headers of the rows left, as the page has them.
-                    xml, deleted, why = delete_blank_rows(text_of(part), shape.id,
-                                                          shape.table.blank_rows) \
-                        if shape.table.blank_rows else (text_of(part), 0, None)
-                    if shape.table.blank_rows and not deleted:
-                        # The value is for the table without those rows,
-                        # so none of it is written.
-                        counts["blank_refused"] += 1
-                        if problems is not None:
-                            problems.append((deck, "%s's table %s is left as it is in the copy, "
-                                             "its table-headers.csv row not written there, since "
-                                             "%s; the page leaves its blank rows at the top out, "
-                                             "and has the row's headers" % (
-                                                 "slide %d" % slide.number if slide is not None
-                                                 else part, shape.name or shape.id, why)))
-                        continue
-                    xml, n = set_headers(xml, shape.id, headers)
-                    if n or deleted:
-                        texts[part] = xml
-                        counts["blank_rows"] += deleted
-                        counts["blank_tables"] += bool(deleted)
-                    if n:
-                        counts["header_rows"] += headers in ("first-row", "both")
-                        counts["header_columns"] += headers in ("first-column", "both")
+                    tabled[str(shape.id)] = (headers, shape.table.blank_rows, shape)
+        if described or tabled:
+            xml, made, table_done = edit_shapes(
+                text_of(part), described,
+                OrderedDict((i, (h, rows)) for i, (h, rows, _shape) in tabled.items()))
+            texts[part] = xml
+        for shape_id, (alt, _decorative) in described.items():
+            if made[shape_id]:
+                counts["decorative" if alt is None else "described"] += 1
+        for shape_id, (headers, blank_rows, shape) in tabled.items():
+            deleted, why, n = table_done[shape_id]
+            if why == SHARED_FRAME:
+                if problems is not None:
+                    problems.append((deck, "%s's table %s is left as it is in the copy, its "
+                                     "table-headers.csv row not written there, since %s" % (
+                                         "slide %d" % slide.number if slide is not None
+                                         else part, shape.name or shape.id, why)))
+                continue
+            if blank_rows and not deleted:
+                # The value is for the table without those rows, so none
+                # of it is written.
+                counts["blank_refused"] += 1
+                if problems is not None:
+                    problems.append((deck, "%s's table %s is left as it is in the copy, "
+                                     "its table-headers.csv row not written there, since "
+                                     "%s; the page leaves its blank rows at the top out, "
+                                     "and has the row's headers" % (
+                                         "slide %d" % slide.number if slide is not None
+                                         else part, shape.name or shape.id, why)))
+                continue
+            counts["blank_rows"] += deleted
+            counts["blank_tables"] += bool(deleted)
+            if n:
+                counts["header_rows"] += headers in ("first-row", "both")
+                counts["header_columns"] += headers in ("first-column", "both")
         if slide is not None and links:
             folder, name = posixpath.split(part)
             rels = posixpath.join(folder, "_rels", name + ".rels")
@@ -1581,7 +1702,7 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
                     xml, n = pptxtitle.set_as_title(
                         text_of(part), shape.id, *[text_of(p) if p in parts else None for p in (
                             slide.layout_part, master, parsed.presentation_part,
-                            themes.get(master))])
+                            themes.get(master))], memo=inherited)
                     if n and added:
                         xml, n = retitle_shape(xml, shape.id, pptxtitle.collapsed(shape.text),
                                                title)
@@ -1598,16 +1719,19 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
                     written[part] = title
     # A page's minus signs in pictures' descriptions, in the description
     # each now has, the sidecar's or its own, as the page's alt text.
+    shapes_of = {p: found for p, _slide, found in shapes_by_part}
     for part, wanted in sorted((minus.get("pictures") or {}).items()):
-        shapes = next((found for p, _slide, found in shapes_by_part if p == part), [])
+        shapes = shapes_of.get(part, [])
         repeated = {i for i, n in Counter(s.id for s in shapes if s.id).items() if n > 1}
+        signed = OrderedDict((str(shape_id), value) for shape_id, value in sorted(wanted.items())
+                             if part in parts and shape_id not in repeated)
+        made = Counter()
+        if signed:
+            texts[part], made = set_descriptions_minus(text_of(part), signed)
         for shape_id, (ordinals, total) in sorted(wanted.items()):
-            made = 0
-            if part in parts and shape_id not in repeated:
-                xml, made = set_description_minus(text_of(part), shape_id, ordinals, total)
-                texts[part] = xml
-            counts["text_minus"] += made
-            counts["text_minus_left"] += len(ordinals) - made
+            n = made[str(shape_id)] if part in parts and shape_id not in repeated else 0
+            counts["text_minus"] += n
+            counts["text_minus_left"] += len(ordinals) - n
     # The language goes where PowerPoint declares a deck's, its default
     # text style and its masters' text styles, which every run that says
     # nothing of its own inherits, and only when the deck has no default:
@@ -1654,7 +1778,11 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
             counts["core_title"] += 1
         if why and problems is not None:
             problems.append((deck, why))
-    gone, swapped = set(), {}
+    gone, swapped, steps = set(), {}, []
+    # The nearest to each font to replace with it, the deck's fonts read
+    # once for all of them (pptxfonts.nearest_all).
+    near = pptxfonts.nearest_all(parsed.fonts, [old for old, new in (fonts or {}).items()
+                                                if not new], avoid=fonts) if fonts else {}
     for old, new in (fonts or {}).items():
         embedded = parsed.fonts.embedded.get(old)
         if not parsed.fonts.used.get(old) and not embedded:
@@ -1663,34 +1791,40 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
         # where the deck embeds it with a license that lets it be edited.
         if new is None and embedded and not embedded.restricted:
             continue
-        new = new or pptxfonts.nearest(parsed.fonts, old, avoid=fonts)
+        new = new or near.get(old)
         if not new:
             if problems is not None:
                 problems.append((deck, "%s isn't replaced: no font the deck uses is near it by "
                                        "PANOSE; fonts.replacements can name one" % old))
             continue
-        changed = 0
-        for part in sorted(parts):
-            if part.endswith(".xml") and not part.startswith("["):
-                xml, n = pptxfonts.retypeface(text_of(part), old, new,
-                                              parsed.fonts.traits.get(new))
-                if n:
-                    texts[part] = xml
-                    changed += n
-        if old in parsed.fonts.embedded:
-            rels = pptxfonts.relationships_part(parsed.presentation_part)
-            pres, rels_xml, unused = pptxfonts.unembed(
-                text_of(parsed.presentation_part), text_of(rels) if rels in parts else "", old,
-                parsed.presentation_part)
-            texts[parsed.presentation_part] = pres
-            if rels in parts:
-                texts[rels] = rels_xml
-            gone.update(unused)
-            counts["fonts_unembedded"] += 1
+        steps.append((old, new))
+    # Every font replaced in one pass over each part, each in turn taking
+    # what those before it made, and every embedded one's files taken out
+    # at once (pptxfonts.retypefaces, unembed).
+    changed = Counter()
+    traits = {new: parsed.fonts.traits.get(new) for _old, new in steps}
+    for part in sorted(parts) if steps else ():
+        if part.endswith(".xml") and not part.startswith("["):
+            xml, found = pptxfonts.retypefaces(text_of(part), steps, traits)
+            if found:
+                texts[part] = xml
+                changed.update(found)
+    unembedding = [old for old, _new in steps if old in parsed.fonts.embedded]
+    if unembedding:
+        rels = pptxfonts.relationships_part(parsed.presentation_part)
+        pres, rels_xml, unused = pptxfonts.unembed(
+            text_of(parsed.presentation_part), text_of(rels) if rels in parts else "",
+            unembedding, parsed.presentation_part)
+        texts[parsed.presentation_part] = pres
+        if rels in parts:
+            texts[rels] = rels_xml
+        gone.update(unused)
+    for k, (old, new) in enumerate(steps):
+        counts["fonts_unembedded"] += old in parsed.fonts.embedded
         counts["fonts_replaced"] += 1
         swapped[old] = new
         if replaced is not None:
-            replaced.append((old, new, changed, old in parsed.fonts.embedded))
+            replaced.append((old, new, changed[k], old in parsed.fonts.embedded))
     if gone and "[Content_Types].xml" in parts:
         texts["[Content_Types].xml"] = re.sub(
             r"<Override\b[^>]*\bPartName=\"/(%s)\"[^>]*/>" % "|".join(

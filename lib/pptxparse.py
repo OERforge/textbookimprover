@@ -791,11 +791,16 @@ def _decorative(cnvpr):
 
 
 class _Reader:
-    """Reads one slide's, layout's, or master's shape tree."""
+    """Reads one slide's, layout's, or master's shape tree. seen: what the
+    deck's other readers found in a part they read, by part, shared, so a
+    part that thousands of pictures or slides name is read once, not once
+    for each (an image of 16 MB that 100 pictures show cost a slides run 10
+    seconds, hashed again for each)."""
 
-    def __init__(self, zf, deck, part, rels, inherited=None):
+    def __init__(self, zf, deck, part, rels, inherited=None, seen=None):
         self.zf, self.deck, self.part, self.rels = zf, deck, part, rels
         self.inherited = inherited or {}
+        self.seen = {} if seen is None else seen
 
     def image(self, blip):
         if blip is None:
@@ -803,13 +808,19 @@ class _Reader:
         rid = blip.get(q("r:embed"))
         if rid and rid in self.rels and not self.rels[rid][2]:
             target = self.rels[rid][1]
-            try:
-                data = bags.read_member(self.zf, target)
-            except KeyError:
+            key = ("image", target)
+            if key not in self.seen:
+                try:
+                    data = bags.read_member(self.zf, target)
+                except KeyError:
+                    data = None
+                self.seen[key] = None if data is None else (hashlib.sha256(data).hexdigest(),
+                                                            len(data))
+            if self.seen[key] is None:
                 return None
-            digest = hashlib.sha256(data).hexdigest()
+            digest, size = self.seen[key]
             ext = posixpath.splitext(target)[1].lower()
-            self.deck.images.setdefault(digest, (ext, len(data), target))
+            self.deck.images.setdefault(digest, (ext, size, target))
             return (target, digest, ext)
         rid = blip.get(q("r:link"))
         if rid and rid in self.rels:
@@ -828,12 +839,15 @@ class _Reader:
             entry = self.rels.get(rid)
             cues = None
             if entry and entry[0] == "track" and not entry[2]:
-                try:
-                    text = bags.read_member(self.zf, entry[1]).decode("utf-8-sig", "replace")
-                except KeyError:
-                    text = None
-                if text is not None:
-                    cues = len(re.findall(r"-->", text)) if text.startswith("WEBVTT") else 0
+                key = ("track", entry[1])
+                if key not in self.seen:
+                    try:
+                        text = bags.read_member(self.zf, entry[1]).decode("utf-8-sig", "replace")
+                    except KeyError:
+                        text = None
+                    self.seen[key] = None if text is None else (
+                        len(re.findall(r"-->", text)) if text.startswith("WEBVTT") else 0)
+                cues = self.seen[key]
             out.append((entry[1] if entry else None, track.get("label") or "",
                         track.get("lang") or "", cues))
         return out
@@ -1127,6 +1141,10 @@ def read(path):
         id_list = pres.find(q("p:sldIdLst"))
         entries = list(id_list) if id_list is not None else []
         boxes_cache = {}
+        # A layout's name, and what the readers found in a part, read once
+        # for every slide that names it: a layout of 2,000 shapes, read
+        # again for each of 1,000 slides, cost a slides run 99 seconds.
+        layout_names, seen = {}, {}
         for number, entry in enumerate(entries, 1):
             rid = entry.get(q("r:id"))
             if rid not in pres_rels:
@@ -1143,9 +1161,10 @@ def read(path):
             if layout:
                 slide.layout_part = layout
                 try:
-                    layout_root = parse_xml(bags.read_member(zf, layout))
-                    csld = layout_root.find(q("p:cSld"))
-                    slide.layout = csld.get("name") if csld is not None else None
+                    if layout not in layout_names:
+                        csld = parse_xml(bags.read_member(zf, layout)).find(q("p:cSld"))
+                        layout_names[layout] = csld.get("name") if csld is not None else None
+                    slide.layout = layout_names[layout]
                     if layout not in boxes_cache:
                         master = rel_target(relationships(zf, layout), "slideMaster")
                         if master and master not in boxes_cache:
@@ -1156,7 +1175,7 @@ def read(path):
                 except KeyError:
                     pass
             tree = root.find(".//" + q("p:spTree"))
-            reader = _Reader(zf, deck, part, rels, inherited)
+            reader = _Reader(zf, deck, part, rels, inherited, seen)
             slide.shapes = reader.shapes(tree) if tree is not None else []
             notes = rel_target(rels, "notesSlide")
             if notes:
@@ -1179,7 +1198,7 @@ def read(path):
                 continue
             tree = root.find(".//" + q("p:spTree"))
             if tree is not None:
-                reader = _Reader(zf, deck, part, relationships(zf, part))
+                reader = _Reader(zf, deck, part, relationships(zf, part), seen=seen)
                 deck.masters.append((part, reader.shapes(tree)))
             styles = root.find(q("p:txStyles"))
             for default in (styles.iter(q("a:defRPr")) if styles is not None else ()):
@@ -1204,7 +1223,15 @@ def read(path):
         if app in deck.parts:
             match = re.search(rb"<Application>([^<]*)</Application>", bags.read_member(zf, app))
             deck.application = match.group(1).decode("utf-8", "replace") if match else None
-        deck.fonts = pptxfonts.read(deck.parts, zf.read, pres_part)
+
+        def head(name):
+            # A counted read, of more than an Embedded OpenType header
+            # holds (pptxfonts.EOT_HEAD): a font's file never read whole.
+            with zf.open(name) as fh:
+                return fh.read(1 << 17)
+
+        deck.fonts = pptxfonts.read(deck.parts, lambda name: bags.read_member(zf, name),
+                                    pres_part, head)
     return deck
 
 

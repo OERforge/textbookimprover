@@ -73,6 +73,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
 import re
 from collections import Counter, OrderedDict
 
@@ -357,11 +358,26 @@ def placeholders(xml):
     return out
 
 
-def matching(xml, ph_type, idx):
+def kept(memo, fn, *args):
+    """fn(*args), kept in memo, a dict, for every later call with the same
+    arguments, or worked out each time when memo is None. What a shape
+    inherits is read from its layout, its master, and the presentation,
+    which every slide and placeholder of a deck share: read again for each,
+    a master of 4,000 shapes cost 0.11 seconds a slide. What's kept is only
+    ever read, never changed."""
+    if memo is None:
+        return fn(*args)
+    key = (fn.__name__,) + args
+    if key not in memo:
+        memo[key] = fn(*args)
+    return memo[key]
+
+
+def matching(xml, ph_type, idx, memo=None):
     """The start of a layout's or master's placeholder a slide's matches:
     by idx when it has one that's found, else by type; a title, a body,
-    or another placeholder of the kind its type falls in."""
-    found = placeholders(xml) if xml else []
+    or another placeholder of the kind its type falls in. memo: kept()'s."""
+    found = kept(memo, placeholders, xml) if xml else []
     if idx is not None and ph_type not in TITLE_TYPES:
         for t, i, s in found:
             if i == idx:
@@ -468,16 +484,26 @@ def _placed(entry, color):
     return PH_COLOR.sub(put, entry)
 
 
-def theme_style(sp, theme):
+def _scheme_list(theme, listed):
+    """[(name, start, end)] of the entries of a list of the theme's
+    formatting scheme, or None when the theme has no scheme."""
+    scheme = re.search(r"<a:fmtScheme\b", theme or "")
+    if scheme is None:
+        return None
+    lst = child(theme, scheme.start(), listed) if listed else None
+    return children(theme, lst[0]) if lst else []
+
+
+def theme_style(sp, theme, memo=None):
     """(shape Props, run Props) of what a shape's p:style refers to in the
     theme's formatting scheme: fill, outline, and effects (with an effect
     style's 3-D scene and shape), and fonts and color for its text; None
-    when it has no p:style, or one the theme doesn't have the entries for."""
+    when it has no p:style, or one the theme doesn't have the entries for.
+    memo: kept()'s."""
     style = _sub(sp, 0, ["p:style"])
     if style is None:
         return None
-    scheme = re.search(r"<a:fmtScheme\b", theme or "")
-    if scheme is None:
+    if kept(memo, _scheme_list, theme, None) is None:
         return None
     shape, run = Props(), Props()
     for ref, group in (("a:fillRef", "fill"), ("a:lnRef", "ln"), ("a:effectRef", "effect")):
@@ -494,8 +520,7 @@ def theme_style(sp, theme):
         listed, background = STYLE_LISTS[group]
         if n > 1000:
             listed, n = background, n - 1000
-        lst = child(theme, scheme.start(), listed) if listed else None
-        entries = children(theme, lst[0]) if lst else []
+        entries = kept(memo, _scheme_list, theme, listed)
         if n > len(entries):
             return None
         _name, s, e = entries[n - 1]
@@ -535,8 +560,8 @@ class Chains:
     text body properties, and shape properties, from the shape's layout,
     master, and presentation."""
 
-    def __init__(self, ph_type, idx, layout, master, presentation, styled=None):
-        defaults = _style(presentation, "p:defaultTextStyle")
+    def __init__(self, ph_type, idx, layout, master, presentation, styled=None, memo=None):
+        defaults = kept(memo, _style, presentation, "p:defaultTextStyle")
         # What the theme's styles give a shape (theme_style()): its text's
         # fonts and color over the text styles, under any list style a
         # placeholder has, and its fill, outline, and effects under any it
@@ -553,19 +578,22 @@ class Chains:
         else:
             style = {"title": "p:titleStyle", "body": "p:bodyStyle",
                      "other": "p:otherStyle"}[_kind(ph_type)]
-            on_layout = matching(layout, ph_type, idx)
-            on_master = matching(master, ph_type, None)
-            self.lists = [defaults, _style(master, style), style_text, _lst(master, on_master),
-                          _lst(layout, on_layout)]
-            self.body = _body(layout, on_layout).over(_body(master, on_master))
-            self.shape = _sppr(layout, on_layout).over(_sppr(master, on_master)).over(
-                style_shape)
-        on_layout = matching(layout, "title", None)
-        on_master = matching(master, "title", None)
-        self.title_lists = [defaults, _style(master, "p:titleStyle"), _lst(master, on_master),
-                            _lst(layout, on_layout)]
-        self.title_body = _body(layout, on_layout).over(_body(master, on_master))
-        self.title_shape = _sppr(layout, on_layout).over(_sppr(master, on_master))
+            on_layout = matching(layout, ph_type, idx, memo)
+            on_master = matching(master, ph_type, None, memo)
+            self.lists = [defaults, kept(memo, _style, master, style), style_text,
+                          kept(memo, _lst, master, on_master), kept(memo, _lst, layout, on_layout)]
+            self.body = kept(memo, _body, layout, on_layout).over(
+                kept(memo, _body, master, on_master))
+            self.shape = kept(memo, _sppr, layout, on_layout).over(
+                kept(memo, _sppr, master, on_master)).over(style_shape)
+        on_layout = matching(layout, "title", None, memo)
+        on_master = matching(master, "title", None, memo)
+        self.title_lists = [defaults, kept(memo, _style, master, "p:titleStyle"),
+                            kept(memo, _lst, master, on_master), kept(memo, _lst, layout, on_layout)]
+        self.title_body = kept(memo, _body, layout, on_layout).over(
+            kept(memo, _body, master, on_master))
+        self.title_shape = kept(memo, _sppr, layout, on_layout).over(
+            kept(memo, _sppr, master, on_master))
 
 
 # --------------------------------------------------------------------------
@@ -647,68 +675,104 @@ def heading_for(slide, title):
 
 def _sp_spans(xml, shape_id):
     """[(start, end)] of each p:sp whose cNvPr has the id, AlternateContent's
-    Choice and Fallback alike."""
-    out = []
-    for cnvpr in re.finditer(r"<p:cNvPr\b%s/?>" % ATTRS, xml):
-        if attributes(cnvpr.group(0)).get("id") != str(shape_id):
+    Choice and Fallback alike: the p:sp started last before the cNvPr,
+    while it's open, each once, in order. Read in one pass, each element's
+    end where it ends: read again from the part's start for each copy, a
+    shape with 1,000 copies cost a slides run 50 seconds."""
+    want = str(shape_id)
+    out, stack, open_sp, ends, last = [], [], set(), {}, None
+    for tag in TAG.finditer(xml):
+        if tag.group(1):
+            if stack:
+                start = stack.pop()
+                if start in open_sp:
+                    open_sp.discard(start)
+                    ends[start] = tag.end()
             continue
-        starts = [m for m in re.finditer(r"<p:sp\b%s>" % ATTRS, xml[:cnvpr.start()])]
-        if not starts:
+        name = tag.group(2)
+        if name == "p:cNvPr" and last in open_sp and attributes(tag.group(0)).get("id") == want \
+                and (not out or out[-1] != last):
+            out.append(last)
+        if tag.group(4):
             continue
-        start = starts[-1].start()
-        end = element_end(xml, start)
-        if end > cnvpr.start():
-            out.append((start, end))
-    return out
+        stack.append(tag.start())
+        if name == "p:sp":
+            last = tag.start()
+            open_sp.add(last)
+    return [(start, ends[start]) for start in out if start in ends]
 
 
-def _in_group(xml, start):
-    """Whether the element at start sits in a group rather than at the top
-    of the slide's tree."""
+def _tree_tops(xml):
+    """What _in_group() reads of a slide's tree, read once for all its
+    shapes: (the starts of the tree's children, the children, the starts of
+    its groups), or None when it has no tree."""
     tree = _shape_tree(xml)
     if tree is None:
+        return None
+    kids = children(xml, tree)
+    return ([s for _name, s, _e in kids], kids,
+            [m.start() for m in re.finditer(r"<p:grpSp\b", xml)])
+
+
+def _in_group(xml, start, tops=False):
+    """Whether the element at start sits in a group rather than at the top
+    of the slide's tree. tops: _tree_tops(xml), when it's been read."""
+    if tops is False:
+        tops = _tree_tops(xml)
+    if tops is None:
         return True
-    for name, s, e in children(xml, tree):
-        if s <= start < e:
-            if s == start:
-                return False
-            if name == "mc:AlternateContent":
-                return re.search(r"<p:grpSp\b", xml[s:start]) is not None
-            return True
+    starts, kids, groups = tops
+    at = bisect.bisect_right(starts, start) - 1
+    if at < 0:
+        return True
+    name, s, e = kids[at]
+    if not s <= start < e:
+        return True
+    if s == start:
+        return False
+    if name == "mc:AlternateContent":
+        return bisect.bisect_left(groups, s) < bisect.bisect_left(groups, start)
     return True
 
 
-def set_as_title(xml, shape_id, layout=None, master=None, presentation=None, theme=None):
+def set_as_title(xml, shape_id, layout=None, master=None, presentation=None, theme=None,
+                 memo=None):
     """(xml, count): a slide's XML with the shape whose id is shape_id, a
     p:sp at the top of its tree holding text, made the slide's title in
     place, its look kept, in AlternateContent's Choice and Fallback alike;
     count 0 when there's no such shape (_convert()). layout, master, and
     presentation: the XML of the slide's layout, its master, and the
     presentation part, what the shape inherits from; theme, the master's
-    theme, what a shape styled by the theme refers to."""
-    spans = [(s, e) for s, e in _sp_spans(xml, shape_id) if not _in_group(xml, s)]
+    theme, what a shape styled by the theme refers to. memo: a dict kept
+    for a deck's every slide (kept())."""
+    tops = _tree_tops(xml)
+    spans = [(s, e) for s, e in _sp_spans(xml, shape_id) if not _in_group(xml, s, tops)]
     if not spans:
         return xml, 0
-    out = xml
-    for start, end in sorted(spans, reverse=True):
-        new = _convert(xml[start:end], layout, master, presentation, theme)
+    out, at = [], 0
+    for start, end in spans:
+        if start < at:
+            # one inside another, which no shape's tree has
+            return xml, 0
+        new = _convert(xml[start:end], layout, master, presentation, theme, memo)
         if new is None:
             return xml, 0
-        out = out[:start] + new + out[end:]
-    return out, 1
+        out += [xml[at:start], new]
+        at = end
+    return "".join(out) + xml[at:], 1
 
 
-def _convert(sp, layout, master, presentation, theme=None):
+def _convert(sp, layout, master, presentation, theme=None, memo=None):
     """A p:sp's XML made a title, or None when it holds no text body, is a
     title already, or takes its look from the theme's styles and the
-    theme hasn't what they refer to (theme_style())."""
+    theme hasn't what they refer to (theme_style()). memo: kept()'s."""
     nv = _sub(sp, 0, ["p:nvSpPr"])
     body = _sub(sp, 0, ["p:txBody"])
     if nv is None or body is None:
         return None
     styled = None
     if _sub(sp, 0, ["p:style"]):
-        styled = theme_style(sp, theme)
+        styled = theme_style(sp, theme, memo)
         if styled is None:
             return None
     ph = _sub(sp, 0, ["p:nvSpPr", "p:nvPr", "p:ph"])
@@ -719,7 +783,7 @@ def _convert(sp, layout, master, presentation, theme=None):
             return None
     else:
         ph_type = idx = None
-    chains = Chains(ph_type, idx, layout, master, presentation, styled)
+    chains = Chains(ph_type, idx, layout, master, presentation, styled, memo)
     edits = []          # (start, end, text), applied from the end
 
     # The list style: everything the shape's chain sets, its own over it,
@@ -730,7 +794,8 @@ def _convert(sp, layout, master, presentation, theme=None):
     title = chain(chains.title_lists)
     levels = []
     for n in range(1, 10):
-        props = current.get(n, Props())
+        # a copy: what chains hold is kept for other shapes
+        props = current.get(n, Props()).over(Props())
         if n in title:
             props.fill_in(title[n], P_ATTR_DEFAULTS, P_GROUP_DEFAULTS, R_ATTR_DEFAULTS,
                           R_GROUP_DEFAULTS)

@@ -51,6 +51,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import collections
 import csv
 import hashlib
 import html
@@ -87,6 +88,7 @@ import pptxfonts  # noqa: E402
 import pptxorder  # noqa: E402
 import pptxparse  # noqa: E402
 import pptxsource  # noqa: E402
+import pptxtarget  # noqa: E402
 import pptxremediate as rem  # noqa: E402
 import pptxtitle  # noqa: E402
 
@@ -6980,6 +6982,242 @@ def case_minus_signs(work):
         in run_bare.stdout + run_bare.stderr, run_bare.stderr[-600:]
 
 
+def with_fonts(path, faces, size, used=False):
+    """The deck at path with an embedded font list of an entry for each
+    of faces, every one naming one font file of size bytes, an Embedded
+    OpenType header whose license restricts it, then zeros; used, the
+    faces named in a run on the first slide too."""
+    head = bytearray(82)
+    struct.pack_into("<I", head, 8, 0x00020001)
+    struct.pack_into("<H", head, 32, 0x0002)
+    struct.pack_into("<H", head, 34, 0x504C)
+    data = bytes(head) + struct.pack("<H", 8) + "Face".encode("utf-16-le")
+    data += b"\0" * max(0, size - len(data))
+    entries = "".join('<p:embeddedFont><p:font typeface="%s"/><p:regular r:id="rIdFont"/>'
+                      '</p:embeddedFont>' % face for face in faces)
+    runs = "".join('<a:r><a:rPr><a:latin typeface="%s"/></a:rPr><a:t>x</a:t></a:r>' % face
+                   for face in faces)
+    with zipfile.ZipFile(path) as z:
+        members = [(i.filename, z.read(i.filename)) for i in z.infolist()]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, part in members:
+            text = part.decode("utf-8") if name.endswith((".xml", ".rels")) else None
+            if name == "ppt/presentation.xml":
+                text = text.replace("<p:presentation ", '<p:presentation embedTrueTypeFonts="1" ', 1)
+                text = text.replace("<p:defaultTextStyle>", "<p:embeddedFontLst>%s"
+                                    "</p:embeddedFontLst><p:defaultTextStyle>" % entries, 1)
+            elif name == "ppt/_rels/presentation.xml.rels":
+                text = text.replace("</Relationships>", '<Relationship Id="rIdFont" Type="%sfont" '
+                                    'Target="fonts/font1.fntdata"/></Relationships>' % REL)
+            elif name == "ppt/slides/slide1.xml" and used:
+                text = text.replace("</p:spTree>", "<p:sp>%s<p:spPr>%s</p:spPr><p:txBody>"
+                                    "<a:bodyPr/><a:lstStyle/><a:p>%s</a:p></p:txBody></p:sp>"
+                                    "</p:spTree>" % (nv("sp", 9, "Faces"),
+                                                     xfrm(0, 0, 900000, 900000), runs), 1)
+            z.writestr(name, text.encode("utf-8") if text is not None else part)
+        z.writestr("ppt/fonts/font1.fntdata", data)
+    return path
+
+
+def case_deck_loops(work):
+    """What a deck's decisions write, and what reading it reads, made in
+    one pass over a part however many shapes, copies, slides, or fonts a
+    stranger's deck gives it, never the part read again for each: a
+    slide's thousands of shapes given alt text, tables given headers,
+    descriptions' minus signs, a heading with thousands of copies made a
+    title, a layout read for each of thousands of slides, a picture's image
+    or a font's file read for each of thousands that name it, thousands of
+    fonts replaced, and thousands of placeholders' chains read."""
+    many, boxes, tables, signs = os.path.join(work, "many.pptx"), 8000, 2000, 2000
+    shapes = [textbox(10 + n, "Box %d" % n, ["Words"], (0, n * 600, 400000, 300000))
+              for n in range(boxes)]
+    shapes += [table(20000 + n, [[None], ["x"]], (500000, n * 600, 400000, 300000))
+               for n in range(tables)]
+    shapes += ["<p:sp>%s<p:spPr>%s</p:spPr>%s</p:sp>"
+               % (nv("sp", 40000 + n, "Sign %d" % n, descr="1 – 2"),
+                  xfrm(900000, n * 600, 400000, 300000), body(["Sign"])) for n in range(signs)]
+    deck(many, [{"shapes": shapes}])
+    d = pptxparse.read(many)
+    slide = d.slides[0]
+    alts = {rem.object_key("many", slide, s): "Box %s words" % s.id for s in slide.shapes
+            if s.name.startswith("Box ")}
+    key = next(s.table.key() for s in slide.shapes if s.table is not None)
+    minus = {"pictures": {slide.part: {str(40000 + n): ([1], 1) for n in range(signs)}}}
+    started = time.process_time()
+    counts = rem.remediate(many, os.path.join(work, "out", "many.pptx"), alts=alts,
+                           tables={key: "first-row"}, deck="many", minus=minus)
+    took = time.process_time() - started
+    copy = read_part(os.path.join(work, "out", "many.pptx"), "ppt/slides/slide1.xml")
+    yield "a slide's 8,000 shapes given alt text, 2,000 tables given headers past their blank " \
+        "rows, and 2,000 descriptions' minus signs, in one pass, in time (4,000 described had " \
+        "cost a slides run 27 seconds, 4,000 tables 103)", \
+        counts["described"] == boxes and counts["header_rows"] == tables \
+        and counts["blank_rows"] == tables and counts["text_minus"] == signs \
+        and copy.count('words"') == boxes and copy.count('firstRow="1"') == tables \
+        and copy.count("1 − 2") == signs and took < 30, \
+        ({k: counts[k] for k in ("described", "header_rows", "blank_rows", "text_minus")},
+         round(took, 2))
+
+    # A frame that holds another decided table's id, which no deck's table
+    # does: neither table is edited over the other.
+    shared = os.path.join(work, "shared.pptx")
+    first = table(20, [["A"], ["1"]], (0, 0, 900000, 600000)).replace(
+        "<a:tbl>", '<p:cNvPr id="21" name="Stray"/><a:tbl>', 1)
+    deck(shared, [{"shapes": [first, table(21, [["A"], ["1"]], (0, 900000, 900000, 600000))]}])
+    d = pptxparse.read(shared)
+    key = next(s.table.key() for s in d.slides[0].shapes if s.table is not None)
+    problems = []
+    counts = rem.remediate(shared, os.path.join(work, "out", "shared.pptx"), deck="shared",
+                           tables={key: "first-row"}, problems=problems)
+    copy = read_part(os.path.join(work, "out", "shared.pptx"), "ppt/slides/slide1.xml")
+    yield "two tables decided, one's frame holding the other's id, left as they are, each said", \
+        counts["header_rows"] == 0 and 'firstRow="1"' not in copy \
+        and [why.endswith(rem.SHARED_FRAME) for _deck, why in problems] == [True, True], \
+        (counts["header_rows"], problems)
+
+    # A heading made a title where the deck's default text style gives
+    # every level one set of properties (a:defPPr alone): its first
+    # level's defaults aren't written into the others.
+    plain = os.path.join(work, "plain.pptx")
+    deck(plain, [{"shapes": [textbox(5, "Heading", ["Intro"], (457200, 274320, 8229600, 1143000))]}])
+    with zipfile.ZipFile(plain) as z:
+        members = [(i.filename, z.read(i.filename)) for i in z.infolist()]
+    with zipfile.ZipFile(plain, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, part in members:
+            if name == "ppt/presentation.xml":
+                part = re.sub(rb"<a:lvl1pPr>.*?</a:lvl1pPr>", b"", part, count=1)
+            z.writestr(name, part)
+    d = pptxparse.read(plain)
+    counts = rem.remediate(plain, os.path.join(work, "out", "plain.pptx"), deck="plain",
+                           titles={rem.slide_key("plain", d.slides[0]): "Intro"})
+    copy = read_part(os.path.join(work, "out", "plain.pptx"), "ppt/slides/slide1.xml")
+    levels = dict(re.findall(r"<a:lvl(\d)pPr\b([^>]*>.*?)</a:lvl\dpPr>", copy))
+    yield "a heading made a title, the default text style a:defPPr alone: its first level " \
+        "given the title's defaults, the others not", \
+        counts["titles_in_place"] == 1 and 'sz="1800"' in levels.get("1", "") \
+        and "sz=" not in levels.get("2", "sz=") and "algn" not in levels.get("2", "algn"), levels
+
+    copies, intro = 4000, os.path.join(work, "intro.pptx")
+    heading = textbox(5, "Heading", ["Intro"], (457200, 274320, 8229600, 1143000))
+    deck(intro, [{"shapes": [heading] + [
+        alternate(textbox(100 + n, "Other %d" % n, ["Other"], (0, 2000000 + n, 900000, 300000)),
+                  heading) for n in range(copies)]}])
+    d = pptxparse.read(intro)
+    started = time.process_time()
+    counts = rem.remediate(intro, os.path.join(work, "out", "intro.pptx"),
+                           titles={rem.slide_key("intro", d.slides[0]): "Intro"}, deck="intro")
+    took = time.process_time() - started
+    copy = read_part(os.path.join(work, "out", "intro.pptx"), "ppt/slides/slide1.xml")
+    yield "a heading with 4,000 copies in Fallbacks made the slide's title in place, every copy, " \
+        "in time (1,000 had cost a slides run 50 seconds)", \
+        counts["titles_in_place"] == 1 and copy.count(pptxtitle.TITLE_PH) == copies + 1 \
+        and took < 20, (counts["titles_in_place"], copy.count(pptxtitle.TITLE_PH), round(took, 2))
+
+    slides, laid = 1000, os.path.join(work, "laid.pptx")
+    layout = layout_xml().replace("</p:spTree>", "".join(
+        textbox(1000 + n, "L %d" % n, ["Layout"], (0, n * 600, 400000, 300000))
+        for n in range(2000)) + "</p:spTree>")
+    deck(laid, [{"shapes": []}] * slides, layout=layout)
+    started = time.process_time()
+    d = pptxparse.read(laid)
+    took = time.process_time() - started
+    yield "1,000 slides on a layout of 2,000 shapes read in time, the layout once (read for " \
+        "each, it had cost a slides run 99 seconds)", \
+        len(d.slides) == slides and {s.layout for s in d.slides} == {"Title and Content"} \
+        and took < 10, (len(d.slides), round(took, 2))
+    pictured = os.path.join(work, "pictured.pptx")
+    deck(pictured, [{"shapes": [pic(10 + n, "rId2", (n * 600, 0, 300000, 300000))
+                                for n in range(1000)],
+                     "images": {"rId2": png(0, 0, 0) + b"\0" * (4 << 20)}}])
+    started = time.process_time()
+    d = pptxparse.read(pictured)
+    took = time.process_time() - started
+    yield "1,000 pictures of an image of 4 MB read in time, the image hashed once (5.5 seconds, " \
+        "hashed for each)", \
+        len(d.images) == 1 and len(list(d.pictures())) == 1000 and took < 2, round(took, 2)
+    fonted = with_fonts(deck(os.path.join(work, "fonted.pptx"), [{"shapes": [title(2, "F")]}]),
+                        ["Face %d" % n for n in range(4000)], 4 << 20)
+    started = time.process_time()
+    d = pptxparse.read(fonted)
+    took = time.process_time() - started
+    said = []
+    started = time.process_time()
+    deckrun.font_report([("fonted", fonted, d)], d.fonts.restricted(), [], said.append)
+    reported = time.process_time() - started
+    yield "4,000 fonts embedded from one file of 4 MB read in time, the file's header once (a " \
+        "slides run had taken 11 seconds at 1,000, read whole for each), and the run's word " \
+        "on each in time (a slides run had taken 10 at 4,000, the deck's fonts read again " \
+        "for each)", \
+        len(d.fonts.embedded) == 4000 and all(e.restricted for e in d.fonts.embedded.values()) \
+        and len(said) == 4000 and "1 embed it" in said[0] and took < 2 and reported < 1.5, \
+        (len(d.fonts.embedded), len(said), round(took, 2), round(reported, 2))
+
+    url, links = "https://example.org/x", os.path.join(work, "links.pptx")
+    linked = [textbox(10 + n, "Link %d" % n, [url], (0, n * 600, 400000, 300000), link="rId5")
+              for n in range(4000)]
+    linked += [alternate(textbox(10000 + n, "Alt %d" % n, [url], (500000, n * 600, 400000, 300000),
+                                 link="rId5"),
+                         textbox(10000 + n, "Alt %d" % n, [url], (500000, n * 600, 400000, 300000),
+                                 link="rId5")) for n in range(4000)]
+    deck(links, [{"shapes": linked, "links": {"rId5": url}}])
+    started = time.process_time()
+    counts = rem.remediate(links, os.path.join(work, "out", "links.pptx"), deck="links",
+                           links={url: ("", "Example")})
+    took = time.process_time() - started
+    copy = read_part(os.path.join(work, "out", "links.pptx"), "ppt/slides/slide1.xml")
+    yield "8,000 bare links, 4,000 of them in AlternateContent, given their ScreenTips in one " \
+        "pass, in time (4,000 with 4,000 Fallbacks had taken 13 seconds)", \
+        counts["links"] == 8000 and copy.count('tooltip="Example"') == 12000 and took < 10, \
+        (counts["links"], copy.count('tooltip="Example"'), round(took, 2))
+
+    fitted = os.path.join(work, "fitted.pptx")
+    deck(fitted, [{"shapes": [textbox(10 + n, "B%d" % n, ["Words " * 40] * 3,
+                                      (0, n * 600, 300000, 100000)) for n in range(4000)]}])
+    d = pptxparse.read(fitted)
+    master = read_part(fitted, "ppt/slideMasters/slideMaster1.xml")
+    found = collections.Counter()
+    started = time.process_time()
+    xml = pptxtarget.fit_text(read_part(fitted, "ppt/slides/slide1.xml"), d.slides[0],
+                              pptxtarget.text_styles(master), {}, found)
+    took = time.process_time() - started
+    yield "a target's 4,000 text boxes, each too much for its box, fitted in one pass in time " \
+        "(42.9 seconds, the slide read and copied again for each)", \
+        found["text_overflow"] == 4000 and xml.count("<a:normAutofit") == 4000 and took < 20, \
+        (dict(found), xml.count("<a:normAutofit"), round(took, 2))
+
+    faces, fonted = ["Face %d" % n for n in range(4000)], os.path.join(work, "fonts.pptx")
+    deck(fonted, [{"shapes": [title(2, "Fonts")]}])
+    with_fonts(fonted, faces, 1000, used=True)
+    replaced = []
+    started = time.process_time()
+    counts = rem.remediate(fonted, os.path.join(work, "out", "fonts.pptx"), deck="fonts",
+                           fonts={face: "Arial" for face in faces}, replaced=replaced)
+    took = time.process_time() - started
+    copy = read_part(os.path.join(work, "out", "fonts.pptx"), "ppt/slides/slide1.xml")
+    pres = read_part(os.path.join(work, "out", "fonts.pptx"), "ppt/presentation.xml")
+    yield "4,000 fonts replaced and their entries taken out of the embedded list in one pass " \
+        "each, in time (a pass for each had cost 25 seconds and 77)", \
+        counts["fonts_replaced"] == 4000 and counts["fonts_unembedded"] == 4000 \
+        and "Face " not in copy and copy.count('typeface="Arial"') == 4000 \
+        and "embeddedFont" not in pres and [r[2] for r in replaced] == [1] * 4000 \
+        and took < 20, ({k: counts[k] for k in ("fonts_replaced", "fonts_unembedded")},
+                        round(took, 2))
+
+    held, placed = 1600, os.path.join(work, "placed.pptx")
+    deck(placed, [{"shapes": [content(10 + n, ["Item"], (0, n * 600, 400000, 300000)).replace(
+        '<p:ph idx="1"/>', '<p:ph idx="%d"/>' % (10 + n)) for n in range(held)]}], layout=layout)
+    started = time.process_time()
+    reader = pptxsource.Reader(placed, os.path.join(work, "placed"))
+    try:
+        doc = reader.read()
+    finally:
+        reader.close()
+    took = time.process_time() - started
+    yield "a slide's 1,600 placeholders, each of an idx of its own, on a layout of 2,000 shapes, " \
+        "their chains read for the page in time (400 had cost a slides run 59 seconds)", \
+        json.dumps(doc).count('"Item"') == held and took < 20, round(took, 2)
+
+
 CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("captions on video and audio", case_captions),
          ("the copy", case_remediate), ("the copy, more", case_remediate_more),
@@ -7023,7 +7261,9 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a deck in ODP, saved by LibreOffice", case_other_formats_libreoffice),
          ("a table's blank rows at the top", case_blank_rows),
          ("a table decided to have its headers in its first column", case_first_column),
-         ("a deck's minus signs in its copy", case_minus_signs)]
+         ("a deck's minus signs in its copy", case_minus_signs),
+         ("a deck's thousands of shapes, copies, slides, pictures, and fonts",
+          case_deck_loops)]
 
 
 def main():
