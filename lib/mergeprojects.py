@@ -90,13 +90,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import collections
 import copy
-import difflib
 import io
 import os
 import shutil
 import stat
 
 import compareprojects
+import linematch
 import oerconfig
 import projectarchive
 import sidecars
@@ -128,8 +128,10 @@ def _sync_regions(base, a, b):
     (base start, base end, a start, a end, b start, b end), the last an
     empty one at each end."""
     ia = ib = 0
-    amatches = difflib.SequenceMatcher(None, base, a).get_matching_blocks()
-    bmatches = difflib.SequenceMatcher(None, base, b).get_matching_blocks()
+    # Matched within a bound (linematch), a stretch past it taken as
+    # changed: difflib had cost up to the cube of a stranger's lines alike.
+    amatches = linematch.Matcher(base, a).get_matching_blocks()
+    bmatches = linematch.Matcher(base, b).get_matching_blocks()
     regions = []
     while ia < len(amatches) and ib < len(bmatches):
         abase, amatch, alen = amatches[ia]

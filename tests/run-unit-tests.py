@@ -17896,6 +17896,116 @@ def check_readers_kept_in_time():
              lambda: inline[0] == inline[1] and spans[0] == spans[1]
              and spans[0] and language == "spanish" or fail((inline, spans, language)))]
 
+def check_lines_matched_in_time():
+    """difflib's SequenceMatcher, which lines up the reading copy's line
+    where Pandoc's reader stopped with the author's (latexsource.stop_place),
+    and a file's lines for the merge and the comparison, weighs every pair
+    of places a line is in on both sides, up to the cube of a stranger's
+    lines alike: 1,000 lines with every other one changed took the stop's
+    placing 10 seconds, and 8,000 lines every other one of a hundred kinds
+    alike the merge 49. linematch matches them as difflib does where the
+    texts are small, and elsewhere held at the lines both keep at their
+    ends and those each has once, a stretch too long to match in time left
+    unmatched, as changed. Two thousand such lines placed, eight thousand
+    merged and five thousand compared, in time in a child process; and
+    small texts matched as difflib matches them, large ones in runs both
+    hold, their diff giving the new text, the merge keeping a side only
+    one changed, and the stop placed at the author's next line for lines the copy
+    added, and past them."""
+    import difflib
+    import random
+    import linematch
+    import latexsource
+    import mergeprojects
+    code = textwrap.dedent(r"""
+        import os, sys, tempfile, time
+        sys.path.insert(0, sys.argv[1])
+        import compareprojects, latexsource, linematch, mergeprojects
+        root = tempfile.mkdtemp()
+        said = []
+        started = time.process_time()
+        try:
+            n = 2000
+            for side, lines in (("base", ["x"] * n),
+                                ("copy", ["x" if i % 2 else "y" for i in range(n)])):
+                os.makedirs(os.path.join(root, side))
+                with open(os.path.join(root, side, "book.tex"), "w") as fh:
+                    fh.write("\n".join(lines) + "\n")
+            said.append(latexsource.stop_place(os.path.join(root, "base"), os.path.join(root, "copy"),
+                                               'Error at "book.tex" (line 1001, column 1)'))
+            base = ["v%d" % (i % 100) for i in range(8000)]
+            ours = ["v%d" % (i % 100) if i % 2 else "w%d" % i for i in range(8000)]
+            merged, conflicts = mergeprojects.merge3(base, ours, base)
+            said.append(merged == ours and not conflicts)
+            diff = list(linematch.unified_diff(base[:5000], ours[:5000], "a", "b", 3, ""))
+            said.append(len(diff) > 0 and compareprojects.DIFF_LINES >= 5000)
+        finally:
+            for side in ("base", "copy"):
+                path = os.path.join(root, side, "book.tex")
+                if os.path.exists(path):
+                    os.remove(path)
+                    os.rmdir(os.path.join(root, side))
+            os.rmdir(root)
+        print(round(time.process_time() - started, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 120 s")
+    took, _, rest = said.partition(" ")
+    rng = random.Random(8)
+    small, large, diffs, merges = [], [], [], []
+    for trial in range(60):
+        n = rng.choice([30, 200, 600, 1500])
+        vocab = rng.choice([3, 40, 10 ** 6])
+        a = ["" if rng.random() < 0.25 else "l%d" % rng.randrange(vocab) for _ in range(n)]
+        b, c = [], []
+        for out in (b, c):
+            for line in a:
+                r = rng.random()
+                out += [line + "!"] if r < 0.03 else [line, "new"] if r < 0.04 else \
+                    [] if r < 0.05 else [line]
+        for junk in (True, False):
+            found, _ = linematch.blocks(a, b, junk)
+            if len(a) * len(b) <= linematch.WHOLE_PAIRS:
+                small.append(list(found) == difflib.SequenceMatcher(
+                    None, a, b, junk).get_matching_blocks())
+            ends = [(0, 0)] + [(i + size, j + size) for i, j, size in found]
+            large.append(tuple(found[-1]) == (len(a), len(b), 0) and all(
+                size > 0 and i >= ends[k][0] and j >= ends[k][1] and a[i:i + size] == b[j:j + size]
+                for k, (i, j, size) in enumerate(found[:-1])))
+        rebuilt, at = [], 0
+        for tag, i1, i2, j1, j2 in linematch.Matcher(a, b).get_opcodes():
+            rebuilt += a[i1:i2] if tag == "equal" else b[j1:j2]
+        diffs.append(rebuilt == b)
+        merges.append(mergeprojects.merge3(a, b, a) == (b, [])
+                      and mergeprojects.merge3(a, a, c) == (c, []))
+    theirs = ["line %d" % i for i in range(3000)]
+    ours = theirs[:1500] + ["added a", "added b", "added c"] + theirs[1500:]
+    folder = scratch()
+    for side, lines in (("base", theirs), ("copy", ours)):
+        os.makedirs(os.path.join(folder, side))
+        with open(os.path.join(folder, side, "book.tex"), "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+    placed = [latexsource.stop_place(os.path.join(folder, "base"), os.path.join(folder, "copy"),
+                                     'Error at "book.tex" (line %d, column 1)' % line)
+              for line in (1000, 1503, 2500)]
+    return [("two thousand lines alike with every other one changed placed, eight thousand "
+             "merged, and five thousand compared, in time",
+             lambda: said != "" and float(took) < 10 and rest == repr([None, True, True])
+             or fail(said or err[-600:])),
+            ("small texts' lines matched as difflib matches them, large ones' in runs both hold",
+             lambda: small and all(small) and all(large) or fail((small, large))),
+            ("the runs' changes give the new text, and the merge keeps the side that changed",
+             lambda: all(diffs) and all(merges) or fail((diffs, merges))),
+            ("the stop placed at the author's next line for lines the copy added, and past "
+             "them, in a long file",
+             lambda: placed == [None, ("book.tex", 1501), ("book.tex", 2497)] or fail(placed))]
+
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -26088,6 +26198,8 @@ GROUPS = [
      "their braces counted once", check_braces_kept_in_time),
     ("a stranger's thousands of commands never closed or nested read for files, captions, "
      "a hook's language, and a deck in time", check_readers_kept_in_time),
+    ("a stranger's lines alike matched in time for the reader's stop, the merge, and the "
+     "comparison", check_lines_matched_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

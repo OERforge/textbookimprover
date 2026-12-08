@@ -67,7 +67,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import collections
 import csv
-import difflib
 import io
 import os
 import shutil
@@ -76,6 +75,7 @@ import stat
 import archives
 import bags
 import buildrecord
+import linematch
 import oerconfig
 import projectarchive
 import projectpaths
@@ -85,10 +85,10 @@ import sidecars
 CONTENT_MOST = 8 << 20
 # A sidecar of more rows than this likewise. Lines are counted as each
 # side has more of a line than the other, which takes time in step with
-# the file; diff() lines up a file's lines as diff -u does, which on some
-# files takes time growing as the square of their length (10,000 lines
-# of every other one kept took 5 seconds, measured), so it takes files of
-# at most DIFF_LINES.
+# the file; diff() lines up a file's lines as diff -u does, within a bound
+# (linematch: difflib alone took 49 seconds for 8,000 lines of a
+# stranger's, every other one of a hundred kinds alike), and takes files
+# of at most DIFF_LINES, more than a person reads.
 MOST_ROWS = 200000
 DIFF_LINES = 5000
 # How much of a value a message shows, and a report's cell holds.
@@ -482,8 +482,8 @@ def diff(a, b, path, context=3):
     la, lb = _text(old).splitlines(), _text(new).splitlines()
     if len(la) > DIFF_LINES or len(lb) > DIFF_LINES:
         return None
-    return list(difflib.unified_diff(la, lb, f"{a.label}/{path}", f"{b.label}/{path}",
-                                     n=context, lineterm=""))
+    return list(linematch.unified_diff(la, lb, f"{a.label}/{path}", f"{b.label}/{path}",
+                                       n=context, lineterm=""))
 
 
 def _file_changes(a, b):

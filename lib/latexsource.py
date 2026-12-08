@@ -58,7 +58,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import bisect
-import difflib
 import functools
 import glob
 import hashlib
@@ -70,6 +69,7 @@ import shutil
 import struct
 import subprocess
 
+import linematch
 from names import case_match
 import pandocversion
 import pandocrun
@@ -495,9 +495,10 @@ def stop_place(base, copy, said):
     """(name, line) of the author's file and line that the reader's error
     in said names a line of the reading's copy for, where the two differ:
     the copy's line matched to the author's by the lines they have in
-    common (difflib), one the copy changed or added the author's line it
-    stands for, or the next. None where they're the same, or the error
-    names no file of the book's."""
+    common (difflib's matching, within a bound: linematch), one the copy
+    changed or added the author's line it stands for, or the next. None
+    where they're the same, where the error names no file of the book's,
+    or where its line is among those left unmatched for time."""
     m = READER_ERROR.search(said)
     if not m:
         return None
@@ -507,11 +508,16 @@ def stop_place(base, copy, said):
         theirs = read_text(P(base).source(name)).splitlines()
     except OSError:
         return None
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
-            None, theirs, ours, autojunk=False).get_opcodes():
-        if j1 <= line - 1 < j2:
-            found = (i1 + line - 1 - j1 if tag == "equal"
-                     else min(i1 + line - 1 - j1, max(i1, i2 - 1))) + 1
+    # Matched within a bound (linematch): difflib weighing every line, a
+    # stranger's lines alike had cost up to the cube of their number.
+    matcher = linematch.Matcher(theirs, ours, autojunk=False)
+    at = line - 1
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if j1 <= at < j2:
+            if tag != "equal" and any(u1 <= at < u2 for _, _, u1, u2 in matcher.unmatched):
+                return None
+            found = (i1 + at - j1 if tag == "equal"
+                     else min(i1 + at - j1, max(i1, i2 - 1))) + 1
             return None if found == line else (name, found)
     return None
 
