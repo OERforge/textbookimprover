@@ -28,7 +28,14 @@ and the second, THEIRS, merged into it: against --base, the release both
 came from, three ways, or without it, two ways, which takes what only
 one side has as added. Nothing given is changed. A conflict's copies are
 in the new folder's merge/, every conflict listed in merge/conflicts.csv
-(lib/mergeprojects.py).
+(lib/mergeprojects.py). What it takes from THEIRS, which may be someone
+else's book, is checked as import-pages.py checks a page, at
+--trust-latex LEVEL, onlysafe by default (lib/latextrust.py): each file
+THEIRS changed, as THEIRS has it, and what each merged file holds that
+OURS' doesn't; a file LaTeX reads by its name, and a setting naming the
+book's own LaTeX, are refused below yes too. What's refused stops the
+merge, each named, and nothing is written; --trust-latex yes takes them,
+for a THEIRS you trust.
 
 Exits 0 when nothing differs, or a merge has no conflict; 1 when
 something does, or a merge has one; and 2 when one side can't be
@@ -59,6 +66,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import compareprojects  # noqa: E402
+import latextrust  # noqa: E402
 import limits  # noqa: E402
 import mergeprojects  # noqa: E402
 import projectarchive  # noqa: E402
@@ -85,6 +93,13 @@ def main():
     parser.add_argument("-o", "--output", metavar="FOLDER", default=None,
                         help="with --merge: the new folder to write the merged project into, "
                              "which mustn't hold anything")
+    latextrust.add_option(
+        parser, default=None,
+        help="with --merge: how far what THEIRS brings is trusted, as import-pages.py's "
+             "option: onlysafe (the default) takes formulas held to what math uses and raw "
+             "LaTeX the layout list takes, onlymath (or no) formulas alone, yes everything; "
+             "below yes, a file LaTeX reads by its name and a setting naming the book's own "
+             "LaTeX are refused, and what's refused stops the merge, nothing written")
     parser.add_argument("--max-memory", metavar="SIZE",
                         help="the memory this program and each program it starts may use "
                              "(6G, 6000M; 0 for no limit); by default three quarters of the "
@@ -116,8 +131,9 @@ def main():
                   file=sys.stderr)
             return 2
         return merge(args)
-    if args.base or args.output:
-        print("--base and -o are for --merge; give them with it.", file=sys.stderr)
+    if args.base or args.output or args.trust_latex:
+        print("--base, -o, and --trust-latex are for --merge; give them with it.",
+              file=sys.stderr)
         return 2
     labels = [os.path.basename(os.path.abspath(p).rstrip(os.sep)) for p in
               (args.first, args.second)]
@@ -156,7 +172,8 @@ def merge(args):
             try:
                 if base is not None:
                     base.__enter__()
-                done = mergeprojects.merge(ours, theirs, base, args.output)
+                done = mergeprojects.merge(ours, theirs, base, args.output,
+                                           trust=args.trust_latex or "onlysafe")
             finally:
                 if base is not None:
                     base.close()

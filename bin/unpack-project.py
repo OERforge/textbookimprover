@@ -21,6 +21,14 @@ are all it needs.
 Exits 0 when the archive is valid (and, without --check, extracted), 1
 when it isn't, and 2 when it can't be read as a bag or a crate at all.
 
+A project archive's report says what a build at --trust-latex onlysafe
+would refuse of it (lib/latextrust.py, the check the import and a merge
+make): a page's formulas and raw LaTeX the layout list doesn't take, a
+file LaTeX reads by its name, and a setting naming the book's own LaTeX.
+A build of the folder is at yes, which runs the book's LaTeX, so the
+report is there to read before adding files of your own; nothing is
+refused for it.
+
 A thin project archive lists some of its files by URL instead of
 holding them, and is extracted only with --fetch, which says first which
 hosts it will ask, for how much, and that each sees this computer's
@@ -124,6 +132,45 @@ def report(checked, label):
         print(f"{label} is a valid {kind}"
               + (" that isn't complete" if checked.incomplete else "") + ".")
     return True
+
+
+def trust_report(top, manifest, level="onlysafe"):
+    """Say what level would refuse of the project at top, as its manifest
+    lists its files; True where it refuses nothing."""
+    import importpages
+    import latextrust
+    import mergeprojects
+    import renaming
+    files = [f for f in manifest.get("files") or []
+             if f.get("role") in mergeprojects.MERGED_ROLES and f.get("held") != "no"
+             and "link" not in f]
+
+    def read(path, side):
+        try:
+            return renaming.read_below(top, path, mergeprojects.MOST_CHECKED)
+        except (renaming.Refused, OSError) as error:
+            raise importpages.Stop(f"it can't be read as a file of its own ({error})")
+    settings = {}
+    for entry in files:
+        if mergeprojects._is_settings(entry["path"], entry):
+            try:
+                settings[entry["path"]] = latextrust.settings_data(read(entry["path"], "new"))
+            except importpages.Stop:
+                settings[entry["path"]] = None
+    project = settings.get("project.yaml")
+    found = latextrust.files_refused(
+        level, [(f["path"], "new") for f in files], [], read, settings,
+        passthrough=importpages.passthrough(project.get("project")
+                                            if isinstance(project, dict) else None))
+    if not found:
+        print(f"At --trust-latex {level}, a build would refuse none of its LaTeX.")
+        return True
+    print(f"At --trust-latex {level}, a build would refuse {len(found)} thing(s) of it; "
+          "a build of the folder runs its LaTeX (yes), so read these before you build it "
+          "or add files of your own:")
+    for line in latextrust.finding_lines(found):
+        print(line)
+    return False
 
 
 def _record(folder, what):
@@ -513,12 +560,15 @@ def main():
         work = projectpaths.mkdtemp(prefix="checking-")
         try:
             checked = archives.check(archives.opened(os.path.abspath(args.archive), work))
+            valid = report(checked, label)
+            if valid and checked.kind == "project" and checked.manifest:
+                trust_report(os.path.join(checked.root, "data"), checked.manifest)
         except archives.Stop as error:
             print(f"{label}: {error}", file=sys.stderr)
             return 2
         finally:
             shutil.rmtree(work, ignore_errors=True)
-        return 0 if report(checked, label) else 1
+        return 0 if valid else 1
     try:
         checked, made = archives.extract(os.path.abspath(args.archive), args.output,
                                          fetch=fetcher(args))
@@ -526,6 +576,8 @@ def main():
         print(f"{label}: {error}", file=sys.stderr)
         return 1
     report(checked, label)
+    if checked.kind == "project" and checked.manifest:
+        trust_report(made, checked.manifest)
     shown = os.path.relpath(made)
     if checked.kind == "project" and os.path.isdir(os.path.join(made, "output")):
         print(f"Extracted into {shown}/, the project as it was packed, with its build's outputs "

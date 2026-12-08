@@ -2869,6 +2869,139 @@ def case_merge(work):
     ]
 
 
+def case_merge_trust(work):
+    """compare-projects.py --merge held to --trust-latex, onlysafe by
+    default: what THEIRS brings refused, each named, nothing written,
+    OURS' own LaTeX left to the person; the whole THEIRS where OURS holds
+    what BASE does; an environment the merged page begins and doesn't end
+    though neither side's page does; and --trust-latex yes taking it."""
+    env = epoch_env()
+    folder = book(os.path.join(work, "econ"))
+
+    def page(root, name="02-markets.md"):
+        return os.path.join(root, "src", "book", name)
+    lines = ["# Markets", "", "```{=latex}", "\\begin{center}", "```", "", "Words.", "",
+             "```{=latex}", "\\end{center}", "```", "", "After.", "", "Last.", ""]
+    write(page(folder), "\n".join(lines))
+    write(os.path.join(folder, "conversion.yaml"), "targets:\n  html: {format: html}\n")
+    base = os.path.join(work, "econ-1.2.tiproj")
+    packed = [run("pack-project.py", "-d", folder, "-o", base, env=env)]
+    # THEIRS: a page of its own whose formula runs Lua, a file named as one
+    # of TeX's, a setting naming a metadata file, and a page the layout
+    # list takes.
+    theirs_folder = os.path.join(work, "theirs")
+    shutil.copytree(folder, theirs_folder)
+    _version(theirs_folder, "1.3")
+    write(page(theirs_folder, "03-trade.md"), "# Trade\n\n$\\directlua{x}$\n")
+    write(page(theirs_folder, "04-plain.md"), "# Plain\n\n```{=latex}\n\\newpage\n```\n")
+    write(page(theirs_folder, "upquote.sty"), "\\directlua{x}\n")
+    write(os.path.join(theirs_folder, "conversion.yaml"),
+          "targets:\n  html: {format: html}\n  pdf: {format: pdf, pdf: {metadata: meta.yaml}}\n")
+    theirs = os.path.join(work, "econ-1.3.tiproj")
+    packed.append(run("pack-project.py", "-d", theirs_folder, "-o", theirs, env=env))
+    # OURS: 1.2 extracted, its own raw LaTeX in its own page.
+    ours = os.path.join(work, "ours")
+    packed.append(run("unpack-project.py", base, "-o", ours))
+    write(page(ours, "01 Intro.md"), "# Intro\n\n```{=latex}\n\\input{mine}\n```\n")
+    refused_to = os.path.join(work, "refused")
+    refused = run("compare-projects.py", "--merge", ours, theirs, "--base", base, "-o",
+                  refused_to)
+    taken_to = os.path.join(work, "taken")
+    taken = run("compare-projects.py", "--merge", ours, theirs, "--base", base, "-o", taken_to,
+                "--trust-latex", "yes")
+    # OURS holding what BASE does: the merged folder is THEIRS as it is.
+    whole_to = os.path.join(work, "whole")
+    whole = run("compare-projects.py", "--merge", folder, theirs, "--base", base, "-o",
+                whole_to)
+    # Neither side's page begins an environment it doesn't end; merged, it
+    # does: THEIRS moves the end of center past its last line, which OURS
+    # changes too, so that stretch keeps OURS' line, and the move's other
+    # half, the end taken out, is THEIRS'.
+    theirs2_folder = os.path.join(work, "theirs2")
+    shutil.copytree(folder, theirs2_folder)
+    _version(theirs2_folder, "1.3")
+    write(page(theirs2_folder), "\n".join(lines[:8] + lines[12:14] + [
+        "Last, theirs.", "", "`\\end{center}`{=latex}", ""]))
+    theirs2 = os.path.join(work, "econ-1.3b.tiproj")
+    packed.append(run("pack-project.py", "-d", theirs2_folder, "-o", theirs2, env=env))
+    ours2 = os.path.join(work, "ours2")
+    packed.append(run("unpack-project.py", base, "-o", ours2))
+    write(page(ours2), "\n".join(lines[:14] + ["Last, ours.", ""]))
+    open_to = os.path.join(work, "open")
+    opened = run("compare-projects.py", "--merge", ours2, theirs2, "--base", base, "-o",
+                 open_to)
+    opened_yes = run("compare-projects.py", "--merge", ours2, theirs2, "--base", base, "-o",
+                     os.path.join(work, "open-yes"), "--trust-latex", "yes")
+    alone = run("compare-projects.py", "--merge", folder, theirs2, "--base", base, "-o",
+                os.path.join(work, "alone"))
+    # THEIRS' line in conflict with OURS', so the merged page keeps OURS':
+    # THEIRS' page is still checked as THEIRS has it.
+    theirs3_folder = os.path.join(work, "theirs3")
+    shutil.copytree(folder, theirs3_folder)
+    _version(theirs3_folder, "1.3")
+    write(page(theirs3_folder), "\n".join(lines[:14] + ["Last, `\\directlua{x}`{=latex}.", ""]))
+    theirs3 = os.path.join(work, "econ-1.3c.tiproj")
+    packed.append(run("pack-project.py", "-d", theirs3_folder, "-o", theirs3, env=env))
+    torn = run("compare-projects.py", "--merge", ours2, theirs3, "--base", base, "-o",
+               os.path.join(work, "torn"))
+    merged_page = read(page(os.path.join(work, "open-yes"))) \
+        if os.path.isfile(page(os.path.join(work, "open-yes"))) else ""
+    wrong = run("compare-projects.py", ours, theirs, "--trust-latex", "yes")
+    # unpack-project.py's report of what onlysafe would refuse.
+    told = run("unpack-project.py", theirs, "-o", os.path.join(work, "told"))
+    checked = run("unpack-project.py", "--check", theirs)
+    return [
+        ("unpack-project.py says what onlysafe would refuse of THEIRS, extracting or checking "
+         "it, and extracts it; of 1.2, nothing",
+         lambda: told.returncode == 0 and checked.returncode == 0
+         and all("At --trust-latex onlysafe, a build would refuse 3 thing(s)" in r.stdout
+                 and "src/book/upquote.sty: a file" in r.stdout
+                 and "src/book/03-trade.md: a formula" in r.stdout
+                 and "targets.pdf.pdf.metadata: meta.yaml" in r.stdout for r in (told, checked))
+         and os.path.isfile(page(os.path.join(work, "told"), "upquote.sty"))
+         and "a build would refuse none of its LaTeX" in packed[1].stdout + packed[2].stdout
+         or fail(told.stdout + told.stderr + checked.stdout + packed[2].stdout)),
+        ("the sides packed and extracted", lambda: all(p.returncode == 0 for p in packed)
+         or fail("\n".join(p.stderr for p in packed if p.returncode))),
+        ("at onlysafe, the default, what THEIRS brings refused, each named: its page's "
+         "formula, a file named as one of TeX's, a setting naming a metadata file; nothing "
+         "written",
+         lambda: refused.returncode == 2 and "--trust-latex onlysafe refuses" in refused.stderr
+         and "src/book/03-trade.md: a formula, \\directlua{x}" in refused.stderr
+         and "src/book/upquote.sty: a file" in refused.stderr
+         and "conversion.yaml: a setting, targets.pdf.pdf.metadata: meta.yaml" in refused.stderr
+         and "Nothing was written" in refused.stderr
+         and not os.path.exists(refused_to) or fail(refused.stderr)),
+        ("OURS' own raw LaTeX, and THEIRS' page the layout list takes, not named",
+         lambda: "\\input{mine}" not in refused.stderr and "04-plain" not in refused.stderr
+         or fail(refused.stderr)),
+        ("--trust-latex yes takes it",
+         lambda: taken.returncode == 0
+         and os.path.isfile(page(taken_to, "upquote.sty")) or fail(taken.stderr)),
+        ("the whole THEIRS, where OURS holds what BASE does, checked as much",
+         lambda: whole.returncode == 2 and "src/book/upquote.sty: a file" in whole.stderr
+         and "src/book/03-trade.md" in whole.stderr and not os.path.exists(whole_to)
+         or fail(whole.stdout + whole.stderr)),
+        ("an environment the merged page begins and doesn't end, neither side's page doing "
+         "so, refused; merged at yes, the page has no end of it",
+         lambda: opened.returncode == 2
+         and "src/book/02-markets.md: an environment, \\begin{center}" in opened.stderr
+         and alone.returncode == 0
+         and not os.path.exists(open_to)
+         and opened_yes.returncode in (0, 1) and "\\end{center}" not in merged_page
+         and "\\begin{center}" in merged_page
+         or fail(opened.stderr + alone.stderr + opened_yes.stdout + merged_page)),
+        ("THEIRS' page checked as THEIRS has it, where the merge keeps OURS' line in its "
+         "place",
+         lambda: torn.returncode == 2
+         and "src/book/02-markets.md: raw LaTeX, \\directlua{x}" in torn.stderr
+         or fail(torn.stderr)),
+        ("--trust-latex without --merge refused",
+         lambda: wrong.returncode == 2 and "are for --merge" in wrong.stderr
+         or fail(wrong.stderr)),
+    ]
+
+
 def case_import(work):
     """import-pages.py: chosen pages of another book, from its archive,
     taken into a project's part with a prefix, their references
@@ -3095,14 +3228,16 @@ def case_import(work):
     # Raw LaTeX, and the files copied with the pages.
     vetting = {}
     for name, arguments in (
-            ("verb", ["--pages", "verb", "--keep-raw-latex"]),
-            ("csn", ["--pages", "csn", "--keep-raw-latex"]),
-            ("plain", ["--pages", "plainlatex"]),
-            ("plain-kept", ["--pages", "plainlatex", "--keep-raw-latex"]),
-            ("formula", ["--pages", "formula", "--keep-raw-latex"]),
-            ("luaformula", ["--pages", "luaformula", "--keep-raw-latex"]),
-            ("envformula", ["--pages", "envformula", "--keep-raw-latex"]),
-            ("luaenv", ["--pages", "luaenv", "--keep-raw-latex"]),
+            ("verb", ["--pages", "verb", "--trust-latex", "yes"]),
+            ("csn", ["--pages", "csn", "--trust-latex", "yes"]),
+            ("plain", ["--pages", "plainlatex", "--trust-latex", "onlymath"]),
+            ("plain-kept", ["--pages", "plainlatex"]),
+            ("plain-yes", ["--pages", "plainlatex", "--trust-latex", "yes"]),
+            ("input-safe", ["--pages", "verb"]),
+            ("formula", ["--pages", "formula", "--trust-latex", "yes"]),
+            ("luaformula", ["--pages", "luaformula", "--trust-latex", "yes"]),
+            ("envformula", ["--pages", "envformula", "--trust-latex", "yes"]),
+            ("luaenv", ["--pages", "luaenv", "--trust-latex", "yes"]),
             ("caretlabel", ["--pages", "caretlabel"]),
             ("labelrow", ["--pages", "labelrow"]),
             ("header", ["--pages", "header"]),
@@ -3142,30 +3277,38 @@ def case_import(work):
          and os.path.join("src", "book", "econ", "media", "b.png") in figured[1]
          and vetting["figures"][1].count("raw figure made a picture") == 2
          or fail((vetting["figures"][0].stderr[-600:], figured[0], vetting["figures"][1]))),
-        ("raw LaTeX refused, two forms that read a file even with --keep-raw-latex, a "
-         "formula that reads one or holds a command math doesn't use or an environment a "
-         "comment hides, raw LaTeX's \\begin{directlua} with it, front matter's by default, a "
-         "picture in a form outside a raw figure's or whose text a code block repeats; a "
-         "block that reads nothing kept with it and reported",
+        ("raw LaTeX held to --trust-latex: two forms that read a file refused even at yes, "
+         "and by default as off the layout list, a formula that reads one or holds a command "
+         "math doesn't use or an environment a comment hides, raw LaTeX's "
+         "\\begin{directlua} with it, front matter's by default, a picture in a form outside "
+         "a raw figure's or whose text a code block repeats, and at onlymath any raw LaTeX; "
+         "the layout list's \\newpage kept by default and at yes, and reported",
          lambda: all(vetting[n][0].returncode == 1 and vetting[n][2]
                      for n in ("verb", "csn", "plain", "formula", "luaformula", "envformula",
-                               "luaenv", "caretlabel", "labelrow", "header"))
+                               "luaenv", "caretlabel", "labelrow", "header", "input-safe"))
          and "reads a file or builds a command" in vetting["verb"][0].stderr
          and "reads a file or builds a command" in vetting["csn"][0].stderr
-         and "holds raw LaTeX (1)" in vetting["plain"][0].stderr
-         and "--keep-raw-latex" in vetting["plain"][0].stderr
+         and "--trust-latex onlymath: --trust-latex onlymath takes no raw LaTeX" in
+         vetting["plain"][0].stderr
+         and "\\VerbatimInput" in vetting["input-safe"][0].stderr
+         and "--trust-latex onlysafe" in vetting["input-safe"][0].stderr
          and "a formula of it" in vetting["formula"][0].stderr
          and "outside math as texmath reads it" in vetting["luaformula"][0].stderr
          and "holds a comment (%)" in vetting["envformula"][0].stderr
          and "reads a file or builds a command" in vetting["luaenv"][0].stderr
          and "\\label, outside math" in vetting["caretlabel"][0].stderr
          and "braces don't balance" in vetting["labelrow"][0].stderr
-         and "holds raw LaTeX" in vetting["header"][0].stderr
+         and "takes no LaTeX in the front matter" in vetting["header"][0].stderr
          and vetting["plain-kept"][0].returncode == 0
-         and "raw LaTeX kept,\\newpage" in vetting["plain-kept"][1]
-         and all(vetting[n][0].returncode == 1 and vetting[n][2]
-                 and "holds raw LaTeX (1)" in vetting[n][0].stderr
-                 for n in ("figureoff", "figurecode"))
+         and "raw LaTeX kept,\\newpage,,taken at --trust-latex onlysafe: on the layout list" in
+         vetting["plain-kept"][1]
+         and vetting["plain-yes"][0].returncode == 0
+         and "raw LaTeX kept,\\newpage,,\"taken at --trust-latex yes: it can still run Lua" in
+         vetting["plain-yes"][1]
+         and vetting["figureoff"][0].returncode == 1 and vetting["figureoff"][2]
+         and "a form a picture isn't read from" in vetting["figureoff"][0].stderr
+         and vetting["figurecode"][0].returncode == 1 and vetting["figurecode"][2]
+         and "couldn't be written as a Markdown one" in vetting["figurecode"][0].stderr
          or fail({n: v[0].stderr[-300:] for n, v in vetting.items()})),
         ("the files copied with the pages checked: an SVG's and an HTML file's scripts "
          "refused with --no-active-content, nothing written, and otherwise named and reported",
@@ -3426,6 +3569,7 @@ CASES = [
     ("compare", case_compare),
     ("merge", case_merge),
     ("import", case_import),
+    ("merge trust", case_merge_trust),
     ("thin", case_thin),
     ("fetch", case_fetch_project),
     ("convert.py given an archive", case_convert_archive),

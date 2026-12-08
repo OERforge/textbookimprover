@@ -110,6 +110,9 @@ OURS_ALWAYS = (("project", "identifier"), ("project", "version"), ("project", "t
                ("project", "based_on"))
 CONFLICT_COLUMNS = ("path", "role", "part", "kind", "key", "ours", "theirs", "base", "note")
 SHOWN_CONFLICTS = 20
+# The most of a file the merge's check of THEIRS reads (a Word page with
+# its pictures among them).
+MOST_CHECKED = 1 << 30
 
 
 class Stop(Exception):
@@ -622,10 +625,95 @@ def _manifest_of(side):
     return None
 
 
-def merge(ours, theirs, base, dest):
+def _brought(ours, theirs, base, plan, level):
+    """latextrust.files_refused of what the merge takes from THEIRS, at
+    level: each file THEIRS changed, as THEIRS has it (against BASE, by
+    hashes in a folder's manifest, or without either against OURS), and
+    each merged file that isn't OURS' as OURS has it, for what it holds
+    that OURS' doesn't, the whole THEIRS where the merged folder is THEIRS
+    as it is. OURS' own files are the person's."""
+    import latextrust
+    to, tt = _table(ours.manifest), _table(theirs.manifest)
+    if base is not None:
+        tz = _table(base.manifest)
+    else:
+        tz, _release = _hash_base(ours, theirs)
+    def written(entry):
+        # A link the merge names and never copies, or a file a side records
+        # without holding, which is written from a side holding the same.
+        return "link" not in entry and entry.get("held") != "no"
+    changed = [p for p, e in tt.items()
+               if written(e) and not _same(e, (tz if tz is not None else to).get(p))]
+    added = []
+    for path, source in plan.items():
+        if isinstance(source, bytes):
+            mine = compareprojects._read(ours, to[path]) if path in to else None
+            if source != mine:
+                added.append(path)
+        elif source[0] is not ours and written(source[1]) \
+                and not _same(source[1], to.get(path)):
+            added.append(path)
+
+    def read(path, side):
+        if side == "new":
+            source = plan.get(path)
+            if isinstance(source, bytes):
+                return source
+            held, entry = source if source else (None, None)
+        else:
+            held = {"ours": ours, "theirs": theirs}[side]
+            entry = (to if side == "ours" else tt).get(path)
+        # Not there, or not written: a link, which the merge names and never
+        # copies, or a file the side records without holding.
+        if entry is None or entry.get("held") == "no" or "link" in entry:
+            return None
+        opened = _opened(held, entry)
+        if opened is None:
+            raise latextrust.importpages.Stop("it isn't held as a file of its own")
+        with opened:
+            data = opened.read(MOST_CHECKED + 1)
+        if len(data) > MOST_CHECKED:
+            raise latextrust.importpages.Stop(f"it's larger than {MOST_CHECKED >> 20} MB")
+        return data
+
+    def settings_of(side, table, paths):
+        out = {}
+        for path in paths:
+            entry = table.get(path)
+            if entry is None or not _is_settings(path, entry):
+                continue
+            try:
+                data = read(path, side) if side != "base" else compareprojects._read(base, entry)
+            except latextrust.importpages.Stop:
+                data = None
+            out[path] = latextrust.settings_data(data) if data is not None else None
+        return out
+    merged = {}
+    for path, source in plan.items():
+        entry = source[1] if not isinstance(source, bytes) else (to.get(path) or tt.get(path))
+        if entry is not None and _is_settings(path, entry):
+            try:
+                data = read(path, "new")
+            except latextrust.importpages.Stop:
+                data = None
+            merged[path] = latextrust.settings_data(data) if data is not None else None
+    project = (merged.get("project.yaml") or {}) if isinstance(
+        merged.get("project.yaml"), dict) else {}
+    from importpages import passthrough
+    return latextrust.files_refused(
+        level, [(p, "theirs") for p in changed], added, read, merged,
+        ours=settings_of("ours", to, to), theirs=settings_of("theirs", tt, changed),
+        base=settings_of("base", tz, tz) if base is not None else None,
+        passthrough=passthrough(project.get("project") if isinstance(project, dict)
+                                else None))
+
+
+def merge(ours, theirs, base, dest, trust="onlysafe"):
     """Merge two Opened sides, against base (an Opened side, or None), into
-    dest, a new or empty folder. Returns Merged; raises Stop, having
-    written nothing, where it can't be made."""
+    dest, a new or empty folder, what it takes from THEIRS held to trust,
+    --trust-latex's level (_brought). Returns Merged; raises Stop, having
+    written nothing, where it can't be made, or where trust refuses what
+    THEIRS brings, naming each."""
     named = [("OURS", ours), ("THEIRS", theirs)] + ([("BASE", base)] if base else [])
     for i, (one, a) in enumerate(named):
         for other, b in named[i + 1:]:
@@ -669,6 +757,14 @@ def merge(ours, theirs, base, dest):
         plan, conflicts, copies, counts, more = _plan(ours, theirs, base)
         notes.extend(more)
         top = _manifest_of(ours)
+    refused = _brought(ours, theirs, base, plan, trust)
+    if refused:
+        import latextrust
+        raise Stop(f"--trust-latex {trust} refuses what THEIRS brings, which a PDF's build "
+                   "would run as LaTeX, or a page holds that a build at that level refuses:\n"
+                   + "\n".join(latextrust.finding_lines(refused))
+                   + "\nTake each out of THEIRS, or give --trust-latex yes where THEIRS is "
+                   "a book you trust. Nothing was written.")
     if conflicts and any(p.split("/", 1)[0] == MERGE_FOLDER for p in plan):
         raise Stop(f"The merged project would hold a {MERGE_FOLDER}/ of its own, where the "
                    "copies of what conflicts go; rename it in OURS first. Nothing was written.")

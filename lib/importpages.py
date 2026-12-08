@@ -216,10 +216,11 @@ REPORT_COLUMNS = ("page", "what", "before", "after", "note")
 PROPOSAL = "project-imported.yaml"
 SCHEME = re.compile(r"^[a-zA-Z][\w+.-]*:")
 # Raw LaTeX that reads a file: never rewritten, so the page is refused.
-# Raw LaTeX is refused unless --keep-raw-latex keeps it (page_problems):
+# Raw LaTeX is held to --trust-latex's level (page_problems, lib/latextrust.py):
 # TeX can build a command's name as it runs, so no list of what reads a
 # file is whole. This list refuses a page even then, and a formula that
-# holds one of these, which a PDF's LaTeX runs as it runs raw LaTeX.
+# holds one of these, which a PDF's LaTeX runs as it runs raw LaTeX; it's
+# what --trust-latex yes refuses of an import's page.
 LATEX_READ_NAMES = (
     "input", "include", "includegraphics", "includepdf", "includesvg", "includestandalone",
     "includeonly", "lstinputlisting", "verbatiminput", "VerbatimInput", "BVerbatimInput",
@@ -249,7 +250,7 @@ LATEX_READ_NAMES = (
 LATEX_READS = re.compile(r"\\(?:" + "|".join(map(re.escape, LATEX_READ_NAMES))
                          + r")(?![^\W\d_])")
 # Environments that run Lua or write a file, refused in raw LaTeX kept
-# with --keep-raw-latex as LATEX_READS's own names are (\begin{X} runs \X).
+# at --trust-latex yes as LATEX_READS's own names are (\begin{X} runs \X).
 LATEX_RUNS_ENVIRONMENTS = ("luacode", "luacode*", "luacodestar", "filecontents",
                            "filecontents*", "VerbatimOut", "verbatimwrite", "scontents",
                            "luadraw", "directluaenv")
@@ -794,7 +795,7 @@ def formula_problem(tex):
 
 
 def raw_latex_problem(tex):
-    """Why raw LaTeX kept with --keep-raw-latex is still refused, or None:
+    """Why raw LaTeX an import keeps at --trust-latex yes is still refused:
     TeX's ^^ notation, a character TeX ignores or refuses, a command
     LATEX_READS names, or a \\begin or \\end whose environment is one of
     them or one that runs Lua or writes a file (LATEX_RUNS_ENVIRONMENTS),
@@ -815,42 +816,29 @@ def raw_latex_problem(tex):
     return False
 
 
-def page_problems(doc, keep_latex=False):
-    """What in a page's JSON the import refuses: raw LaTeX, which a PDF's
-    build runs and which may read the importer's own files, unless
-    keep_latex (--keep-raw-latex), and even then raw LaTeX that holds a
-    command LATEX_READS names, an environment that runs one, or TeX's ^^
-    notation (raw_latex_problem); a formula holding
-    anything but math (formula_problem); front matter that names a
-    file."""
+def page_problems(doc, level="onlysafe"):
+    """What in a page's JSON the import refuses: what --trust-latex's level
+    refuses of its formulas and raw LaTeX (latextrust.refused, the one
+    check the merge, an unpacked project's report, and a build make too;
+    at yes, raw LaTeX held to raw_latex_problem and formulas to
+    formula_problem, since no later build checks the project's own pages
+    that way; no, which runs no TeX, is onlymath here), each named with
+    its text; and front matter that names a file."""
+    import latextrust
     found = []
-    blocks = raw_latex_blocks(doc)
-    if blocks and not keep_latex:
-        found.append(f"it holds raw LaTeX ({len(blocks)}), which a PDF's build runs and which "
-                     "can read your own files; --keep-raw-latex keeps it, each reported")
-    if any(raw_latex_problem(b) for b in blocks):
-        found.append("its raw LaTeX reads a file or builds a command, which the import "
-                     "doesn't take")
-
-    def walk(node):
-        if isinstance(node, dict):
-            if node.get("t") == "Math":
-                why = formula_problem(node["c"][1])
-                if why:
-                    found.append(f"a formula of it can't come in: {why}; a PDF's LaTeX would "
-                                 "run it")
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                walk(value)
-    walk(doc.get("blocks"))
-    walk(doc.get("meta"))
+    refusals = latextrust.refused(doc, level, denylist=level == "yes")
+    for refusal in refusals[:3]:
+        text = " ".join(refusal.text.split())
+        found.append(f"{refusal.what} of it, {projectpaths.shown(text[:60])}"
+                     + ("..." if len(text) > 60 else "") + f", can't come in at --trust-latex "
+                     f"{level}: {refusal.why}")
+    if len(refusals) > 3:
+        found.append(f"and {len(refusals) - 3} more of its formulas or raw LaTeX")
     for key in FILE_KEYS:
         if key in (doc.get("meta") or {}):
             found.append(f"its front matter names a file ({key}), which the import doesn't "
                          "rewrite")
-    return sorted(set(found))
+    return found
 
 
 def expected(doc, change, removes, docx=False):
@@ -1258,13 +1246,13 @@ class _Context:
 
 
 def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=False,
-         relicense="", permission="", keep_latex=False):
+         relicense="", permission="", trust="onlysafe"):
     """The import of chosen (stems of source's part source_part) into
     dest_part of the project at dest_top, prefixed, as a Plan. relicense
     and permission are --relicense and --holder or --permission as
-    lineage.rights_statement makes them. Raises Stop where the projects or
-    the parts can't be used, or the other book's license doesn't allow it
-    (rights)."""
+    lineage.rights_statement makes them; trust, --trust-latex's level.
+    Raises Stop where the projects or the parts can't be used, or the
+    other book's license doesn't allow it (rights)."""
     out = Plan()
     src_folder = os.path.join(source.top, "src", source_part)
     pages = Pages(src_folder, passthrough(source.project))
@@ -1308,7 +1296,16 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
                 text, before, figures = raw_figures(data.decode("utf-8", "surrogateescape"),
                                                     before, src_folder, rel)
                 data = text.encode("utf-8", "surrogateescape")
-            problems = page_problems(before, keep_latex)
+            problems = page_problems(before, trust)
+            if ext == ".md":
+                import rawfigure
+                left = rawfigure.pieces(before)
+                if left:
+                    # A run would read it as its picture, but the picture
+                    # wasn't copied with the page, nor its path rewritten.
+                    problems.append(f"a picture written as raw LaTeX ({len(left)}) couldn't be "
+                                    "written as a Markdown one, its text being elsewhere on "
+                                    "the page too, so its picture wouldn't come with it")
             if problems:
                 out.refused.append((rel, "; ".join(problems)))
                 continue
@@ -1370,8 +1367,10 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
                 out.rows.append((rel, "active content", what, str(count), example))
             for block in kept_latex:
                 out.rows.append((rel, "raw LaTeX kept", " ".join(block.split())[:200], "",
-                                 "--keep-raw-latex: it can still run Lua or read a file, "
-                                 "whatever is refused"))
+                                 "taken at --trust-latex yes: it can still run Lua or "
+                                 "read a file, whatever is refused" if trust == "yes" else
+                                 f"taken at --trust-latex {trust}: on the layout list or a "
+                                 "formula's environment"))
     # The files the pages name, and the files those name, until none is new;
     # then what each can do besides be read, all of them checked at once,
     # apart from this program (files_findings).

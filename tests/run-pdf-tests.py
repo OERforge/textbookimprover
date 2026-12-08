@@ -8006,6 +8006,13 @@ def build_trusted(work):
     with open(built["pdf"], "rb") as fh:
         built["kept"] = fh.read() == before
     built["no"] = run("convert.py", "--quick", "--trust-latex", "no")
+    # At yes, with nothing planted: hangparas's package loaded by its name,
+    # as for a page the import took at onlysafe into a book that loads none.
+    for name in TRUST_PLANTED + ("two.md",):
+        os.remove(place(work, name))
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write(files["project.yaml"])
+    built["yes-clean"] = run("build-pdf.py", "-d", ".")
     return built
 
 
@@ -8043,6 +8050,9 @@ def trusted_checks(built):
          lambda: explained("the page two: raw LaTeX, \\input{elsewhere}: it holds \\input, "
                            "which isn't on the layout list" in built["refused"][0]
                            and built["kept"], why("refused"))),
+        ("at yes, a book whose own LaTeX loads no hanging builds its hangparas page, the "
+         "package loaded by its name",
+         lambda: explained(built["yes-clean"][1] == 0, why("yes-clean"))),
         ("at no, the pdf target is refused and nothing is built",
          lambda: explained(built["no"][1] != 0 and "--trust-latex no runs no TeX, and "
                            "target(s) pdf (pdf)" in built["no"][0], why("no"))),

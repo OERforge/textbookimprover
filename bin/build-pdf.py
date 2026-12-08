@@ -2062,12 +2062,19 @@ def trusted(base, resolved, pages_dir, stems, trust, as_latex=False):
     the book's own; the build stops where any is refused. Returns the
     LaTeX that loads the packages the layout list's entries the pages use
     need, by their paths in TeX's tree, or "": for a latex target
-    (as_latex), whose LaTeX is built elsewhere, by their names. A LaTeX
+    (as_latex), whose LaTeX is built elsewhere, and at yes, by their
+    names. A LaTeX
     book is refused, as convert.py refuses it: its drawings are LaTeX's
     to render from its own preamble, and its color statements and its
     page went into the PDF's preamble as it writes them (latex_book)."""
     if trust == "yes":
-        return ""
+        # A layout entry's package by its name: a page taken in at onlysafe
+        # (import-pages.py's default) may use one the book doesn't load,
+        # and loading one twice by its name loads it once.
+        used = set()
+        for stem in stems:
+            latextrust.refused(load_page(pages_dir, stem), "onlysafe", used=used)
+        return "".join(f"\\usepackage{{{p}}}\n" for p in latextrust.packages(used))
     lines = []
     if latex_book(base, resolved)[0] is not None:
         lines.append(f"  the part is a LaTeX book, and --trust-latex {trust} builds none: "
@@ -2533,7 +2540,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
             raw_latex(colophon.FACES)]})
     if loads:
         # A layout entry's package, by its path in TeX's tree (by its
-        # name in a latex target's LaTeX).
+        # name at yes, and in a latex target's LaTeX).
         meta.setdefault("header-includes", {"t": "MetaList", "c": []})
         meta["header-includes"]["c"].append({"t": "MetaBlocks", "c": [raw_latex(loads)]})
     if assembly.toc_dropped:

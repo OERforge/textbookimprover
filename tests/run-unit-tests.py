@@ -5890,7 +5890,7 @@ def check_import_formulas():
     the math books hold (fractions,
     roots, matrices, operators, text, a tag, colors, accents, control
     symbols, an environment's name past a space or a line's end, nested
-    environments) taken; and raw LaTeX kept with --keep-raw-latex still refused
+    environments) taken; and raw LaTeX an import keeps at --trust-latex yes refused
     where it holds ^^ or a Lua primitive, or begins an environment that
     runs one, past a comment, or with \\begin given another name, or
     lowercases a refused environment's name or builds a command's name
@@ -5941,7 +5941,7 @@ def check_import_formulas():
     in_meta = importpages.page_problems(
         {"blocks": [], "meta": {"title": {"t": "MetaInlines", "c": [math(hostile[5])]}}})
     kept_raw = [importpages.page_problems(
-        page({"t": "RawInline", "c": ["latex", tex]}), keep_latex=True)
+        page({"t": "RawInline", "c": ["latex", tex]}), "yes")
         for tex in (r"\inp^^75t{x}", r"\latelua{x}", r"\newpage",
                     "\\begin{directlua}{x}\\end{directlua}", "\\begin%\n{directlua}x",
                     r"\begin{luacode*}x\end{luacode*}", r"\let\b\begin\b{directlua}x",
@@ -5962,14 +5962,82 @@ def check_import_formulas():
         ("the math books hold taken",
          lambda: not any(taken) or fail(repr(list(zip(plain, taken))))),
         ("a page's formula, and one in its front matter, refuse the page",
-         lambda: any("a formula of it can't come in" in f for f in in_page)
+         lambda: any("a formula of it, " in f and "can't come in" in f for f in in_page)
          and any("a formula of it" in f for f in in_meta) or fail(repr((in_page, in_meta)))),
-        ("raw LaTeX kept with --keep-raw-latex refused for ^^ or a Lua primitive, or an "
+        ("raw LaTeX an import keeps at --trust-latex yes refused for ^^ or a Lua primitive, or an "
          "environment that runs one, past a comment, an unnamed \\begin, a name lowercased "
          "or built as TeX runs, a name made characters that TeX reads back, or a name with a "
          "digit after it; plain blocks kept",
          lambda: all(kept_raw[:2]) and all(kept_raw[3:20]) and not kept_raw[2]
          and not kept_raw[20] or fail(repr(kept_raw))),
+    ]
+
+
+def check_trust_files():
+    """lib/latextrust.py's files_refused, the one rule for what the import,
+    a merge, and an unpacked project's report refuse of a project's files
+    below yes: a file LaTeX or latexmk reads by its name; a setting naming
+    the book's own LaTeX, new to OURS (and for THEIRS', to BASE); a file
+    such a setting names, OURS' own setting among them, and one beside a
+    template it names; an AsciiDoc page; a page through refused(), whole,
+    and merged for what it holds that OURS' doesn't; nothing at yes."""
+    import latextrust
+    pages = {
+        ("src/book/a.md", "new"): b"# A\n\n$\\directlua{x}$\n",
+        ("src/book/b.md", "theirs"): b"# B\n\n```{=latex}\n\\newpage\n```\n",
+        ("src/book/c.md", "new"): b"# C\n\n```{=latex}\n\\input{x}\n```\n\n"
+                                  b"```{=latex}\n\\input{y}\n```\n",
+        ("src/book/c.md", "ours"): b"# C\n\n```{=latex}\n\\input{x}\n```\n",
+        ("src/book/_pt/d.html", "new"): b"<p><script type=\"math/tex\">\\input{z}</script></p>",
+    }
+
+    def read(path, side):
+        return pages.get((path, side))
+    whole = [(p, "new") for p in ("src/book/upquote.sty", "src/book/.latexmkrc",
+                                  "src/book/hyperref.cfg", "src/book/input.aux",
+                                  "src/book/x.adoc", "src/book/a.md", "src/book/_pt/d.html",
+                                  "src/book/pic.png", "src/book/font.otf", "meta.yaml",
+                                  "tpl/partial.latex", "notes/macros.txt")]
+    whole.append(("src/book/b.md", "theirs"))
+    settings = {"conversion.yaml": {"targets": {"pdf": {"format": "pdf", "pdf": {
+        "metadata": "meta.yaml", "template": "tpl/book.latex"}}},
+        "defaults": {"latex": {"macros": "notes/macros.txt"}}}}
+    found = latextrust.files_refused("onlysafe", whole, ["src/book/c.md"], read, settings)
+    by = {(f.path, f.what): f for f in found}
+    ours_settings = {"conversion.yaml": settings["conversion.yaml"]}
+    known = latextrust.files_refused("onlysafe", [], [], read, settings, ours=ours_settings)
+    from_base = latextrust.files_refused(
+        "onlysafe", [], [], read, {"conversion.yaml": {}}, ours={"conversion.yaml": {}},
+        base=ours_settings, theirs=ours_settings)
+    at_yes = latextrust.files_refused("yes", whole, ["src/book/c.md"], read, settings)
+    return [
+        ("files LaTeX or latexmk reads by name refused: a package, latexmk's settings, a "
+         "configuration file, the job's .aux; a picture and a face's file not",
+         lambda: all((p, "a file") in by for p in ("src/book/upquote.sty",
+                                                    "src/book/.latexmkrc",
+                                                    "src/book/hyperref.cfg",
+                                                    "src/book/input.aux"))
+         and not any(f.path in ("src/book/pic.png", "src/book/font.otf") for f in found)
+         or fail(found)),
+        ("each setting naming the book's own LaTeX refused, and the files they name: the "
+         "metadata file, a partial beside the template, a macros file of any name",
+         lambda: {f.text for f in found if f.what == "a setting"} == {
+             "targets.pdf.pdf.metadata: meta.yaml", "targets.pdf.pdf.template: tpl/book.latex",
+             "defaults.latex.macros: notes/macros.txt"}
+         and all((p, "a file") in by for p in ("meta.yaml", "tpl/partial.latex",
+                                                "notes/macros.txt")) or fail(found)),
+        ("a setting OURS has, or for THEIRS' BASE has, not refused",
+         lambda: known == [] and from_base == [] or fail((known, from_base))),
+        ("an AsciiDoc page refused, a Markdown page's formula and a pass-through page's "
+         "refused, THEIRS' page the layout list takes not, and a merged page only for what "
+         "OURS' doesn't hold",
+         lambda: ("src/book/x.adoc", "a page") in by
+         and by[("src/book/a.md", "a formula")].text == "\\directlua{x}"
+         and ("src/book/_pt/d.html", "a formula") in by
+         and not any(f.path == "src/book/b.md" for f in found)
+         and [f.text.strip() for f in found if f.path == "src/book/c.md"] == ["\\input{y}"]
+         or fail(found)),
+        ("nothing at yes", lambda: at_yes == [] or fail(at_yes)),
     ]
 
 
@@ -26501,6 +26569,8 @@ GROUPS = [
     ("lib/latextrust.py, what each --trust-latex level refuses of a page", check_trust_levels),
     ("lib/latexbuild.py, where LaTeX runs and looks below --trust-latex yes",
      check_trust_search_paths),
+    ("lib/latextrust.py, what a project's files bring, for the import, a merge, and an "
+     "unpacked project's report", check_trust_files),
     ("bin/build-pdf.py below --trust-latex yes: a LaTeX book, and a picture's link and "
      "another's copy", check_trust_build_pdf),
     ("lib/rawfigure.py, a picture written as raw LaTeX", check_raw_figures),

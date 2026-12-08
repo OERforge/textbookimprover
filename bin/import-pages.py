@@ -45,12 +45,16 @@ SVG, a PDF, a file served as a page, as a build checks a target's files),
 holding what can run in a reader's browser, which is otherwise imported
 and named. A picture written as raw LaTeX in a form a run reads as a
 picture (lib/rawfigure.py) is written into the page as a Markdown one,
-and its file copied, each reported. A page holding other raw LaTeX,
-which a PDF's build runs and which
-could read your own files there, is refused unless --keep-raw-latex
-keeps it, each block reported; raw LaTeX or a formula that reads a file
-or builds a command is refused either way, as far as the import can
-tell, which for kept raw LaTeX can't be all the way.
+and its file copied, each reported. A page's other raw LaTeX, which a
+PDF's build runs and which could read your own files there, and its
+formulas are held to --trust-latex LEVEL (lib/latextrust.py, the check a
+merge and a build make too): onlysafe, the default, takes formulas held
+to what math uses and raw LaTeX made of the layout list's commands in
+their forms (lib/latex-layout-commands.txt), each block kept reported;
+onlymath (or no) the formulas alone; yes any raw LaTeX, refusing only
+what reads a file or builds a command by a name the import knows, which
+can't be all the way. A page holding what the level refuses isn't
+imported, each named.
 
 A book under a NoDerivatives license, or pages its licenses: entries put
 under one, come in only where it's the holder's own work: where its
@@ -92,6 +96,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 
 import importpages  # noqa: E402
+import latextrust  # noqa: E402
 import limits  # noqa: E402
 import lineage  # noqa: E402
 import projectpaths  # noqa: E402
@@ -182,11 +187,13 @@ def main():
     parser.add_argument("--no-active-content", action="store_true",
                         help="refuse a page, or a file copied with the pages, holding what "
                              "can run in a reader's browser")
-    parser.add_argument("--keep-raw-latex", action="store_true",
-                        help="import a page holding raw LaTeX, which is otherwise refused, "
-                             "each block reported; one that reads a file or runs Lua by a "
-                             "name the import knows is still refused, but no check can "
-                             "rule out what kept LaTeX does")
+    latextrust.add_option(
+        parser, default="onlysafe",
+        help="how far a page's LaTeX is taken: onlysafe (the default), formulas held to what "
+             "math uses and raw LaTeX the layout list takes (lib/latex-layout-commands.txt); "
+             "onlymath, or no, the formulas alone; yes, any raw LaTeX, but what reads a file "
+             "or builds a command by a name the import knows, which no check can rule out "
+             "all of; a page holding what the level refuses isn't imported")
     parser.add_argument("--relicense", metavar="LICENSE",
                         help="the license the imported pages take in this book, its SPDX "
                              "identifier (CC-BY-4.0); with --holder or --permission")
@@ -320,7 +327,7 @@ def main():
             made = importpages.plan(source, top, args.from_part, args.part, chosen,
                                     args.prefix, no_active=args.no_active_content,
                                     relicense=relicense, permission=statement,
-                                    keep_latex=args.keep_raw_latex)
+                                    trust=args.trust_latex)
         except importpages.Stop as error:
             said = str(error)
             print(said + ("" if said.endswith((".", ")")) else ".") + " Nothing was imported.",

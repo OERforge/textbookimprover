@@ -97,9 +97,9 @@ The sidecars' rows for the imported pages are appended to the part's sidecars wh
 
   Refuse a page, or a file copied with the pages, holding what can run in a reader's browser.
 
-- **--keep-raw-latex**
+- **--trust-latex** _LEVEL_
 
-  Import a page holding raw LaTeX, which is otherwise refused, each block reported; one that reads a file or runs Lua by a name the import knows is still refused, but no check can rule out what kept LaTeX does.
+  How far a page's LaTeX is taken: onlysafe (the default), formulas held to what math uses and raw LaTeX the layout list takes (lib/latex-layout-commands.txt); onlymath, or no, the formulas alone; yes, any raw LaTeX, but what reads a file or builds a command by a name the import knows, which no check can rule out all of; a page holding what the level refuses isn't imported.
 
 - **--relicense** _LICENSE_
 

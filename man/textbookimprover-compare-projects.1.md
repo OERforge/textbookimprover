@@ -55,6 +55,10 @@ textbookimprover-compare-projects - report what differs between two versions of 
 
   With --merge: the new folder to write the merged project into, which mustn't hold anything.
 
+- **--trust-latex** _LEVEL_
+
+  With --merge: how far what THEIRS brings is trusted, as import-pages.py's option: onlysafe (the default) takes formulas held to what math uses and raw LaTeX the layout list takes, onlymath (or no) formulas alone, yes everything; below yes, a file LaTeX reads by its name and a setting naming the book's own LaTeX are refused, and what's refused stops the merge, nothing written.
+
 - **--max-memory** _SIZE_
 
   The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.

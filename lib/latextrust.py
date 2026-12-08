@@ -553,9 +553,10 @@ HELP = ("how far LaTeX the book supplies is trusted: no, TeX never runs (a PDF, 
 NO_SHELL_ESCAPE = "-no-shell-escape"
 
 
-def add_option(parser):
-    """--trust-latex, as convert.py and build-pdf.py take it."""
-    parser.add_argument(OPTION, choices=LEVELS, default="yes", metavar="LEVEL", help=HELP)
+def add_option(parser, default="yes", help=HELP):
+    """--trust-latex, as convert.py and build-pdf.py take it (default yes),
+    and the import and the merge (onlysafe, with help of their own)."""
+    parser.add_argument(OPTION, choices=LEVELS, default=default, metavar="LEVEL", help=help)
 
 
 def engine_options(level):
@@ -631,4 +632,257 @@ def refusal_lines(refusals, where, most=5):
         lines.append(f"  {where}: {refusal.what}, {text}: {refusal.why}")
     if len(refusals) > most:
         lines.append(f"  {where}: and {len(refusals) - most} more")
+    return lines
+
+
+# -- what a project's files bring ---------------------------------------------
+
+# The extensions of what LaTeX, LuaTeX's Lua, BibTeX, and makeindex look
+# for by name, where a book's file of that name is read: kpathsea's
+# formats whose paths begin with the folder LaTeX runs in, a part's top
+# at a build at yes (a package, a class, a configuration file, a
+# driver's .def, a font's .fd and metrics, a Lua module), the files LaTeX
+# writes for its job and reads back (.aux, .toc), a LaTeX book's
+# sources, and a Pandoc LaTeX template or partial (.latex). A font's own
+# file (.otf, .ttf) isn't among them: it's no code, and a book names its
+# faces in pdf.metadata, held below.
+TEX_NAMED = frozenset((
+    ".tex", ".ltx", ".sty", ".cls", ".clo", ".cfg", ".def", ".fd", ".ldf", ".dtx", ".ins",
+    ".aux", ".toc", ".lof", ".lot", ".loa", ".out", ".nav", ".snm", ".vrb", ".bbl", ".idx",
+    ".ind", ".ist", ".bst", ".bbx", ".cbx", ".lbx", ".dbx", ".lua", ".luc", ".texlua", ".so",
+    ".dll", ".dylib", ".tfm", ".vf", ".enc", ".map", ".pfb", ".pfa", ".afm", ".fmt", ".fea",
+    ".cmap", ".mkii", ".mkiv", ".mkxl", ".latex"))
+# latexmk's own settings, Perl it runs where a run is given --latexmkrc.
+LATEXMKRC = ("latexmkrc", ".latexmkrc")
+# Settings naming a file of LaTeX or Pandoc's variables of the book's
+# own, which a build reads at yes: the PDF's metadata file, its template
+# and the partials beside it, and a LaTeX book's macros.
+LATEX_SETTINGS = ("pdf.metadata", "pdf.template", "latex.macros")
+# The pages a check reads, as the import reads them (importpages.READERS);
+# an AsciiDoc page's formulas are read by asciidoctor, which a check
+# doesn't run.
+PAGE_READ = tuple(importpages.READERS)
+PAGE_UNREAD = (".adoc", ".asciidoc")
+
+Finding = collections.namedtuple("Finding", "path what text why")
+
+
+def named_problem(path):
+    """Why a file at path (from the project's top) is one LaTeX or latexmk
+    reads by its name, or None."""
+    name = path.rsplit("/", 1)[-1].lower()
+    if name in LATEXMKRC:
+        return "it's latexmk's settings, Perl a LaTeX book's build runs with --latexmkrc"
+    ext = os.path.splitext(name)[1]
+    if ext in TEX_NAMED:
+        return (f"a file named {ext} is one LaTeX or LuaTeX reads by its name, in place of "
+                "TeX's own at a part's top, or as a LaTeX book's source")
+    return None
+
+
+def page_kind(path, passthrough="_pt"):
+    """"read" where path is a part's page the check reads (Markdown, HTML,
+    or Word, at the part's top or in its pass-through folder), "unread"
+    for an AsciiDoc page there, or None."""
+    parts = path.split("/")
+    if len(parts) < 3 or parts[0] != "src":
+        return None
+    rest = parts[2:]
+    if len(rest) == 2 and passthrough and rest[0] == passthrough:
+        rest = rest[1:]
+    if len(rest) != 1:
+        return None
+    name = rest[0].lower()
+    if name.startswith(".") or name in importpages.REPOSITORY_FILES:
+        return None
+    ext = os.path.splitext(name)[1]
+    return "read" if ext in PAGE_READ else "unread" if ext in PAGE_UNREAD else None
+
+
+def latex_settings(data):
+    """{dotted name: value} of a settings file's settings that name LaTeX
+    of the book's own (LATEX_SETTINGS), wherever in it they're set (a
+    target's, the defaults'), given a value; data as YAML reads it."""
+    import compareprojects
+    out = collections.OrderedDict()
+    if not isinstance(data, dict):
+        return out
+    for key, value in compareprojects._settings_keys(data).items():
+        if any(key == s or key.endswith("." + s) for s in LATEX_SETTINGS) \
+                and str(value if value is not None else "").strip():
+            out[key] = str(value).strip()
+    return out
+
+
+def settings_data(data):
+    """A settings file's bytes read as YAML (oerconfig.safe_load), or None
+    where they can't be."""
+    import oerconfig
+    try:
+        return oerconfig.safe_load(data.decode("utf-8-sig"))
+    except Exception:
+        return None
+
+
+def page_document(data, path):
+    """The page's bytes read by Pandoc as the import reads them
+    (importpages.read_json: in a folder of its own, sandboxed), as JSON.
+    Raises importpages.Stop."""
+    import projectpaths as paths
+    import shutil
+    ext = os.path.splitext(path)[1].lower()
+    work = paths.mkdtemp(prefix="trust-page-")
+    try:
+        full = os.path.join(work, "page" + ext)
+        with open(full, "wb") as fh:
+            fh.write(data)
+        return importpages.read_json(full, ext)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _setting_names(value, path):
+    """Whether path (from the project's top) is the file a setting's value
+    names, from the project's top or a part's folder."""
+    named = os.path.normpath(value.replace("\\", "/")).replace(os.sep, "/").lstrip("./")
+    if not named or os.path.isabs(value):
+        return False
+    return path == named or path.endswith("/" + named)
+
+
+def files_refused(level, whole, added, read, settings, ours=None, base=None,
+                  theirs=None, passthrough="_pt"):
+    """[Finding] for what level refuses of the files a project brings in:
+    an unpacked project's every file, or what a merge takes from THEIRS.
+    One rule for the import, the merge, and an unpacked project's report,
+    each page through refused(). Below yes:
+
+    - a file LaTeX or latexmk reads by its name (named_problem);
+    - a page, read by Pandoc as the import reads it, through refused(); an
+      AsciiDoc page, whose formulas the check can't read;
+    - a setting naming LaTeX of the book's own (LATEX_SETTINGS) whose value
+      is new: not OURS', nor, for one of THEIRS', BASE's;
+    - and a file brought that such a setting names, OURS' own settings
+      among them, or that's beside a pdf.template it names, the partials.
+
+    whole: [(path, side)], each file checked whole as side holds it ("new"
+    for an unpacked project's; "theirs" for a file THEIRS changed). added:
+    [path], merged files checked for what refused() says of them that it
+    doesn't of OURS' copy (each refusal by its kind and text, counted),
+    since OURS' own pages are the person's. read(path, side) gives a
+    file's bytes as side ("new", "theirs", "ours") holds it, or None.
+    settings: {path: data as YAML} of the settings as they'd be after (the
+    merged ones, an unpacked project's); ours, base, and theirs the same of
+    those sides, for a merge. At yes nothing is refused."""
+    if level == "yes":
+        return []
+    found = []
+    known = collections.Counter()
+    for data in (ours or {}).values():
+        known.update(latex_settings(data).items())
+    from_base = collections.Counter()
+    for data in (base or {}).values():
+        from_base.update(latex_settings(data).items())
+    named = []
+    for spath, data in sorted(settings.items()):
+        for key, value in latex_settings(data).items():
+            named.append((key, value))
+    checked = [(spath, data, False) for spath, data in sorted(settings.items())] + [
+        (spath, data, True) for spath, data in sorted((theirs or {}).items())]
+    said = set()
+    for spath, data, theirs_own in checked:
+        for key, value in latex_settings(data).items():
+            if (ours is not None and known[(key, value)]) \
+                    or (theirs_own and from_base[(key, value)]) or (spath, key, value) in said:
+                continue
+            said.add((spath, key, value))
+            found.append(Finding(spath, "a setting", f"{key}: {value}",
+                                 "it names LaTeX or Pandoc's variables of the book's own, "
+                                 f"which --trust-latex {level} doesn't take from it"))
+    sides = collections.OrderedDict()
+    for path, side in whole:
+        sides.setdefault(path, []).append(side)
+    for path in added:
+        sides.setdefault(path, []).append(None)
+    for path in sorted(sides):
+        why = named_problem(path)
+        if why:
+            found.append(Finding(path, "a file", path, why))
+            continue
+        hit = None
+        for key, value in named:
+            folder = value.rsplit("/", 1)[0] if "/" in value else ""
+            here = path.rsplit("/", 1)[0] if "/" in path else ""
+            if _setting_names(value, path) or (key.endswith("pdf.template") and folder and (
+                    here == folder or here.endswith("/" + folder))):
+                hit = key
+                break
+        if hit:
+            found.append(Finding(path, "a file", path,
+                                 f"{hit} names it, or the template beside it: LaTeX or "
+                                 "Pandoc's variables of the book's own, which "
+                                 f"--trust-latex {level} doesn't take"))
+            continue
+        kind = page_kind(path, passthrough)
+        if kind == "unread":
+            found.append(Finding(path, "a page", path,
+                                 "an AsciiDoc page's formulas reach LaTeX, and the check "
+                                 "reads Markdown, HTML, and Word pages"))
+        elif kind == "read":
+            found.extend(_page_findings(path, level, read, sides[path]))
+    return found
+
+
+def _page_findings(path, level, read, sides):
+    """A page's findings: each side in sides checked whole, and None, the
+    merged page, for what it holds that OURS' doesn't."""
+    def document(side):
+        data = read(path, side)
+        return None if data is None else page_document(data, path)
+    out, seen = [], collections.Counter()
+    for side in sides:
+        try:
+            new = document(side or "new")
+        except importpages.Stop as error:
+            out.append(Refusal("a page", path, f"it can't be read: {error}"))
+            continue
+        if new is None:
+            continue
+        found = refused(new, level)
+        if side is None and found:
+            try:
+                old = document("ours")
+            except importpages.Stop:
+                old = None
+            if old is not None:
+                had = collections.Counter((r.what, r.text) for r in refused(old, level))
+                kept = []
+                for refusal in found:
+                    if had[(refusal.what, refusal.text)]:
+                        had[(refusal.what, refusal.text)] -= 1
+                    else:
+                        kept.append(refusal)
+                found = kept
+        # Said once, where THEIRS' page and the merged one hold the same.
+        now = collections.Counter()
+        for refusal in found:
+            now[(refusal.what, refusal.text)] += 1
+            if now[(refusal.what, refusal.text)] > seen[(refusal.what, refusal.text)]:
+                out.append(refusal)
+        seen |= now
+    return [Finding(path, r.what, r.text, r.why) for r in out]
+
+
+def finding_lines(findings, most=20):
+    """Lines that say each finding, the first `most` of them."""
+    lines = []
+    for f in findings[:most]:
+        text = " ".join(str(f.text).split())
+        if len(text) > 60:
+            text = text[:57] + "..."
+        shown = projectpaths.shown(f.path)
+        lines.append(f"  {shown}: {f.what}" + (f", {projectpaths.shown(text)}" if text != f.path
+                                                 else "") + f": {f.why}")
+    if len(findings) > most:
+        lines.append(f"  and {len(findings) - most} more")
     return lines
