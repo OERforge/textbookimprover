@@ -73,6 +73,12 @@ ALTERNATE = "mc:AlternateContent"
 # drawing in loose pieces more than a page to read, and its order is the
 # author's to set.
 DRAFT_LIMIT = 200
+# How many shapes to read the check compares at most, each with every other:
+# a slide of 4,000 took a slides run 19 seconds and 382 MB, the square of
+# their number, which a stranger's slide can make as large as its zip
+# allows. Past it the order isn't compared or drafted, and the check says
+# it's the author's to check (pptxcheck.order_unchecked).
+CHECK_LIMIT = 500
 # How far past its box a shape counts as drawn, at least, in EMU: four
 # points, for an outline, an arrowhead, and the smoothing of edges, which
 # reach past the box; a wider outline counts at its own width. Measured: at
@@ -370,13 +376,22 @@ def violations(kids, arrangement):
     new order."""
     place = {child: n for n, child in enumerate(arrangement)}
     movable = [i for i, kid in enumerate(kids) if kid.movable]
-    out = []
-    for x in range(len(movable)):
-        for y in range(x + 1, len(movable)):
-            a, b = movable[x], movable[y]
+    # Only a pair with a shape that moves can change its order, so each
+    # moved shape is paired with the others, not every shape with every
+    # other: a row naming two shapes on a slide of 4,000 had asked of 8
+    # million pairs.
+    moved = [i for i in movable if place[i] != i]
+    shifted = set(moved)
+    pairs = []
+    for m in moved:
+        for other in movable:
+            if other == m or (other in shifted and other < m):
+                continue
+            a, b = (m, other) if m < other else (other, m)
             if place[a] > place[b] and overlap(kids[a], kids[b]):
-                out.append((kids[a], kids[b]))
-    return out
+                pairs.append((a, b))
+    pairs.sort()
+    return [(kids[a], kids[b]) for a, b in pairs]
 
 
 def arrange(kids, ids):

@@ -163,14 +163,23 @@ def read_shapes(slide, width=0, height=0, decorative=()):
             and (s.text.strip() or needs_alt(s) or s.is_title)]
 
 
+def order_unchecked(slide, width=0, height=0, decorative=()):
+    """How many shapes a screen reader reads on a slide, where they're more
+    than pptxorder.CHECK_LIMIT, so many that reading_order() doesn't compare
+    them; else 0."""
+    count = len(read_shapes(slide, width, height, decorative))
+    return count if count > pptxorder.CHECK_LIMIT else 0
+
+
 def reading_order(slide, width=0, height=0, decorative=()):
     """(read, visual): the shapes a screen reader reads, in the tree's
     order and in the order they're laid out (pptxorder.visual()), when the
     title isn't first or the tree has a shape before one laid out before
-    it (pptxorder.before()); else None. decorative as read_shapes()
-    takes it."""
+    it (pptxorder.before()); else None, and None too for a slide of more
+    shapes to read than pptxorder.CHECK_LIMIT, which order_unchecked()
+    names. decorative as read_shapes() takes it."""
     shapes = read_shapes(slide, width, height, decorative)
-    if len(shapes) < 2:
+    if not 2 <= len(shapes) <= pptxorder.CHECK_LIMIT:
         return None
     before = pptxorder.before
     # The title is meant to be read first wherever it sits, so a pair
@@ -513,6 +522,11 @@ def check(deck, name=None, kind="source-pptx", alt_max_chars=ALT_MAX_CHARS,
         decided = orders.get(slide.slide_id)
         if order and decided and [s.id for s in slide.shapes if s.id in set(decided)] == decided:
             order = None
+        many = not decided and order_unchecked(slide, deck.width, deck.height)
+        if many:
+            add(where(slide), "pptx-reading-order-unchecked",
+                "%d shapes to read, more than the check compares (%d)"
+                % (many, pptxorder.CHECK_LIMIT))
         if order:
             read, visual = order
             add(where(slide), "pptx-reading-order",

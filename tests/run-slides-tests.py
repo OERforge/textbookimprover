@@ -1871,6 +1871,60 @@ def case_draft(work):
         1 in drafted(shared, {rem.image_key(image): None}), ""
 
 
+def case_order_limit(work):
+    """A slide of more shapes to read than pptxorder.CHECK_LIMIT isn't
+    compared with its layout, each pair of shapes with each other, which a
+    stranger's slide of thousands made cost their square in time and
+    memory; the check notes it instead, and no order is drafted. And a
+    decided order is held to what it moves, its pairs with the shapes that
+    move alone checked for what's drawn over what."""
+    top = (457200, 100000, 8000000, 700000)
+
+    def column(count, first=10):
+        # Bottom up, so every pair is read in the opposite order from the
+        # layout's.
+        return [textbox(first + n, "TextBox %d" % n, ["Word %d" % n],
+                        (100000 + (n % 40) * 220000, 6500000 - (n // 40) * 25000, 200000, 20000))
+                for n in range(count)] + [title(2, "Many", box=top)]
+    limit = pptxorder.CHECK_LIMIT
+    path = deck(os.path.join(work, "limit.pptx"),
+                [{"shapes": column(limit)}, {"shapes": column(limit - 1)}])
+    d = pptxparse.read(path)
+    found = [(f.check, f.where, f.detail) for f in pptxcheck.check(d)
+             if f.check.startswith("pptx-reading-order")]
+    yield "past the limit a slide is noted, not compared, and no order is drafted for it; at " \
+        "the limit it's compared, as before", found == [
+            ("pptx-reading-order-unchecked", "slide 1",
+             "%d shapes to read, more than the check compares (%d)" % (limit + 1, limit)),
+            ("pptx-reading-order", "slide 2", found[-1][2] if found else None)] \
+        and sorted(drafted(path)) == [2], (found[:2], sorted(drafted(path)))
+    big = deck(os.path.join(work, "big.pptx"), [{"shapes": column(8000)}])
+    started = time.process_time()
+    d = pptxparse.read(big)
+    checks = sorted({f.check for f in pptxcheck.check(d) if f.where == "slide 1"})
+    rows = drafted(big)
+    took = time.process_time() - started
+    yield "a slide of 8,000 shapes to read read, checked, and drafted for in time (comparing " \
+        "every pair had taken 45 seconds)", \
+        "pptx-reading-order-unchecked" in checks and "pptx-reading-order" not in checks \
+        and rows == {} and took < 40, (checks, rows, round(took, 2))
+    # A decided order naming two shapes of the 8,000, the last of a row and
+    # the first of the next, which don't overlap: the pairs checked for
+    # what's drawn over what are those with the two in them (8 million
+    # pairs, 2.2 seconds, had been checked).
+    kids = pptxorder.tree(read_part(big, "ppt/slides/slide1.xml"), d.slides[0])
+    started = time.process_time()
+    arrangement, why = pptxorder.arrange(kids, ["50", "49"])
+    took = time.process_time() - started
+    problems = []
+    counts = rem.remediate(big, os.path.join(work, "out", "big.pptx"),
+                           orders={rem.slide_key("big", d.slides[0]): ["50", "49"]},
+                           problems=problems, deck="big")
+    yield "and a decided order for two of them checked in time, and written", \
+        arrangement is not None and why is None and took < 0.5 and counts["orders"] == 1 \
+        and not problems, (why, round(took, 2), counts["orders"], problems)
+
+
 def styled_title(shape_id, paragraphs):
     """A title placeholder whose paragraphs are given as XML."""
     return ("<p:sp>%s<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>%s</p:txBody></p:sp>"
@@ -6899,6 +6953,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("what PowerPoint made of Pandoc's decks", case_powerpoint),
          ("the reading order", case_order),
          ("an order where shapes paint only their text", case_order_text), ("drafting an order", case_draft),
+         ("a reading order past what the check compares", case_order_limit),
          ("titles another slide has", case_retitle),
          ("a heading made a slide's title", case_set_title),
          ("a heading styled by the theme made a slide's title", case_styled_title),
