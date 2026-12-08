@@ -191,9 +191,38 @@ def _timestamp(loader, node):
         return loader.construct_scalar(node)
 
 
+# How deep a settings file's mappings and lists may nest. PyYAML reads each
+# level by calling itself, so a file nested a few hundred deep, "[[[...]]]"
+# in a kilobyte, stopped the run that read it with a traceback. The
+# schemas' settings files nest six levels deep at most, and a book's
+# contents take two levels for each of theirs, so some thirty levels of
+# contents read.
+MAX_NESTING = 64
+
+
+class TooDeep(yaml.composer.ComposerError):
+    """A file nested deeper than MAX_NESTING (SafeLoader): YAML that
+    can't be read, so a reader that says nothing more of it says it as
+    it says any other."""
+
+
 class SafeLoader(yaml.SafeLoader):
     """PyYAML's safe loader, a timestamp that isn't a real moment read as
-    its text (_timestamp)."""
+    its text (_timestamp), and a file nested deeper than MAX_NESTING
+    refused as YAML that can't be read."""
+
+    _nesting = 0
+
+    def compose_node(self, parent, index):
+        if self._nesting >= MAX_NESTING:
+            raise TooDeep(
+                None, None, "its mappings and lists nest more than %d deep" % MAX_NESTING,
+                self.peek_event().start_mark)
+        self._nesting += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._nesting -= 1
 
 
 SafeLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp)

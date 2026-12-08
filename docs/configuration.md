@@ -254,6 +254,8 @@ Both bite in this configuration specifically, and both are now caught rather tha
 
 A setting with `on` or `off` among its values (`menu`, `title_page`, `merge`, and the rest) is the exception: there the word meant is plain, so `menu: on` is `"on"` and `merge: off` is `"off"`. Any other setting of fixed values refuses a boolean, as `language` does.
 
+A settings file whose mappings and lists nest more than 64 levels deep is refused as YAML that can't be read. The settings themselves nest a few levels deep, and `contents` takes two for each of its own levels, so some thirty levels of contents read; an unpacker writes 16 at most.
+
 **`version: 1.10` is the number 1.1.** The trailing zero is gone before any program sees it. Quote it.
 
 ### Contents

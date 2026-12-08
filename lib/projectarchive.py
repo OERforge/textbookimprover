@@ -523,6 +523,8 @@ def read_yaml(path, what):
         raise Problem("it isn't UTF-8")
     except Problem as error:
         raise Problem(str(error).replace("a manifest", what))
+    except oerconfig.TooDeep:
+        raise Problem(f"it's nested deeper than {what} is")
     except yaml.YAMLError as error:
         raise Problem(f"it isn't YAML ({shown(str(error).splitlines()[0])})")
     except RecursionError:

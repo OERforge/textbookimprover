@@ -283,6 +283,20 @@ def timed(work, seconds):
     return result
 
 
+def refused(work, error, seconds):
+    """Whether work() raises error, in under seconds of the processor's
+    (said where it took longer): timed() for work that's to fail."""
+    started = processor_time()
+    try:
+        work()
+        return False
+    except error:
+        took = processor_time() - started
+    if took >= seconds:
+        print(f"  took {took:.1f} s")
+    return took < seconds
+
+
 def check_srcset_candidates():
     """A srcset's candidates as unpack-site.py reads them: an address ends
     at ASCII's white space, as HTML reads a srcset, so a data: address's
@@ -14937,6 +14951,35 @@ def check_formula_rows_in_time():
          numbered),
     ]
 
+
+def check_settings_nesting_bounded():
+    """A settings file nested past oerconfig.MAX_NESTING refused as YAML
+    that can't be read, in time, and one at it read: PyYAML composes each
+    level by calling itself, and stopped at some 500 with a traceback."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import oerconfig
+    import yaml
+
+    def settings():
+        nesting = oerconfig.MAX_NESTING
+        read = oerconfig.safe_load("[" * nesting + "]" * nesting)
+        for _ in range(nesting - 1):
+            read = read[0]
+        try:
+            oerconfig.safe_load("[" * (nesting + 1) + "]" * (nesting + 1))
+            return False
+        except yaml.YAMLError as why:
+            said = str(why)
+        return read == [] and "nest more than %d deep" % nesting in said \
+            and refused(lambda: oerconfig.safe_load("[" * 100000 + "]" * 100000),
+                        yaml.YAMLError, 2)
+
+    return [
+        ("a settings file nested past %d refused as YAML, in time" % oerconfig.MAX_NESTING,
+         settings),
+    ]
+
+
 def check_filters_in_time():
     """No filter trims a stranger's text with a pattern that tries the rest
     at each character it takes ('^%s*(.-)%s*$', gsub('%s+$', ''), and their
@@ -24892,6 +24935,8 @@ GROUPS = [
     ("a MathJax page's labels, \\ce, \\text, and numbered formulas read in time",
      check_mathjax_tex_in_time),
     ("a display formula's rows read and numbered in time", check_formula_rows_in_time),
+    ("a settings file nested past what the settings need refused in time",
+     check_settings_nesting_bounded),
     ("a stranger's text trimmed and a width read by the filters in time",
      check_filters_in_time),
     ("a stranger's LaTeX read in time by two patterns that matched in many ways",
