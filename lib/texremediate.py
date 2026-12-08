@@ -77,7 +77,8 @@ import projectpaths
 P = projectpaths.of
 
 GENERATED_FROM = (".fig", ".xfig")
-INCLUDEGRAPHICS = re.compile(r"\\includegraphics\s*(\[[^]]*\])?\s*\{([^}]*)\}")
+INCLUDEGRAPHICS = re.compile(r"\\includegraphics\s*(\[" + latexsource.OPTION + r"\])?\s*\{("
+                             + latexsource.GROUP + r")\}")
 BEGIN_DRAWING = re.compile(r"\\begin\s*\{(picture|tikzpicture|pspicture)\}")
 
 
@@ -253,9 +254,9 @@ def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
                 accounted.add(key)
                 first = False
                 continue
-            options = re.match(r"\s*\[[^]]*\]", text[m.end():])
+            options = latexsource.OPTIONS_AT.match(text, m.end())
             had = options.group(0).strip() if options else None
-            stop = m.end() + (options.end() if options else 0)
+            stop = options.end() if options else m.end()
             key_here = _key(alt) if first else "artifact"
             edits.append((m.end(), stop, with_key(had, key_here), False))
             if first:
@@ -1059,9 +1060,9 @@ BABEL_BLOCK = re.compile(re.escape(BABEL_BEGIN) + r".*?" + re.escape(BABEL_END),
 # otherlanguage, otherlanguage*, and selectlanguage as environments, each
 # with its language's name, after an option where it has one ([date]).
 BABEL_COMMAND = re.compile(
-    r"\\(?:foreignlanguage\*?|selectlanguage)(?![A-Za-z@])\s*(?:\[[^]]*\]\s*)?"
-    r"\{\s*([^{}\\%\s#]+)\s*\}"
-    r"|\\begin\s*\{(?:otherlanguage\*?|selectlanguage)\}\s*(?:\[[^]]*\]\s*)?"
+    r"\\(?:foreignlanguage\*?|selectlanguage)(?![A-Za-z@])\s*(?:\["
+    + latexsource.OPTION + r"\]\s*)?\{\s*([^{}\\%\s#]+)\s*\}"
+    r"|\\begin\s*\{(?:otherlanguage\*?|selectlanguage)\}\s*(?:\[" + latexsource.OPTION + r"\]\s*)?"
     r"\{\s*([^{}\\%\s#]+)\s*\}")
 # babeltags' names, each for a language (\babeltags{fr = french}), which
 # give it a command for its \foreignlanguage (\textfr) and one for its
@@ -1326,7 +1327,8 @@ def remediate(base, out_dir, master, files, alts, tagging=False, language=None,
 
 DOCUMENTCLASS = re.compile(r"\\documentclass\b")
 DOCUMENT_METADATA = re.compile(r"\\DocumentMetadata\b")
-OPTIONED = re.compile(r"(\\(?:documentclass|usepackage|RequirePackage)\s*)\[([^]]*)\]")
+OPTIONED = re.compile(r"(\\(?:documentclass|usepackage|RequirePackage)\s*)\[(" + latexsource.OPTION
+                      + r")\]")
 PDFTEX_SETTING = re.compile(
     r"\\pdf(?:compresslevel|objcompresslevel|minorversion|output)\s*=?\s*\d+[ \t]*\n?")
 # pdfTeX's own commands, which LuaTeX doesn't have, and \pdfoutput, by whose
@@ -1369,10 +1371,10 @@ LUATEX85 = ("% Written for LaTeX's tagging, built with LuaLaTeX: pdfTeX's comman
 BABEL_MAIN = ("%% Written for LaTeX's tagging: babel's main language the book's own,\n"
               "%% which babel would otherwise take from \\DocumentMetadata's lang.\n"
               "\\PassOptionsToPackage{main=%s}{babel}\n")
-PROVIDE_MAIN = re.compile(r"\\babelprovide\s*\[[^]]*\bmain\b")
+PROVIDE_MAIN = re.compile(r"\\babelprovide\s*\[" + latexsource.OPTION_PIECE + r"*?\bmain\b")
 PASSED_OPTIONS = re.compile(r"\\PassOptionsToPackage\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
 CLASS_OPTIONS = re.compile(r"\\documentclass(?:\s|" + latexsource.COMMENT_TO_END
-                           + r")*\[([^]]*)\]")
+                           + r")*\[(" + latexsource.OPTION + r")\]")
 # A face with a STAT table that isn't a variable font embedded from its own
 # file by LuaLaTeX, not as luaotfload embeds a variable face, which Acrobat
 # said it couldn't extract (latexbuild.STATIC_FONTS): just after
@@ -1388,7 +1390,7 @@ STATIC_FONTS = ("% Written for LuaLaTeX, which builds this copy: a face with a S
                 "% face is embedded as before, and pdfLaTeX builds as before.\n"
                 + latexbuild.STATIC_FONTS)
 NEWTHEOREM = re.compile(r"\\newtheorem\s*\{(\w+)\}")
-STARRED_THEOREM = re.compile(r"\\newtheorem\*\s*\{(\w+)\*\}\s*\{[^}]*\}")
+STARRED_THEOREM = re.compile(r"\\newtheorem\*\s*\{(\w+)\*\}\s*\{" + latexsource.GROUP + r"\}")
 CENTERLINE = re.compile(r"\\centerline(?![A-Za-z@])")
 # A display formula that opens a paragraph in a center, flushleft, or
 # flushright environment: right after its \begin (GIAM's), or after a blank
@@ -1422,8 +1424,10 @@ CENTERLINE_DEFINITION = (
 # unicode-math's. unicode-math's Latin Modern is TeX's own design; the
 # fallback gives a character the fonts lack a glyph (GIAM's \vdots in a
 # typewriter label), which PDF/UA-2 requires (.notdef, 8.4.5.9).
-PACKAGE = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^]]*\])?\s*\{([^}]*)\}")
-PACKAGE_OPTIONS = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[([^]]*)\])?\s*\{([^}]*)\}")
+PACKAGE = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{("
+                     + latexsource.GROUP + r")\}")
+PACKAGE_OPTIONS = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[(" + latexsource.OPTION
+                             + r")\])?\s*\{(" + latexsource.GROUP + r")\}")
 
 
 def package_options(pieces, name):
@@ -1433,7 +1437,7 @@ def package_options(pieces, name):
             for m in latexsource.code_matches(PACKAGE_OPTIONS, piece)
             if name in latexsource.package_names(m.group(2))
             for o in (m.group(1) or "").split(",") if o.strip()]
-PREAMBLE_INPUT = re.compile(r"\\input\s*\{\s*([^}]+?)\s*\}")
+PREAMBLE_INPUT = re.compile(r"\\input\s*\{" + latexsource.GROUP_TRIMMED + r"\}")
 MATH_SETUP_KEY = re.compile(r"math/setup")
 UNICODE_MATH = ("unicode-math", "lua-unicode-math")
 # Packages that set the book's fonts, or math symbols unicode-math clashes
@@ -1454,7 +1458,7 @@ MATH_SETUP_LINE = "  \\ifdefined\\tagpdfsetup\\tagpdfsetup{math/setup={mathml-SE
 # GIAM's 195 figures in floats were there. float/here tags each where the text has it; where
 # it's printed doesn't change.
 FLOAT = re.compile(r"\\begin\s*\{(?:figure|table)\*?\}")
-FLOAT_KEY = re.compile(r"\\tagpdfsetup\s*\{[^}]*float/")
+FLOAT_KEY = re.compile(r"\\tagpdfsetup\s*\{(?:[^{}]|\{[^{}]*\})*?float/")
 # The key came in latex-lab-float 0.81m (2025-12-04), after LaTeX 2025-11-01.
 # The run builds only with a LaTeX that has it (MINIMUM_LATEX); a copy its
 # author builds with an older one skips it.
@@ -1640,7 +1644,7 @@ HYPERREF_NOTE = (
     "% links drawn as the text around them (hidelinks).\n"
     "\\usepackage[hidelinks]{hyperref}\n")
 LIST_OPTIONS = re.compile(r"\\begin\s*\{(?:itemize|enumerate|description)\*?\}\s*\[|"
-                          r"\\setlist\*?\s*(?:\[[^]]*\])?\s*\{")
+                          r"\\setlist\*?\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{")
 # The settings the emulation lacks, as the run names them: laid out by its
 # defaults, numbering continued, or left out; and those LaTeX 2026-06-01's
 # lacked, which 2026-11-01's lays out itself (ENUMITEM_KEYS).
@@ -2208,8 +2212,10 @@ def gyre_families(texts):
                       % (GYRE[f], f, GYRE[f], f) for f in used)), used
 
 
-CLASS = re.compile(r"\\documentclass\s*(?:\[[^]]*\])?\s*\{([^}]*)\}")
-LOAD_CLASS = re.compile(r"\\LoadClass(?:WithOptions)?\s*(?:\[[^]]*\])?\s*\{([^}]*)\}")
+CLASS = re.compile(r"\\documentclass\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{("
+                   + latexsource.GROUP + r")\}")
+LOAD_CLASS = re.compile(r"\\LoadClass(?:WithOptions)?\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{("
+                        + latexsource.GROUP + r")\}")
 
 
 def preamble_packages(texts, master, base=None):
@@ -2438,7 +2444,7 @@ VERTICAL_BEFORE = re.compile(r"\\(?:vfill|vfil|vss|par|newpage|clearpage|cleardo
 # call, with its title in braces, not a definition of the command
 # (\renewcommand\chapter{...}) or a starred one; in those classes alone,
 # since memoir's and KOMA-Script's headings aren't tagged so.
-NUMBERED_HEADING = re.compile(r"\\(?:part|chapter)\s*(?:\[[^\]]*\]\s*)?\{")
+NUMBERED_HEADING = re.compile(r"\\(?:part|chapter)\s*(?:\[" + latexsource.OPTION + r"\]\s*)?\{")
 DEFINING = re.compile(r"\\(?:renewcommand|newcommand|providecommand|def|gdef|edef|xdef|let|"
                       r"DeclareRobustCommand|NewDocumentCommand|RenewDocumentCommand|"
                       r"DeclareDocumentCommand|ProvideDocumentCommand)\*?\s*$")

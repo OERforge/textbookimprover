@@ -132,6 +132,27 @@ LANGUAGE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 RENDERED = "rendered"
 
 
+# A command's argument as the patterns here read it, each in one pass from
+# where it opens: [^]]* and [^}]* read past every later opener to the
+# closer, so each of a stranger's thousands of \usepackage[ or \input{
+# never closed was read to the text's end, the square of their number
+# (8,000 \bibliographystyle{, 25 seconds). An optional argument holds no
+# bracket but inside braces, which pair two deep (OPTION); a braced one
+# holds braces one deep (GROUP, GROUP_FILLED where it isn't empty), as
+# LaTeX pairs them; GROUP_TRIMMED is one's text without the white space at
+# either end, as a group, one piece of it at a time (TRIMMED_PIECE), so
+# that a run of spaces is read once.
+OPTION_PIECE = r"(?:[^][{}]|\{(?:[^{}]|\{[^{}]*\})*\})"
+OPTION = OPTION_PIECE + r"*"
+GROUP = r"(?:[^{}]|\{[^{}]*\})*"
+GROUP_FILLED = r"(?:[^{}]|\{[^{}]*\})+"
+TRIMMED_PIECE = r"(?:[^{}\s]|\{[^{}]*\}|\s+(?=[^\s}]))"
+GROUP_TRIMMED = r"\s*(" + TRIMMED_PIECE + r"+)\s*"
+GROUP_TRIMMED_ANY = r"\s*(" + TRIMMED_PIECE + r"*)\s*"
+# An optional argument where a command's name ends, its text group 1.
+OPTIONS_AT = re.compile(r"\s*\[(" + OPTION + r")\]")
+
+
 # --------------------------------------------------------------------------
 # reading the text: what is code, and what is comment or verbatim
 # --------------------------------------------------------------------------
@@ -143,9 +164,9 @@ RENDERED = "rendered"
 # \Verb, as \verb (doverb), its options too, which the reader takes for the
 # character. Not a } or a #, which a definition's code may have after the
 # command's name (\newcommand{\code}{\lstinline}). Group 1: the character.
-INLINE_CODE = re.compile(r"\\(?:lstinline\s*(?:\[[^]]*\])?"
-                         r"|mintinline\s*(?:\[[^]]*\])?\s*\{[^{}]*\}"
-                         r"|Verb\*?\s*(?:\[[^]]*\])?)\s*([^\sA-Za-z0-9\\%}#])")
+INLINE_CODE = re.compile(r"\\(?:lstinline\s*(?:\[" + OPTION + r"\])?"
+                         r"|mintinline\s*(?:\[" + OPTION + r"\])?\s*\{[^{}]*\}"
+                         r"|Verb\*?\s*(?:\[" + OPTION + r"\])?)\s*([^\sA-Za-z0-9\\%}#])")
 
 
 def closing_on_line(text, start, close):
@@ -748,8 +769,8 @@ class CodeBraces:
 DOCUMENTCLASS = re.compile(r"\\documentclass\b")
 BEGIN_DOCUMENT = re.compile(r"\\begin\s*\{document\}")
 END_DOCUMENT = re.compile(r"\\end\s*\{document\}")
-INCLUDE = re.compile(r"\\include\s*\{\s*([^}]+?)\s*\}")
-INPUT = re.compile(r"\\(input|include|subfile)\s*\{\s*([^}]+?)\s*\}"
+INCLUDE = re.compile(r"\\include\s*\{" + GROUP_TRIMMED + r"\}")
+INPUT = re.compile(r"\\(input|include|subfile)\s*\{" + GROUP_TRIMMED + r"\}"
                    r"|\\input\s+([^\s{}%\\]+)")
 UNBRACED_INPUT = re.compile(r"\\input\s+([^\s{}%\\]+)")
 
@@ -821,12 +842,13 @@ def chosen_masters(base, main):
     return chosen, None
 
 
-INCLUDEPDF = re.compile(r"\\includepdf\s*(?:\[[^]]*\])?\s*\{\s*([^}]+?)\s*\}")
+INCLUDEPDF = re.compile(r"\\includepdf\s*(?:\[" + OPTION + r"\])?\s*\{" + GROUP_TRIMMED + r"\}")
 INCLUDEPDF_START = re.compile(r"\\includepdf(\s*)")
 # INCLUDEPDF's matches, its file's name taken from the whole argument
 # (includepdf_name): the pattern's lazy name, with a run of space on each
 # side, read the space after it again for each character the name grew.
-INCLUDEPDF_WHOLE = re.compile(r"\\includepdf\s*(?:\[[^]]*\])?\s*\{([^}]+)\}")
+INCLUDEPDF_WHOLE = re.compile(r"\\includepdf\s*(?:\[" + OPTION + r"\])?\s*\{(" + GROUP_FILLED
+                              + r")\}")
 
 
 def includepdf_name(argument):
@@ -950,7 +972,7 @@ def resolve(base, name, folder=""):
 # A file the book writes itself as LaTeX builds it, its name the group,
 # which the reader reads an \\input of from the environment, as LaTeX reads
 # it (readFileFromTexinputs, Readers/LaTeX.hs, 3.12.1 and 3.13).
-FILECONTENTS = re.compile(r"\\begin\s*\{\s*filecontents\*?\s*\}\s*(?:\[[^]]*\])?\s*"
+FILECONTENTS = re.compile(r"\\begin\s*\{\s*filecontents\*?\s*\}\s*(?:\[" + OPTION + r"\])?\s*"
                           r"\{\s*([^{}]+?)\s*\}")
 
 
@@ -1072,7 +1094,7 @@ def book_outline(body):
 # the options makes the language babel's main one as it's read, in place
 # of the one babel's options gave (\\main@language, read in babel.sty
 # 26.13); import= gives its locale's tag.
-BABEL_PROVIDE = re.compile(r"\\babelprovide\s*\[([^]]*)\]\s*\{\s*([^{}\s]+)\s*\}")
+BABEL_PROVIDE = re.compile(r"\\babelprovide\s*\[(" + OPTION + r")\]\s*\{\s*([^{}\s]+)\s*\}")
 LANGUAGE_TAG = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*")
 
 
@@ -1095,7 +1117,7 @@ def provided_main(preamble):
 # begindocument, its /before and /end too, each with its own label or none.
 BEGIN_DOCUMENT_HOOK = re.compile(r"\\AtBeginDocument\s*(?=\{)"
                                  r"|\\AddToHook\s*\{\s*begindocument(?:/before|/end)?\s*\}"
-                                 r"\s*(?:\[[^]]*\])?\s*(?=\{)")
+                                 r"\s*(?:\[" + OPTION + r"\])?\s*(?=\{)")
 
 
 def opening_language(preamble):
@@ -1128,21 +1150,21 @@ def preamble_language(preamble):
     whole, finds no such language, and sets the last it loaded, as
     measured with babel 26.13), else the last, its modifiers taken off,
     as babel takes them off."""
-    m = re.search(r"\\DocumentMetadata\s*\{[^}]*?\blang\s*=\s*([A-Za-z-]+)",
+    m = re.search(r"\\DocumentMetadata\s*\{(?:[^{}]|\{[^{}]*\})*?\blang\s*=\s*([A-Za-z-]+)",
                   preamble)
     if m:
         return m.group(1)
     opening = opening_language(preamble)
     if opening in BABEL:
         return BABEL[opening]
-    m = re.search(r"\\set(?:default|main)language\s*(?:\[[^]]*\])?\s*\{(\w+)\}",
+    m = re.search(r"\\set(?:default|main)language\s*(?:\[" + OPTION + r"\])?\s*\{(\w+)\}",
                   preamble)
     if m and m.group(1) in BABEL:
         return BABEL[m.group(1)]
     provided = provided_main(preamble)
     if provided:
         return provided[1] or BABEL.get(provided[0], "")
-    for m in re.finditer(r"\\usepackage\s*\[([^]]*)\]\s*\{babel\}", preamble):
+    for m in re.finditer(r"\\usepackage\s*\[(" + OPTION + r")\]\s*\{babel\}", preamble):
         options = [o.strip() for o in m.group(1).split(",") if o.strip()]
         main = [o.partition("=")[2].strip() for o in options
                 if o.partition("=")[0].strip() == "main"]
@@ -1158,7 +1180,8 @@ def preamble_language(preamble):
 # babel's options as a preamble gives them: \usepackage's or
 # \RequirePackage's, the packages the second group, and
 # \PassOptionsToPackage's, its packages the fourth.
-BABEL_GIVEN = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[([^]]*)\])?\s*\{([^{}]*)\}"
+BABEL_GIVEN = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[(" + OPTION
+                         + r")\])?\s*\{([^{}]*)\}"
                          r"|\\PassOptionsToPackage\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
 
 
@@ -1194,7 +1217,8 @@ def babel_main_unloaded(preamble, with_file=False):
 
 
 # A package's loading, its names the group.
-PACKAGE_LOAD = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^]]*\])?\s*\{([^{}]*)\}")
+PACKAGE_LOAD = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[" + OPTION
+                          + r"\])?\s*\{([^{}]*)\}")
 
 
 def preamble_pieces(base, master, preamble):
@@ -1266,12 +1290,12 @@ def babel_main(options, class_options=()):
 # of them (24, 18 seconds).
 COMMENT_TO_END = r"%[^\n]*(?![^\n])"
 LAYOUT_COMMAND = re.compile(
-    r"\\documentclass(?:\s|" + COMMENT_TO_END + r")*(?:\[(?P<class_options>[^]]*)\])?"
+    r"\\documentclass(?:\s|" + COMMENT_TO_END + r")*(?:\[(?P<class_options>" + OPTION + r")\])?"
     r"(?:\s|" + COMMENT_TO_END + r")*"
-    r"\{\s*(?P<cls>[^}]*?)\s*\}"
-    r"|\\usepackage(?:\s|" + COMMENT_TO_END + r")*(?:\[(?P<package_options>[^]]*)\])?"
+    r"\{\s*(?P<cls>" + TRIMMED_PIECE + r"*)\s*\}"
+    r"|\\usepackage(?:\s|" + COMMENT_TO_END + r")*(?:\[(?P<package_options>" + OPTION + r")\])?"
     r"(?:\s|" + COMMENT_TO_END + r")*"
-    r"\{(?P<packages>[^}]*)\}"
+    r"\{(?P<packages>" + GROUP + r")\}"
     r"|\\PassOptionsToPackage\s*\{(?P<passed>[^{}]*)\}\s*\{\s*xcolor\s*\}"
     r"|\\geometry\s*\{(?P<geometry>(?:[^{}]|\{[^{}]*\})*)\}"
     r"|\\(?:setstretch|linespread)\s*\{\s*(?P<stretch>\d*\.?\d+)\s*\}"
@@ -1456,8 +1480,8 @@ BOOLEAN_NEW = re.compile(r"\\newboolean\s*\{\s*([A-Za-z@]+)\s*\}")
 BOOLEAN_SET = re.compile(r"\\setboolean\s*\{\s*([A-Za-z@]+)\s*\}\s*"
                          r"\{\s*(true|false)\s*\}")
 ANY_IFTHENELSE = re.compile(r"\\ifthenelse\b")
-PARTIAL_RULE = re.compile(r"\\(cline|cmidrule)\s*(?:\([^)]*\))?\s*\{[^}]*\}")
-GRAPHICS = re.compile(r"\\includegraphics\s*(\*)?\s*(\[([^]]*)\])?\s*\{")
+PARTIAL_RULE = re.compile(r"\\(cline|cmidrule)\s*(?:\([^)]*\))?\s*\{" + GROUP + r"\}")
+GRAPHICS = re.compile(r"\\includegraphics\s*(\*)?\s*(\[(" + OPTION + r")\])?\s*\{")
 # Where one begins, its options read by graphics_calls.
 GRAPHICS_START = re.compile(r"\\includegraphics(?![A-Za-z@])\s*\*?\s*")
 
@@ -1494,7 +1518,7 @@ def one_row_head(body):
         r"\\\\", re.sub(r"%[^\n]*", "", body[:head.start()]))) == 1
 
 
-DESCRIPTION_BEGIN = re.compile(r"\\begin\s*\{description\}(?:\s*\[[^\]]*\])?")
+DESCRIPTION_BEGIN = re.compile(r"\\begin\s*\{description\}(?:\s*\[" + OPTION + r"\])?")
 
 
 def description_items(text, counter):
@@ -1645,7 +1669,7 @@ def stacked_lines(text, counter):
     return text
 
 
-MINIPAGE_TOKEN = re.compile(r"\\begin\s*\{[^}]*\}|\\end\s*\{[^}]*\}|\\\\(?!\[)")
+MINIPAGE_TOKEN = re.compile(r"\\begin\s*\{" + GROUP + r"\}|\\end\s*\{" + GROUP + r"\}|\\\\(?!\[)")
 LINE_BREAK = re.compile(r"\\\\(?!\[)")
 
 
@@ -2174,10 +2198,11 @@ CUT_WRAPPERS = ("center", "flushleft", "flushright")
 # A tabular's text but for the minipages it lays out in a row, when it holds
 # nothing else: its arguments, then cells' and rows' ends, rules, and
 # spaces.
-_GRID_CELLS = r"(?:\s|&|\\\\(?:\[[^\]]*\])?|\\(?:hline|centering|hfill|quad|qquad|noindent)" \
-    r"(?![A-Za-z@])|" + COMMENT_TO_END + r")*"
+_GRID_CELLS = (r"(?:\s|&|\\\\(?:\[" + OPTION + r"\])?"
+               r"|\\(?:hline|centering|hfill|quad|qquad|noindent)(?![A-Za-z@])|"
+               + COMMENT_TO_END + r")*")
 _GRID_GROUP = r"\s*\{(?:[^{}]|\{[^{}]*\})*\}"
-_GRID_OPTION = r"(?:\s*\[[^\]]*\])?"
+_GRID_OPTION = r"(?:\s*\[" + OPTION + r"\])?"
 GRID_REST = {"tabular": re.compile(_GRID_OPTION + _GRID_GROUP + _GRID_CELLS),
              "tabular*": re.compile(_GRID_GROUP + _GRID_OPTION + _GRID_GROUP + _GRID_CELLS),
              "tabularx": re.compile(_GRID_GROUP + _GRID_GROUP + _GRID_CELLS)}
@@ -3542,7 +3567,7 @@ PASSAGE_BREAK = re.compile(r"\n[ \t]*\n\s*|\\par(?![A-Za-z@])\s*")
 # comments.
 NOTHING_READ = re.compile(
     r"(?:\s|" + COMMENT_TO_END + r"|\\(?:(?:add)?vspace\*?\s*\{[^{}]*\}"
-    r"|(?:no)?pagebreak\s*(?:\[[^]]*\])?"
+    r"|(?:no)?pagebreak\s*(?:\[" + OPTION + r"\])?"
     r"|(?:big|med|small)(?:skip|break)(?![A-Za-z@])"
     r"|(?:noindent|newpage|clearpage)(?![A-Za-z@])))*")
 BEGIN_ENVIRONMENT = re.compile(r"\\begin\s*\{([^{}]*)\}")
@@ -4325,7 +4350,7 @@ BLOCK_COMMAND = re.compile(r"\\(%s)(?![A-Za-z@])" % "|".join(
 # marginnote's \marginnote, sidenotes' \sidenote, todonotes' \todo, and
 # endnotes' \endnote; each's options before its text, two of sidenotes'.
 NOTE_COMMAND = re.compile(r"\\(?:footnote|footnotetext|thanks|marginpar|marginnote|sidenote"
-                          r"|todo|endnote)(?![A-Za-z@])\s*(?:\[[^]]*\]\s*){0,2}\{")
+                          r"|todo|endnote)(?![A-Za-z@])\s*(?:\[" + OPTION + r"\]\s*){0,2}\{")
 
 
 def note_spans(text, skipped):
@@ -5287,12 +5312,12 @@ QUOTE_NAMES = {"francais": "french", "acadian": "french", "canadien": "french",
                "portuguese/brazilian": "brazilian", "spanish/mexican": "mexican"}
 # Pandoc's writers' marks, which a quotation csquotes sets so keeps.
 PANDOC_QUOTES = QUOTE_STYLES[("english", "american")]
-CSQUOTES_OPTIONS = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[([^]]*)\])?\s*"
+CSQUOTES_OPTIONS = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[(" + OPTION + r")\])?\s*"
                               r"\{([^{}]*)\}|\\PassOptionsToPackage\s*\{([^{}]*)\}\s*"
                               r"\{\s*csquotes\s*\}")
-SET_QUOTE_STYLE = re.compile(r"\\setquotestyle\s*(?:(\*)|(?:\[([^]]*)\])?\s*"
+SET_QUOTE_STYLE = re.compile(r"\\setquotestyle\s*(?:(\*)|(?:\[(" + OPTION + r")\])?\s*"
                              r"\{\s*([A-Za-z]+)\s*\})")
-SET_MAIN_LANGUAGE = re.compile(r"\\set(?:main|default)language\s*(?:\[([^]]*)\])?\s*"
+SET_MAIN_LANGUAGE = re.compile(r"\\set(?:main|default)language\s*(?:\[(" + OPTION + r")\])?\s*"
                                r"\{\s*([A-Za-z]+)\s*\}")
 
 
@@ -5420,7 +5445,7 @@ def quote_setup(preamble):
     elif provided:
         main = quote_name(provided[0])
     else:
-        cls = re.search(r"\\documentclass\s*\[([^]]*)\]", preamble)
+        cls = re.search(r"\\documentclass\s*\[(" + OPTION + r")\]", preamble)
         name = babel_main(babel, option_list(COMMENT.sub("", cls.group(1))) if cls else [])
         main = quote_name(name) if name else None
     reset, default, variants = AUTOSTYLE["tryonce"], "english/american", {}
@@ -5456,7 +5481,7 @@ def quote_setup(preamble):
 SELECT_LANGUAGE = re.compile(r"\\selectlanguage\s*\{\s*([A-Za-z]+)\s*\}")
 # A brace, or a character a backslash escapes, as a group's end is found.
 BRACE_TOKEN = re.compile(r"\\.|[{}]", re.S)
-OTHERLANGUAGE = re.compile(r"\\begin\s*\{\s*otherlanguage\s*\}\s*(?:\[[^]]*\])?\s*"
+OTHERLANGUAGE = re.compile(r"\\begin\s*\{\s*otherlanguage\s*\}\s*(?:\[" + OPTION + r"\])?\s*"
                            r"\{\s*([A-Za-z]+)\s*\}")
 
 
@@ -5830,7 +5855,8 @@ def declare_headers(text, counter):
     return "".join(out)
 
 
-RULE_ANY = re.compile(r"\\rule\s*(?:\[[^]]*\])?\s*\{([^}]*)\}\s*\{([^}]*)\}")
+RULE_ANY = re.compile(r"\\rule\s*(?:\[" + OPTION + r"\])?\s*\{(" + GROUP + r")\}\s*\{(" + GROUP
+                      + r")\}")
 
 
 def invisible_rule(m):
@@ -6040,7 +6066,7 @@ INLINE_CODE_PACKAGES = {"Verb": ("fancyvrb", "fvextra", "minted"), "lstinline": 
 TCOLORBOX_LIBRARIES = {"listings": ("listings",), "listingsutf8": ("listings",),
                        "documentation": ("listings",), "most": ("listings",),
                        "minted": ("minted",), "all": ("listings", "minted")}
-TCOLORBOX_LIBRARY = re.compile(r"\\(?:usepackage|RequirePackage)\s*\[([^]]*)\]\s*"
+TCOLORBOX_LIBRARY = re.compile(r"\\(?:usepackage|RequirePackage)\s*\[(" + OPTION + r")\]\s*"
                                r"\{\s*tcolorbox\s*\}|\\tcbuselibrary\s*\{([^{}]*)\}")
 
 
@@ -6232,14 +6258,14 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
 # roman, Alph) after the \p@ prefixes (1, 1b, 1(b)iii, 1(b)iiiA), or a
 # label enumitem sets (label=, ref=), which LaTeX's \ref gives without them.
 LIST_TOKEN = re.compile(
-    r"\\begin\s*\{(enumerate|itemize|description)\}(\s*\[(?:[^][]|\[[^]]*\])*\])?"
+    r"\\begin\s*\{(enumerate|itemize|description)\}(\s*\[(?:[^][]|\[" + OPTION + r"\])*\])?"
     r"|\\end\s*\{(enumerate|itemize|description)\}"
     r"|\\item(?![A-Za-z@])(\s*\[)?"
-    r"|\\label\s*\{([^}]*)\}"
+    r"|\\label\s*\{(" + GROUP + r")\}"
     r"|\\(?:part|chapter|section|subsection|subsubsection|paragraph|caption)\*?(?![A-Za-z@])"
     r"|\\begin\s*\{(?:equation|align|gather|multline|figure|table)\*?\}")
 COUNTER_MACRO = re.compile(r"\\(arabic|alph|Alph|roman|Roman)\*")
-ITEM_REF = re.compile(r"\\ref\*?\s*\{([^}]*)\}")
+ITEM_REF = re.compile(r"\\ref\*?\s*\{(" + GROUP + r")\}")
 
 
 def counter_text(style, n):
@@ -6390,7 +6416,8 @@ def write_out_item_refs(texts, counter, names=None):
 # and the table falls apart (FINC 308's R{2.3in}, a right-aligned p
 # column), and it stops on a \newcolumntype in the body ("unexpected #1").
 NEWCOLUMNTYPE = re.compile(r"\\newcolumntype\s*\{\s*(\S)\s*\}\s*(?:\[(\d)\])?\s*\{")
-SPEC_BEGIN = re.compile(r"\\begin\s*\{(tabular\*?|tabularx|longtable|array)\}\s*(?:\[[^]]*\]\s*)?")
+SPEC_BEGIN = re.compile(r"\\begin\s*\{(tabular\*?|tabularx|longtable|array)\}\s*(?:\[" + OPTION
+                        + r"\]\s*)?")
 
 
 def column_types(texts):
@@ -6429,7 +6456,7 @@ def expand_columns(spec, types):
                 i = close
             elif c == "*":
                 # *{3}{R{1in}}: the repeated columns written out too.
-                m = re.compile(r"\*\s*\{[^}]*\}\s*\{").match(spec, i)
+                m = re.compile(r"\*\s*\{" + GROUP + r"\}\s*\{").match(spec, i)
                 close = matching_brace(spec, m.end() - 1) if m else -1
                 if close < 0:
                     out.append(c)
@@ -6513,8 +6540,8 @@ def write_out_columns(texts, counter):
 # drawings
 # --------------------------------------------------------------------------
 
-UNITLENGTH = re.compile(r"\\setlength\s*\{\\unitlength\}\s*\{[^}]*\}")
-GLUE = re.compile(r"(?:\s|%[^\n]*\n|\\setlength\s*\{\\unitlength\}\s*\{[^}]*\}"
+UNITLENGTH = re.compile(r"\\setlength\s*\{\\unitlength\}\s*\{" + GROUP + r"\}")
+GLUE = re.compile(r"(?:\s|%[^\n]*\n|\\setlength\s*\{\\unitlength\}\s*\{" + GROUP + r"\}"
                   r"|\\begingroup\\makeatletter.*?\\endgroup)*", re.S)
 
 
@@ -6585,14 +6612,14 @@ def drawings(text):
         if end < 0:
             break
         alt = None
-        options = re.match(r"\s*\[([^]]*)\]", text[m.end():])
+        options = OPTIONS_AT.match(text, m.end())
         if options and re.search(r"\boverlay\b", options.group(1)):
             # Drawn on the page, not in the text: a rule down every page
             # from \AddToShipoutPictureBG, say.
             pos = end
             continue
         if options:
-            a = re.search(r"\balt\s*=\s*\{([^}]*)\}", options.group(1))
+            a = re.search(r"\balt\s*=\s*\{(" + GROUP + r")\}", options.group(1))
             alt = a.group(1) if a else None
         start = m.start()
         before = list(UNITLENGTH.finditer(text, max(0, start - 200), start))
@@ -6618,7 +6645,7 @@ def drawing_name(path, index, whole):
 
 def pick_engine(preamble):
     """pdflatex unless the preamble needs LuaLaTeX or XeTeX's fonts."""
-    if re.search(r"\\usepackage\s*(\[[^]]*\])?\s*\{[^}]*\b(fontspec|"
+    if re.search(r"\\usepackage\s*(\[" + OPTION + r"\])?\s*\{[^{}]*\b(fontspec|"
                  r"unicode-math|polyglossia|luacode|luatexbase)\b", preamble) \
             or "\\directlua" in preamble or "\\DocumentMetadata" in preamble:
         return "lualatex"
@@ -6841,8 +6868,8 @@ CONVERT = (".pdf", ".eps", ".ps")
 
 def graphics_paths(preamble):
     """The directories \\graphicspath names, as relative paths."""
-    m = re.search(r"\\graphicspath\s*\{((?:\s*\{[^}]*\})*)\s*\}", preamble)
-    return [d for d in re.findall(r"\{([^}]*)\}", m.group(1))] if m else []
+    m = re.search(r"\\graphicspath\s*\{((?:\s*\{" + GROUP + r"\})*)\s*\}", preamble)
+    return [d for d in re.findall(r"\{(" + GROUP + r")\}", m.group(1))] if m else []
 
 
 def resolve_graphic(base, name, dirs, counter=None):
@@ -7396,7 +7423,7 @@ DOCUMENT_COMMAND = re.compile(
     r"\\(New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand\s*"
     r"(?:\{\s*\\([A-Za-z@]+)\s*\}|\\([A-Za-z@]+))\s*\{")
 DOCUMENT_SPEC = re.compile(r"\s*(?:\+?\s*O\s*\{([^{}]*)\}\s*)?((?:\+?\s*m\s*)*)")
-BODY_GRAPHICS = re.compile(r"\\includegraphics\s*(\*)?\s*(\[[^]]*\])?\s*\{")
+BODY_GRAPHICS = re.compile(r"\\includegraphics\s*(\*)?\s*(\[" + OPTION + r"\])?\s*\{")
 ALT_ARGUMENT = re.compile(r"(?:^\[|,)\s*alt\s*=\s*(?:\{\s*#(\d)\s*\}|#(\d))\s*(?=[,\]])")
 OWN_KEY = re.compile(r"(?:^\[|,)\s*(?:alt\s*=|artifact\s*(?:=|(?=[,\]])))")
 TABLE_OR_DRAWING = re.compile(r"\\begin\s*\{(?:tabular\*?|tabularx|longtable|picture"
@@ -8179,9 +8206,11 @@ def _joined(text, edits):
     return "".join(pieces + [text[pos:]])
 
 
-DEFINECOLOR = re.compile(r"\\(definecolor|providecolor)\s*(?:\[[^]]*\])?\s*\{\s*([^{}]+?)\s*\}"
+DEFINECOLOR = re.compile(r"\\(definecolor|providecolor)\s*(?:\[" + OPTION
+                         + r"\])?\s*\{\s*([^{}]+?)\s*\}"
                          r"\s*\{\s*([A-Za-z]+)\s*\}\s*\{\s*([^{}]*?)\s*\}")
-COLORLET = re.compile(r"\\colorlet\s*(?:\[[^]]*\])?\s*\{\s*([^{}]+?)\s*\}\s*(?:\[[^]]*\])?"
+COLORLET = re.compile(r"\\colorlet\s*(?:\[" + OPTION + r"\])?\s*\{\s*([^{}]+?)\s*\}\s*(?:\["
+                      + OPTION + r"\])?"
                       r"\s*\{\s*([^{}]*?)\s*\}")
 COLOR_STATEMENT = re.compile("(?:%s)|(?:%s)" % (DEFINECOLOR.pattern, COLORLET.pattern))
 COLOR_USE = re.compile(r"\\(textcolor|colorbox)\s*(?:\[\s*([A-Za-z]+)\s*\])?\s*\{\s*([^{}]*?)\s*\}")
@@ -8310,8 +8339,9 @@ def xcolor_sets(options):
                 text = read_text(path) if path else ""
             except OSError:
                 text = ""
-            body = re.search(r"\\preparecolorset\s*\{(\w+)\}\s*\{[^}]*\}\s*\{[^}]*\}\s*\{"
-                             r"([^}]*)\}", text)
+            body = re.search(r"\\preparecolorset\s*\{(\w+)\}\s*\{" + GROUP + r"\}\s*\{" + GROUP
+                             + r"\}\s*\{"
+                             r"(" + GROUP + r")\}", text)
             if body:
                 for entry in re.sub(r"%[^\n]*", "", body.group(2)).split(";"):
                     name, _, spec = entry.strip().partition(",")
@@ -8627,8 +8657,8 @@ TITLE_COMMAND = re.compile(r"\\title\s*[\[{]")
 DIVISION_COMMAND = re.compile(r"\\(?:part|chapter)\*?(?![A-Za-z@])")
 TITLE_BLOCK = re.compile(r"\\begin\s*\{(center|titlepage)\}")
 BEFORE_TITLE = re.compile(
-    r"(?:\s|" + COMMENT_TO_END + r"|\\(?:vspace|hspace)\*?\s*\{[^}]*\}"
-    r"|\\(?:thispagestyle|pagestyle)\s*\{[^}]*\}"
+    r"(?:\s|" + COMMENT_TO_END + r"|\\(?:vspace|hspace)\*?\s*\{" + GROUP + r"\}"
+    r"|\\(?:thispagestyle|pagestyle)\s*\{" + GROUP + r"\}"
     r"|\\(?:noindent|bigskip|medskip|smallskip|par|null|centering)(?![A-Za-z@]))*")
 FONT_SWITCH = re.compile(r"\\(" + "|".join(SIZES) + r"|bfseries|mdseries|itshape|scshape"
                          r"|upshape|slshape|sffamily|rmfamily|ttfamily|normalfont|centering)"
@@ -8760,8 +8790,8 @@ def numbered_title(blocks):
 
 PDF_TITLE_VALUE = r"(\{(?:[^{}]|\{[^{}]*\})*\}|[^,{}\]]*)"
 PDF_TITLE = re.compile(r"\\hypersetup\s*\{(?:[^{}]|\{[^{}]*\})*?\bpdftitle\s*=\s*"
-                       + PDF_TITLE_VALUE + r"|\\usepackage\s*\[[^]]*?\bpdftitle\s*=\s*"
-                       + PDF_TITLE_VALUE, re.S)
+                       + PDF_TITLE_VALUE + r"|\\usepackage\s*\[" + OPTION_PIECE
+                       + r"*?\bpdftitle\s*=\s*" + PDF_TITLE_VALUE, re.S)
 
 
 def pdf_title(preamble):
@@ -8884,8 +8914,9 @@ CAPTION_STAR = re.compile(r"\\caption\s*\*")
 SECTION_LEVELS = (("part", -1), ("chapter", 0), ("section", 1), ("subsection", 2),
                   ("subsubsection", 3), ("paragraph", 4), ("subparagraph", 5))
 DEPTHS = dict(SECTION_LEVELS)
-DOCUMENT_CLASS = re.compile(r"\\documentclass(?:\s|" + COMMENT_TO_END + r")*(?:\[[^]]*\])?"
-                            r"(?:\s|" + COMMENT_TO_END + r")*\{\s*([^}\s]+)\s*\}")
+DOCUMENT_CLASS = re.compile(r"\\documentclass(?:\s|" + COMMENT_TO_END + r")*(?:\[" + OPTION
+                            + r"\])?"
+                            r"(?:\s|" + COMMENT_TO_END + r")*\{\s*([^{}\s]+)\s*\}")
 # memoir's depth, by a division's name.
 SETSECNUMDEPTH = re.compile(r"\\(?:setsecnumdepth|maxsecnumdepth)\s*\{\s*([A-Za-z]+)\s*\}")
 # LaTeX's own counters a book may show, and what the standard classes make
@@ -9091,7 +9122,8 @@ def book_counters(texts, master_text):
                     resets[name] = within
                     formats[name] = r"\the%s.\arabic{%s}" % (within, name)
     subfigure_package = any(code_matches(re.compile(
-        r"\\usepackage\s*(?:\[[^]]*\])?\s*\{[^}]*\bsubfigure\b[^}]*\}"), t) for t in code)
+        r"\\usepackage\s*(?:\[" + OPTION + r"\])?\s*\{[^{}]*\bsubfigure\b[^{}]*\}"), t)
+        for t in code)
     # Within, without, and \the definitions in LaTeX's order, the last
     # winning; and the values the preamble sets.
     begin = code_matches(BEGIN_DOCUMENT, master_text)
@@ -9104,7 +9136,8 @@ def book_counters(texts, master_text):
         for m in code_matches(CREFNAME, t):
             ref_names["cref" if m.group(1) == "c" else "Cref"][m.group(2)] = (
                 m.group(3).strip(), m.group(4).strip())
-        for m in code_matches(re.compile(r"\\usepackage\s*\[([^]]*)\]\s*\{[^}]*\bcleveref\b"), t):
+        for m in code_matches(re.compile(r"\\usepackage\s*\[(" + OPTION
+                                         + r")\]\s*\{[^{}]*\bcleveref\b"), t):
             options = option_list(m.group(1))
             ref_names["capitalise"] = ref_names.get("capitalise") or bool(
                 {"capitalise", "capitalize"} & set(options))
@@ -9938,15 +9971,15 @@ def resolve_counters(blocks, setup, counts=None):
 # has the bibliography written out as LaTeX sets it, from BibTeX's .bbl
 # with the book's own style, and each citation as the label it prints,
 # linked to its entry.
-BIBLIOGRAPHY = re.compile(r"\\bibliography\s*\{([^}]*)\}")
-BIBLIOGRAPHYSTYLE = re.compile(r"\\bibliographystyle\s*\{\s*([^}]*?)\s*\}")
+BIBLIOGRAPHY = re.compile(r"\\bibliography\s*\{(" + GROUP + r")\}")
+BIBLIOGRAPHYSTYLE = re.compile(r"\\bibliographystyle\s*\{" + GROUP_TRIMMED_ANY + r"\}")
 THEBIBLIOGRAPHY = re.compile(r"\\begin\s*\{thebibliography\}\s*\{[^{}]*\}")
 CITE_COMMAND = re.compile(r"\\(cite|citep|citet|Citet|Citep|citealt|Citealt|citealp|Citealp|"
                           r"citeauthor|Citeauthor|citeyear|citeyearpar|citenum|nocite)(\*?)"
                           r"(?![A-Za-z@])")
 BIBITEM = re.compile(r"\\bibitem(?![A-Za-z@])\s*")
-BIBLATEX = re.compile(r"\\usepackage\s*(?:\[[^]]*\])?\s*\{[^}]*\bbiblatex\b")
-NATBIB = re.compile(r"\\usepackage\s*(?:\[([^]]*)\])?\s*\{[^}]*\bnatbib\b")
+BIBLATEX = re.compile(r"\\usepackage\s*(?:\[" + OPTION + r"\])?\s*\{[^{}]*\bbiblatex\b")
+NATBIB = re.compile(r"\\usepackage\s*(?:\[(" + OPTION + r")\])?\s*\{[^{}]*\bnatbib\b")
 BIB_ID = "bib-"
 AUTHOR_YEAR = re.compile(r"^(?P<short>.*?)\((?P<year>[^()]*)\)(?P<long>.*)$", re.S)
 
@@ -10176,7 +10209,7 @@ NATBIB_BRACKETS = {"round": ("(", ")"), "square": ("[", "]"), "angle": ("<", ">"
 NATBIB_COMMAND = re.compile(r"\\(bibpunct|setcitestyle|citestyle)(?![A-Za-z@])")
 LATEX_CITE = {"open": "[", "close": "]", "sep": ",", "mode": "n", "aysep": "", "yysep": ",",
               "cmt": ", ", "sort": False, "compress": False, "natbib": False}
-CITE_PACKAGE = re.compile(r"\\usepackage\s*(?:\[([^]]*)\])?\s*\{[^}]*\bcite\b[^}]*\}")
+CITE_PACKAGE = re.compile(r"\\usepackage\s*(?:\[(" + OPTION + r")\])?\s*\{[^{}]*\bcite\b[^{}]*\}")
 NDASH = "\u2013"
 
 
@@ -10662,8 +10695,9 @@ def resolve_citations(blocks, setup):
 
 BIB_MARKER = "TextbookImproverBibliography"
 BIB_HEADING = "TEXTBOOKIMPROVERBIBLIOGRAPHY"
-ADDBIBRESOURCE = re.compile(r"\\addbibresource\s*(?:\[[^]]*\])?\s*\{\s*([^}]*?)\s*\}")
-PRINTBIBLIOGRAPHY = re.compile(r"\\printbibliography(?![A-Za-z@])\s*(?:\[[^]]*\])?")
+ADDBIBRESOURCE = re.compile(r"\\addbibresource\s*(?:\[" + OPTION + r"\])?\s*\{" + GROUP_TRIMMED_ANY
+                            + r"\}")
+PRINTBIBLIOGRAPHY = re.compile(r"\\printbibliography(?![A-Za-z@])\s*(?:\[" + OPTION + r"\])?")
 # biblatex's full citations, which Pandoc's reader drops with their keys:
 # OpenIntro gives each data set's source so, 111 times.
 FULLCITE = re.compile(r"\\((?:foot)?fullcite)(\*?)(?![A-Za-z@])")
@@ -11280,16 +11314,18 @@ def table_place(file_index, ordinal):
 # would hear announced as a table of one column.
 BOX_WORDS = 12
 RULES = re.compile(r"\\(?:toprule|midrule|bottomrule|hline|addlinespace|morecmidrules)"
-                   r"(?![A-Za-z@])\s*(?:\[[^]]*\])?|\\(?:cmidrule|cline)\s*(?:\([^)]*\))?"
-                   r"\s*\{[^}]*\}|\\specialrule\s*\{[^}]*\}\s*\{[^}]*\}\s*\{[^}]*\}")
-ROW_END = re.compile(r"\\\\\*?\s*(?:\[[^]]*\])?|\\tabularnewline(?![A-Za-z@])")
+                   r"(?![A-Za-z@])\s*(?:\[" + OPTION + r"\])?|\\(?:cmidrule|cline)\s*(?:\([^)]*\))?"
+                   r"\s*\{" + GROUP + r"\}|\\specialrule\s*\{" + GROUP + r"\}\s*\{" + GROUP
+                   + r"\}\s*\{" + GROUP + r"\}")
+ROW_END = re.compile(r"\\\\\*?\s*(?:\[" + OPTION + r"\])?|\\tabularnewline(?![A-Za-z@])")
 
 
 def column_spec(text, start):
     """(spec, end): a tabular's column specification, the group after
     \\begin{tabular} at start (after its width, for tabular* and
     tabularx), and the index past it; None for longtable and the rest."""
-    m = re.compile(r"\\begin\s*\{(tabular\*?|tabularx)\}\s*(?:\[[^]]*\]\s*)?").match(text, start)
+    m = re.compile(r"\\begin\s*\{(tabular\*?|tabularx)\}\s*(?:\[" + OPTION
+                   + r"\]\s*)?").match(text, start)
     if not m:
         return None
     pos = m.end()
@@ -11331,7 +11367,7 @@ def one_paragraph_column(spec):
     return len(columns) == 1
 
 
-BEGIN_ANY = re.compile(r"\\begin\s*\{([^}]+)\}")
+BEGIN_ANY = re.compile(r"\\begin\s*\{(" + GROUP_FILLED + r")\}")
 
 
 def box_rows(body):
@@ -11364,12 +11400,12 @@ def box_rows(body):
     out = []
     for row in rows:
         row = RULES.sub("", row)
-        m = re.match(r"\s*\\multicolumn\s*\{\s*1\s*\}\s*\{[^}]*\}\s*\{", row)
+        m = re.match(r"\s*\\multicolumn\s*\{\s*1\s*\}\s*\{" + GROUP + r"\}\s*\{", row)
         if m:
             close = matching_brace(row, m.end() - 1)
             if close > 0:
                 row = row[m.end():close - 1] + row[close:]
-        row = re.sub(r"^\s*\\hspace\*?\s*\{[^}]*\}", "", row)
+        row = re.sub(r"^\s*\\hspace\*?\s*\{" + GROUP + r"\}", "", row)
         if row.strip():
             out.append(row.strip())
     return out
@@ -11735,10 +11771,11 @@ def promote_headings(blocks):
 
 SAMPLE = "latex-conversion-macros-sample.tex"
 NEWCOMMAND = re.compile(r"\\(?:(?:re)?newcommand|providecommand)\*?\s*\{?\s*\\([A-Za-z@]+)"
-                        r"\s*\}?\s*(?:\[(\d)\])?\s*(?:\[[^]]*\])?\s*\{")
+                        r"\s*\}?\s*(?:\[(\d)\])?\s*(?:\[" + OPTION + r"\])?\s*\{")
 # A formula's delimiters; \\[6mm], a line break with its space, isn't \[.
 MATH_SPANS = _MathFormulas()
-RULE = re.compile(r"\\rule\s*(?:\[[^]]*\])?\s*\{([^}]*)\}\s*\{([^}]*)\}")
+RULE = re.compile(r"\\rule\s*(?:\[" + OPTION + r"\])?\s*\{(" + GROUP + r")\}\s*\{(" + GROUP
+                  + r")\}")
 
 
 def points(length):

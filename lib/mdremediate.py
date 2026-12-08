@@ -97,7 +97,7 @@ def scan_images(text):
     Pandoc reads it, "end": just past it, "attr": (start, end) of an
     attribute block after it, or None}."""
     refs = {k.lower(): unescape(v) for k, v in
-            re.findall(r"^\s{0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?", text, re.M)}
+            re.findall(r"^\s{0,3}\[((?:[^][\\]|\\.)+)\]:\s*<?([^\s>]+)>?", text, re.M | re.S)}
     found, i = [], 0
     while True:
         i = text.find("![", i)

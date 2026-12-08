@@ -178,13 +178,15 @@ RAGGED_RIGHT = ("\\makeatletter\n"
 # of Sociology's contents in 13.5pt type), or over a chapter's title.
 PAGE_NUMBER_ROOM = ("\\makeatletter\\ifdefined\\@pnumwidth"
                     "\\def\\@pnumwidth{2.5em}\\def\\@tocrmarg{3.5em}\\fi\\makeatother\n")
+# An optional argument's text, read in one pass (latexsource.OPTION).
+_OPTION = r"(?:[^][{}]|\{(?:[^{}]|\{[^{}]*\})*\})*"
 # A metadata file's own LaTeX that sets what the page's geometry or
 # linestretch would: loading geometry, and loading setspace or setting the
 # line spacing (book_metadata).
-OWN_GEOMETRY = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*"
-                          r"\{[^}]*\bgeometry\b")
-OWN_SPACING = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*"
-                         r"\{[^}]*\bsetspace\b|\\(?:linespread|setstretch|onehalfspacing"
+OWN_GEOMETRY = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[" + _OPTION + r"\])?\s*"
+                          r"\{[^{}]*\bgeometry\b")
+OWN_SPACING = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[" + _OPTION + r"\])?\s*"
+                         r"\{[^{}]*\bsetspace\b|\\(?:linespread|setstretch|onehalfspacing"
                          r"|doublespacing|singlespacing)(?![A-Za-z@])")
 # And one that sets a math font, as a range of symbols from another font
 # is set (\setmathfont[range=...]), which unicode-math takes only after a
@@ -1408,7 +1410,8 @@ def book_metadata(project, resolved, base, numbered, labeled=True):
     return meta
 
 
-COLORLET = re.compile(r"\\colorlet\s*(?:\[[^]]*\])?\s*\{[^{}]*\}\s*(?:\[[^]]*\])?"
+COLORLET = re.compile(r"\\colorlet\s*(?:\[" + _OPTION + r"\])?\s*\{[^{}]*\}\s*(?:\[" + _OPTION
+                      + r"\])?"
                       r"\s*\{([^{}]*)\}")
 
 

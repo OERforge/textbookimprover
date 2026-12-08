@@ -4688,7 +4688,7 @@ CODE_MARKS = re.compile(r"^TextbookImprover code( end)?$", re.M)
 # How much wider than its text a line has to be to be named: a point or
 # two sits in the margin unseen, but more shows.
 OVERFULL_LEAST = 3.0
-LABEL = re.compile(r"\\label\{(page-[^}]*)\}")
+LABEL = re.compile(r"\\label\{(page-[^{}]*)\}")
 
 
 def line_owners(lines, pages):

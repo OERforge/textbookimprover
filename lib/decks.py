@@ -362,7 +362,11 @@ TALK_FRAME_KEYS = ("action-spec", "auto-break", "auto-break-coverage", "label", 
 # Columns as the writer opens them (wrapDiv in Writers/LaTeX/Util.hs):
 # columns with an alignment, beamer's T by default, and perhaps
 # totalwidth and onlytextwidth; a column with an alignment if it has one.
-COLUMNS = re.compile(r"\\begin\{(columns|column)\}\[([^\]]*)\]")
+# Its options read in one pass, with no bracket but inside braces
+# (latexsource.OPTION): [^\]]* read each of a stranger's thousands of
+# \begin{column}[ never closed to the text's end.
+COLUMNS = re.compile(r"\\begin\{(columns|column)\}"
+                     r"\[((?:[^][{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\]")
 # beamer's alignments as ltx-talk's keys, which have no baseline variant.
 COLUMN_KEYS = {"T": "t", "t": "t", "c": "c", "b": "b"}
 # ltx-talk's vertical-alignment for each.

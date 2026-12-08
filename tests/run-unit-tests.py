@@ -15617,6 +15617,73 @@ def check_comment_patterns_in_time():
     ]
 
 
+def check_argument_patterns_in_time():
+    """The patterns lib/latexsource.py, lib/texremediate.py,
+    lib/taggingstatus.py, and lib/decks.py read a LaTeX command's
+    arguments with, each reading one in one pass from where it opens
+    (latexsource.OPTION and GROUP): [^]]* and [^}]* read past every later
+    opener to the closer, so each of a stranger's thousands of
+    \\usepackage[ or \\input{ never closed was read to the text's end
+    (8,000 \\bibliographystyle{, 25 seconds). Each still reads what it
+    read, and an argument that holds a braced one, or a bracket inside
+    braces, whole, as LaTeX pairs them. Run in a child with a time limit,
+    since a pattern that backtracks can't be stopped from within."""
+    code = textwrap.dedent('''
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource, texremediate, taggingstatus, decks
+        B, N = chr(92), chr(10)
+        started, counts = time.process_time(), []
+        for mod, name, opener in (
+                (latexsource, "BIBLIOGRAPHYSTYLE", "bibliographystyle{"),
+                (latexsource, "ADDBIBRESOURCE", "addbibresource{"),
+                (latexsource, "LAYOUT_COMMAND", "documentclass{"),
+                (latexsource, "INCLUDEPDF", "includepdf{"), (latexsource, "INCLUDE", "include{"),
+                (latexsource, "INPUT", "input{"), (latexsource, "GRAPHICS", "includegraphics["),
+                (latexsource, "DOCUMENT_CLASS", "documentclass[x]{"),
+                (latexsource, "SET_QUOTE_STYLE", "setquotestyle["),
+                (latexsource, "BABEL_GIVEN", "usepackage["), (latexsource, "RULE", "rule[x]{"),
+                (texremediate, "PREAMBLE_INPUT", "input{"),
+                (texremediate, "INCLUDEGRAPHICS", "includegraphics[x]{"),
+                (texremediate, "PACKAGE_OPTIONS", "usepackage["),
+                (texremediate, "PROVIDE_MAIN", "babelprovide["),
+                (taggingstatus, "ENTRY", "@kernel@tagging@status{"),
+                (taggingstatus, "CLASS", "documentclass[x]{"),
+                (decks, "COLUMNS", "begin{column}[")):
+            counts.append(len(list(getattr(mod, name).finditer((B + opener) * 20000))))
+        took = round(time.process_time() - started, 1)
+        text = (B + "documentclass[12pt, a4paper]{book}" + N + B + "usepackage[alt={a [b]}]{graphicx}" + N
+                + B + "input{ chapter one }" + N + B + "includegraphics[width={0.5" + B
+                + "textwidth}]{{fig.v2}.png}" + N + B + "bibliographystyle{ plain }" + N)
+        layout = [(m.group("class_options"), m.group("cls"), m.group("package_options"), m.group("packages"))
+                  for m in latexsource.LAYOUT_COMMAND.finditer(text)]
+        read = [layout, [m.group(2) for m in latexsource.INPUT.finditer(text)],
+                [m.groups() for m in texremediate.INCLUDEGRAPHICS.finditer(text)],
+                [m.group(1) for m in latexsource.BIBLIOGRAPHYSTYLE.finditer(text)]]
+        print(took, counts, repr(read))
+    ''')
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 30 s")
+    took, _, rest = said.partition(" ")
+    counts, _, read = rest.partition("] ")
+    expected = [[("12pt, a4paper", "book", None, None), (None, None, "alt={a [b]}", "graphicx")],
+                ["chapter one"], [("[width={0.5\\textwidth}]", "{fig.v2}.png")], ["plain"]]
+    return [
+        ("twenty thousand of a command's argument never closed read in time by each of eighteen "
+         "patterns, none found",
+         lambda: said != "" and float(took) < 10 and counts == "[" + ", ".join(["0"] * 18)
+         or fail(said)),
+        ("a class, its options, packages, a file's name with spaces around it, and a picture's "
+         "options and name still read, braces and a bracket inside braces whole",
+         lambda: read == repr(expected) or fail(said)),
+    ]
+
+
 def check_markup_patterns_in_time():
     """Four patterns that tried a match from each place in a stranger's run,
     the run's square, each in about its length now and the same matches:
@@ -25345,6 +25412,7 @@ GROUPS = [
     ("a stranger's LaTeX read in time by two patterns that matched in many ways",
      check_latex_reading_in_time),
     ("a stranger's comments skipped in time, each to its line's end", check_comment_patterns_in_time),
+    ("a stranger's LaTeX arguments read in time, each in one pass", check_argument_patterns_in_time),
     ("a stranger's markup read in time by four patterns tried at each place in a run",
      check_markup_patterns_in_time),
     ("a Word source's places read and made in time, a paragraph's text once",
