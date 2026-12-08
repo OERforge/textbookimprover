@@ -127,7 +127,8 @@ MAX_DEPTH = 256
 
 class Unread(ValueError):
     """A page that can't be read whole here: its elements nest deeper than
-    MAX_DEPTH, html5lib stops partway through it, or it passes another of
+    MAX_DEPTH, a tag of it holds more attributes than MAX_ATTRIBUTES (with
+    html5lib), html5lib stops partway through it, or it passes another of
     libxml2's limits, past which lxml leaves the rest of it out."""
 
 
@@ -165,10 +166,46 @@ def _builder():
     return _BUILDER
 
 
+# How many attributes a tag may hold. html5lib checks each attribute's
+# name against every one before it in the tag, so a stranger's tag of
+# 10,000 took 2.7 seconds and of 20,000, 9.8; a page's tags hold a few.
+MAX_ATTRIBUTES = 256
+_MANY = "a tag of it holds more than %d attributes" % MAX_ATTRIBUTES
+_PARSER = None
+
+
+def _parser_class():
+    """html5lib's HTMLParser, its tokenizer refusing a tag's attribute past
+    MAX_ATTRIBUTES (Unread): the tokenizer is made anew for each parse, so
+    it's given its class as the parse begins (reset)."""
+    global _PARSER
+    if _PARSER is None:
+        try:
+            from html5lib import _tokenizer
+        except ImportError:            # html5lib before 1.0
+            from html5lib import tokenizer as _tokenizer
+        base = _tokenizer.HTMLTokenizer
+
+        class Tokenizer(base):
+            def attributeNameState(self):
+                if len(self.currentToken["data"]) > MAX_ATTRIBUTES:
+                    raise Unread(_MANY)
+                return base.attributeNameState(self)
+
+        class Parser(html5lib.HTMLParser):
+            def reset(self):
+                if type(getattr(self, "tokenizer", None)) is base:
+                    self.tokenizer.__class__ = Tokenizer
+                html5lib.HTMLParser.reset(self)
+        _PARSER = Parser
+    return _PARSER
+
+
 def html5lib_parser():
-    """html5lib's parser, its stack of open elements held to MAX_DEPTH
-    (Unread past it), for a reader that parses with html5lib itself."""
-    return html5lib.HTMLParser(tree=_builder(), namespaceHTMLElements=False)
+    """html5lib's parser, its stack of open elements held to MAX_DEPTH and
+    a tag's attributes to MAX_ATTRIBUTES (Unread past either), for a
+    reader that parses with html5lib itself."""
+    return _parser_class()(tree=_builder(), namespaceHTMLElements=False)
 
 
 def depth(root):

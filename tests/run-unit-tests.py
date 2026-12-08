@@ -15066,6 +15066,29 @@ def check_pages_depth_bounded():
             hp.BACKEND, hp._WARNED = kept
         return True
 
+    def attributes():
+        # A tag's attributes held to MAX_ATTRIBUTES under html5lib, which
+        # checks each against every one before it: past it refused in time,
+        # by the reader and by the active-content check.
+        if not importlib.util.find_spec("html5lib"):
+            return True
+        most = hp.MAX_ATTRIBUTES
+
+        def tag(count):
+            return "<p " + " ".join("a%d=1" % k for k in range(count)) + ">x</p>"
+        kept, saved = (hp.BACKEND, hp._WARNED), sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            hp.require("html5lib")
+            read = len(hp.select(hp.parse(tag(most)), "p")[0].attrib) == most
+            past = all(refused(lambda: hp.parse(tag(count)), hp.Unread, 2) for count in (most + 1, 40000))
+        finally:
+            sys.stderr = saved
+            hp.BACKEND, hp._WARNED = kept
+        found = timed(lambda: activecontent.browser_findings(tag(40000)), 2)
+        return read and past and found is not None \
+            and [row[1] for row in found.rows()] == ["markup that couldn't be read whole"]
+
     def slips():
         # Pages html5lib itself stops on, a few bytes each, refused as pages
         # that can't be read, where they stopped the reader with a traceback.
@@ -15149,6 +15172,8 @@ def check_pages_depth_bounded():
         ("a page nested past %d elements refused by each parser, in time, and one at it "
          "read" % hp.MAX_DEPTH, pages),
         ("a page html5lib itself stops partway through refused, not a traceback", slips),
+        ("a tag of more than %d attributes refused under html5lib, by the reader and the "
+         "active-content check, in time" % hp.MAX_ATTRIBUTES, attributes),
         ("the deepest page read through the site reader's and the MathJax readers' walks, "
          "and a deeper one the MathJax reading can't read refused", walks),
         ("the active-content check's parse held to the same depth, in time, a script below "
