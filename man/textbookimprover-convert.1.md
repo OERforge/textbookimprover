@@ -75,6 +75,10 @@ By default the programs a run starts (Pandoc, LuaLaTeX, and the others) run in a
 
   Build a LaTeX book's own PDF with the book's .latexmkrc or latexmkrc, which latexmk runs as Perl: for a book of your own, never one from elsewhere.
 
+- **--trust-latex** _LEVEL_
+
+  How far LaTeX the book supplies is trusted: no, TeX never runs (a PDF, a deck's PDF, a LaTeX book, and a latex target are refused); onlymath, every formula held to what math uses and other LaTeX refused; onlysafe, onlymath and the raw LaTeX the layout list takes (lib/latex-layout-commands.txt); yes, the book's LaTeX runs (the default). Below yes, LaTeX runs without shell escape, never in or from the book's folders, and a pdf.metadata file, a pdf.template, front matter's LaTeX, and a LaTeX book are refused.
+
 - **--no-active-content**
 
   Stop where the book holds what can run in a reader's browser or a document's reader: a script, an event handler, a frame's own page, a script's address, a frame given the camera or more, a page's whole address sent to another site, a link's ping, raw Office markup that fetches or runs, any file the active-content report lists, or an SVG or a PDF in a target once it's built, the run's own PDFs among them. For a book from elsewhere.

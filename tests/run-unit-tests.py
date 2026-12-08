@@ -5973,6 +5973,102 @@ def check_import_formulas():
     ]
 
 
+# The kpathsea formats whose paths begin with the folder LaTeX runs in, by
+# their default: what LaTeX, LuaTeX's Lua, BibTeX, and the fonts look for
+# by name.
+SEARCHED_FORMATS = ("tex", "lua", "clua", "bib", "bst", "opentype fonts", "truetype fonts",
+                    "type1 fonts", "tfm", "vf", "map", "enc files", "afm", "cmap files",
+                    "font feature files")
+
+
+def check_trust_search_paths():
+    """lib/latexbuild.py's own_run, where LaTeX runs and looks below
+    --trust-latex yes: in a folder of the run's own, there and in its
+    pictures' folder before TeX's tree, and in no folder of the book's
+    on any path LaTeX, LuaTeX's Lua, BibTeX, or a font is found on, as
+    kpsewhich expands each from that folder, where at yes the book's
+    sources are (tex_env); and lib/latextrust.py's part of the build:
+    -no-shell-escape below yes, and the layout list's package found in
+    TeX's tree and loaded by its path there, with the warning a path
+    gives passed over."""
+    import latexbuild
+    import latextrust
+    import projectpaths as paths
+    import texreads
+    laid = scratch("trust-paths-")
+    for folder in ("src/book/img", "output/work/parts/book"):
+        os.makedirs(os.path.join(laid, folder))
+    with open(os.path.join(laid, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: Paths\n")
+    project = paths.of(laid)
+    own = scratch("trust-paths-own-")
+    pictures = os.path.join(own, "images")
+    os.makedirs(pictures)
+    given = {name: value for name, value in os.environ.items()
+             if name not in latexbuild.SEARCH_PATHS}
+    cwd, env = latexbuild.own_run(given, own, [pictures])
+    book = os.path.realpath(laid)
+
+    def in_book(folder):
+        return folder == book or folder.startswith(book + os.sep)
+
+    def expanded(fmt, where, environ):
+        """The folders kpsewhich looks for a file of fmt in, from where."""
+        done = subprocess.run(["kpsewhich", "-show-path=" + fmt], cwd=where, env=environ,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        folders = []
+        for element in done.stdout.strip().split(os.pathsep):
+            element = element.strip().lstrip("!").rstrip("/")
+            if element:
+                folders.append(os.path.realpath(os.path.join(where, element)))
+        return folders
+
+    kpse = shutil.which("kpsewhich") is not None
+    looked = {fmt: expanded(fmt, cwd, env) for fmt in SEARCHED_FORMATS} if kpse else {}
+    at_yes = expanded("tex", project.run_dir(), project.tex_env(given)) if kpse else []
+    try:
+        found = latextrust.package_paths({"hangparas"}) if kpse else {}
+    except ValueError as exc:
+        found = {"error": str(exc)}
+    loads = latextrust.package_latex(found) if "error" not in found else ""
+    trees = [os.path.realpath(t) for t in texreads.tex_trees() or []]
+    return [
+        ("below yes, LaTeX runs in the run's own folder, which it and the pictures' folder "
+         "are looked in first, before TeX's own (the default, an empty element last)",
+         lambda: cwd == own and env["TEXINPUTS"].split(os.pathsep) == [own, pictures, ""]),
+        ("and no path names a folder of the book's, the font paths among them",
+         lambda: not any(in_book(f) for f in latexbuild.searched(cwd, env))),
+        ("nor does any as kpathsea expands it, its default's . the run's folder",
+         lambda: not kpse or (all(folders for folders in looked.values())
+                              and not any(in_book(f) for folders in looked.values()
+                                          for f in folders)
+                              and all(os.path.realpath(own) in looked[fmt]
+                                      for fmt in ("tex", "lua")))
+         or fail({fmt: [f for f in folders if in_book(f)] for fmt, folders in looked.items()})),
+        ("where at yes the book's sources are on LaTeX's path (so the check sees one)",
+         lambda: not kpse or os.path.realpath(project.sources()) in at_yes),
+        ("-no-shell-escape below yes, nothing at yes",
+         lambda: latextrust.engine_options("yes") == []
+         and all(latextrust.engine_options(level) == ["-no-shell-escape"]
+                 for level in ("no", "onlymath", "onlysafe"))),
+        ("hangparas's package, hanging, is found in TeX's tree and loaded by its path there",
+         lambda: not kpse or (set(found) == {"hanging"}
+                              and os.path.isfile(found["hanging"] + ".sty")
+                              and any(os.path.realpath(found["hanging"]).startswith(
+                                  t.rstrip(os.sep) + os.sep) for t in trees)
+                              and "\\usepackage{" + found["hanging"] + "}\n" in loads)
+         or fail(found)),
+        ("the warning LaTeX gives a package loaded by its path passed over while it loads, "
+         "and put back after; a list entry with no package loads none",
+         lambda: re.fullmatch(r"\\makeatletter\n\\let\\oer@trust@warning\\@latex@warning@no@line\n"
+                              r"\\def\\@latex@warning@no@line#1\{\}\n(\\usepackage\{[^{}]+\}\n)+"
+                              r"\\let\\@latex@warning@no@line\\oer@trust@warning\n\\makeatother\n",
+                              loads or latextrust.package_latex({"x": "/x"}))
+         and latextrust.package_paths({"newpage", "vspace"}) == {}
+         and latextrust.package_latex({}) == ""),
+    ]
+
+
 def check_trust_levels():
     """lib/latextrust.py, what each --trust-latex level refuses of a page:
     a formula held to math at every level below yes, and at yes for a page
@@ -26179,6 +26275,8 @@ GROUPS = [
      check_import_pages),
     ("lib/importpages.py, an imported page's formulas held to math", check_import_formulas),
     ("lib/latextrust.py, what each --trust-latex level refuses of a page", check_trust_levels),
+    ("lib/latexbuild.py, where LaTeX runs and looks below --trust-latex yes",
+     check_trust_search_paths),
     ("lib/rawfigure.py, a picture written as raw LaTeX", check_raw_figures),
     ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",
      check_fetch_settings),

@@ -78,6 +78,7 @@ import editions  # noqa: E402
 import highlighting  # noqa: E402
 import languages  # noqa: E402
 import latexbuild  # noqa: E402
+import latextrust  # noqa: E402
 from latexbuild import (  # noqa: E402
     ENGINE, PDF_MACROS as HEADER, UA1_LINKS, is_ua1, label_prefixes, math_setup,
 )
@@ -1723,16 +1724,18 @@ NOTE_MARKS = (
     + "\\setcounter{footnote}{0}}\\makeatother\n")
 
 
-def measure_page(document, filters, environment, base):
+def measure_page(document, filters, environment, base, trust="yes"):
     """(OER_MEASURES for the PDF filter, as bin/measure-page.lua writes it,
     None): the book's page and faces, measured by LuaLaTeX on a document of
     the book's metadata (document's) that sets count-formulas.txt's
     formulas, run in the book's folder, base, as Pandoc runs LaTeX, so that
-    a file the metadata's LaTeX reads, a font its options give a Path, or
-    the footer's picture is found; or (None, why they couldn't be
-    measured), and the filter counts in characters, as before. Run in a
-    folder of its own, the measuring stopped where the book's PDF built,
-    on a header-includes' \\input{macros.tex} (a review)."""
+    a file the metadata's LaTeX reads or a font its options give a Path
+    is found; or (None, why they couldn't be measured), and the filter
+    counts in characters, as before. Run in a folder of its own, the
+    measuring stopped where the book's PDF built, on a header-includes'
+    \\input{macros.tex} (a review). Below --trust-latex yes (trust), where
+    the book supplies none of that, it runs in a folder of its own, as the
+    book's own run does (latexbuild.own_run)."""
     if not (os.path.isfile(COUNT_FORMULAS) and os.path.isfile(MEASURE_PAGE)):
         return None, ("its files, bin/measure-page.lua and bin/count-formulas.txt, aren't "
                       "both installed")
@@ -1774,15 +1777,18 @@ def measure_page(document, filters, environment, base):
                 latex.stderr.strip().splitlines() or ["no reason given"])[-1]
         shutil.copy(MEASURE_PAGE, work)
         out = os.path.join(work, "measure-page.txt")
+        # With the sources on TeX's search paths where they aren't the
+        # folder it runs in, as the book's own build has them; below yes,
+        # in a folder of its own and none of the book's.
+        cwd, env = (P(base).run_dir(), P(base).tex_env(environment)) if trust == "yes" \
+            else latexbuild.own_run(environment, work)
         try:
             done = subprocess.run(
-                [ENGINE, "-interaction=nonstopmode", "-halt-on-error", "-output-directory",
-                 work, os.path.join(work, "measure.tex")],
-                # With the sources on TeX's search paths where they aren't
-                # the folder it runs in, as the book's own build has them.
-                cwd=P(base).run_dir(), env=dict(
-                    P(base).tex_env(environment),
-                    OER_MEASURE_LUA=os.path.join(work, "measure-page.lua"),
+                [ENGINE, *latextrust.engine_options(trust), "-interaction=nonstopmode",
+                 "-halt-on-error", "-output-directory", work,
+                 os.path.join(work, "measure.tex")],
+                cwd=cwd, env=dict(
+                    env, OER_MEASURE_LUA=os.path.join(work, "measure-page.lua"),
                     OER_MEASURE_OUT=out),
                 capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
                 timeout=600)
@@ -1935,14 +1941,18 @@ LATEX_JOB = "input"
 LATEX_RUNS = 4
 
 
-def latex_images(document, base, out_dir, dpi=96, copies=None):
+def latex_images(document, base, out_dir, dpi=96, copies=None, every=None):
     """document with each local picture LaTeX can't read pointed at a copy
     it can, made under out_dir at the picture's own relative path with
     LaTeX's extension after its own (an SVG a PDF, anything else a PNG),
     from the smaller copy in copies (images.downsample) where there's one,
     or document itself where there's none; None where a picture isn't a
     local file, which only Pandoc's own route fetches, or where one
-    couldn't be converted."""
+    couldn't be converted. every, below --trust-latex yes, the folder of
+    upright copies (downsample.upright) or "" where there are none: each
+    picture LaTeX reads as it is is pointed at a link under out_dir too,
+    to the upright copy, the smaller one, or the book's own, so that
+    LaTeX looks in no folder of the book's (latexbuild.own_run)."""
     todo, remote = [], []
 
     def walk(value):
@@ -1951,7 +1961,7 @@ def latex_images(document, base, out_dir, dpi=96, copies=None):
                 src = value["c"][2][0]
                 if "://" in src or src.startswith("data:"):
                     remote.append(src)
-                elif not src.lower().endswith(LATEX_READS):
+                elif every is not None or not src.lower().endswith(LATEX_READS):
                     todo.append(value["c"][2])
             for v in value.values():
                 walk(v)
@@ -1975,16 +1985,25 @@ def latex_images(document, base, out_dir, dpi=96, copies=None):
         # folder is a folder named "up", so the copy stays in out_dir.
         parts = [("up" if part == os.pardir else part)
                  for part in os.path.normpath(src).split(os.sep) if part]
-        parts[-1] += ".pdf" if ext == ".svg" else ".png"
+        as_is = src.lower().endswith(LATEX_READS)
+        if not as_is:
+            parts[-1] += ".pdf" if ext == ".svg" else ".png"
         new = "/".join(parts)
         out = os.path.join(out_dir, *parts)
         os.makedirs(os.path.dirname(out), exist_ok=True)
         # The smaller copy images.downsample made, which Pandoc's route
-        # finds before the original.
-        given = os.path.join(copies, src) if copies else None
-        given = given if given and os.path.isfile(given) else P(base).referenced(src)
+        # finds before the original, and an upright one before either.
+        given = None
+        for folder in (every, copies):
+            if folder and os.path.isfile(os.path.join(folder, src)):
+                given = os.path.join(folder, src)
+                break
+        given = given or P(base).referenced(src)
         try:
-            if ext == ".svg":
+            if as_is:
+                if not os.path.lexists(out):
+                    os.symlink(os.path.abspath(given), out)
+            elif ext == ".svg":
                 subprocess.run(["rsvg-convert", "-f", "pdf", "-a", "--dpi-x", str(dpi),
                                 "--dpi-y", str(dpi), "-o", out, given],
                                capture_output=True, check=True)
@@ -1997,6 +2016,71 @@ def latex_images(document, base, out_dir, dpi=96, copies=None):
             return None
         target[0] = new
     return copy
+
+
+def whole_paths(document, base, copies=None, upright=None):
+    """A copy of document with each local picture named by its whole
+    path: the upright copy's (downsample.upright), the smaller copy's
+    (images.downsample), or the book's own, for Pandoc's own route below
+    --trust-latex yes, which then needs no folder of the book's on its
+    resource path, nor on LaTeX's, which Pandoc gives it."""
+    copy = json.loads(json.dumps(document))
+
+    def walk(value):
+        if isinstance(value, dict):
+            if value.get("t") == "Image":
+                target = value["c"][2]
+                src = target[0]
+                if not ("://" in src or src.startswith("data:")):
+                    given = next((os.path.join(f, src) for f in (upright, copies)
+                                  if f and os.path.isfile(os.path.join(f, src))), None)
+                    given = given or P(base).referenced(src)
+                    if given:
+                        target[0] = os.path.abspath(given)
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+    walk(copy["blocks"])
+    return copy
+
+
+def trusted(base, resolved, pages_dir, stems, trust, as_latex=False):
+    """Below --trust-latex yes (trust), what the book supplies held to the
+    level: the pages' formulas and raw LaTeX (lib/latextrust.py), and a
+    pdf.metadata file and a pdf.template refused, since each is LaTeX of
+    the book's own; the build stops where any is refused. Returns the
+    LaTeX that loads the packages the layout list's entries the pages use
+    need, by their paths in TeX's tree, or "": for a latex target
+    (as_latex), whose LaTeX is built elsewhere, by their names."""
+    if trust == "yes":
+        return ""
+    lines = []
+    for setting in ("pdf.metadata", "pdf.template"):
+        value = str(resolved[setting] or "").strip()
+        if value:
+            lines.append(f"  {setting} is {value}: --trust-latex {trust} takes no file of LaTeX "
+                         "or Pandoc's variables of the book's own")
+    used = set()
+    for stem in stems:
+        found = latextrust.refused(load_page(pages_dir, stem), trust, used=used)
+        lines += latextrust.refusal_lines(found, f"the page {stem}")
+    loads = ""
+    if as_latex:
+        loads = "".join(f"\\usepackage{{{p}}}\n" for p in latextrust.packages(used))
+    elif not lines:
+        try:
+            loads = latextrust.package_latex(latextrust.package_paths(used))
+        except ValueError as exc:
+            lines.append(f"  {exc}")
+    if lines:
+        what = "The LaTeX" if as_latex else "The PDF"
+        sys.exit(f"--trust-latex {trust} refuses what the book supplies:\n" + "\n".join(lines)
+                 + f"\n{what} wasn't built, and an earlier one is as it was. Take out what's "
+                 "refused, or give a level that takes it (yes runs the book's LaTeX: for a "
+                 "book you trust).")
+    return loads
 
 
 def pandoc_warnings(log):
@@ -2225,7 +2309,7 @@ def record_tex(base, key, fls, pdf, log, listed=None):
 
 
 def pdf_via_latex(book_json, filters, searched, out_path, base, work, environment, seed,
-                  pages=None, kept=None):
+                  pages=None, kept=None, trust="yes"):
     """Build out_path from book_json as Pandoc's -t pdf would, with LaTeX
     run here, but for a run that fails, which is the last: Pandoc runs
     LaTeX again while there's a contents file, and reports the later
@@ -2234,7 +2318,10 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
     its stderr; what LaTeX's last run said; the LaTeX it read). After a
     failed run, LaTeX's log and the LaTeX it read are left in the folder
     kept, as book.log and book.tex, and pages ({label: stem}) names the
-    page an error is on."""
+    page an error is on. Below --trust-latex yes (trust), LaTeX runs in a
+    folder of its own and finds its files in TeX's tree, never in the
+    book's folders, the pictures it draws being links and copies in
+    searched (latex_images' every), and without shell escape."""
     tex_dir = os.path.join(work, "latex")
     os.makedirs(tex_dir, exist_ok=True)
     tex = os.path.join(tex_dir, LATEX_JOB + ".tex")
@@ -2245,18 +2332,21 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
         return wrote, "", ""
     with open(tex, encoding="utf-8") as fh:
         source = fh.read()
-    env = dict(environment)
-    # After the copies, the part's own pictures where they aren't in the
-    # folder LaTeX runs in.
-    originals = [os.path.abspath(os.path.join(P(base).run_dir(), folder))
-                 for folder in P(base).originals() if folder != "."]
-    env["TEXINPUTS"] = os.pathsep.join([tex_dir] + [d for d in searched if d] + originals
-                                       + [environment.get("TEXINPUTS", "")])
-    # And a face's file, which fontspec's Path names from the book's own
-    # folder: LuaTeX looks for one on these paths, not on TEXINPUTS.
-    if originals:
-        for name in projectpaths.FONT_PATHS:
-            env[name] = os.pathsep.join(originals + [environment.get(name, "")])
+    if trust == "yes":
+        cwd, env = P(base).run_dir(), dict(environment)
+        # After the copies, the part's own pictures where they aren't in
+        # the folder LaTeX runs in.
+        originals = [os.path.abspath(os.path.join(P(base).run_dir(), folder))
+                     for folder in P(base).originals() if folder != "."]
+        env["TEXINPUTS"] = os.pathsep.join([tex_dir] + [d for d in searched if d] + originals
+                                           + [environment.get("TEXINPUTS", "")])
+        # And a face's file, which fontspec's Path names from the book's own
+        # folder: LuaTeX looks for one on these paths, not on TEXINPUTS.
+        if originals:
+            for name in projectpaths.FONT_PATHS:
+                env[name] = os.pathsep.join(originals + [environment.get(name, "")])
+    else:
+        cwd, env = latexbuild.own_run(environment, tex_dir, searched)
     env["TEXMFOUTPUT"] = tex_dir
     if env.get("SOURCE_DATE_EPOCH"):
         # LaTeX writes the PDF's dates in local time, with the zone's offset.
@@ -2264,13 +2354,13 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
     # -recorder: LaTeX's own list of the files it opened, checked after
     # (texreads), as the scan before can't follow a name a macro or Lua
     # makes.
-    command = [ENGINE, texreads.RECORDER, "-halt-on-error", "-interaction", "nonstopmode",
-               "-jobname", LATEX_JOB,
+    command = [ENGINE, *latextrust.engine_options(trust), texreads.RECORDER, "-halt-on-error",
+               "-interaction", "nonstopmode", "-jobname", LATEX_JOB,
                "-output-directory", tex_dir, f"\\setrandomseed {seed} \\input{{{tex}}}"]
     log_path = os.path.join(tex_dir, LATEX_JOB + ".log")
     said, log, code = "", "", 1
     for run in range(1, LATEX_RUNS + 1):
-        done = subprocess.run(command, cwd=P(base).run_dir(), capture_output=True, env=env)
+        done = subprocess.run(command, cwd=cwd, capture_output=True, env=env)
         code = done.returncode
         said = done.stdout.decode("utf-8", "replace")
         try:
@@ -2319,7 +2409,7 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
 
 
 def build(base, name, resolved, keep, intermediates=None, latex_only=False,
-          as_latex=False):
+          as_latex=False, trust="yes"):
     project = resolved.project
     for warning in resolved.warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
@@ -2346,6 +2436,9 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     audience = " ".join(edition.audience or ()) if edition else ""
     real = [s for s in placed if os.path.exists(
         os.path.join(pages_dir, s + INTERMEDIATE))]
+    # Below --trust-latex yes, what the book supplies held to the level,
+    # and the packages the layout list's entries it uses need.
+    loads = trusted(base, resolved, pages_dir, real, trust, as_latex)
 
     setting = str(resolved["pdf.metadata"] or "").strip()
     title_page = safe_stem(os.path.splitext(os.path.basename(setting))[0]) \
@@ -2423,6 +2516,11 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         meta.setdefault("header-includes", {"t": "MetaList", "c": []})
         meta["header-includes"]["c"].append({"t": "MetaBlocks", "c": [
             raw_latex(colophon.FACES)]})
+    if loads:
+        # A layout entry's package, by its path in TeX's tree (by its
+        # name in a latex target's LaTeX).
+        meta.setdefault("header-includes", {"t": "MetaList", "c": []})
+        meta["header-includes"]["c"].append({"t": "MetaBlocks", "c": [raw_latex(loads)]})
     if assembly.toc_dropped:
         print("The book has no contents page: the pdf.metadata file says toc: false, and "
               "the one project.contents generates is left out too.", file=sys.stderr)
@@ -2465,7 +2563,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         template = latexbuild.book_template(work, source=own)
         measures, why = given_measures() if os.environ.get("OER_MEASURES") \
             else measure_page(document, filters + (["--template", template] if own else []),
-                              environment, base)
+                              environment, base, trust)
         environment["OER_MEASURES"] = measures or "none"
         if not measures and why:
             print(unmeasured_warning(why), file=sys.stderr)
@@ -2511,7 +2609,8 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         # route, which is there to compare the two.
         images_dir = os.path.join(work, "images")
         for_latex = None if os.environ.get("OER_PDF_VIA") == "pandoc" \
-            else latex_images(document, base, images_dir, copies=scaled)
+            else latex_images(document, base, images_dir, copies=scaled,
+                              every=None if trust == "yes" else turned or "")
         # A failed build's log (pdf_via_latex), which only that build leaves.
         stale = os.path.join(out_dir, "book.log")
         if os.path.exists(stale):
@@ -2523,20 +2622,35 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
                 with open(latex_json, "w", encoding="utf-8") as fh:
                     json.dump(for_latex, fh)
             result, said, source = pdf_via_latex(
-                latex_json, filters, [turned, scaled, images_dir], os.path.abspath(out_path), base, work,
+                latex_json, filters,
+                [turned, scaled, images_dir] if trust == "yes" else [images_dir],
+                os.path.abspath(out_path), base, work,
                 environment, latexbuild.latex_seed(project, name),
                 pages={page_id(stem): stem for stem, _t, _d in assembly.pages},
-                kept=os.path.abspath(out_dir))
+                kept=os.path.abspath(out_dir), trust=trust)
         else:
-            command += downsample.resource_args(scaled, turned,
-                                                originals=P(base).originals())
             # Pandoc's log, as JSON: LaTeX's input and what each run of it said,
             # which names the lines it couldn't fit (overfull_lines).
             log_path = os.path.join(work, "pandoc-log.json")
             command += ["--log", log_path]
-            # Run in the content directory: image paths in the intermediates
-            # are relative to it.
-            result = subprocess.run(command, cwd=P(base).run_dir(), capture_output=True,
+            if trust == "yes":
+                command += downsample.resource_args(scaled, turned,
+                                                    originals=P(base).originals())
+                # Run in the content directory: image paths in the
+                # intermediates are relative to it.
+                cwd = P(base).run_dir()
+            else:
+                # Pandoc puts its resource path on LaTeX's, and LaTeX runs
+                # where Pandoc does: each local picture named by its whole
+                # path instead, which Pandoc copies into its own folder,
+                # and Pandoc run in the run's (latexbuild.own_run).
+                whole = os.path.join(work, "whole.json")
+                with open(whole, "w", encoding="utf-8") as fh:
+                    json.dump(whole_paths(document, base, scaled, turned), fh)
+                command[command.index(book_json)] = whole
+                command.append("--pdf-engine-opt=" + latextrust.NO_SHELL_ESCAPE)
+                cwd = work
+            result = subprocess.run(command, cwd=cwd, capture_output=True,
                                     text=True, env=environment)
             said, source = latex_said(log_path)
             if result.returncode == 0 and os.path.isfile(out_path):
@@ -2776,9 +2890,14 @@ def main():
                         help="as --allow-read, for a folder it refuses (a system folder, a "
                         "drive's, one behind a dot name), with your eyes open: never the "
                         "whole file system, the home folder or one holding it, nor /root")
+    latextrust.add_option(parser)
     import sandbox
     sandbox.add_options(parser)
     args = parser.parse_args()
+    if args.trust_latex == "no":
+        sys.exit(f"--trust-latex no runs no TeX, so {'a latex' if args.latex_target else 'a pdf'} "
+                 "target isn't built; a level above it builds one, holding what the book "
+                 "supplies to what that level takes. Nothing was built.")
     why = projectpaths.not_a_project(args.dir)
     if why:
         sys.exit(f"{why} Nothing was built.")
@@ -2860,7 +2979,7 @@ def main():
             resolved.project["title"] = args.title
         status = build(args.dir, name, resolved, args.keep,
                        args.intermediates, args.latex_only,
-                       as_latex=args.latex_target) or status
+                       as_latex=args.latex_target, trust=args.trust_latex) or status
     return status
 
 

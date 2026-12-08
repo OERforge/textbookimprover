@@ -7594,7 +7594,7 @@ BOOK_FOLDERS = ("", "-ua1", "-untagged", "-notes", "-footer", "-headings", "-siz
                 "-aaa-lacking", "-fit", "-fit-third", "-columns", "-bars", "-drawn",
                 "-languages", "-rules", "-code", "-code-margins", "-code-tall", "-code-wrap",
                 "-mathfont", "-cff2", "-measured", "-numbered", "-ams", "-doctoc", "-own",
-                "-twice", "-collector", "-converted", "-turned", "-stopped")
+                "-twice", "-collector", "-converted", "-turned", "-stopped", "-trusted")
 
 
 # A book in amsbook's class, with a contents and a list of figures, whose
@@ -7950,6 +7950,105 @@ def build_stopped(work):
     return built
 
 
+# Files at a book's part's top named as TeX's own (a .cfg, a package, a
+# driver's .def) and as the files LaTeX writes for its job and reads back
+# (input is the book's job, measure the page's measure), each stopping
+# LaTeX where it's read: at yes each was read in place of TeX's, or
+# before LaTeX had written its own.
+TRUST_PLANTED = ("fontspec.cfg", "hyperref.cfg", "upquote.sty", "hgeneric-testphase.def",
+                 "input.aux", "input.toc", "measure.aux")
+
+
+def build_trusted(work):
+    """A book built at --trust-latex onlysafe: a page of hangparas, which
+    loads hanging, and a picture, with TRUST_PLANTED at its part's top.
+    {name: what the run said, and its return code}: `safe` built by
+    convert.py at onlysafe, `pandoc` by Pandoc's own route, by hand,
+    `yes` by hand at yes, which reads them, `refused` at onlysafe with a
+    page of \\input added, and `no` at no; and `pdf`, the PDF's path,
+    and `kept`, whether the refused run left it as it was."""
+    os.makedirs(work)
+    files = {
+        "one.md": "# One\n\n![A red square](red.png)\n\nWords before the hanging paragraph.\n\n"
+                  "```{=latex}\n\\begin{hangparas}{1.5em}{1}\n```\n\n"
+                  + "A hanging paragraph, every line of it after its first set in. " * 6
+                  + "\n\n```{=latex}\n\\end{hangparas}\n```\n",
+        "project.yaml": "project:\n  title: Trusted\n  identifier: org.example.trusted\n"
+                        "  language: en-US\n  contents:\n    - one\n",
+        "conversion.yaml": "targets:\n  pdf:\n    format: pdf\n",
+    }
+    files.update({name: f"\\errmessage{{PLANTED {name} was read}}\n" for name in TRUST_PLANTED})
+    for name, text in files.items():
+        with open(place(work, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    png(place(work, "red.png"), (200, 0, 0))
+    built = {}
+
+    def run(tool, *flags, **environment):
+        done = started(["python3", os.path.join(BIN, tool), "--no-sandbox", *flags],
+                       cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       env=dict(os.environ, **environment))
+        return done.stdout + done.stderr, done.returncode
+
+    built["safe"] = run("convert.py", "--quick", "--trust-latex", "onlysafe")
+    built["pdf"] = place(work, "pdf", "org.example.trusted.pdf")
+    built["pandoc"] = run("build-pdf.py", "-d", ".", "--trust-latex", "onlysafe",
+                          OER_PDF_VIA="pandoc")
+    built["yes"] = run("build-pdf.py", "-d", ".")
+    built["shown"] = run("build-pdf.py", "-d", ".", "--trust-latex", "onlysafe")
+    with open(built["pdf"], "rb") as fh:
+        before = fh.read()
+    with open(place(work, "two.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Two\n\n```{=latex}\n\\input{elsewhere}\n```\n")
+    with open(place(work, "project.yaml"), "a", encoding="utf-8") as fh:
+        fh.write("    - two\n")
+    built["refused"] = run("convert.py", "--quick", "--trust-latex", "onlysafe")
+    with open(built["pdf"], "rb") as fh:
+        built["kept"] = fh.read() == before
+    built["no"] = run("convert.py", "--quick", "--trust-latex", "no")
+    return built
+
+
+def trusted_checks(built):
+    """The checks of the book built at --trust-latex onlysafe
+    (build_trusted)."""
+    def why(name):
+        # Without the commands the run echoes, which would be all of it.
+        return lambda: "the run said:\n" + last_lines(
+            "\n".join(line for line in built[name][0].splitlines()
+                      if not line.startswith("+ ")), 16)
+
+    reader = pypdf.PdfReader(built["pdf"]) if os.path.exists(built["pdf"]) else None
+    text = "".join(page.extract_text() or "" for page in reader.pages) if reader else ""
+    pictures = sum(len(page.images) for page in reader.pages) if reader else 0
+    return [
+        ("at onlysafe, a book holding files named as TeX's own and as LaTeX's job's at its "
+         "part's top is built, none of them read, its picture drawn and its hanging "
+         "paragraph set",
+         lambda: explained(built["safe"][1] == 0 and "PLANTED" not in built["safe"][0]
+                           and pictures == 1 and "A hanging paragraph" in text, why("safe"))),
+        ("and hanging, loaded by its path in TeX's tree, gives no warning of the name it "
+         "provides",
+         lambda: explained(built["shown"][1] == 0
+                           and "You have requested package" not in built["shown"][0],
+                           why("shown"))),
+        ("Pandoc's own route reads none of them either",
+         lambda: explained(built["pandoc"][1] == 0 and "PLANTED" not in built["pandoc"][0],
+                           why("pandoc"))),
+        ("at yes, LaTeX reads them from the part's top (so the case has files LaTeX looks "
+         "for)",
+         lambda: explained(built["yes"][1] != 0 and "PLANTED" in built["yes"][0], why("yes"))),
+        ("a page's \\input at onlysafe stops the build, named with its page, and the last "
+         "PDF is kept",
+         lambda: explained("the page two: raw LaTeX, \\input{elsewhere}: it holds \\input, "
+                           "which isn't on the layout list" in built["refused"][0]
+                           and built["kept"], why("refused"))),
+        ("at no, the pdf target is refused and nothing is built",
+         lambda: explained(built["no"][1] != 0 and "--trust-latex no runs no TeX, and "
+                           "target(s) pdf (pdf)" in built["no"][0], why("no"))),
+    ]
+
+
 def stopped_checks(built):
     """The checks of the books LaTeX stops on (build_stopped)."""
     def said(name):
@@ -8130,6 +8229,7 @@ BUILDS = {
     "-converted": build_converted,
     "-turned": build_turned,
     "-stopped": build_stopped,
+    "-trusted": build_trusted,
 }
 
 # The longest builds, started first when they run side by side, in this
@@ -9197,6 +9297,7 @@ def checks(work, built):
     items += converted_checks(built["-converted"])
     items += turned_checks(built["-turned"])
     items += stopped_checks(built["-stopped"])
+    items += trusted_checks(built["-trusted"])
     return items
 
 

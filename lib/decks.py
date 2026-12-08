@@ -1049,7 +1049,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
               standards=("ua-2",), ua1_math="office", ratio="auto", title=None,
               repair_captions=True, remove_empty_paragraphs=True, env=None,
               keep=None, trace=None, picture_paths=True, code_wrap=None, footer="",
-              record=None):
+              record=None, trust="yes"):
     """One deck's tagged PDF, through ltx-talk: the deck's filtered
     intermediate, its headings renumbered (renumber), written by
     Pandoc's beamer writer with template and filters, talkified, and
@@ -1075,7 +1075,10 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
     level, frame tag, whether each slide's title was tagged at its own
     level, talkify's counts, the SVGs that couldn't be converted and
     why, the beamer commands header-includes gives, and the repairs'
-    counts."""
+    counts. trust: --trust-latex, below yes the deck's formulas and raw
+    LaTeX held to the level (lib/latextrust.py), a refusal stopping the
+    deck's PDF, and LaTeX run without shell escape; it runs in a folder
+    of its own, which its pictures are extracted into, at every level."""
     with open(intermediate, encoding="utf-8") as fh:
         doc = json.load(fh)
     meta = doc.get("meta") or {}
@@ -1105,6 +1108,22 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         result["refused"] = texreads.stop_message(
             found.stops, texreads.part_of(P(base)), "The deck's PDF wasn't built.")
         return result
+    loads = ""
+    if trust != "yes":
+        import latextrust
+        used = set()
+        name = deck[:-len(".filtered")] if deck.endswith(".filtered") else deck
+        lines = latextrust.refusal_lines(latextrust.refused(doc, trust, used=used),
+                                         f"the deck {name}")
+        if not lines:
+            try:
+                loads = latextrust.package_latex(latextrust.package_paths(used))
+            except ValueError as exc:
+                lines.append(f"  {exc}")
+        if lines:
+            result["refused"] = (f"--trust-latex {trust} refuses what the deck supplies:\n"
+                                 + "\n".join(lines) + "\nThe deck's PDF wasn't built.")
+            return result
     work = projectpaths.mkdtemp(prefix="deck-pdf-")
     try:
         result["svg_failed"] = svgs_to_pdf(doc, base, work)
@@ -1133,6 +1152,8 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         if ua1:
             macros += latexbuild.UA1_LINKS
         macros += "\\ifdefined\\directlua\n" + latexbuild.UM_ALIASES + "\\fi\n"
+        # A layout entry's package, by its path in TeX's tree.
+        macros += loads
         # The macros go to Pandoc in a defaults file, which takes a variable
         # as -V does: as one argument on the command line they had grown
         # past the 128 KiB Linux takes in one ("Argument list too long").
@@ -1185,7 +1206,8 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         for run in range(1, LATEX_RUNS + 1):
             try:
                 done = subprocess.run(
-                    [latexbuild.ENGINE, texreads.RECORDER, "-interaction=nonstopmode",
+                    [latexbuild.ENGINE, *(["-no-shell-escape"] if trust != "yes" else []),
+                     texreads.RECORDER, "-interaction=nonstopmode",
                      "-halt-on-error", "-file-line-error", "deck.tex"],
                     cwd=work, capture_output=True, text=True, errors="replace",
                     stdin=subprocess.DEVNULL, env=env, timeout=LATEX_TIMEOUT)

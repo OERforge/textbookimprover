@@ -215,6 +215,17 @@ LaTeX opens whatever file it's told to, and LuaTeX's Lua whatever file you can. 
 
 Neither check reaches everything Lua can do: Lua's `io.lines` opens a file without LaTeX's list showing it. What stops that is the sandbox, below.
 
+### How far a book's LaTeX is trusted
+
+**`--trust-latex LEVEL`,** given to `convert.py` (or `build-pdf.py`), says how much of the LaTeX a book supplies a PDF's build takes. A page's formulas and raw LaTeX are checked by one rule wherever they're read (`lib/latextrust.py`):
+
+- **`yes`,** the default, runs the book's LaTeX, as everything above describes. It's for a book you trust.
+- **`onlysafe`** takes a formula held to what math uses (`lib/math-commands.txt`), and raw LaTeX made only of the layout commands and environments `lib/latex-layout-commands.txt` lists, each in the form it gives: page and line breaks, spacing, centering, a list's counter, a running head's words, the contents' depth, an index entry, and `hangparas`, whose package, `hanging`, the build loads by its path in TeX's tree. Any other raw LaTeX is refused.
+- **`onlymath`** takes the formulas alone, and a raw piece that is one display-math environment whole (`align`, `gather`, and their kin) as a formula.
+- **`no`** runs no TeX at all: a `pdf` target, a deck's PDF, and a `latex` target are refused, and the run stops before it builds anything.
+
+Below `yes`, LaTeX in the front matter (`header-includes`) is refused, and so is a target with `pdf.metadata` or `pdf.template`, a file of LaTeX and Pandoc's variables of the book's own, so the PDF has the default page and faces. A LaTeX book is refused too, since LaTeX renders its drawings with its own preamble for every target. What's refused stops the build, each refusal named with its page and why, and the last good PDF is kept. And every LaTeX run is made with `-no-shell-escape`, where TeX Live's default lets LaTeX start the programs its `shell_escape_commands` lists. LaTeX runs in a folder of the run's own and finds its files in TeX's tree, never in the book's folders: there, a file named as one of TeX's (a package, a `.cfg`, a driver's `.def`) was read in its place, and so were the files LaTeX writes for itself and reads back, its `.aux` and its `.toc`, which it looks for before it has written them. So a picture LaTeX draws is a link or a copy in the run's folder, and Pandoc's own route is given each picture by its whole path. A deck's PDF is built in a folder of its own at every level. A target built at one level is built again at another.
+
 ### The sandbox
 
 `convert.py` converts in a sandbox. Once it has unpacked the part and checked it, it starts itself again inside one and waits, so everything the run starts from there runs inside: Pandoc and its filters, LaTeX and its Lua, LibreOffice, `rsvg-convert`, the checks. What they see:

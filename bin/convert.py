@@ -123,6 +123,7 @@ try:
     import highlighting
     import htmlrepair
     import languages
+    import latextrust
     import mathjax
     import reviewcounts
     import mathstyle
@@ -919,8 +920,9 @@ def stamp_targets(base, targets, latex_book=False):
                                                                  latex_book)),
             software=stamps.software_digest(stamps.software(target.format, latex_book)),
             # --latexmkrc changes a LaTeX book's own PDF, --allow-read
-            # what a target's LaTeX may read, and --allow-remote-pictures
-            # whether a page's remote pictures are fetched; nothing else of this
+            # what a target's LaTeX may read, --allow-remote-pictures
+            # whether a page's remote pictures are fetched, and
+            # --trust-latex what a PDF takes; nothing else of this
             # script's changes a target: the packager's options are
             # counted in a package's stamp. The folders --allow-read gave
             # are kept in the stamp's file too, for the packager to refuse.
@@ -928,6 +930,11 @@ def stamp_targets(base, targets, latex_book=False):
                 {"--latexmkrc": True} if LATEXMKRC and target.format == "pdf" else {},
                 **({"--allow-read": sorted(allowed)} if allowed else {}),
                 **({"--allow-remote-pictures": True} if ALLOW_REMOTE else {}),
+                # What a PDF's or a latex target's build takes of the
+                # book's LaTeX: one built at another level is built again,
+                # and held to this one.
+                **({"--trust-latex": TRUST} if TRUST != "yes"
+                   and target.format in TEX_FORMATS else {}),
                 # Either changes what a target writes, or whether it's
                 # written: a target built without it is built again.
                 **({"--" + {"refuse": "no", "strip": "strip"}[ACTIVE] + "-active-content":
@@ -2310,6 +2317,16 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
         die("Every target here is a format that is NOT YET IMPLEMENTED "
             f"({', '.join(NOT_YET_IMPLEMENTED)}); add an html, epub3, or "
             "markdown target to conversion.yaml.")
+    if TRUST == "no":
+        # TeX never runs: what only LaTeX builds is refused, and with it
+        # the run, rather than a book left with targets quietly unbuilt.
+        refused = [t for t in targets if t.format in TEX_FORMATS]
+        if refused:
+            die("--trust-latex no runs no TeX, and target(s) "
+                + ", ".join(f"{t.name} ({t.format})" for t in refused)
+                + " can't be built without it. Give a level above no, which holds what the "
+                "book supplies to what it takes, or build the other targets in a project "
+                "whose conversion.yaml has none of these. Nothing was converted.")
     if DECK_RUN or pptx_slides:
         # What a deck is written as: a page, a PDF, a PowerPoint file,
         # Markdown again, or a copy of its source. An EPUB or a Word file
@@ -2582,6 +2599,11 @@ BESIDE_ARGS = []
 # --allow-read, passed on to build-pdf.py (texreads.ALLOWED holds the
 # folders for this run).
 ALLOW_ARGS = []
+# --trust-latex: how far LaTeX the book supplies is trusted
+# (lib/latextrust.py), passed on to build-pdf.py and a deck's PDF; at no,
+# the targets only TeX builds are refused, and below yes a LaTeX book.
+TRUST = "yes"
+TEX_FORMATS = ("pdf", "latex")
 # --allow-remote-pictures: a picture or a medium a page names by URL is
 # left for the writers and the readers to fetch, warned of once a part
 # (REMOTE_SAID), where it otherwise stops the run (check_remote).
@@ -8045,7 +8067,7 @@ def deck_pdfs(target, stems, names, base, language):
             trace=(lambda c: say("+ " + " ".join(shell_quote(p) for p in c[:12]) + " ..."))
             if TRACE else None, picture_paths=str(target["picture_paths"]) == "on",
             code_wrap=target["code_wrap"], footer=footers.get(stem, ""),
-            record=f"{target.name} ({stem})")
+            record=f"{target.name} ({stem})", trust=TRUST)
 
     workers = LIMITS.latex_jobs(len(stems))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
@@ -10123,6 +10145,7 @@ def main():
                         help="build a LaTeX book's own PDF with the book's .latexmkrc or "
                              "latexmkrc, which latexmk runs as Perl: for a book of your own, "
                              "never one from elsewhere")
+    latextrust.add_option(parser)
     parser.add_argument("--no-active-content", action="store_true",
                         help="stop where the book holds what can run in a reader's "
                              "browser or a document's reader: a script, an event handler, a "
@@ -10268,8 +10291,12 @@ def main():
     # And one answer for the copy's commit, which the colophon and the
     # build record both name, found here, outside the sandbox.
     tiversion.one_commit()
-    global LATEXMKRC, ALLOW_ARGS, ALLOW_REMOTE, ACTIVE
+    global LATEXMKRC, ALLOW_ARGS, ALLOW_REMOTE, ACTIVE, TRUST
     LATEXMKRC = args.latexmkrc
+    TRUST = args.trust_latex
+    if TRUST != "yes" and LATEXMKRC:
+        die(f"--latexmkrc runs a LaTeX book's own latexmk settings, and --trust-latex {TRUST} "
+            "builds no LaTeX book; give one or the other. Nothing was converted.")
     if args.no_active_content and args.strip_active_content:
         die("--no-active-content stops a run that --strip-active-content would take the "
             "same out of; give one. Nothing was converted.")
@@ -10831,6 +10858,13 @@ def main():
         output_dirs = [t.output_dir for t in targets]
         latex_main = [] if DECK_RUN else latex_masters(base, skip=output_dirs)
         master = latex_main[0] if latex_main else None
+        if master and TRUST != "yes":
+            # Its drawings are LaTeX's to render, for every target, and its
+            # preamble and macros are LaTeX of its own.
+            die(f"The part is a LaTeX book ({master}), and --trust-latex {TRUST} builds "
+                "none: LaTeX renders its drawings for every target, from its own preamble "
+                "and macros. --trust-latex yes runs its LaTeX, for a book you trust. Nothing "
+                "was converted.")
         # images.downsample and images.compress make their copies with
         # Pillow: without it, said before a page is read rather than once
         # they all are.
@@ -11264,6 +11298,7 @@ def main():
                     language if LANGUAGE_DECLARED else None, project, targets))
                 continue
             result = run(["python3", PDF_TOOL, "-d", base, *PART_ARGS, *BESIDE_ARGS, *ALLOW_ARGS,
+                          latextrust.OPTION, TRUST,
                           "--target", target.name,
                           "--intermediates", target.pages_dir]
                          + (["--title", title] if title else []),
@@ -11309,6 +11344,7 @@ def main():
             if not named:
                 continue
             result = run(["python3", PDF_TOOL, "-d", base, *PART_ARGS, *BESIDE_ARGS, *ALLOW_ARGS,
+                          latextrust.OPTION, TRUST,
                           "--latex-target",
                           "--target", target.name,
                           "--intermediates", target.pages_dir]

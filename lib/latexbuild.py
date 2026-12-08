@@ -31,6 +31,45 @@ import projectpaths
 import tiversion
 
 ENGINE = "lualatex"
+
+# The variables naming the folders LaTeX, LuaTeX's Lua, BibTeX, and the
+# fonts are looked for in, beside the folder LaTeX runs in, which each of
+# their defaults begins with.
+SEARCH_PATHS = ("TEXINPUTS", "BIBINPUTS", "BSTINPUTS", "LUAINPUTS", "CLUAINPUTS",
+                "TEXFONTMAPS", "ENCFONTS", "TFMFONTS", "VFFONTS", "T1FONTS",
+                "AFMFONTS") + projectpaths.FONT_PATHS
+
+
+def own_run(environment, own, pictures=()):
+    """(the folder LaTeX runs in, its environment) for a run below
+    --trust-latex yes, where LaTeX finds its own files in TeX's tree and
+    never in a folder of the book's: it runs in own, a folder of the
+    run's, and looks there and in pictures, the run's folders of the
+    pictures it draws, before TeX's tree, and in no folder of the
+    book's, not even for a face's file, since below yes the book names
+    none. A book's file named as one of TeX's (a package, a .cfg, a
+    driver's .def) was read in its place, and the job's own files, its
+    .aux and .toc among them, which LaTeX looks for before it has written
+    them, were read from the book's folder at the top of its search
+    path, where no order puts TeX's tree first."""
+    env = dict(environment)
+    env["TEXINPUTS"] = os.pathsep.join([own, *[p for p in pictures if p],
+                                        env.get("TEXINPUTS", "")])
+    return own, env
+
+
+def searched(cwd, env):
+    """The folders a LaTeX run in cwd with env looks for a file by its
+    name in, beyond TeX's own trees: cwd, which each default path begins
+    with, and each folder SEARCH_PATHS name, as real paths (a // and a
+    !! taken off)."""
+    found = [os.path.realpath(cwd)]
+    for name in SEARCH_PATHS:
+        for folder in str(env.get(name, "")).split(os.pathsep):
+            folder = folder.strip().lstrip("!").rstrip("/") or ""
+            if folder and folder != ".":
+                found.append(os.path.realpath(folder))
+    return found
 # The last moment LuaLaTeX dates a PDF by, 2038-01-19 03:14:07 UTC: LuaTeX
 # keeps SOURCE_DATE_EPOCH in a signed 32-bit int. Measured with LuaTeX
 # 1.24.0: up to here a PDF's dates follow it; from 2147483648 to 4294967295

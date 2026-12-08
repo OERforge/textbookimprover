@@ -533,3 +533,102 @@ def packages(used):
     entries = layout_list()
     return sorted({entries[name].package for name in used
                    if name in entries and entries[name].package})
+
+
+# -- the build ---------------------------------------------------------------
+
+# A run's level, as convert.py and the builders take it.
+OPTION = "--trust-latex"
+HELP = ("how far LaTeX the book supplies is trusted: no, TeX never runs (a PDF, a deck's "
+        "PDF, a LaTeX book, and a latex target are refused); onlymath, every formula held "
+        "to what math uses and other LaTeX refused; onlysafe, onlymath and the raw LaTeX "
+        "the layout list takes (lib/latex-layout-commands.txt); yes, the book's LaTeX runs "
+        "(the default). Below yes, LaTeX runs without shell escape, never in or from the "
+        "book's folders, and a pdf.metadata file, a pdf.template, front matter's LaTeX, "
+        "and a LaTeX book are refused")
+
+# Every LaTeX run below yes: TeX Live's default lets LaTeX run the
+# programs shell_escape_commands lists (shell_escape = p), each of which
+# is a program reading a file, and a book's LaTeX can name one.
+NO_SHELL_ESCAPE = "-no-shell-escape"
+
+
+def add_option(parser):
+    """--trust-latex, as convert.py and build-pdf.py take it."""
+    parser.add_argument(OPTION, choices=LEVELS, default="yes", metavar="LEVEL", help=HELP)
+
+
+def engine_options(level):
+    """What a LaTeX run at level is started with, ahead of its own."""
+    return [] if level == "yes" else [NO_SHELL_ESCAPE]
+
+
+# A path a package is loaded by: one a file name reads as it's written,
+# with nothing TeX reads as a command, a group, or a space.
+PLAIN_PATH = re.compile(r"[A-Za-z0-9/._+-]+")
+
+
+def package_paths(used):
+    """{package: its .sty's path in TeX's tree, without .sty} for the
+    packages the layout list's entries in used need (packages()): found
+    by kpsewhich from an empty folder, with no TEXINPUTS but TeX's own,
+    and held to TeX's trees (texreads.tex_trees). Raises ValueError where
+    one isn't there, or its path isn't one LaTeX takes as it's written."""
+    import shutil
+    import subprocess
+    import texreads
+    wanted = packages(used)
+    if not wanted:
+        return {}
+    env = {name: value for name, value in os.environ.items()
+           if name not in ("TEXINPUTS", "TEXMFHOME", "TEXMFLOCAL")}
+    trees = [os.path.realpath(t) for t in texreads.tex_trees() or []]
+    found = {}
+    with projectpaths.TemporaryDirectory(prefix="ti-kpse-") as empty:
+        for package in wanted:
+            try:
+                done = subprocess.run(["kpsewhich", package + ".sty"], cwd=empty, env=env,
+                                      capture_output=True, text=True, timeout=60,
+                                      stdin=subprocess.DEVNULL)
+                path = done.stdout.strip() if done.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                path = "" if shutil.which("kpsewhich") else None
+            if path is None:
+                raise ValueError(f"kpsewhich, which finds the {package} package in TeX's tree, "
+                                 "isn't installed")
+            real = os.path.realpath(path) if path else ""
+            if not real or not any(real.startswith(t.rstrip(os.sep) + os.sep) for t in trees):
+                raise ValueError(f"the {package} package isn't in TeX's tree (tlmgr install "
+                                 f"{package}; see docs/installation.md)")
+            if not PLAIN_PATH.fullmatch(real) or not real.endswith(".sty"):
+                raise ValueError(f"the {package} package's path in TeX's tree, {real}, holds a "
+                                 "character LaTeX doesn't take in a package's name as written")
+            found[package] = real[:-len(".sty")]
+    return found
+
+
+def package_latex(paths):
+    """The LaTeX that loads each package of package_paths() by its path in
+    TeX's tree, for the preamble. LaTeX warns that a package loaded by a
+    path provides a name of its own (\\ProvidesPackage); that warning
+    alone, a line given no line number, is passed over while it loads."""
+    if not paths:
+        return ""
+    return ("\\makeatletter\n\\let\\oer@trust@warning\\@latex@warning@no@line\n"
+            "\\def\\@latex@warning@no@line#1{}\n"
+            + "".join(f"\\usepackage{{{paths[p]}}}\n" for p in sorted(paths))
+            + "\\let\\@latex@warning@no@line\\oer@trust@warning\n\\makeatother\n")
+
+
+def refusal_lines(refusals, where, most=5):
+    """Lines that say what was refused of where (a page, a deck), the
+    first `most` of them, each with its text cut to a line."""
+    lines = []
+    for refusal in refusals[:most]:
+        text = " ".join(refusal.text.split())
+        if len(text) > 60:
+            text = text[:57] + "..."
+        lines.append(f"  {where}: {refusal.what}, {text}: {refusal.why}")
+    if len(refusals) > most:
+        lines.append(f"  {where}: and {len(refusals) - most} more")
+    return lines

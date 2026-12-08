@@ -75,6 +75,10 @@ Pandoc's LaTeX writer and LuaLaTeX write the PDF, with LaTeX's tagging switched 
 
   As --allow-read, for a folder it refuses (a system folder, a drive's, one behind a dot name), with your eyes open: never the whole file system, the home folder or one holding it, nor /root.
 
+- **--trust-latex** _LEVEL_
+
+  How far LaTeX the book supplies is trusted: no, TeX never runs (a PDF, a deck's PDF, a LaTeX book, and a latex target are refused); onlymath, every formula held to what math uses and other LaTeX refused; onlysafe, onlymath and the raw LaTeX the layout list takes (lib/latex-layout-commands.txt); yes, the book's LaTeX runs (the default). Below yes, LaTeX runs without shell escape, never in or from the book's folders, and a pdf.metadata file, a pdf.template, front matter's LaTeX, and a LaTeX book are refused.
+
 - **--no-sandbox**
 
   Build without the sandbox (bubblewrap, or Landlock) that keeps the build to the project, its programs, and output/, with no network, as convert.py keeps a run; for a book you trust, on a machine where neither works.
