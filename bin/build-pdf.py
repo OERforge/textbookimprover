@@ -1951,8 +1951,11 @@ def latex_images(document, base, out_dir, dpi=96, copies=None, every=None):
     couldn't be converted. every, below --trust-latex yes, the folder of
     upright copies (downsample.upright) or "" where there are none: each
     picture LaTeX reads as it is is pointed at a link under out_dir too,
-    to the upright copy, the smaller one, or the book's own, so that
-    LaTeX looks in no folder of the book's (latexbuild.own_run)."""
+    to the upright copy, the smaller one, or the book's own file, so that
+    LaTeX looks in no folder of the book's (latexbuild.own_run); the
+    links under linked/ and the copies under made/, since a copy's name
+    can be a picture's own (a.svg's copy is a.svg.pdf), and the copy was
+    written through the link, over the book's file."""
     todo, remote = [], []
 
     def walk(value):
@@ -1988,6 +1991,8 @@ def latex_images(document, base, out_dir, dpi=96, copies=None, every=None):
         as_is = src.lower().endswith(LATEX_READS)
         if not as_is:
             parts[-1] += ".pdf" if ext == ".svg" else ".png"
+        if every is not None:
+            parts.insert(0, "linked" if as_is else "made")
         new = "/".join(parts)
         out = os.path.join(out_dir, *parts)
         os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -2001,6 +2006,10 @@ def latex_images(document, base, out_dir, dpi=96, copies=None, every=None):
         given = given or P(base).referenced(src)
         try:
             if as_is:
+                # A link to a file alone: a link to a folder, a page naming
+                # one, would have had the next picture's link made in it.
+                if not os.path.isfile(given):
+                    return None
                 if not os.path.lexists(out):
                     os.symlink(os.path.abspath(given), out)
             elif ext == ".svg":
@@ -2053,10 +2062,16 @@ def trusted(base, resolved, pages_dir, stems, trust, as_latex=False):
     the book's own; the build stops where any is refused. Returns the
     LaTeX that loads the packages the layout list's entries the pages use
     need, by their paths in TeX's tree, or "": for a latex target
-    (as_latex), whose LaTeX is built elsewhere, by their names."""
+    (as_latex), whose LaTeX is built elsewhere, by their names. A LaTeX
+    book is refused, as convert.py refuses it: its drawings are LaTeX's
+    to render from its own preamble, and its color statements and its
+    page went into the PDF's preamble as it writes them (latex_book)."""
     if trust == "yes":
         return ""
     lines = []
+    if latex_book(base, resolved)[0] is not None:
+        lines.append(f"  the part is a LaTeX book, and --trust-latex {trust} builds none: "
+                     "its color statements and its page are LaTeX of its own")
     for setting in ("pdf.metadata", "pdf.template"):
         value = str(resolved[setting] or "").strip()
         if value:

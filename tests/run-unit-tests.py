@@ -6069,6 +6069,67 @@ def check_trust_search_paths():
     ]
 
 
+def check_trust_build_pdf():
+    """bin/build-pdf.py below --trust-latex yes: a LaTeX book refused, as
+    convert.py refuses it, where its color statements and its page had
+    gone into the PDF's preamble as it writes them; and the links to the
+    pictures LaTeX reads as they are kept apart from the copies of those
+    it can't (latex_images), a.gif's copy, a.gif.png, having been written
+    through the link to the book's a.gif.png, over it, and a page naming
+    a folder linked to nothing."""
+    import laidout
+    from PIL import Image
+    build_pdf = load(os.path.join(ROOT, "bin", "build-pdf.py"), "build_pdf_trusted")
+    work = scratch("trust-build-")
+    project = laidout.project(work)
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: Trusted\n")
+    sources = project.sources()
+    with open(os.path.join(sources, "book.tex"), "w", encoding="utf-8") as fh:
+        fh.write("\\documentclass{book}\n\\usepackage{xcolor}\n"
+                 "\\definecolor{brand}{rgb}{0.1,0.2,0.3}\n\\begin{document}\nWords.\n"
+                 "\\end{document}\n")
+    resolved = {"pdf.metadata": None, "pdf.template": None, "latex.main": []}
+    said = {}
+    for level in ("onlysafe", "yes"):
+        try:
+            said[level] = build_pdf.trusted(work, resolved, os.path.join(work, "pages"), [],
+                                            level)
+        except SystemExit as exc:
+            said[level] = str(exc)
+    os.remove(os.path.join(sources, "book.tex"))
+    Image.new("RGB", (4, 4), (0, 0, 200)).save(os.path.join(sources, "a.gif"))
+    Image.new("RGB", (4, 4), (200, 0, 0)).save(os.path.join(sources, "a.gif.png"))
+    os.makedirs(os.path.join(sources, "folder.png"))
+    with open(os.path.join(sources, "a.gif.png"), "rb") as fh:
+        before = fh.read()
+
+    def page(*names):
+        return {"blocks": [{"t": "Para", "c": [
+            {"t": "Image", "c": [["", [], []], [], [name, ""]]} for name in names]}]}
+    out = os.path.join(work, "images")
+    copy = build_pdf.latex_images(page("a.gif.png", "a.gif"), work, out, every="")
+    names = [image["c"][2][0] for image in copy["blocks"][0]["c"]] if copy else None
+    with open(os.path.join(sources, "a.gif.png"), "rb") as fh:
+        after = fh.read()
+    at_yes = build_pdf.latex_images(page("a.gif"), work, os.path.join(work, "yes"))
+    folder = build_pdf.latex_images(page("folder.png", "folder.png/b.png"), work,
+                                    os.path.join(work, "folders"), every="")
+    return [("a LaTeX book refused below yes, named as one, and built at yes",
+             lambda: "the part is a LaTeX book, and --trust-latex onlysafe builds none"
+             in said["onlysafe"] and said["yes"] == "" or fail(said)),
+            ("a picture's link and another's copy of its name apart below yes, the book's "
+             "file as it was, and the copy where it was at yes",
+             lambda: names == ["linked/a.gif.png", "made/a.gif.png"] and after == before
+             and os.path.islink(os.path.join(out, "linked", "a.gif.png"))
+             and not os.path.islink(os.path.join(out, "made", "a.gif.png"))
+             and at_yes["blocks"][0]["c"][0]["c"][2][0] == "a.gif.png"
+             or fail((names, after == before, at_yes))),
+            ("a page naming a folder for a picture linked to nothing, and nothing made in it",
+             lambda: folder is None
+             and os.listdir(os.path.join(sources, "folder.png")) == [] or fail(folder))]
+
+
 def check_trust_levels():
     """lib/latextrust.py, what each --trust-latex level refuses of a page:
     a formula held to math at every level below yes, and at yes for a page
@@ -26277,6 +26338,8 @@ GROUPS = [
     ("lib/latextrust.py, what each --trust-latex level refuses of a page", check_trust_levels),
     ("lib/latexbuild.py, where LaTeX runs and looks below --trust-latex yes",
      check_trust_search_paths),
+    ("bin/build-pdf.py below --trust-latex yes: a LaTeX book, and a picture's link and "
+     "another's copy", check_trust_build_pdf),
     ("lib/rawfigure.py, a picture written as raw LaTeX", check_raw_figures),
     ("lib/fetchsettings.py, project.fetch: where a project's files are fetched from",
      check_fetch_settings),
