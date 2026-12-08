@@ -387,6 +387,38 @@ def check_serialize_in_time():
     ]
 
 
+def check_core_title_written():
+    """A deck's copy's title as pptxremediate.set_core_title writes it into
+    docProps/core.xml: a sidecar's title holding U+FFFE, U+FFFF, or a
+    control character written without them, so the part still reads as
+    XML, where they left it unreadable; and properties larger than
+    MOST_CORE left as they are and said, in time, where minidom read them
+    twenty times as slowly as the deck's reader."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import xml.etree.ElementTree as ET
+    import pptxremediate
+    core = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties '
+            'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/">%s</cp:coreProperties>')
+
+    def odd():
+        out, changed, why = pptxremediate.set_core_title(
+            core % "<dc:title>Old</dc:title>", "A\ufffeB\uffff C\x85D", replace=True)
+        title = ET.fromstring(out.encode("utf-8")).find("{http://purl.org/dc/elements/1.1/}title")
+        return changed == 1 and why is None and title.text == "AB C D"
+
+    def large():
+        text = core % ("<dc:subject/>" * 200000)
+        said = timed(lambda: pptxremediate.set_core_title(text, "Book", replace=True), 1)
+        return said is not None and said[:2] == (text, 0) and "more than 1 MB" in said[2]
+
+    return [
+        ("a sidecar's title written without the characters XML can't hold, the part read again",
+         odd),
+        ("a deck's properties of more than a megabyte left as they are, and said, in time", large),
+    ]
+
+
 def check_srcset_candidates():
     """A srcset's candidates as unpack-site.py reads them: an address ends
     at ASCII's white space, as HTML reads a srcset, so a data: address's
@@ -25565,6 +25597,8 @@ GROUPS = [
     ("the site's name and the book's, as unpack-site.py reads them from a page's tree",
      check_meta_properties),
     ("an element written out by htmlparse in time, as before", check_serialize_in_time),
+    ("a deck's copy's title written as XML holds it, and large properties left",
+     check_core_title_written),
     ("a cartridge's pictures given as data: addresses", check_cartridge_data_pictures),
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),

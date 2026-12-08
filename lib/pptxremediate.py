@@ -233,9 +233,12 @@ BIDI_CONTROLS = re.compile("[\u202a-\u202e\u2066-\u2069]")
 def clean_title(text):
     """A title as a stranger's deck or a person's sidecar gives it, made
     one line of text: control characters and bidirectional controls out,
-    its spaces collapsed."""
+    and the characters XML can't hold (U+FFFE, U+FFFF, a lone surrogate),
+    which a person's sidecar can give and would leave the copy's
+    properties unreadable; its spaces collapsed."""
     text = BIDI_CONTROLS.sub("", text or "")
-    text = "".join(" " if unicodedata.category(c) == "Cc" else c for c in text)
+    text = "".join(" " if unicodedata.category(c) == "Cc" else c for c in text
+                   if c not in "\ufffe\uffff" and unicodedata.category(c) != "Cs")
     return " ".join(text.split())
 
 
@@ -1157,6 +1160,11 @@ def first_title(parsed, deck, titles):
 
 
 DC = "http://purl.org/dc/elements/1.1/"
+# The most of a deck's properties set_core_title parses: a deck's are a few
+# kilobytes, and minidom holds a part in four times the memory
+# ElementTree does and reads it twenty times as slowly (1.3 MB, 2.2
+# seconds and 34 MB).
+MOST_CORE = 1 << 20
 
 
 def set_core_title(xml, title, replace=False):
@@ -1166,12 +1174,16 @@ def set_core_title(xml, title, replace=False):
     as it was or None). The part is parsed, never matched by pattern, so a
     title in a comment isn't taken for its own, and a second title is never
     added beside one under another prefix, which OPC doesn't allow: a part
-    that holds a document type declaration, which OPC doesn't allow, or
-    that doesn't parse, is left as it is, and why said."""
+    that holds a document type declaration, which OPC doesn't allow, that
+    doesn't parse, or that's larger than MOST_CORE, is left as it is, and
+    why said."""
     from xml.dom import minidom
     from xml.parsers.expat import ExpatError
     if "<!DOCTYPE" in xml or "<!ENTITY" in xml:
         return xml, 0, "its properties declare a document type, so their title is left as it is"
+    if len(xml) > MOST_CORE:
+        return xml, 0, "its properties (docProps/core.xml) are more than %d MB, more than a " \
+            "deck's hold, so their title is left as it is" % (MOST_CORE >> 20)
     head = re.match(r"\s*(<\?xml[^>]*\?>)", xml)
     try:
         doc = minidom.parseString(xml[head.end():] if head else xml)
