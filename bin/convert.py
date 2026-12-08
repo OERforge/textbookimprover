@@ -4576,7 +4576,12 @@ def read_html_to_json(base, docs, env, work):
         # the rendering still holds; see lib/mathjax.py.
         with open(repaired, encoding="utf-8") as fh:
             markup = fh.read()
-        markup, counts = mathjax.rebuilt(markup)
+        try:
+            markup, counts = mathjax.rebuilt(markup)
+        except mathjax.hp.Unread as why:
+            say(f"WARNING: {name}'s formulas as MathJax drew them aren't read back, since the "
+                f"page can't be read whole here: {why}. Pandoc reads it as it is.")
+            counts = {}
         if any(counts.values()):
             # The MathML a rendering gave up, from an attribute or rebuilt,
             # has its words made text as the page's own MathML has.

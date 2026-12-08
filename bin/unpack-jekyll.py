@@ -68,7 +68,7 @@ try:
     import yaml
     from names import safe_stem
     from oerconfig import safe_load
-    from unpacking import Placed, add_part_option, write_report, summarize
+    from unpacking import CONTENTS_DEPTH, Placed, add_part_option, write_report, summarize
 except ImportError as exc:
     sys.exit(f"Cannot find the library ({exc}). It should be in a lib/ "
              "directory beside bin/, and PyYAML must be installed.")
@@ -211,18 +211,35 @@ def tree_from_front_matter(pages):
         return (0 if isinstance(n, (int, float)) else 1,
                 n if isinstance(n, (int, float)) else 0, p["title"])
 
-    def children(title, parent=None):
-        return sorted((p for p in pages if p["meta"].get("parent") == title
-                       and (parent is None or p["meta"].get("grand_parent")
-                            in (None, parent))), key=order)
+    # The pages under each title, found once: looked for among them all
+    # for each page, a stranger's thousands cost the square of their number.
+    under = {}
+    for p in pages:
+        parent = p["meta"].get("parent")
+        if isinstance(parent, str):
+            under.setdefault(parent, []).append(p)
 
-    def node(p, parent=None):
-        kids = children(p["title"], parent)
+    def children(title, parent=None):
+        return sorted((p for p in under.get(title, ()) if parent is None
+                       or p["meta"].get("grand_parent") in (None, parent)), key=order)
+
+    # Each page placed once, and no deeper than CONTENTS_DEPTH: a page
+    # whose parent is its own title, or many titled alike, made a page its
+    # own child, again without end, and front matter can chain pages as
+    # deep as it likes. A page not placed is said below, as one no
+    # nav_order or parent places.
+    placed = set()
+
+    def node(p, parent=None, depth=1):
+        placed.add(id(p))
+        kids = [k for k in children(p["title"], parent) if id(k) not in placed] \
+            if depth < CONTENTS_DEPTH else []
+        placed.update(id(k) for k in kids)
         if not kids:
             return {"page": p["name"], "title": p["title"]}
         return {"title": p["title"],
                 "items": [{"page": p["name"], "title": p["title"]}]
-                + [node(k, p["title"]) for k in kids]}
+                + [node(k, p["title"], depth + 1) for k in kids]}
     top = sorted((p for p in pages if not p["meta"].get("parent")
                   and not p["meta"].get("nav_exclude")), key=order)
     return [node(p) for p in top]

@@ -199,9 +199,14 @@ def main():
         beneath = []
 
         def place(depth, title, path):
-            beneath.append((depth, title, path, None))
-            for text, doc in children.get(path, []):
-                place(depth + 1, text, doc)
+            # In order, without calling itself: pages linking documents
+            # that link the next can chain past Python's limit.
+            waiting = [(depth, title, path)]
+            while waiting:
+                depth, title, path = waiting.pop()
+                beneath.append((depth, title, path, None))
+                waiting += [(depth + 1, text, doc)
+                            for text, doc in reversed(children.get(path, []))]
         for depth, title, path, fragment in entries:
             if path is None:
                 beneath.append((depth, title, path, fragment))

@@ -974,7 +974,7 @@ def _edtech_record(url, body):
     import json
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     entity = data.get("entity") if isinstance(data, dict) else None
     if not isinstance(entity, dict) or not isinstance(entity.get("settings"), dict):
@@ -1116,8 +1116,10 @@ def _edtech_pages(site, records):
     root = "%s://%s/%s" % (parts.scheme, parts.netloc, book.get("short_name", ""))
     cover_url = root + "/"                  # a directory: its page is index
 
-    tree, stack = [], []
+    tree, stack, deep = [], [], 0
     for link in book["chapter_links"]:
+        if not isinstance(link, dict):
+            continue
         node = {"link": link, "children": []}
         try:
             level = int(link.get("chapter_level") or 0)
@@ -1125,8 +1127,19 @@ def _edtech_pages(site, records):
             level = 0
         while stack and stack[-1][0] >= level:
             stack.pop()
+        # No deeper than the contents an unpacker writes: the pages below
+        # call themselves at each level, and a stranger's levels can climb
+        # without end. A deeper chapter is kept at that depth.
+        if len(stack) >= unpacking.CONTENTS_DEPTH:
+            del stack[unpacking.CONTENTS_DEPTH - 1:]
+            deep += 1
         (stack[-1][1]["children"] if stack else tree).append(node)
         stack.append((level, node))
+    if deep:
+        site.notes.append(("book", "contents-too-deep",
+                           "%d chapter(s) nest more than %d levels deep; each is kept at "
+                           "the %dth, after the chapter above it"
+                           % (deep, unpacking.CONTENTS_DEPTH, unpacking.CONTENTS_DEPTH)))
 
     def address(link):
         return root + "/" + str(link.get("short_name") or link.get("id"))
@@ -1215,7 +1228,7 @@ def _recorded_pages(path):
                 "utf-8", "replace").splitlines():
             try:
                 entry = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(entry, dict) and entry.get("url"):
                 urls.append(entry["url"])
@@ -1230,7 +1243,7 @@ def _html_in_json(body):
     import json
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None

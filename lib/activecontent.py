@@ -909,9 +909,14 @@ def browser_findings(text, fragment=True, written=False):
     except ImportError:
         found.add(NO_BROWSER_PARSER)
         return found
+    import htmlparse
+    # Its elements held to htmlparse.MAX_DEPTH: html5lib checks each one
+    # opened against every one open, so a stranger's tens of thousands
+    # nested took a minute and more, page by page. Deeper is markup that
+    # couldn't be read whole.
+    parser = htmlparse.html5lib_parser()
     try:
-        tree = (html5lib.parseFragment if fragment else html5lib.parse)(
-            text, treebuilder="etree", namespaceHTMLElements=False)
+        tree = (parser.parseFragment if fragment else parser.parse)(text)
     except Exception:          # html5lib raises little; anything is said, not a traceback
         found.add("markup that couldn't be read whole")
         return found

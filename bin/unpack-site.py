@@ -160,6 +160,11 @@ def main():
         sys.exit(f"{exc}. Nothing was unpacked.")
     if not site.pages:
         sys.exit("No saved pages found.")
+    for page in site.pages.values():
+        try:
+            page.root = hp.parse(page.text)
+        except hp.Unread as why:
+            sys.exit(f"{page.url} can't be read: {why}. Nothing was unpacked.")
     placed = Placed(out, args.part, args.inputs[0] if len(args.inputs) == 1 else None,
                     "site", options, from_run=args.from_run)
     if args.part and len(args.inputs) > 1:
@@ -167,8 +172,6 @@ def main():
                              "names one file, isn't written.")
     notes = list(site.notes)
     keep_hosts = set(THIRD_PARTY) | set(args.third_party)
-    for page in site.pages.values():
-        page.root = hp.parse(page.text)
 
     profile = next((p for p in sitesource.PROFILES
                     if p["name"] == args.profile), None) or \

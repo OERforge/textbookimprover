@@ -14980,6 +14980,261 @@ def check_settings_nesting_bounded():
     ]
 
 
+def check_pages_depth_bounded():
+    """A stranger's page read only as deep as htmlparse.MAX_DEPTH: past it
+    refused by both parsers in time (html5lib took the square of the
+    depth, 50 seconds at 40,000, and lxml left the rest of the page out),
+    and a page at it read by the walks the site reader and the MathJax
+    readers make, each calling itself at each level; the active-content
+    check's own parse held there too; unpack-site.py stopping on a deeper
+    page before writing anything, where it stopped with a traceback; and
+    LibreTexts' license report, whose pages are written nested, refused
+    past half that depth, and read when it holds the wrong kinds."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import htmlparse as hp
+    import activecontent
+    import libretexts
+    import mathjax
+    import mathjaxtex
+    import sitesource
+    deep, n = hp.MAX_DEPTH, 40000
+
+    def page(levels, inner="x"):
+        # html, body, and main, then divs to the depth asked.
+        return ("<html><head><title>t</title></head><body><main>" + "<div>" * (levels - 3)
+                + inner + "</div>" * (levels - 3) + "</main></body></html>")
+
+    def pages():
+        kept, saved = (hp.BACKEND, hp._WARNED), sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            for backend in ("html5lib", "lxml"):
+                if not importlib.util.find_spec(backend):
+                    continue
+                hp.require(backend)
+                if hp.depth(hp.parse(page(deep))) != deep:
+                    return False
+                for levels in (deep + 1, n):
+                    if not refused(lambda: hp.parse(page(levels)), hp.Unread, 2):
+                        return False
+        finally:
+            sys.stderr = saved
+            hp.BACKEND, hp._WARNED = kept
+        return True
+
+    def walks():
+        # The deepest page read, formulas and a reference at the bottom,
+        # through the walks that call themselves at each level.
+        inner = ('see \\eqref{k} <span class="MathJax">x</span>'
+                 '<script type="math/tex; mode=display">a \\label{k}</script>'
+                 '\\(b\\) \\[c\\]')
+        root = hp.parse(page(deep - 1, inner))
+        content = hp.select(root, "main")[0]
+        made = sitesource.mathjax_math(content)
+        tally = mathjaxtex.Tally([])
+        mathjaxtex.read_page("p.html", content, tally, "all")
+        mathjax.rebuilt(page(deep - 1, '<span class="MathJax" data-mathml="'
+                             '&lt;math&gt;&lt;mi&gt;y&lt;/mi&gt;&lt;/math&gt;">y</span>'))
+        return made == 2 and tally.counts == {"numbered-formulas": 2, "references": 1} \
+            and refused(lambda: mathjax.rebuilt(page(n, '<span class="MathJax">x</span>')),
+                        hp.Unread, 2)
+
+    def browser():
+        found = timed(lambda: activecontent.browser_findings(page(n)), 2)
+        near = activecontent.browser_findings("<div>" * 100 + "<script>void 0</script>")
+        return found is not None and \
+            [r[1] for r in found.rows()] == ["markup that couldn't be read whole"] \
+            and [r[1] for r in near.rows()] == ["scripts"]
+
+    def report():
+        book = libretexts.Book.__new__(libretexts.Book)
+        book.counts = {}
+        node = {"title": "leaf"}
+        for k in range(5000):
+            node = {"title": str(k), "children": [node]}
+        try:
+            book.licensing_page({"text": node})
+            return False
+        except hp.Unread:
+            pass
+        odd = book.licensing_page({"text": {"title": "T", "url": 5, "children": [
+            "x", 3, {"title": "a", "license": "y", "children": "zz"}]},
+            "meta": {"licenses": [1, {"label": "L", "link": 7}],
+                     "specialRestrictions": [[1], "fairuse"]}})
+        return "<li>a</li>" in odd and "L: %" in odd and "Fair Use" in odd
+
+    def unpacked():
+        # unpack-site.py on a saved page too deep to read: it stops before
+        # writing anything, naming the page.
+        folder = scratch("nesting-site-")
+        saved = os.path.join(folder, "saved")
+        os.makedirs(saved)
+        with open(os.path.join(saved, "index.html"), "w", encoding="utf-8") as fh:
+            fh.write(page(1500, "<p>\\(x\\)</p>"))
+        out = os.path.join(folder, "out")
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "unpack-site.py"),
+                               "-o", out, saved], capture_output=True, text=True)
+        return done.returncode != 0 and "Traceback" not in done.stderr \
+            and "nest more than %d deep. Nothing was unpacked." % deep in done.stderr \
+            and not os.path.exists(out)
+
+    return [
+        ("a page nested past %d elements refused by each parser, in time, and one at it "
+         "read" % hp.MAX_DEPTH, pages),
+        ("the deepest page read through the site reader's and the MathJax readers' walks, "
+         "and a deeper one the MathJax reading can't read refused", walks),
+        ("the active-content check's parse held to the same depth, in time, a script below "
+         "it still found", browser),
+        ("LibreTexts' license report nested five thousand deep refused, and one holding "
+         "the wrong kinds read", report),
+        ("unpack-site.py stops on a page nested past %d, writing nothing" % hp.MAX_DEPTH,
+         unpacked),
+    ]
+
+
+def check_contents_depth_bounded():
+    """The contents an unpacker writes held to unpacking.CONTENTS_DEPTH,
+    and read without calling itself at each level, where each reader did
+    and stopped a thousand levels down: menus, an EPUB's navigation and
+    NCX, a cartridge's items, LibreTexts' listings, EdTech Books' chapter
+    levels, and Jekyll's front matter, a page that is its own parent
+    there placed once, not under itself without end."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import cartridgesource
+    import epubsource
+    import libretexts
+    import sitesource
+    import unpacking
+
+    def outline():
+        notes = []
+        tree, _ = unpacking.contents_tree(
+            [(k, "t%d" % k, "p%d" % k, "") for k in range(5000)],
+            {"p%d" % k: "p%d" % k for k in range(5000)}, notes)
+        depth, level = 0, [(tree, 0)]
+        while level:
+            nodes, at = level.pop()
+            for node in nodes:
+                depth = max(depth, at + 1)
+                level.append((node.get("items") or [], at + 1))
+        lines = []
+        unpacking.write_contents(tree, lines, 4, {})
+        return depth == unpacking.CONTENTS_DEPTH and len(lines) > 5000 \
+            and [k for _, k, _ in notes] == ["contents-too-deep"]
+
+    def packages():
+        folder = scratch("nesting-")
+        epub = os.path.join(folder, "deep.epub")
+        nav = ('<html xmlns="http://www.w3.org/1999/xhtml" '
+               'xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc">'
+               + "".join('<ol><li><a href="p.xhtml#s%d">S%d</a>' % (k, k) for k in range(3000))
+               + "</li></ol>" * 3000 + "</nav></body></html>")
+        ncx = ('<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>'
+               + "".join('<navPoint><navLabel><text>N%d</text></navLabel>'
+                         '<content src="p.xhtml#n%d"/>' % (k, k) for k in range(3000))
+               + "</navPoint>" * 3000 + "</navMap></ncx>")
+        with zipfile.ZipFile(epub, "w") as z:
+            z.writestr("META-INF/container.xml",
+                       '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                       '<rootfiles><rootfile full-path="o/c.opf"/></rootfiles></container>')
+            z.writestr("o/c.opf",
+                       '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+                       '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"/><manifest>'
+                       '<item id="nav" href="nav.xhtml" properties="nav" '
+                       'media-type="application/xhtml+xml"/>'
+                       '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+                       '<item id="p" href="p.xhtml" media-type="application/xhtml+xml"/>'
+                       '</manifest><spine toc="ncx"><itemref idref="p"/></spine></package>')
+            z.writestr("o/nav.xhtml", nav)
+            z.writestr("o/toc.ncx", ncx)
+            z.writestr("o/p.xhtml", "<html/>")
+        package = epubsource.Package(epub)
+        entries = package.outline()
+        package.nav_path = None
+        points = package.outline()
+        cartridge = os.path.join(folder, "deep.imscc")
+        with zipfile.ZipFile(cartridge, "w") as z:
+            z.writestr("imsmanifest.xml",
+                       '<manifest><organizations><organization><item>'
+                       + "".join('<item identifierref="r"><title>I%d</title>' % k
+                                 for k in range(3000))
+                       + "</item>" * 3000 + "</item></organization></organizations>"
+                       '<resources><resource identifier="r" type="webcontent" href="a.html"/>'
+                       "</resources></manifest>")
+        items = cartridgesource.Cartridge(cartridge).outline()
+        return [(d, t) for d, t, _, _ in entries] == [(k, "S%d" % k) for k in range(3000)] \
+            and [(d, t) for d, t, _, _ in points] == [(k, "N%d" % k) for k in range(3000)] \
+            and [(d, t) for d, t, _ in items] == [(k, "I%d" % k) for k in range(3000)]
+
+    def listings():
+        # LibreTexts' pages, each listing the next, read without the site:
+        # listing and title_of stand in for the pages' own markup.
+        class Chain(libretexts.Book):
+            def listing(self, url):
+                k = int(url.rstrip("/").rsplit("/", 1)[1])
+                return [("https://x.test/%d" % (k + 1), "P%d" % (k + 1))] if k < 3000 else []
+
+            def title_of(self, url):
+                return None
+        site = sitesource.Site()
+        for k in range(3001):
+            made = sitesource.Page("https://x.test/%d" % k, "")
+            site.pages[made.url] = made
+        root = sitesource.Page("https://x.test/0", "").url
+        book = Chain(site, root, [])
+        tree = book.walk(root, {root})
+        depth, node = 1, tree[0]
+        while node["items"]:
+            depth, node = depth + 1, node["items"][0]
+        last = node
+        return depth == unpacking.CONTENTS_DEPTH and book.deep == 3000 - unpacking.CONTENTS_DEPTH \
+            and last["url"] == sitesource.Page("https://x.test/%d" % unpacking.CONTENTS_DEPTH,
+                                               "").url
+
+    def levels():
+        site = sitesource.Site()
+        book = {"title": "B", "short_name": "b",
+                "chapter_links": [{"id": k, "short_name": "c%d" % k, "title": "C%d" % k,
+                                   "chapter_level": k} for k in range(3000)] + ["x", 5]}
+        chapters = [("chapter", "https://e.test/b/c%d" % k,
+                     {"id": k, "settings": {"text": "<p>c%d</p>" % k}}) for k in range(3000)]
+        sitesource._edtech_pages(site, [("book", "https://e.test/b", book)] + chapters)
+        said = [d for _, kind, d in site.notes if kind == "contents-too-deep"]
+        return len([u for u in site.pages if "/c" in u]) == 3000 \
+            and said == ["%d chapter(s) nest more than %d levels deep; each is kept at the "
+                         "%dth, after the chapter above it"
+                         % (3000 - unpacking.CONTENTS_DEPTH, unpacking.CONTENTS_DEPTH,
+                            unpacking.CONTENTS_DEPTH)]
+
+    def front_matter():
+        jekyll = load(os.path.join(ROOT, "bin", "unpack-jekyll.py"), "unpack_jekyll_nesting")
+        own = [{"name": "a", "title": "A", "meta": {"nav_order": 1}},
+               {"name": "b", "title": "A", "meta": {"parent": "A"}}]
+        chain = [{"name": "p0", "title": "T0", "meta": {"nav_order": 1}}] + [
+            {"name": "p%d" % k, "title": "T%d" % k, "meta": {"parent": "T%d" % (k - 1)}}
+            for k in range(1, 3000)]
+        tree = jekyll.tree_from_front_matter(chain)
+        depth, node = 1, tree[0]
+        while node.get("items"):
+            depth, node = depth + 1, node["items"][-1]
+        return jekyll.tree_from_front_matter(own) == [
+            {"title": "A", "items": [{"page": "a", "title": "A"}, {"page": "b", "title": "A"}]}] \
+            and depth == unpacking.CONTENTS_DEPTH
+
+    return [
+        ("contents five thousand entries deep written at %d levels, and said"
+         % unpacking.CONTENTS_DEPTH, outline),
+        ("an EPUB's navigation and NCX, and a cartridge's items, three thousand deep, read "
+         "in order", packages),
+        ("LibreTexts' pages listed in a chain of three thousand kept at %d levels"
+         % unpacking.CONTENTS_DEPTH, listings),
+        ("EdTech Books' chapters three thousand levels deep kept at %d, and said"
+         % unpacking.CONTENTS_DEPTH, levels),
+        ("a Jekyll page that is its own parent placed once, and a chain of three thousand "
+         "kept at %d levels" % unpacking.CONTENTS_DEPTH, front_matter),
+    ]
+
+
 def check_filters_in_time():
     """No filter trims a stranger's text with a pattern that tries the rest
     at each character it takes ('^%s*(.-)%s*$', gsub('%s+$', ''), and their
@@ -24937,6 +25192,10 @@ GROUPS = [
     ("a display formula's rows read and numbered in time", check_formula_rows_in_time),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),
+    ("a stranger's page read only as deep as both parsers and the walks can",
+     check_pages_depth_bounded),
+    ("the contents an unpacker writes held to their depth, read without recursion",
+     check_contents_depth_bounded),
     ("a stranger's text trimmed and a width read by the filters in time",
      check_filters_in_time),
     ("a stranger's LaTeX read in time by two patterns that matched in many ways",

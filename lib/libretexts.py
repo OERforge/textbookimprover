@@ -163,6 +163,7 @@ class Book:
         self.titles = {}
         self.tree = []
         self.counts = {}
+        self.deep = 0               # pages listed past CONTENTS_DEPTH
 
     def count(self, kind, n=1):
         self.counts[kind] = self.counts.get(kind, 0) + n
@@ -213,12 +214,24 @@ class Book:
                 return out
         return []
 
-    def walk(self, url, seen):
-        nodes = []
-        for href, text in self.listing(url):
+    def walk(self, url, seen, depth=1):
+        """The pages url's listing names, each with those its own names,
+        to sitesource.unpacking.CONTENTS_DEPTH: past it, a listed page's
+        own pages are kept after it at its depth, read without recursion,
+        since pages can list one another in a chain as long as an archive
+        holds."""
+        nodes, chain = [], depth >= sitesource.unpacking.CONTENTS_DEPTH
+        waiting = [(url, iter(self.listing(url)))]
+        while waiting:
+            lister, listing = waiting[-1]
+            listed = next(listing, None)
+            if listed is None:
+                waiting.pop()
+                continue
+            href, text = listed
             key = sitesource.page_key(self.site, sitesource.follow(self.site, href))
             if key is None:
-                self.notes.append((self.site.pages[url].name + ".html",
+                self.notes.append((self.site.pages[lister].name + ".html",
                                    "libretexts-not-captured",
                                    f"{text}: {href} is listed and isn't in the archive"))
                 continue
@@ -226,7 +239,13 @@ class Book:
                 continue
             seen.add(key)
             self.titles[key] = self.title_of(key) or text
-            nodes.append({"url": key, "items": self.walk(key, seen)})
+            if chain:
+                if len(waiting) > 1:
+                    self.deep += 1
+                nodes.append({"url": key, "items": []})
+                waiting.append((key, iter(self.listing(key))))
+            else:
+                nodes.append({"url": key, "items": self.walk(key, seen, depth + 1)})
         return nodes
 
     def read(self, titles):
@@ -258,6 +277,12 @@ class Book:
 
         seen = {self.root}
         top = self.walk(self.root, seen)
+        if self.deep:
+            self.notes.append(("site", "libretexts-too-deep",
+                               "%d page(s) listed more than %d levels deep; each is kept "
+                               "at the %dth, after the page listing it"
+                               % (self.deep, sitesource.unpacking.CONTENTS_DEPTH,
+                                  sitesource.unpacking.CONTENTS_DEPTH)))
         self.left_out[self.root] = ("the book's home page: its listing is the "
                                     "contents, and its text the description")
         tag_directory, license_report = self.data()
@@ -286,7 +311,13 @@ class Book:
                                               "tag directory, which the archive "
                                               "doesn't hold")
                         continue
-                    self.make(url, self.index_page(tag_directory))
+                    try:
+                        self.make(url, self.index_page(tag_directory))
+                    except hp.Unread as why:
+                        self.left_out[url] = ("drawn by a script from the site's tag "
+                                              "directory, which can't be read whole here: "
+                                              f"{why}")
+                        continue
                     self.types[url] = "index"
                 elif name == "Detailed Licensing":
                     if license_report is None:
@@ -294,7 +325,13 @@ class Book:
                                               "license report, which the archive "
                                               "doesn't hold")
                         continue
-                    self.make(url, self.licensing_page(license_report))
+                    try:
+                        self.make(url, self.licensing_page(license_report))
+                    except hp.Unread as why:
+                        self.left_out[url] = ("drawn by a script from LibreTexts' license "
+                                              "report, which can't be read whole here: "
+                                              f"{why}")
+                        continue
                 self.tree.append(child)
         # A page the archive holds that no listing reaches, at the end.
         for url in site.pages:
@@ -350,14 +387,14 @@ class Book:
                 r"[?&]pageid=%s(&|$)" % page_id.group(1), a))
             try:
                 tags = json.loads(raw).get("body") if raw else None
-            except (ValueError, AttributeError):
+            except (ValueError, AttributeError, RecursionError):
                 tags = None
         book = unquote(self.root).rstrip("/")
         raw = self.resource(lambda a: "/endpoint/licensereport/" in a and unquote(
             a.split("/endpoint/licensereport/", 1)[1]).split("?")[0].rstrip("/") == book)
         try:
             report = json.loads(raw) if raw else None
-        except ValueError:
+        except (ValueError, RecursionError):
             report = None
         if not isinstance(tags, str):
             tags = None
@@ -416,23 +453,30 @@ class Book:
         """Detailed Licensing as dynamicLicensing.js draws it from the
         license report: an overview, then every page and its license."""
         esc = html_module.escape
-        text, meta = report["text"], report.get("meta") or {}
+        text, meta = report["text"], report.get("meta")
+        meta = meta if isinstance(meta, dict) else {}
+        # Each page a list item in its parent's list, two elements a level:
+        # a report nested deeper is no page that can be read here, and
+        # entry() calls itself at each level.
+        if _children_depth(text) > hp.MAX_DEPTH // 2:
+            raise hp.Unread("its pages nest more than %d deep" % (hp.MAX_DEPTH // 2))
 
         def link(href, label):
-            href = href or ""
+            href = href if isinstance(href, str) else ""
             return f'<a href="{esc(href)}">{label}</a>' if href and href != "#" else label
 
         out = ["<h2>Overview</h2>",
                "<p><strong>Title:</strong> %s</p>" % link(text.get("url"), esc(str(text.get("title", "")))),
                "<p><strong>Webpages:</strong> %s</p>" % esc(str(text.get("totalPages", "")))]
         restrictions = [{"noncommercial": "Noncommercial", "noderivatives": "No Derivatives",
-                         "fairuse": "Fair Use"}.get(r) for r in meta.get("specialRestrictions") or []]
+                         "fairuse": "Fair Use"}.get(r) for r in _listed(meta.get("specialRestrictions"))
+                        if isinstance(r, str)]
         restrictions = [r for r in restrictions if r]
         if restrictions:
             out.append("<p><strong>Applicable Restrictions:</strong> %s</p>"
                        % esc(", ".join(restrictions)))
         out.append("<p><strong>All licenses found:</strong></p><ul>")
-        for lic in meta.get("licenses") or []:
+        for lic in _dicts(meta.get("licenses")):
             label = esc(str(lic.get("label", ""))) + (" " + esc(str(lic["version"]))
                                                       if lic.get("version") else "")
             count = lic.get("count", 0)
@@ -444,11 +488,11 @@ class Book:
         def entry(node):
             item = link(node.get("url"), esc(str(node.get("title", ""))))
             lic = node.get("license")
-            if lic:
+            if isinstance(lic, dict) and lic:
                 label = "<em>%s %s</em>" % (esc(str(lic.get("label", ""))),
                                             esc(str(lic.get("version") or "")))
                 item += " - " + link(lic.get("link"), label.replace(" </em>", "</em>"))
-            children = node.get("children") or []
+            children = _dicts(node.get("children"))
             if children:
                 item += "<ul>" + "".join(entry(c) for c in children) + "</ul>"
             return "<li>" + item + "</li>"
@@ -619,6 +663,28 @@ def bare_breaks(tex):
         depth += 1 if tex[i] == "{" else -1 if tex[i] == "}" else 0
         i += 1
     return tex
+
+
+def _listed(value):
+    """value where it's a list, else an empty one: a stranger's JSON may
+    hold anything where a list is expected."""
+    return value if isinstance(value, list) else []
+
+
+def _dicts(value):
+    """The objects in value, where it's a list."""
+    return [item for item in _listed(value) if isinstance(item, dict)]
+
+
+def _children_depth(node):
+    """How deep a license report's pages nest under node, read without
+    recursion, a node one."""
+    deepest, level = 0, [(node, 1)]
+    while level:
+        node, at = level.pop()
+        deepest = max(deepest, at)
+        level.extend((child, at + 1) for child in _dicts(node.get("children")))
+    return deepest
 
 
 def _unwrap(element, parent_of):

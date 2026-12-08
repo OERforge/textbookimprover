@@ -464,6 +464,16 @@ def _family(rendering):
 
 
 
+def _math_in(markup):
+    """The first <math> in markup, read as a page's body; None where there's
+    none, or where it can't be read whole (htmlparse.Unread)."""
+    try:
+        body = hp.parse("<body>" + markup + "</body>")
+    except hp.Unread:
+        return None
+    return _find(body, lambda e: hp.local(e.tag) == "math")
+
+
 def rebuilt(markup):
     """(markup, counts): the page with every MathJax rendering replaced,
     and how many went each way -- tex-follows, mml-follows, hidden-mathml,
@@ -473,6 +483,8 @@ def rebuilt(markup):
               "rebuilt": 0, "lost": 0}
     if "MathJax" not in markup and "mjx-" not in markup:
         return markup, counts
+    # A page that can't be read whole raises htmlparse.Unread, for the
+    # run to say, the page read as it is.
     root = hp.parse(markup)
     parent_of = hp.parents(root)
     # Whether an element is inside a rendering, read in the document's
@@ -520,8 +532,7 @@ def rebuilt(markup):
         # <script type="math/mml">, which Pandoc doesn't read, so the
         # MathML takes the script's place.
         mml = script.split(";")[0].strip().lower() == "math/mml"
-        source = _find(hp.parse("<body>" + (following.text or "") + "</body>"),
-                       lambda e: hp.local(e.tag) == "math") if mml else None
+        source = _math_in(following.text or "") if mml else None
         if source is not None:
             if display and not source.get("display"):
                 source.set("display", "block")
@@ -533,8 +544,7 @@ def rebuilt(markup):
         if hidden is None:
             framed = _find(rendering, lambda e: e.get("data-mathml"))
             if framed is not None:
-                found = _find(hp.parse("<body>" + framed.get("data-mathml") + "</body>"),
-                              lambda e: hp.local(e.tag) == "math")
+                found = _math_in(framed.get("data-mathml"))
                 if found is not None:
                     holder, hidden = None, found
         if hidden is not None:

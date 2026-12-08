@@ -12,6 +12,11 @@ The tree is ElementTree-shaped either way: iter(), get(), set(), attrib,
 text, tail. Nothing here relies on lxml's getparent(); parents() builds
 the map ElementTree needs.
 
+A page is read only as deep as MAX_DEPTH, past which parse() raises
+Unread: libxml2 leaves out the rest of a page nested deeper, html5lib
+takes the square of the depth to parse it, and a walk that calls itself
+at each level, as some here do, stops at Python's limit.
+
 Copyright 2026 Robert Szarka
 
 This program is free software: you can redistribute it and/or modify
@@ -113,14 +118,89 @@ def require(backend=None):
     return BACKEND
 
 
+# The deepest a page's elements may nest, <html> the first: libxml2's own
+# limit, past which lxml leaves out the rest of the page, saying nothing.
+# A browser builds deeper trees, but no book nests so deep.
+MAX_DEPTH = 256
+
+
+class Unread(ValueError):
+    """A page that can't be read whole here: its elements nest deeper than
+    MAX_DEPTH, or it passes another of libxml2's limits, past which lxml
+    leaves the rest of it out."""
+
+
+class _OpenElements(list):
+    """html5lib's stack of open elements, held to MAX_DEPTH: each element
+    opened is checked against the whole stack's scope, so a stranger's
+    thousands nested cost the square of their depth (10,000, 3 seconds;
+    40,000, a minute)."""
+
+    def append(self, element):
+        if len(self) >= MAX_DEPTH:
+            raise Unread(_DEEP)
+        list.append(self, element)
+
+    def insert(self, index, element):
+        if len(self) >= MAX_DEPTH:
+            raise Unread(_DEEP)
+        list.insert(self, index, element)
+
+
+_DEEP = "its elements nest more than %d deep" % MAX_DEPTH
+_BUILDER = None
+
+
+def _builder():
+    global _BUILDER
+    if _BUILDER is None:
+        base = html5lib.treebuilders.getTreeBuilder("etree")
+
+        class Bounded(base):
+            def reset(self):
+                base.reset(self)
+                self.openElements = _OpenElements()
+        _BUILDER = Bounded
+    return _BUILDER
+
+
+def html5lib_parser():
+    """html5lib's parser, its stack of open elements held to MAX_DEPTH
+    (Unread past it), for a reader that parses with html5lib itself."""
+    return html5lib.HTMLParser(tree=_builder(), namespaceHTMLElements=False)
+
+
+def depth(root):
+    """How deep the tree under root nests, root one, read without
+    recursion."""
+    deepest, level = 0, [(root, 1)]
+    while level:
+        element, at = level.pop()
+        if at > deepest:
+            deepest = at
+        level.extend((child, at + 1) for child in element)
+    return deepest
+
+
 def parse(text):
-    """The document's root element (<html>)."""
+    """The document's root element (<html>). Unread where it can't be
+    read whole: nested deeper than MAX_DEPTH, or, with lxml, past a
+    limit of libxml2's."""
     require()
     if BACKEND == "html5lib":
-        return html5lib.parse(text, treebuilder="etree",
-                              namespaceHTMLElements=False)
-    import lxml.html
-    return lxml.html.document_fromstring(text)
+        root = html5lib_parser().parse(text)
+    else:
+        import lxml.html
+        parser = lxml.html.HTMLParser()
+        root = lxml.html.document_fromstring(text, parser=parser)
+        for error in parser.error_log:
+            if error.type_name == "ERR_RESOURCE_LIMIT" or "XML_PARSE_HUGE" in error.message \
+                    or "Excessive depth" in error.message:
+                raise Unread(_DEEP if "depth" in error.message
+                             else "lxml leaves part of it out (%s)" % error.message.strip())
+    if depth(root) > MAX_DEPTH:
+        raise Unread(_DEEP)
+    return root
 
 
 def local(tag):

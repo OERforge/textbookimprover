@@ -128,19 +128,28 @@ class Cartridge:
         out = []
 
         def walk(items, depth):
-            under = False
-            for item in items:
+            # In order, without calling itself: a stranger's manifest can
+            # nest its items past Python's limit. Each list keeps whether
+            # a header has come in it yet.
+            lists = [[iter(items), depth, False]]
+            while lists:
+                at = lists[-1]
+                item = next(at[0], None)
+                if item is None:
+                    lists.pop()
+                    continue
+                depth, under = at[1], at[2]
                 title = text_of(next(iter(children(item, "title")), None))
                 ref = item.get("identifierref")
                 nested = children(item, "item")
                 if not ref and not nested:
                     if title:
                         out.append((depth, title, None))
-                        under = True
+                        at[2] = True
                     continue
                 level = depth + (1 if under else 0)
                 out.append((level, title, ref))
-                walk(nested, level + 1)
+                lists.append([iter(nested), level + 1, False])
         for organization in self.organizations:
             for item in children(organization, "item"):
                 if not text_of(next(iter(children(item, "title")), None)) \

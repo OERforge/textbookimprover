@@ -152,7 +152,15 @@ class Package:
                 toc = next(nav.iter("{%s}nav" % NS["x"]), None)
 
             def walk(ol, depth):
-                for li in ol.findall("x:li", NS):
+                # In the document's order, without calling itself: a
+                # stranger's navigation can nest past Python's limit.
+                level = [(iter(ol.findall("x:li", NS)), depth)]
+                while level:
+                    items, depth = level[-1]
+                    li = next(items, None)
+                    if li is None:
+                        level.pop()
+                        continue
                     label = li.find("x:a", NS)
                     if label is None:
                         label = li.find("x:span", NS)
@@ -163,8 +171,8 @@ class Package:
                         entries.append((depth, " ".join(
                             "".join(label.itertext()).split()), target,
                             fragment))
-                    for sub in li.findall("x:ol", NS):
-                        walk(sub, depth + 1)
+                    level += [(iter(sub.findall("x:li", NS)), depth + 1)
+                              for sub in reversed(li.findall("x:ol", NS))]
             if toc is not None and toc.find("x:ol", NS) is not None:
                 walk(toc.find("x:ol", NS), 0)
         if not entries and self.ncx_path:
@@ -172,7 +180,14 @@ class Package:
             ncx = ET.fromstring(self.read(self.ncx_path))
 
             def walk_points(node, depth):
-                for point in node.findall("ncx:navPoint", NS):
+                # As walk(), in order and without calling itself.
+                level = [(iter(node.findall("ncx:navPoint", NS)), depth)]
+                while level:
+                    points, depth = level[-1]
+                    point = next(points, None)
+                    if point is None:
+                        level.pop()
+                        continue
                     text = point.find("ncx:navLabel/ncx:text", NS)
                     content = point.find("ncx:content", NS)
                     href, fragment = urldefrag(
@@ -182,7 +197,7 @@ class Package:
                         posixpath.normpath(posixpath.join(
                             base, unquote(href))) if href else None,
                         fragment))
-                    walk_points(point, depth + 1)
+                    level.append((iter(point.findall("ncx:navPoint", NS)), depth + 1))
             nav_map = ncx.find("ncx:navMap", NS)
             if nav_map is not None:
                 walk_points(nav_map, 0)

@@ -511,14 +511,26 @@ def yaml_string(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+# How deep a book's contents may nest as an unpacker writes them. A
+# stranger's menus, navigation, or listings nest as deep as they like, the
+# readers and writers of contents call themselves at each level, and
+# project.yaml takes two levels of YAML for each (oerconfig.MAX_NESTING).
+# A book's nest five or six.
+CONTENTS_DEPTH = 16
+
+
 def contents_tree(outline, names, notes):
     """The navigation's entries as a contents tree. An entry that names a
     page is that page; one with entries beneath it is a group, opened by
     its own page when it has one. An entry that points inside a page
     (a fragment, after the page has already been named) is not a page
-    and is reported: that is the split's work."""
-    tree, stack, seen, inside = [], [], set(), 0
+    and is reported: that is the split's work. An entry deeper than
+    CONTENTS_DEPTH is kept at that depth, after the entry above it, and
+    said."""
+    tree, stack, seen, inside, deep = [], [], set(), 0, 0
     for depth, title, path, fragment in outline:
+        if depth >= CONTENTS_DEPTH:
+            depth, deep = CONTENTS_DEPTH - 1, deep + 1
         page = names.get(path)
         if page is None or page in seen:
             if page is not None:
@@ -530,6 +542,11 @@ def contents_tree(outline, names, notes):
         del stack[depth:]
         (stack[-1]["items"] if stack else tree).append(node)
         stack.append(node)
+    if deep:
+        notes.append(("navigation", "contents-too-deep",
+                      f"{deep} navigation entries nest more than {CONTENTS_DEPTH} "
+                      f"levels deep; each is kept at the {CONTENTS_DEPTH}th, after the "
+                      "entry above it"))
     if inside:
         notes.append(("navigation", "entries-inside-pages",
                       f"{inside} navigation entries point inside a page "
