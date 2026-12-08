@@ -1,5 +1,5 @@
-# Files LaTeX attaches to a PDF that --no-active-content and
-# --strip-active-content keep, each known by the SHA-256 of its bytes
+# Files LaTeX attaches to a PDF that --active-content refuse and
+# --active-content strip keep, each known by the SHA-256 of its bytes
 # (lib/knownattachments.py reads this file; docs/layout.md says what the
 # options keep and why).
 #

@@ -20,7 +20,7 @@ or how many lines of other text. A folder is compared as packing would
 see it, so only what TextbookImprover reads of it counts. --report writes
 every difference to a CSV; --diff shows the lines of one text file that
 differ. What's compared, and how an archive someone else made is read,
-are in lib/compareprojects.py. Python and PyYAML are all it needs.
+are in lib/compareprojects.py. Python and PyYAML are all comparing needs.
 
 --merge writes the two merged into a new folder (-o, which must not be
 there or must be empty), the first, OURS, kept where the two conflict,
@@ -35,7 +35,15 @@ THEIRS changed, as THEIRS has it, and what each merged file holds that
 OURS' doesn't; a file LaTeX reads by its name, and a setting naming the
 book's own LaTeX, are refused below yes too. What's refused stops the
 merge, each named, and nothing is written; --trust-latex yes takes them,
-for a THEIRS you trust.
+for a THEIRS you trust. What THEIRS brings that can run in a reader's
+browser or a document's reader is found as the import finds it
+(--active-content: allow, the default, names it; refuse stops the
+merge). The check reads each page with Pandoc, in a sandbox
+(bubblewrap, or Landlock) as the import does, --no-sandbox without one;
+where neither can be had, or Pandoc can't be found, the merge stops
+before reading, but at --trust-latex yes with --active-content allow,
+which reads only to name what can run. --paranoid and --dont-blame-ti
+set these three as convert.py's presets do (lib/presets.py).
 
 Exits 0 when nothing differs, or a merge has no conflict; 1 when
 something does, or a merge has one; and 2 when one side can't be
@@ -69,6 +77,7 @@ import compareprojects  # noqa: E402
 import latextrust  # noqa: E402
 import limits  # noqa: E402
 import mergeprojects  # noqa: E402
+import presets  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
 
@@ -93,13 +102,24 @@ def main():
     parser.add_argument("-o", "--output", metavar="FOLDER", default=None,
                         help="with --merge: the new folder to write the merged project into, "
                              "which mustn't hold anything")
+    presets.add_options(parser)
     latextrust.add_option(
-        parser, default=None,
+        parser,
         help="with --merge: how far what THEIRS brings is trusted, as import-pages.py's "
              "option: onlysafe (the default) takes formulas held to what math uses and raw "
              "LaTeX the layout list takes, onlymath (or no) formulas alone, yes everything; "
              "below yes, a file LaTeX reads by its name and a setting naming the book's own "
              "LaTeX are refused, and what's refused stops the merge, nothing written")
+    parser.add_argument("--active-content", choices=("refuse", "allow"), default=None,
+                        metavar="HOW",
+                        help="with --merge: refuse what THEIRS brings that can run in a "
+                             "reader's browser or a document's reader, as import-pages.py "
+                             "does, stopping the merge with nothing written; or allow it (the "
+                             "default), each named")
+    parser.add_argument("--no-sandbox", action="store_true", default=None,
+                        help="with --merge: read the pages and files THEIRS brings where "
+                             "neither bubblewrap nor Landlock can keep Pandoc and the check "
+                             "apart from the rest of the computer")
     parser.add_argument("--max-memory", metavar="SIZE",
                         help="the memory this program and each program it starts may use "
                              "(6G, 6000M; 0 for no limit); by default three quarters of the "
@@ -114,6 +134,7 @@ def main():
                         help="how many more processes and threads than you have now its "
                              "programs may start (0 for no limit); by default 2048")
     args = parser.parse_args()
+    settled = presets.settle(args, {"trust_latex": "onlysafe"})
     # The limits first, before anything is read: the projects and archives given may come from
     # anyone (lib/limits.py).
     try:
@@ -130,10 +151,13 @@ def main():
             print("--report and --diff are for comparing; give them without --merge.",
                   file=sys.stderr)
             return 2
-        return merge(args)
-    if args.base or args.output or args.trust_latex:
-        print("--base, -o, and --trust-latex are for --merge; give them with it.",
-              file=sys.stderr)
+        for line in settled.lines():
+            print(line, file=sys.stderr)
+        return merge(args, settled)
+    if args.base or args.output or settled.explicit & {"trust_latex", "active_content",
+                                                          "no_sandbox"}:
+        print("--base, -o, --trust-latex, --active-content, and --no-sandbox are for --merge; "
+              "give them with it.", file=sys.stderr)
         return 2
     labels = [os.path.basename(os.path.abspath(p).rstrip(os.sep)) for p in
               (args.first, args.second)]
@@ -163,7 +187,7 @@ def main():
         return 2
 
 
-def merge(args):
+def merge(args, settled):
     labels = ["OURS", "THEIRS", "BASE"]
     try:
         with compareprojects.Opened(args.first, labels[0]) as ours, \
@@ -172,8 +196,11 @@ def merge(args):
             try:
                 if base is not None:
                     base.__enter__()
-                done = mergeprojects.merge(ours, theirs, base, args.output,
-                                           trust=args.trust_latex or "onlysafe")
+                done = mergeprojects.merge(
+                    ours, theirs, base, args.output, trust=args.trust_latex,
+                    active=args.active_content, sandboxed=not args.no_sandbox,
+                    said={"trust": settled.named(args, "trust_latex"),
+                          "active": settled.named(args, "active_content")})
             finally:
                 if base is not None:
                     base.close()

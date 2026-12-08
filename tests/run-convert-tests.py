@@ -2279,8 +2279,8 @@ def case_active_content(work):
     opening, a picture's script, and a Word file's macros among the
     sources, each a row with what was found, a file downloaded from the
     internet named so, a plain page not listed, and the run saying how
-    many; --no-active-content stopping the run, its outcome report and
-    the build record saying so; --strip-active-content stopping for the
+    many; --active-content refuse stopping the run, its outcome report and
+    the build record saying so; --active-content strip stopping for the
     Word file alone, and without it building, the html target's and the
     EPUB's copies of the picture and the PDF stripped, the link to
     another PDF kept, a WARNING for each kind saying what was done with
@@ -2336,9 +2336,9 @@ def case_active_content(work):
             return []
         with open(path, encoding="utf-8") as fh:
             return (yaml.safe_load(fh) or {}).get("active content") or []
-    refused = run("--no-active-content")
+    refused = run("--active-content", "refuse")
     refused_outcome, refused_record = outcome_rows(), recorded()
-    unstripped = run("--strip-active-content")
+    unstripped = run("--active-content", "strip")
     first = run()
     report = os.path.join(work, "output", "reports", "book", "active-content.csv")
     rows = []
@@ -2347,7 +2347,7 @@ def case_active_content(work):
             rows = list(csv.reader(fh))
     # The Word file, which the run can't strip, put by.
     os.rename(os.path.join(sources, "extra.docm"), os.path.join(work, "extra.docm"))
-    stripped = run("--strip-active-content")
+    stripped = run("--active-content", "strip")
     stripped_said = stripped.stdout + stripped.stderr
     stripped_outcome, stripped_record = outcome_rows(), recorded()
     copies = {name: activecontent.check(os.path.join(work, "output", "html", name))
@@ -2389,23 +2389,23 @@ def case_active_content(work):
          lambda: "3 of the part's files hold what a document can do besides be read" in
          first.stdout + first.stderr and "1 of them downloaded from the internet" in
          first.stdout + first.stderr and "isn't a virus scan" in first.stdout + first.stderr),
-        ("--no-active-content stops a run where the report lists a file, naming each, "
+        ("--active-content refuse stops a run where the report lists a file, naming each, "
          "before anything is converted",
-         lambda: refused.returncode != 0 and "--no-active-content: 3 of the part's files"
+         lambda: refused.returncode != 0 and "--active-content refuse: 3 of the part's files"
          in refused.stderr and "src/book/drawing.svg" in refused.stderr
          and "Nothing was converted." in refused.stderr),
         ("its outcome report and the build record say the run stopped, and for what",
          lambda: ["src/book/drawing.svg", "scripts", "1", "written inline", "stopped the run"]
          in refused_outcome and refused_outcome[0] == ["Where", "What", "Count", "Example",
                                                         "Outcome"]
-         and len(refused_record) == 1 and refused_record[0]["option"] == "--no-active-content"
+         and len(refused_record) == 1 and refused_record[0]["option"] == "--active-content refuse"
          and refused_record[0]["stopped the run"] == "yes" and not refused_record[0]["changed"]
          or fail(repr((refused_outcome, refused_record)))),
-        ("--strip-active-content stops where it's a file the run copies as it is, an Office "
+        ("--active-content strip stops where it's a file the run copies as it is, an Office "
          "file no page is read from, and not for the picture and the PDF",
-         lambda: unstripped.returncode != 0 and "--strip-active-content: 1 of the part's "
+         lambda: unstripped.returncode != 0 and "--active-content strip: 1 of the part's "
          "files" in unstripped.stderr and "extra.docm" in unstripped.stderr
-         and "drawing.svg" not in unstripped.stderr.split("--strip-active-content: 1")[-1]
+         and "drawing.svg" not in unstripped.stderr.split("--active-content strip: 1")[-1]
          and "can't take it out of them" in unstripped.stderr or fail(unstripped.stderr[-800:])),
         ("and without it builds, the html target's and the EPUB's copies of the picture and "
          "the PDF holding nothing that runs, the link to another PDF kept as a link",
@@ -2415,9 +2415,9 @@ def case_active_content(work):
          and all("<rect" in svg for svg in epub_svgs)
          or fail(repr((copies, link, epub_svgs, stripped.stderr[-800:])))),
         ("a WARNING for each kind taken out, saying what was done with it",
-         lambda: "WARNING: --strip-active-content: scripts (1) in html's drawing.svg: taken out "
+         lambda: "WARNING: --active-content strip: scripts (1) in html's drawing.svg: taken out "
          "with all they held." in stripped_said
-         and "WARNING: --strip-active-content: an action on opening (1) in html's "
+         and "WARNING: --active-content strip: an action on opening (1) in html's "
          "handout.pdf" in stripped_said
          and "the PDF opens at its first page" in stripped_said
          and "kept as a link to the file's address" in stripped_said
@@ -2428,7 +2428,7 @@ def case_active_content(work):
          and any(r[0] == "epub: " + r[0].split(": ", 1)[-1] and r[1] == "scripts"
                  and r[0].endswith(".svg") for r in stripped_outcome if r[0].startswith("epub"))
          and len(stripped_record) == 1
-         and stripped_record[0]["option"] == "--strip-active-content"
+         and stripped_record[0]["option"] == "--active-content strip"
          and stripped_record[0]["stopped the run"] == "no"
          and any(c["where"] == "html: handout.pdf" and c["what"] == "an action on opening"
                  for c in stripped_record[0]["changed"])
@@ -2441,7 +2441,7 @@ def case_active_content(work):
 
 
 def case_active_content_pages(work):
-    """--no-active-content and --strip-active-content on what a book's
+    """--active-content refuse and --active-content strip on what a book's
     pages hold (lib/activecontent.py's page_rows and strip_page): a
     Markdown page's raw script and event handler, a fenced division's
     handler, a javascript: link, an HTML page's handler and script
@@ -2497,20 +2497,20 @@ def case_active_content_pages(work):
         return "\n".join(found)
     plain = run()
     plain_text = written()
-    refused = run("--no-active-content")
+    refused = run("--active-content", "refuse")
     # The HTML page, which the active-content report lists, put by: the
     # Markdown page's own markup is what stops the run then.
     os.rename(os.path.join(sources, "two.html"), os.path.join(work, "two.html"))
-    footer_refused = run("--no-active-content")
+    footer_refused = run("--active-content", "refuse")
     with open(os.path.join(work, "conversion.yaml"), encoding="utf-8") as fh:
         settings = fh.read()
     with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n")
-    page_refused = run("--no-active-content")
+    page_refused = run("--active-content", "refuse")
     with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write(settings)
     os.rename(os.path.join(work, "two.html"), os.path.join(sources, "two.html"))
-    stripped = run("--strip-active-content")
+    stripped = run("--active-content", "strip")
     said = stripped.stdout + stripped.stderr
     text = written()
     outcome = []
@@ -2526,42 +2526,42 @@ def case_active_content_pages(work):
                  "targets:\n  html:\n    format: html\n    html:\n"
                  "      template: templates/page.html\n      css: templates/page.css\n"
                  "  epub:\n    format: epub3\n")
-    styled = run("--strip-active-content")
+    styled = run("--active-content", "strip")
     active = re.compile(r"(?i)<script|\son\w+\s*=|javascript:|alert\(")
     return [
         ("without either, what the pages hold is written as it was",
          lambda: plain.returncode == 0 and "alert(2)" in plain_text and "alert(1)" in plain_text
          or fail(plain.stderr[-600:])),
-        ("--no-active-content stops for an HTML page the report lists",
+        ("--active-content refuse stops for an HTML page the report lists",
          lambda: refused.returncode != 0 and "src/book/two.html" in refused.stderr
          and "Nothing was converted." in refused.stderr or fail(refused.stderr[-800:])),
         ("and for the footer's script",
-         lambda: footer_refused.returncode != 0 and "--no-active-content: the header or "
+         lambda: footer_refused.returncode != 0 and "--active-content refuse: the header or "
          "footer setting holds what can run in a reader's browser (scripts, 1)"
          in footer_refused.stderr or fail(footer_refused.stderr[-800:])),
         ("and for what a Markdown page's markup holds, naming it and the page, and builds "
          "nothing",
-         lambda: page_refused.returncode != 0 and "--no-active-content: 1 page(s) hold"
+         lambda: page_refused.returncode != 0 and "--active-content refuse: 1 page(s) hold"
          in page_refused.stderr and "scripts (1)" in page_refused.stderr
          and "event handlers (2)" in page_refused.stderr
          and "links to a script's address (1)" in page_refused.stderr
          and "in one." in page_refused.stderr
          and "Nothing was built." in page_refused.stderr
          and "Traceback" not in page_refused.stderr or fail(page_refused.stderr[-800:])),
-        ("--strip-active-content builds again, said so, with nothing that runs in the html "
+        ("--active-content strip builds again, said so, with nothing that runs in the html "
          "target's pages or the EPUB's chapters",
          lambda: stripped.returncode == 0 and "built, since" in stripped.stdout + stripped.stderr
-         and "--strip-active-content: taken out of" in stripped.stdout + stripped.stderr
+         and "--active-content strip: taken out of" in stripped.stdout + stripped.stderr
          and text and not active.search(text) or fail(stripped.stderr[-800:] + str(
              active.findall(text)))),
         ("a WARNING for each kind taken out, naming the pages and saying what was done",
-         lambda: "WARNING: --strip-active-content: event handlers (3) in the page(s) one, two: "
+         lambda: "WARNING: --active-content strip: event handlers (3) in the page(s) one, two: "
          "taken off the element, which is kept" in said
-         and "WARNING: --strip-active-content: links to a script's address (2) in the page(s) "
+         and "WARNING: --active-content strip: links to a script's address (2) in the page(s) "
          "one, two: the link taken out, its words kept as text." in said
-         and "WARNING: --strip-active-content: scripts (1) in html.template for target html: "
+         and "WARNING: --active-content strip: scripts (1) in html.template for target html: "
          "taken out with all they held." in said
-         and "WARNING: --strip-active-content: scripts (1) in the header or footer setting"
+         and "WARNING: --active-content strip: scripts (1) in the header or footer setting"
          in said or fail(said[-2500:])),
         ("each in the outcome report, by its page or file",
          lambda: ["page one", "scripts", "1", "written inline", "taken out with all they held"]
@@ -2580,7 +2580,7 @@ def case_active_content_pages(work):
 
 
 def case_active_content_built(work):
-    """--no-active-content and --strip-active-content on what the run
+    """--active-content refuse and --active-content strip on what the run
     builds (lib/activecontent.py's check_folder and strip_folder): a
     page's raw LaTeX link to a run: address and its link to a file:
     address, which LaTeX writes as a launch action and a link to another
@@ -2647,12 +2647,12 @@ def case_active_content_built(work):
         names = sorted(n for n in os.listdir(folder) if n.endswith(suffix)) \
             if os.path.isdir(folder) else []
         return os.path.join(folder, names[0]) if names else None
-    refused = run("--no-active-content")
+    refused = run("--active-content", "refuse")
     refused_outcome, refused_record = outcome_rows(), recorded()
     refused_pdf = built("pdf", ".pdf")
     with open(page, "w", encoding="utf-8") as fh:
         fh.write(words)
-    plain = run("--no-active-content")
+    plain = run("--active-content", "refuse")
     plain_outcome = outcome_rows()
     plain_attached = attached(built("pdf", ".pdf"))
     with open(os.path.join(sources, "drawing.svg"), "w", encoding="utf-8") as fh:
@@ -2660,7 +2660,7 @@ def case_active_content_built(work):
                  '<script>alert(1)</script><rect width="10" height="10"/></svg>')
     with open(page, "w", encoding="utf-8") as fh:
         fh.write(words + "\n![A square.](drawing.svg)\n")
-    stripped = run("--strip-active-content")
+    stripped = run("--active-content", "strip")
     said = stripped.stdout + stripped.stderr
     stripped_outcome = outcome_rows()
     formulas, links = [], []
@@ -2679,9 +2679,9 @@ def case_active_content_built(work):
         with zipfile.ZipFile(built("docx", ".docx")) as z:
             svgs = [z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".svg")]
     return [
-        ("--no-active-content stops once the PDF is built, for the launch action and the "
+        ("--active-content refuse stops once the PDF is built, for the launch action and the "
          "link to a file: address, naming the PDF, and doesn't put it in place",
-         lambda: refused.returncode != 0 and "--no-active-content: 1 of pdf's files hold"
+         lambda: refused.returncode != 0 and "--active-content refuse: 1 of pdf's files hold"
          in refused.stderr and "Launch actions" in refused.stderr
          and "GoToR actions" in refused.stderr and "pdf wasn't put in place." in refused.stderr
          and refused_pdf is None or fail(refused.stderr[-800:])),
@@ -2695,7 +2695,7 @@ def case_active_content_built(work):
         ("a formula's MathML and a link to a handout beside the book stop nothing",
          lambda: plain.returncode == 0 and plain_outcome == []
          or fail(repr(plain_outcome) + plain.stderr[-800:])),
-        ("--strip-active-content leaves the formula's MathML in the PDF, unwarned of, and "
+        ("--active-content strip leaves the formula's MathML in the PDF, unwarned of, and "
          "keeps the link to the handout as its address",
          lambda: stripped.returncode == 0 and formulas and all(
              f.endswith(".xml") for f in formulas) and "attached files" not in said
@@ -2710,7 +2710,7 @@ def case_active_content_built(work):
         ("and takes the script out of the SVG in the Word file, warned of and in the report",
          lambda: svgs and not any("<script" in svg for svg in svgs)
          and all("<rect" in svg for svg in svgs)
-         and "WARNING: --strip-active-content: scripts (1) in docx's" in said
+         and "WARNING: --active-content strip: scripts (1) in docx's" in said
          and any(r[0].startswith("docx: ") and r[0].endswith(".svg") and r[1] == "scripts"
                  for r in stripped_outcome)
          or fail(repr((svgs, stripped_outcome)) + said[-1500:])),
@@ -2746,7 +2746,7 @@ def _live_handlers(folder):
 
 
 def case_active_content_browser(work):
-    """--no-active-content and --strip-active-content on markup a browser
+    """--active-content refuse and --active-content strip on markup a browser
     reads otherwise than Python's HTMLParser: a <style> inside <svg> or
     <math>, which a browser parses as markup, from which an <img> breaks
     out live, and a CDATA section outside them, which a browser ends at
@@ -2779,8 +2779,8 @@ def case_active_content_browser(work):
                         "--quick", *options], cwd=work, capture_output=True, text=True)
     plain = run()
     plain_live = _live_handlers(os.path.join(work, "output", "html"))
-    refused = run("--no-active-content")
-    stripped = run("--strip-active-content")
+    refused = run("--active-content", "refuse")
+    stripped = run("--active-content", "strip")
     stripped_live = _live_handlers(os.path.join(work, "output", "html"))
     with open(os.path.join(work, "output", "html", "one.html"), encoding="utf-8") as fh:
         stripped_page = fh.read()
@@ -2790,19 +2790,19 @@ def case_active_content_browser(work):
     with open(os.path.join(sources, "notes.shtml"), "w", encoding="utf-8") as fh:
         fh.write("<!DOCTYPE html><html><body><p>Notes.</p>" + BROWSER_FORMS["math-style"]
                  + "</body></html>")
-    linked_refused = run("--no-active-content")
-    linked_stripped = run("--strip-active-content")
+    linked_refused = run("--active-content", "refuse")
+    linked_stripped = run("--active-content", "strip")
     copied = os.path.join(work, "output", "html", "files", "notes.shtml")
     return [
         ("built without either option, each form holds a handler a browser would run",
          lambda: plain.returncode == 0 and len(plain_live) >= 4
          or fail(repr(plain_live) + plain.stderr[-800:])),
-        ("--no-active-content refuses the page, naming its event handlers and the CDATA form, "
+        ("--active-content refuse refuses the page, naming its event handlers and the CDATA form, "
          "and builds nothing",
          lambda: refused.returncode != 0 and "event handlers" in refused.stdout + refused.stderr
          and "CDATA sections outside SVG or MathML" in refused.stdout + refused.stderr
          or fail(refused.stdout[-1500:] + refused.stderr[-1500:])),
-        ("--strip-active-content leaves nothing a browser would run in the pages, the page's "
+        ("--active-content strip leaves nothing a browser would run in the pages, the page's "
          "words kept",
          lambda: stripped.returncode == 0 and stripped_live == []
          and "After cdata." in stripped_page and "Before." in stripped_page
@@ -2819,7 +2819,7 @@ def case_active_content_browser(work):
 
 
 def case_active_content_kinds(work):
-    """--no-active-content and --strip-active-content on what reaches a
+    """--active-content refuse and --active-content strip on what reaches a
     target past a page's HTML: raw blocks of Pandoc's slide formats and
     of epub3, which its HTML and EPUB writers write as they are, raw
     Office markup holding a DDE field, which its Word writer does, and
@@ -2878,8 +2878,8 @@ def case_active_content_kinds(work):
                     with open(path, encoding="utf-8", errors="replace") as fh:
                         found.append(fh.read())
         return "\n".join(found)
-    files_refused = run("--no-active-content")
-    stripped = run("--strip-active-content")
+    files_refused = run("--active-content", "refuse")
+    stripped = run("--active-content", "strip")
     said = stripped.stdout + stripped.stderr
     text = written()
     copied = sorted(n for n in os.listdir(os.path.join(work, "output", "html"))
@@ -2888,13 +2888,13 @@ def case_active_content_kinds(work):
     with open(os.path.join(sources, "e.mht"), "w", encoding="utf-8") as fh:
         fh.write("MIME-Version: 1.0\nContent-Type: multipart/related; boundary=x\n\n" + page)
     write_page(links, "And [e](e.mht).\n")
-    archive_stopped = run("--strip-active-content")
+    archive_stopped = run("--active-content", "strip")
     for name in ("a.xht", "b.shtml", "c.xml", "d.svgz", "e.mht"):
         os.remove(os.path.join(sources, name))
     write_page(raw)
-    raw_refused = run("--no-active-content")
+    raw_refused = run("--active-content", "refuse")
     return [
-        ("--no-active-content stops for the linked files a server serves as markup",
+        ("--active-content refuse stops for the linked files a server serves as markup",
          lambda: files_refused.returncode != 0 and "4 of the part's files" in files_refused.stderr
          and all(n in files_refused.stderr for n in ("a.xht", "b.shtml", "c.xml", "d.svgz"))
          or fail(files_refused.stderr[-800:])),
@@ -2902,13 +2902,13 @@ def case_active_content_kinds(work):
          lambda: raw_refused.returncode != 0 and "1 page(s) hold" in raw_refused.stderr
          and "raw Office markup that fetches or runs (1)" in raw_refused.stderr
          and "scripts (3)" in raw_refused.stderr or fail(raw_refused.stderr[-800:])),
-        ("--strip-active-content builds, no script in any target's file, the linked files "
+        ("--active-content strip builds, no script in any target's file, the linked files "
          "copied stripped, and no field in the Word file",
          lambda: stripped.returncode == 0 and "console.log" not in text and "DDEAUTO" not in text
          and "Before." in text and copied == ["a.xht", "b.shtml", "c.xml", "d.svgz"]
          or fail(said[-1500:] + repr(copied))),
         ("warning of the raw Office markup and the linked files",
-         lambda: "WARNING: --strip-active-content: raw Office markup that fetches or runs (1) "
+         lambda: "WARNING: --active-content strip: raw Office markup that fetches or runs (1) "
          "in the page(s) one: the block taken out whole" in said
          and "scripts (4) in html's a.xht, b.shtml, c.xml, d.svgz" in said
          or fail(said[-2000:])),
@@ -5862,6 +5862,14 @@ def case_sandbox_by_hand(work):
     lms, lms_said, _ = by_hand("build-cartridge.py")
     claimed, claimed_said, _ = by_hand("build-pdf.py", "--target", "pdf", "--locked",
                                        TEXTBOOKIMPROVER_SANDBOX=kind)
+    # The presets (lib/presets.py): --paranoid's level runs no TeX; an
+    # option given looser than it named once, outside the sandbox alone;
+    # --dont-blame-ti's sandbox off, what it gives up said once.
+    paranoid, paranoid_said, _ = by_hand("build-pdf.py", "--target", "pdf", "--paranoid")
+    loosened, loosened_said, _ = by_hand("build-epub.py", "--target", "epub", "--paranoid",
+                                         "--sandbox-read", secret)
+    blameless, blameless_said, blameless_text = by_hand("build-pdf.py", "--target", "pdf",
+                                                        "--dont-blame-ti")
     with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
     quiet = [by_hand(tool, "--if-declared")[0] for tool in ("build-pdf.py", "build-epub.py")]
@@ -5889,6 +5897,21 @@ def case_sandbox_by_hand(work):
          lambda: epub.returncode == 0 and named in epub_said
          and lms.returncode == 0 and named in lms_said
          or fail(epub_said[-500:] + lms_said[-500:])),
+        ("--paranoid: build-pdf.py runs no TeX, saying the preset set the level",
+         lambda: paranoid.returncode != 0
+         and "--paranoid's --trust-latex no runs no TeX, so a pdf target isn't built"
+         in paranoid_said or fail(paranoid_said[-400:])),
+        ("--paranoid with --sandbox-read: build-epub.py builds inside, the option named once "
+         "as loosening the preset",
+         lambda: loosened.returncode == 0 and named in loosened_said
+         and loosened_said.count("WARNING: --sandbox-read loosens --paranoid") == 1
+         or fail(loosened_said[-600:])),
+        ("--dont-blame-ti: build-pdf.py builds with no sandbox, the page's Lua reading the "
+         "file, and says once what's given up",
+         lambda: blameless.returncode == 0 and "LEAKSECRETWORDS" in blameless_text
+         and blameless_said.count("WARNING: --dont-blame-ti: the book's LaTeX runs as it is "
+                                  "(--trust-latex yes); nothing is sandboxed") == 1
+         or fail(blameless_said[-800:])),
         ("--locked, with the environment saying it's inside when it isn't, is refused",
          lambda: claimed.returncode != 0
          and f"TEXTBOOKIMPROVER_SANDBOX says the run is inside {kind}, and it isn't"
@@ -10174,13 +10197,81 @@ The answer.
 """
 
 
+def case_presets(work):
+    """--paranoid and --dont-blame-ti (lib/presets.py) on a run: --paranoid
+    refuses a page's event handler as --active-content refuse would,
+    saying the preset set it, and builds no PDF, at --trust-latex no; an
+    option given wins, one looser than the preset named once; one
+    stricter beside --dont-blame-ti taken, not named, and left out of
+    what it says it gives up; the two together refused; --trust-latexmkrc
+    with a level below yes refused, as given or by --paranoid; and
+    --latexmkrc, its old name, warned of."""
+    def run(name, *arguments, config="targets:\n  html:\n    format: html\n"):
+        folder = os.path.join(work, name)
+        os.makedirs(folder)
+        with open(place(folder, "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nA <span onclick=\"x()\">button</span>.\n")
+        done = convert(folder, config, arguments=arguments, fixtures=())
+        return done, done.stdout + done.stderr, folder
+    paranoid, paranoid_said, _ = run("paranoid", "--paranoid")
+    stripped, stripped_said, stripped_at = run("stripped", "--paranoid", "--active-content",
+                                               "strip")
+    tightened, tightened_said, _ = run("tightened", "--dont-blame-ti", "--active-content",
+                                       "refuse")
+    both, both_said, _ = run("both", "--paranoid", "--dont-blame-ti")
+    no_tex, no_tex_said, _ = run("no-tex", "--paranoid", "--active-content", "allow",
+                                 config="targets:\n  pdf:\n    format: pdf\n")
+    rc, rc_said, _ = run("rc", "--paranoid", "--trust-latexmkrc")
+    old, old_said, _ = run("old", "--latexmkrc", "--trust-latex", "onlysafe")
+    page = read(stripped_at, "html", "one.html") if exists(stripped_at, "html", "one.html") \
+        else ""
+    loose = "WARNING: --no-sandbox loosens --paranoid, which keeps the sandbox on"
+    return [
+        ("--paranoid refuses the page's event handler, naming the preset that set "
+         "--active-content refuse, and says once the suite's --no-sandbox loosens it",
+         lambda: paranoid.returncode != 0
+         and "--paranoid's --active-content refuse: 1 page(s) hold what can run" in paranoid_said
+         and paranoid_said.count(loose) == 1 or fail(paranoid_said[-800:])),
+        ("--active-content strip given with it wins, named once as looser, and the page is "
+         "built without the handler",
+         lambda: stripped.returncode == 0 and stripped_said.count(
+             "WARNING: --active-content strip loosens --paranoid, which sets --active-content "
+             "refuse") == 1 and "onclick" not in page and "button" in page
+         or fail(stripped_said[-800:])),
+        ("--active-content refuse given with --dont-blame-ti wins and isn't named, nor said "
+         "among what's given up",
+         lambda: tightened.returncode != 0
+         and "--active-content refuse: 1 page(s) hold" in tightened_said
+         and "loosens" not in tightened_said
+         and tightened_said.count("WARNING: --dont-blame-ti: the book's LaTeX runs") == 1
+         and "--active-content allow)" not in tightened_said
+         or fail(tightened_said[-800:])),
+        ("--paranoid and --dont-blame-ti together are refused",
+         lambda: both.returncode == 2 and "not allowed with argument" in both_said
+         or fail(both_said[-400:])),
+        ("--paranoid builds no PDF, at the level it sets",
+         lambda: no_tex.returncode != 0
+         and "--paranoid's --trust-latex no runs no TeX, and target(s) pdf (pdf)" in no_tex_said
+         or fail(no_tex_said[-600:])),
+        ("--trust-latexmkrc with --paranoid's level is refused, naming the preset",
+         lambda: rc.returncode != 0 and "--trust-latexmkrc runs a LaTeX book's own latexmk "
+         "settings, and --paranoid's --trust-latex no builds no LaTeX book" in rc_said
+         or fail(rc_said[-400:])),
+        ("--latexmkrc, its old name, is warned of and does what it does",
+         lambda: old.returncode != 0
+         and "WARNING: --latexmkrc is --trust-latexmkrc's old name" in old_said
+         and "--trust-latex onlysafe builds no LaTeX book" in old_said
+         or fail(old_said[-400:])),
+    ]
+
+
 def case_raw_tags_as_checked(work):
     """A raw tag is written as the page's check of what can run in a
     browser read it (lib/activecontent.py), which reads the page before
     the targets' filters run. own-colors.lua wrote its class into a raw
     tag kept whole from a Markdown page, a <textarea> or a <math> with
     single quotes, inside another attribute's value, which made a word
-    in that value an event handler: --no-active-content passed it, and
+    in that value an event handler: --active-content refuse passed it, and
     the page and the EPUB held it. Now own-colors.lua reads only
     <details> and <summary> as Pandoc writes them, and the built page
     and EPUB hold nothing the check finds, the <details> box still
@@ -10190,7 +10281,7 @@ def case_raw_tags_as_checked(work):
     with open(place(work, "raw.md"), "w", encoding="utf-8") as fh:
         fh.write(RAW_TAGS_CHECKED_MD)
     result = convert(work, "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n",
-                     arguments=("--no-active-content",), fixtures=())
+                     arguments=("--active-content", "refuse"), fixtures=())
     page = read(work, "html", "raw.html") if exists(work, "html", "raw.html") else ""
     chapters = []
     if exists(work, "epub", "org.example.fixtures.epub"):
@@ -10204,7 +10295,7 @@ def case_raw_tags_as_checked(work):
             print(f"  found: {rows}")
         return rows
     return [
-        ("the run succeeds under --no-active-content",
+        ("the run succeeds under --active-content refuse",
          lambda: result.returncode == 0 or fail(result.stderr[-600:])),
         ("the built page holds nothing the check finds, its raw tags as written",
          lambda: bool(page) and not found(page)
@@ -10234,7 +10325,7 @@ def blank_pdf():
 
 def case_active_content_pages_built(work):
     """A target's pages read again before it's put in place, under
-    --no-active-content and --strip-active-content (convert.py's
+    --active-content refuse and --active-content strip (convert.py's
     built_pages): a book's embedded player, from a Markdown page and from
     an HTML page, written as an <iframe> by the target filter, stops
     nothing in the part's report, the page, or the EPUB under either, and
@@ -10242,7 +10333,7 @@ def case_active_content_pages_built(work):
     which Pandoc writes as an <embed> of the book's file, in the page and
     the EPUB; a source target's copy of an HTML page has its
     event handler and its link to a script's address taken out under
-    --strip-active-content, said, where it kept them, its player kept,
+    --active-content strip, said, where it kept them, its player kept,
     the page built from it holding neither.
     What the check catches in a page the run wrote, a filter's markup
     made after the page's check, nothing here makes: the unit check holds
@@ -10263,7 +10354,7 @@ def case_active_content_pages_built(work):
                  'title="Another video"></iframe></body></html>\n')
     targets = ("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
                "  copy:\n    format: source\n")
-    stripped = convert(work, targets, arguments=("--strip-active-content",), fixtures=())
+    stripped = convert(work, targets, arguments=("--active-content", "strip"), fixtures=())
     copy = read(work, "copy", "two.html") if exists(work, "copy", "two.html") else ""
     page = read(work, "html", "one.html") if exists(work, "html", "one.html") else ""
     two = read(work, "html", "two.html") if exists(work, "html", "two.html") else ""
@@ -10279,7 +10370,7 @@ def case_active_content_pages_built(work):
         fh.write("# Three\n\nA chart:\n\n![A blank chart](chart.pdf)\n\nThe end.\n")
     with open(place(refused_work, "chart.pdf"), "wb") as fh:
         fh.write(blank_pdf())
-    refused = convert(refused_work, targets, arguments=("--no-active-content",), fixtures=())
+    refused = convert(refused_work, targets, arguments=("--active-content", "refuse"), fixtures=())
     kept = read(refused_work, "html", "one.html") \
         if exists(refused_work, "html", "one.html") else ""
     kept_two = read(refused_work, "html", "two.html") \
@@ -10289,7 +10380,7 @@ def case_active_content_pages_built(work):
     listed = read(refused_work, "output", "reports", "book", "active-content.csv") \
         if exists(refused_work, "output", "reports", "book", "active-content.csv") else ""
     return [
-        ("under --strip-active-content the run succeeds, and the source target's copy loses "
+        ("under --active-content strip the run succeeds, and the source target's copy loses "
          "its handler and its script's address, its words kept, and says so",
          lambda: (stripped.returncode == 0 or fail(stripped.stderr[-600:]))
          and "onclick" not in copy and "javascript:" not in copy and "Words." in copy
@@ -10299,14 +10390,14 @@ def case_active_content_pages_built(work):
          and '<iframe src="https://www.youtube.com/embed/abc123"' in page
          and '<iframe src="https://www.youtube.com/embed/def456"' in two
          and '<iframe src="https://www.youtube.com/embed/def456"' in copy),
-        ("under --no-active-content a player from a Markdown page and from an HTML page stops "
+        ("under --active-content refuse a player from a Markdown page and from an HTML page stops "
          "nothing, in the part's report, the pages, or the EPUB, and the report lists it",
          lambda: (refused.returncode == 0 or fail(refused.stderr[-600:]))
          and '<iframe src="https://www.youtube.com/embed/abc123"' in kept
          and '<iframe src="https://www.youtube.com/embed/def456"' in kept_two
          and exists(refused_work, "epub", "org.example.fixtures.epub")
          and "embedded players" in listed and "two.html" in listed),
-        ("under --no-active-content a Markdown page's picture of a PDF, an <embed> of the "
+        ("under --active-content refuse a Markdown page's picture of a PDF, an <embed> of the "
          "book's file in the page, stops nothing",
          lambda: refused.returncode == 0 and '<embed src="chart.pdf"' in chart
          or print(f"  {chart[-400:]}")),
@@ -10321,15 +10412,15 @@ FRAME_GRANTS_H5P = ('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></
 
 
 def case_frame_grants(work):
-    """What a page gives another site, under --strip-active-content and
-    --no-active-content and by default: an HTML page's player as H5P's
+    """What a page gives another site, under --active-content strip and
+    --active-content refuse and by default: an HTML page's player as H5P's
     embed code writes it, its allow asking for the camera, the microphone,
     the reader's location, and MIDI, and a Markdown page's link with a
     ping and a referrer policy that sends the page's whole address. By
-    default each is written as it was; under --strip-active-content the
+    default each is written as it was; under --active-content strip the
     player keeps its allow held to what a player needs, its link written
     after it, so a reader can open the activity at its own address, and the
-    link loses both, said; under --no-active-content the run stops, naming
+    link loses both, said; under --active-content refuse the run stops, naming
     them: the
     part's report the HTML page's player, and the page's check a Markdown
     page's raw <iframe> of the same kind beside the link."""
@@ -10342,9 +10433,9 @@ def case_frame_grants(work):
     runs = {}
     raw = ('\n<iframe src="https://example.h5p.com/content/1/embed" title="An activity" '
            'allow="camera; fullscreen"></iframe>\n')
-    for name, arguments in (("plain", ()), ("stripped", ("--strip-active-content",)),
-                            ("refused", ("--no-active-content",)),
-                            ("refused-html", ("--no-active-content",))):
+    for name, arguments in (("plain", ()), ("stripped", ("--active-content", "strip")),
+                            ("refused", ("--active-content", "refuse")),
+                            ("refused-html", ("--active-content", "refuse"))):
         folder = work if name == "plain" else beside(work, name)
         os.makedirs(folder)
         if name != "refused-html":
@@ -10366,7 +10457,7 @@ def case_frame_grants(work):
          lambda: (plain.returncode == 0 or fail(plain.stderr[-600:]))
          and "camera *" in plain_two and 'ping="https://example.net/count"' in plain_one
          and 'referrerpolicy="unsafe-url"' in plain_one and "activity</a>" not in plain_two),
-        ("under --strip-active-content the player is kept, its allow held to what a player needs, "
+        ("under --active-content strip the player is kept, its allow held to what a player needs, "
          "its link after it, and the link loses its ping and its policy, its words kept, each "
          "said",
          lambda: (stripped.returncode == 0 or fail(stripped.stderr[-600:]))
@@ -10378,7 +10469,7 @@ def case_frame_grants(work):
          and "frames given more of the browser than a player needs" in stripped.stderr
          and "links that report each click" in stripped.stderr
          and "referrer policies that send another site" in stripped.stderr),
-        ("under --no-active-content a Markdown page's raw player with the camera and its link "
+        ("under --active-content refuse a Markdown page's raw player with the camera and its link "
          "stop the run, the page's check naming the grant, the ping, and the policy",
          lambda: refused.returncode != 0
          and "frames given more of the browser than a player needs" in refused.stderr
@@ -10386,7 +10477,7 @@ def case_frame_grants(work):
          and "referrer policies that send another site" in refused.stderr
          and "Nothing was built" in refused.stderr
          or print(f"  {refused.stderr[-600:]}")),
-        ("under --no-active-content the HTML page's player stops the run in the part's report",
+        ("under --active-content refuse the HTML page's player stops the run in the part's report",
          lambda: refused_html.returncode != 0
          and "frames given more of the browser than a player needs" in refused_html.stderr
          and "two.html" in refused_html.stderr
@@ -17598,7 +17689,7 @@ def case_pdfa4f_notes(work):
     the list doesn't have (a new LaTeX's) is kept by both options and
     warned of, the copy keeping it (its metadata's strip aside), with a
     row in the outcome report; a file of the note's name holding markup stops
-    --no-active-content, and --strip-active-content takes it out and
+    --active-content refuse, and --active-content strip takes it out and
     puts TextbookImprover's own note in its place, so the copy still
     holds the attached file PDF/A-4f asks for."""
     import csv
@@ -17665,37 +17756,37 @@ def case_pdfa4f_notes(work):
         with pikepdf.open(io.BytesIO(data)) as doc:
             entries, _ = activecontent._name_entries(doc.Root.Names.EmbeddedFiles)
             return [spec.EF.F.read_bytes() for _, spec in entries]
-    refused = run("--no-active-content")
+    refused = run("--active-content", "refuse")
     refused_outcome, refused_copy = outcome(), copy()
-    stripped = run("--strip-active-content", "--rebuild")
+    stripped = run("--active-content", "strip", "--rebuild")
     stripped_outcome, stripped_copy = outcome(), copy()
     note_pdf("plain.pdf", b"<script>alert(1)</script>")
-    marked_refused = run("--no-active-content", "--rebuild")
-    marked = run("--strip-active-content", "--rebuild")
+    marked_refused = run("--active-content", "refuse", "--rebuild")
+    marked = run("--active-content", "strip", "--rebuild")
     marked_copy = copy()
     kept = "a PDF/A-4f note in words the list doesn't have"
     return [
-        ("a note in plain text the list doesn't know: --no-active-content builds, warns, "
+        ("a note in plain text the list doesn't know: --active-content refuse builds, warns, "
          "and the copy keeps it, with a row in the outcome report",
          lambda: refused.returncode == 0
-         and f"WARNING: --no-active-content: {kept}" in refused.stdout + refused.stderr
+         and f"WARNING: --active-content refuse: {kept}" in refused.stdout + refused.stderr
          and refused_copy is not None and notes(refused_copy) == [plain] and refused_outcome == [(kept, "kept as it i")]
          or fail(refused.stdout[-1500:] + refused.stderr[-1500:] + repr(refused_outcome))),
-        ("and --strip-active-content keeps it the same way, saying so",
+        ("and --active-content strip keeps it the same way, saying so",
          lambda: stripped.returncode == 0
-         and f"WARNING: --strip-active-content: {kept} (1)" in stripped.stdout + stripped.stderr
+         and f"WARNING: --active-content strip: {kept} (1)" in stripped.stdout + stripped.stderr
          and "taken out of" not in stripped.stdout + stripped.stderr
          and stripped_copy is not None and notes(stripped_copy) == [plain] and stripped_outcome == [(kept, "kept as it i")]
          or fail(stripped.stdout[-1500:] + stripped.stderr[-1500:] + repr(stripped_outcome))),
-        ("a file of the note's name holding markup stops --no-active-content",
+        ("a file of the note's name holding markup stops --active-content refuse",
          lambda: marked_refused.returncode != 0
          and "attached files" in marked_refused.stdout + marked_refused.stderr
          or fail(marked_refused.stdout[-1500:] + marked_refused.stderr[-1500:])),
-        ("and --strip-active-content takes it out, putting TextbookImprover's note in its "
+        ("and --active-content strip takes it out, putting TextbookImprover's note in its "
          "place, and says so",
          lambda: marked.returncode == 0 and marked_copy is not None
          and notes(marked_copy) == [activecontent.PDFA4F_NOTE]
-         and "WARNING: --strip-active-content: a PDF/A-4f note (1)"
+         and "WARNING: --active-content strip: a PDF/A-4f note (1)"
          in marked.stdout + marked.stderr
          or fail(marked.stdout[-1500:] + marked.stderr[-1500:])),
     ]
@@ -17777,6 +17868,7 @@ CASES = [
     ("a run converts in a sandbox", case_sandbox),
     ("what a run shows inside its sandbox", case_sandbox_shown),
     ("a builder run by hand builds in the sandbox too", case_sandbox_by_hand),
+    ("the presets, --paranoid and --dont-blame-ti", case_presets),
     ("a run's programs are held to its limits", case_limits),
     ("a file that isn't what its name says stops the run", case_kinds),
     ("a picture named by URL stops the run", case_remote_pictures),

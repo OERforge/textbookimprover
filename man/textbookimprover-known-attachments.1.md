@@ -16,7 +16,7 @@ textbookimprover-known-attachments - add the files the installed LaTeX attaches 
 
 # DESCRIPTION
 
-`convert.py`'s options `--no-active-content` and `--strip-active-content` keep a file that LaTeX attaches to a PDF only where the file's bytes are listed in `lib/known-attachments.yaml`. A new release of LaTeX that changes one of those files makes every PDF built with it stop a run under `--no-active-content`, until the file is listed.
+`convert.py --active-content refuse` and `strip` keep a file that LaTeX attaches to a PDF only where the file's bytes are listed in `lib/known-attachments.yaml`. A new release of LaTeX that changes one of those files makes every PDF built with it stop a run under `--active-content refuse`, until the file is listed.
 
 `known-attachments.py` builds a one-line document with the installed LuaLaTeX, tagged and declaring PDF/UA-2 and PDF/A-4f, in a folder of its own that it deletes afterward, and adds each file that PDF holds and the list lacks. It is for a person who maintains TextbookImprover, after a new release of LaTeX.
 

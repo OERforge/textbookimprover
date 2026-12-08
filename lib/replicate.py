@@ -16,7 +16,8 @@ An archive may be someone else's, so a record is data, never a command.
 A replication takes from its command line only the options that change
 what a build writes and loosen nothing (KEPT): never one that lets a run
 read or reach more (--no-sandbox, --allow-read, --allow-read-anyway,
---allow-remote-pictures, --sandbox-env, --sandbox-read, --latexmkrc),
+--allow-remote-pictures, --sandbox-env, --sandbox-read,
+--trust-latexmkrc, --latexmkrc, --dont-blame-ti),
 one that changes the project (--strip-sources, --clean, the proposals'
 flags), a limit, or a path; each it leaves out is named. A build that
 let LaTeX read outside the project (--allow-read) is refused, since the
@@ -53,11 +54,15 @@ import buildrecord
 # value: what changes what a build writes, or which of it is built,
 # and loosens nothing.
 KEPT = {"--include-all-html": False, "--linked-documents": False,
-        "--strip-active-content": False, "--no-active-content": False, "--zip": False,
+        "--active-content": True, "--zip": False,
         "--draft": False, "--quick": False, "--toc": True, "--part": True}
+# --active-content's values a replication passes again: allow, the
+# default, needs no passing.
+ACTIVE_KEPT = ("refuse", "strip")
 # The options of convert.py and build-cartridge.py that take a value, so
 # that the value of one left out isn't taken for an argument of its own.
 VALUED = ("-d", "--dir", "--allow-read", "--allow-read-anyway", "--sandbox-env",
+          "--trust-latex",
           "--sandbox-read", "--max-memory", "--max-time", "--max-file-size",
           "--max-processes", "--jobs", "--new-adapter", "--new-author", "--publisher",
           "--editor", "--title", "--wcag-version", "--wcag-level", "-c", "--config", "-o",
@@ -144,7 +149,13 @@ def options(made, root):
                 else:
                     notes.append(f"{name} was given no value, and was left out")
                     continue
-            if name == "--part":
+            if name == "--active-content":
+                if value in ACTIVE_KEPT and "--active-content" not in kept:
+                    kept += ["--active-content", value]
+                elif value not in ACTIVE_KEPT:
+                    notes.append("--active-content's value isn't refuse or strip, and was "
+                                 "left out")
+            elif name == "--part":
                 if PART_NAME.match(value):
                     kept += ["--part", value]
                 else:

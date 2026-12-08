@@ -131,6 +131,7 @@ try:
     import pagefooter
     import pandocversion
     import pandocrun
+    import presets
     import oerconfig
     from bookcontents import (guess_contents, walk_contents, number_tree,
                               is_generated, toc_blocks, stem_title, declared_titles,
@@ -652,7 +653,7 @@ def stop_for_pages(target, rows, option):
 
 
 def refuse_active_target(target, folder):
-    """Under --no-active-content, the SVGs and PDFs in a target's folder
+    """Under --active-content refuse, the SVGs and PDFs in a target's folder
     as this run built it, as files and inside its EPUBs and Word and
     PowerPoint files (lib/activecontent.py's check_folder), and those Word
     and PowerPoint files themselves (check_office), checked before it's
@@ -664,7 +665,7 @@ def refuse_active_target(target, folder):
     import activecontent
     pages = built_pages(target, folder)
     if pages:
-        stop_for_pages(target, pages, "--no-active-content")
+        stop_for_pages(target, pages, ACTIVE_OPTION["refuse"])
     rows = activecontent.check_folder(folder) + activecontent.check_office(folder)
     # A notice (a PDF/A-4f note in plain text the list doesn't know) is
     # kept and said, and stops nothing.
@@ -674,7 +675,7 @@ def refuse_active_target(target, folder):
         shown = where + (f" ({member})" if member else "")
         note_active(f"{target.name}: {where}" + (f", {member}" if member else ""),
                     [(what, count, example)])
-        say(f"WARNING: --no-active-content: {what} in {target.name}'s {shown}: "
+        say(f"WARNING: {ACTIVE_OPTION['refuse']}: {what} in {target.name}'s {shown}: "
             f"{activecontent.done(what)}.")
     if not rows:
         return
@@ -686,7 +687,7 @@ def refuse_active_target(target, folder):
     for _, _, what, _, _ in rows:
         if what not in kinds:
             kinds.append(what)
-    die(f"--no-active-content: {len(named)} of {target.name}'s files hold what can run as "
+    die(f"{ACTIVE_OPTION['refuse']}: {len(named)} of {target.name}'s files hold what can run as "
         "they're read (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
         + (", ..." if len(named) > 6 else "") + ". A page's raw LaTeX can put it in a PDF the "
         "run makes, and so can a link to a run: or file: address, which LaTeX writes as an "
@@ -695,7 +696,7 @@ def refuse_active_target(target, folder):
 
 
 def strip_active_target(target, folder):
-    """Under --strip-active-content, what can run taken out of the SVGs
+    """Under --active-content strip, what can run taken out of the SVGs
     and PDFs in a target's folder as this run built it, as files and
     inside its EPUBs and Word and PowerPoint files (lib/activecontent.py's
     strip_folder): an author's copies, the SVGs Pandoc puts in a Word or
@@ -717,7 +718,7 @@ def strip_active_target(target, folder):
     else:
         pages = built_pages(target, folder)
         if pages:
-            stop_for_pages(target, pages, "--strip-active-content")
+            stop_for_pages(target, pages, ACTIVE_OPTION["strip"])
     # A Word or PowerPoint file can't be stripped as a whole: what's in one
     # the run wrote came from the pages, whose raw Office markup the strip
     # took out, so anything still there stops the run.
@@ -733,7 +734,7 @@ def strip_active_target(target, folder):
     gone = {what: entry for what, entry in found.items()
             if what not in activecontent.NOTICES}
     if gone:
-        say(f"--strip-active-content: taken out of "
+        say(f"{ACTIVE_OPTION['strip']}: taken out of "
             f"{len({row[0] for row in taken if row[2] in gone})} of "
             f"{target.name}'s files: "
             + ", ".join(f"{what} ({count})" for what, (count, _) in gone.items()) + ".")
@@ -746,7 +747,7 @@ def strip_active_target(target, folder):
                         [(why, 1, "")], stopped=True)
         named = [where + (f" ({member})" if member else "") + f": {why}"
                  for where, member, why in left]
-        die(f"--strip-active-content: {len(named)} of {target.name}'s files hold what can run "
+        die(f"{ACTIVE_OPTION['strip']}: {len(named)} of {target.name}'s files hold what can run "
             "as they're read and can't be stripped: " + "; ".join(named[:6])
             + ("; ..." if len(named) > 6 else "") + ". Take it out of each, or leave the file "
             f"out of the book. {target.name} wasn't put in place.")
@@ -897,7 +898,7 @@ def stamp_targets(base, targets, latex_book=False):
         os.path.join(os.path.dirname(HERE), "lib", "schema-project.yaml"))
     root = os.path.abspath(P(base).top())
     # The dot files the run reads, and no others: a LaTeX book's
-    # .latexmkrc with --latexmkrc.
+    # .latexmkrc with --trust-latexmkrc.
     sources = stamps.tree_digest(P(base).sources(),
                                  allow=LATEXMKRC_NAMES[:1] if LATEXMKRC else (), root=root)
     # packaging.yaml's project: block, which conversion holds the book's
@@ -919,7 +920,7 @@ def stamp_targets(base, targets, latex_book=False):
             top=stamps.top_digest(root, PART, target_named_files(target, base, schema,
                                                                  latex_book)),
             software=stamps.software_digest(stamps.software(target.format, latex_book)),
-            # --latexmkrc changes a LaTeX book's own PDF, --allow-read
+            # --trust-latexmkrc changes a LaTeX book's own PDF, --allow-read
             # what a target's LaTeX may read, --allow-remote-pictures
             # whether a page's remote pictures are fetched, and
             # --trust-latex what a PDF takes; nothing else of this
@@ -937,8 +938,7 @@ def stamp_targets(base, targets, latex_book=False):
                    and target.format in TEX_FORMATS else {}),
                 # Either changes what a target writes, or whether it's
                 # written: a target built without it is built again.
-                **({"--" + {"refuse": "no", "strip": "strip"}[ACTIVE] + "-active-content":
-                    True} if ACTIVE else {}),
+                **({"--active-content": ACTIVE} if ACTIVE else {}),
                 # What the sandbox was given besides its own: a variable by
                 # its name and a hash of its value, a path by its name.
                 **({"--sandbox-env": {name: hashlib.sha256(
@@ -1517,8 +1517,8 @@ def report_active_content(base, part):
         writer.writerows(rows)
     files = len({row[0] for row in rows})
     internet = len({row[0] for row in rows if row[5].startswith("the internet")})
-    # --no-active-content stops for any but a notice, a book's embedded
-    # player among them (activecontent.PLAYERS). --strip-active-content takes what
+    # --active-content refuse stops for any but a notice, a book's embedded
+    # player among them (activecontent.PLAYERS). --active-content strip takes what
     # can run out of a page as it's read (active_pages) and out of an SVG
     # or a PDF in each target's copy (strip_active_target), and stops for
     # the rest, which are copied as they are: a picture of another kind,
@@ -1539,7 +1539,7 @@ def report_active_content(base, part):
         for row in stopping:
             note_active(row[0] + (f", {row[1]}" if row[1] else ""), [(row[2], row[3], row[4])],
                         stopped=True)
-        die(f"{'--no-active-content' if ACTIVE == 'refuse' else '--strip-active-content'}: "
+        die(f"{ACTIVE_OPTION[ACTIVE]}: "
             f"{len(named)} of the part's files hold what can run as they're read ("
             + ", ".join(what[:4]) + "): " + ", ".join(named[:6])
             + (", ..." if len(named) > 6 else "") + f" ({os.path.relpath(report, top)}). "
@@ -1555,7 +1555,7 @@ def report_active_content(base, part):
         "book.")
 
 
-# What --no-active-content stopped the run for, or --strip-active-content
+# What --active-content refuse stopped the run for, or --active-content strip
 # took out, in this part: (where, what, count, example, what was done),
 # kept as the run goes in the part's active-content-outcome.csv and its
 # piece of the build record (record_active), so what shows the book can
@@ -1596,7 +1596,8 @@ def record_active():
     if projectpaths.builds_beside():
         import buildrecord
         try:
-            buildrecord.write_active(PART_BASE, PART, ACTIVE_OPTION.get(ACTIVE),
+            buildrecord.write_active(PART_BASE, PART,
+                                     f"--active-content {ACTIVE}" if ACTIVE else None,
                                      ACTIVE_OUTCOME)
         except OSError as exc:
             say(f"NOTE: the build record won't say what was done with what can run in the "
@@ -1604,13 +1605,13 @@ def record_active():
 
 
 def warn_stripped(found, where):
-    """Under --strip-active-content, a WARNING for each kind of thing taken
+    """Under --active-content strip, a WARNING for each kind of thing taken
     out, saying what was done with it: found, {what: (count, [where])}."""
     import activecontent
     for what, (count, places) in found.items():
         places = sorted(set(places))
         shown = ", ".join(places[:6]) + (", ..." if len(places) > 6 else "")
-        say(f"WARNING: --strip-active-content: {what} ({count}) in {where}"
+        say(f"WARNING: {ACTIVE_OPTION['strip']}: {what} ({count}) in {where}"
             + (f" {shown}" if shown else "") + f": {activecontent.done(what)}.")
 
 
@@ -2322,7 +2323,7 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
         # the run, rather than a book left with targets quietly unbuilt.
         refused = [t for t in targets if t.format in TEX_FORMATS]
         if refused:
-            die("--trust-latex no runs no TeX, and target(s) "
+            die(f"{TRUST_SAID} runs no TeX, and target(s) "
                 + ", ".join(f"{t.name} ({t.format})" for t in refused)
                 + " can't be built without it. Give a level above no, which holds what the "
                 "book supplies to what it takes, or build the other targets in a project "
@@ -2488,7 +2489,7 @@ def page_header(target, base, work, shared):
             if re.search(r"</\s*style", fh.read(), re.I):
                 note_active(f"html.css for target {target.name}",
                             [("the end of a stylesheet (</style)", 1, "")], stopped=True)
-                die(f"--{'no' if ACTIVE == 'refuse' else 'strip'}-active-content: html.css "
+                die(f"{ACTIVE_OPTION[ACTIVE]}: html.css "
                     f"for target {target.name} holds </style, which in a page's <style> ends "
                     "it and begins markup of its own. Take it out. Nothing was converted.")
     path = os.path.join(work, f"head-{target.name}.html")
@@ -2603,6 +2604,8 @@ ALLOW_ARGS = []
 # (lib/latextrust.py), passed on to build-pdf.py and a deck's PDF; at no,
 # the targets only TeX builds are refused, and below yes a LaTeX book.
 TRUST = "yes"
+# How the level is said: --trust-latex no, or --paranoid's --trust-latex no.
+TRUST_SAID = "--trust-latex yes"
 TEX_FORMATS = ("pdf", "latex")
 # --allow-remote-pictures: a picture or a medium a page names by URL is
 # left for the writers and the readers to fetch, warned of once a part
@@ -2661,15 +2664,19 @@ LATEX_COLORS = []
 LATEX_LAYOUT = {}
 LATEX_BOOK = []
 # A LaTeX book's latexmk settings, which latexmk reads from the folder it
-# runs in and runs as Perl: read only with --latexmkrc (LATEXMKRC).
+# runs in and runs as Perl: read only with --trust-latexmkrc (LATEXMKRC).
 LATEXMKRC_NAMES = (".latexmkrc", "latexmkrc")
 LATEXMKRC = False
 # What the run does with what a book holds that can run in a reader's
 # browser (lib/activecontent.py): None, the report alone; "refuse"
-# (--no-active-content), stop; "strip" (--strip-active-content), take it
+# (--active-content refuse), stop; "strip" (--active-content strip), take it
 # out of what the run writes, stopping only for what it can't.
 ACTIVE = None
-ACTIVE_OPTION = {"refuse": "--no-active-content", "strip": "--strip-active-content"}
+# --active-content's values; allow, the default, is ACTIVE None.
+ACTIVE_CHOICES = ("refuse", "strip", "allow")
+# How each is said in a message: the option, or the preset that set it
+# (main).
+ACTIVE_OPTION = {"refuse": "--active-content refuse", "strip": "--active-content strip"}
 # A PDF figure written with its fonts embedded (latexbuild.embed_figure_fonts),
 # by its path in the book, for the next copy that needs it.
 EMBEDDED_FIGURES = {}
@@ -5622,8 +5629,8 @@ def render_fragment(source, out):
 
 def active_markup(path, out, what):
     """A file of HTML the run puts on every page (the header or footer,
-    rendered; the book's html.template), under --no-active-content or
-    --strip-active-content: what can run in it stops the run, or is
+    rendered; the book's html.template), under --active-content refuse or
+    --active-content strip: what can run in it stops the run, or is
     taken out of out, its copy. Returns out, or path where nothing's
     asked of it."""
     if not ACTIVE:
@@ -5635,11 +5642,11 @@ def active_markup(path, out, what):
     if rows:
         note_active(what, rows)
     if rows and ACTIVE == "refuse":
-        die(f"--no-active-content: {what} holds what can run in a reader's browser ("
+        die(f"{ACTIVE_OPTION['refuse']}: {what} holds what can run in a reader's browser ("
             + ", ".join(f"{w}, {c}" for w, c, _ in rows[:4]) + "). Take it out. Nothing was "
             "built.")
     if rows:
-        say(f"--strip-active-content: taken out of {what}: "
+        say(f"{ACTIVE_OPTION['strip']}: taken out of {what}: "
             + ", ".join(f"{w}, {c}" for w, c, _ in rows[:4]) + ".")
         warn_stripped({w: (c, []) for w, c, _ in rows}, what)
     with open(out, "w", encoding="utf-8") as fh:
@@ -6020,8 +6027,8 @@ def filter_pages(base, stems, target, env, raw=None, variants=None, pages_dir=No
 
 
 def active_pages(pages, base):
-    """Each filtered page, under --no-active-content or
-    --strip-active-content (lib/activecontent.py): what can run in a
+    """Each filtered page, under --active-content refuse or
+    --active-content strip (lib/activecontent.py): what can run in a
     reader's browser in its own markup (raw HTML, an element's
     attributes, a link's or a picture's address) stops the run, naming
     the pages, or is taken out of the page every target is written from,
@@ -6053,10 +6060,10 @@ def active_pages(pages, base):
     names = sorted(set().union(*(stems for _, stems in found.values())))
     shown = ", ".join(names[:6]) + (", ..." if len(names) > 6 else "")
     if ACTIVE == "refuse":
-        die(f"--no-active-content: {len(names)} page(s) hold what can run in a reader's "
+        die(f"{ACTIVE_OPTION['refuse']}: {len(names)} page(s) hold what can run in a reader's "
             f"browser: {said}; in {shown}. Take it out of each page's source. Nothing was "
             "built.")
-    say(f"--strip-active-content: taken out of {len(names)} page(s): {said}; in {shown}.")
+    say(f"{ACTIVE_OPTION['strip']}: taken out of {len(names)} page(s): {said}; in {shown}.")
     warn_stripped({what: (count, stems) for what, (count, stems) in found.items()},
                   "the page(s)")
 
@@ -7563,14 +7570,14 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
     # A dot file or folder isn't the book's to build from (a version
     # control folder, an operating system's own files), and neither is a
     # latexmkrc, in any folder, which latexmk runs as Perl, unless
-    # --latexmkrc says the book's own is wanted; latexmk is given -norc
+    # --trust-latexmkrc says the book's own is wanted; latexmk is given -norc
     # besides, so it reads none of the rc files it would look for. A link
     # among the sources leads inside them, or the run has stopped
     # (projectpaths.outside_links), so the copy's links find their copies.
     rc = latexmkrc_files(P(base).sources())
     if rc and not LATEXMKRC:
         say(f"NOTE: src/{PART}/{rc[0]} isn't read: latexmk would run it as a program. "
-            "--latexmkrc builds the book with it, for a book of your own.")
+            "--trust-latexmkrc builds the book with it, for a book of your own.")
 
     def leave_out(directory, names):
         return [n for n in names
@@ -7640,7 +7647,7 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         # turn off): LaTeX's list of the files it opened, checked after.
         # -norc, so latexmk reads no rc file of its own finding (the book's,
         # the user's, or the system's), only those -r names. With
-        # --latexmkrc, the book's own beside the master, the one latexmk
+        # --trust-latexmkrc, the book's own beside the master, the one latexmk
         # would have found there, is read first, where latexmk would have
         # read it, so the options after it win over it as they did. The
         # master given as ./name, so a name beginning with - isn't taken
@@ -10140,7 +10147,7 @@ def main():
     parser.add_argument("--store", metavar="FOLDER",
                         help="with --fetch, where fetched files are kept by hash "
                              "(~/.cache/textbookimprover/fetched)")
-    parser.add_argument("--insecure-urls", action="store_true",
+    parser.add_argument("--insecure-urls", action="store_true", default=None,
                         help="with --fetch, take http: addresses and certificates that aren't "
                              "valid; each file is still checked by its hash")
     parser.add_argument("--linked-documents", action="store_true", help=argparse.SUPPRESS)
@@ -10158,28 +10165,32 @@ def main():
                         help="read, gate, pre-pass, filter, and write the "
                              "reports, then stop: no output directory is "
                              "written and nothing is packaged")
-    parser.add_argument("--latexmkrc", action="store_true",
+    presets.add_options(parser)
+    parser.add_argument("--trust-latexmkrc", action="store_true", default=None,
                         help="build a LaTeX book's own PDF with the book's .latexmkrc or "
                              "latexmkrc, which latexmk runs as Perl: for a book of your own, "
-                             "never one from elsewhere")
-    latextrust.add_option(parser)
-    parser.add_argument("--no-active-content", action="store_true",
-                        help="stop where the book holds what can run in a reader's "
-                             "browser or a document's reader: a script, an event handler, a "
-                             "frame's own page, a script's address, a frame given the camera "
-                             "or more, a page's whole address sent to another site, a link's "
-                             "ping, raw Office markup that fetches or runs, any file the "
-                             "active-content report lists, or an SVG or a PDF in a target "
-                             "once it's built, the run's own PDFs among them. For a book from "
-                             "elsewhere")
-    parser.add_argument("--strip-active-content", action="store_true",
-                        help="take what can run out of the pages, the header and footer, "
-                             "and the template the run writes, and out of each target's "
-                             "SVGs and PDFs, inside its EPUB, Word, and PowerPoint files "
-                             "too, a WARNING saying what was done "
-                             "with each kind, and stop for a file it copies as it is that "
-                             "holds what it can't take out (an Office file, a deck, one in "
-                             "the pass-through folder). For a book from elsewhere")
+                             "never one from elsewhere; with --trust-latex yes")
+    parser.add_argument("--latexmkrc", action="store_true",
+                        help="--trust-latexmkrc's old name, kept until after 1.0")
+    latextrust.add_option(parser, help=latextrust.HELP.replace(
+        "(the default)", "(the default, but onlysafe for a project archive given first)"))
+    parser.add_argument("--active-content", choices=ACTIVE_CHOICES, default=None,
+                        metavar="HOW",
+                        help="what the run does where the book holds what can run in a "
+                             "reader's browser or a document's reader: a script, an event "
+                             "handler, a frame's own page, a script's address, a frame given "
+                             "the camera or more, a page's whole address sent to another "
+                             "site, a link's ping, raw Office markup that fetches or runs, "
+                             "any file the active-content report lists, or an SVG or a PDF "
+                             "in a target once it's built, the run's own PDFs among them. "
+                             "refuse stops the run; strip takes it out of the pages, the "
+                             "header and footer, the template the run writes, and each "
+                             "target's SVGs and PDFs, inside its EPUB, Word, and PowerPoint "
+                             "files too, a WARNING saying what was done with each kind, and "
+                             "stops for a file it copies as it is that holds what it can't "
+                             "take out (an Office file, a deck, one in the pass-through "
+                             "folder); allow (the default) keeps it, the report naming it. "
+                             "refuse or strip for a book from elsewhere")
     parser.add_argument("--allow-read", action="append", default=[], metavar="FOLDER",
                         help="let a LaTeX book's LaTeX, and the LaTeX a page supplies, read "
                              "LaTeX's own files (a package, a class, a bibliography, an "
@@ -10191,13 +10202,13 @@ def main():
                              "drive's, one behind a dot name), with your eyes open: never "
                              "the whole file system, your home folder or one holding it, nor /root; "
                              "may be given again")
-    parser.add_argument("--allow-remote-pictures", action="store_true",
+    parser.add_argument("--allow-remote-pictures", action="store_true", default=None,
                         help="leave a picture or a medium a page names by URL for a Word, "
                              "PDF, or PowerPoint target to fetch as it builds, and the "
                              "pages' readers as they read, where it otherwise stops the run; "
                              "util/import-files.py --fetch saves each into the project "
                              "instead")
-    parser.add_argument("--no-sandbox", action="store_true",
+    parser.add_argument("--no-sandbox", action="store_true", default=None,
                         help="convert without the sandbox (bubblewrap, or Landlock) that "
                              "keeps a run to the project, its programs, and output/, with no "
                              "network; for a book you trust, on a machine where neither "
@@ -10308,17 +10319,37 @@ def main():
     # And one answer for the copy's commit, which the colophon and the
     # build record both name, found here, outside the sandbox.
     tiversion.one_commit()
-    global LATEXMKRC, ALLOW_ARGS, ALLOW_REMOTE, ACTIVE, TRUST
-    LATEXMKRC = args.latexmkrc
+    global LATEXMKRC, ALLOW_ARGS, ALLOW_REMOTE, ACTIVE, TRUST, TRUST_SAID
+    # A run in the sandbox, or a part's, is this one started again: what
+    # it said before isn't said twice.
+    again = bool(os.environ.get(sandbox.INSIDE))
+    if args.latexmkrc:
+        if not (again or args.locked):
+            say("WARNING: --latexmkrc is --trust-latexmkrc's old name, kept until after 1.0; "
+                "give --trust-latexmkrc.")
+        args.trust_latexmkrc = True
+    # The presets and the options they set (lib/presets.py): a project
+    # archive is built at --trust-latex onlysafe unless told otherwise,
+    # and a looser level given is said, as against a preset.
+    settled = presets.settle(
+        args, {"trust_latex": "onlysafe" if archive is not None else "yes"},
+        against={"trust_latex": "onlysafe"} if archive is not None else None,
+        against_source="a project archive's default")
+    if args.trust_latex != "yes" and args.trust_latexmkrc:
+        if "trust_latexmkrc" in settled.explicit:
+            die(f"--trust-latexmkrc runs a LaTeX book's own latexmk settings, and "
+                f"{settled.named(args, 'trust_latex')} builds no LaTeX book; give one or the "
+                "other. Nothing was converted.")
+        args.trust_latexmkrc = False
+    for line in [] if again or args.locked else settled.lines():
+        say(line)
+    LATEXMKRC = args.trust_latexmkrc
     TRUST = args.trust_latex
-    if TRUST != "yes" and LATEXMKRC:
-        die(f"--latexmkrc runs a LaTeX book's own latexmk settings, and --trust-latex {TRUST} "
-            "builds no LaTeX book; give one or the other. Nothing was converted.")
-    if args.no_active_content and args.strip_active_content:
-        die("--no-active-content stops a run that --strip-active-content would take the "
-            "same out of; give one. Nothing was converted.")
-    ACTIVE = "refuse" if args.no_active_content else "strip" if args.strip_active_content \
-        else None
+    TRUST_SAID = settled.named(args, "trust_latex")
+    ACTIVE = None if args.active_content == "allow" else args.active_content
+    for how in ("refuse", "strip"):
+        ACTIVE_OPTION[how] = settled.named(args, "active_content") if ACTIVE == how \
+            else f"--active-content {how}"
     # The list of files LaTeX attaches that the checks keep, read once
     # here, where a list that doesn't read stops the run before anything
     # is built, not in the middle of a check (lib/knownattachments.py).
@@ -10360,9 +10391,6 @@ def main():
     ALLOW_ARGS = [a for folder in allowed
                   for a in ("--allow-read-anyway" if folder in texreads.OVERRIDDEN
                             else "--allow-read", folder)]
-    # A run in the sandbox is this one started again (enter_sandbox): what
-    # it said before it got there isn't said twice.
-    again = bool(os.environ.get(sandbox.INSIDE))
     for folder, why in [] if again else texreads.OVERRIDDEN.items():
         say(f"WARNING: --allow-read-anyway {folder}: --allow-read would refuse it, since "
             f"{why}. LaTeX may read its own files there for this run, as you asked.")
@@ -10396,7 +10424,8 @@ def main():
         die(f"{projectpaths.shown(stray[0])} looks like a project archive: give it first, "
             f"before every option (convert.py {projectpaths.shown(stray[0])} --quick). "
             "Nothing was converted.")
-    if archive is None and (args.fetch or args.store or args.insecure_urls or args.into):
+    if archive is None and (args.fetch or args.store or args.into
+                            or "insecure_urls" in settled.explicit):
         die("--into, --fetch, --store, and --insecure-urls are for a project archive given "
             "first, before every option (fetch-project.py fetches for a project's folder). "
             "Nothing was converted.")
@@ -10405,11 +10434,15 @@ def main():
             die(f"-d names a project's folder, and {projectpaths.shown(archive)} is an archive "
                 "to build in a folder of its own (--into); give one or the other. Nothing "
                 "was converted.")
-        if (args.store or args.insecure_urls) and not args.fetch:
+        if (args.store or "insecure_urls" in settled.explicit) and not args.fetch:
             die("--store and --insecure-urls are --fetch's. Nothing was converted.")
         args.dir = from_archive(archive, args)
-        # The runs this one starts, and its record, see the folder as -d.
-        sys.argv[1:] = ["-d", args.dir] + without_archive_options(sys.argv[1:])
+        # The runs this one starts, and its record, see the folder as -d,
+        # and the level an archive is built at, which they'd otherwise take
+        # for a project folder's.
+        sys.argv[1:] = ["-d", args.dir] + without_archive_options(sys.argv[1:]) + (
+            [latextrust.OPTION, args.trust_latex]
+            if "trust_latex" not in settled.explicit and not settled.preset else [])
     if args.dir is not None:
         try:
             os.chdir(args.dir)
@@ -10878,7 +10911,7 @@ def main():
         if master and TRUST != "yes":
             # Its drawings are LaTeX's to render, for every target, and its
             # preamble and macros are LaTeX of its own.
-            die(f"The part is a LaTeX book ({master}), and --trust-latex {TRUST} builds "
+            die(f"The part is a LaTeX book ({master}), and {TRUST_SAID} builds "
                 "none: LaTeX renders its drawings for every target, from its own preamble "
                 "and macros. --trust-latex yes runs its LaTeX, for a book you trust. Nothing "
                 "was converted.")

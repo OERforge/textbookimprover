@@ -861,7 +861,7 @@ def case_replicate(work):
     the same; an outline's order kept; a record whose outputs or options
     aren't this build's, with the options that loosen what a run may do
     left out and named, and the record's text kept off the terminal as it
-    is; an archive with no record, refused; and with --no-active-content,
+    is; an archive with no record, refused; and with --active-content refuse,
     a build made again only where nothing in it can run in a reader's
     browser."""
     import sandbox
@@ -927,10 +927,10 @@ def case_replicate(work):
     run("pack-project.py", "-d", unbuilt, env=epoch_env())
     no_record = replicated(archive_of(unbuilt))
     both = replicated(archive, "--check")
-    # --no-active-content: the plain build made again with it, and a build
+    # --active-content refuse: the plain build made again with it, and a build
     # whose page holds a script (one that only logs a word), packed without
     # it, refused with it.
-    refusing = replicated(archive, "--no-active-content", "-o", "refusing")
+    refusing = replicated(archive, "--active-content", "refuse", "-o", "refusing")
     scripted = book(os.path.join(work, "scripted"))
     write(os.path.join(scripted, "src", "book", "02-markets.md"),
           "# Markets\n\nSupply.\n\n```{=html}\n<script>console.log('success')</script>\n```\n")
@@ -939,9 +939,9 @@ def case_replicate(work):
     scripted_archive = archive_of(scripted)
     scripted_open = replicated(scripted_archive, "-o", "scripted-open") \
         if scripted_archive else None
-    scripted_refused = replicated(scripted_archive, "--no-active-content", "-o",
+    scripted_refused = replicated(scripted_archive, "--active-content", "refuse", "-o",
                                   "scripted-refused") if scripted_archive else None
-    alone = run("unpack-project.py", "--no-active-content", archive, cwd=work)
+    alone = run("unpack-project.py", "--active-content", "refuse", archive, cwd=work)
     said = differs.stdout + differs.stderr
     return [
         ("a build is made again from its archive, at the record's moment, in the sandbox, "
@@ -994,9 +994,9 @@ def case_replicate(work):
          or fail(no_record.stderr)),
         ("--check and --replicate together are refused",
          lambda: both.returncode == 2 and "give one" in both.stderr or fail(both.stderr)),
-        ("--no-active-content builds again with that option, and each output of a book with "
+        ("--active-content refuse builds again with that option, and each output of a book with "
          "nothing that can run comes out the same",
-         lambda: refusing.returncode == 0 and "--no-active-content" in refusing.stdout.split(
+         lambda: refusing.returncode == 0 and "--active-content refuse" in refusing.stdout.split(
              "Replicating")[1].splitlines()[0] and "Replicated: each of the" in refusing.stdout
          or fail(refusing.stdout[-1500:] + refusing.stderr[-800:])),
         ("a build whose page holds a script is made again without it, and refused with it, "
@@ -1009,7 +1009,7 @@ def case_replicate(work):
          or fail(repr(scripted_open and (scripted_open.returncode,
                                          scripted_refused.stdout[-800:],
                                          scripted_refused.stderr[-1200:])))),
-        ("--no-active-content without --replicate is refused",
+        ("--active-content refuse without --replicate is refused",
          lambda: alone.returncode == 2 and "give it with --replicate" in alone.stderr
          or fail(alone.stderr)),
     ]
@@ -3009,6 +3009,158 @@ def case_merge_trust(work):
     ]
 
 
+def case_merge_presets(work):
+    """compare-projects.py --merge's --active-content, as the import has
+    it: what THEIRS brings that can run, a page's script and an SVG's,
+    refused and named, OURS' own left to the person, or named at allow,
+    the default; --paranoid's --trust-latex no and --active-content
+    refuse, and an option given looser than it named; tagpdf's style
+    file's name at a part's top refused, and an import that would name a
+    page so; without Pandoc, the merge's own words, and --dont-blame-ti
+    merging with a note; unpack-project.py's report saying its pages
+    weren't read, or reading them with --no-sandbox; and convert.py given
+    an archive building it at onlysafe, a looser level given named."""
+    env = epoch_env()
+    folder = book(os.path.join(work, "econ"))
+
+    def page(root, name="02-markets.md"):
+        return os.path.join(root, "src", "book", name)
+    write(os.path.join(folder, "conversion.yaml"), "targets:\n  html: {format: html}\n")
+    base = os.path.join(work, "econ-1.2.tiproj")
+    packed = [run("pack-project.py", "-d", folder, "-o", base, env=env)]
+    # THEIRS: a page changed, a page with a script, an SVG with one, and a
+    # page the layout list takes and onlymath doesn't.
+    theirs_folder = os.path.join(work, "theirs")
+    shutil.copytree(folder, theirs_folder)
+    _version(theirs_folder, "1.3")
+    write(page(theirs_folder), "# Markets\n\nSupply, theirs.\n")
+    write(page(theirs_folder, "03-quiz.html"),
+          "<html><body><h1>Quiz</h1><script>alert(1)</script></body></html>\n")
+    write(page(theirs_folder, "pic.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\">"
+          "<script>alert(1)</script></svg>\n")
+    write(page(theirs_folder, "04-plain.md"), "# Plain\n\n```{=latex}\n\\newpage\n```\n")
+    theirs = os.path.join(work, "econ-1.3.tiproj")
+    packed.append(run("pack-project.py", "-d", theirs_folder, "-o", theirs, env=env))
+    # OURS: a page of its own with a handler, the person's.
+    ours = os.path.join(work, "ours")
+    packed.append(run("unpack-project.py", base, "-o", ours))
+    write(page(ours, "05-mine.html"),
+          "<html><body><h1>Mine</h1><p onclick=\"x()\">Mine.</p></body></html>\n")
+
+    def merge(name, *options, **more):
+        return run("compare-projects.py", "--merge", ours, theirs, "--base", base, "-o",
+                   os.path.join(work, name), *options, **more)
+    refused = merge("refused", "--active-content", "refuse")
+    allowed = merge("allowed")
+    paranoid = merge("paranoid", "--paranoid")
+    loosened = merge("loosened", "--paranoid", "--trust-latex", "yes", "--active-content",
+                     "allow")
+    # Without Pandoc on the path: the merge's own words, and the report's.
+    tools = os.path.join(work, "tools")
+    os.makedirs(tools)
+    for program in ("bwrap", "true"):
+        if shutil.which(program):
+            os.symlink(shutil.which(program), os.path.join(tools, program))
+    bare = dict(os.environ, PATH=tools)
+    no_pandoc = merge("no-pandoc", env=bare)
+    blameless = merge("blameless", "--dont-blame-ti", env=bare)
+    unread = run("unpack-project.py", theirs, "-o", os.path.join(work, "unread"), env=bare)
+    opened = run("unpack-project.py", "--no-sandbox", theirs, "-o", os.path.join(work, "open"))
+    wrong = run("compare-projects.py", ours, theirs, "--active-content", "refuse")
+    replicating = run("unpack-project.py", "--replicate", "--no-sandbox", theirs)
+    # tagpdf's style file at a part's top, and an import that would make one.
+    named_folder = os.path.join(work, "named")
+    shutil.copytree(folder, named_folder)
+    _version(named_folder, "1.3")
+    write(page(named_folder, "latex-list-css.html"), "<html><body><h1>Css</h1></body></html>\n")
+    write(page(named_folder, "list-css.html"), "<html><body><h1>Css</h1></body></html>\n")
+    named = os.path.join(work, "econ-1.3n.tiproj")
+    packed.append(run("pack-project.py", "-d", named_folder, "-o", named, env=env))
+    tagpdf = run("compare-projects.py", "--merge", ours, named, "--base", base, "-o",
+                 os.path.join(work, "tagpdf"), "--active-content", "allow")
+    imported = run("import-pages.py", named, "-d", ours, "--prefix", "latex", "--pages",
+                   "list-css")
+    # convert.py given an archive: onlysafe unless told, a looser level
+    # given named.
+    def convert(*arguments):
+        return subprocess.run([sys.executable, os.path.join(BIN, "convert.py"), base]
+                              + list(arguments) + ["--no-sandbox", "--quick"],
+                              capture_output=True, text=True, cwd=work, env=env)
+    built = convert("--into", os.path.join(work, "built"))
+    trusted = convert("--into", os.path.join(work, "trusted"), "--trust-latex", "yes")
+
+    def command(name):
+        import yaml
+        path = os.path.join(work, name, "output", "ti-build.yaml")
+        return (yaml.safe_load(read(path)) or {}).get("run", {}).get("command", []) \
+            if os.path.isfile(path) else []
+    return [
+        ("the sides packed and extracted", lambda: all(p.returncode == 0 for p in packed)
+         or fail("\n".join(p.stderr for p in packed if p.returncode))),
+        ("--active-content refuse: THEIRS' script page and SVG refused, each named, OURS' own "
+         "handler not, nothing written",
+         lambda: refused.returncode == 2
+         and "--active-content refuse refuses what THEIRS brings that can run" in refused.stderr
+         and "src/book/03-quiz.html: scripts (1)" in refused.stderr
+         and "src/book/pic.svg: scripts (1)" in refused.stderr
+         and "05-mine" not in refused.stderr and "Nothing was written" in refused.stderr
+         and not os.path.exists(os.path.join(work, "refused")) or fail(refused.stderr)),
+        ("at allow, the default, merged, what can run named in a note, OURS' own not",
+         lambda: allowed.returncode == 0 and "THEIRS brings what can run" in allowed.stdout
+         and "src/book/03-quiz.html: scripts (1)" in allowed.stdout
+         and "05-mine" not in allowed.stdout
+         or fail(allowed.stdout + allowed.stderr)),
+        ("--paranoid: both refused, each naming the preset that set it, the page onlymath "
+         "refuses among them",
+         lambda: paranoid.returncode == 2
+         and "--paranoid's --trust-latex no refuses what THEIRS brings" in paranoid.stderr
+         and "src/book/04-plain.md: raw LaTeX" in paranoid.stderr
+         and "--paranoid's --active-content refuse refuses" in paranoid.stderr
+         or fail(paranoid.stderr)),
+        ("an option given looser than --paranoid wins, each named once",
+         lambda: loosened.returncode == 0
+         and loosened.stderr.count("WARNING: --trust-latex yes loosens --paranoid") == 1
+         and loosened.stderr.count("WARNING: --active-content allow loosens --paranoid") == 1
+         or fail(loosened.stdout + loosened.stderr)),
+        ("without Pandoc, the merge stops in its own words before reading a page",
+         lambda: no_pandoc.returncode == 2 and "Pandoc isn't on the path" in no_pandoc.stderr
+         and "--dont-blame-ti" in no_pandoc.stderr and "Nothing was written" in no_pandoc.stderr
+         and "imported" not in no_pandoc.stderr
+         and not os.path.exists(os.path.join(work, "no-pandoc")) or fail(no_pandoc.stderr)),
+        ("and --dont-blame-ti merges, saying what it gives up and that nothing was read",
+         lambda: blameless.returncode == 0 and "WARNING: --dont-blame-ti:" in blameless.stderr
+         and "wasn't read for what can run" in blameless.stdout
+         or fail(blameless.stdout + blameless.stderr)),
+        ("unpack-project.py's report says the pages weren't read, and why; with --no-sandbox "
+         "it reads them",
+         lambda: unread.returncode == 0
+         and "a build would refuse none of its LaTeX that was read." in unread.stdout
+         and "Its 4 page(s) weren't read, so this says nothing of their LaTeX: Pandoc isn't "
+         "on the path." in unread.stdout and "can't be read" not in unread.stdout
+         and opened.returncode == 0
+         and "a build would refuse none of its LaTeX." in opened.stdout
+         or fail(unread.stdout + unread.stderr + opened.stdout + opened.stderr)),
+        ("--active-content without --merge, and --no-sandbox with --replicate and no --fetch, "
+         "refused",
+         lambda: wrong.returncode == 2 and "are for --merge" in wrong.stderr
+         and replicating.returncode == 2 and "--replicate makes no report" in replicating.stderr
+         or fail(wrong.stderr + replicating.stderr)),
+        ("a page named as tagpdf's style file at a part's top refused at the merge; an import "
+         "naming one so, refused",
+         lambda: tagpdf.returncode == 2
+         and "src/book/latex-list-css.html: a file: it's named as tagpdf names" in tagpdf.stderr
+         and imported.returncode == 1 and "latex-list-css.html" in imported.stderr
+         and "tagpdf" in imported.stderr or fail(tagpdf.stderr + imported.stderr)),
+        ("convert.py given an archive builds it at onlysafe, its record saying so; "
+         "--trust-latex yes given is named as looser",
+         lambda: built.returncode == 0 and command("built")[-2:] == ["--trust-latex", "onlysafe"]
+         and trusted.returncode == 0 and (trusted.stdout + trusted.stderr).count(
+             "WARNING: --trust-latex yes loosens a project archive's default") == 1
+         and "--trust-latex" in command("trusted")
+         or fail(built.stderr[-600:] + trusted.stderr[-600:] + repr(command("built")))),
+    ]
+
+
 def case_import(work):
     """import-pages.py: chosen pages of another book, from its archive,
     taken into a project's part with a prefix, their references
@@ -3169,7 +3321,7 @@ def case_import(work):
             ("naming", ["--pages", "naming"]), ("latex", ["--pages", "eqs"]),
             ("importing", ["--pages", "importing"]),
             ("unknown", ["--pages", "ch1", "nope", "ch9*"]),
-            ("scripted", ["--pages", "scripted", "--no-active-content"])):
+            ("scripted", ["--pages", "scripted", "--active-content", "refuse"])):
         target = mine("refused-" + name)
         refusals[name] = (imp(archive, "-d", target, "--prefix", "econ", *arguments),
                           files(target) == before)
@@ -3251,7 +3403,7 @@ def case_import(work):
             ("figures", ["--pages", "figures"]),
             ("figureoff", ["--pages", "figureoff"]),
             ("figurecode", ["--pages", "figurecode"]),
-            ("active-refused", ["--pages", "activepage", "--no-active-content"]),
+            ("active-refused", ["--pages", "activepage", "--active-content", "refuse"]),
             ("active", ["--pages", "activepage"])):
         target = mine("vetting-" + name)
         done_now = imp(archive, "-d", target, "--prefix", "econ", *arguments)
@@ -3318,7 +3470,7 @@ def case_import(work):
          and "couldn't be written as a Markdown one" in vetting["figurecode"][0].stderr
          or fail({n: v[0].stderr[-300:] for n, v in vetting.items()})),
         ("the files copied with the pages checked: an SVG's and an HTML file's scripts "
-         "refused with --no-active-content, nothing written, and otherwise named and reported",
+         "refused with --active-content refuse, nothing written, and otherwise named and reported",
          lambda: vetting["active-refused"][0].returncode == 1 and vetting["active-refused"][2]
          and "media/s.svg" in vetting["active-refused"][0].stderr
          and "extra/info.html" in vetting["active-refused"][0].stderr
@@ -3445,12 +3597,12 @@ def case_import(work):
          and "nope" in refusals["unknown"][0].stderr and "ch9*" in refusals["unknown"][0].stderr
          or fail(refusals["unknown"][0].stderr)),
         ("a page holding a script: imported, named, and in the report; refused with "
-         "--no-active-content",
+         "--active-content refuse",
          lambda: scripted.returncode == 0 and "WARNING: scripted.html holds" in scripted.stdout
          and "active content" in read(os.path.join(scripted_folder, "output", "reports",
                                                    "book", "import-pages.csv"))
          and refusals["scripted"][0].returncode == 1 and refusals["scripted"][1]
-         and "--no-active-content" in refusals["scripted"][0].stderr
+         and "--active-content refuse" in refusals["scripted"][0].stderr
          or fail(scripted.stdout + scripted.stderr + refusals["scripted"][0].stderr)),
         ("a prefix that isn't one: refused, exit 2",
          lambda: bad_prefix.returncode == 2 and "isn't a prefix" in bad_prefix.stderr
@@ -3577,6 +3729,7 @@ CASES = [
     ("merge", case_merge),
     ("import", case_import),
     ("merge trust", case_merge_trust),
+    ("merge presets", case_merge_presets),
     ("thin", case_thin),
     ("fetch", case_fetch_project),
     ("convert.py given an archive", case_convert_archive),

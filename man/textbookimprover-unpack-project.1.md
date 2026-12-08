@@ -57,21 +57,29 @@ A thin project archive lists some of its files by address in place of holding th
 
   With --fetch: where fetched files are kept by hash (\~/.cache/textbookimprover/fetched).
 
+- **--paranoid**
+
+  Trust the book as little as this program can: --trust-latex no, --active-content refuse, the sandbox on, no .latexmkrc, no picture by URL, and https: alone, for each of those it has; an option given wins, one looser said. It grows as protections are added, so a book it took may be refused after an upgrade.
+
+- **--dont-blame-ti**
+
+  Trust the book wholly: --trust-latex yes, --trust-latexmkrc, --active-content allow, --no-sandbox, --allow-remote-pictures, and --insecure-urls, for each of those it has, said at the start; an option given wins. For a book you trust, on a machine you don't mind.
+
 - **--insecure-urls**
 
   With --fetch: take http: addresses and certificates that aren't valid; each file is still checked by its hash.
 
 - **--no-sandbox**
 
-  With --fetch: fetch where neither bubblewrap nor Landlock can keep the download from the rest of the computer.
+  Fetch (with --fetch), and read the pages for the report, where neither bubblewrap nor Landlock can keep the download and Pandoc from the rest of the computer.
 
 - **--toc** _OUTLINE_
 
   With --replicate: the outline the recorded build read (a PDF or an EPUB), used in place of the stub the archive holds; its SHA-256 must be the record's.
 
-- **--no-active-content**
+- **--active-content** _HOW_
 
-  With --replicate: build it with --no-active-content, refusing one whose pages, files, or template hold what can run in a reader's browser, since an archive may be someone else's.
+  With --replicate: refuse builds it with --active-content refuse, refusing one whose pages, files, or template hold what can run in a reader's browser, since an archive may be someone else's; allow (the default) as its record has it.
 
 - **--max-memory** _SIZE_
 

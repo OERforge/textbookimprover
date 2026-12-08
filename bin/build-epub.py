@@ -1500,6 +1500,9 @@ def main():
     import sandbox
     sandbox.add_options(parser)
     args = parser.parse_args()
+    # The presets, and the options they set (lib/presets.py).
+    import presets
+    settled = presets.settle(args)
     why = projectpaths.not_a_project(args.dir)
     if why:
         sys.exit(f"{why} Nothing was built.")
@@ -1509,6 +1512,8 @@ def main():
     except sandbox.Unavailable as exc:
         sys.exit(f"{exc}. Nothing was built.")
     if not args.beside and not again:
+        for line in settled.lines():
+            print(line, file=sys.stderr)
         # Run by hand: the checks a run makes before it starts this, the
         # lock it holds, and its temporary folder.
         for note in projectpaths.by_hand(args.dir):

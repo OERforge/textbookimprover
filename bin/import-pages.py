@@ -30,7 +30,11 @@ their license. What was done is in output/reports/<part>/import-pages.csv.
 
 --list says what would be done and writes nothing. --fetch completes a
 thin archive first, as unpack-project.py --fetch does (--store,
---insecure-urls, and --no-sandbox as it takes them).
+--insecure-urls, and --no-sandbox as it takes them). --paranoid takes
+the strictest of the options here (--trust-latex no, which is onlymath
+for an import, --active-content refuse, the sandbox on, and https:
+alone), and --dont-blame-ti the loosest, as convert.py's do
+(lib/presets.py).
 
 Pandoc reads the other book's pages as a run's programs run: in a
 sandbox that shows it a copy of the page alone (bubblewrap, or else
@@ -40,21 +44,22 @@ under the limits convert.py gives them (--max-memory, --max-time,
 too. The files copied with the pages are checked for active content in
 the same kind of sandbox. A Word page's zip is held to a bag's limits
 before Pandoc reads it, and the import to 4 GB in all.
---no-active-content refuses a page, or a file copied with the pages (an
-SVG, a PDF, a file served as a page, as a build checks a target's files),
-holding what can run in a reader's browser, which is otherwise imported
-and named. A picture written as raw LaTeX in a form a run reads as a
-picture (lib/rawfigure.py) is written into the page as a Markdown one,
-and its file copied, each reported. A page's other raw LaTeX, which a
-PDF's build runs and which could read your own files there, and its
-formulas are held to --trust-latex LEVEL (lib/latextrust.py, the check a
-merge and a build make too): onlysafe, the default, takes formulas held
-to what math uses and raw LaTeX made of the layout list's commands in
-their forms (lib/latex-layout-commands.txt), each block kept reported;
-onlymath (or no) the formulas alone; yes any raw LaTeX, refusing only
-what reads a file or builds a command by a name the import knows, which
-can't be all the way. A page holding what the level refuses isn't
-imported, each named.
+--active-content refuse refuses a page, or a file copied with the pages
+(an SVG, a PDF, a file served as a page, as a build checks a target's
+files), holding what can run in a reader's browser, which allow, the
+default, imports and names. A picture written as raw LaTeX in a form a
+run reads as a picture (lib/rawfigure.py) is written into the page as a
+Markdown one, and its file copied, each reported. A page's other raw
+LaTeX, which a PDF's build runs and which could read your own files
+there, and its formulas are held to --trust-latex LEVEL
+(lib/latextrust.py, the check a merge and a build make too): onlysafe,
+the default, takes formulas held to what math uses and raw LaTeX made of
+the layout list's commands in their forms
+(lib/latex-layout-commands.txt), each block kept reported; onlymath (or
+no) the formulas alone; yes any raw LaTeX, refusing only what reads a
+file or builds a command by a name the import knows, which can't be all
+the way. A page holding what the level refuses isn't imported, each
+named.
 
 A book under a NoDerivatives license, or pages its licenses: entries put
 under one, come in only where it's the holder's own work: where its
@@ -99,6 +104,7 @@ import importpages  # noqa: E402
 import latextrust  # noqa: E402
 import limits  # noqa: E402
 import lineage  # noqa: E402
+import presets  # noqa: E402
 import projectpaths  # noqa: E402
 
 shown = projectpaths.shown
@@ -165,10 +171,11 @@ def main():
                         help="complete a thin archive first, fetching what it lists by URL")
     parser.add_argument("--store", metavar="FOLDER",
                         help="where fetched files are kept by hash (with --fetch)")
-    parser.add_argument("--insecure-urls", action="store_true",
+    presets.add_options(parser)
+    parser.add_argument("--insecure-urls", action="store_true", default=None,
                         help="take http: addresses and certificates that aren't valid (with "
                              "--fetch); each file is still checked")
-    parser.add_argument("--no-sandbox", action="store_true",
+    parser.add_argument("--no-sandbox", action="store_true", default=None,
                         help="read the other book's pages, and fetch, where neither "
                              "bubblewrap nor Landlock can keep Pandoc and the download apart")
     parser.add_argument("--max-memory", metavar="SIZE",
@@ -184,11 +191,13 @@ def main():
     parser.add_argument("--max-processes", metavar="N",
                         help="how many more processes and threads than you have now its "
                              "programs may start (0 for no limit); by default 2048")
-    parser.add_argument("--no-active-content", action="store_true",
+    parser.add_argument("--active-content", choices=("refuse", "allow"), default=None,
+                        metavar="HOW",
                         help="refuse a page, or a file copied with the pages, holding what "
-                             "can run in a reader's browser")
+                             "can run in a reader's browser; or allow it (the default), each "
+                             "named. A build strips it (convert.py --active-content strip)")
     latextrust.add_option(
-        parser, default="onlysafe",
+        parser,
         help="how far a page's LaTeX is taken: onlysafe (the default), formulas held to what "
              "math uses and raw LaTeX the layout list takes (lib/latex-layout-commands.txt); "
              "onlymath, or no, the formulas alone; yes, any raw LaTeX, but what reads a file "
@@ -206,10 +215,13 @@ def main():
     parser.add_argument("--permission-file", metavar="FILE",
                         help="as --permission, read from FILE")
     args = parser.parse_args()
-    if (args.store or args.insecure_urls) and not args.fetch:
+    settled = presets.settle(args, {"trust_latex": "onlysafe"})
+    if (args.store or "insecure_urls" in settled.explicit) and not args.fetch:
         print("--store and --insecure-urls are --fetch's. Nothing was imported.",
               file=sys.stderr)
         return 2
+    for line in settled.lines():
+        print(line, file=sys.stderr)
     # The limits first, so that every program the import starts has them,
     # Pandoc's reading of the other book's pages among them, and the import
     # itself its memory's (lib/limits.py).
@@ -325,7 +337,8 @@ def main():
             return 1
         try:
             made = importpages.plan(source, top, args.from_part, args.part, chosen,
-                                    args.prefix, no_active=args.no_active_content,
+                                    args.prefix, no_active=settled.named(args, "active_content")
+                                    if args.active_content == "refuse" else False,
                                     relicense=relicense, permission=statement,
                                     trust=args.trust_latex)
         except importpages.Stop as error:
@@ -343,8 +356,8 @@ def main():
     for rel, rows in made.active.items():
         print(f"WARNING: {shown(rel)} holds what can run in a reader's browser: "
               + ", ".join(f"{what} ({count})" for what, count, _ in rows)
-              + ". Build with --no-active-content or --strip-active-content to keep it from "
-              "readers, or import with --no-active-content to refuse it.")
+              + ". Build with --active-content refuse or strip to keep it from readers, or "
+              "import with --active-content refuse to refuse it.")
     pages_count = sum(1 for r in made.rows if r[1] == "page imported")
     files_count = len(made.copied)
     rewritten = sum(1 for r in made.rows if r[1] == "reference rewritten")

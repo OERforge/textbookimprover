@@ -98,7 +98,7 @@ OWN_SECTIONS = {
 }
 
 # The dot files a part's sources may count, when the run reads them: a
-# LaTeX book's .latexmkrc, with convert.py's --latexmkrc.
+# LaTeX book's .latexmkrc, with convert.py's --trust-latexmkrc.
 SOURCES_ALLOWED = (".latexmkrc",)
 
 # What isn't the author's in a part's folder: an editor's backup

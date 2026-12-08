@@ -28,7 +28,7 @@
 -- A Div or Span with class embed is an <iframe> html-source.lua read,
 -- its attributes the frame's and its content a link to what it framed.
 -- An HTML writer gets the <iframe> back, and the link after it too where
--- --strip-active-content held the frame's allow (class allow-held); every
+-- --active-content strip held the frame's allow (class allow-held); every
 -- other writer gets the link, since an EPUB reading system can't be relied
 -- on to load a remote frame and a printed page can't at all. The Markdown writer is the
 -- exception: it keeps the Div, attributes and all, so a Markdown source
@@ -425,7 +425,7 @@ local function embed(el, block)
     end
   end
   local markup = table.concat(parts) .. '></iframe>'
-  -- A frame whose allow --strip-active-content held (lib/activecontent.py's
+  -- A frame whose allow --active-content strip held (lib/activecontent.py's
   -- HELD_CLASS) keeps its link after it, as the EPUB has in its place: an
   -- activity that wanted the camera or the microphone works at its own
   -- address, where the browser asks in that site's name.

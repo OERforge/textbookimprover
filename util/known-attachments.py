@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 known-attachments.py -- add the files the installed LaTeX attaches to a
-PDF to the list of files --no-active-content and --strip-active-content
+PDF to the list of files --active-content refuse and --active-content strip
 keep, lib/known-attachments.yaml.
 
     python3 util/known-attachments.py            # add what isn't listed
@@ -10,8 +10,8 @@ keep, lib/known-attachments.yaml.
 Both options keep a file LaTeX attaches to a PDF's document (tagpdf's
 style files for HTML derived from the PDF) or lists for PDF/A-4f only
 where its bytes are listed. A new release of LaTeX that changes one of
-those files makes every LaTeX-built PDF stop --no-active-content, and
-lose the file under --strip-active-content, until it's listed. This
+those files makes every LaTeX-built PDF stop --active-content refuse, and
+lose the file under --active-content strip, until it's listed. This
 finds out what the installed LaTeX attaches by building a document of
 one line with it, in a folder of its own that's deleted after: tagged,
 declaring PDF/UA-2 and PDF/A-4f, with nothing of its own attached. Every
@@ -157,7 +157,7 @@ def main():
     projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Add the files the installed LaTeX attaches to a PDF to the list "
-                    "of files --no-active-content and --strip-active-content keep.")
+                    "of files --active-content refuse and --active-content strip keep.")
     parser.add_argument("--check", action="store_true",
                         help="say what would be added, and change nothing; exit 1 if "
                              "anything would be")

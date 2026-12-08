@@ -34,8 +34,8 @@ person can judge it before the book goes out.
   check can't read.
 
 A page's own markup, as Pandoc read it, is checked by the same rules
-(page_rows), for convert.py's --no-active-content and
---strip-active-content: raw HTML (every format Pandoc's HTML,
+(page_rows), for convert.py's --active-content refuse and
+--active-content strip: raw HTML (every format Pandoc's HTML,
 slide-show, and EPUB writers write as it is), raw Office markup
 (ooxml_fragment), every element's attributes (an event handler Pandoc
 writes back as it read it), and each link's and picture's address.
@@ -514,7 +514,7 @@ PLAYER_FEATURES = ("accelerometer", "autoplay", "clipboard-write", "encrypted-me
                    "fullscreen", "gyroscope", "picture-in-picture", "web-share")
 FRAME_GRANTS = ("allowpaymentrequest", "allowusermedia")
 GRANTED = "frames given more of the browser than a player needs (allow)"
-# The class --strip-active-content gives a page's frame (html-raw.lua's
+# The class --active-content strip gives a page's frame (html-raw.lua's
 # div of class embed) whose allow it held: target-blocks.lua writes the
 # frame's link beside it, so a reader can open what it shows at its own
 # address, where the browser asks for the camera in that site's name.
@@ -809,7 +809,7 @@ def _active_attribute(tag, name, value):
 
 
 def _held(name, value):
-    """What --strip-active-content keeps of an attribute _active_attribute
+    """What --active-content strip keeps of an attribute _active_attribute
     names: a frame's allow held to PLAYER_FEATURES, each for the frame's
     own address (no list of others); None, where it goes whole."""
     if _local(name) != "allow":
@@ -1257,7 +1257,7 @@ def _escape(value):
     return value.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
 
 
-# What --strip-active-content does with each kind it takes out, said to
+# What --active-content strip does with each kind it takes out, said to
 # the person as it's done and kept in the run's outcome report.
 DONE = {
     "event handlers": "taken off the element, which is kept: what it did on a click, a key, "
@@ -1316,7 +1316,7 @@ EMBEDDED_DONE = ("the element's tags taken out, what it held kept as text (its f
 
 
 def done(what):
-    """What --strip-active-content did with a kind of thing clean_html or
+    """What --active-content strip did with a kind of thing clean_html or
     strip_page names, in words for the person."""
     if what in DONE:
         return DONE[what]
@@ -1455,8 +1455,8 @@ def check_office(folder):
     folder (ooxml), no link followed: [(the file's path from folder,
     the member, what, count, example)]. A target's own Word or
     PowerPoint file can hold a field or an action a page's raw Office
-    markup put there, which --no-active-content stops for, and which
-    --strip-active-content, having taken such markup out of the pages,
+    markup put there, which --active-content refuse stops for, and which
+    --active-content strip, having taken such markup out of the pages,
     stops for where any is left."""
     import os
     rows = []
@@ -1526,12 +1526,12 @@ def strip_page(doc):
     return out, [(what, count, example) for _, what, count, example in found.rows()]
 
 
-# What --strip-active-content takes out of a file a target copies as it
+# What --active-content strip takes out of a file a target copies as it
 # is: an SVG's markup (clean_html), and a PDF's scripts and actions
 # (strip_pdf_bytes), in each target's own copy and the copies inside an
 # EPUB, a Word file, or a PowerPoint file it writes. What's left is
 # checked again, and what can't be taken out stops the run (strip_file's
-# left). --no-active-content checks the same (check_folder).
+# left). --active-content refuse checks the same (check_folder).
 STRIPPED_FILES = (".svg", ".pdf")
 STRIPPED_ZIPS = (".epub", ".docx", ".pptx")
 
@@ -1553,7 +1553,7 @@ def _file_kind(path):
 
 
 def strippable(path):
-    """Whether --strip-active-content takes what can run out of a file
+    """Whether --active-content strip takes what can run out of a file
     like this where a target copies it: a PDF, an SVG, and markup other
     than a page (markup_kind), compressed or not; not a web archive."""
     return _file_kind(path) in ("pdf", "markup", "gzip")
@@ -1794,7 +1794,7 @@ def check_folder(folder):
     as files and inside its EPUBs and Word and PowerPoint files
     (STRIPPED_ZIPS), as strip_folder would find it, a link to another PDF
     beside it not counted: [(the file's path from folder, the member or
-    "", what, count, example)]. For --no-active-content, the run's own
+    "", what, count, example)]. For --active-content refuse, the run's own
     PDFs among them, where a page's raw LaTeX, or its link to a run: or
     file: address, can put an action."""
     import os

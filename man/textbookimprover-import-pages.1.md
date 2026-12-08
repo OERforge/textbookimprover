@@ -69,6 +69,14 @@ The sidecars' rows for the imported pages are appended to the part's sidecars wh
 
   Where fetched files are kept by hash (with --fetch).
 
+- **--paranoid**
+
+  Trust the book as little as this program can: --trust-latex no, --active-content refuse, the sandbox on, no .latexmkrc, no picture by URL, and https: alone, for each of those it has; an option given wins, one looser said. It grows as protections are added, so a book it took may be refused after an upgrade.
+
+- **--dont-blame-ti**
+
+  Trust the book wholly: --trust-latex yes, --trust-latexmkrc, --active-content allow, --no-sandbox, --allow-remote-pictures, and --insecure-urls, for each of those it has, said at the start; an option given wins. For a book you trust, on a machine you don't mind.
+
 - **--insecure-urls**
 
   Take http: addresses and certificates that aren't valid (with --fetch); each file is still checked.
@@ -93,9 +101,9 @@ The sidecars' rows for the imported pages are appended to the part's sidecars wh
 
   How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 
-- **--no-active-content**
+- **--active-content** _HOW_
 
-  Refuse a page, or a file copied with the pages, holding what can run in a reader's browser.
+  Refuse a page, or a file copied with the pages, holding what can run in a reader's browser; or allow it (the default), each named. A build strips it (convert.py --active-content strip).
 
 - **--trust-latex** _LEVEL_
 

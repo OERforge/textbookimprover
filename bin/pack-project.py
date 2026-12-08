@@ -65,6 +65,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import archives  # noqa: E402
 import bags  # noqa: E402
 import limits  # noqa: E402
+import presets  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
 import tiversion  # noqa: E402
@@ -178,10 +179,11 @@ def main():
     parser.add_argument("--store", metavar="FOLDER", default=None,
                         help="with --thin: where fetched files are kept by hash "
                              "(~/.cache/textbookimprover/fetched)")
-    parser.add_argument("--insecure-urls", action="store_true",
+    presets.add_options(parser)
+    parser.add_argument("--insecure-urls", action="store_true", default=None,
                         help="with --thin: take http: addresses and certificates that aren't "
                              "valid when checking; each file is still checked by its hash")
-    parser.add_argument("--no-sandbox", action="store_true",
+    parser.add_argument("--no-sandbox", action="store_true", default=None,
                         help="with --thin: check where neither bubblewrap nor Landlock can keep "
                              "the download from the rest of the computer")
     parser.add_argument("--max-memory", metavar="SIZE",
@@ -198,6 +200,7 @@ def main():
                         help="how many more processes and threads than you have now its "
                              "programs may start (0 for no limit); by default 2048")
     args = parser.parse_args()
+    settled = presets.settle(args)
     # The limits first, before anything is read: the project may come from
     # anyone (lib/limits.py).
     try:
@@ -207,11 +210,13 @@ def main():
         print(f"{error}. Nothing was packed.", file=sys.stderr)
         return 2
     for given, name in ((args.thin_unchecked, "--thin-unchecked"), (args.store, "--store"),
-                        (args.insecure_urls, "--insecure-urls"),
-                        (args.no_sandbox, "--no-sandbox")):
+                        ("insecure_urls" in settled.explicit, "--insecure-urls"),
+                        ("no_sandbox" in settled.explicit, "--no-sandbox")):
         if given and not args.thin:
             print(f"{name} is for --thin; give it with --thin.", file=sys.stderr)
             return 2
+    for line in settled.lines() if args.thin else []:
+        print(line, file=sys.stderr)
     root = args.dir
     if not os.path.isdir(root):
         sys.exit(f"{root} isn't a folder. Nothing was packed.")

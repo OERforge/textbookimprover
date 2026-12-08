@@ -84,6 +84,7 @@ LIB = os.path.join(os.path.dirname(HERE), "lib")
 sys.path.insert(0, LIB)
 
 import limits  # noqa: E402
+import presets  # noqa: E402
 import metastrip  # noqa: E402
 import projectpaths  # noqa: E402
 import sandbox  # noqa: E402
@@ -317,7 +318,8 @@ def main(argv=None):
     parser.add_argument("--keep", action="append", default=[], metavar="WHAT",
                         help="with private, keep a category (gps, software, timestamps, "
                              "device) or an EXIF field by name; may be given again")
-    parser.add_argument("--no-sandbox", action="store_true",
+    presets.add_options(parser)
+    parser.add_argument("--no-sandbox", action="store_true", default=None,
                         help="read the files in this program, with no sandbox around it")
     parser.add_argument("--max-memory", metavar="SIZE",
                         help="the memory this program and the strip may use (6G, 6000M; 0 "
@@ -332,6 +334,9 @@ def main(argv=None):
                         help="how many more processes and threads than you have now the strip "
                              "may start (0 for no limit); by default 2048")
     args = parser.parse_args(argv)
+    settled = presets.settle(args)
+    for line in settled.lines():
+        print(line, file=sys.stderr)
     # The limits first, so that the strip, which reads files from anyone,
     # has them, and this program its memory's (lib/limits.py).
     try:

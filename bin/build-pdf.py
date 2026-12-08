@@ -2916,8 +2916,12 @@ def main():
     import sandbox
     sandbox.add_options(parser)
     args = parser.parse_args()
+    # The presets, and the options they set (lib/presets.py).
+    import presets
+    settled = presets.settle(args)
     if args.trust_latex == "no":
-        sys.exit(f"--trust-latex no runs no TeX, so {'a latex' if args.latex_target else 'a pdf'} "
+        sys.exit(f"{settled.named(args, 'trust_latex')} runs no TeX, so "
+                 f"{'a latex' if args.latex_target else 'a pdf'} "
                  "target isn't built; a level above it builds one, holding what the book "
                  "supplies to what that level takes. Nothing was built.")
     why = projectpaths.not_a_project(args.dir)
@@ -2929,6 +2933,8 @@ def main():
     except sandbox.Unavailable as exc:
         sys.exit(f"{exc}. Nothing was built.")
     if not args.beside and not again:
+        for line in settled.lines():
+            print(line, file=sys.stderr)
         # Run by hand: the checks a run makes before it starts this, the
         # lock it holds, and its temporary folder.
         for note in projectpaths.by_hand(args.dir):

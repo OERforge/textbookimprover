@@ -5997,8 +5997,9 @@ def check_trust_files():
     and merged for what it holds that OURS' doesn't; at a built part's
     top, a file named as a LaTeX job's own, a page too, and any but a
     page, a picture, a medium, or a deck; a LaTeX book's file but a
-    picture; an upstream file a run would unpack into an empty part; and
-    the import's prefix a job's name; nothing at yes."""
+    picture; an upstream file a run would unpack into an empty part; a
+    file named as tagpdf names the style files it attaches to a tagged
+    PDF; and the import's prefix a job's name; nothing at yes."""
     import importpages
     import latextrust
     pages = {
@@ -6039,7 +6040,8 @@ def check_trust_files():
         "src/book/language.dat", "src/book/input-mathml.html", "src/book/Measure-x.html",
         "src/book/input-output.md", "src/book/LatinModernMath.otf", "src/book/fonts/x.fontspec",
         "src/book/fig.png", "src/book/talk.pptx", "src/book/clip.mp4", "src/book/inputs.md",
-        "src/data/x.ini",
+        "src/book/latex-list-css.html", "src/book/LaTeX-Align-CSS.html",
+        "src/book/styles/latex-list-css.html", "src/book/latex-list-css.md", "src/data/x.ini",
         "src/latex/refs.bib", "src/latex/chapters/notes.txt", "src/latex/fig.pdf",
         "upstream/deck.zip", "upstream/site/index.html", "upstream/book.epub",
         "upstream/other.zip")]
@@ -6097,11 +6099,168 @@ def check_trust_files():
                   "upstream/site/index.html"} <= topped
          and not topped & {"src/latex/fig.pdf", "upstream/book.epub", "upstream/other.zip"}
          or fail(tops)),
+        ("at a built part's top, a file named as tagpdf names the style files it attaches "
+         "to a tagged PDF refused, an HTML page too, in any case; in a folder of the part, or "
+         "a Markdown page so named, not",
+         lambda: {"src/book/latex-list-css.html", "src/book/LaTeX-Align-CSS.html"} <= topped
+         and not topped & {"src/book/styles/latex-list-css.html", "src/book/latex-list-css.md"}
+         and "tagpdf" in next(f.why for f in tops if f.path == "src/book/latex-list-css.html")
+         and latextrust.tagpdf_problem("latex-list-css.html")
+         and not latextrust.tagpdf_problem("list-css.html") or fail(tops)),
         ("the import's prefix a LaTeX job's name refused, whatever the level",
          lambda: all(importpages.prefix_problem(p) for p in ("input", "measure"))
          and not any(importpages.prefix_problem(p) for p in ("inputs", "econ"))
          or fail([importpages.prefix_problem(p) for p in ("input", "measure", "inputs")])),
         ("nothing at yes", lambda: at_yes == [] or fail(at_yes)),
+    ]
+
+
+def check_presets():
+    """lib/presets.py: --paranoid sets each option a program has to its
+    strictest, --dont-blame-ti to its loosest, saying what's given up, and
+    the program's own default stands with neither; an option given wins,
+    one looser than the preset named, and one naming a folder given
+    beside --paranoid; one stricter beside --dont-blame-ti taken and left
+    out of what's given up; a value named as the preset set it; and
+    against standing for a preset where none is given (an archive's
+    level)."""
+    import argparse
+    import latextrust
+    import presets
+
+    def parsed(*given, against=None):
+        parser = argparse.ArgumentParser()
+        presets.add_options(parser)
+        latextrust.add_option(parser)
+        parser.add_argument("--active-content", choices=("refuse", "strip", "allow"),
+                            default=None)
+        parser.add_argument("--no-sandbox", action="store_true", default=None)
+        parser.add_argument("--sandbox-read", action="append", default=[])
+        args = parser.parse_args(list(given))
+        settled = presets.settle(args, {"trust_latex": "onlysafe"}, against=against,
+                                 against_source="a project archive's default")
+        return args, settled
+    plain, plain_said = parsed()
+    paranoid, paranoid_said = parsed("--paranoid")
+    loose, loose_said = parsed("--paranoid", "--trust-latex", "yes", "--active-content",
+                               "refuse", "--no-sandbox", "--sandbox-read", "/etc")
+    blame, blame_said = parsed("--dont-blame-ti", "--active-content", "strip")
+    archive, archive_said = parsed("--trust-latex", "yes", against={"trust_latex": "onlysafe"})
+    lines = loose_said.lines()
+    given_up = blame_said.lines()
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            both = parsed("--paranoid", "--dont-blame-ti")
+    except SystemExit:
+        both = None
+    return [
+        ("with neither preset, the program's defaults",
+         lambda: (plain.trust_latex, plain.active_content, plain.no_sandbox)
+         == ("onlysafe", "allow", False) and plain_said.lines() == []
+         or fail(vars(plain))),
+        ("--paranoid sets each to its strictest, said as the preset's",
+         lambda: (paranoid.trust_latex, paranoid.active_content, paranoid.no_sandbox)
+         == ("no", "refuse", False) and paranoid_said.lines() == []
+         and paranoid_said.named(paranoid, "trust_latex") == "--paranoid's --trust-latex no"
+         or fail(vars(paranoid))),
+        ("an option given wins: each looser named, a folder's too; a stricter one not",
+         lambda: (loose.trust_latex, loose.no_sandbox) == ("yes", True)
+         and lines == [
+             "WARNING: --trust-latex yes loosens --paranoid, which sets --trust-latex no: an "
+             "option given wins over the preset.",
+             "WARNING: --no-sandbox loosens --paranoid, which keeps the sandbox on: an option "
+             "given wins over the preset.",
+             "WARNING: --sandbox-read loosens --paranoid, which shows the sandbox nothing more: "
+             "an option given wins over the preset."]
+         and loose_said.named(loose, "trust_latex") == "--trust-latex yes" or fail(lines)),
+        ("--dont-blame-ti sets each to its loosest, says what's given up, a stricter option "
+         "given taken and left out of it",
+         lambda: (blame.trust_latex, blame.active_content, blame.no_sandbox)
+         == ("yes", "strip", True) and len(given_up) == 1
+         and given_up[0].startswith("WARNING: --dont-blame-ti: the book's LaTeX runs as it is "
+                                    "(--trust-latex yes); nothing is sandboxed")
+         and "--active-content" not in given_up[0] or fail(given_up)),
+        ("a level looser than an archive's default named, no preset given",
+         lambda: archive.trust_latex == "yes" and archive_said.lines() == [
+             "WARNING: --trust-latex yes loosens a project archive's default, which is "
+             "--trust-latex onlysafe: an option given wins over it."]
+         or fail(archive_said.lines())),
+        ("the two presets together refused", lambda: both is None),
+    ]
+
+
+def check_brought_active():
+    """lib/importpages.py's brought_active, what a merge finds that can
+    run in what THEIRS brings, as the import finds it: a page of THEIRS'
+    whole, a merged page for what it holds that OURS' doesn't, kind by
+    kind and counted, any other file checked as a copied one is, the
+    same file and kind said once, and an AsciiDoc page, which it can't
+    read, a Stop."""
+    import importpages
+    importpages.confine(sandboxed=False)
+    files = {
+        ("src/book/a.html", "theirs"): b"<p><span onclick='x()'>A</span></p><script>1</script>",
+        ("src/book/b.html", "new"): b"<p><span onclick='x()'>B</span> <span onclick='y()'>C"
+                                    b"</span></p>",
+        ("src/book/b.html", "ours"): b"<p><span onclick='x()'>B</span></p>",
+        ("src/book/c.html", "new"): b"<p><span onclick='x()'>Only OURS'.</span></p>",
+        ("src/book/c.html", "ours"): b"<p><span onclick='x()'>Only OURS'.</span></p><p>More.</p>",
+        ("src/book/pic.svg", "theirs"): b'<svg xmlns="http://www.w3.org/2000/svg">'
+                                        b'<script>1</script></svg>',
+        ("src/book/pic.svg", "new"): b'<svg xmlns="http://www.w3.org/2000/svg">'
+                                     b'<script>1</script></svg>',
+        ("src/book/mine.svg", "new"): b'<svg xmlns="http://www.w3.org/2000/svg">'
+                                      b'<script>1</script></svg>',
+        ("src/book/mine.svg", "ours"): b'<svg xmlns="http://www.w3.org/2000/svg">'
+                                       b'<script>1</script><rect/></svg>',
+    }
+
+    def read(path, side):
+        return files.get((path, side))
+
+    def document(path, side):
+        data = read(path, side)
+        if data is None:
+            return None
+        folder = tempfile.mkdtemp()
+        try:
+            full = os.path.join(folder, "page.html")
+            with open(full, "wb") as fh:
+                fh.write(data)
+            return importpages.read_json(full, ".html")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def kind(path):
+        return "read" if path.endswith(".html") else "unread" if path.endswith(".adoc") \
+            else None
+    found = importpages.brought_active(
+        [("src/book/a.html", "theirs"), ("src/book/pic.svg", "theirs")],
+        ["src/book/b.html", "src/book/c.html", "src/book/pic.svg", "src/book/mine.svg"],
+        read, document, kind)
+    by = {(path, what): int(count) for path, what, count, _ in found}
+    try:
+        importpages.brought_active([("src/book/x.adoc", "theirs")], [], read, document, kind)
+        unread = None
+    except importpages.Stop as error:
+        unread = str(error)
+    finally:
+        importpages.CONFINED = None
+    return [
+        ("THEIRS' page whole: its handler and its script",
+         lambda: by.get(("src/book/a.html", "event handlers")) == 1
+         and by.get(("src/book/a.html", "scripts")) == 1 or fail(found)),
+        ("a merged page for the handler OURS' doesn't hold, one of its two; one holding only "
+         "OURS' own, nothing",
+         lambda: by.get(("src/book/b.html", "event handlers")) == 1
+         and not any(p == "src/book/c.html" for p, *_ in found) or fail(found)),
+        ("an SVG of THEIRS' checked as a copied file, said once where the merged copy holds "
+         "the same; a merged SVG holding only OURS' script, nothing",
+         lambda: [(p, w) for p, w, *_ in found if p == "src/book/pic.svg"]
+         == [("src/book/pic.svg", "scripts")]
+         and not any(p == "src/book/mine.svg" for p, *_ in found) or fail(found)),
+        ("an AsciiDoc page, which isn't read, a Stop naming it",
+         lambda: unread is not None and "src/book/x.adoc" in unread or fail(unread)),
     ]
 
 
@@ -18961,7 +19120,7 @@ def check_own_colors_raw_tags():
     other raw tag, and one written otherwise, is left as written: a class
     written into a tag with single quotes landed in another attribute's
     value and made a word inside it an event handler, past
-    --no-active-content. Each tag's attributes are read here as a
+    --active-content refuse. Each tag's attributes are read here as a
     browser's parser reads them, before and after."""
     if not shutil.which("pandoc"):
         return [("a raw tag's colors, as own-colors.lua reads it",
@@ -25764,7 +25923,7 @@ def check_active_browser():
 
 def check_active_markup():
     """lib/activecontent.py's clean_html and strip_page, what
-    --strip-active-content takes out: a handler, a script and what it
+    --active-content strip takes out: a handler, a script and what it
     holds, a script's address hidden by an entity and a space, an SVG
     element's handler going and its names keeping their case, a script
     and an address under a prefix, a frame with its fallback kept, a
@@ -25825,7 +25984,7 @@ def check_active_markup():
 
 
 def check_active_files():
-    """lib/activecontent.py's strip_file, what --strip-active-content
+    """lib/activecontent.py's strip_file, what --active-content strip
     takes out of a target's SVG and PDF: a PDF's script on opening, named
     scripts, form, page actions, a link's launch action following it, and
     a media annotation going, its link to an address kept, a link to
@@ -25947,7 +26106,7 @@ def check_active_built():
     file spec, kept as its address, one to a full path, to a URL's file
     system, and a launch action not; pdf(local_links=True) counting the
     rest and not it, and check, for a part's own PDF, the same; and
-    check_folder, for --no-active-content, finding
+    check_folder, for --active-content refuse, finding
     a PDF's actions, an SVG's script, and an SVG's in a Word file, a
     PowerPoint file, and an EPUB, not a plain one's, one that can't be
     read said, and no link followed; and strip_file stripping a
@@ -26597,9 +26756,9 @@ GROUPS = [
     ("lib/sourcestrip.py, a strip's work folder held to its own, no link followed",
      check_strip_work_held),
     ("lib/activecontent.py, what a file can do besides be read", check_activecontent),
-    ("lib/activecontent.py, what --strip-active-content takes out", check_active_markup),
+    ("lib/activecontent.py, what --active-content strip takes out", check_active_markup),
     ("lib/activecontent.py, markup read as a browser reads it", check_active_browser),
-    ("lib/activecontent.py, what --strip-active-content takes out of an SVG and a PDF",
+    ("lib/activecontent.py, what --active-content strip takes out of an SVG and a PDF",
      check_active_files),
     ("lib/activecontent.py, a built target's formulas, links, and Office files' SVGs",
      check_active_built),
@@ -26631,6 +26790,10 @@ GROUPS = [
      check_import_pages),
     ("lib/importpages.py, an imported page's formulas held to math", check_import_formulas),
     ("lib/latextrust.py, what each --trust-latex level refuses of a page", check_trust_levels),
+    ("lib/presets.py, --paranoid and --dont-blame-ti, and an option given beside them",
+     check_presets),
+    ("lib/importpages.py, what a merge finds that can run in what THEIRS brings",
+     check_brought_active),
     ("lib/latexbuild.py, where LaTeX runs and looks below --trust-latex yes",
      check_trust_search_paths),
     ("lib/latextrust.py, what a project's files bring, for the import, a merge, and an "

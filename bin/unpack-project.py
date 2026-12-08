@@ -8,7 +8,7 @@ any BagIt bag, zipped, tarred, or as a folder, and any RO-Crate.
     python3 bin/unpack-project.py --check econ-1.2.tiproj    # checks it, extracts nothing
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj           # builds it again
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj -o again  # and keeps ./again/
-    python3 bin/unpack-project.py --replicate --no-active-content econ-1.2.tiproj
+    python3 bin/unpack-project.py --replicate --active-content refuse econ-1.2.tiproj
     python3 bin/unpack-project.py --fetch econ-1.2.tiproj    # a thin archive, completed
 
 A project archive becomes a working folder, the project as it was packed,
@@ -16,7 +16,7 @@ which convert.py builds; any other bag is extracted whole, still a bag.
 Nothing is written where the archive or its folder is refused, or where
 the check finds a problem: what an archive may hold, and what it's
 checked for, are in lib/bags.py and lib/archives.py. Python and PyYAML
-are all it needs.
+are all extracting needs; the report reads the pages with Pandoc too.
 
 Exits 0 when the archive is valid (and, without --check, extracted), 1
 when it isn't, and 2 when it can't be read as a bag or a crate at all.
@@ -27,7 +27,9 @@ make): a page's formulas and raw LaTeX the layout list doesn't take, a
 file LaTeX reads by its name, and a setting naming the book's own LaTeX.
 A build of the folder is at yes, which runs the book's LaTeX, so the
 report is there to read before adding files of your own; nothing is
-refused for it.
+refused for it. It reads each page with Pandoc in a sandbox, as the
+import does (bubblewrap, or Landlock; --no-sandbox without one), and
+where that or Pandoc can't be had, says its pages weren't read, and why.
 
 A thin project archive lists some of its files by URL instead of
 holding them, and is extracted only with --fetch, which says first which
@@ -41,7 +43,10 @@ and one folder to write, https: alone and never to a private address
 (lib/fetching.py and lib/fetchnet.py); --insecure-urls takes http: and
 a certificate that isn't valid, and --no-sandbox fetches where neither
 bubblewrap nor Landlock can be used. Nothing of the archive is run, and
-nothing is fetched without --fetch.
+nothing is fetched without --fetch. --paranoid takes the strictest of
+these options (the sandbox, https: alone, and --active-content refuse
+for --replicate's build), and --dont-blame-ti the loosest, as
+convert.py's presets do (lib/presets.py).
 
 --replicate builds a project archive again from the build record it
 holds (ti-build.yaml, packed after a build): it extracts it into a
@@ -56,11 +61,11 @@ The archive may be someone else's, so every other option the record
 names is left out, and named; --toc gives the outline the recorded
 build read where the archive holds a stub of it (pack-project.py
 --toc-stub), its SHA-256 checked against the record's; and
---no-active-content adds that option
-to the build, so that one whose pages, files, or template hold what can
-run in a reader's browser is refused, where the record's own build
-didn't refuse it. It changes nothing a build writes, so the outputs are
-compared as before. Exits 0 when every output came out the
+--active-content refuse adds that option to the build, so that one
+whose pages, files, or template hold what can run in a reader's browser
+is refused, where the record's own build didn't refuse it. It changes
+nothing a build writes, so the outputs are compared as before; a
+record's own --active-content strip is kept. Exits 0 when every output came out the
 same, the run's reports aside, which say how a run went, 1 when one
 differs or is missing, and 2 when the build couldn't be made again: no
 record, an archive that isn't valid, a record of a build in which LaTeX
@@ -95,6 +100,7 @@ import archives  # noqa: E402
 import buildrecord  # noqa: E402
 import fetching  # noqa: E402
 import limits  # noqa: E402
+import presets  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
 import replicate  # noqa: E402
@@ -134,9 +140,12 @@ def report(checked, label):
     return True
 
 
-def trust_report(top, manifest, level="onlysafe"):
+def trust_report(top, manifest, level="onlysafe", sandboxed=True):
     """Say what level would refuse of the project at top, as its manifest
-    lists its files; True where it refuses nothing."""
+    lists its files, each page read by Pandoc in the import's sandbox, or
+    without one where not sandboxed (--no-sandbox); where that can't be
+    had, the pages are said to be unread, and why. True where it refuses
+    nothing it read."""
     import importpages
     import latextrust
     import mergeprojects
@@ -158,19 +167,35 @@ def trust_report(top, manifest, level="onlysafe"):
             except importpages.Stop:
                 settings[entry["path"]] = None
     project = settings.get("project.yaml")
+    folder = importpages.passthrough(project.get("project") if isinstance(project, dict)
+                                     else None)
+    pages = [f["path"] for f in files if latextrust.page_kind(f["path"], folder) == "read"]
+    why = importpages.pandoc_problem() if pages else None
+    if pages and not why:
+        try:
+            importpages.confine(sandboxed, "the archive's", "")
+        except importpages.Stop as error:
+            why = str(error).strip().rstrip(".")
     found = latextrust.files_refused(
         level, [(f["path"], "new") for f in files], [], read, settings,
-        passthrough=importpages.passthrough(project.get("project")
-                                            if isinstance(project, dict) else None),
-        present=[f["path"] for f in files])
+        passthrough=folder, present=[f["path"] for f in files],
+        # Where the pages can't be read here, none is, and that's said.
+        document=(lambda path, side: None) if why else None)
+    unread = (f"Its {len(pages)} page(s) weren't read, so this says nothing of their LaTeX: "
+              f"{why}.") if why else None
     if not found:
-        print(f"At --trust-latex {level}, a build would refuse none of its LaTeX.")
-        return True
+        print(f"At --trust-latex {level}, a build would refuse none of its LaTeX"
+              + (" that was read." if unread else "."))
+        if unread:
+            print(unread)
+        return not unread
     print(f"At --trust-latex {level}, a build would refuse {len(found)} thing(s) of it; "
           "a build of the folder runs its LaTeX (yes), so read these before you build it "
           "or add files of your own:")
     for line in latextrust.finding_lines(found):
         print(line)
+    if unread:
+        print(unread)
     return False
 
 
@@ -250,7 +275,8 @@ def replicate_build(path, label, dest, differences=None, refuse_active=False, fe
     read, in place of the stub the archive holds (original_outline); of an archive with outputs, each output that
     differs left in differences (<archive>-differences in the current
     folder) as the archive holds it and as built again; refuse_active,
-    --no-active-content added to the build. The exit status, as the
+    --active-content refuse added to the build, as said (the option, or the
+    preset that set it). The exit status, as the
     module's description says."""
     keep = dest is not None
     # A folder of the run's own beside the build, for the archive's
@@ -293,14 +319,16 @@ def replicate_build(path, label, dest, differences=None, refuse_active=False, fe
         kept, left, notes = replicate.options(old, made_at)
         if given_note:
             notes.append(given_note)
-        if refuse_active and "--strip-active-content" in kept:
-            # The two options can't be given together, and the record's
-            # build took what can run out of the pages and files.
-            notes.append("--no-active-content wasn't added: the recorded build was made with "
-                         "--strip-active-content, which takes what can run in a reader's "
+        recorded = kept[kept.index("--active-content") + 1] \
+            if "--active-content" in kept[:-1] else None
+        if refuse_active and recorded == "strip":
+            # The record's build took what can run out of the pages and
+            # files, which refusing it instead would change.
+            notes.append(f"{refuse_active} wasn't added: the recorded build was made with "
+                         "--active-content strip, which takes what can run in a reader's "
                          "browser out of the pages and files")
-        elif refuse_active and "--no-active-content" not in kept:
-            kept.append("--no-active-content")
+        elif refuse_active and recorded != "refuse":
+            kept += ["--active-content", "refuse"]
         archived = None
         output = projectpaths.of(made_at).run_output()
         if os.path.isdir(output) and not os.path.islink(output):
@@ -490,20 +518,24 @@ def main():
     parser.add_argument("--store", metavar="FOLDER", default=None,
                         help="with --fetch: where fetched files are kept by hash "
                              "(~/.cache/textbookimprover/fetched)")
-    parser.add_argument("--insecure-urls", action="store_true",
+    presets.add_options(parser)
+    parser.add_argument("--insecure-urls", action="store_true", default=None,
                         help="with --fetch: take http: addresses and certificates that "
                              "aren't valid; each file is still checked by its hash")
-    parser.add_argument("--no-sandbox", action="store_true",
-                        help="with --fetch: fetch where neither bubblewrap nor Landlock can "
-                             "keep the download from the rest of the computer")
+    parser.add_argument("--no-sandbox", action="store_true", default=None,
+                        help="fetch (with --fetch), and read the pages for the report, where "
+                             "neither bubblewrap nor Landlock can keep the download and "
+                             "Pandoc from the rest of the computer")
     parser.add_argument("--toc", metavar="OUTLINE", default=None,
                         help="with --replicate: the outline the recorded build read (a PDF "
                              "or an EPUB), used in place of the stub the archive holds; its "
                              "SHA-256 must be the record's")
-    parser.add_argument("--no-active-content", action="store_true",
-                        help="with --replicate: build it with --no-active-content, refusing "
-                             "one whose pages, files, or template hold what can run in a "
-                             "reader's browser, since an archive may be someone else's")
+    parser.add_argument("--active-content", choices=("refuse", "allow"), default=None,
+                        metavar="HOW",
+                        help="with --replicate: refuse builds it with --active-content "
+                             "refuse, refusing one whose pages, files, or template hold what "
+                             "can run in a reader's browser, since an archive may be someone "
+                             "else's; allow (the default) as its record has it")
     parser.add_argument("--max-memory", metavar="SIZE",
                         help="the memory this program and each program it starts may use "
                              "(6G, 6000M; 0 for no limit); by default three quarters of the "
@@ -518,6 +550,7 @@ def main():
                         help="how many more processes and threads than you have now its "
                              "programs may start (0 for no limit); by default 2048")
     args = parser.parse_args()
+    settled = presets.settle(args)
     # The limits first, before anything is read: the archive may come from
     # anyone (lib/limits.py).
     try:
@@ -530,8 +563,8 @@ def main():
     if args.check and args.replicate:
         print("--check and --replicate: give one.", file=sys.stderr)
         return 2
-    if args.no_active_content and not args.replicate:
-        print("--no-active-content is for the build --replicate makes; give it with "
+    if "active_content" in settled.explicit and not args.replicate:
+        print("--active-content is for the build --replicate makes; give it with "
               "--replicate.", file=sys.stderr)
         return 2
     if args.toc and not args.replicate:
@@ -542,12 +575,18 @@ def main():
         print("--differences is where --replicate leaves the outputs that differ; give it with "
               "--replicate.", file=sys.stderr)
         return 2
-    for given, name in ((args.store, "--store"), (args.insecure_urls, "--insecure-urls"),
-                        (args.no_sandbox, "--no-sandbox")):
+    for given, name in ((args.store, "--store"),
+                        ("insecure_urls" in settled.explicit, "--insecure-urls")):
         if given and not args.fetch:
             print(f"{name} is for what --fetch fetches; give it with --fetch.",
                   file=sys.stderr)
             return 2
+    if "no_sandbox" in settled.explicit and args.replicate and not args.fetch:
+        print("--no-sandbox is for what --fetch fetches and what the report reads, and "
+              "--replicate makes no report; give it with --fetch.", file=sys.stderr)
+        return 2
+    for line in settled.lines():
+        print(line, file=sys.stderr)
     if args.fetch and args.check:
         print("--check and --fetch: --check fetches nothing; give one.", file=sys.stderr)
         return 2
@@ -555,7 +594,9 @@ def main():
         args.store = os.path.abspath(args.store)
     if args.replicate:
         return replicate_build(os.path.abspath(args.archive), label, args.output,
-                               args.differences, args.no_active_content, fetcher(args),
+                               args.differences,
+                               settled.named(args, "active_content")
+                               if args.active_content == "refuse" else None, fetcher(args),
                                os.path.abspath(args.toc) if args.toc else None)
     if args.check:
         work = projectpaths.mkdtemp(prefix="checking-")
@@ -563,7 +604,8 @@ def main():
             checked = archives.check(archives.opened(os.path.abspath(args.archive), work))
             valid = report(checked, label)
             if valid and checked.kind == "project" and checked.manifest:
-                trust_report(os.path.join(checked.root, "data"), checked.manifest)
+                trust_report(os.path.join(checked.root, "data"), checked.manifest,
+                             sandboxed=not args.no_sandbox)
         except archives.Stop as error:
             print(f"{label}: {error}", file=sys.stderr)
             return 2
@@ -578,7 +620,7 @@ def main():
         return 1
     report(checked, label)
     if checked.kind == "project" and checked.manifest:
-        trust_report(made, checked.manifest)
+        trust_report(made, checked.manifest, sandboxed=not args.no_sandbox)
     shown = os.path.relpath(made)
     if checked.kind == "project" and os.path.isdir(os.path.join(made, "output")):
         print(f"Extracted into {shown}/, the project as it was packed, with its build's outputs "

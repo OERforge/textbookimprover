@@ -5538,7 +5538,7 @@ def case_book_pdf_seeded(work):
     the seed the Pandoc route's is (latexbuild.latexmk_seed_rc), so what
     LuaTeX's random numbers make, tagpdf's namespace among them, comes out
     the same. The book draws a random number into its text, and its own
-    .latexmkrc, read with --latexmkrc, sets the LuaLaTeX command and code
+    .latexmkrc, read with --trust-latexmkrc, sets the LuaLaTeX command and code
     to run before the book, both of which the seed keeps."""
     label = ("a LaTeX book's PDF from its own LaTeX, built twice under SOURCE_DATE_EPOCH, "
              "is the same file, a random number in its text")
@@ -5560,7 +5560,7 @@ def case_book_pdf_seeded(work):
     for _ in range(2):
         for made in ("pdf", "rendered"):
             shutil.rmtree(place(book, made), ignore_errors=True)
-        done = convert(book, env=env, options=["--latexmkrc"])
+        done = convert(book, env=env, options=["--trust-latexmkrc"])
         path = place(book, "pdf", "book.pdf")
         with open(path, "rb") if os.path.exists(path) else open(os.devnull, "rb") as fh:
             built.append((done.returncode, fh.read()))
@@ -7315,7 +7315,8 @@ def case_line_measure(work):
 def case_latexmk_rc_files(work):
     """latexmk reads no rc file the run didn't give it: a latexmkrc
     beside a master in a folder of the book's, which latexmk would run as
-    Perl from the folder it builds in, is read only with --latexmkrc. (A
+    Perl from the folder it builds in, is read only with --trust-latexmkrc (or
+    --latexmkrc, its old name). (A
     master whose name begins with - stops the run before latexmk:
     run-convert-tests.py's case_option_names.)"""
     why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
@@ -7335,17 +7336,23 @@ def case_latexmk_rc_files(work):
                  "targets:\n  pdf:\n    format: pdf\n")
     unread = convert(book)
     unread_said = unread.stdout + unread.stderr
-    read = convert(book, options=["--latexmkrc"])
+    read = convert(book, options=["--trust-latexmkrc"])
     read_said = read.stdout + read.stderr
+    # The option's old name, kept until after 1.0, warned of.
+    old = convert(book, options=["--latexmkrc"])
+    old_said = old.stdout + old.stderr
     return [
         ("a latexmkrc beside a master in a folder of the book's isn't read without "
-         "--latexmkrc, and the run says so",
+         "--trust-latexmkrc, and the run says so",
          lambda: unread.returncode == 0 and "THE BOOK'S RC FILE RAN" not in unread_said
          and "src/book/ch/latexmkrc isn't read" in unread_said),
         ("and the master is built",
          lambda: os.path.exists(place(book, "pdf", "book.pdf"))),
-        ("with --latexmkrc, that latexmkrc is read",
+        ("with --trust-latexmkrc, that latexmkrc is read",
          lambda: read.returncode != 0 and "THE BOOK'S RC FILE RAN" in read_said),
+        ("and with --latexmkrc, its old name, warned of once",
+         lambda: old.returncode != 0 and "THE BOOK'S RC FILE RAN" in old_said
+         and old_said.count("WARNING: --latexmkrc is --trust-latexmkrc's old name") == 1),
     ]
 
 
@@ -7353,7 +7360,7 @@ def case_pdf_copy(work):
     """The PDF target's copy of the book's folder: a link the book makes
     to a folder outside its part stops the run, and one inside it finds
     its folder from the copy; the book's .latexmkrc is read only with
-    --latexmkrc, and then doesn't move the PDF; and what LaTeX couldn't
+    --trust-latexmkrc, and then doesn't move the PDF; and what LaTeX couldn't
     resolve is named."""
     why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
     if why:
@@ -7390,7 +7397,7 @@ def case_pdf_copy(work):
     os.symlink(os.path.join("shared", "figs"), place(book, "figs"))
     unread = convert(book)
     unread_said = unread.stdout + unread.stderr
-    result = convert(book, options=["--latexmkrc"])
+    result = convert(book, options=["--trust-latexmkrc"])
     said = result.stdout + result.stderr
     pdf = place(book, "pdf", "book.pdf")
 
@@ -7418,10 +7425,10 @@ def case_pdf_copy(work):
         ("a link the book makes to a folder outside its part stops the run, naming it",
          lambda: outside.returncode != 0 and "src/book/figs is a link to" in outside_said
          and "Nothing was converted." in outside_said),
-        ("without --latexmkrc the book's .latexmkrc isn't read, so the package it finds "
+        ("without --trust-latexmkrc the book's .latexmkrc isn't read, so the package it finds "
          "isn't found, and the run says so",
          lambda: unread.returncode != 0 and "src/book/.latexmkrc isn't read" in unread_said
-         and "--latexmkrc builds the book with it" in unread_said),
+         and "--trust-latexmkrc builds the book with it" in unread_said),
         ("with it, the book's .latexmkrc is kept, and the PDF is built where it's looked "
          "for, whatever that says",
          lambda: result.returncode == 0 and os.path.exists(pdf)

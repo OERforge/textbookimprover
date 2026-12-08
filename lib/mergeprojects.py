@@ -625,13 +625,21 @@ def _manifest_of(side):
     return None
 
 
-def _brought(ours, theirs, base, plan, level):
-    """latextrust.files_refused of what the merge takes from THEIRS, at
-    level: each file THEIRS changed, as THEIRS has it (against BASE, by
-    hashes in a folder's manifest, or without either against OURS), and
-    each merged file that isn't OURS' as OURS has it, for what it holds
-    that OURS' doesn't, the whole THEIRS where the merged folder is THEIRS
-    as it is. OURS' own files are the person's."""
+def _brought(ours, theirs, base, plan, level, active="allow", sandboxed=True):
+    """What the merge takes from THEIRS, checked: each file THEIRS changed,
+    as THEIRS has it (against BASE, by hashes in a folder's manifest, or
+    without either against OURS), and each merged file that isn't OURS'
+    as OURS has it, for what it holds that OURS' doesn't, the whole
+    THEIRS where the merged folder is THEIRS as it is. OURS' own files
+    are the person's. Returns (latextrust.files_refused at level, [(path,
+    what, count, example)] of what can run in a reader's browser as the
+    import finds it (importpages.brought_active), or None where it wasn't
+    looked for, notes, and why what can run couldn't be told where active
+    refuses it, or None). Each page is read once, by Pandoc in the import's
+    sandbox (sandboxed), or without one; where that can't be had, Stop,
+    saying why, but at --trust-latex yes with active allow, which reads
+    only to name what can run, and says so in a note."""
+    import importpages
     import latextrust
     to, tt = _table(ours.manifest), _table(theirs.manifest)
     if base is not None:
@@ -700,21 +708,75 @@ def _brought(ours, theirs, base, plan, level):
             merged[path] = latextrust.settings_data(data) if data is not None else None
     project = (merged.get("project.yaml") or {}) if isinstance(
         merged.get("project.yaml"), dict) else {}
-    from importpages import passthrough
-    return latextrust.files_refused(
+    folder = importpages.passthrough(project.get("project") if isinstance(project, dict)
+                                     else None)
+    documents = {}
+
+    def document(path, side):
+        if (path, side) not in documents:
+            data = read(path, side)
+            documents[(path, side)] = None if data is None else latextrust.page_document(
+                data, path)
+        return documents[(path, side)]
+
+    def kind(path):
+        return latextrust.page_kind(path, folder)
+    brought = sorted(set(changed) | set(added))
+    pages = [p for p in brought if kind(p) == "read"]
+    notes = []
+    # What reads them is had here, or the merge stops before it reads
+    # one, in its own words: an import's would name an option this
+    # program hasn't, and end as an import does.
+    why = None
+    if brought:
+        why = importpages.pandoc_problem() if pages else None
+        if why:
+            why = (f"{why}, so the pages THEIRS brings can't be read as the merge checks them: "
+                   "install it (docs/installation.md)")
+        else:
+            try:
+                importpages.confine(sandboxed, "THEIRS'", "")
+            except importpages.Stop as error:
+                why = str(error).strip()
+    if why and (level != "yes" and pages or active == "refuse"):
+        raise Stop(f"{why}{'' if why.endswith('.') else '.'} --trust-latex yes with "
+                   "--active-content allow (or --dont-blame-ti) merges without reading "
+                   "them, for a THEIRS you trust. Nothing was written.")
+    trusted = latextrust.files_refused(
         level, [(p, "theirs") for p in changed], added, read, merged,
         ours=settings_of("ours", to, to), theirs=settings_of("theirs", tt, changed),
         base=settings_of("base", tz, tz) if base is not None else None,
-        passthrough=passthrough(project.get("project") if isinstance(project, dict)
-                                else None), present=list(plan))
+        passthrough=folder, present=list(plan), document=document)
+    if why:
+        notes.append("What THEIRS brings wasn't read for what can run in a reader's browser, "
+                     f"which --active-content allow names: {why.rstrip('.')}")
+        return trusted, None, notes, None
+    try:
+        running = importpages.brought_active(
+            [(p, "theirs") for p in changed], added, read, document,
+            lambda p: kind(p) if active == "refuse" else (
+                None if kind(p) == "unread" else kind(p)))
+    except importpages.Stop as error:
+        if active == "refuse":
+            return trusted, None, notes, str(error)
+        notes.append(f"What THEIRS brings wasn't all read for what can run in a reader's "
+                     f"browser, which --active-content allow names: {error}")
+        running = None
+    return trusted, running, notes, None
 
 
-def merge(ours, theirs, base, dest, trust="onlysafe"):
+def merge(ours, theirs, base, dest, trust="onlysafe", active="allow", sandboxed=True,
+          said=None):
     """Merge two Opened sides, against base (an Opened side, or None), into
     dest, a new or empty folder, what it takes from THEIRS held to trust,
-    --trust-latex's level (_brought). Returns Merged; raises Stop, having
-    written nothing, where it can't be made, or where trust refuses what
-    THEIRS brings, naming each."""
+    --trust-latex's level, and active, --active-content's (refuse or
+    allow), each page read in the import's sandbox where sandboxed
+    (_brought). said: {"trust": ..., "active": ...}, how the two are said
+    where a preset set them (lib/presets.py). Returns Merged; raises
+    Stop, having written nothing, where it can't be made, or where trust
+    or active refuses what THEIRS brings, naming each."""
+    said = dict({"trust": f"--trust-latex {trust}", "active": f"--active-content {active}"},
+                **(said or {}))
     named = [("OURS", ours), ("THEIRS", theirs)] + ([("BASE", base)] if base else [])
     for i, (one, a) in enumerate(named):
         for other, b in named[i + 1:]:
@@ -758,14 +820,34 @@ def merge(ours, theirs, base, dest, trust="onlysafe"):
         plan, conflicts, copies, counts, more = _plan(ours, theirs, base)
         notes.extend(more)
         top = _manifest_of(ours)
-    refused = _brought(ours, theirs, base, plan, trust)
+    refused, running, more, untold = _brought(ours, theirs, base, plan, trust, active,
+                                              sandboxed)
+    notes.extend(more)
+    stopping = []
     if refused:
         import latextrust
-        raise Stop(f"--trust-latex {trust} refuses what THEIRS brings, which a PDF's build "
-                   "would run as LaTeX, or a page holds that a build at that level refuses:\n"
-                   + "\n".join(latextrust.finding_lines(refused))
-                   + "\nTake each out of THEIRS, or give --trust-latex yes where THEIRS is "
-                   "a book you trust. Nothing was written.")
+        stopping.append(f"{said['trust']} refuses what THEIRS brings, which a PDF's build "
+                        "would run as LaTeX, or a page holds that a build at that level "
+                        "refuses:\n" + "\n".join(latextrust.finding_lines(refused))
+                        + "\nTake each out of THEIRS, or give --trust-latex yes where THEIRS "
+                        "is a book you trust.")
+    if running and active == "refuse":
+        stopping.append(f"{said['active']} refuses what THEIRS brings that can run in a "
+                        "reader's browser or a document's reader:\n"
+                        + "\n".join(_running_lines(running))
+                        + "\nTake each out of THEIRS, or give --active-content allow where "
+                        "THEIRS is a book you trust.")
+    if untold:
+        stopping.append(f"{said['active']}: {untold}, so what can run in it can't be told. "
+                        "Take it out of THEIRS, or give --active-content allow where THEIRS "
+                        "is a book you trust.")
+    if stopping:
+        raise Stop("\n".join(stopping) + " Nothing was written.")
+    if running:
+        notes.append("THEIRS brings what can run in a reader's browser or a document's reader, "
+                     "taken at --active-content allow, as an import takes it: "
+                     + "; ".join(line.strip() for line in _running_lines(running, 6))
+                     + "; a build with --active-content refuse or strip keeps it from readers")
     if conflicts and any(p.split("/", 1)[0] == MERGE_FOLDER for p in plan):
         raise Stop(f"The merged project would hold a {MERGE_FOLDER}/ of its own, where the "
                    "copies of what conflicts go; rename it in OURS first. Nothing was written.")
@@ -842,6 +924,18 @@ def merge(ours, theirs, base, dest, trust="onlysafe"):
                      "fetches them, and that folder merged holds them)")
     return Merged(dest, counts, counts.get("merged inside", 0), conflicts, notes, same,
                   base is not None)
+
+
+def _running_lines(running, most=20):
+    """Lines that say what can run in each file, the first `most` files."""
+    by = collections.OrderedDict()
+    for path, what, count, _ in running:
+        by.setdefault(path, []).append(f"{what} ({count})")
+    out = [f"  {projectarchive.shown(path)}: " + ", ".join(found[:4])
+           + (", ..." if len(found) > 4 else "") for path, found in list(by.items())[:most]]
+    if len(by) > most:
+        out.append(f"  and {len(by) - most} more")
+    return out
 
 
 def lines(done):

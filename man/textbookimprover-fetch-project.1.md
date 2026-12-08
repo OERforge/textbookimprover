@@ -41,6 +41,14 @@ The download uses `https:` alone, refuses a private address, and runs under limi
 
   Where fetched files are kept by hash (\~/.cache/textbookimprover/fetched).
 
+- **--paranoid**
+
+  Trust the book as little as this program can: --trust-latex no, --active-content refuse, the sandbox on, no .latexmkrc, no picture by URL, and https: alone, for each of those it has; an option given wins, one looser said. It grows as protections are added, so a book it took may be refused after an upgrade.
+
+- **--dont-blame-ti**
+
+  Trust the book wholly: --trust-latex yes, --trust-latexmkrc, --active-content allow, --no-sandbox, --allow-remote-pictures, and --insecure-urls, for each of those it has, said at the start; an option given wins. For a book you trust, on a machine you don't mind.
+
 - **--insecure-urls**
 
   Take http: addresses and certificates that aren't valid; each file is still checked.

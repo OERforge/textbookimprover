@@ -553,10 +553,13 @@ HELP = ("how far LaTeX the book supplies is trusted: no, TeX never runs (a PDF, 
 NO_SHELL_ESCAPE = "-no-shell-escape"
 
 
-def add_option(parser, default="yes", help=HELP):
-    """--trust-latex, as convert.py and build-pdf.py take it (default yes),
-    and the import and the merge (onlysafe, with help of their own)."""
-    parser.add_argument(OPTION, choices=LEVELS, default=default, metavar="LEVEL", help=help)
+def add_option(parser, help=HELP):
+    """--trust-latex, as convert.py and build-pdf.py take it (by default
+    yes, onlysafe for an archive), and the import and the merge
+    (onlysafe, with help of their own). Its default is None, so that one
+    given can be told from one a preset sets (lib/presets.py), which then
+    gives it its value."""
+    parser.add_argument(OPTION, choices=LEVELS, default=None, metavar="LEVEL", help=help)
 
 
 def engine_options(level):
@@ -652,7 +655,7 @@ TEX_NAMED = frozenset((
     ".ind", ".ist", ".bst", ".bbx", ".cbx", ".lbx", ".dbx", ".lua", ".luc", ".texlua", ".so",
     ".dll", ".dylib", ".tfm", ".vf", ".enc", ".map", ".pfb", ".pfa", ".afm", ".fmt", ".fea",
     ".cmap", ".mkii", ".mkiv", ".mkxl", ".latex"))
-# latexmk's own settings, Perl it runs where a run is given --latexmkrc.
+# latexmk's own settings, Perl it runs where a run is given --trust-latexmkrc.
 LATEXMKRC = ("latexmkrc", ".latexmkrc")
 # Settings naming a file of LaTeX or Pandoc's variables of the book's
 # own, which a build reads at yes: the PDF's metadata file, its template
@@ -681,6 +684,12 @@ TOP_ROLES = ("picture", "medium", "deck")
 # import's prefix may not be one, since its pages are named with it.
 JOB_NAMES = ("input", "measure")
 JOB_FILE = re.compile(r"(?:" + "|".join(JOB_NAMES) + r")(?:[.-]|\Z)")
+# The style files tagpdf attaches to a tagged PDF, which LaTeX finds by
+# name, a part's top first at a build at yes (latex-list-css.html,
+# latex-align-css.html; tagpdf.sty's \g__tag_css_prop, which a document
+# can add to): a page of such a name there is attached in place of
+# LaTeX's copy, as it is, for a processor to put in an HTML page's head.
+TAGPDF_CSS = re.compile(r"latex-[a-z0-9-]*css\.html\Z")
 # A LaTeX book's sources, by which a part is known to be one.
 LATEX_BOOK = (".tex", ".ltx")
 
@@ -692,7 +701,7 @@ def named_problem(path):
     reads by its name, or None."""
     name = path.rsplit("/", 1)[-1].lower()
     if name in LATEXMKRC:
-        return "it's latexmk's settings, Perl a LaTeX book's build runs with --latexmkrc"
+        return "it's latexmk's settings, Perl a LaTeX book's build runs with --trust-latexmkrc"
     ext = os.path.splitext(name)[1]
     if ext in TEX_NAMED:
         return (f"a file named {ext} is one LaTeX or LuaTeX reads by its name, in place of "
@@ -718,6 +727,9 @@ def top_problem(path, files_parts=()):
             f"{j}.aux, {j}-mathml.html" for j in JOB_NAMES) + "), which LaTeX looks for "
             "at a part's top at a build at yes, and latex-lab reads -mathml.html as TeX, "
             "a page or not")
+    why = tagpdf_problem(name)
+    if why:
+        return why
     if ext in PAGE_READ or ext in PAGE_UNREAD \
             or filekinds.EXPECTED.get(ext, ("",))[0] in TOP_ROLES:
         return None
@@ -725,6 +737,17 @@ def top_problem(path, files_parts=()):
             "what they read by name, which no list holds whole (a face's .fontspec, read as "
             "TeX; luaotfload.conf; babel's .ini); only a page, a picture, a medium, or a deck "
             "is taken there, so it belongs in a folder of the part")
+
+
+def tagpdf_problem(name):
+    """Why a file of this name at a built part's top would be attached to
+    a tagged PDF in place of LaTeX's own, or None (TAGPDF_CSS)."""
+    if TAGPDF_CSS.match(name.lower()):
+        return ("it's named as tagpdf names the style files it attaches to a tagged PDF "
+                "(latex-list-css.html, latex-align-css.html), which LaTeX finds at a part's "
+                "top first at a build at yes and attaches in place of its own, for a "
+                "processor to put in an HTML page's head")
+    return None
 
 
 def _built_parts(settings, present):
@@ -827,7 +850,7 @@ def _setting_names(value, path):
 
 
 def files_refused(level, whole, added, read, settings, ours=None, base=None,
-                  theirs=None, passthrough="_pt", present=None):
+                  theirs=None, passthrough="_pt", present=None, document=None):
     """[Finding] for what level refuses of the files a project brings in:
     an unpacked project's every file, or what a merge takes from THEIRS.
     One rule for the import, the merge, and an unpacked project's report,
@@ -857,7 +880,9 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
     merged ones, an unpacked project's); ours, base, and theirs the same of
     those sides, for a merge. present: every file's path after, by which a
     part is known to be a LaTeX book or to hold nothing (by default, those
-    checked). At yes nothing is refused."""
+    checked). document(path, side): a page read by Pandoc, or None, where
+    the caller keeps what's read (by default page_document of read's).
+    At yes nothing is refused."""
     if level == "yes":
         return []
     found = []
@@ -937,14 +962,16 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
                                  "an AsciiDoc page's formulas reach LaTeX, and the check "
                                  "reads Markdown, HTML, and Word pages"))
         elif kind == "read":
-            found.extend(_page_findings(path, level, read, sides[path]))
+            found.extend(_page_findings(path, level, read, sides[path], document))
     return found
 
 
-def _page_findings(path, level, read, sides):
+def _page_findings(path, level, read, sides, documents=None):
     """A page's findings: each side in sides checked whole, and None, the
     merged page, for what it holds that OURS' doesn't."""
     def document(side):
+        if documents is not None:
+            return documents(path, side)
         data = read(path, side)
         return None if data is None else page_document(data, path)
     out, seen = [], collections.Counter()

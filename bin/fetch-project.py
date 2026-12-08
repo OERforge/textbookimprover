@@ -70,6 +70,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import fetching  # noqa: E402
 import fetchsettings  # noqa: E402
 import limits  # noqa: E402
+import presets  # noqa: E402
 import oerconfig  # noqa: E402
 import projectarchive  # noqa: E402
 import projectpaths  # noqa: E402
@@ -343,10 +344,11 @@ def main():
     parser.add_argument("--store", metavar="FOLDER", default=None,
                         help="where fetched files are kept by hash "
                              "(~/.cache/textbookimprover/fetched)")
-    parser.add_argument("--insecure-urls", action="store_true",
+    presets.add_options(parser)
+    parser.add_argument("--insecure-urls", action="store_true", default=None,
                         help="take http: addresses and certificates that aren't valid; each "
                              "file is still checked")
-    parser.add_argument("--no-sandbox", action="store_true",
+    parser.add_argument("--no-sandbox", action="store_true", default=None,
                         help="fetch where neither bubblewrap nor Landlock can keep the download "
                              "from the rest of the computer")
     parser.add_argument("--max-memory", metavar="SIZE",
@@ -363,6 +365,9 @@ def main():
                         help="how many more processes and threads than you have now its "
                              "programs may start (0 for no limit); by default 2048")
     args = parser.parse_args()
+    settled = presets.settle(args)
+    for line in settled.lines():
+        print(line, file=sys.stderr)
     # The limits first, before anything is read: the project and what it fetches may come from
     # anyone (lib/limits.py).
     try:

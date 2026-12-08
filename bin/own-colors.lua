@@ -53,7 +53,7 @@ attributes as the check found them: a <textarea> kept whole from a
 Markdown page, written with single quotes, had its class written into
 another attribute's value, which made a word inside that value an
 attribute of its own, an event handler that passed
---no-active-content.
+--active-content refuse.
 
 A value that isn't a color, or not one known here (`inherit`,
 `currentColor`, `transparent`, a color partly transparent, a name CSS

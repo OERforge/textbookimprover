@@ -82,8 +82,8 @@ FORMAT = "1"
 FRAGMENTS = ("output", "work", "record")
 PACKAGES = FRAGMENTS + ("packages",)
 STOPS = FRAGMENTS + ("stops",)
-# What --no-active-content stopped a run for, or --strip-active-content
-# took out, part by part (write_active).
+# What --active-content refuse stopped a run for, or --active-content
+# strip took out, part by part (write_active).
 ACTIVE = FRAGMENTS + ("active",)
 # The most stops a part's run records.
 MOST_STOPS = 50
@@ -264,12 +264,12 @@ def _part_file(folder, part):
 
 
 def write_active(base, part, option, rows):
-    """What the part's run did under --no-active-content or
-    --strip-active-content (option, or None for neither), rows [(where,
-    what, count, example, outcome)] as convert.py's ACTIVE_OUTCOME, in
-    output/work/record/active/: so the record says a page was changed,
-    or a run stopped, and why. Nothing is kept for a part with neither
-    option and nothing found."""
+    """What the part's run did under --active-content refuse or strip
+    (option, --active-content and its value, or None for allow), rows
+    [(where, what, count, example, outcome)] as convert.py's
+    ACTIVE_OUTCOME, in output/work/record/active/: so the record says a
+    page was changed, or a run stopped, and why. Nothing is kept for a
+    part at allow with nothing found."""
     folder = projectpaths.of(base).top(*ACTIVE)
     path = _part_file(folder, part)
     if not option and not rows:

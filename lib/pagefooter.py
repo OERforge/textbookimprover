@@ -63,7 +63,7 @@ import pandocversion
 import pandocrun
 import projectpaths
 
-# Set by convert.py under --no-active-content or --strip-active-content,
+# Set by convert.py under --active-content refuse or --active-content strip,
 # for the scripts it starts.
 ACTIVE_VARIABLE = "TEXTBOOKIMPROVER_ACTIVE_CONTENT"
 
@@ -172,7 +172,7 @@ def _ast(value, base, links=True):
 
     doc["blocks"] = walk(doc["blocks"])
     if os.environ.get(ACTIVE_VARIABLE):
-        # convert.py --no-active-content or --strip-active-content: the
+        # convert.py --active-content refuse or --active-content strip: the
         # footer's HTML, checked as the run rendered it for a page, here
         # read again for an EPUB's chapters or a source's copy.
         import activecontent

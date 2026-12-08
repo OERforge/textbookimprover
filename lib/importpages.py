@@ -474,11 +474,12 @@ class Pages:
 CONFINED = None
 
 
-def confine(sandboxed=True):
+def confine(sandboxed=True, whose="the other book's", ending="Nothing was imported."):
     """Say how Pandoc reads the pages: in a sandbox of its own where
     sandboxed, bubblewrap's or else Landlock's (sandbox.available), and
-    Stop where neither can be had; without one where not (--no-sandbox).
-    The limits are import-pages.py's own, which every program it starts
+    Stop where neither can be had, its message saying whose pages and
+    ending as the program's do; without one where not (--no-sandbox).
+    The limits are the program's own, which every program it starts
     inherits (limits.Limits.apply)."""
     global CONFINED
     if not sandboxed:
@@ -487,13 +488,18 @@ def confine(sandboxed=True):
     kind, why = sandbox.available()
     if kind is None:
         raise Stop("Neither bubblewrap nor Landlock can be used here, so Pandoc can't read "
-                   f"the other book's pages kept from the rest of the computer ({why}); "
-                   "--no-sandbox reads them without it. Nothing was imported.")
+                   f"{whose} pages kept from the rest of the computer ({why}); "
+                   f"--no-sandbox reads them without it. {ending}")
     if kind == "landlock":
-        print(sandbox.landlock_warning(why, "the other book's pages and files are read",
+        print(sandbox.landlock_warning(why, f"{whose} pages and files are read",
                                        browser=False),
               file=sys.stderr)
     CONFINED = kind
+
+
+def pandoc_problem():
+    """Why Pandoc can't read a page here, or None."""
+    return None if shutil.which(pandocrun.PANDOC[0]) else "Pandoc isn't on the path"
 
 
 def _pandoc_readable(pandoc):
@@ -1258,9 +1264,12 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
     """The import of chosen (stems of source's part source_part) into
     dest_part of the project at dest_top, prefixed, as a Plan. relicense
     and permission are --relicense and --holder or --permission as
-    lineage.rights_statement makes them; trust, --trust-latex's level.
-    Raises Stop where the projects or the parts can't be used, or the
-    other book's license doesn't allow it (rights)."""
+    lineage.rights_statement makes them; trust, --trust-latex's level;
+    no_active, --active-content refuse (as said: the option, or a string
+    naming the preset that set it). Raises Stop where the projects or the
+    parts can't be used, or the other book's license doesn't allow it
+    (rights)."""
+    refusing = no_active if isinstance(no_active, str) else "--active-content refuse"
     out = Plan()
     src_folder = os.path.join(source.top, "src", source_part)
     pages = Pages(src_folder, passthrough(source.project))
@@ -1319,6 +1328,13 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
                 continue
             kept_latex = raw_latex_blocks(before)
             dest_rel = ctx.page_dest(rel)
+            import latextrust
+            named = latextrust.tagpdf_problem(dest_rel) if "/" not in dest_rel else None
+            if named:
+                # At every level, as the prefixes a build's job is named by.
+                out.refused.append((rel, f"imported, it would be {dest_rel}, and {named}; "
+                                    "give another --prefix"))
+                continue
             found, changes, removes = [], {}, set()
             for value, link in page_refs(before, docx=ext == ".docx"):
                 new, problem = ctx.resolve(value, rel, dest_rel, link)
@@ -1336,7 +1352,7 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
                 out.active[rel] = rows
                 if no_active:
                     out.refused.append((rel, "it holds what can run in a reader's browser "
-                                        "(--no-active-content): " + ", ".join(
+                                        f"({refusing}): " + ", ".join(
                                             f"{what} ({count})" for what, count, _ in rows[:3])))
                     continue
 
@@ -1423,7 +1439,7 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
             out.active[real] = found
             if no_active:
                 out.refused.append((real, "it holds what can run in a reader's browser "
-                                    "(--no-active-content): " + ", ".join(
+                                    f"({refusing}): " + ", ".join(
                                         f"{what} ({count})" for what, count, _ in found[:3])))
                 continue
         _hold(out, data)
@@ -1617,6 +1633,87 @@ def file_findings(real, data):
         shutil.rmtree(work, ignore_errors=True)
     return [((f"{inside}: " if inside else "") + what, count, example)
             for inside, what, count, example in found]
+
+
+def brought_active(whole, added, read, document, kind):
+    """[(path, what, count, example)]: what can run in a reader's browser
+    or a document's reader in the files a project brings in (a merge's,
+    from THEIRS), checked as the import checks the pages it imports and
+    the files it copies: a page as Pandoc reads it (active_rows), any other
+    file apart from this program (files_findings). whole: [(path, side)],
+    each checked whole as side holds it; added: the paths whose merged
+    copy ("new") is checked for what it holds that OURS' ("ours")
+    doesn't, kind by kind, counted. read(path, side) gives a file's bytes
+    or None; document(path, side) a page as Pandoc reads it, or None;
+    kind(path) "read" for a page the check reads, "unread" for one it
+    can't (an AsciiDoc page), else None. Raises Stop where one can't be
+    read."""
+    sides = collections.OrderedDict()
+    for path, side in whole:
+        sides.setdefault(path, []).append(side)
+    for path in added:
+        sides.setdefault(path, []).append("new")
+    found, gathered, ours_of = [], [], {}
+
+    def less(rows, had):
+        counts = collections.Counter()
+        for what, count, _ in had:
+            counts[what] += int(count)
+        out = []
+        for what, count, example in rows:
+            left = int(count) - counts[what]
+            counts[what] = max(0, counts[what] - int(count))
+            if left > 0:
+                out.append((what, left, example))
+        return out
+    for path, wanted in sides.items():
+        how = kind(path)
+        if how == "unread":
+            raise Stop(f"{projectpaths.shown(path)} is an AsciiDoc page, which the check of what "
+                       "can run in a reader's browser doesn't read")
+        for side in wanted:
+            if how == "read":
+                try:
+                    page = document(path, side)
+                except Stop as error:
+                    raise Stop(f"{projectpaths.shown(path)} can't be read: {error}")
+                if page is None:
+                    continue
+                rows = active_rows(page)
+                if side == "new" and rows:
+                    try:
+                        old = document(path, "ours")
+                    except Stop:
+                        old = None
+                    rows = less(rows, active_rows(old) if old is not None else [])
+                found.extend((path, what, count, example) for what, count, example in rows)
+                continue
+            data = read(path, side)
+            if data is None:
+                continue
+            gathered.append((f"{side}/{path}", data))
+            if side == "new":
+                mine = read(path, "ours")
+                if mine is not None:
+                    gathered.append((f"ours/{path}", mine))
+                    ours_of[path] = f"ours/{path}"
+    if gathered:
+        checked = files_findings(gathered)
+        for key, _ in gathered:
+            side, path = key.split("/", 1)
+            if side == "ours":
+                continue
+            rows = checked.get(key, [])
+            if side == "new" and path in ours_of:
+                rows = less(rows, checked.get(ours_of[path], []))
+            found.extend((path, what, count, example) for what, count, example in rows)
+    # Said once, where THEIRS' copy and the merged one hold the same.
+    out, seen = [], set()
+    for row in found:
+        if (row[0], row[1]) not in seen:
+            seen.add((row[0], row[1]))
+            out.append(row)
+    return out
 
 
 def active_rows(doc):

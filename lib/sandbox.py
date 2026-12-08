@@ -943,11 +943,15 @@ def read_paths(paths, home=None):
 
 def add_options(parser):
     """The sandbox's options for a builder run by hand (build-pdf.py,
-    build-epub.py, build-cartridge.py), as convert.py takes them; and
+    build-epub.py, build-cartridge.py), as convert.py takes them, with
+    the presets (lib/presets.py), which set --no-sandbox; and
     --locked, hidden, which the builder gives itself when it starts again
     inside, its lock held by the one outside (build_by_hand)."""
     import argparse
-    parser.add_argument("--no-sandbox", action="store_true",
+    import presets
+    presets.add_options(parser)
+    # None where not given, so a preset can set it (lib/presets.py).
+    parser.add_argument("--no-sandbox", action="store_true", default=None,
                         help="build without the sandbox (bubblewrap, or Landlock) that keeps "
                              "the build to the project, its programs, and output/, with no "
                              "network, as convert.py keeps a run; for a book you trust, on a "
