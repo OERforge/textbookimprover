@@ -38,7 +38,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
-import html as html_module
 import importlib
 import os
 import re
@@ -83,6 +82,21 @@ def split_titles(titles):
             return book, {u: t.rsplit(sep, 1)[0].strip() if sep in t else t
                           for u, t in titles.items()}
     return None, titles
+
+
+def meta_properties(root, names=("og:site_name", "og:title")):
+    """{name: content} for each of names a <meta property=name> in the
+    page's tree gives, the first with content, read from the tree as
+    parsed: a pattern over the page's text read each <meta> to its end and
+    past, the square of a stranger's thousands of them."""
+    found = {}
+    for element in root.iter():
+        if hp.local(element.tag) != "meta":
+            continue
+        name, content = element.get("property"), element.get("content")
+        if name in names and name not in found and content:
+            found[name] = content.strip()
+    return found
 
 
 def held_warning(held, placed):
@@ -165,6 +179,8 @@ def main():
             page.root = hp.parse(page.text)
         except hp.Unread as why:
             sys.exit(f"{page.url} can't be read: {why}. Nothing was unpacked.")
+        # Before a profile or the menus take anything out of the tree.
+        page.properties = meta_properties(page.root)
     placed = Placed(out, args.part, args.inputs[0] if len(args.inputs) == 1 else None,
                     "site", options, from_run=args.from_run)
     if args.part and len(args.inputs) > 1:
@@ -205,11 +221,9 @@ def main():
     # A title that ends with the site's own name (og:site_name, "OER
     # Commons") loses it: the site isn't the page.
     for url, page in site.pages.items():
-        m = re.search(r"""<meta[^>]*property=["']og:site_name["'][^>]*"""
-                      r"""content=["']([^"']+)["']""", page.text)
-        if not m:
+        name = page.properties.get("og:site_name")
+        if not name:
             continue
-        name = html_module.unescape(m.group(1)).strip()
         for sep in SEPARATORS:
             if titles[url].endswith(sep + name) and \
                     len(titles[url]) > len(sep + name):
@@ -412,10 +426,8 @@ def main():
     # the first page says it is (og:title), or the first entry's title.
     og = ""
     for url in [e[2] for e in entries] + list(site.pages):
-        m = re.search(r"""<meta[^>]*property=["']og:title["'][^>]*"""
-                      r"""content=["']([^"']+)["']""", site.pages[url].text)
-        if m:
-            og = html_module.unescape(m.group(1)).strip()
+        if "og:title" in site.pages[url].properties:
+            og = site.pages[url].properties["og:title"]
             break
     title = (book.title if book else "") or book_title or og or (
         titles.get(entries[0][2]) if entries else "") or host

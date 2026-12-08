@@ -18,7 +18,7 @@ With `--part book`, `-o` is a project's folder: the pages go to `src/book/`, the
 
 - **One `.html` per page**, named from the page's URL below the directory the book's pages share (`end-to-end/dhcp.html` becomes `end-to-end-dhcp.html`). By default a page is its content and nothing around it; with `--whole-pages` it's the whole page, an offline copy of the site.
 - **`assets/`**, holding each image (and, for `--whole-pages`, each stylesheet and script) once, however many pages saved a copy. One save held 766 images as 763 files.
-- **`project.yaml`**, with the book's title (the suffix every page's `<title>` shares, "CS 168 Textbook"), its language, and, as `contents`, the order its own menus give.
+- **`project.yaml`**, with the book's title (the suffix every page's `<title>` shares, "CS 168 Textbook", or else the first page's `<meta property="og:title">`), its language, and, as `contents`, the order its own menus give. A page's title loses the site's own name at its end, from its `<meta property="og:site_name">`; each `<meta>` is read from the page as parsed, so one in a comment or a script isn't.
 - **`unpack-report.csv`**, for what it recognized, guessed, and couldn't find.
 
 ## Every reference points at what is here

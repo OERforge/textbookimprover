@@ -297,6 +297,49 @@ def refused(work, error, seconds):
     return took < seconds
 
 
+def check_meta_properties():
+    """The site's name and the book's (og:site_name and og:title) as
+    unpack-site.py reads them from a page's tree: each <meta>'s attributes
+    in any order, the first with content, its value whole, none in a
+    comment or a script, and a stranger's forty thousand unclosed <meta in
+    a comment in time, where a pattern over the page's text read each to
+    the comment's end (6 seconds a page)."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import htmlparse as hp
+    site = load(os.path.join(ROOT, "bin", "unpack-site.py"), "unpack_site_meta")
+    page = ("<!DOCTYPE html><html><head><title>T</title><!-- <meta property=og:title content=No> -->"
+            "<meta property='og:title' content=''><meta content=\"It's &amp; B \" property=og:title>"
+            "<meta property=og:site_name content=Site><meta property=og:title content=Later>"
+            "<script>var s = '<meta property=og:site_name content=Not>';</script></head>"
+            "<body><p>x</p></body></html>")
+
+    def read():
+        kept, saved = (hp.BACKEND, hp._WARNED), sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            got = []
+            for backend in ("html5lib", "lxml"):
+                if importlib.util.find_spec(backend):
+                    hp.require(backend)
+                    got.append(site.meta_properties(hp.parse(page)))
+            return got
+        finally:
+            sys.stderr = saved
+            hp.BACKEND, hp._WARNED = kept
+
+    def many():
+        text = "<html><head><!-- " + "<meta property=og:title " * 40000 + "--></head></html>"
+        return timed(lambda: site.meta_properties(hp.parse(text)), 2) is not None
+
+    return [
+        ("a <meta>'s content read before its property, the first with content, whole, none in a "
+         "comment or a script, by each parser",
+         lambda: read() and all(g == {"og:title": "It's & B", "og:site_name": "Site"}
+                                for g in read()) or fail(repr(read()))),
+        ("forty thousand unclosed <meta in a comment read in time", many),
+    ]
+
+
 def check_srcset_candidates():
     """A srcset's candidates as unpack-site.py reads them: an address ends
     at ASCII's white space, as HTML reads a srcset, so a data: address's
@@ -25379,6 +25422,8 @@ GROUPS = [
     ("the content prefix", check_content_prefix),
     ("the wrapper module's name", check_wrapper_title),
     ("a srcset's candidates, as unpack-site.py reads them", check_srcset_candidates),
+    ("the site's name and the book's, as unpack-site.py reads them from a page's tree",
+     check_meta_properties),
     ("a cartridge's pictures given as data: addresses", check_cartridge_data_pictures),
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),
