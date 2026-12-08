@@ -5,7 +5,12 @@ copy the pipeline reads and, with a source target, to the author's
 remediated copy, so the book and the file agree. util/restyle-headings.py
 and util/untrack-deletions.py are command lines over the same code.
 
-The XML is edited as text; nothing is parsed and written again.
+The XML is edited as text; nothing is parsed and written again. What's
+edited is the text without its comments, processing instructions, and
+CDATA sections (xmltext.plain), in which a "<" always opens a tag: each
+pattern reads a tag only to its end ([^<>]), and takes an element written
+as one tag, <w:p/>, as that tag, which a pattern that read on to the next
+</w:p> had taken for the start of the next paragraph.
 
 Copyright 2026 Robert Szarka
 """
@@ -13,20 +18,23 @@ Copyright 2026 Robert Szarka
 import collections
 import re
 
+import xmltext
+
 # ---------------------------------------------------------------------------
 # Heading styles (from util/restyle-headings.py)
 # ---------------------------------------------------------------------------
 
 PARTS = re.compile(r"^word/(document|header\d*|footer\d*|footnotes|endnotes)"
                    r"\.xml$")
-PARA = re.compile(r"<w:p\b[^>]*>.*?</w:p>|<w:p\b[^>]*/>", re.S)
+PARA = re.compile(r"<w:p\b[^<>]*?(?:/>|>.*?</w:p>)", re.S)
 PSTYLE = re.compile(r'(<w:pStyle\s+w:val=")([^"]*)(")')
-TEXT = re.compile(r"<w:t(?:\s[^>]*)?>([^<]*)</w:t>")
-TOC_SWITCH = re.compile(r'<w:instrText[^>]*>\s*TOC\b[^<]*?\\t\s*"([^"]*)"',
+TEXT = re.compile(r"<w:t(?:\s[^<>]*)?(?<!/)>([^<]*)</w:t>")
+TOC_SWITCH = re.compile(r'<w:instrText[^<>]*>\s*TOC\b[^<]*?\\t\s*"([^"]*)"',
                         re.I)
 # Attributes come in any order: Word writes w:type before w:styleId,
-# Pandoc the reverse.
-STYLE_OPEN = re.compile(r"<w:style\b([^>]*)>(.*?)</w:style>", re.S)
+# Pandoc the reverse. The style's content, group 2, is None for a style
+# written as one tag.
+STYLE_OPEN = re.compile(r"<w:style\b([^<>]*?)(?:/>|>(.*?)</w:style>)", re.S)
 STYLE_ATTR = re.compile(r'\bw:(styleId|type)="([^"]*)"')
 STYLE_NAME = re.compile(r'<w:name\s+w:val="([^"]*)"')
 HEADING_ID = re.compile(r"^Heading(\d)$")
@@ -36,12 +44,12 @@ def paragraph_styles(document):
     """Style ids of paragraphs in w:styleId form; empty for none."""
     names = {}
     styles = {}
-    for match in STYLE_OPEN.finditer(document.get("word/styles.xml", b"")
-                                     .decode("utf-8", "replace")):
+    for match in STYLE_OPEN.finditer(xmltext.plain(document.get("word/styles.xml", b"")
+                                                   .decode("utf-8", "replace"))):
         attrs = dict(STYLE_ATTR.findall(match.group(1)))
         if attrs.get("type") != "paragraph" or "styleId" not in attrs:
             continue
-        name = STYLE_NAME.search(match.group(2))
+        name = STYLE_NAME.search(match.group(2) or "")
         styles[attrs["styleId"]] = name.group(1) if name else ""
         if name:
             names[name.group(1).lower()] = attrs["styleId"]
@@ -51,7 +59,7 @@ def paragraph_styles(document):
 def count_styles(xml):
     found = collections.Counter()
     empty = collections.Counter()
-    for match in PARA.finditer(xml):
+    for match in PARA.finditer(xmltext.plain(xml)):
         para = match.group(0)
         style = PSTYLE.search(para)
         style_id = style.group(2) if style else ""
@@ -63,7 +71,7 @@ def count_styles(xml):
 
 def toc_mapping(xml, names):
     """The style-to-level map a TOC field's \\t switch declares."""
-    match = TOC_SWITCH.search(xml)
+    match = TOC_SWITCH.search(xmltext.plain(xml))
     if not match:
         return None
     fields = [f.strip() for f in match.group(1).split(",")]
@@ -118,7 +126,7 @@ def restyle(xml, mapping, keep_empty):
         return PSTYLE.sub(lambda m: m.group(1) + mapping[style.group(2)]
                           + m.group(3), para, count=1)
 
-    return PARA.sub(one, xml), changed, dropped
+    return PARA.sub(one, xmltext.plain(xml)), changed, dropped
 
 
 def xml_escape(text):
@@ -131,15 +139,16 @@ def insert_title(xml, text):
     after the restyle, so it is not demoted with the rest."""
     para = ('<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r>'
             f'<w:t xml:space="preserve">{xml_escape(text)}</w:t></w:r></w:p>')
-    return re.sub(r"(<w:body\b[^>]*>)", lambda m: m.group(1) + para, xml,
+    return re.sub(r"(<w:body\b[^<>]*>)", lambda m: m.group(1) + para, xmltext.plain(xml),
                   count=1)
 
 
 def set_core_title(xml, text):
     """dc:title in docProps/core.xml. Pandoc does not read it, but Word
     shows it and other readers may."""
+    xml = xmltext.plain(xml)
     if re.search(r"<dc:title\b", xml):
-        return re.sub(r"<dc:title\b[^>]*>.*?</dc:title>|<dc:title\b[^>]*/>",
+        return re.sub(r"<dc:title\b[^<>]*?(?:/>|>.*?</dc:title>)",
                       f"<dc:title>{xml_escape(text)}</dc:title>", xml,
                       count=1, flags=re.S)
     return xml.replace("</cp:coreProperties>",
@@ -182,9 +191,17 @@ def heading_map(parts, setting):
 # Tracked deletions (from util/untrack-deletions.py)
 # ---------------------------------------------------------------------------
 
-DEL_RE = re.compile(r"<w:del(?: [^>]*)?>(.*?)</w:del>", re.S)
-RUN_RE = re.compile(r"<w:r(?: [^>]*)?>.*?</w:r>", re.S)
-RPR_RE = re.compile(r"<w:rPr(?: [^>]*)?>", re.S)
+# A deletion's content, read to its end, but never past another <w:del>
+# or </w:del>, which a deletion doesn't hold, so one not closed is read no
+# further than the next: a deleted paragraph mark, <w:del .../> in a
+# paragraph's properties, read on to the next deletion's end had struck
+# every run between the two and left that deletion's tag unclosed.
+DEL_RE = re.compile(r"<w:del(?:\s[^<>]*)?(?<!/)>((?:(?!</?w:del[\s>/]).)*)</w:del>", re.S)
+RUN_RE = re.compile(r"<w:r(?:\s[^<>]*)?(?<!/)>.*?</w:r>", re.S)
+# A run's properties' start tag, or the whole of them where they're empty
+# and written as one tag.
+RPR_RE = re.compile(r"<w:rPr(?:\s[^<>]*)?/?>")
+DEL_TEXT = re.compile(r"<w:delText(?:\s[^<>]*)?(?<!/)>([^<]*)</w:delText>")
 
 
 def strike_run(run):
@@ -196,13 +213,16 @@ def strike_run(run):
         return run
 
     m = RPR_RE.search(run)
+    if m and m.group(0).endswith("/>"):
+        return (run[:m.start()] + m.group(0)[:-2].rstrip() + "><w:strike/></w:rPr>"
+                + run[m.end():])
     if m:
         # w:strike belongs in the run properties, where order is loose
         # enough that appending directly after the opening tag is safe.
         return run[:m.end()] + "<w:strike/>" + run[m.end():]
 
     # No properties yet. They must be the first child of <w:r>.
-    open_tag = re.match(r"<w:r(?: [^>]*)?>", run)
+    open_tag = re.match(r"<w:r(?:\s[^<>]*)?>", run)
     return (run[:open_tag.end()] + "<w:rPr><w:strike/></w:rPr>"
             + run[open_tag.end():])
 
@@ -220,7 +240,7 @@ def strike_deletions(xml):
             return match.group(0)
 
         counts["deletions"] += 1
-        for text in re.findall(r"<w:delText[^>]*>(.*?)</w:delText>", inner, re.S):
+        for text in DEL_TEXT.findall(inner):
             counts["words"] += len(text.split())
 
         def fix(run_match):
@@ -229,13 +249,13 @@ def strike_deletions(xml):
 
         return RUN_RE.sub(fix, inner)
 
-    return DEL_RE.sub(replace, xml), counts
+    return DEL_RE.sub(replace, xmltext.plain(xml)), counts
 
 
 
 def count_deletions(xml):
     """How many tracked deletions hold text."""
-    return sum(1 for m in DEL_RE.finditer(xml) if "<w:delText" in m.group(1))
+    return sum(1 for m in DEL_RE.finditer(xmltext.plain(xml)) if "<w:delText" in m.group(1))
 
 
 # ---------------------------------------------------------------------------

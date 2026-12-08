@@ -419,6 +419,66 @@ def check_core_title_written():
     ]
 
 
+def check_word_repairs_read_tags():
+    """wordrepairs reads a Word file's XML without its comments (xmltext.plain),
+    each tag only to its end, and an element written as one tag as that tag:
+    a deleted paragraph mark, <w:del .../>, read on to the next deletion's
+    end, had struck the runs between and left that deletion unclosed; a
+    style written as one tag took the next style's name; and a comment of
+    40,000 <w:del>, which count_deletions reads in every Word source, took
+    53 seconds to read."""
+    import time
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import wordrepairs
+    import xmltext
+    import xml.etree.ElementTree as ET
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    marked = ('<w:body %s><w:p><w:pPr><w:rPr><w:del w:id="1" w:author="A" w:date="D"/></w:rPr>'
+              '</w:pPr><w:r><w:t>keep</w:t></w:r></w:p><w:p><w:del w:id="2" w:author="A" '
+              'w:date="D"><w:r><w:rPr/><w:delText>gone</w:delText></w:r></w:del></w:p></w:body>'
+              % w)
+
+    def struck():
+        out, counts = wordrepairs.strike_deletions(marked)
+        ET.fromstring(out)
+        return counts == {"deletions": 1, "runs": 1, "words": 1} \
+            and "<w:r><w:t>keep</w:t></w:r>" in out \
+            and "<w:r><w:rPr><w:strike/></w:rPr><w:t>gone</w:t></w:r>" in out \
+            and wordrepairs.count_deletions(marked) == 1 or fail(out)
+
+    def styles():
+        part = ('<w:styles %s><w:style w:type="paragraph" w:styleId="Empty"/><w:style '
+                'w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>'
+                '</w:styles>' % w)
+        body = ('<w:body %s><w:p/><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>T'
+                '</w:t></w:r></w:p></w:body>' % w)
+        found, empty = wordrepairs.count_styles(body)
+        return wordrepairs.paragraph_styles({"word/styles.xml": part.encode()}) \
+            == ({"Empty": "", "Title": "Title"}, {"title": "Title"}) \
+            and found == {"": 1, "Title": 1} and empty == {"": 1}
+
+    def in_time():
+        body = ("<w:body %s><!-- %s --><w:p><w:del><w:r><w:delText>x</w:delText></w:r>"
+                "</w:del></w:p></w:body>" % (w, "<w:del>" * 40000))
+        start = time.process_time()
+        count = wordrepairs.count_deletions(body)
+        out, _ = wordrepairs.strike_deletions(body)
+        return count == 1 and "<!--" not in out and time.process_time() - start < 1
+
+    def plain():
+        return xmltext.plain('\ufeff<?xml version="1.0"?><a><!-- <b> --><?pi x?>'
+                             '<![CDATA[a<b&]]><!-- open') \
+            == '\ufeff<?xml version="1.0"?><a>a&lt;b&amp;' \
+            and xmltext.plain("<a>x</a>") == "<a>x</a>"
+
+    return [
+        ("a deleted paragraph mark struck past no run, and the deletion after it closed", struck),
+        ("a style and a paragraph written as one tag each read as one", styles),
+        ("a comment of 40,000 <w:del> counted and struck in time", in_time),
+        ("comments, instructions, and CDATA read as a parser reads them", plain),
+    ]
+
+
 def check_pandoc_depth_bounded():
     """A source Pandoc reads into JSON nested deeper than
     pandocrun.MAX_JSON_DEPTH stops the reader that would walk it, saying so,
@@ -25687,6 +25747,8 @@ GROUPS = [
      check_core_title_written),
     ("a source Pandoc reads nested past what the run's readers go stops them, saying so",
      check_pandoc_depth_bounded),
+    ("a Word file's repairs read its tags to their ends, without its comments",
+     check_word_repairs_read_tags),
     ("a cartridge's pictures given as data: addresses", check_cartridge_data_pictures),
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),
