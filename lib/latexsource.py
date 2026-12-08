@@ -11914,16 +11914,23 @@ def cut_pages(doc, order, master_stem, front_role, split_levels=(), indices=None
     taken = {master_stem} | {include_stem(p) for p, _ in order}
     pages = [[master_stem, front_role, [], True, None]]
     role, before_appendices, own, count = "main", "main", True, 0
-    queue, at = lift_markers(doc["blocks"]), 0
-    while at < len(queue):
+    # The blocks still to read, as lists and the place reached in each,
+    # where a division's blocks had been put back in one list in its place,
+    # moving the rest along for each (the square of a stranger's thousands).
+    pending = [[lift_markers(doc["blocks"]), 0]]
+    while pending:
+        queue, at = pending[-1]
+        if at >= len(queue):
+            pending.pop()
+            continue
         block = queue[at]
-        at += 1
+        pending[-1][1] = at + 1
         if own and order and block.get("t") == "Div" and _holds_split(block["c"][1],
                                                                       split_levels):
             # A part or a chapter the master sets inside an environment
             # the reader keeps as a division (the appendix package's
             # appendices): the division given up, its blocks in its place.
-            queue[at:at] = block["c"][1]
+            pending.append([block["c"][1], 0])
             continue
         found = []
         block = take_divisions(block, found)
@@ -12006,10 +12013,25 @@ def hoist_headings(blocks, keep=()):
                     current.append(item)
         part()
         return out
+
+    def hoists(div):
+        # Whether split takes a heading out of div: one in it, or in a
+        # division in it, with none of keep's classes on the way; read
+        # without a copy of the division, which split changes.
+        found = [div]
+        while found:
+            attr, content = found.pop()["c"]
+            if keep & set(attr[1]):
+                continue
+            for block in content:
+                if block.get("t") == "Header":
+                    return True
+                if block.get("t") == "Div":
+                    found.append(block)
+        return False
     out = []
     for block in blocks:
-        if block.get("t") == "Div" and any(b.get("t") == "Header" for b in split(
-                json.loads(json.dumps(block)), 1)):
+        if block.get("t") == "Div" and hoists(block):
             out.extend(split(block, 0))
         else:
             out.append(block)
