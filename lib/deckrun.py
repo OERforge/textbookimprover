@@ -23,7 +23,10 @@ each deck (pptxremediate.py). The reports:
   them drafted "Title (2)", the third "Title (3)"; a slide with no title
   drafted from the heading it shows, when it shows one (pptxtitle.py),
   which its copy makes its title in place, numbered so too when an earlier
-  slide has that title;
+  slide has that title; and each deck with no title slide whose
+  properties' title isn't its first slide's, keyed on the deck's name
+  alone, its first slide's title drafted, which its outputs and its
+  copy's properties then take;
 - reading-order-new.csv: each slide read in another order than it's laid
   out, keyed on deck/slide-N, with an order drafted for a person to
   review, as near to the layout as it can come without drawing two
@@ -719,6 +722,8 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
 
         for slide, shape, check, detail in pptxcheck.shared_items(deck, flagged, decided):
             note(shape, check, detail, slide)
+        present["slide"].add(dname)
+        title_report += deck_title_rows(name, dname, deck, titles)
         rows = untitled_rows(name, dname, deck, titles)
         headings.update(r[0] for r in rows if r[1])
         title_report += rows
@@ -799,11 +804,17 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
         hints.append("A Title drafted from a slide's heading makes the heading its title, in "
                      "place, as PowerPoint's Set as Slide Title does; any other Title for a slide "
                      "with none is added above it, where it's read and not seen.")
-    if any(r[3] and r[0] not in headings for r in title_report):
+    if any("/" not in r[0] for r in title_report):
+        hints.append("A row keyed on a deck's name alone is the deck's own title, which its "
+                     "outputs and its copy's properties take in place of its properties' title; "
+                     "a blank one keeps the properties'.")
+    if any(r[3] and r[0] not in headings and "/" in r[0] for r in title_report):
         hints.append("A title for a slide that has one takes its place on the slide, where it's "
                      "seen; the title as it is keeps it.")
     report(reports["slide_titles_new"], TITLE_COLUMNS, title_report,
-           "slide(s) with no title, or with a title an earlier slide has",
+           "slide(s) with no title, or with a title an earlier slide has"
+           + (", and deck(s) whose properties' title isn't their first slide's"
+              if any("/" not in r[0] for r in title_report) else ""),
            paths["slide_titles"], say, " ".join(hints) or None)
     if reports.get("bare_links_new"):
         report(reports["bare_links_new"], LINK_COLUMNS,
@@ -1107,6 +1118,30 @@ def replaced_fonts(replaced):
         decks, total, unembedded = out.get((old, new), (0, 0, 0))
         out[(old, new)] = (decks + 1, total + places, unembedded + bool(embedded))
     return out
+
+
+def deck_title_rows(name, dname, deck, titles):
+    """slide-titles-new.csv's row for a deck with no title slide whose
+    properties' title, which its outputs then take, isn't its first
+    slide's (a title left from an earlier edition, say), the sidecar not
+    deciding it yet: keyed on the deck's name alone, its first slide's
+    title drafted (its first slide shown, as its outputs have it). A deck
+    with a title slide is titled by it in its outputs, so its properties'
+    title is left to it. Both titles are the
+    deck's own text, made one line of text (pptxremediate.clean_title)
+    before they're written."""
+    import pptxsource
+    shown_slides = [s for s in deck.slides if not s.hidden]
+    if dname in titles or not shown_slides or pptxsource.first_title_slide(deck) is not None:
+        return []
+    first = shown_slides[0]
+    own = pptxremediate.clean_title(deck.core_title)
+    shown = pptxremediate.clean_title(
+        first.title or titles.get(pptxremediate.slide_key(dname, first)))
+    if not own or not shown or pptxcheck.same_title(own) == pptxcheck.same_title(shown):
+        return []
+    return [[dname, shown, "%s: its properties' title is \"%s\", its first slide's \"%s\""
+             % (name, own[:80], shown[:80]), "TI", ""]]
 
 
 def untitled_rows(name, dname, deck, titles):

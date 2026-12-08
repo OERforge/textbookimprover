@@ -3703,11 +3703,15 @@ def case_convert(work):
     yield "and a table the census can't guess gets an empty row, nobody's draft", \
         merged == "" and by_source["messy.pptx slide 3"][1:2] == [""] \
         and by_source["messy.pptx slide 3"][8] == "", (merged, tables)
+    slide_rows = [r for r in titles if "/" in r[0]]
     yield "each untitled slide gets a row, and each titled as one before it a drafted one", \
-        [r[:2] + r[3:4] for r in titles] == [
+        [r[:2] + r[3:4] for r in slide_rows] == [
             ["messy/slide-256", "", ""], ["messy/slide-257", "", ""],
             ["messy/slide-259", "Costs (2)", "TI"], ["messy/slide-262", "Words (2)", "TI"]] \
-        and titles[2][2] == "messy.pptx slide 4, titled as slide 3 is", titles
+        and slide_rows[2][2] == "messy.pptx slide 4, titled as slide 3 is", titles
+    yield "and a deck with no title slide, its properties' title not its first slide's, a " \
+        "row of its own, keyed on its name", [r[:2] + r[3:4] for r in titles if "/" not in r[0]] \
+        == [["numbers", "Growth", "TI"]], titles
     orders = rows_of(place(folder, "reading-order-new.csv"))
     yield "a slide read out of its layout's order gets a row with an order drafted", \
         [r[:2] for r in orders] == [["messy/slide-259", "2 4"]] and orders[0][5] == "TI", orders
@@ -5500,6 +5504,113 @@ def case_untitled_deck_title(work):
                                                  sorted(checks), result.stderr[-400:])
 
 
+def case_deck_title_row(work):
+    """A deck's own title, from a row of the slide-titles sidecar keyed on
+    its name alone: its outputs take it, its copy's properties take it in
+    place of theirs, written by parsing the part (a title in a comment
+    isn't its title, one under another prefix is replaced and not added
+    to, a part that doesn't parse is left and said), and the report
+    drafts the row where its properties' title isn't its first slide's."""
+    import pptxparse
+    import pptxremediate
+    import pptxsource
+    dc = 'xmlns:dc="http://purl.org/dc/elements/1.1/"'
+    cp = 'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"'
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    stale = head + '<cp:coreProperties %s %s><!-- <dc:title>Not this</dc:title> -->' \
+        '<dc:title>Old Edition</dc:title><dc:creator>Test</dc:creator></cp:coreProperties>' % (cp, dc)
+    other = head + '<cp:coreProperties %s xmlns:purl="http://purl.org/dc/elements/1.1/">' \
+        '<purl:title>Old Edition</purl:title></cp:coreProperties>' % cp
+    bare = head + '<cp:coreProperties %s xmlns:purl="http://purl.org/dc/elements/1.1/">' \
+        '<purl:creator>Test</purl:creator></cp:coreProperties>' % cp
+    nasty = "Costs <of> R&D\x07 now"
+    new, n, why = pptxremediate.set_core_title(stale, "New Edition", replace=True)
+    kept, kept_n, _ = pptxremediate.set_core_title(stale, "New Edition")
+    yield "a stale title is replaced in place, and one in a comment left as it is, the part's " \
+        "declaration kept; without replace it's left", n == 1 and why is None \
+        and new.startswith(head.strip()) and "<dc:title>New Edition</dc:title>" in new \
+        and "<!-- <dc:title>Not this</dc:title> -->" in new and new.count("<dc:title>") == 2 \
+        and kept == stale and kept_n == 0, new
+    under, n2, _ = pptxremediate.set_core_title(other, "New Edition", replace=True)
+    added, n3, _ = pptxremediate.set_core_title(bare, "New Edition")
+    yield "a title under another prefix bound to Dublin Core is replaced, not added beside, " \
+        "and one added uses that prefix", n2 == 1 and under.count("<purl:title>") == 1 \
+        and "<purl:title>New Edition</purl:title>" in under \
+        and "dc:title" not in under and n3 == 1 and "<purl:title>New Edition</purl:title>" in added, \
+        (under, added)
+    odd, n4, _ = pptxremediate.set_core_title(stale, nasty, replace=True)
+    yield "a title holding <, &, and a control character is written as text, the control out", \
+        n4 == 1 and "<dc:title>Costs &lt;of&gt; R&amp;D now</dc:title>" in odd \
+        and "\x07" not in odd, odd
+    broken = head + "<cp:coreProperties %s %s><dc:title>Old" % (cp, dc)
+    typed = head + '<!DOCTYPE x [<!ENTITY e "Old">]><cp:coreProperties %s %s><dc:title>&e;' \
+        '</dc:title></cp:coreProperties>' % (cp, dc)
+    left = [pptxremediate.set_core_title(x, "New Edition", replace=True) for x in (broken, typed)]
+    yield "a part that doesn't parse, or declares a document type, is left as it is, and why said", \
+        [(x == y, n) for (x, n, _), y in zip(left, (broken, typed))] == [(True, 0), (True, 0)] \
+        and all(w for _x, _n, w in left), left
+    sidecar = os.path.join(work, "titles.csv")
+    with open(sidecar, "w", encoding="utf-8") as fh:
+        fh.write("Slide,Title\nweek-1,  The \u202eNew\x07  Title \nweek-2,\nweek-2/slide-256,\n")
+    read = pptxremediate.title_rows(sidecar)
+    yield "the sidecar reads a deck's row by its name alone, cleaned, a blank one kept as a " \
+        "decision, and a slide's blank row as no row", \
+        read == {"week-1": "The New Title", "week-2": ""}, read
+    slides = [{"shapes": [title(2, "Chapter 1 An Introduction", box=TITLE_BOX),
+                          content(3, ["What we cover"])]},
+              {"shapes": [title(2, "Next", box=TITLE_BOX), content(3, ["Text"])]}]
+    path = os.path.join(work, "week-1.pptx")
+    deck(path, slides, core_title="Sociology 2nd Edition - Chapter 1")
+    doc, _record = pptxsource.read(path, work, work, titles={"week-1": "Chapter 1 An Introduction"})
+    meta = {k: doc["meta"].get(k, {}).get("c") for k in ("title-meta", "pagetitle")}
+    yield "a conversion gives the deck's row as its outputs' title, its page's too", \
+        meta == {"title-meta": "Chapter 1 An Introduction",
+                 "pagetitle": "Chapter 1 An Introduction"}, meta
+    problems = []
+    out = os.path.join(work, "week-1-copy.pptx")
+    rem.remediate(path, out, titles={"week-1": "Chapter 1 An Introduction"}, problems=problems)
+    copied = pptxparse.read(out).core_title
+    broken_deck = os.path.join(work, "broken.pptx")
+    with zipfile.ZipFile(path) as z, zipfile.ZipFile(broken_deck, "w") as w:
+        for info in z.infolist():
+            w.writestr(info, broken.encode("utf-8") if info.filename == "docProps/core.xml"
+                       else z.read(info))
+    problems_broken = []
+    rem.remediate(broken_deck, os.path.join(work, "broken-copy.pptx"),
+                  titles={"broken": "Chapter 1 An Introduction"}, problems=problems_broken)
+    yield "the copy's properties take the deck's row in place of their stale title; a part " \
+        "that doesn't parse is left, and the copy says so", \
+        copied == "Chapter 1 An Introduction" and not problems \
+        and [k for k, _w in problems_broken] == ["broken"], (copied, problems, problems_broken)
+    rows = deckrun.deck_title_rows("week-1.pptx", "week-1", pptxparse.read(path), {})
+    none = deckrun.deck_title_rows("week-1.pptx", "week-1", pptxparse.read(path), {"week-1": ""})
+    yield "the report drafts the deck's row, its first slide's title, where its properties' " \
+        "title isn't that, and none once a row decides it", \
+        [r[:2] + r[3:4] for r in rows] == [["week-1", "Chapter 1 An Introduction", "TI"]] \
+        and "Sociology 2nd Edition - Chapter 1" in rows[0][2] and none == [], (rows, none)
+    if not pandoc_ok():
+        return
+    folder = project(place(work, "project"))
+    deck(place(folder, "week-1.pptx"), slides, core_title="Sociology 2nd Edition - Chapter 1")
+    with open(place(folder, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  copy:\n    format: source\n  pages:\n    format: html\n")
+    first = convert(folder, "--quick")
+    drafted = [r for r in rows_of(place(folder, "slide-titles-new.csv")) if r[0] == "week-1"]
+    with open(place(folder, "slide-titles.csv"), "w", encoding="utf-8") as fh:
+        fh.write("Slide,Title\nweek-1,Chapter 1 An Introduction\n")
+    second = convert(folder, "--quick")
+    page = open(place(folder, "pages", "week-1.html"), encoding="utf-8").read()
+    with zipfile.ZipFile(place(folder, "copy", "week-1.pptx")) as z:
+        core = z.read("docProps/core.xml").decode("utf-8")
+    after = [r for r in rows_of(place(folder, "slide-titles-new.csv")) if r[0] == "week-1"]
+    yield "through a run: the row drafted; decided, the page's <title> and the copy's " \
+        "properties are the row's, and the row is off the report", \
+        first.returncode == 0 and second.returncode == 0 and len(drafted) == 1 \
+        and "<title>Chapter 1 An Introduction</title>" in page \
+        and "<dc:title>Chapter 1 An Introduction</dc:title>" in core and not after, \
+        (drafted, re.findall(r"<title>.*?</title>", page), core[-300:], second.stderr[-400:])
+
+
 def drawn_list_slides():
     """Three slides: four items drawn with a small square for each bullet,
     on a card behind them (slide 1); three with a box for each number, 03
@@ -6765,6 +6876,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("the round trip", case_round_trip),
          ("the title slide as LibreOffice saves one", case_saved_title),
          ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),
+         ("a deck's own title from the slide-titles sidecar", case_deck_title_row),
          ("a list drawn with marks found, drafted, and read as a list", case_drawn_lists),
          ("decks in other formats", case_other_formats),
          ("a deck in ODP, saved by LibreOffice", case_other_formats_libreoffice),

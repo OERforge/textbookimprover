@@ -253,7 +253,8 @@ CHECKS = OrderedDict([
     ("pptx-no-language", ("the deck's text declares no language", "warning",
                           "WCAG 2.0 SC 3.1.1 (A)", "source")),
     ("pptx-no-core-title", ("the deck's properties give no title, which a PDF made from it "
-                            "takes as its own; a copy takes the first slide's", "note",
+                            "takes as its own; a copy takes the slide-titles sidecar's row "
+                            "for the deck, or else the first slide's", "note",
                             "WCAG 2.0 SC 2.4.2 (A)", "tool")),
     ("pptx-hidden-slide", ("a hidden slide, which a PDF or a converted copy may include or "
                            "leave out", "note", "", "manual")),

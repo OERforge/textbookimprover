@@ -17,7 +17,7 @@ A part's reports and drafts are written to `output/reports/<part>/` (`output/rep
 | `math-keep.csv` | Math the repairs should leave as it was | `math-repaired.csv` | [Math kept as it was](#math-kept-as-it-was) |
 | `languages.csv` | A page's language, where it isn't the book's | `languages-new.csv` | [A page's language](#a-pages-language) |
 | `page-names.csv` | The name of a page cut from a longer source | `page-names-new.csv` | [Naming the pages](splitting.md#naming-the-pages) |
-| `slide-titles.csv`, `reading-order.csv`, `drawn-lists.csv` | A deck's slide titles, the order its slides are read in, and its lists drawn with marks | `slide-titles-new.csv`, `reading-order-new.csv`, `drawn-lists-new.csv` | [Slides](slides.md#the-reports-and-the-sidecars) |
+| `slide-titles.csv`, `reading-order.csv`, `drawn-lists.csv` | A deck's slide titles and its own title (a row keyed on its name alone), the order its slides are read in, and its lists drawn with marks | `slide-titles-new.csv`, `reading-order-new.csv`, `drawn-lists-new.csv` | [Slides](slides.md#the-reports-and-the-sidecars) |
 
 The sections below take the less common sidecars first. [Reports](#reports) lists every report, and [Sidecar files](#sidecar-files) has the three most books need, after what applies to all of them: opening one in a spreadsheet, and what the run does with one it can't read or change.
 

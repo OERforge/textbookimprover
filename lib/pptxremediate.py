@@ -80,6 +80,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import html
 import os
+import unicodedata
 import posixpath
 import re
 import shutil
@@ -211,13 +212,37 @@ def header_rows(path, unknown=None):
 
 
 def title_rows(path):
-    """{slide key: title} from a slide-titles sidecar."""
+    """{slide key: title} from a slide-titles sidecar, and {deck: title}
+    for a row keyed on a deck's name alone (deck_name(), which holds no
+    slash, so no slide's key is one): the title its outputs and its copy's
+    properties take, or "" for a blank row, which keeps the deck's own.
+    A slide's blank row is no row."""
     found = {}
     for row in sidecar_rows(path):
-        title = " ".join(row[1].split())
-        if title:
+        title = clean_title(row[1])
+        if title or "/" not in row[0]:
             found[row[0]] = title
     return found
+
+
+# The bidirectional embeddings, overrides, and isolates, which reorder
+# what a title shows.
+BIDI_CONTROLS = re.compile("[\u202a-\u202e\u2066-\u2069]")
+
+
+def clean_title(text):
+    """A title as a stranger's deck or a person's sidecar gives it, made
+    one line of text: control characters and bidirectional controls out,
+    its spaces collapsed."""
+    text = BIDI_CONTROLS.sub("", text or "")
+    text = "".join(" " if unicodedata.category(c) == "Cc" else c for c in text)
+    return " ".join(text.split())
+
+
+def deck_title(titles, deck):
+    """The title the slide-titles sidecar gives a deck, keyed on its name;
+    None where it gives none or keeps the deck's own."""
+    return titles.get(deck) or None
 
 
 def order_rows(path, bad=None):
@@ -1131,18 +1156,52 @@ def first_title(parsed, deck, titles):
     return (first and (first.title or titles.get(slide_key(deck, first)))) or None
 
 
-def set_core_title(xml, title):
-    """core.xml with a title when it has none."""
-    if re.search(r"<dc:title>\s*[^\s<]", xml):
-        return xml, 0
-    element = "<dc:title>%s</dc:title>" % _text(title)
-    if re.search(r"<dc:title\s*/>|<dc:title>\s*</dc:title>", xml):
-        return re.sub(r"<dc:title\s*/>|<dc:title>\s*</dc:title>", lambda _match: element, xml,
-                      count=1), 1
-    match = re.search(r"<cp:coreProperties\b[^>]*>", xml)
-    if not match or "xmlns:dc=" not in xml:
-        return xml, 0
-    return xml[:match.end()] + element + xml[match.end():], 1
+DC = "http://purl.org/dc/elements/1.1/"
+
+
+def set_core_title(xml, title, replace=False):
+    """core.xml with its title, the Dublin Core title under whatever
+    prefix the part binds it to: added where it has none, and with replace
+    given where it has another. (xml, 1 if changed else 0, why it was left
+    as it was or None). The part is parsed, never matched by pattern, so a
+    title in a comment isn't taken for its own, and a second title is never
+    added beside one under another prefix, which OPC doesn't allow: a part
+    that holds a document type declaration, which OPC doesn't allow, or
+    that doesn't parse, is left as it is, and why said."""
+    from xml.dom import minidom
+    from xml.parsers.expat import ExpatError
+    if "<!DOCTYPE" in xml or "<!ENTITY" in xml:
+        return xml, 0, "its properties declare a document type, so their title is left as it is"
+    head = re.match(r"\s*(<\?xml[^>]*\?>)", xml)
+    try:
+        doc = minidom.parseString(xml[head.end():] if head else xml)
+    except (ExpatError, ValueError):
+        return xml, 0, "its properties (docProps/core.xml) can't be read as XML, so their title " \
+            "is left as it is"
+    root = doc.documentElement
+    title = clean_title(title)
+    found = [n for n in root.childNodes
+             if n.nodeType == n.ELEMENT_NODE and n.namespaceURI == DC and n.localName == "title"]
+    now = clean_title("".join(t.data for n in found[:1] for t in n.childNodes
+                              if t.nodeType in (t.TEXT_NODE, t.CDATA_SECTION_NODE)))
+    if not title or (now and not replace) or (now == title and len(found) == 1):
+        return xml, 0, None
+    if found:
+        element = found[0]
+        for extra in found[1:]:
+            root.removeChild(extra)
+        for child in list(element.childNodes):
+            element.removeChild(child)
+    else:
+        prefix = next((name.split(":", 1)[1] for name, value in root.attributes.items()
+                       if name.startswith("xmlns:") and value == DC), None)
+        element = doc.createElementNS(DC, prefix + ":title" if prefix else "title")
+        if not prefix:
+            element.setAttribute("xmlns", DC)
+        root.insertBefore(element, root.firstChild)
+    element.appendChild(doc.createTextNode(title))
+    written = root.toxml()
+    return (head.group(1) if head else "") + written, 1, None
 
 
 # PowerPoint's names for the lists in docProps/app.xml it keeps of the
@@ -1241,7 +1300,9 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
     header_rows(), title_rows(), order_rows(), and link_rows() read them;
     deck, the name keys use (deck_name()). The file's properties get
     core_title as their title when they have none, or, when it's True, the
-    first slide's title, the sidecar's if the slide has none of its own.
+    title the slide-titles sidecar gives the deck (keyed on its name),
+    which replaces theirs, else the first slide's title, the sidecar's if
+    the slide has none of its own.
     problems, a list, is told each order not written, by its slide's key,
     and each font not replaced and each table decided and not written, by
     the deck's name, and why. equations:
@@ -1272,8 +1333,11 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
     describe = describe or equation_text
     deck = deck or deck_name(source)
     parsed = pptxparse.read(source)
+    # The deck's own row of the slide-titles sidecar, which replaces the
+    # title its properties have.
+    own_title = deck_title(titles, deck)
     if core_title is True:
-        core_title = first_title(parsed, deck, titles)
+        core_title = own_title or first_title(parsed, deck, titles)
     counts = {"described": 0, "decorative": 0, "header_rows": 0, "header_columns": 0,
               "titles": 0, "titles_in_place": 0, "language": 0, "core_title": 0, "repaired": 0,
               "skipped": 0, "orders": 0, "orders_refused": 0, "retitled": 0, "titles_kept": 0,
@@ -1527,11 +1591,14 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
                 texts[part] = xml
                 edits += n
         counts["language"] += 1 if edits else 0
-    if core_title and "docProps/core.xml" in parts and not parsed.core_title:
-        xml, n = set_core_title(text_of("docProps/core.xml"), core_title)
+    core = parsed.core_part
+    if core_title and core in parts and (own_title or not parsed.core_title):
+        xml, n, why = set_core_title(text_of(core), core_title, replace=bool(own_title))
         if n:
-            texts["docProps/core.xml"] = xml
+            texts[core] = xml
             counts["core_title"] += 1
+        if why and problems is not None:
+            problems.append((deck, why))
     gone, swapped = set(), {}
     for old, new in (fonts or {}).items():
         embedded = parsed.fonts.embedded.get(old)

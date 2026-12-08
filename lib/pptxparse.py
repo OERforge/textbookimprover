@@ -19,8 +19,9 @@ which is what PowerPoint shows; PowerPoint keeps a copy in mc:Fallback
 for older readers, with the same shape ids, which the remediation edits
 too.
 
-Two things Pandoc's PowerPoint writer leaves in a deck are read past and
-recorded in Deck.malformed, since PowerPoint can't read them as written:
+The file's properties, where they can't be read as XML, are read past
+and recorded in Deck.malformed too. Two things Pandoc's PowerPoint writer
+leaves in a deck are read past and recorded in Deck.malformed, since PowerPoint can't read them as written:
 a prefix used without its namespace declared (a14, for a formula in a
 table cell), which PowerPoint repairs by removing content, and a shape
 with no properties at all (an empty p:sp, for a date its layout has no
@@ -376,7 +377,7 @@ class Slide:
 class Deck:
     __slots__ = ("path", "slides", "width", "height", "sections", "core_title", "creator",
                  "application", "languages", "default_language", "masters", "images",
-                 "parts", "presentation_part", "master_languages", "malformed", "fonts")
+                 "parts", "presentation_part", "master_languages", "malformed", "fonts", "core_part")
 
     def __init__(self, path):
         self.path = path
@@ -384,6 +385,8 @@ class Deck:
         self.width = self.height = 0
         self.sections = []          # (name, [slide ids])
         self.core_title = self.creator = self.application = None
+        # The core properties' part, where the package's relationship puts it.
+        self.core_part = "docProps/core.xml"
         self.languages = collections.Counter()
         self.default_language = None
         self.masters = []           # (part, [Shape]) for each layout and master
@@ -1152,12 +1155,20 @@ def read(path):
                 if default.get("lang"):
                     deck.master_languages[default.get("lang")] += 1
         core = rel_target(root_rels, "core-properties") or "docProps/core.xml"
+        deck.core_part = core
         if core in deck.parts:
-            croot = parse_xml(bags.read_member(zf, core))
-            title = croot.find(q("dc:title"))
-            deck.core_title = title.text.strip() if title is not None and title.text else None
-            creator = croot.find(q("dc:creator"))
-            deck.creator = creator.text if creator is not None else None
+            # A deck whose properties don't parse is read without them, and
+            # the part named (pptx-malformed): its slides are what matter.
+            try:
+                croot = parse_xml(bags.read_member(zf, core))
+            except ET.ParseError:
+                croot = None
+                deck.malformed.append((core, "the file's properties can't be read as XML"))
+            if croot is not None:
+                title = croot.find(q("dc:title"))
+                deck.core_title = title.text.strip() if title is not None and title.text else None
+                creator = croot.find(q("dc:creator"))
+                deck.creator = creator.text if creator is not None else None
         app = rel_target(root_rels, "extended-properties") or "docProps/app.xml"
         if app in deck.parts:
             match = re.search(rb"<Application>([^<]*)</Application>", bags.read_member(zf, app))

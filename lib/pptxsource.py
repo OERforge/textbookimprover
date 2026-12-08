@@ -385,6 +385,17 @@ def chain_levels(lists):
 # --------------------------------------------------------------------------
 
 
+def first_title_slide(deck):
+    """The deck's first slide shown, where it's a title slide (its title a
+    Title Slide layout's, or a title and a subtitle alone): the deck's
+    title and subtitle in every format; None where it isn't one."""
+    shown = [s for s in deck.slides if not s.hidden]
+    if shown and shown[0].title_shape is not None and (
+            shown[0].title_shape.ph_type == "ctrTitle" or bare_title_slide(shown[0])):
+        return shown[0]
+    return None
+
+
 def bare_title_slide(slide):
     """Whether a slide holds a title, a subtitle with text, and nothing
     else the reader keeps, which is how LibreOffice saves a title slide:
@@ -1178,10 +1189,7 @@ class Reader:
             for sid in ids:
                 sections.setdefault(sid, (n, name))
         opened = set()
-        title_slide = None
-        if shown and shown[0].title_shape is not None and (
-                shown[0].title_shape.ph_type == "ctrTitle" or bare_title_slide(shown[0])):
-            title_slide = shown[0]
+        title_slide = first_title_slide(deck)
         for slide in shown:
             self.slide = slide
             self.part = slide.part
@@ -1232,10 +1240,15 @@ class Reader:
         # (a page's <title>, a PDF's and a PowerPoint file's properties) by
         # its properties' title, else by its first slide's, as its copy's
         # properties are (pptxremediate.first_title).
-        named = None if title_slide is not None else (
-            deck.core_title or pptxremediate.first_title(deck, self.name, self.titles))
+        # The title the slide-titles sidecar gives the deck, keyed on its
+        # name, is its outputs' over any other, its page's too.
+        own = pptxremediate.deck_title(self.titles, self.name)
+        named = own or (None if title_slide is not None else (
+            deck.core_title or pptxremediate.first_title(deck, self.name, self.titles)))
         if named:
             meta["title-meta"] = {"t": "MetaString", "c": named}
+        if own:
+            meta["pagetitle"] = {"t": "MetaString", "c": own}
         if deck.language:
             meta["lang"] = {"t": "MetaString", "c": deck.language}
         resolved = self.resolve_links({"blocks": blocks, "meta": dict(meta)})
