@@ -93,6 +93,7 @@ import proposal
 import renaming
 import sandbox
 import sidecars
+import xmltext
 import yamlsplice
 from projectpaths import Refused
 
@@ -996,7 +997,7 @@ def rewrite_html(text, changes, removes):
     return rewrite_markup(text, lambda v, link: changes.get(v), set(removes))
 
 
-RELATIONSHIP = re.compile(r"<Relationship\b[^>]*?/?>", re.S)
+RELATIONSHIP = re.compile(r"<Relationship\b[^<>]*?/?>", re.S)
 
 
 def _refuse_entity(*args):
@@ -1068,7 +1069,7 @@ def docx_problem(data):
 
 # A Word page's hyperlink, empty or holding its words (Word nests none),
 # and the relationship its r:id names.
-HYPERLINK = re.compile(r"<w:hyperlink\b([^>]*?)(/>|>(.*?)</w:hyperlink>)", re.S)
+HYPERLINK = re.compile(r"<w:hyperlink\b([^<>]*?)(/>|>(.*?)</w:hyperlink>)", re.S)
 HYPERLINK_ID = re.compile(r"""\br:id\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
@@ -1101,7 +1102,9 @@ def _rewritten_docx(data, change):
         name = info.filename
         if not re.match(r"word/_rels/[^/]+\.xml\.rels\Z", name):
             continue
-        text = bags.read_member(zf, info).decode("utf-8", "replace")
+        # As a parser reads it (xmltext.plain): a stranger's comment of
+        # thousands of tags cost the patterns their square.
+        text = xmltext.plain(bags.read_member(zf, info).decode("utf-8", "replace"))
         part = "word/" + name[len("word/_rels/"):-len(".rels")]
         problem = relationships_problem(text)
         if problem:
@@ -1130,7 +1133,7 @@ def _rewritten_docx(data, change):
     for part, ids in unwrap.items():
         if part not in names:
             continue
-        text = bags.read_member(zf, part).decode("utf-8", "replace")
+        text = xmltext.plain(bags.read_member(zf, part).decode("utf-8", "replace"))
 
         def unwrapped(m, ids=ids):
             rid = HYPERLINK_ID.search(m.group(1))

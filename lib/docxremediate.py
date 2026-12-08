@@ -71,6 +71,7 @@ import bags
 import docxtarget
 import languages
 import pandocrun
+import xmltext
 import sidecars
 import projectpaths
 
@@ -102,7 +103,7 @@ def _own_rows(table):
     """[(start, end)] of the table's own rows, relative to table, not those
     of a table nested in a cell."""
     rows, depth, start = [], 0, None
-    for m in re.finditer(r"<w:tbl>|</w:tbl>|<w:tr\b[^>]*>|</w:tr>", table):
+    for m in re.finditer(r"<w:tbl>|</w:tbl>|<w:tr\b[^<>]*>|</w:tr>", table):
         tag = m.group(0)
         if tag == "<w:tbl>":
             depth += 1
@@ -118,14 +119,14 @@ def _own_rows(table):
 
 def _text(fragment):
     return " ".join(html.unescape("".join(
-        re.findall(r"<w:t(?:\s[^>]*)?>([^<]*)</w:t>", fragment))).split())
+        re.findall(r"<w:t(?:\s[^<>]*)?>([^<]*)</w:t>", fragment))).split())
 
 
 def _set_header_row(row):
     """A row with its tblHeader on."""
     if re.search(r"<w:tblHeader\b", row):
-        return re.sub(r"<w:tblHeader\b[^>]*/>", "<w:tblHeader/>", row, count=1)
-    open_tag = re.match(r"<w:tr\b[^>]*>", row).group(0)
+        return re.sub(r"<w:tblHeader\b[^<>]*/>", "<w:tblHeader/>", row, count=1)
+    open_tag = re.match(r"<w:tr\b[^<>]*>", row).group(0)
     rest = row[len(open_tag):]
     prex = re.match(r"\s*<w:tblPrEx>.*?</w:tblPrEx>", rest, re.S)
     at = len(open_tag) + (prex.end() if prex else 0)
@@ -143,7 +144,7 @@ def _set_look(table, bits):
     if not tbl_pr:
         return table
     props = tbl_pr.group(0)
-    look = re.search(r"<w:tblLook\b[^>]*/>", props)
+    look = re.search(r"<w:tblLook\b[^<>]*/>", props)
     if look:
         tag = look.group(0)
         for flag, name in ((FIRST_ROW, "firstRow"), (FIRST_COLUMN, "firstColumn")):
@@ -171,7 +172,7 @@ def _title_bookmark(table, name, ident):
     if re.search(r'w:name="(?:Column|Row)?Title[^"]*"', table, re.I):
         return table
     cell = table.find("<w:tc>")
-    para = re.compile(r"<w:p\b[^>]*>").search(table, cell) if cell >= 0 else None
+    para = re.compile(r"<w:p\b[^<>]*>").search(table, cell) if cell >= 0 else None
     if not para:
         return table
     at = para.end()
@@ -250,7 +251,7 @@ def remediate_images(xml, alts):
         if not embed or embed.group(1) not in alts:
             return drawing
         alt = alts[embed.group(1)]
-        doc_pr = re.search(r"<wp:docPr\b([^>]*?)(/?)>", drawing)
+        doc_pr = re.search(r"<wp:docPr\b([^<>]*?)(/?)>", drawing)
         if not doc_pr:
             return drawing
         # An author's own title stays with a described image; a decorative
@@ -315,8 +316,8 @@ def _run(text):
     return '<w:r><w:t xml:space="preserve">%s</w:t></w:r>' % html.escape(text, quote=False)
 
 
-SKIPPABLE = (r"(?:\s*(?:<w:bookmark(?:Start|End)\b[^>]*/>|<w:p\b[^>]*/>|"
-             r"<w:p\b[^>]*>\s*(?:<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)?\s*</w:p>))*\s*")
+SKIPPABLE = (r"(?:\s*(?:<w:bookmark(?:Start|End)\b[^<>]*/>|<w:p\b[^<>]*/>|"
+             r"<w:p\b[^<>]*>\s*(?:<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)?\s*</w:p>))*\s*")
 
 
 def remediate_captions(xml, applied, resolved):
@@ -343,10 +344,10 @@ def remediate_captions(xml, applied, resolved):
             sides = ("before", "after") if how == "caption" else (how[len("label-"):],)
             for side in sides:
                 if side == "after":
-                    found = re.compile(SKIPPABLE + r"(<w:p\b[^>]*>(?:(?!</w:p>).)*)(</w:p>)",
+                    found = re.compile(SKIPPABLE + r"(<w:p\b[^<>]*>(?:(?!</w:p>).)*)(</w:p>)",
                                        re.S).match(xml, end)
                 else:
-                    paras = list(re.finditer(r"(<w:p\b[^>]*>(?:(?!</w:p>).)*)(</w:p>)" + SKIPPABLE
+                    paras = list(re.finditer(r"(<w:p\b[^<>]*>(?:(?!</w:p>).)*)(</w:p>)" + SKIPPABLE
                                              + r"\Z", xml[:start], re.S))
                     found = paras[-1] if paras else None
                 if found and _text(found.group(1)) == " ".join(key.split()):
@@ -381,7 +382,7 @@ def remediate_captions(xml, applied, resolved):
 # replacement is what Pandoc writes for the TeX the filter writes, so the
 # file reads back as the pages already read; the bar, below, by way of
 # docxrepair.
-MATH_RUN = re.compile(r"(<m:r>)((?:(?!</m:r>).)*?)(<m:t(?:\s[^>]*)?>)([^<]*)(</m:t>)(</m:r>)", re.S)
+MATH_RUN = re.compile(r"(<m:r>)((?:(?!</m:r>).)*?)(<m:t(?:\s[^<>]*)?>)([^<]*)(</m:t>)(</m:r>)", re.S)
 # A bar written as an upper limit: the base, and a macron or an en dash as
 # the limit. Pandoc writes \bar{x} as an accent whose character is an
 # overline (U+203E), for which Narrator said nothing in Word or PowerPoint,
@@ -397,7 +398,7 @@ BAR = '<m:acc><m:accPr><m:chr m:val="\u00af" /></m:accPr><m:e>%s</m:e></m:acc>'
 HAT = '<m:acc><m:accPr><m:chr m:val="\u0302" /></m:accPr><m:e>%s</m:e></m:acc>'
 # A subscript's slashed O in a run of math: a run of text (m:nor, m:lit) is
 # \text{} to Pandoc, which the filter's fix doesn't reach; nor its bars.
-SUB_SLASHED_O = re.compile(r"(<m:sub><m:r>(?:(?!</m:r>|<m:nor\b|<m:lit\b).)*?<m:t(?:\s[^>]*)?>)\u00d8"
+SUB_SLASHED_O = re.compile(r"(<m:sub><m:r>(?:(?!</m:r>|<m:nor\b|<m:lit\b).)*?<m:t(?:\s[^<>]*)?>)\u00d8"
                            r"(</m:t></m:r></m:sub>)", re.S)
 EQUATION_CHARACTERS = {"\u00b5": "\u03bc", "\u2206": "\u0394"}
 
@@ -454,7 +455,7 @@ BIG_OPERATORS = (set(range(0x220F, 0x2212)) | set(range(0x222B, 0x2234)) | set(r
                  | set(range(0x27D5, 0x27DA)) | {0x29F8, 0x29F9} | (set(range(0x2A00, 0x2A22)) - {0x2A0A})
                  | {0x2AFC, 0x2AFF})
 VALUE = re.compile(r'\bm:val\s*=\s*"([^"]*)"')
-STYLE = re.compile(r"<m:(?:nor|lit|sty|scr)\b[^>]*/>")
+STYLE = re.compile(r"<m:(?:nor|lit|sty|scr)\b[^<>]*/>")
 
 
 def _tree(eq):
@@ -490,8 +491,8 @@ def _value(node, name):
     return found.group(1) if found else None
 
 
-RUN_PROPS = re.compile(r"<m:rPr\b[^>]*?(?:/>|>.*?</m:rPr>)", re.S)
-STYLED_PROPS = re.compile(r'<m:(?:sty\b[^>]*\bm:val\s*=\s*"(?:b|i|bi)"|scr\b[^>]*\bm:val\s*=\s*'
+RUN_PROPS = re.compile(r"<m:rPr\b[^<>]*?(?:/>|>.*?</m:rPr>)", re.S)
+STYLED_PROPS = re.compile(r'<m:(?:sty\b[^<>]*\bm:val\s*=\s*"(?:b|i|bi)"|scr\b[^<>]*\bm:val\s*=\s*'
                           r'"(?:script|fraktur|double-struck|sans-serif|monospace)")')
 
 
@@ -659,7 +660,7 @@ def _repair_run(m, counts):
 
 LIMIT_OPEN = re.compile(r"<m:limUpp>")
 LIMIT_HEAD = re.compile(r"(?:<m:limUppPr>(?:(?!</m:limUppPr>).)*</m:limUppPr>)?<m:e>", re.S)
-LIMIT_TAIL = re.compile(r"</m:e><m:lim><m:r>(?:(?!</m:r>|<m:nor\b|<m:lit\b).)*?<m:t(?:\s[^>]*)?>"
+LIMIT_TAIL = re.compile(r"</m:e><m:lim><m:r>(?:(?!</m:r>|<m:nor\b|<m:lit\b).)*?<m:t(?:\s[^<>]*)?>"
                         r"([\u00af\u2013])</m:t></m:r></m:lim></m:limUpp>", re.S)
 BASE_TAG = re.compile(r"<m:e>|</m:e>")
 
@@ -725,10 +726,10 @@ def equation_texs(parts, name):
     import subprocess
     import docxrepair
     equations = [docxrepair.bar_accents(eq)[0]
-                 for eq in EQUATION.findall(parts[name].decode("utf-8"))]
+                 for eq in EQUATION.findall(xmltext.plain(parts[name].decode("utf-8")))]
     if not equations:
         return []
-    document = parts["word/document.xml"].decode("utf-8")
+    document = xmltext.plain(parts["word/document.xml"].decode("utf-8"))
     body_start = document.index("<w:body>") + len("<w:body>")
     body_end = document.rindex("</w:body>")
     body = "".join("<w:p>%s</w:p>" % eq for eq in equations)
@@ -796,12 +797,12 @@ def remediate_equations(xml, skip=(), pattern=None, macron_bars=False):
 # symbol font is left, and so is a span that crosses a link's edge or holds
 # a note reference or a picture. Each place not written is counted.
 PLACEHOLDER = "\ufffc"
-RUN = re.compile(r"<w:r(?:\s[^>]*)?>((?:(?!</w:r>).)*)</w:r>", re.S)
-UNIT = re.compile(r"(<m:oMath>(?:(?!</m:oMath>).)*</m:oMath>)|(<w:r(?:\s[^>]*)?>(?:(?!</w:r>).)*</w:r>)"
-                  r"|(<w:hyperlink\b[^>]*>)|(</w:hyperlink>)", re.S)
-RUN_PARTS = re.compile(r"(<w:rPr>(?:(?!</w:rPr>).)*</w:rPr>)|<w:t(?:\s[^>]*)?>([^<]*)</w:t>|<w:t\s*/>"
-                       r"|(<w:tab\s*/>|<w:br\b[^>]*/>|<w:cr\s*/>)|(<w:lastRenderedPageBreak\s*/>)"
-                       r"|(<[^>]+>)", re.S)
+RUN = re.compile(r"<w:r(?:\s[^<>]*)?>((?:(?!</w:r>).)*)</w:r>", re.S)
+UNIT = re.compile(r"(<m:oMath>(?:(?!</m:oMath>).)*</m:oMath>)|(<w:r(?:\s[^<>]*)?>(?:(?!</w:r>).)*</w:r>)"
+                  r"|(<w:hyperlink\b[^<>]*>)|(</w:hyperlink>)", re.S)
+RUN_PARTS = re.compile(r"(<w:rPr>(?:(?!</w:rPr>).)*</w:rPr>)|<w:t(?:\s[^<>]*)?>([^<]*)</w:t>|<w:t\s*/>"
+                       r"|(<w:tab\s*/>|<w:br\b[^<>]*/>|<w:cr\s*/>)|(<w:lastRenderedPageBreak\s*/>)"
+                       r"|(<[^<>]+>)", re.S)
 UNMAPPABLE = ("<w:del ", "<w:del>", "<w:ins ", "<w:ins>", "<w:fldChar", "<w:instrText",
               "<w:fldSimple", "<w:sym ", "<w:txbxContent", "<w:moveFrom", "<w:moveTo")
 
@@ -994,7 +995,7 @@ def _place_in(para, spans, omml, counts):
     return "".join(out)
 
 
-PARAGRAPH = re.compile(r"<w:p(?:\s[^>]*)?>(?:(?!<w:p[\s>]).)*?</w:p>", re.S)
+PARAGRAPH = re.compile(r"<w:p(?:\s[^<>]*)?>(?:(?!<w:p[\s>]).)*?</w:p>", re.S)
 
 
 def remediate_text_math(xml, places, omml):
@@ -1097,7 +1098,7 @@ def remediate_picture_minus(xml, pictures):
         if not embed or embed.group(1) not in wanted:
             return drawing
         edits = wanted[embed.group(1)]
-        described = re.search(r'(<wp:docPr\b[^>]*?\sdescr=")([^"]*)"', drawing)
+        described = re.search(r'(<wp:docPr\b[^<>]*?\sdescr=")([^"]*)"', drawing)
         if not described:
             return drawing
         pieces, n = [], 0
@@ -1252,7 +1253,7 @@ def equations_for(texs):
     finally:
         os.remove(path)
     body = document[document.index("<w:body>"):]
-    paras = re.findall(r"<w:p(?:\s[^>]*)?>(?:(?!</w:p>).)*</w:p>", body, re.S)
+    paras = re.findall(r"<w:p(?:\s[^<>]*)?>(?:(?!</w:p>).)*</w:p>", body, re.S)
     out = {}
     for tex, para in zip(texs, paras):
         found = re.findall(r"<m:oMath>(?:(?!</m:oMath>).)*</m:oMath>", para, re.S)
@@ -1279,7 +1280,7 @@ def replace_links(xml, rels, replacements):
                     'Target="%s"' % m.group(2),
                     'Target="%s"' % html.escape(replacements[target], quote=True))
         return m.group(0)
-    rels = re.sub(r'<Relationship\b[^>]*?Id="([^"]+)"[^>]*?Target="([^"]*)"[^>]*/>', rel, rels)
+    rels = re.sub(r'<Relationship\b[^<>]*?Id="([^"]+)"[^<>]*?Target="([^"]*)"[^<>]*/>', rel, rels)
     count = 0
 
     def link(m):
@@ -1297,8 +1298,8 @@ def replace_links(xml, rels, replacements):
             seen.append(1)
             return "%s%s</w:t>" % (t.group(1), html.escape(replacement, quote=False) if len(seen) == 1 else "")
         count += 1
-        return m.group(1) + re.sub(r"(<w:t(?:\s[^>]*)?>)[^<]*</w:t>", text, body) + "</w:hyperlink>"
-    xml = re.sub(r"(<w:hyperlink\b[^>]*>)(.*?)</w:hyperlink>", link, xml, flags=re.S)
+        return m.group(1) + re.sub(r"(<w:t(?:\s[^<>]*)?>)[^<]*</w:t>", text, body) + "</w:hyperlink>"
+    xml = re.sub(r"(<w:hyperlink\b[^<>]*>)(.*?)</w:hyperlink>", link, xml, flags=re.S)
     return xml, rels, count
 
 
@@ -1399,7 +1400,7 @@ def remediate_links(xml, rels, titles):
     if not titles:
         return xml, 0
     targets = {m.group(1): html.unescape(m.group(2)) for m in re.finditer(
-        r'<Relationship\b[^>]*?Id="([^"]+)"[^>]*?Target="([^"]*)"', rels)}
+        r'<Relationship\b[^<>]*?Id="([^"]+)"[^<>]*?Target="([^"]*)"', rels)}
     count = 0
 
     def one(m):
@@ -1411,7 +1412,7 @@ def remediate_links(xml, rels, titles):
             return tag
         count += 1
         return tag[:-1] + ' w:tooltip="%s">' % html.escape(title, quote=True)
-    return re.sub(r"<w:hyperlink\b[^>]*>", one, xml), count
+    return re.sub(r"<w:hyperlink\b[^<>]*>", one, xml), count
 
 
 # ---------------------------------------------------------------------------
@@ -1445,7 +1446,9 @@ def remediate(source, destination, tables=None, alts=None, titles=None, compat=F
         infos = z.infolist()
         parts = {i.filename: bags.read_member(z, i.filename) for i in infos}
     source_parts = dict(parts)
-    text = lambda n: parts[n].decode("utf-8")
+    # Each part's text as a parser reads it (xmltext.plain), and a part
+    # written again only where a decision changed that text.
+    text = lambda n: xmltext.plain(parts[n].decode("utf-8"))
     changed = set()
     if "word/document.xml" in parts:
         xml = text("word/document.xml")

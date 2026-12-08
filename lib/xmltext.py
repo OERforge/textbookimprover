@@ -53,3 +53,16 @@ def plain(text):
         found = OPENER.search(text, at)
     out.append(text[at:])
     return "".join(out)
+
+
+def plain_part(name, data):
+    """A zip's member's bytes, an XML part's (.xml or .rels, in UTF-8) as
+    plain() reads them where that changes them, any other's as they are."""
+    if not name.endswith((".xml", ".rels")):
+        return data
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    read = plain(text)
+    return data if read == text else read.encode("utf-8")

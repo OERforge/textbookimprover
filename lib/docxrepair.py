@@ -25,7 +25,11 @@ macron for \\overline, by texmath's table of accents, so it's given the
 overline (U+203E) Pandoc writes for \\bar, and the accent reads back as
 the accent it is.
 
-Everything else in the package is copied byte for byte.
+Everything else in the package is copied byte for byte, but that its XML
+is read as a parser reads it, without comments or processing
+instructions and with each CDATA section written as text
+(xmltext.plain), so that a "<" in it always opens a tag; and each tag is
+read only to its end ([^<>]).
 
 Copyright 2026 Robert Szarka
 
@@ -48,25 +52,33 @@ import re
 import zipfile
 
 import bags
+import xmltext
+
+
+def _text(data, errors="strict"):
+    """A part's bytes as text, as a parser reads it (xmltext.plain): a
+    stranger's comment can hold thousands of what the patterns here look
+    for, which each would read on from to the comment's end or past it."""
+    return xmltext.plain(data.decode("utf-8", errors))
 
 # A run of bookmark starts and ends standing directly before a paragraph.
 BEFORE_PARAGRAPH = re.compile(
-    r"((?:<w:bookmarkStart\b[^>]*/>\s*|<w:bookmarkEnd\b[^>]*/>\s*)+)"
-    r"(<w:p\b[^>]*>)(\s*<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)?", re.S)
-START = re.compile(r"<w:bookmarkStart\b[^>]*/>")
+    r"((?:<w:bookmarkStart\b[^<>]*/>\s*|<w:bookmarkEnd\b[^<>]*/>\s*)+)"
+    r"(<w:p\b[^<>]*>)(\s*<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)?", re.S)
+START = re.compile(r"<w:bookmarkStart\b[^<>]*/>")
 HEADING_STYLE = re.compile(r'<w:pStyle w:val="(?:Heading|Title|Subtitle)[^"]*"')
 ZWSP_RUN = "<w:r><w:t>&#8203;</w:t></w:r>"
 LEADING_BOOKMARK = re.compile(
-    r"^(<w:p\b[^>]*>\s*(?:<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)?\s*)(?=<w:bookmarkStart\b)", re.S)
-PARAGRAPH = re.compile(r"<w:p\b[^>]*>.*?</w:p>", re.S)
-ADJACENT = re.compile(r"(<w:bookmarkStart\b[^>]*/>)(\s*(?:<w:bookmarkEnd\b[^>]*/>\s*)*)"
+    r"^(<w:p\b[^<>]*>\s*(?:<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)?\s*)(?=<w:bookmarkStart\b)", re.S)
+PARAGRAPH = re.compile(r"<w:p\b[^<>]*?(?:/>|>.*?</w:p>)", re.S)
+ADJACENT = re.compile(r"(<w:bookmarkStart\b[^<>]*/>)(\s*(?:<w:bookmarkEnd\b[^<>]*/>\s*)*)"
                       r"(?=<w:bookmarkStart)")
 # A paragraph's own properties, never running on into the next
 # paragraph's: unbounded, this matched from a heading to a later paragraph
 # that opens with a bookmark and moved that bookmark to the heading.
-IN_HEADING = re.compile(r"(<w:p\b[^>]*>)(<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)"
-                        r"((?:<w:bookmarkStart\b[^>]*/>\s*)+)", re.S)
-END = re.compile(r"<w:bookmarkEnd\b[^>]*/>")
+IN_HEADING = re.compile(r"(<w:p\b[^<>]*>)(<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)"
+                        r"((?:<w:bookmarkStart\b[^<>]*/>\s*)+)", re.S)
+END = re.compile(r"<w:bookmarkEnd\b[^<>]*/>")
 
 
 def move_bookmarks_into_paragraphs(xml):
@@ -147,10 +159,10 @@ def move_bookmarks_into_paragraphs(xml):
 # after the drawing, where it stays: the reader ignores an end.
 CAPTIONED_DRAWING = re.compile(
     r'(<w:p>\s*(?:<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)?\s*)'
-    r'((?:<w:bookmarkStart\b[^>]*/>\s*|' + re.escape(ZWSP_RUN) + r'\s*)+)'
+    r'((?:<w:bookmarkStart\b[^<>]*/>\s*|' + re.escape(ZWSP_RUN) + r'\s*)+)'
     r'(<w:r>(?:(?!</w:p>).)*?<w:drawing>(?:(?!</w:p>).)*?</w:drawing>\s*</w:r>\s*'
-    r'(?:<w:bookmarkEnd\b[^>]*/>\s*)*</w:p>\s*'
-    r'(?:<w:bookmarkEnd\b[^>]*/>\s*)*)'
+    r'(?:<w:bookmarkEnd\b[^<>]*/>\s*)*</w:p>\s*'
+    r'(?:<w:bookmarkEnd\b[^<>]*/>\s*)*)'
     r'(<w:p>\s*<w:pPr>(?:(?!</w:pPr>).)*<w:pStyle w:val="(?:Caption|ImageCaption|TableCaption)"'
     r'(?:(?!</w:pPr>).)*</w:pPr>)', re.S)
 
@@ -162,8 +174,8 @@ def _bookmarks_to_caption(m):
     return m.group(1) + m.group(3) + m.group(4) + m.group(2)
 
 
-BOOKMARK_NAME = re.compile(r'<w:bookmarkStart\b[^>]*\bw:name="([^"]+)"')
-ANCHOR_LINK = re.compile(r'<w:hyperlink\b[^>]*\bw:anchor="([^"]+)"')
+BOOKMARK_NAME = re.compile(r'<w:bookmarkStart\b[^<>]*\bw:name="([^"]+)"')
+ANCHOR_LINK = re.compile(r'<w:hyperlink\b[^<>]*\bw:anchor="([^"]+)"')
 
 
 def keep_unlinked_bookmarks(xml, own=()):
@@ -308,7 +320,7 @@ def apply_screentips(docx_path, json_path):
     return given
 
 
-DECORATIVE_MARK = re.compile(r'<\w+:decorative\b[^>]*\bval="(?:1|true)"')
+DECORATIVE_MARK = re.compile(r'<\w+:decorative\b[^<>]*\bval="(?:1|true)"')
 
 
 def decorative_media(docx_path):
@@ -327,16 +339,16 @@ def decorative_media(docx_path):
                            ("word/footnotes.xml", "word/_rels/footnotes.xml.rels")):
             if part not in names:
                 continue
-            xml = bags.read_member(z, part).decode("utf-8")
-            relxml = bags.read_member(z, rels).decode("utf-8") if rels in names else ""
+            xml = _text(bags.read_member(z, part))
+            relxml = _text(bags.read_member(z, rels)) if rels in names else ""
             targets = {}
-            for m in re.finditer(r"<Relationship\b[^>]*>", relxml):
+            for m in re.finditer(r"<Relationship\b[^<>]*>", relxml):
                 ident = re.search(r'Id="([^"]+)"', m.group(0))
                 target = re.search(r'Target="([^"]+)"', m.group(0))
                 if ident and target:
                     targets[ident.group(1)] = target.group(1)
             for m in re.finditer(r"<w:drawing\b.*?</w:drawing>", xml, re.S):
-                blip = re.search(r'<a:blip\b[^>]*r:embed="([^"]+)"', m.group(0))
+                blip = re.search(r'<a:blip\b[^<>]*r:embed="([^"]+)"', m.group(0))
                 if not blip or blip.group(1) not in targets:
                     continue
                 inside = posixpath.normpath(posixpath.join(
@@ -411,9 +423,9 @@ def blank_marker_levels(numbering):
     """{(numId, ilvl)} of the bullet levels whose marker is blank."""
     blank = set()
     abstracts = {m.group(1): m.group(0) for m in re.finditer(
-        r'<w:abstractNum\b[^>]*w:abstractNumId="(\d+)".*?</w:abstractNum>',
+        r'<w:abstractNum\b[^<>]*w:abstractNumId="(\d+)".*?</w:abstractNum>',
         numbering, re.S)}
-    for m in re.finditer(r'<w:num w:numId="(\d+)"[^>]*>.*?</w:num>', numbering, re.S):
+    for m in re.finditer(r'<w:num w:numId="(\d+)"[^<>]*>.*?</w:num>', numbering, re.S):
         ref = re.search(r'w:abstractNumId w:val="(\d+)"', m.group(0))
         if not ref or ref.group(1) not in abstracts:
             continue
@@ -549,7 +561,7 @@ def _marked(paragraph, name, depth, count, base=2000000):
     mark = ('<w:bookmarkStart w:id="%d" w:name="%s%dx%d"/><w:bookmarkEnd w:id="%d"/>'
             % (ident, name, depth, count, ident))
     end = paragraph.index("</w:pPr>") + len("</w:pPr>") if "</w:pPr>" in paragraph \
-        else re.match(r"<w:p\b[^>]*>", paragraph).end()
+        else re.match(r"<w:p\b[^<>]*>", paragraph).end()
     after = ZWSP_RUN if paragraph[end:].lstrip().startswith("<w:bookmarkStart") else ""
     return paragraph[:end] + ZWSP_RUN + mark + after + paragraph[end:]
 
@@ -571,7 +583,7 @@ def mark_quoted_lists(xml, levels, blanks=None):
     tables = 0
 
     def left_of(paragraph):
-        ind = re.search(r'<w:pPr>.*?<w:ind\b([^>]*)/>.*?</w:pPr>', paragraph, re.S)
+        ind = re.search(r'<w:pPr>.*?<w:ind\b([^<>]*)/>.*?</w:pPr>', paragraph, re.S)
         left = ind and re.search(r'w:(?:left|start)="(-?\d+)"', ind.group(1))
         return int(left.group(1)) if left else None
 
@@ -581,7 +593,7 @@ def mark_quoted_lists(xml, levels, blanks=None):
         return _marked(paragraph, name, depth, count)
 
     out = []
-    for token in re.split(r"(<w:tbl>|</w:tbl>|<w:p\b[^>]*>.*?</w:p>)", xml, flags=re.S):
+    for token in re.split(r"(<w:tbl>|</w:tbl>|<w:p\b[^<>]*>.*?</w:p>)", xml, flags=re.S):
         if token in ("<w:tbl>", "</w:tbl>"):
             tables += 1 if token == "<w:tbl>" else -1
         elif token.startswith("<w:p") and not tables:
@@ -625,7 +637,7 @@ def mark_quoted_lists(xml, levels, blanks=None):
 # reader ends its list (mark_continuations).
 # A body's tables and paragraphs, an empty one (<w:p />, as the writer
 # writes an empty cell's) a token of its own.
-BLOCKS = re.compile(r"<w:tbl>|</w:tbl>|<w:p\b[^>]*/>|<w:p\b[^>]*>.*?</w:p>", re.S)
+BLOCKS = re.compile(r"<w:tbl>|</w:tbl>|<w:p\b[^<>]*/>|<w:p\b[^<>]*>.*?</w:p>", re.S)
 CONTINUATION_BASE = 2100000            # the ids of mark_continuations' marks
 
 
@@ -633,14 +645,14 @@ def _numbering_lefts(numbering):
     """{(numId, ilvl): the level's left indent, or None} for every level a
     w:num defines, through its abstract numbering."""
     abstracts = {m.group(1): m.group(0) for m in re.finditer(
-        r'<w:abstractNum\b[^>]*w:abstractNumId="(\d+)".*?</w:abstractNum>', numbering, re.S)}
+        r'<w:abstractNum\b[^<>]*w:abstractNumId="(\d+)".*?</w:abstractNum>', numbering, re.S)}
     found = {}
-    for m in re.finditer(r'<w:num w:numId="(\d+)"[^>]*>.*?</w:num>', numbering, re.S):
+    for m in re.finditer(r'<w:num w:numId="(\d+)"[^<>]*>.*?</w:num>', numbering, re.S):
         ref = re.search(r'w:abstractNumId w:val="(\d+)"', m.group(0))
         if not ref or ref.group(1) not in abstracts:
             continue
         for lvl in re.finditer(r'<w:lvl w:ilvl="(\d+)".*?</w:lvl>', abstracts[ref.group(1)], re.S):
-            ind = re.search(r'<w:ind\b([^>]*)/>', lvl.group(0))
+            ind = re.search(r'<w:ind\b([^<>]*)/>', lvl.group(0))
             left = ind and re.search(r'w:(?:left|start)="(-?\d+)"', ind.group(1))
             found[(m.group(1), lvl.group(1))] = int(left.group(1)) if left else None
     return found
@@ -651,12 +663,12 @@ def _style_lefts(styles):
     up the ones it's based on that has a w:ind, as the reader takes a
     style's (getParStyleField)."""
     own = {}
-    for m in re.finditer(r'<w:style\b[^>]*w:type="paragraph"[^>]*>.*?</w:style>', styles, re.S):
+    for m in re.finditer(r'<w:style\b[^<>]*w:type="paragraph"[^<>]*>.*?</w:style>', styles, re.S):
         ident = re.search(r'w:styleId="([^"]*)"', m.group(0))
         if not ident:
             continue
         based = re.search(r'<w:basedOn w:val="([^"]*)"', m.group(0))
-        ind = re.search(r'<w:pPr>(?:(?!</w:pPr>).)*?<w:ind\b([^>]*)/>', m.group(0), re.S)
+        ind = re.search(r'<w:pPr>(?:(?!</w:pPr>).)*?<w:ind\b([^<>]*)/>', m.group(0), re.S)
         left = ind and re.search(r'w:(?:left|start)="(-?\d+)"', ind.group(1))
         own[ident.group(1)] = (ind is not None, int(left.group(1)) if left else None,
                                based.group(1) if based else None)
@@ -868,7 +880,7 @@ def mark_continuations(xml, numbering, styles="", quoted=False, held=(), marks=T
     for start, end, item in sorted(edits, key=lambda e: e[:2]):
         paragraph = xml[start:end]
         if item is None:
-            paragraph = re.sub(r"<w:ind\b[^>]*/>", "", paragraph, count=1)
+            paragraph = re.sub(r"<w:ind\b[^<>]*/>", "", paragraph, count=1)
             paragraph = re.sub(r"<w:pPr>\s*</w:pPr>", "", paragraph, count=1)
             out.append(xml[at:start] + paragraph)
             at = end
@@ -879,9 +891,9 @@ def mark_continuations(xml, numbering, styles="", quoted=False, held=(), marks=T
             # paragraph just before it (handleListParagraphs): no indent,
             # which it could take for a continuation of a list a note it
             # read here left open, its own number then the list's end.
-            paragraph = re.sub(r"<w:ind\b[^>]*/>", "", paragraph, count=1)
+            paragraph = re.sub(r"<w:ind\b[^<>]*/>", "", paragraph, count=1)
         elif inside:
-            paragraph = re.sub(r'(<w:ind\b[^>]*\sw:(?:left|start)=")-?\d+(")',
+            paragraph = re.sub(r'(<w:ind\b[^<>]*\sw:(?:left|start)=")-?\d+(")',
                                r"\g<1>%d\g<2>" % text, paragraph, count=1)
         if inside:
             if marks and 'w:pStyle w:val="BlockText"' in paragraph:
@@ -890,11 +902,11 @@ def mark_continuations(xml, numbering, styles="", quoted=False, held=(), marks=T
         if after or every:
             numbering_ = ('<w:numPr><w:ilvl w:val="%s"/><w:numId w:val="%s"/></w:numPr>'
                           % (ilvl, NO_DEFINITION))
-            props = re.match(r"(<w:p\b[^>]*>\s*<w:pPr>)(\s*<w:pStyle\b[^>]*/>)?", paragraph)
+            props = re.match(r"(<w:p\b[^<>]*>\s*<w:pPr>)(\s*<w:pStyle\b[^<>]*/>)?", paragraph)
             if props:
                 paragraph = paragraph[:props.end()] + numbering_ + paragraph[props.end():]
             else:
-                opening = re.match(r"<w:p\b[^>]*>", paragraph).end()
+                opening = re.match(r"<w:p\b[^<>]*>", paragraph).end()
                 paragraph = (paragraph[:opening] + "<w:pPr>" + numbering_ + "</w:pPr>"
                              + paragraph[opening:])
         count += 1
@@ -1131,7 +1143,7 @@ def _id_map(parts):
     """id_map's entries from a package's parts, {name: bytes}."""
     for name, data in parts.items():
         if name.startswith("customXml/") and name.endswith(".xml"):
-            data = data.decode("utf-8", "replace")
+            data = _text(data, "replace")
             if holds_id_map(data):
                 return {html.unescape(b): html.unescape(n) for b, n in re.findall(
                     r'<id bookmark="([^"]*)" name="([^"]*)"\s*/>', data)}
@@ -1152,7 +1164,7 @@ def _list_blocks(parts):
     """list_tables' entries from a package's parts, {name: bytes}."""
     for name, data in parts.items():
         if name.startswith("customXml/") and name.endswith(".xml"):
-            data = data.decode("utf-8", "replace")
+            data = _text(data, "replace")
             if holds_id_map(data):
                 return [(k, int(n), int(f), c) for k, n, f, c in re.findall(
                     r'<listBlock kind="([trqf])" n="(\d+)" follow="(\d+)" continues="(\d+)"\s*/>',
@@ -1372,7 +1384,7 @@ def numbered_code(docx_path):
     with zipfile.ZipFile(docx_path) as z:
         if "word/document.xml" not in z.namelist():
             return []
-        xml = bags.read_member(z, "word/document.xml").decode("utf-8")
+        xml = _text(bags.read_member(z, "word/document.xml"))
     found = []
     for para in re.findall(r"<w:p>(?:(?!</w:p>).)*?(?:LineNumber|_tiqCode_)(?:(?!</w:p>).)*</w:p>", xml, re.S):
         if 'w:val="SourceCode"' not in para:
@@ -1380,7 +1392,7 @@ def numbered_code(docx_path):
         full, plain, numbers = [], [], []
         language = re.search(r'w:name="_tiqCode_([A-Za-z0-9]+)_\d+"', para)
         for run in re.findall(r"<w:r>.*?</w:r>", para, re.S):
-            text = html.unescape("".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", run)))
+            text = html.unescape("".join(re.findall(r"<w:t[^<>]*>([^<]*)</w:t>", run)))
             text += "\t" * len(re.findall(r"<w:tab\s*/>", run))
             if re.search(r"<w:br\s*/>", run):
                 full.append("\n"), plain.append("\n")
@@ -1414,13 +1426,13 @@ def quoted_code(docx_path):
         names = z.namelist()
         if "word/document.xml" not in names or "word/numbering.xml" not in names:
             return []
-        settings = bags.read_member(z, "word/settings.xml").decode("utf-8", "replace") \
+        settings = _text(bags.read_member(z, "word/settings.xml"), "replace") \
             if "word/settings.xml" in names else ""
         if "TextbookImproverQuotedLists" not in settings:
             return []
-        xml = bags.read_member(z, "word/document.xml").decode("utf-8")
-        numbering = bags.read_member(z, "word/numbering.xml").decode("utf-8", "replace")
-        styles = bags.read_member(z, "word/styles.xml").decode("utf-8", "replace") \
+        xml = _text(bags.read_member(z, "word/document.xml"))
+        numbering = _text(bags.read_member(z, "word/numbering.xml"), "replace")
+        styles = _text(bags.read_member(z, "word/styles.xml"), "replace") \
             if "word/styles.xml" in names else ""
         held = {(kind, n) for kind, n, _, _ in _list_blocks(
             {name: bags.read_member(z, name) for name in names if name.startswith("customXml/")})
@@ -1435,7 +1447,7 @@ def quoted_code(docx_path):
         if docxtarget.CONTINUATIONS_VAR in settings else {}
 
     def indent(para):
-        found = re.search(r'<w:pPr>.*?<w:ind\b[^>]*w:(?:left|start)="(-?\d+)"', para, re.S)
+        found = re.search(r'<w:pPr>.*?<w:ind\b[^<>]*w:(?:left|start)="(-?\d+)"', para, re.S)
         return int(found.group(1)) if found else None
 
     found = []
@@ -1483,7 +1495,7 @@ def _code_text(para):
         if re.search(r"<w:br\s*/>", run):
             text.append("\n")
             continue
-        text.append(html.unescape("".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", run))))
+        text.append(html.unescape("".join(re.findall(r"<w:t[^<>]*>([^<]*)</w:t>", run))))
         text.append("\t" * len(re.findall(r"<w:tab\s*/>", run)))
     return "".join(text).strip("\u200b")
 
@@ -1582,7 +1594,8 @@ def apply_definition_terms(json_path):
     return count
 
 
-JAWS_TITLE = re.compile(r'<w:bookmarkStart\b[^>]*\bw:id="(\d+)"[^>]*\bw:name="((?:Column|Row)?Title[^"]*)"[^>]*/>', re.I)
+BOOKMARK_END = re.compile(r'<w:bookmarkEnd\b[^<>]*\bw:id="(\d+)"[^<>]*/>')
+JAWS_TITLE = re.compile(r'<w:bookmarkStart\b[^<>]*\bw:id="(\d+)"[^<>]*\bw:name="((?:Column|Row)?Title[^"]*)"[^<>]*/>', re.I)
 
 
 def drop_jaws_titles(xml):
@@ -1598,9 +1611,10 @@ def drop_jaws_titles(xml):
         ids.append(m.group(1))
         return ""
     xml = JAWS_TITLE.sub(one, xml)
-    for ident in ids:
-        xml = re.sub(r'<w:bookmarkEnd\b[^>]*\bw:id="%s"[^>]*/>' % ident, "", xml)
-    return xml
+    # Their ends in one pass: one pass for each had cost the number of
+    # titles times the text's length.
+    dropped = set(ids)
+    return BOOKMARK_END.sub(lambda m: "" if m.group(1) in dropped else m.group(0), xml)
 
 
 # An accent's character, the macron, written or as a character reference.
@@ -1616,9 +1630,9 @@ def bar_accents(xml):
 
 # A display paragraph of Office math (m:oMathPara), its properties, and
 # each equation in it.
-MATH_PARAGRAPH = re.compile(r"<m:oMathPara\b([^>]*)>(.*?)</m:oMathPara>", re.S)
-MATH_PARAGRAPH_PROPERTIES = re.compile(r"<m:oMathParaPr\b[^>]*(?:/>|>.*?</m:oMathParaPr>)", re.S)
-EQUATION = re.compile(r"<m:oMath\b[^>]*(?:/>|>.*?</m:oMath>)", re.S)
+MATH_PARAGRAPH = re.compile(r"<m:oMathPara\b([^<>]*)>(.*?)</m:oMathPara>", re.S)
+MATH_PARAGRAPH_PROPERTIES = re.compile(r"<m:oMathParaPr\b[^<>]*(?:/>|>.*?</m:oMathParaPr>)", re.S)
+EQUATION = re.compile(r"<m:oMath\b[^<>]*(?:/>|>.*?</m:oMath>)", re.S)
 
 
 def math_paragraphs(xml):
@@ -1661,8 +1675,8 @@ def linked_pictures(path):
             for name in archive.namelist():
                 if not (name.startswith("word/") and name.endswith(".rels")):
                     continue
-                text = bags.read_member(archive, name).decode("utf-8", "replace")
-                for rel in re.findall(r"<Relationship\b[^>]*>", text):
+                text = _text(bags.read_member(archive, name), "replace")
+                for rel in re.findall(r"<Relationship\b[^<>]*>", text):
                     if 'TargetMode="External"' in rel and re.search(
                             r'Type="[^"]*/image"', rel):
                         target = re.search(r'Target="([^"]*)"', rel)
@@ -1675,14 +1689,15 @@ def linked_pictures(path):
 def repaired_copy(source, destination, headings="keep", deletions="accept", notes=None):
     """Write a copy of the .docx with the repairs applied to
     word/document.xml and word/footnotes.xml, the bar accents and the
-    display paragraphs of several equations to word/endnotes.xml too, and every other part byte for byte, after the book's word.headings and word.tracked_deletions
+    display paragraphs of several equations to word/endnotes.xml too, and every other part byte for byte (its XML as a parser reads it), after the book's word.headings and word.tracked_deletions
     (lib/wordrepairs.py). Returns how many bookmarks moved; a heading
     setting that can't apply to the file is appended to notes."""
     import wordrepairs
     moved = 0
     with zipfile.ZipFile(source) as zin:
         infos = zin.infolist()
-        parts = {i.filename: bags.read_member(zin, i.filename) for i in infos}
+        parts = {i.filename: xmltext.plain_part(i.filename, bags.read_member(zin, i.filename))
+                 for i in infos}
     _, _, problem = wordrepairs.apply(parts, headings, deletions)
     if problem and notes is not None:
         notes.append(problem)

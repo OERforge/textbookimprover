@@ -479,6 +479,87 @@ def check_word_repairs_read_tags():
     ]
 
 
+def check_word_parts_read_plain():
+    """The Word code reads a file's XML as a parser reads it (xmltext.plain):
+    a comment holding thousands of tags' openings, in a Word file of 40 KB,
+    took docxrepair.decorative_media, which the audit and the run read every
+    Word source with, 46 seconds, and the remediated copy 47, each four
+    times as long for twice as many. The repaired copy is written without
+    the comment, the remediated copy keeps every part no decision changed
+    byte for byte, and a relationship in a comment no longer stops a Word
+    page's import; and JAWS's title bookmarks are dropped in one pass."""
+    import time
+    import zipfile
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import docxremediate
+    import docxrepair
+    import importpages
+    unit = ("<w:p x=1 <w:del><w:drawing><w:hyperlink x=1 <w:bookmarkStart x=1 <m:oMath "
+            "<m:oMathPara><w:tbl><w:r <w:style <w:t>")
+    work = scratch("word-plain-")
+    source = os.path.join(ROOT, "tests", "fixtures", "tables.docx")
+    commented = os.path.join(work, "commented.docx")
+    with zipfile.ZipFile(source) as zin, \
+            zipfile.ZipFile(commented, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info)
+            if info.filename == "word/document.xml":
+                text = data.decode("utf-8")
+                at = text.index(">", text.index("<w:body")) + 1
+                data = (text[:at] + "<!-- " + unit * 4000 + " -->" + text[at:]).encode("utf-8")
+            elif info.filename == "word/_rels/document.xml.rels":
+                text = data.decode("utf-8")
+                at = text.index(">", text.index("<Relationships")) + 1
+                data = (text[:at] + '<!-- <Relationship Id="rId99" Target="x" '
+                        'Type="t"/> -->' + text[at:]).encode("utf-8")
+            zout.writestr(info, data)
+
+    def parts(path):
+        with zipfile.ZipFile(path) as z:
+            return {n: z.read(n) for n in z.namelist()}
+    original = parts(commented)
+
+    def repaired():
+        start = time.process_time()
+        found = docxrepair.decorative_media(commented)
+        copy = os.path.join(work, "repaired.docx")
+        docxrepair.repaired_copy(commented, copy)
+        made = parts(copy)
+        return time.process_time() - start < 2 and dict(found) == {} \
+            and b"<!--" not in made["word/document.xml"] \
+            and made["word/styles.xml"] == original["word/styles.xml"]
+
+    def remediated():
+        start = time.process_time()
+        copy = os.path.join(work, "remediated.docx")
+        docxremediate.remediate(commented, copy, deletions="strike")
+        made = parts(copy)
+        return time.process_time() - start < 2 \
+            and made["word/document.xml"] == original["word/document.xml"]
+
+    def imported():
+        with open(commented, "rb") as fh:
+            _, problems = importpages.rewrite_docx(fh.read(), lambda target, link: None)
+        return problems == [] or fail(problems)
+
+    def titles():
+        body = "".join('<w:bookmarkStart w:id="%d" w:name="Title%d"/><w:bookmarkEnd w:id="%d"/>'
+                       % (n, n, n) for n in range(20000))
+        start = time.process_time()
+        out = docxrepair.drop_jaws_titles("<w:body>%s<w:bookmarkEnd w:id=\"x\"/></w:body>"
+                                          % body)
+        return out == '<w:body><w:bookmarkEnd w:id="x"/></w:body>' \
+            and time.process_time() - start < 1
+
+    return [
+        ("a Word file's comment of 4,000 runs of tags' openings repaired past in time, "
+         "and left out of the copy", repaired),
+        ("such a file remediated in time, its document as it was", remediated),
+        ("a relationship in a comment doesn't stop a Word page's import", imported),
+        ("20,000 of JAWS's title bookmarks dropped in time", titles),
+    ]
+
+
 def check_pandoc_depth_bounded():
     """A source Pandoc reads into JSON nested deeper than
     pandocrun.MAX_JSON_DEPTH stops the reader that would walk it, saying so,
@@ -25749,6 +25830,8 @@ GROUPS = [
      check_pandoc_depth_bounded),
     ("a Word file's repairs read its tags to their ends, without its comments",
      check_word_repairs_read_tags),
+    ("a Word file's XML read as a parser reads it, its comments' tags in time",
+     check_word_parts_read_plain),
     ("a cartridge's pictures given as data: addresses", check_cartridge_data_pictures),
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),
