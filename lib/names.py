@@ -73,24 +73,58 @@ def case_match(base, path):
     """path, relative to base, found as a file system that ignores case
     finds it (macOS's and Windows's, where a book or a deck was likely
     made), a part at a time, where exactly one entry matches each part;
-    or None."""
+    or None. Each folder's entries are read once while it's unchanged
+    (_listing), where each name looked for had read the folder again and
+    compared every entry: a stranger's thousands of pictures that aren't
+    there, in a folder of thousands of files, cost their product."""
     found, current = [], base
     for part in os.path.normpath(path).split(os.sep):
         if part in ("", "."):
             continue
         if part != "..":
-            try:
-                entries = os.listdir(current)
-            except OSError:
+            listing = _listing(current)
+            if listing is None:
                 return None
+            entries, folded = listing
             if part not in entries:
-                matches = [e for e in entries if e.lower() == part.lower()]
+                matches = folded.get(part.lower(), ())
                 if len(matches) != 1:
                     return None
                 part = matches[0]
         found.append(part)
         current = os.path.join(current, part)
     return os.path.join(*found) if found and os.path.isfile(current) else None
+
+
+# _listing's folders, by path: what each was when read (its device, inode,
+# times, and size), its entries, and its entries by their lowercase; the
+# last 64.
+_LISTINGS = {}
+
+
+def _listing(folder):
+    """(folder's entries as a set, {lowercase: [entries]}), read again
+    whenever the folder's device, inode, modification or change time, or
+    size differs from when it was read; None where it can't be read."""
+    try:
+        st = os.stat(folder)
+    except OSError:
+        return None
+    seen = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    held = _LISTINGS.get(folder)
+    if held is not None and held[0] == seen:
+        return held[1]
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return None
+    folded = {}
+    for e in entries:
+        folded.setdefault(e.lower(), []).append(e)
+    if len(_LISTINGS) >= 64:
+        _LISTINGS.clear()
+    _LISTINGS[folder] = (seen, (set(entries), folded))
+    return _LISTINGS[folder][1]
 
 
 # The schemes a writer fetches a picture by, // or not.

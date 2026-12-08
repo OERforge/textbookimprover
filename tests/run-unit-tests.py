@@ -17701,6 +17701,103 @@ def check_latex_edits_in_time():
              and latexsource.stacked_lines("\\\\vtop{\\hbox{a}}", {})
              == "\\\\vtop{\\hbox{a}}" or fail(latexsource.stacked_lines(stacked, {})))]
 
+
+def check_braces_kept_in_time():
+    """matching_brace, closing_bracket, and code_brace, which some forty of
+    latexsource's readers ask of a text for each command they find, read
+    from the command to its close, so each of a stranger's thousands never
+    closed, or nested, cost the rest of the text: in a copy of a book of
+    2,000, \\nolinkurl{ took more than 20 seconds, \\Cref{a}{ 7.4,
+    \\addtocounter{ 2.9, \\vbox{ nested 9.9, \\includegraphics{ nested 7.2
+    (its name tried as a file), and \\begin{Highlighting}[ 2.2 (a pattern
+    read to the line's end); and the PDF target's code and fit marks,
+    16,000 nested, 15 seconds each. A long text's braces are counted once
+    when reading it has cost twice its length (_AskedBraces), the marks
+    and the \\vbox read as a tree, a picture's name past 4,096 characters
+    not looked for, and a highlighted block's options and body held to one
+    block. And a picture that isn't there looked for in a folder of
+    thousands of files read the folder again for each (names.case_match):
+    1,000 in 2,000, 8.6 seconds. Eight thousand of each in a book copied,
+    and 2,000 pictures in a folder of 4,000 files, in time in a child
+    process, what each gives, and the answers kept against the scans."""
+    import latexsource
+    import names
+    code = textwrap.dedent(r"""
+        import os, shutil, sys, tempfile, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n = 8000
+        bodies = [
+            ("\\nolinkurl{" * n, None), ("\\Cref{a}{" * n, None), ("\\addtocounter{" * n, None),
+            ("\\vbox{x" * n + "}" * n, None), ("\\includegraphics{x" * n + "}" * n, None),
+            ("\\begin{Highlighting}[" * n, None), ("\\label{" * n, None),
+            ("\\titleformat{" * n, None), ("\\subcaptionbox{" * n, None),
+            ("{\\OERFitFormula{1}{x}a" * n + "}" * n, ("fit_marks", n)),
+            ("{\\OERInlineCode{}a" * n + "}" * n, ("inline_code_marks", n)),
+            ("a\\hspace{1em}{b} " * n, ("kept_groups", n))]
+        root = tempfile.mkdtemp()
+        said = []
+        started = time.process_time()
+        try:
+            for k, (body, count) in enumerate(bodies + [("".join(
+                    "\\includegraphics{missing%d}\n" % j for j in range(2000)), None)]):
+                base = os.path.join(root, str(k))
+                os.makedirs(base)
+                if k == len(bodies):
+                    for j in range(4000):
+                        open(os.path.join(base, "f%05d.txt" % j), "w").close()
+                with open(os.path.join(base, "book.tex"), "w", encoding="utf-8") as fh:
+                    fh.write("\\documentclass{book}\n\\begin{document}\n" + body
+                             + "\n\\end{document}\n")
+                done = latexsource.prepare(base, os.path.join(base, "work"), "book.tex",
+                                           lambda *a, **k: None)
+                said.append(count is None or done["counts"].get(count[0]) == count[1])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        print(round(time.process_time() - started, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 180 s")
+    took, _, rest = said.partition(" ")
+    # The answers once the braces are counted: every place of a long text
+    # asked of, each against the scan.
+    unit = "{a\\{b[c]}\\verb|{|%}\n{\\\\}]{[x"
+    text = unit * (latexsource.BRACES_LONG // len(unit) + 1)
+    places = list(range(len(text))) * 3
+    kept = [(latexsource.matching_brace(text, s), latexsource.closing_bracket(text, s),
+             latexsource.code_brace(text, s)) for s in places]
+    scanned = [(latexsource._scanned_brace(text, s), latexsource._scanned_bracket(text, s),
+                latexsource._scanned_code_brace(text, s)) for s in places]
+    asked = latexsource._asked_braces(text)
+    folder = scratch()
+    for j in range(3):
+        open(os.path.join(folder, "f%d.txt" % j), "w").close()
+    before = names.case_match(folder, "G.TXT")
+    open(os.path.join(folder, "g.txt"), "w").close()
+    fits = latexsource.fit_marks("{\\OERFitTable{1}{x}{1}a\\OERFitTableEnd{1}"
+                                 "{\\OERFitFormula{3}{z}}}", {})
+    groups = latexsource.keep_groups("\\hspace{\\hspace{1em}{x}}{y}", {})
+    return [("a book of eight thousand of each of a stranger's commands never closed or "
+             "nested copied, and two thousand pictures that aren't there among four "
+             "thousand files, in time",
+             lambda: said != "" and float(took) < 40 and rest == repr([True] * 13)
+             or fail(said or err[-600:])),
+            ("a long text's braces counted once give the scans' answers at every place",
+             lambda: asked is not None and asked.index is not None and asked.code is not None
+             and kept == scanned or fail("differ")),
+            ("a folder's entries read again once it changes",
+             lambda: before is None and names.case_match(folder, "G.TXT") == "g.txt"
+             or fail(before)),
+            ("a table's fit mark whose text ends in another's, read as that one leaves it, "
+             "and a group kept after each of two commands, one in the other's argument",
+             lambda: fits == "a" and groups == "\\hspace{\\hspace{1em}\\/{x}}\\/{y}"
+             or fail((fits, groups)))]
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -25889,6 +25986,8 @@ GROUPS = [
      check_brace_index_answers),
     ("LaTeX constructs rewritten by the thousand, nested, and never closed, in time",
      check_latex_edits_in_time),
+    ("a stranger's thousands of LaTeX commands never closed or nested copied in time, "
+     "their braces counted once", check_braces_kept_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

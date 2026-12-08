@@ -556,7 +556,22 @@ def package_names(value):
 
 
 def matching_brace(text, start):
-    """The index just past the group that opens at text[start] == '{'."""
+    """The index just past the group that opens at text[start] == '{'.
+    A long text read again and again has its braces counted once and the
+    answer looked up (_asked_braces), as the scan gives it where the brace
+    isn't escaped; elsewhere the scan's."""
+    asked = _asked_braces(text)
+    if asked is not None and asked.index is not None and start >= 0 \
+            and text.startswith("{", start) and not escaped(text, start):
+        return asked.index.matching_brace(start)
+    end = _scanned_brace(text, start)
+    if asked is not None:
+        asked.read((end if end > 0 else len(text)) - start)
+    return end
+
+
+def _scanned_brace(text, start):
+    """matching_brace's answer, read from start."""
     depth, i = 0, start
     while i < len(text):
         c = text[i]
@@ -576,6 +591,51 @@ def matching_brace(text, start):
 # What matching_brace and closing_bracket count, a character a backslash
 # escapes passed over with it.
 BRACKET_TOKEN = re.compile(r"\\.|[{}\]]", re.S)
+
+
+# How long a text is before matching_brace, closing_bracket, and
+# code_brace keep count of how much of it they read, and the texts they
+# keep count for, by id, the last 8 asked of.
+BRACES_LONG = 4096
+_ASKED_BRACES = {}
+
+
+class _AskedBraces:
+    """What matching_brace and closing_bracket have read of one long text,
+    and its BraceIndex once that's twice its length, and the same of
+    code_brace and its CodeBraces: each scan of a stranger's thousands of
+    groups never closed, or nested, read on to the text's end or the close
+    of all, and a reader asking of each paid the square of their number.
+    Where groups close near where they open, as a book's do, the reading
+    stays short and no index is built."""
+
+    def __init__(self, text):
+        self.text, self.spent, self.index = text, 0, None
+        self.code_spent, self.code = 0, None
+
+    def read(self, length):
+        self.spent += length
+        if self.index is None and self.spent > 2 * len(self.text):
+            self.index = BraceIndex(self.text)
+
+    def read_code(self, length):
+        """read() for code_brace, whose index is a CodeBraces."""
+        self.code_spent += length
+        if self.code is None and self.code_spent > 2 * len(self.text):
+            self.code = CodeBraces(self.text)
+
+
+def _asked_braces(text):
+    """The _AskedBraces kept for text, made if need be; None for a short
+    text."""
+    if len(text) < BRACES_LONG:
+        return None
+    asked = _ASKED_BRACES.get(id(text))
+    if asked is None or asked.text is not text:
+        if len(_ASKED_BRACES) >= 8:
+            _ASKED_BRACES.clear()
+        asked = _ASKED_BRACES[id(text)] = _AskedBraces(text)
+    return asked
 
 
 class BraceIndex:
@@ -632,7 +692,20 @@ def code_brace(text, start):
     """matching_brace in code: the index just past the group that opens
     at text[start] == '{', a brace in a comment, \\verb, verbatim, or
     inline code not counted, nor a % in an address's argument a comment,
-    as skip_spans takes them; -1 where none closes it."""
+    as skip_spans takes them; -1 where none closes it. Looked up, as
+    matching_brace's answer is, in a long text read again and again
+    (_asked_braces, CodeBraces)."""
+    asked = _asked_braces(text)
+    if asked is not None and asked.code is not None and start >= 0:
+        return asked.code.code_brace(start)
+    end = _scanned_code_brace(text, start)
+    if asked is not None:
+        asked.read_code((end if end > 0 else len(text)) - start)
+    return end
+
+
+def _scanned_code_brace(text, start):
+    """code_brace's answer, read from start."""
     depth, i, n = 0, start, len(text)
     while i < n:
         c = text[i]
@@ -1595,6 +1668,23 @@ def deferred_notes(text, counter):
     return "".join(out)
 
 
+def _headers_before(text, at):
+    """Whether text before at ends in \\begin{TextbookImproverHeaders...}
+    and spaces, read back from at, where a search of all before it for
+    each longtable had cost their number times the text's length."""
+    end = at
+    while end > 0 and text[end - 1].isspace():
+        end -= 1
+    if not text.startswith("}", end - 1):
+        return False
+    start = end - 1
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        start -= 1
+    name = text[start:end - 1]
+    return name.startswith("TextbookImproverHeaders") and len(name) > len(
+        "TextbookImproverHeaders") and text.endswith("\\begin{", 0, start)
+
+
 def longtable_heads(text, counter):
     """A longtable whose head is one row, the rows before \\endhead or
     \\endfirsthead, wrapped as a table declared to have a header row: the
@@ -1618,7 +1708,7 @@ def longtable_heads(text, counter):
             body = body[:repeated.start(1)] + body[repeated.end(1) + len("\\endhead"):]
             counter["repeated_head"] = counter.get("repeated_head", 0) + 1
         head = re.search(r"\\end(?:first)?head\b", body)
-        declared = re.search(r"\\begin\{TextbookImproverHeaders\w+\}\s*$", text[:m.start()])
+        declared = _headers_before(text, m.start())
         rows = len(re.findall(r"\\\\", re.sub(r"%[^\n]*", "", body[:head.start()]))) \
             if head else 0
         if head and rows == 1 and not declared:
@@ -1950,7 +2040,9 @@ def drop_command(text, command, signature, counter, key):
     spans = skip_spans(text)
     edits = []
     for m in pattern.finditer(text):
-        if in_spans(m.start(), spans):
+        # One in another's arguments goes with them, as subfigures passes
+        # one over: their edits had overlapped and mangled the text.
+        if in_spans(m.start(), spans) or (edits and m.start() < edits[-1][1]):
             continue
         pos = m.end()
         for kind in signature:
@@ -1970,9 +2062,9 @@ def drop_command(text, command, signature, counter, key):
             pos = close
         else:
             edits.append((m.start(), pos))
-    for start, end in reversed(edits):
-        text = text[:start] + text[end:]
-        counter[key] = counter.get(key, 0) + 1
+    text = _deleted(text, edits)
+    if edits:
+        counter[key] = counter.get(key, 0) + len(edits)
     return text
 
 
@@ -3466,8 +3558,10 @@ def keep_groups(text, counter, math_macros=()):
             number = NUMBER_AFTER.match(text, pos)
             if number:
                 inserts.append(number.end())
-    for at in reversed(inserts):
-        text = text[:at] + "\\/" + text[at:]
+    # Each at its place, joined once: one in another's arguments came after
+    # it here, and put in turn from the last had left the other's two
+    # characters early.
+    text = _in_turn(text, [(at, at, "\\/") for at in sorted(inserts, reverse=True)])
     if inserts:
         counter["kept_groups"] = counter.get("kept_groups", 0) + len(inserts)
     return text
@@ -5816,16 +5910,83 @@ def inline_code_marks(text, counter):
     """The PDF target's group around inline code (INLINE_CODE_MARK) taken
     out, in code, the code left. Before highlighted_code: the code is
     \\texttt or Pandoc's \\VERB, whose braces are escaped, where a
-    \\verb made of it holds them as written, which may not pair."""
+    \\verb made of it holds them as written, which may not pair. Each
+    group's opening and close cut in one join, its braces counted once,
+    where each had been read to its close in a new copy of the text, the
+    square of a stranger's thousands nested; \\{\\OERInlineCode{},
+    whose brace is escaped, isn't one."""
     spans = skip_spans(text)
-    found = [m for m in INLINE_CODE_MARK.finditer(text) if not in_spans(m.start(), spans)]
-    for m in reversed(found):
-        close = matching_brace(text, m.start())
+    found = [m for m in INLINE_CODE_MARK.finditer(text)
+             if not in_spans(m.start(), spans) and not escaped(text, m.start())]
+    braces, cuts = BraceIndex(text) if found else None, []
+    for m in found:
+        close = braces.matching_brace(m.start())
         if close < 0:
             continue
-        text = text[:m.start()] + text[m.end():close - 1] + text[close:]
+        cuts += [(m.start(), m.end()), (close - 1, close)]
         counter["inline_code_marks"] = counter.get("inline_code_marks", 0) + 1
-    return text
+    return _deleted(text, cuts)
+
+
+# How deep a fit mark inside others has its text read as those inside it
+# leave it; one deeper has a table's end found in its text as written.
+FIT_DEPTH = 16
+
+
+def _fits_cut(text, found, counter):
+    """text with each of found, FIT_MARK's matches, taken out with its
+    group's close, and a table's \\OERFitTableEnd{n} and the spaces after
+    it at the group's end, as fit_marks had taken each out in turn from
+    the last: the marks inside one first, and its text read as they leave
+    it, to FIT_DEPTH. \\\\OERFitTableEnd, a line break and a word, isn't
+    a table's end."""
+    braces = BraceIndex(text)
+    # Each mark as [its match, its close, its depth, the marks inside it];
+    # around, those open at the next.
+    roots, around, deep = [], [], []
+    for m in found:
+        close = braces.matching_brace(m.start())
+        while around and around[-1][1] <= m.start():
+            around.pop()
+        node = [m, close, len(around) + 1, []]
+        (around[-1][3] if around else roots).append(node)
+        if close > 0:
+            around.append(node)
+            counter["fit_marks"] = counter.get("fit_marks", 0) + 1
+            if node[2] > FIT_DEPTH:
+                deep.append(node)
+
+    def table_end(m, inner):
+        # inner without a table's end and the spaces after it, if it ends so.
+        if m.group(1) == "Formula":
+            return inner
+        kept = inner.rstrip()
+        mark = "\\OERFitTableEnd{%s}" % m.group(2)
+        return kept[:-len(mark)] if kept.endswith(mark) and not escaped(
+            kept, len(kept) - len(mark)) else inner
+
+    # One past FIT_DEPTH: its opening and close cut, and its end as written.
+    cuts = []
+    for m, close, _, _ in deep:
+        end = kept = close - 1
+        while kept > m.end() and text[kept - 1].isspace():
+            kept -= 1
+        mark = "\\OERFitTableEnd{%s}" % m.group(2)
+        tail = kept - len(mark) if m.group(1) != "Formula" and text.endswith(
+            mark, m.end(), kept) and not escaped(text, kept - len(mark)) else end
+        cuts += [(m.start(), m.end(), ""), (tail, close, "")]
+    cuts.sort()
+    starts = [c[0] for c in cuts]
+
+    def made(node):
+        m, close, depth, inside = node
+        if depth == FIT_DEPTH:
+            edits = cuts[bisect.bisect_left(starts, m.end()):bisect.bisect_left(starts, close)]
+        else:
+            edits = [made(n) for n in inside if n[1] > 0]
+        return m.start(), close, table_end(m, _joined(text, edits, m.end(), close - 1))
+
+    return _joined(text, [made(n) for n in roots if n[1] > 0])
 
 
 def fit_marks(text, counter):
@@ -5835,24 +5996,19 @@ def fit_marks(text, counter):
     it, and a block of code between \\OERFitCode and \\OERFitCodeEnd; what
     each holds is left. Pandoc's reader would expand them as the preamble
     defines them, in expl3 around Lua, and stop reading the book
-    ("unexpected ()")."""
+    ("unexpected ()"). The groups written in one join, their braces
+    counted once (_fits_cut), where each had been read to its close in a
+    new copy of the text, the square of a stranger's thousands nested; one
+    whose brace is escaped isn't one."""
     spans = skip_spans(text)
-    found = [m for m in FIT_MARK.finditer(text) if not in_spans(m.start(), spans)]
-    for m in reversed(found):
-        close = matching_brace(text, m.start())
-        if close < 0:
-            continue
-        inner = text[m.end():close - 1]
-        if m.group(1) != "Formula":
-            inner = re.sub(r"\\OERFitTableEnd\{%s\}\s*$" % m.group(2), "", inner)
-        text = text[:m.start()] + inner + text[close:]
-        counter["fit_marks"] = counter.get("fit_marks", 0) + 1
+    found = [m for m in FIT_MARK.finditer(text)
+             if not in_spans(m.start(), spans) and not escaped(text, m.start())]
+    text = _fits_cut(text, found, counter) if found else text
     spans = skip_spans(text)
     found = [m for m in FIT_CODE_MARK.finditer(text) if not in_spans(m.start(), spans)]
-    for m in reversed(found):
-        text = text[:m.start()] + text[m.end():]
-        counter["fit_marks"] = counter.get("fit_marks", 0) + 1
-    return text
+    if found:
+        counter["fit_marks"] = counter.get("fit_marks", 0) + len(found)
+    return _joined(text, [(m.start(), m.end(), "") for m in found])
 
 
 def unwrap(text, command, counter, key):
@@ -5951,14 +6107,19 @@ def invisible_rule(m):
 # with the language and the id the latex target writes beside it
 # (latex-target.lua, the label the writer puts before a block with an
 # id), which latex-source.lua makes the block's own; inline code \verb.
+# A block's options and body hold no \begin{Highlighting}, which Pandoc's
+# writer writes as \textbackslash{}: each of a stranger's thousands never
+# closed had been read to its line's end or the text's.
 CODE_MARK = "TextbookImproverCode"
 CODE_KEY = "textbookimprovercode"
 HIGHLIGHTED_BLOCK = re.compile(
     r"(?:^[ \t]*%[ \t]*" + CODE_MARK + r"[ \t]+(?P<language>[^\s%]+)[ \t]*\n\s*)?"
     r"(?:\\protect\\phantomsection\\label\{(?P<label>[^{}\n]*)\}%?[ \t]*\n\s*)?"
     r"(?P<shaded>\\begin\{Shaded\}\s*)?"
-    r"(?P<begin>\\begin\{Highlighting\})(?:\[(?P<options>[^\]\n]*)\])?[ \t]*\n?"
-    r"(?P<body>.*?)\n?[ \t]*\\end\{Highlighting\}(?(shaded)\s*\\end\{Shaded\})",
+    r"(?P<begin>\\begin\{Highlighting\})"
+    r"(?:\[(?P<options>(?:(?!\\begin\{Highlighting\})[^\]\n])*)\])?[ \t]*\n?"
+    r"(?P<body>(?:(?!\\begin\{Highlighting\}).)*?)\n?[ \t]*\\end\{Highlighting\}"
+    r"(?(shaded)\s*\\end\{Shaded\})",
     re.M | re.S)
 HIGHLIGHTED_INLINE = re.compile(r"\\VERB\|((?:[^|\n])*)\|")
 TOKEN = re.compile(r"\\[A-Z][A-Za-z]*Tok\{")
@@ -6068,10 +6229,9 @@ def address_forms(text, counter):
             continue
         edits.append((m.start(), end, "\\%s{%s}" % (name, address),
                       "path_addresses" if m.group(1) == "path" else "address_forms"))
-    for start, end, new, key in reversed(edits):
-        text = text[:start] + new + text[end:]
+    for _, _, _, key in edits:
         counter[key] = counter.get(key, 0) + 1
-    return text
+    return _in_turn(text, [(start, end, new) for start, end, new, _ in reversed(edits)])
 
 
 # A box's size, \hbox to 3cm{...} or spread 1em{...}, which the reader
@@ -6090,32 +6250,62 @@ def box_specs(text, counter):
 VBOX = re.compile(r"\\vbox(?![A-Za-z@])\s*\{")
 
 
+# How deep a \vbox inside others is read: each is read as those inside
+# it leave it, so each level reads all inside it again.
+VBOX_DEPTH = 16
+
+
 def vbox_paragraphs(text, counter, environments=(), macros=()):
     """A \\vbox holding a paragraph break or an environment the reader
     doesn't take in a paragraph, which LaTeX sets as a box of paragraphs
     the line's width, and the reader stopped on, reading \\vbox's words
     as inlines: a minipage of the line's width, which it reads as a
-    division of paragraphs (3.12.1, measured); the others as they are."""
+    division of paragraphs (3.12.1, measured); the others as they are.
+    Each \\vbox inside another written first, and the other read as it
+    leaves it; the text written in one join, its braces counted once,
+    where each had been read to its close in a new copy of the text, and
+    one nested more than VBOX_DEPTH deep left as it is. \\\\vbox, a line
+    break and a word, isn't one."""
     spans = skip_spans(text)
-    found = [m for m in VBOX.finditer(text) if not in_spans(m.start(), spans)]
+    found = [m for m in VBOX.finditer(text)
+             if not in_spans(m.start(), spans) and not escaped(text, m.start())]
+    if not found:
+        return text
+    braces = CodeBraces(text)
+    # Each \vbox as (its match, its close, those inside it), under the one
+    # it's inside; around, those open at the next.
+    roots, around = [], []
+    for m in found:
+        close = braces.code_brace(m.end() - 1)
+        while around and around[-1][1] <= m.start():
+            around.pop()
+        node = (m, close, [])
+        (around[-1][2] if around else roots).append(node)
+        if close > 0:
+            around.append(node)
+    names = [name for name, kind in dict(environments).items() if kind == "formula"]
     asked = {}
-    for m in reversed(found):
-        close = code_brace(text, m.end() - 1)
-        if close < 0:
-            continue
-        words = text[m.end():close - 1]
+
+    def made(node, depth):
+        # The edit that writes node's \vbox, or its words as those inside
+        # it are written; None for none.
+        m, close, inside = node
+        if close < 0 or depth > VBOX_DEPTH:
+            return None
+        edits = [e for e in (made(n, depth + 1) for n in inside) if e is not None]
+        words = _joined(text, edits, m.end(), close - 1)
         skipped = skip_spans(words)
-        names = [name for name, kind in dict(environments).items() if kind == "formula"]
         blocks = inline_blocks(words, skipped, formula_spans(words, names), environments,
                                macros, asked)
         breaks = [b for b in top_level(PASSAGE_BREAK, words)
                   if passage_break(words, b, skipped)]
         if not (blocks or breaks):
-            continue
-        text = (text[:m.start()] + "\\begin{minipage}{\\linewidth}" + words
-                + "\\end{minipage}" + text[close:])
+            return (m.start(), close, text[m.start():m.end()] + words + "}") if edits else None
         counter["vbox_paragraphs"] = counter.get("vbox_paragraphs", 0) + 1
-    return text
+        return m.start(), close, "\\begin{minipage}{\\linewidth}" + words + "\\end{minipage}"
+
+    edits = [e for e in (made(n, 1) for n in roots) if e is not None]
+    return _joined(text, edits) if edits else text
 
 
 INLINE_CODE_NAMES = ("Verb", "lstinline", "mintinline")
@@ -6183,8 +6373,7 @@ def own_code_renamed(text, names, provided=(), counter=None):
     spans = skip_spans(text, False)
     if provided:
         cut = [d for d in definitions_in(text, spans) if d[2] in provided and d[6]]
-        for d in reversed(cut):
-            text = text[:d[0]] + text[d[1]:]
+        text = _in_turn(text, [(d[0], d[1], "") for d in reversed(cut)])
         if cut:
             counter["provided_inline_code"] = counter.get("provided_inline_code", 0) + len(cut)
             spans = skip_spans(text, False)
@@ -6199,8 +6388,7 @@ def substitute_in_code(pattern, text, spans, make, counter, key):
     """text with each of pattern's matches outside spans made make(m),
     counted under key."""
     found = [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
-    for m in reversed(found):
-        text = text[:m.start()] + make(m) + text[m.end():]
+    text = _joined(text, [(m.start(), m.end(), make(m)) for m in found])
     if found:
         counter[key] = counter.get(key, 0) + len(found)
     return text
@@ -6571,9 +6759,8 @@ def write_out_columns(texts, counter):
     if not types:
         return texts
     for index, name in enumerate(names):
-        text = texts[name]
-        for start, end in reversed(places.get(index, [])):
-            text = text[:start] + text[end:]
+        text = _in_turn(texts[name], [(start, end, "") for start, end
+                                      in reversed(places.get(index, []))])
         spans = skip_spans(text)
         edits = []
         for m in SPEC_BEGIN.finditer(text):
@@ -6595,8 +6782,7 @@ def write_out_columns(texts, counter):
             expanded = expand_columns(spec, types)
             if expanded != spec:
                 edits.append((pos + 1, close - 1, expanded))
-        for start, end, new in reversed(edits):
-            text = text[:start] + new + text[end:]
+        text = _in_turn(text, list(reversed(edits)))
         counter["column_types"] = counter.get("column_types", 0) + len(edits)
         texts[name] = text
     return texts
@@ -6946,6 +7132,11 @@ def resolve_graphic(base, name, dirs, counter=None):
     gre_intro.pdf); LaTeX on Linux finds it only where kpathsea folds
     case (texmf_casefold_search, on in TeX Live 2026), so it's counted."""
     name = name.strip()
+    # A name longer than any path a system opens (PATH_MAX, 4,096 bytes on
+    # Linux) names no file LaTeX finds: a stranger's thousands nested in
+    # each other's names had each been tried, extension by extension.
+    if len(name) > 4096:
+        return None
     for exact in (True, False):
         for d in [""] + dirs:
             for ext in ("",) + GRAPHICS_EXTENSIONS:
@@ -7497,7 +7688,21 @@ TABLE_OR_DRAWING = re.compile(r"\\begin\s*\{(?:tabular\*?|tabularx|longtable|pic
 
 
 def closing_bracket(text, start):
-    """The index of the ] closing the [ at text[start], braces kept whole."""
+    """The index of the ] closing the [ at text[start], braces kept whole;
+    looked up, as matching_brace's answer is, in a long text read again
+    and again."""
+    asked = _asked_braces(text)
+    if asked is not None and asked.index is not None and start >= 0 \
+            and text.startswith("[", start):
+        return asked.index.closing_bracket(start)
+    end = _scanned_bracket(text, start)
+    if asked is not None:
+        asked.read((end if end >= 0 else len(text)) - start)
+    return end
+
+
+def _scanned_bracket(text, start):
+    """closing_bracket's answer, read from start."""
     depth, i = 0, start + 1
     while i < len(text):
         c = text[i]
@@ -10871,9 +11076,7 @@ def full_citations(base, work, texts, files, master, originals, resources, count
                 words += "\\nocite{%s}" % ",".join(cited_keys)
             edits.append((m.start(), end, words))
             written += 1
-        for start, stop, words in reversed(edits):
-            text = text[:start] + words + text[stop:]
-        texts[name] = text
+        texts[name] = _in_turn(text, list(reversed(edits)))
     if entries is None:
         say(("BibTeX couldn't write out biblatex's full citations (\\fullcite, "
              "\\footfullcite): %s. So " % BIBTEX_PROBLEM[0] if BIBTEX_PROBLEM[0] and databases
@@ -11521,9 +11724,8 @@ def mark_tables(text, file_index):
         edits.append((start, 1, "\\begin{%s}" % name))
     # Where one table ends and the next begins (\end{tabular}\begin{tabular}),
     # the end goes first: of two pieces put at one place, the later is first.
-    for at, _, piece in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
-        text = text[:at] + piece + text[at:]
-    return text
+    return _in_turn(text, [(at, at, piece) for at, _, piece
+                           in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True)])
 
 
 def stringify(inlines):
@@ -11979,9 +12181,8 @@ def suggest(body):
     if set(kinds) <= {"nothing", "bar"} and kinds.count("bar") == 1:
         if spacing:
             return "\\mid"
-        out = body
-        for r, kind in reversed(list(zip(rules, kinds))):
-            out = out[:r.start()] + ("|" if kind == "bar" else "") + out[r.end():]
+        out = _joined(body, [(r.start(), r.end(), "|" if kind == "bar" else "")
+                             for r, kind in zip(rules, kinds)])
         return " ".join(out.replace("\\,", " ").split())
     return None
 
