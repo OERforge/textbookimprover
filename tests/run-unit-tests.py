@@ -14989,7 +14989,8 @@ def check_pages_depth_bounded():
     check's own parse held there too; unpack-site.py stopping on a deeper
     page before writing anything, where it stopped with a traceback; and
     LibreTexts' license report, whose pages are written nested, refused
-    past half that depth, and read when it holds the wrong kinds."""
+    past half that depth, and read when it holds the wrong kinds. A page
+    html5lib itself stops partway through is refused the same way."""
     sys.path.insert(0, os.path.join(ROOT, "lib"))
     import htmlparse as hp
     import activecontent
@@ -15021,6 +15022,29 @@ def check_pages_depth_bounded():
             sys.stderr = saved
             hp.BACKEND, hp._WARNED = kept
         return True
+
+    def slips():
+        # Pages html5lib itself stops on, a few bytes each, refused as pages
+        # that can't be read, where they stopped the reader with a traceback.
+        if not importlib.util.find_spec("html5lib"):
+            return True
+        kept, saved = (hp.BACKEND, hp._WARNED), sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            hp.require("html5lib")
+            said = []
+            for text in ("<svg><select><title><select><input>",
+                         '<table><i><b class="c"><mi class="c"><foreignObject>'
+                         '<mi class="c"><ul></i></b>'):
+                try:
+                    hp.parse(text)
+                    return False
+                except hp.Unread as why:
+                    said.append(str(why))
+        finally:
+            sys.stderr = saved
+            hp.BACKEND, hp._WARNED = kept
+        return all("html5lib stops partway through it" in s for s in said)
 
     def walks():
         # The deepest page read, formulas and a reference at the bottom,
@@ -15081,6 +15105,7 @@ def check_pages_depth_bounded():
     return [
         ("a page nested past %d elements refused by each parser, in time, and one at it "
          "read" % hp.MAX_DEPTH, pages),
+        ("a page html5lib itself stops partway through refused, not a traceback", slips),
         ("the deepest page read through the site reader's and the MathJax readers' walks, "
          "and a deeper one the MathJax reading can't read refused", walks),
         ("the active-content check's parse held to the same depth, in time, a script below "

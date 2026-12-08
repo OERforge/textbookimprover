@@ -15,7 +15,8 @@ the map ElementTree needs.
 A page is read only as deep as MAX_DEPTH, past which parse() raises
 Unread: libxml2 leaves out the rest of a page nested deeper, html5lib
 takes the square of the depth to parse it, and a walk that calls itself
-at each level, as some here do, stops at Python's limit.
+at each level, as some here do, stops at Python's limit. A page
+html5lib itself stops partway through is Unread too.
 
 Copyright 2026 Robert Szarka
 
@@ -126,8 +127,8 @@ MAX_DEPTH = 256
 
 class Unread(ValueError):
     """A page that can't be read whole here: its elements nest deeper than
-    MAX_DEPTH, or it passes another of libxml2's limits, past which lxml
-    leaves the rest of it out."""
+    MAX_DEPTH, html5lib stops partway through it, or it passes another of
+    libxml2's limits, past which lxml leaves the rest of it out."""
 
 
 class _OpenElements(list):
@@ -184,11 +185,22 @@ def depth(root):
 
 def parse(text):
     """The document's root element (<html>). Unread where it can't be
-    read whole: nested deeper than MAX_DEPTH, or, with lxml, past a
-    limit of libxml2's."""
+    read whole: nested deeper than MAX_DEPTH, stopping html5lib, or, with
+    lxml, past a limit of libxml2's."""
     require()
     if BACKEND == "html5lib":
-        root = html5lib_parser().parse(text)
+        try:
+            root = html5lib_parser().parse(text)
+        except Unread:
+            raise
+        except Exception as slip:
+            # html5lib's own: an assertion fails on
+            # <svg><select><title><select><input>, and its adoption of a
+            # formatting element loses a node on <table><i><b class=c><mi
+            # class=c><foreignObject><mi class=c><ul></i></b>, a stranger's
+            # few bytes stopping the reader with a traceback.
+            raise Unread("html5lib stops partway through it (%s)"
+                         % type(slip).__name__) from None
     else:
         import lxml.html
         parser = lxml.html.HTMLParser()
