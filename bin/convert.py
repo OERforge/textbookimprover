@@ -2183,6 +2183,18 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
         documents.insert(0, oerconfig.Document(
             {"targets": {"remediated": {"format": "source"}}}, "(the implied target)"))
         declared = ["remediated"]
+    if UNTARGETED and PART:
+        # A part no target names is checked as the target it would have
+        # on its own: a copy for PowerPoint decks, pages otherwise. The run
+        # is a check, so nothing is built for it.
+        implied = "no-target"
+        while implied in declared:
+            implied += "-"
+        documents.append(oerconfig.Document(
+            {"targets": {implied: {"format": "source" if pptx_slides else "html",
+                                   "part": PART}}}, "(the target a part no target names is "
+                                                     "checked as)"))
+        declared = list(declared) + [implied]
     # Whether the book is named where conversion reads: an EPUB or a PDF
     # needs a title, and the schema's default, "Untitled", names nothing.
     DECLARED_PROJECT = oerconfig.declared_project(documents)
@@ -2546,6 +2558,9 @@ DECK_LICENSE_LINKS = {}
 DEFAULT_PART = None
 PART_KIND = None
 PART_ARGS = []
+# Whether this run is of a part no target names, which is unpacked and
+# checked, the target it would have on its own implied, nothing built.
+UNTARGETED = False
 # For a builder the run starts, in a run that builds each target beside
 # its folder: build it there too.
 BESIDE_ARGS = []
@@ -9978,6 +9993,7 @@ def main():
     # A part's run started by the run of the whole project, which holds
     # the project's lock already.
     parser.add_argument("--locked", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--untargeted", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("-d", "--dir", default=None, metavar="DIR",
                         help="the project's folder (default: the current one); a path "
                              "given to another option is then read from DIR")
@@ -10359,17 +10375,30 @@ def main():
     if not (args.locked or args.check_only or args.src_status):
         identity_check(base, parts, args.draft)
     wanted = [name for name in parts if name in targets_parts(base, DEFAULT_PART)]
+    # A part no target names is still unpacked and checked, its reports
+    # written for its sidecars, nothing built: its decisions can be made
+    # before anything is built from it.
+    untargeted = [name for name in parts if name not in wanted] if not args.part else []
+    global UNTARGETED
+    UNTARGETED = args.untargeted
     if args.part:
         if args.part not in parts:
             die(f"--part {args.part}: the project's parts are "
                 f"{', '.join(parts) or 'none'}. Nothing was converted.")
         PART = args.part
-    elif len(wanted) > 1:
+    elif len(wanted) > 1 or untargeted:
         worst = 0
         for name in wanted:
             say(f"\nPart {name} (src/{name}/):")
             done = subprocess.run([sys.executable, os.path.abspath(__file__),
                                    "--part", name, "--locked"]
+                                  + without_dir(sys.argv[1:]))
+            worst = max(worst, done.returncode)
+        for name in untargeted:
+            say(f"\nPart {name} (src/{name}/), which no target names: checked, its reports "
+                f"written, nothing built. A target with part: {name} builds it.")
+            done = subprocess.run([sys.executable, os.path.abspath(__file__),
+                                   "--part", name, "--locked", "--untargeted"]
                                   + without_dir(sys.argv[1:]))
             worst = max(worst, done.returncode)
         return worst
@@ -10392,7 +10421,12 @@ def main():
         say(line)
 
     # Unpacked before the sandbox, which shows the sources read-only.
-    if not again and unpack_upstream(base, PART, check_only=args.check_only,
+    # A part no target names is unpacked as a run that builds would, unless
+    # the person asked for --check-only, and then checked (UNTARGETED).
+    asked_check_only = args.check_only
+    if UNTARGETED:
+        args.check_only = True
+    if not again and unpack_upstream(base, PART, check_only=asked_check_only,
                                      status=args.src_status):
         # Nothing of the part's is there to check until a run unpacks it.
         return 0

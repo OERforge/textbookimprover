@@ -5611,6 +5611,56 @@ def case_deck_title_row(work):
         (drafted, re.findall(r"<title>.*?</title>", page), core[-300:], second.stderr[-400:])
 
 
+def case_untargeted_part(work):
+    """A project's slides part that no target names, its decks a zip in
+    upstream/: a run builds the book, then unpacks the decks and checks
+    them, their reports written and nothing built, saying so; a run with
+    --check-only unpacks nothing, as before."""
+    def made(name):
+        folder = os.path.join(work, name)
+        os.makedirs(os.path.join(folder, "src", "book"))
+        os.makedirs(os.path.join(folder, "upstream"))
+        with open(os.path.join(folder, "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nText.\n")
+        with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  identifier: org.example.two\n  title: Two\n  language: en\n"
+                     "  parts:\n    book:\n      kind: book\n    slides:\n      kind: slides\n"
+                     "      from: upstream/decks.zip\n")
+        with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n  pages:\n    format: html\n")
+        loose = os.path.join(work, name + "-talk.pptx")
+        deck(loose, [{"shapes": [content(3, ["No title here"])]}])
+        with zipfile.ZipFile(os.path.join(folder, "upstream", "decks.zip"), "w") as z:
+            z.write(loose, "talk.pptx")
+        return folder
+    if not pandoc_ok():
+        return
+    folder = made("two")
+    result = convert(folder)
+    said = result.stdout + result.stderr
+    reports = os.path.join(folder, "output", "reports", "slides")
+    yield "a run builds the book, then unpacks the slides part no target names and checks it, " \
+        "saying so, its reports written", result.returncode == 0 \
+        and os.path.isfile(os.path.join(folder, "output", "pages", "one.html")) \
+        and os.path.isfile(os.path.join(folder, "src", "slides", "talk.pptx")) \
+        and "which no target names: checked" in said \
+        and os.path.isfile(os.path.join(reports, "slides-check.csv")) \
+        and os.path.isfile(os.path.join(reports, "slide-titles-new.csv")), \
+        (result.returncode, said[-600:], sorted(os.listdir(os.path.join(folder, "output"))))
+    yield "and builds nothing from it", \
+        sorted(n for n in os.listdir(os.path.join(folder, "output"))
+               if not n.startswith(".") and n not in ("reports", "work", "ti-build.yaml",
+                                                      "packages")) == ["pages"], \
+        sorted(os.listdir(os.path.join(folder, "output")))
+    other = made("check")
+    checked = convert(other, "--check-only")
+    yield "a run with --check-only unpacks nothing, and says the part isn't checked", \
+        checked.returncode == 0 and not os.path.exists(os.path.join(other, "src", "slides",
+                                                                    "talk.pptx")) \
+        and "isn't checked" in checked.stdout + checked.stderr, \
+        (checked.returncode, (checked.stdout + checked.stderr)[-600:])
+
+
 def drawn_list_slides():
     """Three slides: four items drawn with a small square for each bullet,
     on a card behind them (slide 1); three with a box for each number, 03
@@ -6877,6 +6927,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("the title slide as LibreOffice saves one", case_saved_title),
          ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),
          ("a deck's own title from the slide-titles sidecar", case_deck_title_row),
+         ("a slides part no target names unpacked and checked", case_untargeted_part),
          ("a list drawn with marks found, drafted, and read as a list", case_drawn_lists),
          ("decks in other formats", case_other_formats),
          ("a deck in ODP, saved by LibreOffice", case_other_formats_libreoffice),
