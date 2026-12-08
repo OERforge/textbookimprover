@@ -1640,33 +1640,76 @@ def longtable_heads(text, counter):
 MULTICOLUMN_EDGE = re.compile(r"(\\multicolumn\s*\{\d+\}\s*\{)([^{}]*@\{[^{}]*\}[^{}]*)\}")
 
 
+# How deep a \\vtop inside others is read: each is read in the text as
+# those inside it leave it, so each level reads all inside it again.
+STACK_DEPTH = 16
+
+
 def stacked_lines(text, counter):
     """\\vtop{\\hbox{\\strut A}\\hbox{\\strut B}}, which Pandoc's LaTeX writer
     gives a table cell's line breaks, as A\\newline B: the reader drops
-    the boxes and every line in them (formulas too)."""
-    spans = skip_spans(text)
-    pattern = re.compile(r"\\vtop\s*\{")
-    for m in reversed(list(pattern.finditer(text))):
+    the boxes and every line in them (formulas too). Each \\vtop inside
+    another written first, and the other read as it leaves it; the text
+    written in one join, its braces paired once, where each had made a copy
+    of the whole text and read to its close, and one nested more than
+    STACK_DEPTH deep left as it is. \\\\vtop, a line break and a word,
+    isn't one."""
+    found = [m for m in re.finditer(r"\\vtop\s*\{", text) if not escaped(text, m.start())]
+    if not found:
+        return text
+    spans, braces = skip_spans(text), BraceIndex(text)
+    # Each \vtop as (its match, its close, those inside it), under the one
+    # it's inside; around, those open at the next.
+    roots, around = [], []
+    for m in found:
+        close = braces.matching_brace(m.end() - 1)
+        while around and around[-1][1] <= m.start():
+            around.pop()
+        node = (m, close, [])
+        (around[-1][2] if around else roots).append(node)
+        if close > 0:
+            around.append(node)
+
+    def made(node, depth):
+        # The edit that writes node's \vtop, or its inside as those inside
+        # it are written; None for none.
+        m, close, inside = node
+        if close < 0 or depth > STACK_DEPTH:
+            return None
+        edits = [e for e in (made(n, depth + 1) for n in inside) if e is not None]
+        region = _joined(text, edits, m.start(), close)
         if in_spans(m.start(), spans):
-            continue
-        close = matching_brace(text, m.end() - 1)
-        if close < 0:
-            continue
-        inner, lines, at = text[m.end():close - 1], [], 0
-        while True:
-            box = re.compile(r"\s*\\hbox\s*\{").match(inner, at)
-            if not box:
-                break
-            end = matching_brace(inner, box.end() - 1)
-            if end < 0:
-                break
-            lines.append(re.sub(r"^\s*\\strut\b\s*", "", inner[box.end():end - 1]))
-            at = end
-        if not lines or inner[at:].strip():
-            continue
-        text = text[:m.start()] + " \\newline ".join(lines) + text[close:]
+            return (m.start(), close, region) if edits else None
+        lines = _stack_lines(region, len(m.group(0)))
+        if lines is None:
+            return (m.start(), close, region) if edits else None
         counter["stacked_lines"] = counter.get("stacked_lines", 0) + 1
-    return text
+        return m.start(), close, lines
+
+    edits = [e for e in (made(n, 1) for n in roots) if e is not None]
+    return _joined(text, edits) if edits else text
+
+
+def _stack_lines(region, opening):
+    """The \\vtop region holds, whose group opens at region[opening - 1],
+    as its lines joined by \\newline; None where it isn't a stack of
+    boxes alone."""
+    close = matching_brace(region, opening - 1)
+    if close != len(region):
+        return None
+    inner, lines, at = region[opening:close - 1], [], 0
+    while True:
+        box = re.compile(r"\s*\\hbox\s*\{").match(inner, at)
+        if not box:
+            break
+        end = matching_brace(inner, box.end() - 1)
+        if end < 0:
+            break
+        lines.append(re.sub(r"^\s*\\strut\b\s*", "", inner[box.end():end - 1]))
+        at = end
+    if not lines or inner[at:].strip():
+        return None
+    return " \\newline ".join(lines)
 
 
 MINIPAGE_TOKEN = re.compile(r"\\begin\s*\{" + GROUP + r"\}|\\end\s*\{" + GROUP + r"\}|\\\\(?!\[)")
@@ -1984,16 +2027,18 @@ def subfigures(text, counter):
     reader makes a figure of its own, the label its id and the caption,
     when there is one, its caption."""
     spans = skip_spans(text)
-    edits = []
+    edits, braces = [], None
     for m in SUBFIGURE_COMMAND.finditer(text):
         if in_spans(m.start(), spans) or (edits and m.start() < edits[-1][1]):
             continue
-        pos, options = m.end(), []
+        # The braces paired once: each of thousands never closed had read
+        # on to the text's end.
+        pos, options, braces = m.end(), [], braces or BraceIndex(text)
         while len(options) < 2:
             at = argument_space(text, pos)
             if not text.startswith("[", at):
                 break
-            close = closing_bracket(text, at)
+            close = braces.closing_bracket(at)
             if close < 0:
                 break
             options.append(text[at + 1:close])
@@ -2001,7 +2046,7 @@ def subfigures(text, counter):
         at = argument_space(text, pos)
         if not text.startswith("{", at):
             continue
-        close = matching_brace(text, at)
+        close = braces.matching_brace(at)
         if close < 0:
             continue
         caption = options[-1].strip() if options else ""
@@ -2031,9 +2076,9 @@ def subfigures(text, counter):
         if len(groups) == 2:
             edits.append((m.start(), pos, "\\begin{subfigure}{\\linewidth}%s\\caption%s{%s}"
                           "\\end{subfigure}" % (groups[1], m.group(1), groups[0])))
-    for start, end, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[end:]
-        counter["subfigures"] = counter.get("subfigures", 0) + 1
+    text = _in_turn(text, sorted(edits, reverse=True))
+    if edits:
+        counter["subfigures"] = counter.get("subfigures", 0) + len(edits)
     return text
 
 
@@ -2150,31 +2195,32 @@ def wrapped_floats(text, counter):
     and label dropped: written as a figure and a table, which the reader
     takes whole. That the text flows around it is the page's layout."""
     spans = skip_spans(text)
-    edits = []
+    edits, braces = [], None
     for m in WRAP_EDGE.finditer(text):
-        if in_spans(m.start(), spans):
+        # One in another's arguments is passed over with them, as
+        # subfigures passes one over: their edits had overlapped.
+        if in_spans(m.start(), spans) or (edits and m.start() < edits[-1][1]):
             continue
         kind = "figure" if m.group(2) == "wrapfigure" else "table"
         if m.group(1) == "end":
             edits.append((m.start(), m.end(), "\\end{%s}" % kind))
             continue
-        # [lines]{placement}[overhang]{width}
-        pos = m.end()
+        # [lines]{placement}[overhang]{width}, the braces paired once: one
+        # begun in another's argument had read on to the close of all.
+        pos, braces = m.end(), braces or BraceIndex(text)
         for opener in "[{[{":
             at = argument_space(text, pos)
             if not text.startswith(opener, at):
                 if opener == "{":
                     break
                 continue
-            close = closing_bracket(text, at) + 1 if opener == "[" else matching_brace(text, at)
+            close = braces.closing_bracket(at) + 1 if opener == "[" else braces.matching_brace(at)
             if close <= 0:
                 break
             pos = close
         edits.append((m.start(), pos, "\\begin{%s}" % kind))
         counter["wrapped_floats"] = counter.get("wrapped_floats", 0) + 1
-    for start, end, replacement in reversed(edits):
-        text = text[:start] + replacement + text[end:]
-    return text
+    return _in_turn(text, list(reversed(edits)))
 
 
 TABLE_FLOAT = re.compile(r"\\begin\s*\{(table\*?)\}")
@@ -2640,13 +2686,17 @@ def table_floats(text, counter):
     that the counting numbers it as the table it is, and its subtables by
     letter (1.2a)."""
     spans = skip_spans(text)
-    edits = []
+    edits, reach = [], 0
     for m in TABLE_FLOAT.finditer(text):
-        if in_spans(m.start(), spans):
+        # One in another, a float in a float, which LaTeX refuses ("Not in
+        # outer par mode"), is passed over: each had read the rest of the
+        # other's body again, the square of their depth.
+        if in_spans(m.start(), spans) or m.start() < reach:
             continue
         end = environment_end(text, m.group(1), m.start())
         if end < 0:
             continue
+        reach = end
         body = text[m.end():end]
         body_spans = skip_spans(body)
         body_spans = Spans(sorted(body_spans + math_spans(body, body_spans)))
@@ -2678,9 +2728,7 @@ def table_floats(text, counter):
         edits.append((after, after, counter_mark("tablefloat")))
         edits.append((m.start(), m.end(), "\\begin{figure}"))
         counter["table_floats"] = counter.get("table_floats", 0) + 1
-    for start, stop, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[stop:]
-    return text
+    return _in_turn(text, sorted(edits, reverse=True))
 
 
 CAPTIONOF = re.compile(r"\\captionof\s*(\*?)\s*\{\s*(figure|table)\s*\}")
@@ -2810,6 +2858,15 @@ def captionof_floats(text, counter):
     text = _edited(text, sorted(edits, reverse=True))
     counter["captionof"] = counter.get("captionof", 0) + len(found)
     return text
+
+
+def _in_turn(text, edits):
+    """text with each of edits, (start, end, replacement), made in turn in
+    the order given, each at its places in text as it was, as _edited()
+    makes them: joined once where each ends at or before the start of the
+    one before it, where a copy of the whole text for each had cost their
+    number times its length."""
+    return _edited(text, [(start, end, None, replacement) for start, end, replacement in edits])
 
 
 def _edited(text, edits):
@@ -2966,23 +3023,29 @@ def reference_commands(text, counter):
     # One in a formula is the counting's math_refs's, which texmath reads.
     spans = skip_spans(text)
     spans = Spans(sorted(spans + math_spans(text, spans)))
-    edits = []
+    edits, braces = [], None
     for m in REFERENCE_COMMAND.finditer(text):
-        if in_spans(m.start(), spans) or escaped(text, m.start()):
+        # One in another's keys is passed over with them, as subfigures
+        # passes one over: its edit and the other's had overlapped, the
+        # text mangled and kept whole in each, its square in all.
+        if in_spans(m.start(), spans) or escaped(text, m.start()) or (
+                edits and m.start() < edits[-1][1]):
             continue
-        close = matching_brace(text, m.end() - 1)
+        # The braces paired once: one inside another's keys had read on
+        # to the close of all, for each.
+        braces = braces or BraceIndex(text)
+        close = braces.matching_brace(m.end() - 1)
         if close < 0:
             continue
         keys, end = text[m.end():close - 1], close
         if m.group(1) in ("crefrange", "Crefrange"):
             at = argument_space(text, close)
-            second = matching_brace(text, at) if text.startswith("{", at) else -1
+            second = braces.matching_brace(at) if text.startswith("{", at) else -1
             if second < 0:
                 continue
             keys, end = keys + "," + text[at + 1:second - 1], second
         edits.append((m.start(), end, "\\ref{%s:%s:%s}" % (REF_PREFIX, m.group(1), keys)))
-    for start, end, replacement in reversed(edits):
-        text = text[:start] + replacement + text[end:]
+    text = _in_turn(text, list(reversed(edits)))
     if edits:
         counter["named_refs"] = counter.get("named_refs", 0) + len(edits)
     return text
@@ -3140,8 +3203,7 @@ def group_commands(text, counter, math_macros=()):
             stack = []
     edits = sorted([(o.start(), o.end(), "\\/{") for o, _ in pairs]
                    + [(c.start(), c.end(), "}") for _, c in pairs], reverse=True)
-    for start, end, brace in edits:
-        text = text[:start] + brace + text[end:]
+    text = _in_turn(text, edits)
     if pairs:
         counter["group_commands"] = counter.get("group_commands", 0) + len(pairs)
     return text
@@ -3164,16 +3226,22 @@ def environment_arguments(text, counter):
     """Each of ENVIRONMENT_ARGUMENTS begun without the arguments the reader
     would print, a preface written before it, as LaTeX prints it."""
     spans = skip_spans(text)
-    edits = []
+    edits, braces = [], None
     for m in ENVIRONMENT_BEGIN.finditer(text):
-        if in_spans(m.start(), spans) or escaped(text, m.start()):
+        # One in another's arguments is passed over with them, as
+        # subfigures passes one over: their edits had overlapped, the text
+        # mangled and a preface holding it kept whole in each.
+        if in_spans(m.start(), spans) or escaped(text, m.start()) or (
+                edits and m.start() < edits[-1][1]):
             continue
-        pos, preface = m.end(), ""
+        # The braces paired once: one begun in another's argument had read
+        # on to the close of all.
+        pos, preface, braces = m.end(), "", braces or BraceIndex(text)
         for kind in ENVIRONMENT_ARGUMENTS[m.group(1)]:
             at = argument_space(text, pos)
             if kind in "op":
                 if text.startswith("[", at):
-                    close = closing_bracket(text, at)
+                    close = braces.closing_bracket(at)
                     if close < 0:
                         break
                     preface = text[at + 1:close] if kind == "p" else preface
@@ -3181,14 +3249,13 @@ def environment_arguments(text, counter):
                 continue
             if not text.startswith("{", at):
                 break
-            close = matching_brace(text, at)
+            close = braces.matching_brace(at)
             if close < 0:
                 break
             pos = close
         edits.append((m.start(), pos, ("\n\n" + preface.strip() + "\n\n" if preface.strip()
                                        else "") + "\\begin{%s}" % m.group(1)))
-    for start, end, words in reversed(edits):
-        text = text[:start] + words + text[end:]
+    text = _in_turn(text, list(reversed(edits)))
     if edits:
         counter["environment_arguments"] = counter.get("environment_arguments", 0) + len(edits)
     return text
@@ -3237,8 +3304,7 @@ def word_spaces(text, counter, math_macros=()):
                     size.group(2), 0) < 2:
                 continue
         edits.append(m.start())
-    for pos in reversed(edits):
-        text = text[:pos] + " " + text[pos:]
+    text = _in_turn(text, [(pos, pos, " ") for pos in reversed(edits)])
     if edits:
         counter["word_spaces"] = counter.get("word_spaces", 0) + len(edits)
     return text
@@ -8195,15 +8261,15 @@ def environment_definitions(texts, files, counter, environments=(), math_macros=
         texts[name] = text
 
 
-def _joined(text, edits):
-    """text with each of edits, (start, stop, replacement) in order and
-    apart, made in one join, where each had made a new copy of the whole
-    text."""
-    pieces, pos = [], 0
+def _joined(text, edits, begin=0, end=None):
+    """text, or text[begin:end], with each of edits, (start, stop,
+    replacement) in order, apart, and inside it, made in one join, where
+    each had made a new copy of the whole text."""
+    pieces, pos = [], begin
     for start, stop, replacement in edits:
         pieces += [text[pos:start], replacement]
         pos = stop
-    return "".join(pieces + [text[pos:]])
+    return "".join(pieces + [text[pos:end]])
 
 
 DEFINECOLOR = re.compile(r"\\(definecolor|providecolor)\s*(?:\[" + OPTION
@@ -9042,8 +9108,7 @@ def counter_marks(text, counter, math_macros=(), counters=()):
             edits.append((m.start(), m.end(), counter_mark("the", m.group(3))))
         else:
             edits.append((m.start(), m.end(), counter_mark("show", m.group(1), m.group(2))))
-    for start, end, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[end:]
+    text = _in_turn(text, sorted(edits, reverse=True))
     if edits:
         counter["counter_marks"] = counter.get("counter_marks", 0) + len(edits)
     return text
@@ -11012,9 +11077,7 @@ def bibliographies(base, work, texts, files, master, originals, counts, say):
                 else m.start()
             edits.append((start, cited[4], citation_latex(pieces)))
             written += cited[0] != "nocite"
-        for start, end, words in reversed(edits):
-            text = text[:start] + words + text[end:]
-        texts[name] = text
+        texts[name] = _in_turn(text, list(reversed(edits)))
     if written:
         counts["citations"] = counts.get("citations", 0) + written
     if entries:

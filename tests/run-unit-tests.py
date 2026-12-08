@@ -17592,6 +17592,115 @@ def check_brace_index_answers():
                       cases.matching_brace(11)) == (5, 10, -1, -1))]
 
 
+
+def check_latex_edits_in_time():
+    """latexsource's rewriters of a construct at a time, each of which had
+    made each edit in a new copy of the text, and some read each one's
+    arguments, or a table float's body, to the close of all where they
+    nest or to the text's end where none closes. 40,000 table floats took
+    65 seconds, \\vtop stacks 7, and 4,000 references nested in each other's
+    keys 4.6 and 72 MB, \\subfigure[ never closed 9.4, table floats nested
+    27. Each now joined once, the braces counted once (BraceIndex), one
+    inside another's arguments passed over with them (it had come out
+    mangled), as subfigures passed one over, a table float in a table
+    float (which LaTeX refuses) passed over, and a \\vtop in another read
+    as those inside it are written, to STACK_DEPTH. Forty thousand of each
+    flat, sixteen thousand nested and never closed, in time in a child
+    process, and what each gives."""
+    import latexsource
+    code = textwrap.dedent(r"""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import latexsource
+        n, m = 40000, 16000
+        flat = [
+            (latexsource.reference_commands, "See \\cref{a} here. ", "named_refs"),
+            (latexsource.word_spaces, "a\\quad b ", "word_spaces"),
+            (latexsource.group_commands, "{\\begingroup x\\endgroup} ", "group_commands"),
+            (latexsource.environment_arguments, "\\begin{spacing}{2}x\\end{spacing} ",
+             "environment_arguments"),
+            (latexsource.wrapped_floats, "\\begin{wrapfigure}{r}{3cm}x\\end{wrapfigure} ",
+             "wrapped_floats"),
+            (latexsource.subfigures, "\\subfigure[c]{x} ", "subfigures"),
+            (latexsource.table_floats,
+             "\\begin{table}\\caption{c}\\includegraphics{a}\\end{table}\n", "table_floats"),
+            (latexsource.stacked_lines, "\\vtop{\\hbox{\\strut a}\\hbox{\\strut b}} ",
+             "stacked_lines"),
+            (latexsource.counter_marks, "\\arabic{chapter} ", "counter_marks")]
+        left = ["\\cref{" * m, "\\subfigure{" * m, "\\subfigure[" * m, "\\vtop{\\hbox{" * m,
+                "\\begin{table}\\caption{c}" * m + "\\end{table}" * m]
+        opened = [(latexsource.wrapped_floats, "\\begin{wrapfigure}{", "\\begin{figure}{",
+                   "wrapped_floats"),
+                  (latexsource.wrapped_floats, "\\begin{wrapfigure}[", "\\begin{figure}[",
+                   "wrapped_floats"),
+                  (latexsource.environment_arguments, "\\begin{multicols}{2}[",
+                   "\\begin{multicols}[", "environment_arguments")]
+        started = time.process_time()
+        said = []
+        for edit, unit, name in flat:
+            counts = {}
+            out = edit(unit * n, counts)
+            said.append(counts == {name: n} and out != unit * n)
+        for text in left:
+            counts = {}
+            out = [f(text, counts) for f in (
+                latexsource.reference_commands, latexsource.subfigures,
+                latexsource.wrapped_floats, latexsource.environment_arguments,
+                latexsource.stacked_lines, latexsource.table_floats)]
+            said.append(out == [text] * 6 and counts == {})
+        for edit, unit, written, name in opened:
+            counts = {}
+            said.append(edit(unit * m, counts) == written * m and counts == {name: m})
+        counts = {}
+        refs = "\\cref{" * m + "a" + "}" * m
+        said.append(latexsource.reference_commands(refs, counts)
+                    == "\\ref{%s:cref:%s}" % (latexsource.REF_PREFIX, refs[6:-1])
+                    and counts == {"named_refs": 1})
+        counts = {}
+        wraps = "\\begin{wrapfigure}{r}{" * m + "x" + "}" * m
+        said.append(latexsource.wrapped_floats(wraps, counts) == "\\begin{figure}"
+                    and counts == {"wrapped_floats": 1})
+        counts = {}
+        columns = "\\begin{multicols}{2}[" * m + "x" + "]" * m
+        first = columns.index("]")
+        said.append(latexsource.environment_arguments(columns, counts)
+                    == "\n\n" + columns[21:first] + "\n\n\\begin{multicols}" + columns[first + 1:]
+                    and counts == {"environment_arguments": 1})
+        counts = {}
+        stacks = "\\vtop{\\hbox{" * m + "a" + "}}" * m
+        depth = latexsource.STACK_DEPTH
+        said.append(latexsource.stacked_lines(stacks, counts)
+                    == stacks[12 * depth:len(stacks) - 2 * depth]
+                    and counts == {"stacked_lines": depth})
+        print(round(time.process_time() - started, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 180 s")
+    took, _, rest = said.partition(" ")
+    float_in_float = ("\\begin{table}\\caption{c}\\includegraphics{a}\\begin{table}\\caption{d}"
+                      "\\includegraphics{b}\\end{table}\\end{table}")
+    counts = {}
+    floats = latexsource.table_floats(float_in_float, counts)
+    stacked = "\\vtop{\\hbox{\\strut a}\\hbox{\\vtop{\\hbox{b}\\hbox{c}}}}"
+    return [("forty thousand references, spaces, groups, environments' arguments, wrapped "
+             "floats, subfigures, table floats, stacks, and counters rewritten, sixteen "
+             "thousand nested and never closed, read in time",
+             lambda: said != "" and float(took) < 40 and rest == repr([True] * 21)
+             or fail(said or err[-600:])),
+            ("a table float in a table float is passed over, the one around it written",
+             lambda: counts == {"table_floats": 1} and floats.count("\\begin{figure}") == 1
+             and floats.count("\\begin{table}") == 1 or fail(floats)),
+            ("a \\vtop in another's line is written first, the one around it read as it "
+             "leaves it, and \\\\vtop, a line break and a word, isn't one",
+             lambda: latexsource.stacked_lines(stacked, {}) == "a \\newline b \\newline c"
+             and latexsource.stacked_lines("\\\\vtop{\\hbox{a}}", {})
+             == "\\\\vtop{\\hbox{a}}" or fail(latexsource.stacked_lines(stacked, {})))]
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -25778,6 +25887,8 @@ GROUPS = [
      check_local_code_symbols),
     ("a BraceIndex answers as matching_brace and closing_bracket read the text",
      check_brace_index_answers),
+    ("LaTeX constructs rewritten by the thousand, nested, and never closed, in time",
+     check_latex_edits_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",
