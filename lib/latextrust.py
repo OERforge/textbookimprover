@@ -663,6 +663,26 @@ LATEX_SETTINGS = ("pdf.metadata", "pdf.template", "latex.macros")
 # doesn't run.
 PAGE_READ = tuple(importpages.READERS)
 PAGE_UNREAD = (".adoc", ".asciidoc")
+# A built part's top is on LaTeX's search path at a build at yes, the
+# first folder it looks in for a file it or a package reads by its name,
+# and kpathsea's tex format takes any name there: measured on layout with
+# TinyTeX's LuaLaTeX (2026-12-08), a default build looked for 275 names
+# at src/book/, among them each face's .fontspec (IBMPlexSerif.fontspec),
+# which fontspec reads as TeX, luaotfload.conf, which luaotfload reads,
+# babel-en.ini, language.dat, and input-mathml.html, which latex-lab reads
+# as TeX at the document's start, a page of the book's though it would be.
+# A list of extensions can't hold them all, so below yes nothing is taken
+# there but a page the check reads and what LaTeX looks for by no name of
+# its own: a picture, a medium, or a deck (filekinds.EXPECTED's roles).
+TOP_ROLES = ("picture", "medium", "deck")
+# The jobs a build's LaTeX runs are given (build-pdf.py's LATEX_JOB, and
+# the run that measures a page), whose own files, input.aux and
+# input-mathml.html, LaTeX looks for before it has written them; and the
+# import's prefix may not be one, since its pages are named with it.
+JOB_NAMES = ("input", "measure")
+JOB_FILE = re.compile(r"(?:" + "|".join(JOB_NAMES) + r")(?:[.-]|\Z)")
+# A LaTeX book's sources, by which a part is known to be one.
+LATEX_BOOK = (".tex", ".ltx")
 
 Finding = collections.namedtuple("Finding", "path what text why")
 
@@ -678,6 +698,62 @@ def named_problem(path):
         return (f"a file named {ext} is one LaTeX or LuaTeX reads by its name, in place of "
                 "TeX's own at a part's top, or as a LaTeX book's source")
     return None
+
+
+def top_problem(path, files_parts=()):
+    """Why a file at path (from the project's top) is one a build at yes
+    may have LaTeX read by its name at a part's top, or None: a file
+    there named as a job's own (JOB_NAMES), a page among them, and any
+    other but a page or of TOP_ROLES' kinds; a Markdown or Word page,
+    which LaTeX reads by no name, may be named so. A part of kind files
+    (files_parts) isn't built."""
+    import filekinds
+    parts = path.split("/")
+    if len(parts) != 3 or parts[0] != "src" or parts[1] in files_parts:
+        return None
+    name = parts[2].lower()
+    ext = os.path.splitext(name)[1]
+    if JOB_FILE.match(name) and ext not in (".md", ".docx"):
+        return ("it's named as LaTeX names a build's own files (" + ", ".join(
+            f"{j}.aux, {j}-mathml.html" for j in JOB_NAMES) + "), which LaTeX looks for "
+            "at a part's top at a build at yes, and latex-lab reads -mathml.html as TeX, "
+            "a page or not")
+    if ext in PAGE_READ or ext in PAGE_UNREAD \
+            or filekinds.EXPECTED.get(ext, ("",))[0] in TOP_ROLES:
+        return None
+    return ("it's at a part's top, where a build at yes has LaTeX and its packages look for "
+            "what they read by name, which no list holds whole (a face's .fontspec, read as "
+            "TeX; luaotfload.conf; babel's .ini); only a page, a picture, a medium, or a deck "
+            "is taken there, so it belongs in a folder of the part")
+
+
+def _built_parts(settings, present):
+    """(the parts of kind files, the parts holding a LaTeX book's source,
+    {upstream path: part} of each part a run would unpack: its from names
+    a file or folder in the project and src/<part>/ holds nothing), as the
+    settings and the files present after say."""
+    data = settings.get("project.yaml")
+    project = data.get("project") if isinstance(data, dict) else None
+    blocks = project.get("parts") if isinstance(project, dict) else None
+    blocks = blocks if isinstance(blocks, dict) else {}
+    files_parts = {str(n) for n, b in blocks.items()
+                   if isinstance(b, dict) and b.get("kind") == "files"}
+    held, latex = set(), set()
+    for path in present:
+        parts = path.split("/")
+        if len(parts) >= 3 and parts[0] == "src":
+            held.add(parts[1])
+            if os.path.splitext(path)[1].lower() in LATEX_BOOK:
+                latex.add(parts[1])
+    unpacked = {}
+    for name, block in blocks.items():
+        source = block.get("from") if isinstance(block, dict) else None
+        if isinstance(source, dict):
+            source = source.get("file")
+        if isinstance(source, str) and source.strip() and str(name) not in held:
+            path = "/".join(p for p in source.replace("\\", "/").split("/") if p not in ("", "."))
+            unpacked[path] = str(name)
+    return files_parts, latex - files_parts, unpacked
 
 
 def page_kind(path, passthrough="_pt"):
@@ -751,19 +827,25 @@ def _setting_names(value, path):
 
 
 def files_refused(level, whole, added, read, settings, ours=None, base=None,
-                  theirs=None, passthrough="_pt"):
+                  theirs=None, passthrough="_pt", present=None):
     """[Finding] for what level refuses of the files a project brings in:
     an unpacked project's every file, or what a merge takes from THEIRS.
     One rule for the import, the merge, and an unpacked project's report,
     each page through refused(). Below yes:
 
+    - an upstream file a run would unpack into a part whose folder holds
+      nothing, and then build, which the check can't read;
     - a file LaTeX or latexmk reads by its name (named_problem);
     - a page, read by Pandoc as the import reads it, through refused(); an
       AsciiDoc page, whose formulas the check can't read;
     - a setting naming LaTeX of the book's own (LATEX_SETTINGS) whose value
       is new: not OURS', nor, for one of THEIRS', BASE's;
-    - and a file brought that such a setting names, OURS' own settings
-      among them, or that's beside a pdf.template it names, the partials.
+    - a file brought that such a setting names, OURS' own settings among
+      them, or that's beside a pdf.template it names, the partials;
+    - a file of a LaTeX book's part but a picture, which its LaTeX reads by
+      whatever name it gives (a .bib, whose fields BibTeX gives LaTeX);
+    - and at a built part's top, a file named as a job's own, and any but a
+      page, a picture, a medium, or a deck (top_problem).
 
     whole: [(path, side)], each file checked whole as side holds it ("new"
     for an unpacked project's; "theirs" for a file THEIRS changed). added:
@@ -773,10 +855,15 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
     file's bytes as side ("new", "theirs", "ours") holds it, or None.
     settings: {path: data as YAML} of the settings as they'd be after (the
     merged ones, an unpacked project's); ours, base, and theirs the same of
-    those sides, for a merge. At yes nothing is refused."""
+    those sides, for a merge. present: every file's path after, by which a
+    part is known to be a LaTeX book or to hold nothing (by default, those
+    checked). At yes nothing is refused."""
     if level == "yes":
         return []
     found = []
+    if present is None:
+        present = [p for p, _ in whole] + list(added)
+    files_parts, latex_parts, unpacked = _built_parts(settings, present)
     known = collections.Counter()
     for data in (ours or {}).values():
         known.update(latex_settings(data).items())
@@ -805,6 +892,13 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
     for path in added:
         sides.setdefault(path, []).append(None)
     for path in sorted(sides):
+        part = next((p for u, p in unpacked.items()
+                     if path == u or path.startswith(u.rstrip("/") + "/")), None)
+        if part is not None:
+            found.append(Finding(path, "a file", path,
+                                 f"src/{part}/ holds nothing, so a run unpacks the part from "
+                                 "it and builds what it holds, which the check doesn't read"))
+            continue
         why = named_problem(path)
         if why:
             found.append(Finding(path, "a file", path, why))
@@ -822,6 +916,20 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
                                  f"{hit} names it, or the template beside it: LaTeX or "
                                  "Pandoc's variables of the book's own, which "
                                  f"--trust-latex {level} doesn't take"))
+            continue
+        segments = path.split("/")
+        if len(segments) >= 3 and segments[0] == "src" and segments[1] in latex_parts:
+            import filekinds
+            if filekinds.EXPECTED.get(os.path.splitext(path)[1].lower(),
+                                      ("",))[0] != "picture":
+                found.append(Finding(path, "a file", path,
+                                     f"src/{segments[1]}/ is a LaTeX book, whose LaTeX reads "
+                                     "its files by whatever names it gives (a .bib's fields "
+                                     "BibTeX gives LaTeX), and a picture alone is taken"))
+                continue
+        why = top_problem(path, files_parts)
+        if why:
+            found.append(Finding(path, "a file", path, why))
             continue
         kind = page_kind(path, passthrough)
         if kind == "unread":
@@ -881,8 +989,8 @@ def finding_lines(findings, most=20):
         if len(text) > 60:
             text = text[:57] + "..."
         shown = projectpaths.shown(f.path)
-        lines.append(f"  {shown}: {f.what}" + (f", {projectpaths.shown(text)}" if text != f.path
-                                                 else "") + f": {f.why}")
+        said = f", {projectpaths.shown(text)}" if text != f.path else ""
+        lines.append(f"  {shown}: {f.what}{said}: {f.why}")
     if len(findings) > most:
         lines.append(f"  and {len(findings) - most} more")
     return lines

@@ -161,7 +161,8 @@ def trust_report(top, manifest, level="onlysafe"):
     found = latextrust.files_refused(
         level, [(f["path"], "new") for f in files], [], read, settings,
         passthrough=importpages.passthrough(project.get("project")
-                                            if isinstance(project, dict) else None))
+                                            if isinstance(project, dict) else None),
+        present=[f["path"] for f in files])
     if not found:
         print(f"At --trust-latex {level}, a build would refuse none of its LaTeX.")
         return True

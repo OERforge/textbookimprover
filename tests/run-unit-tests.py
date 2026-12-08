@@ -5980,7 +5980,12 @@ def check_trust_files():
     the book's own LaTeX, new to OURS (and for THEIRS', to BASE); a file
     such a setting names, OURS' own setting among them, and one beside a
     template it names; an AsciiDoc page; a page through refused(), whole,
-    and merged for what it holds that OURS' doesn't; nothing at yes."""
+    and merged for what it holds that OURS' doesn't; at a built part's
+    top, a file named as a LaTeX job's own, a page too, and any but a
+    page, a picture, a medium, or a deck; a LaTeX book's file but a
+    picture; an upstream file a run would unpack into an empty part; and
+    the import's prefix a job's name; nothing at yes."""
+    import importpages
     import latextrust
     pages = {
         ("src/book/a.md", "new"): b"# A\n\n$\\directlua{x}$\n",
@@ -5996,7 +6001,7 @@ def check_trust_files():
     whole = [(p, "new") for p in ("src/book/upquote.sty", "src/book/.latexmkrc",
                                   "src/book/hyperref.cfg", "src/book/input.aux",
                                   "src/book/x.adoc", "src/book/a.md", "src/book/_pt/d.html",
-                                  "src/book/pic.png", "src/book/font.otf", "meta.yaml",
+                                  "src/book/pic.png", "src/book/fonts/font.otf", "meta.yaml",
                                   "tpl/partial.latex", "notes/macros.txt")]
     whole.append(("src/book/b.md", "theirs"))
     settings = {"conversion.yaml": {"targets": {"pdf": {"format": "pdf", "pdf": {
@@ -6010,22 +6015,41 @@ def check_trust_files():
         "onlysafe", [], [], read, {"conversion.yaml": {}}, ours={"conversion.yaml": {}},
         base=ours_settings, theirs=ours_settings)
     at_yes = latextrust.files_refused("yes", whole, ["src/book/c.md"], read, settings)
+    # A part's top, a LaTeX book's part, and an upstream file a run unpacks.
+    project = {"project": {"parts": {
+        "book": {"kind": "book", "from": "upstream/book.epub"}, "data": {"kind": "files"},
+        "latex": {"kind": "book"}, "deck": {"kind": "slides", "from": "upstream/deck.zip"},
+        "site": {"kind": "book", "from": {"file": "./upstream/site", "unpacker": "site"}}}}}
+    placed = [(p, "new") for p in (
+        "src/book/IBMPlexSerif.fontspec", "src/book/luaotfload.conf", "src/book/babel-en.ini",
+        "src/book/language.dat", "src/book/input-mathml.html", "src/book/Measure-x.html",
+        "src/book/input-output.md", "src/book/LatinModernMath.otf", "src/book/fonts/x.fontspec",
+        "src/book/fig.png", "src/book/talk.pptx", "src/book/clip.mp4", "src/book/inputs.md",
+        "src/data/x.ini",
+        "src/latex/refs.bib", "src/latex/chapters/notes.txt", "src/latex/fig.pdf",
+        "upstream/deck.zip", "upstream/site/index.html", "upstream/book.epub",
+        "upstream/other.zip")]
+    present = [p for p, _ in placed] + ["src/latex/main.tex", "src/book/01.md"]
+    tops = latextrust.files_refused("onlysafe", placed, [], read, {"project.yaml": project},
+                                    present=present)
+    topped = {f.path for f in tops}
     return [
         ("files LaTeX or latexmk reads by name refused: a package, latexmk's settings, a "
-         "configuration file, the job's .aux; a picture and a face's file not",
-         lambda: all((p, "a file") in by for p in ("src/book/upquote.sty",
-                                                    "src/book/.latexmkrc",
-                                                    "src/book/hyperref.cfg",
-                                                    "src/book/input.aux"))
-         and not any(f.path in ("src/book/pic.png", "src/book/font.otf") for f in found)
+         "configuration file, the job's .aux; a picture, and a face's file in a folder of "
+         "the part, not",
+         lambda: all((p, "a file") in by for p in (
+             "src/book/upquote.sty", "src/book/.latexmkrc", "src/book/hyperref.cfg",
+             "src/book/input.aux"))
+         and not any(f.path in ("src/book/pic.png", "src/book/fonts/font.otf")
+                     for f in found)
          or fail(found)),
         ("each setting naming the book's own LaTeX refused, and the files they name: the "
          "metadata file, a partial beside the template, a macros file of any name",
          lambda: {f.text for f in found if f.what == "a setting"} == {
              "targets.pdf.pdf.metadata: meta.yaml", "targets.pdf.pdf.template: tpl/book.latex",
              "defaults.latex.macros: notes/macros.txt"}
-         and all((p, "a file") in by for p in ("meta.yaml", "tpl/partial.latex",
-                                                "notes/macros.txt")) or fail(found)),
+         and all((p, "a file") in by for p in (
+             "meta.yaml", "tpl/partial.latex", "notes/macros.txt")) or fail(found)),
         ("a setting OURS has, or for THEIRS' BASE has, not refused",
          lambda: known == [] and from_base == [] or fail((known, from_base))),
         ("an AsciiDoc page refused, a Markdown page's formula and a pass-through page's "
@@ -6037,6 +6061,32 @@ def check_trust_files():
          and not any(f.path == "src/book/b.md" for f in found)
          and [f.text.strip() for f in found if f.path == "src/book/c.md"] == ["\\input{y}"]
          or fail(found)),
+        ("at a built part's top, what LaTeX may read by its name refused (a face's "
+         ".fontspec, luaotfload.conf, babel's .ini, language.dat, a face's file), and "
+         "what's named as a LaTeX job's own, an HTML page too; a picture, a deck, a medium, "
+         "a page, a Markdown page named so, and a file in a folder of the part or in a files "
+         "part not",
+         lambda: {"src/book/IBMPlexSerif.fontspec", "src/book/luaotfload.conf",
+                  "src/book/babel-en.ini", "src/book/language.dat",
+                  "src/book/input-mathml.html", "src/book/Measure-x.html",
+                  "src/book/LatinModernMath.otf"} <= topped
+         and not topped & {"src/book/fonts/x.fontspec", "src/book/fig.png",
+                           "src/book/talk.pptx", "src/book/clip.mp4", "src/book/inputs.md",
+                           "src/book/input-output.md", "src/data/x.ini"}
+         and "latex-lab reads -mathml.html as TeX" in next(
+             f.why for f in tops if f.path == "src/book/input-mathml.html")
+         or fail(tops)),
+        ("a LaTeX book's file but a picture refused, in a folder too; an upstream file or "
+         "folder a part whose folder holds nothing is unpacked from refused, and not one "
+         "whose part has its sources or that no part names",
+         lambda: {"src/latex/refs.bib", "src/latex/chapters/notes.txt", "upstream/deck.zip",
+                  "upstream/site/index.html"} <= topped
+         and not topped & {"src/latex/fig.pdf", "upstream/book.epub", "upstream/other.zip"}
+         or fail(tops)),
+        ("the import's prefix a LaTeX job's name refused, whatever the level",
+         lambda: all(importpages.prefix_problem(p) for p in ("input", "measure"))
+         and not any(importpages.prefix_problem(p) for p in ("inputs", "econ"))
+         or fail([importpages.prefix_problem(p) for p in ("input", "measure", "inputs")])),
         ("nothing at yes", lambda: at_yes == [] or fail(at_yes)),
     ]
 

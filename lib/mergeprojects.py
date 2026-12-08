@@ -638,6 +638,7 @@ def _brought(ours, theirs, base, plan, level):
         tz = _table(base.manifest)
     else:
         tz, _release = _hash_base(ours, theirs)
+
     def written(entry):
         # A link the merge names and never copies, or a file a side records
         # without holding, which is written from a side holding the same.
@@ -705,7 +706,7 @@ def _brought(ours, theirs, base, plan, level):
         ours=settings_of("ours", to, to), theirs=settings_of("theirs", tt, changed),
         base=settings_of("base", tz, tz) if base is not None else None,
         passthrough=passthrough(project.get("project") if isinstance(project, dict)
-                                else None))
+                                else None), present=list(plan))
 
 
 def merge(ours, theirs, base, dest, trust="onlysafe"):

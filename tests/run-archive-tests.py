@@ -2888,13 +2888,17 @@ def case_merge_trust(work):
     packed = [run("pack-project.py", "-d", folder, "-o", base, env=env)]
     # THEIRS: a page of its own whose formula runs Lua, a file named as one
     # of TeX's, a setting naming a metadata file, and a page the layout
-    # list takes.
+    # list takes; and at the part's top a face's .fontspec, which fontspec
+    # reads as TeX, and a page named as LaTeX names its job's own files,
+    # which latex-lab reads as TeX, though both hold words alone.
     theirs_folder = os.path.join(work, "theirs")
     shutil.copytree(folder, theirs_folder)
     _version(theirs_folder, "1.3")
     write(page(theirs_folder, "03-trade.md"), "# Trade\n\n$\\directlua{x}$\n")
     write(page(theirs_folder, "04-plain.md"), "# Plain\n\n```{=latex}\n\\newpage\n```\n")
     write(page(theirs_folder, "upquote.sty"), "\\directlua{x}\n")
+    write(page(theirs_folder, "IBMPlexSerif.fontspec"), "Words.\n")
+    write(page(theirs_folder, "input-mathml.html"), "<p>Words.</p>\n")
     write(os.path.join(theirs_folder, "conversion.yaml"),
           "targets:\n  html: {format: html}\n  pdf: {format: pdf, pdf: {metadata: meta.yaml}}\n")
     theirs = os.path.join(work, "econ-1.3.tiproj")
@@ -2954,7 +2958,7 @@ def case_merge_trust(work):
         ("unpack-project.py says what onlysafe would refuse of THEIRS, extracting or checking "
          "it, and extracts it; of 1.2, nothing",
          lambda: told.returncode == 0 and checked.returncode == 0
-         and all("At --trust-latex onlysafe, a build would refuse 3 thing(s)" in r.stdout
+         and all("At --trust-latex onlysafe, a build would refuse 5 thing(s)" in r.stdout
                  and "src/book/upquote.sty: a file" in r.stdout
                  and "src/book/03-trade.md: a formula" in r.stdout
                  and "targets.pdf.pdf.metadata: meta.yaml" in r.stdout for r in (told, checked))
@@ -2964,11 +2968,14 @@ def case_merge_trust(work):
         ("the sides packed and extracted", lambda: all(p.returncode == 0 for p in packed)
          or fail("\n".join(p.stderr for p in packed if p.returncode))),
         ("at onlysafe, the default, what THEIRS brings refused, each named: its page's "
-         "formula, a file named as one of TeX's, a setting naming a metadata file; nothing "
+         "formula, a file named as one of TeX's, a setting naming a metadata file, and at "
+         "the part's top a face's .fontspec and a page named as LaTeX's job's own; nothing "
          "written",
          lambda: refused.returncode == 2 and "--trust-latex onlysafe refuses" in refused.stderr
          and "src/book/03-trade.md: a formula, \\directlua{x}" in refused.stderr
          and "src/book/upquote.sty: a file" in refused.stderr
+         and "src/book/IBMPlexSerif.fontspec: a file: it's at a part's top" in refused.stderr
+         and "src/book/input-mathml.html: a file: it's named as LaTeX" in refused.stderr
          and "conversion.yaml: a setting, targets.pdf.pdf.metadata: meta.yaml" in refused.stderr
          and "Nothing was written" in refused.stderr
          and not os.path.exists(refused_to) or fail(refused.stderr)),

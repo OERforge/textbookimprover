@@ -301,6 +301,14 @@ def prefix_problem(prefix):
         return (f"--prefix {projectpaths.shown(prefix)} isn't a prefix: a lowercase letter, then "
                 f"lowercase letters and digits, single hyphens between them, {LONGEST_PREFIX} "
                 "characters at most (econ, soc-3e)")
+    import latextrust
+    if prefix in latextrust.JOB_NAMES:
+        # Its pages, input-mathml.html among them, would be named as a
+        # build's LaTeX names its own job's files, which it looks for at
+        # a part's top and reads, latex-lab's -mathml.html as TeX.
+        return (f"--prefix {prefix} names pages as LaTeX names a build's own files "
+                f"({prefix}-mathml.html, which LaTeX reads as TeX), whatever --trust-latex "
+                "says; give another")
     return None
 
 
