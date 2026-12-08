@@ -340,6 +340,53 @@ def check_meta_properties():
     ]
 
 
+def check_serialize_in_time():
+    """htmlparse.serialize under html5lib in about the length of what it
+    writes: html5lib's own tree walker looked for an element among its
+    parent's children again each time it came back up from one that held
+    one, so a <div> of 20,000 paragraphs, each holding a <b>, took 11
+    seconds, the square of their number. What it writes is the same:
+    text, a tail, a comment, attributes, and an element's inside alone.
+    The writing alone is timed (0.3 seconds here, against 42 before), not
+    the parse before it (0.9), which a run of the suites at once stretched
+    past the limit."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import htmlparse as hp
+    if not importlib.util.find_spec("html5lib"):
+        return [("html5lib isn't installed", lambda: True)]
+    count = 40000
+
+    def written(text, selector, inner=False, seconds=None):
+        kept, saved = (hp.BACKEND, hp._WARNED), sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            hp.require("html5lib")
+            element = hp.select(hp.parse(text), selector)[0]
+            if seconds:
+                return timed(lambda: hp.serialize(element, inner), seconds)
+            return hp.serialize(element, inner)
+        finally:
+            sys.stderr = saved
+            hp.BACKEND, hp._WARNED = kept
+
+    def many():
+        page = "<html><body><div>" + "<p><b>x</b></p>" * count + "</div></body></html>"
+        out = written(page, "div", seconds=4)
+        return out == "<div>" + "<p><b>x</b></p>" * count + "</div>"
+
+    small = ('<html><body><div id="a" class="b c">one<!-- note --><p>two <i>three</i> four</p>'
+             "five<p><b>six</b><br>seven</p>eight</div>tail</body></html>")
+    return [
+        ("forty thousand paragraphs that each hold an element written out in time", many),
+        ("text, tails, a comment, attributes, and an element's inside written as before, its own "
+         "tail after it",
+         lambda: written(small, "div") == '<div id="a" class="b c">one<!-- note --><p>two '
+         "<i>three</i> four</p>five<p><b>six</b><br>seven</p>eight</div>tail"
+         and written(small, "div", True) == "one<!-- note --><p>two <i>three</i> four</p>five"
+         "<p><b>six</b><br>seven</p>eight" or fail(written(small, "div"))),
+    ]
+
+
 def check_srcset_candidates():
     """A srcset's candidates as unpack-site.py reads them: an address ends
     at ASCII's white space, as HTML reads a srcset, so a data: address's
@@ -25517,6 +25564,7 @@ GROUPS = [
     ("a srcset's candidates, as unpack-site.py reads them", check_srcset_candidates),
     ("the site's name and the book's, as unpack-site.py reads them from a page's tree",
      check_meta_properties),
+    ("an element written out by htmlparse in time, as before", check_serialize_in_time),
     ("a cartridge's pictures given as data: addresses", check_cartridge_data_pictures),
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),

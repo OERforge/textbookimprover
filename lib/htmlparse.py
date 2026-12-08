@@ -265,7 +265,7 @@ def serialize(element, inner=False):
         return _escape_text(element.text or "") + "".join(
             serialize(child) for child in element)
     if BACKEND == "html5lib":
-        walker = html5lib.getTreeWalker("etree")
+        walker = _walker()
         tail, element.tail = element.tail, None
         try:
             out = _serializer.HTMLSerializer(
@@ -278,6 +278,63 @@ def serialize(element, inner=False):
     import lxml.html
     return lxml.html.tostring(element, encoding="unicode", method="html",
                               with_tail=True)
+
+
+_WALKER = None
+
+
+def _walker():
+    """html5lib's walker of an ElementTree, each element's place among its
+    parent's children kept as it goes down: html5lib's own looks for an
+    element among them again (list.index) each time it comes back up from
+    one that holds anything, so a <div> of 20,000 paragraphs took 13
+    seconds to write out, the square of their number. The same nodes,
+    each ancestor kept with its place, (element, key)."""
+    global _WALKER
+    if _WALKER is None:
+        base = html5lib.getTreeWalker("etree")
+
+        class Walker(base):
+            def getFirstChild(self, node):
+                if isinstance(node, tuple):
+                    element, key, ancestors, flag = node
+                else:
+                    element, key, ancestors, flag = node, None, [], None
+                if flag in ("text", "tail"):
+                    return None
+                if element.text:
+                    return element, key, ancestors, "text"
+                if len(element):
+                    ancestors.append((element, key))
+                    return element[0], 0, ancestors, None
+                return None
+
+            def getNextSibling(self, node):
+                if not isinstance(node, tuple):
+                    return None
+                element, key, ancestors, flag = node
+                if flag == "text":
+                    if len(element):
+                        ancestors.append((element, key))
+                        return element[0], 0, ancestors, None
+                    return None
+                if element.tail and flag != "tail":
+                    return element, key, ancestors, "tail"
+                parent = ancestors[-1][0]
+                if key < len(parent) - 1:
+                    return parent[key + 1], key + 1, ancestors, None
+                return None
+
+            def getParentNode(self, node):
+                if not isinstance(node, tuple):
+                    return None
+                element, key, ancestors, flag = node
+                if flag == "text":
+                    return (element, key, ancestors, None) if ancestors else element
+                parent, place = ancestors.pop()
+                return (parent, place, ancestors, None) if ancestors else parent
+        _WALKER = Walker
+    return _WALKER
 
 
 def _escape_text(text):
