@@ -64,6 +64,7 @@ paths and with the same file modes, ready to be laid over the author's
 tree.
 """
 
+import bisect
 import os
 import re
 import shutil
@@ -2473,6 +2474,7 @@ OWN_CONTENTS_CLASSES = ("amsart", "amsbook", "amsproc", "memoir", "scrartcl", "s
 # numbered twice, setting the caption twice (latexbuild.LINE_BREAK_SPACE).
 CAPTION = re.compile(r"\\caption(of|box)?(?![A-Za-z@])\s*\*?\s*")
 NOTE_MARK = re.compile(r"\\footnote(?:mark)?(?![A-Za-z@])")
+SPACES = re.compile(r"\s*")
 ENSPACE = re.compile(r"\\enspace(?![A-Za-z@])")
 # Environments whose \\ ends a table's row or a formula's line, not a
 # paragraph's line (paragraph_breaks).
@@ -2538,21 +2540,10 @@ def text_enspaces(text):
 
 def bracket_end(text, start):
     """The index just past the optional argument that opens at text[start]
-    == '[': its first ] outside braces, or -1."""
-    depth, i = 0, start + 1
-    while i < len(text):
-        c = text[i]
-        if c == "\\":
-            i += 2
-            continue
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-        elif c == "]" and depth == 0:
-            return i + 1
-        i += 1
-    return -1
+    == '[': its first ] outside braces, or -1; latexsource.closing_bracket's
+    answer, looked up in a long text read again and again."""
+    close = latexsource.closing_bracket(text, start)
+    return close + 1 if close >= 0 else -1
 
 
 def loaded_class(name, master, base):
@@ -2592,6 +2583,10 @@ def caption_notes(text):
         last = end
     pieces.append(text[last:])
     text = "".join(pieces)
+    # Each note's mark found once, and the spaces after a caption's parts
+    # passed by a pattern, where a copy of the rest of the text was made at
+    # each caption and each caption's argument read again for a mark.
+    marks = [(n.start(), n.end()) for n in NOTE_MARK.finditer(text)]
     count = 0
     for m in CAPTION.finditer(text):
         if DEFINING.search(text[max(0, m.start() - 40):m.start()]):
@@ -2603,16 +2598,17 @@ def caption_notes(text):
             at = latexsource.matching_brace(text, at)
             if at < 0:
                 continue
-        at = len(text) - len(text[at:].lstrip())
+        at = SPACES.match(text, at).end()
         if text.startswith("[", at):
             at = bracket_end(text, at)
             if at < 0:
                 continue
-            at = len(text) - len(text[at:].lstrip())
+            at = SPACES.match(text, at).end()
         if not text.startswith("{", at):
             continue
         end = latexsource.matching_brace(text, at)
-        if end > 0 and NOTE_MARK.search(text, at, end):
+        k = bisect.bisect_left(marks, (at, 0))
+        if end > 0 and k < len(marks) and marks[k][1] <= end:
             count += 1
     return count
 

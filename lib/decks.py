@@ -45,6 +45,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
 import json
 import os
 import re
@@ -341,6 +342,29 @@ def captioned_tables(blocks):
 # is verbatim (or Verbatim, with attributes), one with it Highlighting.
 VERBATIM_TEXT = re.compile(
     r"\\begin\{(verbatim|Verbatim|lstlisting|Highlighting)\}.*?\\end\{\1\}", re.S)
+VERBATIM_BEGIN = re.compile(r"\\begin\{(verbatim|Verbatim|lstlisting|Highlighting)\}")
+
+
+def verbatim_spans(tex):
+    """VERBATIM_TEXT's matches in tex, as (start, end), as its sub finds
+    them: each begin's end found among the ends found once, where the
+    pattern read on for each begin never closed to the text's end, the
+    square of a stranger's thousands."""
+    ends, found, last = {}, [], 0
+    for m in VERBATIM_BEGIN.finditer(tex):
+        if m.start() < last:
+            continue
+        name = m.group(1)
+        if name not in ends:
+            close = "\\end{%s}" % name
+            ends[name] = [e.start() for e in re.finditer(re.escape(close), tex)]
+        k = bisect.bisect_left(ends[name], m.end())
+        if k < len(ends[name]):
+            last = ends[name][k] + len("\\end{%s}" % name)
+            found.append((m.start(), last))
+    return found
+
+
 # Where a piece of code stood while it's set aside.
 HELD = "\x00%d\x00"
 HELD_MARK = re.compile("\x00(\\d+)\x00")
@@ -406,6 +430,94 @@ def group_end(tex, at, opening="{", closing="}"):
     """The index just past the group that opens at tex[at], braces inside
     it counted and escaped characters skipped, or -1 if it doesn't
     close. For [ ], what's in braces inside is skipped too."""
+    asked = _asked_groups(tex)
+    if asked is None or (opening, closing) not in (("{", "}"), ("[", "]")):
+        return _scanned_group_end(tex, at, opening, closing)
+    if asked.index is not None:
+        end = asked.index.end(at, opening)
+        if end is not None:
+            return end
+    end = _scanned_group_end(tex, at, opening, closing)
+    asked.read((end if end > 0 else len(tex)) - at)
+    return end
+
+
+class _Groups:
+    """Where each group of one text ends, as _scanned_group_end finds it
+    from a { or [ the scan from the text's start doesn't take as escaped:
+    the text's backslash pairs, braces, and brackets read once, each
+    opening closed by the close that ends it, a bracket by one among the
+    same braces."""
+
+    def __init__(self, tex):
+        self.places = {"{": [], "[": []}
+        self.ends = {"{": [], "[": []}
+        braces, brackets = [], {}
+        level = 0
+        for m in GROUP_TOKEN.finditer(tex):
+            c = m.group()
+            if c == "{" or c == "[":
+                if c == "{":
+                    braces.append(len(self.places[c]))
+                else:
+                    brackets.setdefault(level, []).append(len(self.places[c]))
+                self.places[c].append(m.start())
+                self.ends[c].append(-1)
+                level += c == "{"
+            elif c == "}":
+                level -= 1
+                if braces:
+                    self.ends["{"][braces.pop()] = m.end()
+            elif c == "]":
+                if brackets.get(level):
+                    self.ends["["][brackets[level].pop()] = m.end()
+
+    def end(self, at, opening):
+        """The index past the close of the group opening at at, -1 if it
+        doesn't close, or None for a place no group opens."""
+        places = self.places[opening]
+        k = bisect.bisect_left(places, at)
+        return self.ends[opening][k] if k < len(places) and places[k] == at else None
+
+
+GROUP_TOKEN = re.compile(r"\\.|[][{}]", re.S)
+# How long a text is before group_end keeps count of how much of it it
+# reads, and the texts it keeps count for, by id, the last 16 asked of.
+GROUPS_LONG = 4096
+_ASKED_GROUPS = {}
+
+
+class _AskedGroups:
+    """What group_end has read of one long text, and its _Groups once that's
+    twice the text's length: each scan of a stranger's thousands of
+    \\section{ never closed, or nested, read on to the text's end or the
+    close of all, and the scan, asking of each, paid the square of their
+    number."""
+
+    def __init__(self, tex):
+        self.tex, self.spent, self.index = tex, 0, None
+
+    def read(self, length):
+        self.spent += length
+        if self.index is None and self.spent > 2 * len(self.tex):
+            self.index = _Groups(self.tex)
+
+
+def _asked_groups(tex):
+    """The _AskedGroups kept for tex, made if need be; None for a short
+    text."""
+    if len(tex) < GROUPS_LONG:
+        return None
+    asked = _ASKED_GROUPS.get(id(tex))
+    if asked is None or asked.tex is not tex:
+        if len(_ASKED_GROUPS) >= 16:
+            _ASKED_GROUPS.clear()
+        asked = _ASKED_GROUPS[id(tex)] = _AskedGroups(tex)
+    return asked
+
+
+def _scanned_group_end(tex, at, opening="{", closing="}"):
+    """group_end's answer, read from at."""
     depth, braces, i = 0, 0, at
     while i < len(tex):
         char = tex[i]
@@ -580,12 +692,12 @@ def talkify(tex):
     Returns the LaTeX and counts: verbatim frames, untitled frames, and
     the options dropped."""
     counts = {"verbatim": 0, "untitled": 0, "dropped": []}
-    held = []
-
-    def hold(m):
-        held.append(m.group(0))
-        return HELD % (len(held) - 1)
-    tex = VERBATIM_TEXT.sub(hold, tex)
+    held, pieces, last = [], [], 0
+    for start, end in verbatim_spans(tex):
+        held.append(tex[start:end])
+        pieces += [tex[last:start], HELD % (len(held) - 1)]
+        last = end
+    tex = "".join(pieces + [tex[last:]])
 
     def columns(m):
         keys, aligned = [], ""

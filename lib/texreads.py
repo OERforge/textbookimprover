@@ -46,6 +46,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
 import os
 import re
 import subprocess
@@ -459,6 +460,8 @@ VERBATIM = ("verbatim", "verbatim*", "Verbatim", "Verbatim*", "BVerbatim", "BVer
 # \verb and its kin, whose text runs to the next of the character after.
 INLINE_VERBATIM = re.compile(r"\\(verb|lstinline|mintinline|Verb|spverb)\*?"
                              r"(?:\[[^\]\n]*\])?(?:\{[^}\n]*\})?")
+# Its command, which _inline_verbatim reads the rest after.
+INLINE_VERBATIM_NAME = re.compile(r"\\(verb|lstinline|mintinline|Verb|spverb)\*?")
 
 # A command's name: expl3's, with its underscores and signature, or
 # LaTeX's, with the @ of a package's own.
@@ -506,21 +509,42 @@ def without_comments(line):
         index += 1
 
 
-def _blank_inline_verbatim(line):
-    out, position = [], 0
-    for match in INLINE_VERBATIM.finditer(line):
-        if match.start() < position:
+def _inline_verbatim(line):
+    """INLINE_VERBATIM's matches in line as (start, end), as finditer
+    gives them: each option and braced argument found through the next
+    ] or } in the line, looked up, where the pattern read on for each
+    command to its line's end, the square of a stranger's thousands of
+    \\verb[ on one line."""
+    closes, end = {}, 0
+    for match in INLINE_VERBATIM_NAME.finditer(line):
+        if match.start() < end:
             continue
         end = match.end()
+        for opening, closing in (("[", "]"), ("{", "}")):
+            if line.startswith(opening, end):
+                if closing not in closes:
+                    closes[closing] = [m.start() for m in re.finditer(re.escape(closing), line)]
+                after = closes[closing]
+                k = bisect.bisect_right(after, end)
+                if k < len(after):
+                    end = after[k] + 1
+        yield match.start(), end
+
+
+def _blank_inline_verbatim(line):
+    out, position = [], 0
+    for start, end in _inline_verbatim(line):
+        if start < position:
+            continue
         if end < len(line):
             delimiter = line[end]
             close = "}" if delimiter == "{" else delimiter
             stop = line.find(close, end + 1)
             stop = len(line) - 1 if stop < 0 else stop
-            out.append(line[position:match.start()] + " " * (stop + 1 - match.start()))
+            out.append(line[position:start] + " " * (stop + 1 - start))
             position = stop + 1
         else:
-            out.append(line[position:match.start()] + " " * (end - match.start()))
+            out.append(line[position:start] + " " * (end - start))
             position = end
     out.append(line[position:])
     return "".join(out)
@@ -566,9 +590,98 @@ def _skip_space(text, i):
 
 def _group(text, i, opening="{", closing="}"):
     """The text of the balanced group opening at i, and the index after
-    it; (None, i) if none opens there."""
+    it; (None, i) if none opens there. In a long text read again and
+    again, the close looked up (_Pairs), as the scan finds it where the
+    opening isn't escaped."""
     if i >= len(text) or text[i] != opening:
         return None, i
+    asked = _asked_pairs(text, opening, closing)
+    if asked is not None and asked.index is not None and i >= 0 and not _escaped(text, i):
+        close = asked.index.close(i)
+        return (text[i + 1:close], close + 1) if close >= 0 else (None, i)
+    name, after = _scanned_group(text, i, opening, closing)
+    if asked is not None:
+        asked.read((after if name is not None else len(text)) - i)
+    return name, after
+
+
+def _escaped(text, i):
+    """Whether text[i] follows an odd run of backslashes."""
+    run = 0
+    while i - run - 1 >= 0 and text[i - run - 1] == "\\":
+        run += 1
+    return run % 2 == 1
+
+
+class _Pairs:
+    """Where each group of one text opening with opening closes, as
+    _scanned_group finds it from an opening the scan from the text's start
+    doesn't take as escaped: the text's backslash pairs, openings, and
+    closings read once, each closing kept by the depth it leaves."""
+
+    def __init__(self, text, opening, closing):
+        token = re.compile(r"\\.|" + re.escape(opening) + "|" + re.escape(closing), re.S)
+        self.places, self.depths, self.closes = [], [], {}
+        depth = 0
+        for match in token.finditer(text):
+            c = match.group()
+            if c == opening:
+                depth += 1
+            elif c == closing:
+                self.closes.setdefault(depth, []).append(match.start())
+                depth -= 1
+            else:
+                continue
+            self.places.append(match.start())
+            self.depths.append(depth)
+
+    def close(self, i):
+        """The index of the closing of the group opening at i, or -1."""
+        k = bisect.bisect_right(self.places, i)
+        depth = self.depths[k - 1] if k else 0
+        found = self.closes.get(depth, [])
+        j = bisect.bisect_right(found, i)
+        return found[j] if j < len(found) else -1
+
+
+# How long a text is before _group keeps count of how much of it it reads,
+# and the texts it keeps count for, by id and pair, the last 16 asked of.
+PAIRS_LONG = 4096
+_ASKED_PAIRS = {}
+
+
+class _AskedPairs:
+    """What _group has read of one long text for one pair, and its _Pairs
+    once that's twice the text's length: each scan of a stranger's
+    thousands of groups never closed, or nested, on one line read on to
+    its end or the close of all, and the scan, asking of each, paid the
+    square of their number."""
+
+    def __init__(self, text, opening, closing):
+        self.text, self.pair, self.spent, self.index = text, (opening, closing), 0, None
+
+    def read(self, length):
+        self.spent += length
+        if self.index is None and self.spent > 2 * len(self.text):
+            self.index = _Pairs(self.text, *self.pair)
+
+
+def _asked_pairs(text, opening, closing):
+    """The _AskedPairs kept for text and the pair, made if need be; None
+    for a short text."""
+    if len(text) < PAIRS_LONG:
+        return None
+    key = (id(text), opening)
+    asked = _ASKED_PAIRS.get(key)
+    if asked is None or asked.text is not text:
+        if len(_ASKED_PAIRS) >= 16:
+            _ASKED_PAIRS.clear()
+        asked = _ASKED_PAIRS[key] = _AskedPairs(text, opening, closing)
+    return asked
+
+
+def _scanned_group(text, i, opening="{", closing="}"):
+    """_group's answer, read from i."""
     depth, j = 0, i
     while j < len(text):
         c = text[j]
@@ -736,7 +849,10 @@ def scan(text, where, starts, readable, first_line=1):
                 continue
             skip, how, kind = READERS[command]
             for name in names_at(tail, match.end(), how, skip):
-                shown = "\\" + command + ("{" + name + "}" if name is not None else "")
+                # A name a macro makes shown to its 200th character: a
+                # stranger's thousands nested had each kept the rest.
+                shown = "\\" + command + ("{" + (name if len(name) <= 200 else name[:200] + "...")
+                                           + "}" if name is not None else "")
                 if name is None or NOT_LITERAL.search(name):
                     found.notes.append((where, number, "made", shown))
                     continue

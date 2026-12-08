@@ -17798,6 +17798,104 @@ def check_braces_kept_in_time():
              lambda: fits == "a" and groups == "\\hspace{\\hspace{1em}\\/{x}}\\/{y}"
              or fail((fits, groups)))]
 
+
+def check_readers_kept_in_time():
+    """The readers outside latexsource's copy read each of a stranger's
+    thousands of commands never closed, or nested, on to the text's end or
+    the close of all: in a book of 8,000, the scan of the files a book
+    reads (texreads) took 33 seconds for \\usepackage{, 38 for
+    \\graphicspath[, 24 for \\input{ nested (and kept each name it showed
+    whole), and 1.6 for \\verb[ on one line; the remediated copy's
+    captions 28 for \\caption[ and its opening language 15 for
+    \\AtBeginDocument{ nested; and a deck 5 for \\begin{lstlisting}{,
+    29 for \\section{, and 64 for \\subsubsection[. A long text's groups are
+    found once when reading it has cost twice its length (texreads._Pairs,
+    decks._Groups), a line's code's options and arguments and a deck's
+    code's ends looked up, each caption's note found among the marks, each
+    hook's language among the preamble's, and a name shown to its 200th
+    character. Eight thousand of each in time in a child process, what
+    each gives, and the answers kept against the scans."""
+    import decks
+    import latexsource
+    import texreads
+    code = textwrap.dedent(r"""
+        import os, sys, tempfile, time
+        sys.path.insert(0, sys.argv[1])
+        import decks, latexsource, texreads, texremediate
+        n = 8000
+        said = []
+        started = time.process_time()
+        base = tempfile.mkdtemp()
+        real = os.path.realpath(base)
+        try:
+            for body in ("\\usepackage{" * n, "\\graphicspath[" * n, "\\input{x" * n + "}" * n,
+                         "\\verb[" * n):
+                found = texreads.scan("\\documentclass{book}\n\\begin{document}\n" + body
+                                      + "\n\\end{document}\n", "book.tex", [base],
+                                      lambda path: os.path.realpath(path).startswith(real + os.sep))
+                said.append([len(found.notes), max([len(note[3]) for note in found.notes] or [0])])
+        finally:
+            os.rmdir(base)
+        said.append(texremediate.caption_notes("\\caption[" * n))
+        said.append(texremediate.caption_notes("\\caption{\\footnote{a}}" * n))
+        said.append(latexsource.opening_language("\\AtBeginDocument{\\selectlanguage{french}x" * n
+                                                 + "}" * n))
+        for body in ("\\begin{lstlisting}{" * n, "\\section{" * n, "\\subsubsection[" * n,
+                     "\\section{\\oersectionmark{" * n):
+            said.append(decks.talkify(body)[0] == body)
+        print(round(time.process_time() - started, 1), said)
+    """)
+    said, err = "", ""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        said, err = done.stdout.strip(), done.stderr
+    except subprocess.TimeoutExpired:
+        print("  not done in 120 s")
+    took, _, rest = said.partition(" ")
+    expected = repr([[8000, 11], [8000, 13], [7999, 211], [0, 0], 0, 8000, "french"]
+                    + [True] * 4)
+    # The answers once the groups are found once: every opening of a long
+    # text asked of, each against the scan, and the code's spans of lines
+    # and of a deck against the patterns'.
+    unit = "{a\\{b[c]}\\verb|{|%}\n{\\\\}]{[x\\[}"
+    text = unit * (max(texreads.PAIRS_LONG, decks.GROUPS_LONG) // len(unit) + 1)
+    kept, scanned = [], []
+    for opening, closing in (("{", "}"), ("[", "]")):
+        places = [-1] + [i for i, c in enumerate(text) if c == opening]
+        kept += [(texreads._group(text, i, opening, closing),
+                  decks.group_end(text, i, opening, closing) if i >= 0 else None)
+                 for i in list(places) * 3]
+        scanned += [(texreads._scanned_group(text, i, opening, closing)
+                     if 0 <= i and text[i] == opening else (None, i),
+                     decks._scanned_group_end(text, i, opening, closing) if i >= 0 else None)
+                    for i in places] * 3
+    asked = [texreads._asked_pairs(text, "{", "}"), texreads._asked_pairs(text, "[", "]"),
+             decks._asked_groups(text)]
+    lines = ["\\verb[a]{b}\\verb[\\lstinline{x}[y]\\Verb*{z}]", "\\verb" * 3 + "[{]}",
+             "a\\mintinline[q]{py}|x|\\spverb[]", "\\lstinline[" * 3 + "]" + "}" * 2]
+    inline = ([list(texreads._inline_verbatim(line)) for line in lines],
+              [[m.span() for m in texreads.INLINE_VERBATIM.finditer(line)] for line in lines])
+    deck = ("\\begin{verbatim}a\\end{lstlisting}\\begin{lstlisting}x\\begin{verbatim}"
+            "\\end{lstlisting}\\begin{Highlighting}[]\\end{verbatim}\\begin{Verbatim}")
+    spans = (decks.verbatim_spans(deck), [m.span() for m in decks.VERBATIM_TEXT.finditer(deck)])
+    language = latexsource.opening_language(
+        "\\AtBeginDocument{\\selectlanguage{german}}\\AddToHook{begindocument}{x"
+        "\\selectlanguage{french}{\\AtBeginDocument{\\selectlanguage{spanish}}}"
+        "%\\selectlanguage{dutch}\n}\\AtBeginDocument{\\selectlanguage{italian}")
+    return [("a book of eight thousand of each of a stranger's commands never closed or "
+             "nested read for the files it names, its captions' notes and opening language "
+             "found, and a deck of each made, in time",
+             lambda: said != "" and float(took) < 10 and rest == expected
+             or fail(said or err[-600:])),
+            ("a long text's groups found once give the scans' answers at every opening",
+             lambda: all(a is not None and a.index is not None for a in asked)
+             and kept == scanned or fail("differ")),
+            ("a line's code, a deck's code, and the language a hook selects, as the patterns "
+             "and the hooks' bodies read them",
+             lambda: inline[0] == inline[1] and spans[0] == spans[1]
+             and spans[0] and language == "spanish" or fail((inline, spans, language)))]
+
 def check_word_places_in_time():
     """lib/docxremediate.py's readers of the places math-repair.lua writes,
     where a paragraph's text is written once for its page and number, as
@@ -25988,6 +26086,8 @@ GROUPS = [
      check_latex_edits_in_time),
     ("a stranger's thousands of LaTeX commands never closed or nested copied in time, "
      "their braces counted once", check_braces_kept_in_time),
+    ("a stranger's thousands of commands never closed or nested read for files, captions, "
+     "a hook's language, and a deck in time", check_readers_kept_in_time),
     ("a title's formulas as text in an EPUB chapter's title, a piece's, a declared title's, "
      "and the run's note", check_formula_titles),
     ("a passage's targets, as the run's note and the target filter read them",

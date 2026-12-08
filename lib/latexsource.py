@@ -1202,14 +1202,22 @@ def opening_language(preamble):
     with babel's [english,french] sets english, and csquotes still takes
     French's marks, its main language's); "" where there's none."""
     found = ""
-    for m in code_matches(BEGIN_DOCUMENT_HOOK, preamble):
+    spans = skip_spans(preamble)
+    hooks = code_matches(BEGIN_DOCUMENT_HOOK, preamble, spans)
+    # Each \selectlanguage in the preamble's code, read once, and those in
+    # each hook's body found among them, where the body was read again for
+    # each hook, the square of a stranger's thousands nested.
+    selected = code_matches(SELECT_LANGUAGE, preamble, spans) if hooks else []
+    starts = [s.start() for s in selected]
+    for m in hooks:
         end = code_brace(preamble, m.end())
         if end < 0:
             continue
-        body = preamble[m.end():end]
-        selected = code_matches(SELECT_LANGUAGE, body)
-        if selected:
-            found = selected[-1].group(1)
+        k = bisect.bisect_right(starts, end) - 1
+        while k >= 0 and starts[k] >= m.end() and selected[k].end() > end:
+            k -= 1
+        if k >= 0 and starts[k] >= m.end():
+            found = selected[k].group(1)
     return found
 
 
