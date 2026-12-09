@@ -48,6 +48,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -680,26 +681,43 @@ def raw_latex(text):
 
 
 # Where a file of the latex target begins, in the LaTeX the writer gives:
-# a name, or none for what the master keeps.
-FILE_MARK = "%%TextbookImproverFile:%s"
-FILE_MARK_LINE = re.compile(r"^%TextbookImproverFile:(\S*)\n", re.M)
+# the run's token and a name, or none for what the master keeps. The
+# token is made fresh for each run (PdfAssembly.mark_token), so no page
+# can write a mark: Pandoc writes a code block in no language as
+# verbatim, each line as it is, and such a line that was a mark split the
+# target there and named the file what followed was written to, at any
+# path, since os.path.join keeps an absolute name whole (measured: a
+# page's code wrote a .tex in a folder outside the project). split_book
+# reads only the run's marks, each naming a file file_name gave.
+FILE_MARK = "%%TextbookImproverFile:%s:%s"
 
 
-def split_book(text, own=None):
+def file_mark_line(token):
+    """The pattern of a line that is a mark of the run whose token this
+    is, the name it gives its group."""
+    return re.compile(r"^%TextbookImproverFile:" + re.escape(token) + r":(\S*)\n", re.M)
+
+
+def split_book(text, own=None, token="", files_named=None):
     """The writer's one file as a master and a file per top-level entry:
-    (master, {name: body}). The master keeps the preamble, what stands
-    between the entries (division commands, the contents), and an
-    \\include for each file, in its place. A file named as the master,
-    own, is named apart, own-text: a single LaTeX file's page has its
-    name, as the book's identifier does when project.yaml gives none
-    (book.tex's book), and the master was written over it and \\include-d
-    itself."""
-    names = set(FILE_MARK_LINE.findall(text))
+    (master, {name: body}), split at the run's marks (token's). The master
+    keeps the preamble, what stands between the entries (division
+    commands, the contents), and an \\include for each file, in its
+    place. A file named as the master, own, is named apart, own-text: a
+    single LaTeX file's page has its name, as the book's identifier does
+    when project.yaml gives none (book.tex's book), and the master was
+    written over it and \\include-d itself. Raises ValueError for a mark
+    naming a file that isn't one of files_named, where given."""
+    mark_line = file_mark_line(token)
+    names = set(mark_line.findall(text))
+    if files_named is not None and not names - {""} <= set(files_named):
+        raise ValueError("the LaTeX's marks name a file that isn't one of the book's: "
+                         + ", ".join(sorted(repr(n) for n in names - {""} - set(files_named))[:3]))
     apart = (own or "") + "-text"
     while apart in names:
         apart += "-text"
     files, master, last, current = {}, [], 0, None
-    for m in FILE_MARK_LINE.finditer(text):
+    for m in mark_line.finditer(text):
         piece = text[last:m.start()]
         if current:
             files[current] = files.get(current, "") + piece
@@ -815,6 +833,8 @@ class PdfAssembly(Assembly):
         self.book_title = book_title
         self.mark_files = mark_files
         self.file_names = set()
+        # The latex target's marks' token, made fresh, which no page knows.
+        self.mark_token = secrets.token_hex(16) if mark_files else ""
 
     def add_page(self, stem, title_override, depth, heading=True,
                  number=None):
@@ -859,10 +879,10 @@ class PdfAssembly(Assembly):
         # and what comes between them (a division command, the contents)
         # stays in the master; marks say which is which.
         if depth == 1 and self.mark_files:
-            self.blocks.append(raw_latex(FILE_MARK % ""))
+            self.blocks.append(raw_latex(FILE_MARK % (self.mark_token, "")))
         self._division(entry, depth)
         if depth == 1 and self.mark_files and not is_generated(entry):
-            self.blocks.append(raw_latex(FILE_MARK % self.file_name(entry)))
+            self.blocks.append(raw_latex(FILE_MARK % (self.mark_token, self.file_name(entry))))
 
     def file_name(self, entry):
         """A top-level entry's file, without .tex: a page's own stem, a
@@ -2073,7 +2093,8 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, output_name(resolved, project, name))
     if as_latex:
-        return write_latex(base, name, resolved, project, document, out_dir)
+        return write_latex(base, name, resolved, project, document, out_dir,
+                           assembly.mark_token, assembly.file_names)
 
     work = projectpaths.mkdtemp(prefix="build-pdf-")
     try:
@@ -2240,10 +2261,12 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     return 0
 
 
-def write_latex(base, name, resolved, project, document, out_dir):
+def write_latex(base, name, resolved, project, document, out_dir, token="", file_names=()):
     """The latex target: the LaTeX the PDF target builds from, as a master
     file that \\include-s a file per top-level entry, with the images it
-    shows beside them, SVGs made PDFs. Prints the master's path."""
+    shows beside them, SVGs made PDFs, split at the run's marks (token's),
+    each naming one of file_names, and each file written in out_dir
+    itself. Prints the master's path."""
     svgs, failed = svg_to_pdf(document["blocks"], base, out_dir)
     copied = copy_images(document["blocks"], base, out_dir)
     work = projectpaths.mkdtemp(prefix="build-latex-")
@@ -2297,7 +2320,19 @@ def write_latex(base, name, resolved, project, document, out_dir):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     master_name = os.path.splitext(output_name(resolved, project, name))[0] + ".tex"
-    master, files = split_book(done.stdout, os.path.splitext(master_name)[0])
+    try:
+        master, files = split_book(done.stdout, os.path.splitext(master_name)[0], token,
+                                   file_names)
+    except ValueError as exc:
+        print(f"{name}: the LaTeX wasn't written: {exc}.", file=sys.stderr)
+        return 1
+    # Each file in the target's folder itself, never a path a name makes.
+    outside = [stem for stem in files if stem in ("", ".", "..") or os.path.dirname(
+        os.path.abspath(os.path.join(out_dir, stem + ".tex"))) != os.path.abspath(out_dir)]
+    if outside:
+        print(f"{name}: the LaTeX wasn't written: a file's name, {outside[0]!r}, would put it "
+              "outside the target's folder.", file=sys.stderr)
+        return 1
     for stem, body in files.items():
         with open(os.path.join(out_dir, stem + ".tex"), "w", encoding="utf-8") as fh:
             fh.write(body.strip("\n") + "\n")
