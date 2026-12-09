@@ -77,8 +77,7 @@ hash the record's, or with --toc-stub naming it, packed as a stub of it
 (lib/outlinestub.py) under the same name, only where the stub reads as
 the same outline, the record's copy naming the stub's hash, unless the
 outline is among the project's files; and one whose pages
---include-all-html placed only with --include-all-html (settled
-decisions 28, 33, and 50).
+--include-all-html placed only with --include-all-html.
 
 AN ARCHIVE WITH OUTPUTS
 
@@ -765,11 +764,11 @@ def _record_to_pack(root, paths, archived, now, held, toc, include_all_html,
     packed, as a copy made to travel (buildrecord.shareable), where it's of
     a run that ended well and of the inputs the archive holds; otherwise
     left out, and a note says why. Raises Stop where it's packed and the
-    project's settings don't describe the build (settled decisions 28, 33,
-    and 50): LaTeX read outside the project under --allow-read; pages
-    placed by the outline --toc read, without --toc naming that outline
-    or the outline among what the archive holds; or pages placed by
-    --include-all-html, without --include-all-html. With require_record
+    project's settings don't describe the build: LaTeX read outside the
+    project under --allow-read; pages placed by the outline --toc read,
+    without --toc naming that outline or the outline among what the
+    archive holds; or pages placed by --include-all-html, without
+    --include-all-html. With require_record
     (--require-record), toc_stub (--toc-stub), or with_outputs
     (--with-outputs), a record that would be left out stops packing."""
     path = os.path.join(paths.run_output(), buildrecord.NAME)

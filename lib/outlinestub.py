@@ -2,7 +2,7 @@
 outlinestub -- a stub of an outline file: what a package's --toc reads of
 a PDF or an EPUB, and nothing else, so that an archive can hold the
 outline a build ordered its pages by without holding the book it came
-from (pack-project.py --toc-stub, settled decision 50).
+from (pack-project.py --toc-stub).
 
     import outlinestub
     data = outlinestub.stub("textbook.pdf")        # the stub's bytes

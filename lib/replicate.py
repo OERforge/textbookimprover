@@ -366,8 +366,8 @@ def read_outside(made):
     """Whether the recorded build let LaTeX read outside the project
     (--allow-read, --allow-read-anyway), by the folders the record gives a
     part or the options its command line names: a build an archive can't
-    hold what it read for, which a replication refuses (settled decision
-    33), as packing does."""
+    hold what it read for, which a replication refuses, as packing
+    does."""
     if buildrecord.allowed_reads(made):
         return True
     run_ = made.get("run") if isinstance(made.get("run"), dict) else {}

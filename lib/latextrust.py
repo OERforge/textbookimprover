@@ -15,11 +15,13 @@ can open files, so what may run is a level (--trust-latex):
   in the form the list gives, and the rest of it words alone: a running
   head's words, the contents' depth in one form, an index entry held to
   a grammar that stays inert once an index is built.
-- yes: the book's LaTeX runs. Nothing is refused here, but for a page an
-  import keeps (denylist=True), whose raw LaTeX is held to what
-  importpages.raw_latex_problem refuses, and whose formulas still to
-  formula_problem, as --keep-raw-latex held them, since no later build
-  checks the project's own pages that way.
+- yes: the book's LaTeX runs. Nothing is refused here, but for a page
+  import-pages.py takes at yes (denylist=True): its raw LaTeX is held to
+  what importpages.raw_latex_problem refuses (TeX's ^^ notation, a
+  command that reads a file, runs Lua, or builds a command's name, as
+  \\csname does, and an environment that reads, runs, or writes), and
+  its formulas still to formula_problem, since once imported the pages
+  are the project's own, and no later build checks them that way.
 
 A picture written as raw LaTeX in one of the forms lib/rawfigure.py reads
 is read as that picture when a page is read, at every level, so it's
