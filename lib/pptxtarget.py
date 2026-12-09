@@ -652,11 +652,24 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
         result["warnings"] = sorted({" ".join(str(entry.get("pretty", "")).split())[:160]
                                      for entry in kept_log if entry.get("verbosity") == "WARNING"
                                      and entry.get("type") != "PowerpointTemplateWarning"})
-        result["counts"] = finish(out, result["record"], language=language, title=title,
-                                  svgs=svgs, notes=result["notes"])
-        deck = pptxparse.read(out)
-        result["slides"] = len(deck.slides)
-        result["overlaps"] = overlapping(deck)
+        # The writer copies a page's raw OpenXML, and the reference
+        # document's parts, as they are, and a number so copied can be one
+        # Python won't read (more than 4,300 digits, or a word where a
+        # number goes) or a float can't hold (some 300 digits and up): the
+        # deck is refused, as one whose part isn't well-formed is, where
+        # finishing it ended the run with a traceback.
+        try:
+            result["counts"] = finish(out, result["record"], language=language, title=title,
+                                      svgs=svgs, notes=result["notes"])
+            deck = pptxparse.read(out)
+            result["slides"] = len(deck.slides)
+            result["overlaps"] = overlapping(deck)
+        except (ValueError, ArithmeticError) as exc:
+            result["log"] = ("a number in it can't be read (%s): the writer copies a page's raw "
+                             "OpenXML, and the reference document's parts, as they are"
+                             % docxtarget.unread_said(exc))
+            os.remove(out)
+            return result
         result["ok"] = True
         return result
     finally:

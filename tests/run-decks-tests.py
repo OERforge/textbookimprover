@@ -5433,6 +5433,52 @@ The step at its end.
 """ + "".join(f"- Line {n} of a slide with no title\n" for n in range(1, 11))
 
 
+# A shape's opening, after the paragraph and shape the writer opened are
+# closed, its id and its properties to be filled in; the writer's own
+# closings then end a shape opened after it.
+RAW_SHAPE = ('</a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id="%s" name="B"/>'
+             '<p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>%s</p:spPr><p:txBody><a:bodyPr/>'
+             '<a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr>'
+             '<p:cNvPr id="4999" name="R"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/>'
+             '<p:txBody><a:bodyPr/><a:lstStyle/><a:p>')
+
+
+def case_pptx_numbers_unread(work):
+    """A deck whose raw OpenXML, which Pandoc's writer copies as it is,
+    gives a number the target can't read: a shape's id of 5,000 digits,
+    which Python won't read, a paragraph's level that is a word, and a
+    shape's width of 4,000 digits, which a float can't hold. Each deck's
+    PowerPoint file isn't written, the run saying why, where finishing it
+    ended the run with a traceback."""
+    def fail(message):
+        raise AssertionError(message)
+    unready = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
+    if unready:
+        print(f"  skip  {unready}; a deck's numbers aren't checked")
+        return []
+    raws = {"ids": RAW_SHAPE % ("1" * 5000, ""),
+            "levels": '</a:p><a:p><a:pPr lvl="x"/>',
+            "widths": RAW_SHAPE % ("77", '<a:xfrm><a:off x="0" y="0"/><a:ext cx="%s" cy="1"/>'
+                                         '</a:xfrm>' % ("7" * 4000))}
+    decks_dir = folder(place(work, "decks"), PPTX, decks_given={
+        stem + ".md": "---\ntitle: Numbers\n---\n\n# A Slide\n\nSome `%s`{=openxml} words.\n" % raw
+        for stem, raw in raws.items()})
+    result = convert(decks_dir, "--quick")
+    return [
+        ("raw OpenXML giving a shape's id of 5,000 digits, a paragraph's level that is a word, "
+         "or a shape's width of 4,000 digits: each deck's PowerPoint file not written, the run "
+         "saying a number in it can't be read",
+         lambda: result.returncode != 0 and "Traceback" not in result.stderr
+         and all(f"Pandoc couldn't write {stem}'s PowerPoint file" in result.stderr
+                 for stem in raws)
+         and result.stderr.count("a number in it can't be read") == 3
+         and "Exceeds the limit" in result.stderr and "invalid literal" in result.stderr
+         and "too large for a float" in result.stderr
+         and not any(os.path.exists(place(decks_dir, "slides", stem + ".pptx")) for stem in raws)
+         or fail(result.stderr[-1200:])),
+    ]
+
+
 def case_pptx_ill_formed(work):
     """A deck whose raw OpenXML, which Pandoc's writer copies as it is,
     leaves a part that isn't well-formed XML (an element opened in a note
@@ -6197,6 +6243,7 @@ CASES = [("the pieces", case_pieces),
          ("the PowerPoint files' settings", case_pptx_settings),
          ("what the PowerPoint writer can't do", case_pptx_edges),
          ("raw OpenXML that leaves a part that isn't well-formed XML", case_pptx_ill_formed),
+         ("raw OpenXML that gives a number the target can't read", case_pptx_numbers_unread),
          ("raw OpenXML naming more shapes and steps than the search compares",
           case_pptx_animations_bounded),
          ("a deck's reveal.js presentation", case_revealjs),

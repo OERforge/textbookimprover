@@ -2745,6 +2745,37 @@ def _live_handlers(folder):
     return found
 
 
+def case_word_numbers_unread(work):
+    """A page whose raw Office markup, which Pandoc's Word writer copies as
+    it is, gives a bookmark named as one of the Word target's own marks with
+    a number of 5,000 digits, which Python won't read: the Word file isn't
+    kept, and the run stops saying why, where finishing it stopped the run
+    with a traceback."""
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nBefore.\n\n```{=openxml}\n<w:p><w:bookmarkStart w:id=\"9\" "
+                 "w:name=\"tiqLang%s\"/><w:bookmarkEnd w:id=\"9\"/><w:r><w:t>x</w:t></w:r></w:p>\n"
+                 "```\n" % ("1" * 5000))
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: A Book\n  language: en\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  docx:\n    format: docx\n")
+    result = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                      "--quick"], cwd=work, capture_output=True, text=True)
+    folder = os.path.join(work, "output", "docx")
+    return [
+        ("a page's raw Office markup naming a mark of the Word target's own with 5,000 digits: "
+         "the Word file not kept, the run stopping and saying a number in it can't be read",
+         lambda: result.returncode != 0 and "Traceback" not in result.stderr
+         and "one's Word file for target docx wasn't written: a number in it can't be read "
+         "(Exceeds the limit" in result.stderr
+         and not any(n.endswith(".docx") for n in (os.listdir(folder) if os.path.isdir(folder)
+                                                   else []))
+         or fail(result.stderr[-800:])),
+    ]
+
+
 def case_active_content_browser(work):
     """--active-content refuse and --active-content strip on markup a browser
     reads otherwise than Python's HTMLParser: a <style> inside <svg> or
@@ -17848,6 +17879,8 @@ CASES = [
      case_active_content_kinds),
     ("markup a browser reads otherwise than the check's parser, refused or stripped",
      case_active_content_browser),
+    ("a Word file's number Python won't read, from a page's raw Office markup",
+     case_word_numbers_unread),
     ("a PDF/A-4f note a part's PDF holds, kept or replaced", case_pdfa4f_notes),
     ("a license page by page", case_page_licenses),
     ("a colophon, the book's credits and how a copy was made", case_colophon),

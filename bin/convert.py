@@ -8808,7 +8808,19 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
                     originals=P(base).originals()),
                 env=dict(env, FIDELITY_FOUND=found, TITLE_WRITER="docx"), cwd=P(base).run_dir())
             collect_losses(found, target.name, stem, losses)
-            for key, n in docxtarget.finish(out, page, keep, footer).items():
+            # The writer copies a page's raw OpenXML, and the reference
+            # document's parts, as they are, so a mark of the target's own
+            # or an indent can hold a number Python won't read (more than
+            # 4,300 digits): the file isn't kept, and the run stops saying
+            # why, where it stopped with a traceback.
+            try:
+                finished = docxtarget.finish(out, page, keep, footer)
+            except (ValueError, ArithmeticError) as exc:
+                os.remove(out)
+                die(f"{stem}'s Word file for target {target.name} wasn't written: a number in it "
+                    f"can't be read ({docxtarget.unread_said(exc)}): the writer copies a page's raw "
+                    "OpenXML, and the reference document's parts, as they are.")
+            for key, n in finished.items():
                 added[key] = added.get(key, 0) + n
             written.append(out)
             continue

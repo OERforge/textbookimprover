@@ -1892,6 +1892,17 @@ def byline_authors(doc):
     return [name for name in names if name]
 
 
+# How much is said of why a number in a written file couldn't be read:
+# Python's own message, which quotes the value, cut short.
+UNREAD_SAID = 200
+
+
+def unread_said(exc):
+    """Why a number in a written Word or PowerPoint file couldn't be read,
+    on one line and cut short, for the run's message."""
+    return " ".join(str(exc).split())[:UNREAD_SAID]
+
+
 def finish(path, doc, keep=None, footer=()):
     """Rewrite the .docx at path with what the page's AST says; returns a
     dict of counts: tooltips, decorative, first_columns, bars, and compat
