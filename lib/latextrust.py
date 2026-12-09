@@ -18,8 +18,9 @@ can open files, so what may run is a level (--trust-latex):
 - yes: the book's LaTeX runs. Nothing is refused here, but for a page
   import-pages.py takes at yes (denylist=True): its raw LaTeX is held to
   what importpages.raw_latex_problem refuses (TeX's ^^ notation, a
-  command that reads a file, runs Lua, or builds a command's name, as
-  \\csname does, and an environment that reads, runs, or writes), and
+  character TeX ignores or refuses, a command that reads a file, runs
+  Lua, or builds a command's name, as \\csname does, and an environment
+  that reads, runs, or writes, or has no plain name), and
   its formulas still to formula_problem, since once imported the pages
   are the project's own, and no later build checks them that way.
 
