@@ -668,6 +668,21 @@ Markup[^b][^c]
 [^c]: A second note on markup.
 """
 
+# A code block in no language holding the line that ends a slide of
+# code, ltx-talk's frame*, which LaTeX had stopped at (deck-pdf.lua).
+FRAME_END = r"""---
+title: Frame End
+---
+
+# Code
+
+```
+Firstcodeline
+\end{frame*}
+Lastcodeline
+```
+"""
+
 # A list whose first item opens with highlighted code, whose number
 # LaTeX's tagging had set over the next item's (latexbuild.PDF_MACROS).
 ITEM_CODE = r"""---
@@ -2532,7 +2547,7 @@ def case_pdf(work):
         "nested.md": NESTED, "more.md": MORE, "subsections.md": SUBSECTIONS,
         "headings.md": HEADINGS, "langs.md": LANGS, "code-notes.md": CODE_NOTES,
         "shaded-notes.md": SHADED_NOTES, "item-code.md": ITEM_CODE,
-        "term-notes.md": TERM_NOTES,
+        "term-notes.md": TERM_NOTES, "frame-end.md": FRAME_END,
         "sectioned.md": SECTIONED.replace("Right.", "![A dark bar](<img/a bar.svg>)" if svg
                                           else "Right.")})
     write(os.path.join(work, "img", "a bar.svg"), SVG)
@@ -2570,10 +2585,14 @@ def case_pdf(work):
     checks = [
         ("a PDF of each deck, the whole deck however its pages are cut",
          lambda: result.returncode == 0 and sorted(os.listdir(os.path.join(work, "pdf"))) == [
-             "Flat-Deck.pdf", "agenda.pdf", "code-notes.pdf", "headings.pdf", "item-code.pdf",
-             "langs.pdf", "more.pdf", "nested.pdf", "odd.pdf", "sectioned.pdf",
+             "Flat-Deck.pdf", "agenda.pdf", "code-notes.pdf", "frame-end.pdf", "headings.pdf",
+             "item-code.pdf", "langs.pdf", "more.pdf", "nested.pdf", "odd.pdf", "sectioned.pdf",
              "shaded-notes.pdf", "subsections.pdf", "term-notes.pdf", "untitled.pdf"]
-         and "Wrote 14 PDF(s)" in out and "still changing" not in out),
+         and "Wrote 15 PDF(s)" in out and "still changing" not in out),
+        ("a code block in no language holding a line that ends a slide of code, "
+         "\\end{frame*}, is set whole, the deck's PDF built",
+         lambda: all(line in built_text(os.path.join(work, "pdf", "frame-end.pdf")) for line in (
+             "Firstcodeline", "\\end{frame*}", "Lastcodeline"))),
         ("a slide's title is an H1, or an H2 in a section, and a section's an H1",
          lambda: levels(flat) == [1, 1, 1, 1] and levels(sectioned) == [1, 2, 2, 1, 2]),
         ("a slide before the first section is an H1, as a section is, and bookmarked"
