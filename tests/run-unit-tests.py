@@ -9108,6 +9108,42 @@ def check_replicate():
     ]
 
 
+def check_latex_main_named():
+    """latexsource.names_main, which convert.py asks of the project's
+    conversion.yaml for a part's stamp: the old pattern's answer on random
+    settings, a line read once, and a block of lines of spaces under
+    `latex:` with no `main:` read in time, where the pattern read each such
+    line two ways, 2 ** n readings in all."""
+    import random
+    import time
+    import latexsource
+    old = re.compile(r"^([ \t]*)latex:[ \t]*\n(?:\1[ \t]+[^\n]*\n|[ \t]*\n)*?\1[ \t]+main:",
+                     re.M)
+    rng = random.Random(86)
+    pieces = ["latex:", "main:", "main: x", "x", "latex: y", "maine:", "", " ", "\t", "#c",
+              "latex:  ", "mainx:"]
+    differ, named = [], 0
+    for trial in range(20000):
+        text = "\n".join("".join(rng.choice(" \t") for _ in range(rng.randint(0, 3)))
+                         + rng.choice(pieces) for _ in range(rng.randint(0, 7))) \
+            + rng.choice(("", "\n"))
+        named += bool(old.search(text))
+        if bool(old.search(text)) != latexsource.names_main(text):
+            differ.append(text)
+    long = "defaults:\n  latex:\n" + "   \n" * 100000 + "  draft: true\n"
+    started = time.process_time()
+    answers = (latexsource.names_main(long),
+               latexsource.names_main(long.replace("  draft:", "    main: a.tex\n  draft:")))
+    took = time.process_time() - started
+    return [
+        ("latex.main read as the old pattern read it, on 20,000 random settings files",
+         lambda: not differ and 300 < named < 19000 or fail(repr((differ[:3], named)))),
+        ("a block of 100,000 lines of spaces under latex: read in time, with and without main: "
+         "(40 such lines had cost the pattern some 2,000 seconds, by extrapolation)",
+         lambda: answers == (False, True) and took < 2 or fail(repr((answers, took)))),
+    ]
+
+
 def check_replication_trust():
     """lib/replicate.py: the level a recorded build ran at, from the
     record's own field or an older record's command line; a replication's
@@ -27079,6 +27115,7 @@ GROUPS = [
      check_replicate),
     ("lib/replicate.py, the level a replication builds at, and what no replication passes",
      check_replication_trust),
+    ("convert.py's scan of conversion.yaml for latex.main, line by line", check_latex_main_named),
     ("lib/outlinestub.py, a stub of the outline a build read; an output that differs only in "
      "its colophon", check_outline_stub),
     ("util/move-to-src.py, on each layout today's books use", check_move_to_src),

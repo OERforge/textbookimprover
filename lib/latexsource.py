@@ -865,6 +865,32 @@ def write_text(path, text):
         fh.write(text)
 
 
+def names_main(text):
+    """Whether a settings file's text gives latex.main: a line that is
+    `latex:` alone, then, among the lines below it that are blank or
+    indented past it, one whose words begin `main:`, as a pattern of
+    convert.py's read it, line by line once. Each `latex:` line still open
+    is held by its indent, each nested in the one before, so a line closes
+    those it isn't indented past. The pattern read a line of spaces
+    either as blank or as indented, so a block of 40 such lines with no
+    `main:` was 2 ** 40 readings (40 lines, 2,000 seconds by
+    extrapolation; 26, 17)."""
+    open_blocks = []
+    for line in text.split("\n"):
+        words = line.lstrip(" \t")
+        if not words:
+            continue
+        indent = line[:len(line) - len(words)]
+        while open_blocks and not (indent.startswith(open_blocks[-1])
+                                   and len(indent) > len(open_blocks[-1])):
+            open_blocks.pop()
+        if open_blocks and words.startswith("main:"):
+            return True
+        if words.rstrip(" \t") == "latex:":
+            open_blocks.append(indent)
+    return False
+
+
 def is_master(text):
     spans = skip_spans(text)
     return bool(code_matches(DOCUMENTCLASS, text, spans)
