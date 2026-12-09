@@ -8350,7 +8350,7 @@ def deck_pptxs(target, stems, names, base, language, work):
     counts, found = Counter(), {key: [] for key in (
         "cut", "pauses", "inline_images", "languages", "unlinked", "column_blocks", "notes",
         "notes_unlinked", "notes_math", "notes_tex", "not_rendered", "overlaps", "small",
-        "overflow", "warnings")}
+        "overflow", "warnings", "animations_unsearched")}
     left_out = Counter()
     for (stem, _intermediate, _level, shape, why), result in results:
         if not result["ok"]:
@@ -8388,6 +8388,9 @@ def deck_pptxs(target, stems, names, base, language, work):
             if numbers:
                 found[what].append((stem, "slide(s) " + ", ".join(map(str, numbers[:6]))
                                     + (", ..." if len(numbers) > 6 else "")))
+        if result["counts"].get("animations_unsearched"):
+            found["animations_unsearched"].append(
+                (stem, result["counts"]["animations_unsearched"]))
         if result["overlaps"]:
             found["overlaps"].append((stem, None))
             found.setdefault("overlap_slides", []).append(
@@ -8497,6 +8500,14 @@ def deck_pptxs(target, stems, names, base, language, work):
                 f"{stem} {which}" for stem, which in found["overflow"][:4])
             + (", ..." if len(found["overflow"]) > 4 else "") + "), so it runs off the "
             "slide; cutting the slide in two in the deck is the fix.")
+    if found["animations_unsearched"]:
+        say(f"WARNING: {sum(n for _, n in found['animations_unsearched'])} list(s) shown a step "
+            f"at a time in {len(found['animations_unsearched'])} deck(s) are left tied to the "
+            "shape Pandoc's writer tied them to, which may not hold them ("
+            + named_decks(found["animations_unsearched"]) + "): the deck's slides name more "
+            "shapes and steps than the search for each list's shape compares ("
+            f"{pptxtarget.ANIMATION_WORK:,} comparisons a deck), which only raw OpenXML puts "
+            "on a slide.")
     if found["column_blocks"]:
         say(f"WARNING: {sum(n for _, n in found['column_blocks'])} block(s) in the columns of "
             f"{len(found['column_blocks'])} deck(s) are left out of the PowerPoint files ("

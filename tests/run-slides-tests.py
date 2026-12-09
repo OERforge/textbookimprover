@@ -7192,6 +7192,142 @@ def case_deck_loops(work):
         found["text_overflow"] == 4000 and xml.count("<a:normAutofit") == 4000 and took < 20, \
         (dict(found), xml.count("<a:normAutofit"), round(took, 2))
 
+    # A list's animation given the shape holding it, against the old
+    # search written plainly: each run of steps compared with each shape
+    # after the last one given, the slide edited at each place in turn.
+    def targets_plainly(xml):
+        timing = xml.find("<p:timing>")
+        if timing < 0:
+            return xml, 0
+        shapes, groups = pptxtarget._text_shapes(xml), []
+        for match in pptxtarget.TARGET.finditer(xml, timing):
+            spid, first, last = match.group(1), int(match.group(2)), int(match.group(3))
+            if groups and groups[-1][0] == spid and first > groups[-1][3]:
+                groups[-1][1].append(match)
+                groups[-1][2].append((first, last))
+                groups[-1][3] = last
+            else:
+                groups.append([spid, [match], [(first, last)], last])
+        used, edits, ids, renamed = -1, [], [], 0
+        for spid, matches, ranges, _last in groups:
+            new = spid
+            for k in range(used + 1, len(shapes)):
+                listed = shapes[k][1]
+                if all(last < len(listed) and all(listed[first:last + 1])
+                       for first, last in ranges):
+                    used, new = k, shapes[k][0]
+                    break
+            ids.append(new)
+            renamed += new != spid
+            edits += [(m.start(1), m.end(1), new) for m in matches]
+        builds = list(pptxtarget.BUILD.finditer(xml, timing))
+        edits += [(m.start(2), m.end(2), new) for m, new in zip(builds, ids)]
+        for start, end, new in sorted(edits, reverse=True):
+            xml = xml[:start] + new + xml[end:]
+        return xml, renamed
+
+    def listed_shape(n, paragraphs, kind="sp", heading=False):
+        ph = '<p:nvPr><p:ph type="title"/></p:nvPr>' if heading else "<p:nvPr/>"
+        text = "".join("<a:p><a:r><a:t>x</a:t></a:r></a:p>" if listed else
+                       "<a:p><a:pPr><a:buNone/></a:pPr><a:r><a:t>x</a:t></a:r></a:p>"
+                       for listed in paragraphs)
+        body = "<p:txBody><a:bodyPr/>%s</p:txBody>" % text if kind == "sp" else ""
+        return ('<p:%s><p:nvSpPr><p:cNvPr id="%d" name="S%d"/><p:cNvSpPr/>%s</p:nvSpPr>'
+                '<p:spPr/>%s</p:%s>' % (kind, n, n, ph, body, kind))
+
+    def step(spid, first, last):
+        return ('<p:par><p:spTgt spid="%s"><p:txEl><p:pRg st="%s" end="%s"/></p:txEl>'
+                '</p:spTgt></p:par>' % (spid, first, last))
+
+    def animated_slide(shapes, steps, builds):
+        timing = "" if steps is None else "<p:timing>%s<p:bldLst>%s</p:bldLst></p:timing>" % (
+            "".join(steps), "".join('<p:bldP spid="%s" grpId="0" build="p"/>' % b
+                                    for b in builds))
+        return ('<p:sld %s><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/>'
+                '<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>%s</p:spTree></p:cSld>'
+                '%s</p:sld>' % (NS, "".join(shapes), timing))
+    rng, differ, trials, renamed = random.Random(85), [], 0, 0
+    for trial in range(400):
+        pool = rng.sample(range(2, 40), rng.randint(1, 8))
+        shapes = [listed_shape(rng.choice(pool), [rng.random() < 0.8 for _ in range(
+            rng.randint(0, 6))], kind=rng.choice(("sp", "sp", "sp", "pic")),
+            heading=rng.random() < 0.1) for _ in range(rng.randint(0, 8))]
+        steps = None if rng.random() < 0.05 else [
+            step(rng.choice(pool), *(lambda a: (a, a if rng.random() < 0.7 else rng.randint(0, 7)))(
+                rng.randint(0, 7))) for _ in range(rng.randint(0, 14))]
+        builds = [rng.choice(pool) for _ in range(rng.randint(0, 5))]
+        xml = animated_slide(shapes, steps, builds)
+        counts = collections.Counter()
+        found = pptxtarget.animation_targets(xml, counts)
+        trials += 1
+        plain, n = targets_plainly(xml)
+        renamed += n
+        if (found, counts["animations"], counts["animations_unsearched"]) != (plain, n, 0):
+            differ.append(trial)
+    yield "each list's animation given the shape the plain search gives it, on 400 random " \
+        "slides, runs of steps and build lists naming shapes that do and don't hold lists", \
+        trials == 400 and renamed > 100 and not differ, (renamed, differ[:5])
+
+    # Fifty runs, each of a list of its own, named for the shape before
+    # it, then 4,000 of eleven steps that no shape holds as a list, and as
+    # many shapes of eleven paragraphs, the last not a list's.
+    eleven = [True] * 10 + [False]
+    shapes = [listed_shape(10 + n, [True] * 3) for n in range(50)]
+    shapes += [listed_shape(100 + n, eleven) for n in range(4000)]
+    steps = [step(9 + n, k, k) for n in range(50) for k in range(3)]
+    steps += [step(100 + n, k, k) for n in range(4000) for k in range(11)]
+    xml = animated_slide(shapes, steps, [9 + n for n in range(50)])
+    counts = collections.Counter()
+    started = time.process_time()
+    found = pptxtarget.animation_targets(xml, counts)
+    took = time.process_time() - started
+    ids = re.findall(r'<p:spTgt spid="(\d+)"', found)
+    yield "a slide of 4,000 runs of eleven steps and as many shapes, none holding them as a " \
+        "list, searched within ANIMATION_WORK's comparisons, in time, the runs found first " \
+        "given their shapes and the rest counted and left as they were (83 seconds, each " \
+        "compared with each)", \
+        counts["animations"] == 50 and 3000 < counts["animations_unsearched"] < 4000 \
+        and ids[:150] == [str(10 + n) for n in range(50) for _ in range(3)] \
+        and ids[150:] == [str(100 + n) for n in range(4000) for _ in range(11)] \
+        and re.findall(r'<p:bldP spid="(\d+)"', found) == [str(10 + n) for n in range(50)] \
+        and took < 8, (dict(counts), round(took, 2))
+    spent = collections.Counter()
+    left = pptxtarget.animation_targets(xml, spent, [0])
+    long = animated_slide([listed_shape(10, [True])],
+                          [step(11, "1" * 5000, "0" * 4000 + "1" * 5000)], [11])
+    yield "a deck's comparisons spent, a slide's runs keep the shapes they name and are " \
+        "counted; and a step's number of 5,000 digits read past every paragraph, not refused " \
+        "as int() refuses one of more than 4,300", \
+        left == xml and spent["animations_unsearched"] == 50 + 4000 \
+        and spent["animations"] == 0 \
+        and pptxtarget.animation_targets(long, collections.Counter()) == long \
+        and pptxtarget._step_number("0" * 30 + "7") == 7 \
+        and pptxtarget._step_number("9" * 19) == pptxtarget.STEP_PAST, dict(spent)
+
+    # Shapes that overlap, against the old check written plainly: each
+    # pair of boxes compared, a point or more each way.
+    Box = pptxparse.Box
+    differ, overlapping = [], 0
+    for trial in range(3000):
+        boxes = [Box(*(rng.randint(-4, 16) * 6350 for _ in range(2)),
+                     *(rng.randint(-1, 12) * 6350 + rng.choice((0, 0, 1, -1)) for _ in range(2)))
+                 for _ in range(rng.randint(0, 9))]
+        plain = any(pptxtarget._overlap(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
+        overlapping += plain
+        if pptxtarget.any_overlap(boxes) != plain:
+            differ.append(trial)
+    apart = [Box(0, 26000 * n, 900000, 13000) for n in range(16000)]
+    started = time.process_time()
+    found = (pptxtarget.any_overlap(apart), pptxtarget.any_overlap(
+        apart + [Box(800000, 26000 * 15999 + 300, 400000, 12700)]),
+        pptxtarget.any_overlap(apart + [Box(887301, 26000 * 15999 + 300, 400000, 12700)]))
+    took = time.process_time() - started
+    yield "shapes that overlap found as the plain check finds them, on 3,000 random slides of " \
+        "boxes touching, apart, and less than a point across; and 16,000 apart checked in one " \
+        "sweep, in time (8,000 had cost a run 32 million comparisons, 10 seconds)", \
+        not differ and 500 < overlapping < 2500 and found == (False, True, False) and took < 5, \
+        (differ[:5], overlapping, found, round(took, 2))
+
     faces, fonted = ["Face %d" % n for n in range(4000)], os.path.join(work, "fonts.pptx")
     deck(fonted, [{"shapes": [title(2, "Fonts")]}])
     with_fonts(fonted, faces, 1000, used=True)

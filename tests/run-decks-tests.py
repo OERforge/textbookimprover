@@ -5460,6 +5460,61 @@ def case_pptx_ill_formed(work):
     ]
 
 
+def case_pptx_animations_bounded(work):
+    """A deck whose raw OpenXML puts 1,000 text boxes on a slide and 1,200
+    runs of an animation's steps that none holds as a list, more than the
+    search for each list's shape compares in a deck: its PowerPoint file
+    written, the runs past the search left as they were, a later slide's
+    too, the search being the deck's, and the run warning which deck's
+    lists are left tied to the shape the writer tied them to."""
+    def fail(message):
+        raise AssertionError(message)
+    unready = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
+    if unready:
+        print(f"  skip  {unready}; a deck's animations aren't searched")
+        return []
+    box = ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="B%d"/><p:cNvSpPr txBox="1"/><p:nvPr/>'
+           '</p:nvSpPr><p:spPr><a:xfrm><a:off x="20000000" y="%d"/><a:ext cx="900000" '
+           'cy="13000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r>'
+           '<a:t>x</a:t></a:r></a:p></p:txBody></p:sp>')
+    step = '<p:spTgt spid="5000"><p:txEl><p:pRg st="5" end="5"/></p:txEl></p:spTgt>'
+    raw = ("</a:p></p:txBody></p:sp>" + "".join(box % (5000 + n, n, 26000 * n)
+                                                for n in range(1000))
+           + "<p:timing>" + step * 1200 + "</p:timing>"
+           + '<p:sp><p:nvSpPr><p:cNvPr id="4999" name="R"/><p:cNvSpPr txBox="1"/><p:nvPr/>'
+           '</p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p>')
+    # A slide after it of three boxes, each holding a list, and three runs
+    # that name another shape: searched, they'd be given the boxes.
+    after = ("</a:p></p:txBody></p:sp>" + "".join(box % (6000 + n, n, 26000 * n)
+                                                  for n in range(3))
+             + "<p:timing>" + step.replace("5000", "9999").replace('"5"', '"0"') * 3
+             + "</p:timing>" + '<p:sp><p:nvSpPr><p:cNvPr id="5999" name="R"/><p:cNvSpPr '
+             'txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p>')
+    deck = (f"---\ntitle: Steps\n---\n\n# A Slide\n\nSome `{raw}`{{=openxml}} words.\n\n"
+            f"# Another\n\nMore `{after}`{{=openxml}} words.\n")
+    decks_dir = folder(place(work, "decks"), PPTX, decks_given={"steps.md": deck})
+    result = convert(decks_dir, "--quick")
+    written = place(decks_dir, "slides", "steps.pptx")
+    parts = pptx_parts(written) if os.path.exists(written) else {}
+    slide, later = (parts.get("ppt/slides/slide%d.xml" % n, "") for n in (2, 3))
+    warned = re.search(r"WARNING: (\d+) list\(s\) shown a step at a time in 1 deck\(s\) are left "
+                       r"tied to the shape Pandoc's writer tied them to, which may not hold them "
+                       r"\(steps (\d+)\): the deck's slides name more shapes and steps than the "
+                       r"search for each list's shape compares \(1,000,000 comparisons a deck\)",
+                       result.stderr)
+    return [
+        ("raw OpenXML naming more shapes and steps than the search for each list's shape "
+         "compares: the deck's PowerPoint file written, its runs as they were, a later slide's "
+         "too, and the run warning how many lists in which deck are left tied as the writer "
+         "tied them",
+         lambda: result.returncode == 0 and "Traceback" not in result.stderr
+         and slide.count('<p:spTgt spid="5000">') == 1200
+         and later.count('<p:spTgt spid="9999">') == 3
+         and warned and warned.group(1) == warned.group(2) and 0 < int(warned.group(1)) < 1200
+         or fail(result.stderr[-2000:])),
+    ]
+
+
 def revealjs_ready():
     """Why a presentation can't be built here, or None: the repository's
     copy of reveal.js, or REVEALJS_DIR's, is what it loads."""
@@ -6142,6 +6197,8 @@ CASES = [("the pieces", case_pieces),
          ("the PowerPoint files' settings", case_pptx_settings),
          ("what the PowerPoint writer can't do", case_pptx_edges),
          ("raw OpenXML that leaves a part that isn't well-formed XML", case_pptx_ill_formed),
+         ("raw OpenXML naming more shapes and steps than the search compares",
+          case_pptx_animations_bounded),
          ("a deck's reveal.js presentation", case_revealjs),
          ("a deck in another language", case_languages),
          ("the presentations' settings", case_revealjs_settings)]

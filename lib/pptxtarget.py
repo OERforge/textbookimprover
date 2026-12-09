@@ -134,6 +134,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
 import html
 import io
 import json
@@ -2072,6 +2073,20 @@ def math_fallbacks(xml, counts):
 
 TARGET = re.compile(r'<p:spTgt spid="(\d+)">\s*<p:txEl>\s*<p:pRg st="(\d+)" end="(\d+)"\s*/>')
 BUILD = re.compile(r'(<p:bldP\b[^>]*?\sspid=")(\d+)(")')
+# The comparisons animation_targets makes for a deck, each of a run of
+# steps' ranges with a shape's paragraphs. A slide's lists are a few runs
+# and shapes; a Markdown deck's raw OpenXML can put thousands of each on
+# one, which compared each with each cost minutes: 4,000 runs of 11 steps
+# and as many shapes of 11 paragraphs, 83 seconds.
+ANIMATION_WORK = 1000000
+# A step's paragraph past any a shape can hold, as a number of more
+# digits is read: int() refuses one of more than 4,300.
+STEP_PAST = 10 ** 18
+
+
+def _step_number(digits):
+    digits = digits.lstrip("0")
+    return int(digits or "0") if len(digits) < 19 else STEP_PAST
 
 
 def _text_shapes(xml):
@@ -2096,7 +2111,7 @@ def _text_shapes(xml):
     return found
 
 
-def animation_targets(xml, counts):
+def animation_targets(xml, counts, work=None):
     """A slide whose incremental lists' animations name the shapes holding
     the lists. The writer names a shape by its id paired with its shape in
     order, so where it gives text boxes stacked around a table one id, or
@@ -2104,14 +2119,37 @@ def animation_targets(xml, counts):
     another shape or the slide's own group, and renumbering the copies
     (unique_ids) left it naming the first. Each run of an animation's steps
     on one shape is given the next text shape whose paragraphs at those
-    steps are a list's, and the build list its shapes in the same order."""
+    steps are a list's, and the build list its shapes in the same order.
+    work, a one-item list, holds the comparisons left for the deck
+    (ANIMATION_WORK to start): a run still to be given a shape once
+    they're spent keeps the shape it names, and is counted in
+    counts["animations_unsearched"]."""
     timing = xml.find("<p:timing>")
     if timing < 0:
         return xml
+    if work is None:
+        work = [ANIMATION_WORK]
     shapes = _text_shapes(xml)
+    # Each shape's paragraphs that aren't a list's, counted up to each, so
+    # that whether those a range of steps names all are is one subtraction.
+    plain = []
+    for _, listed in shapes:
+        upto = [0]
+        for is_list in listed:
+            upto.append(upto[-1] + (not is_list))
+        plain.append(upto)
+
+    def fits(k, ranges):
+        upto = plain[k]
+        for first, last in ranges:
+            work[0] -= 1
+            if not (last < len(upto) - 1 and (first > last or upto[last + 1] == upto[first])):
+                return False
+        return True
     groups = []
     for match in TARGET.finditer(xml, timing):
-        spid, first, last = match.group(1), int(match.group(2)), int(match.group(3))
+        spid, first, last = (match.group(1), _step_number(match.group(2)),
+                             _step_number(match.group(3)))
         if groups and groups[-1]["spid"] == spid and first > groups[-1]["last"]:
             groups[-1]["matches"].append(match)
             groups[-1]["ranges"].append((first, last))
@@ -2123,20 +2161,23 @@ def animation_targets(xml, counts):
     for group in groups:
         new = group["spid"]
         for k in range(used + 1, len(shapes)):
-            listed = shapes[k][1]
-            if all(last < len(listed) and all(listed[first:last + 1])
-                   for first, last in group["ranges"]):
+            if work[0] <= 0:
+                counts["animations_unsearched"] += 1
+                break
+            if fits(k, group["ranges"]):
                 used, new = k, shapes[k][0]
                 break
         ids.append(new)
         if new != group["spid"]:
             counts["animations"] += 1
-        edits += [(m.start(1), m.end(1), new) for m in group["matches"]]
-    builds = list(BUILD.finditer(xml, timing))
-    edits += [(m.start(2), m.end(2), new) for m, new in zip(builds, ids)]
-    for start, end, new in sorted(edits, reverse=True):
-        xml = xml[:start] + new + xml[end:]
-    return xml
+            edits += [(m.start(1), m.end(1), new) for m in group["matches"]]
+    builds = BUILD.finditer(xml, timing)
+    edits += [(m.start(2), m.end(2), new) for m, new in zip(builds, ids) if new != m.group(2)]
+    out, at = [], 0
+    for start, end, new in sorted(edits):
+        out += [xml[at:start], new]
+        at = end
+    return "".join(out) + xml[at:]
 
 
 def _drop_properties(xml):
@@ -2270,7 +2311,7 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
               "bars": 0, "math_fallbacks": 0, "ids": 0, "animations": 0, "repaired": 0,
               "svgs": 0, "properties": 0, "displays": 0, "spaces": 0, "notes_bullets": 0,
               "notes_links": 0, "list_bullets": 0, "link_titles": 0, "properties_ordered": 0,
-              "notes_colors": 0}
+              "notes_colors": 0, "animations_unsearched": 0}
     with zipfile.ZipFile(path) as zin:
         infos = zin.infolist()
         parts = {info.filename: bags.read_member(zin, info.filename) for info in infos}
@@ -2299,7 +2340,7 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
     slide_parts = sorted((n for n in parts if re.match(r"ppt/slides/slide\d+\.xml$", n)),
                          key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)))
     notes_parts = [n for n in parts if re.match(r"ppt/notesSlides/notesSlide\d+\.xml$", n)]
-    insets = {}
+    insets, animation_work = {}, [ANIMATION_WORK]
 
     def top_inset(slide_part):
         """inherited_inset for a slide's shapes, from its layout and the
@@ -2343,7 +2384,7 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
                 notes.append(("overflow", slide_parts.index(name) + 1))
             xml, n = unique_ids(xml)
             counts["ids"] += n
-            xml = animation_targets(xml, counts)
+            xml = animation_targets(xml, counts, animation_work)
             xml = paragraph_spacing(xml, counts, spaces, body_levels, top_inset(name))
         else:
             xml = notes_bullets(xml, bullets, other_margins, counts)
@@ -2441,13 +2482,38 @@ def _overlap(a, b):
             and min(a.y + a.cy, b.y + b.cy) - max(a.y, b.y) >= EMU_PER_POINT)
 
 
+def any_overlap(boxes):
+    """Whether any two of boxes overlap (_overlap), found in one sweep
+    across them rather than each compared with each: a Markdown deck's raw
+    OpenXML can put thousands of shapes on a slide, and 8,000 apart had
+    cost a run 32 million comparisons, 10 seconds. A box less than a point
+    across or high overlaps none; any other overlaps another where the
+    spans from its left and top to a point short of its right and bottom
+    meet theirs, ends touching included. Crossing the boxes from left to
+    right, those under way are held by their spans down, which while none
+    has met another are apart, so a box's are met only by those just above
+    and below it."""
+    edge = EMU_PER_POINT
+    sized = [box for box in boxes if box.cx >= edge and box.cy >= edge]
+    events = sorted((x, kind, n) for n, box in enumerate(sized)
+                    for x, kind in ((box.x, 0), (box.x + box.cx - edge, 1)))
+    tops, bottoms = [], []
+    for _x, kind, n in events:
+        top, bottom = sized[n].y, sized[n].y + sized[n].cy - edge
+        at = bisect.bisect_left(tops, top)
+        if kind:
+            del tops[at], bottoms[at]
+        elif at < len(tops) and tops[at] <= bottom or at and bottoms[at - 1] >= top:
+            return True
+        else:
+            tops.insert(at, top)
+            bottoms.insert(at, bottom)
+    return False
+
+
 def overlapping(deck):
     """The numbers of the slides on which shapes other than the title
     overlap: where the writer placed a picture over text or over another
     picture."""
-    found = []
-    for slide in deck.slides:
-        body = [s for s in slide.shapes if not s.is_title and s.box is not None]
-        if any(_overlap(a.box, b.box) for i, a in enumerate(body) for b in body[i + 1:]):
-            found.append(slide.number)
-    return found
+    return [slide.number for slide in deck.slides
+            if any_overlap([s.box for s in slide.shapes if not s.is_title and s.box is not None])]
