@@ -479,7 +479,44 @@ local function slides(doc)
   return doc
 end
 
+-- ltx-talk sets a slide that holds code as frame*, whose body it reads
+-- verbatim up to the first line that ends it: \end{frame*} anywhere in the
+-- line, with spaces or U+FEFF, which LuaLaTeX ignores, after \end
+-- (measured with ltx-talk 0.6.15). A code block in no language, which the
+-- writer writes as verbatim, each line as it is, holding such a line
+-- ended the slide there and left the verbatim open, and LaTeX stopped
+-- ("File ended while scanning use of \@xverbatim"). Such a block is
+-- highlighted, which writes every backslash escaped, as the writer
+-- writes one that holds \end{verbatim} and footnote-code.lua one that
+-- would end its file; `default` is what it highlights a block with no
+-- language it knows as. Where that leaves the line (highlighting off),
+-- the build stops, saying why.
+local FRAME_END = '\\end%s*{%s*frame%*%s*}'
+local IGNORED = utf8.char(0xFEFF)
+
+local function ends_frame(block)
+  local latex = pandoc.write(pandoc.Pandoc({ block }), 'latex', PANDOC_WRITER_OPTIONS)
+  local read = latex:gsub(IGNORED, '')
+  return read:find(FRAME_END) ~= nil
+end
+
+local function kept_in_frame(block)
+  if not ends_frame(block) then
+    return nil
+  end
+  block = block:clone()
+  if not block.classes:includes('default') then
+    block.classes:insert('default')
+  end
+  if ends_frame(block) then
+    error('deck-pdf.lua: a code block holds a line that would end its slide (\\end{frame*}), '
+          .. 'and highlighting, which would escape it, is off', 0)
+  end
+  return block
+end
+
 return {
+  { CodeBlock = kept_in_frame },
   { Div = notes },
   { Pandoc = function(doc) doc.blocks = nested_headings(doc.blocks, {}); return doc end },
   { Pandoc = slides },

@@ -674,7 +674,9 @@ Markup[^b][^c]
 # Attributes the beamer writer writes as they are, each holding a ] or a }
 # that would end the option or the argument it's written in, and a word
 # after it that LaTeX would set on the slide: a slide's allowframebreaks
-# and frameoptions, the columns' totalwidth, and a column's width.
+# and frameoptions, the columns' totalwidth, and a column's width. And a
+# code block in no language holding the line that ends a slide of code,
+# ltx-talk's frame*, which LaTeX had stopped at (deck-pdf.lua).
 HELD = r"""---
 title: Held
 ---
@@ -686,6 +688,14 @@ title: Held
 Kept words.
 :::
 ::::
+
+# Code
+
+```
+Firstcodeline
+\end{frame*}
+Lastcodeline
+```
 """
 
 # A list whose first item opens with highlighted code, whose number
@@ -3086,6 +3096,10 @@ def case_pdf(work):
          and "left out of the PDFs, their values not a width, a length, a number, or a word "
          "as each takes: a slide's allowframebreaks, a slide's frameoptions, the columns' "
          "totalwidth, a column's width." in " ".join(out.split())),
+        ("a code block in no language holding a line that ends a slide of code, "
+         "\\end{frame*}, is set whole, the deck's PDF built",
+         lambda: all(line in built_text(held) for line in (
+             "Firstcodeline", "\\end{frame*}", "Lastcodeline"))),
         ("no space shown in a slide's foot",
          lambda: no_artifact_spaces(built())),
         ("each heading's marked content given as plain MCIDs, its page on the heading",
