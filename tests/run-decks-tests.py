@@ -671,6 +671,23 @@ Markup[^b][^c]
 [^c]: A second note on markup.
 """
 
+# Attributes the beamer writer writes as they are, each holding a ] or a }
+# that would end the option or the argument it's written in, and a word
+# after it that LaTeX would set on the slide: a slide's allowframebreaks
+# and frameoptions, the columns' totalwidth, and a column's width.
+HELD = r"""---
+title: Held
+---
+
+# A Slide {allowframebreaks="0.5]HELDBREAK\relax[" frameoptions="t]HELDOPTIONS\relax["}
+
+:::: {.columns totalwidth="1cm]HELDTOTAL\relax["}
+::: {.column width="0.4\linewidth}HELDWIDTH\setlength{\dimen0}{1"}
+Kept words.
+:::
+::::
+"""
+
 # A list whose first item opens with highlighted code, whose number
 # LaTeX's tagging had set over the next item's (latexbuild.PDF_MACROS).
 ITEM_CODE = r"""---
@@ -937,6 +954,33 @@ def case_pieces(work):
            "\\begin{column}[b]{0.48\\linewidth}\nA\\footnote<\\value{beamerpauses}->[frame]{N.}"
            "\\footnote<.->[frame]{M.}\n\\end{column}\n\\end{columns}\n")
     out, counts = decks.talkify(tex)
+    # A key ltx-talk reads given a value not of its form, a string key any.
+    unheld, unheld_counts = decks.talkify(
+        "\\begin{frame}[allowframebreaks=0.8\\relax,auto-break-coverage=1.5,"
+        "vertical-alignment=middle,auto-break=true,name={a,b}]{Held}\nText.\n\\end{frame}\n"
+        "\\begin{columns}[T,totalwidth=1cm\\relax]\n\\begin{column}{0.48\\linewidth}\nA\n"
+        "\\end{column}\n\\end{columns}\n")
+    # The attributes the beamer writer writes as they are, each of its form
+    # and not, one in a div.
+    attributed = {"meta": {}, "blocks": [
+        {"t": "Header", "c": [2, ["one", [], [
+            ["allowframebreaks", "0.8"], ["label", "lab-1"], ["environment", "x]{y"],
+            ["frameoptions", "squeeze,auto-break-coverage=0.5"], ["data-x", "]{"]]], []]},
+        {"t": "Div", "c": [["", [], []], [
+            {"t": "Header", "c": [2, ["two", [], [
+                ["allowframebreaks", "1.5"], ["frameoptions", "t]\\relax["]]], []]}]]},
+        {"t": "Div", "c": [["", ["columns"], [["totalwidth", "8cm"], ["align", "top"]]], [
+            {"t": "Div", "c": [["", ["column"], [["width", "40%"], ["align", "bottom"]]], []]},
+            {"t": "Div", "c": [["", ["column"], [["width", "0.4\\linewidth}\\relax{"],
+                                                 ["align", "left"]]], []]}]]},
+        {"t": "Div", "c": [["", ["columns"], [["totalwidth", "1cm}\\relax"]]], []]}]}
+    held = decks.held_attributes(attributed)
+
+    def kept(block):
+        return block["c"][1][2] if block["t"] == "Header" else block["c"][0][2]
+    held_kept = [kept(attributed["blocks"][0]), kept(attributed["blocks"][1]["c"][1][0]),
+                 kept(attributed["blocks"][2]), kept(attributed["blocks"][2]["c"][1][0]),
+                 kept(attributed["blocks"][2]["c"][1][1]), kept(attributed["blocks"][3])]
     # Code that shows LaTeX: its \\end{frame} doesn't end the frame, and
     # nothing in it is rewritten.
     code = ("\\begin{verbatim}\n\\begin{frame}{Hello}\n\\begin{columns}[T]\n"
@@ -1055,6 +1099,26 @@ def case_pieces(work):
          lambda: "\\begin{frame}[auto-break=true,vertical-alignment=top,label=one]{Options}" in out
          and "\\begin{frame}[auto-break=true,auto-break-coverage=0.8,label={a,b}]{More}" in out
          and counts["dropped"] == ["plain", "shrink=10", "squeeze"]),
+        ("a value not of its form, of a key ltx-talk reads, named and left out: an "
+         "allowframebreaks, an auto-break-coverage, an alignment, and the columns' "
+         "totalwidth; a string key's kept",
+         lambda: "\\begin{frame}[auto-break=true,name={a,b}]{Held}" in unheld
+         and "\\begin{columns}\\SetKeys" in unheld and "relax" not in unheld
+         and unheld_counts["dropped"] == ["totalwidth=1cm\\relax", "allowframebreaks=0.8\\relax",
+                                          "auto-break-coverage=1.5",
+                                          "vertical-alignment=middle"]),
+        ("each attribute the beamer writer writes as it is held to its form before it's "
+         "written, a slide's in a div too, and one that isn't taken out and named: a frame "
+         "option's, frameoptions', the columns' totalwidth's, and a column's width's and "
+         "align's; another attribute left as it is",
+         lambda: held_kept == [
+             [["allowframebreaks", "0.8"], ["label", "lab-1"],
+              ["frameoptions", "squeeze,auto-break-coverage=0.5"], ["data-x", "]{"]],
+             [], [["totalwidth", "8cm"], ["align", "top"]],
+             [["width", "40%"], ["align", "bottom"]], [], []]
+         and held == ["a slide's environment", "a slide's allowframebreaks",
+                      "a slide's frameoptions", "a column's width", "a column's align",
+                      "the columns' totalwidth"]),
         ("code is left as it is, and a frame it shows doesn't end the frame",
          lambda: shown == "\\begin{frame*}{Teaching}\n" + code + "\\end{frame*}\n"),
         ("a numbered list's style is LaTeX's label, at its depth, incremental too",
@@ -2972,7 +3036,7 @@ def case_pdf(work):
         "nested.md": NESTED, "more.md": MORE, "subsections.md": SUBSECTIONS,
         "headings.md": HEADINGS, "langs.md": LANGS, "code-notes.md": CODE_NOTES,
         "shaded-notes.md": SHADED_NOTES, "item-code.md": ITEM_CODE,
-        "term-notes.md": TERM_NOTES,
+        "term-notes.md": TERM_NOTES, "held.md": HELD,
         "sectioned.md": SECTIONED.replace("Right.", "![A dark bar](<img/a bar.svg>)" if svg
                                           else "Right.")})
     write(place(work, "img", "a bar.svg"), SVG)
@@ -2993,6 +3057,7 @@ def case_pdf(work):
     shaded_notes = place(work, "pdf", "shaded-notes.pdf")
     item_code = place(work, "pdf", "item-code.pdf")
     term_notes = place(work, "pdf", "term-notes.pdf")
+    held = place(work, "pdf", "held.pdf")
     built = lambda: [place(work, "pdf", name)  # noqa: E731
                      for name in sorted(os.listdir(place(work, "pdf")))]
     check = rows_of(place(work, "output-check.csv"))
@@ -3010,10 +3075,17 @@ def case_pdf(work):
     checks = [
         ("a PDF of each deck, the whole deck however its pages are cut",
          lambda: result.returncode == 0 and sorted(os.listdir(place(work, "pdf"))) == [
-             "Flat-Deck.pdf", "agenda.pdf", "code-notes.pdf", "headings.pdf", "item-code.pdf",
-             "langs.pdf", "more.pdf", "nested.pdf", "odd.pdf", "sectioned.pdf",
+             "Flat-Deck.pdf", "agenda.pdf", "code-notes.pdf", "headings.pdf", "held.pdf",
+             "item-code.pdf", "langs.pdf", "more.pdf", "nested.pdf", "odd.pdf", "sectioned.pdf",
              "shaded-notes.pdf", "subsections.pdf", "term-notes.pdf", "untitled.pdf"]
-         and "Wrote 14 PDF(s)" in out and "still changing" not in out),
+         and "Wrote 15 PDF(s)" in out and "still changing" not in out),
+        ("a slide's allowframebreaks and frameoptions, the columns' totalwidth, and a "
+         "column's width, each ending the LaTeX it would be written in, left out and named, "
+         "the slide's words set and none of what followed",
+         lambda: "Kept words." in built_text(held) and "HELD" not in built_text(held)
+         and "left out of the PDFs, their values not a width, a length, a number, or a word "
+         "as each takes: a slide's allowframebreaks, a slide's frameoptions, the columns' "
+         "totalwidth, a column's width." in " ".join(out.split())),
         ("no space shown in a slide's foot",
          lambda: no_artifact_spaces(built())),
         ("each heading's marked content given as plain MCIDs, its page on the heading",
@@ -3165,7 +3237,8 @@ def case_pdf(work):
          and "4:3 (its theme, which is beamer's) for 1" in out),
         ("the code is set, and the options ltx-talk has no key for are named",
          lambda: "def demand(p):" in sectioned_text and re.search(
-             r"frame options ltx-talk has no key for were left out of the PDFs: "
+             r"frame options ltx-talk has no key for, or whose values aren't of the form it "
+             r"takes, were left out of the PDFs: "
              r"(plain, shrink=10|shrink=10, plain)\.", out)),
         ("code that shows a frame is shown as written, its \\end{frame} no end",
          lambda: "\\begin{frame}{Hello}" in odd_text and "\\begin{columns}[T]" in odd_text

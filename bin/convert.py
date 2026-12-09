@@ -8090,7 +8090,7 @@ def deck_pdfs(target, stems, names, base, language):
             say(f"NOTE: the build record won't say what LaTeX built {target.name} ({stem}) "
                 f"with: {result['unrecorded']}.")
     written, failed, pages, missing, dropped, ratios = [], [], 0, {}, [], {}
-    kept, cff2 = {}, []
+    kept, cff2, held = {}, [], []
     unmatched, beamer, one_level, unlinked, untagged_blocks = [], {}, [], [], []
     untied, step_links, unsettled = {}, {}, []
     notes = [n for _stem, result in results for n in result.get("scan_notes") or []]
@@ -8135,6 +8135,9 @@ def deck_pdfs(target, stems, names, base, language):
         for option in (result["talkify"] or {}).get("dropped", []):
             if option not in dropped:
                 dropped.append(option)
+        for name in result.get("held") or []:
+            if name not in held:
+                held.append(name)
         if result["retag"] is not None and not result["retag"]["matched"]:
             unmatched.append(stem)
         if result["unsettled"]:
@@ -8165,8 +8168,12 @@ def deck_pdfs(target, stems, names, base, language):
     if cff2:
         say(latexbuild.cff2_warning(cff2, "Load one in a deck's header-includes."))
     if dropped:
-        say("NOTE: frame options ltx-talk has no key for were left out of the PDFs: "
-            + ", ".join(dropped) + ".")
+        say("NOTE: frame options ltx-talk has no key for, or whose values aren't of the form "
+            "it takes, were left out of the PDFs: " + ", ".join(dropped) + ".")
+    if held:
+        say("NOTE: attributes the slides' LaTeX would hold as they are were left out of the "
+            "PDFs, their values not a width, a length, a number, or a word as each takes: "
+            + ", ".join(held) + ".")
     if beamer:
         named = sorted({stem for which in beamer.values() for stem in which})
         say("NOTE: beamer's " + ", ".join("\\" + c for c in sorted(beamer))

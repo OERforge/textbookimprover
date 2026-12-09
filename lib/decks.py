@@ -380,9 +380,119 @@ FRAME_KEYS = {"allowframebreaks": "auto-break=true",
               "t": "vertical-alignment=top", "c": "vertical-alignment=center",
               "b": "vertical-alignment=bottom"}
 # ltx-talk's frame keys, 0.6.9's to 0.6.12's: a key=value option naming one
-# of them stays.
+# of them stays, its value of the form the key takes (TALK_FRAME_FORMS).
 TALK_FRAME_KEYS = ("action-spec", "auto-break", "auto-break-coverage", "label", "name",
                    "supplementary-frame", "tag-slides", "vertical-alignment")
+# The attributes Pandoc's beamer writer writes as they are, unescaped (read
+# in its Writers/LaTeX.hs, and measured with Pandoc 3.14, 49 attribute names
+# on 15 kinds of element): a slide heading's beamer frame options as
+# key=value, and its frameoptions whole; the columns' totalwidth and align;
+# a column's width, as the number of \linewidth its argument is, and its
+# align. A value holding a ] or a } closes what the writer put it in, and
+# LaTeX runs what follows at any level; and ltx-talk expands a columns'
+# width and a frame's auto-break-coverage, which talkify makes of
+# totalwidth and allowframebreaks: measured, a column's width, a
+# totalwidth, and an allowframebreaks each ran a deck's Lua at
+# --trust-latex onlysafe. So each is held to its form before the writer
+# sees it (held_attributes), and taken out where it isn't, named, at
+# every level, as what talkify drops is; talkify holds the keys it keeps
+# to ltx-talk's forms too.
+FRAME_ATTRIBUTES = ("allowdisplaybreaks", "allowframebreaks", "fragile", "b", "c", "t",
+                    "environment", "label", "plain", "shrink", "standout",
+                    "noframenumbering", "containsverbatim")
+# A word as an option's value: a label, or an overlay's specification.
+OPTION_WORD = re.compile(r"[A-Za-z0-9:_.+|<>-]{1,200}")
+# A number from 0 to 1, the share of a slide filled before a break.
+FRACTION = re.compile(r"0?\.[0-9]{1,8}|[01](?:\.[0-9]{0,8})?")
+# A column's width: a percentage, or a number of \linewidth.
+COLUMN_WIDTH = re.compile(r"(?:[0-9]{1,4}(?:\.[0-9]{0,8})?|\.[0-9]{1,8})%?")
+# The columns' total width, a length: a number and one of TeX's units, or
+# a share of a width LaTeX names.
+LENGTH = re.compile(r"[0-9]{1,5}(?:\.[0-9]{1,8})?(?:pt|mm|cm|in|bp|pc|dd|cc|sp|em|ex)"
+                    r"|(?:[0-9]{1,2}(?:\.[0-9]{0,8})?|\.[0-9]{1,8})?"
+                    r"\\(?:textwidth|linewidth|columnwidth|paperwidth)")
+# The alignments the writer makes columns' options of.
+ALIGNMENTS = ("top", "top-baseline", "center", "bottom")
+
+
+def fraction(value):
+    """Whether value is a number from 0 to 1 (FRACTION)."""
+    return bool(FRACTION.fullmatch(value)) and float(value) <= 1
+
+
+# ltx-talk's forms for the values of its frame keys that it reads: a
+# number from 0 to 1, which fp_set expands, the true or false bool_set
+# reads, and a choice. The rest (action-spec, label, name, tag-slides)
+# str_set keeps as they are, unexpanded, so any value stays.
+TALK_FRAME_FORMS = {
+    "auto-break-coverage": fraction,
+    "auto-break": lambda v: v in ("true", "false"),
+    "supplementary-frame": lambda v: v in ("true", "false"),
+    "vertical-alignment": lambda v: v in ("bottom", "center", "stretch", "top"),
+}
+
+
+def _frame_attribute(key, value):
+    """Whether a heading's attribute that the writer makes a frame option
+    is of its form: an allowframebreaks a number from 0 to 1; frameoptions
+    a list of words and key=word, which talkify reads (frame_options); any
+    other a word."""
+    value = value.strip()
+    if key == "allowframebreaks":
+        return fraction(value)
+    if key == "frameoptions":
+        return all(re.fullmatch(r"[A-Za-z0-9-]{1,64}(?:=%s)?" % OPTION_WORD.pattern,
+                                item.strip()) for item in value.split(",") if item.strip())
+    return bool(OPTION_WORD.fullmatch(value))
+
+
+def held_attributes(doc):
+    """Each attribute of doc, a deck's document as JSON, that the beamer
+    writer writes as it is (FRAME_ATTRIBUTES), held to its form, one that
+    isn't taken out, in place: a slide heading's frame options and
+    frameoptions; the columns' totalwidth and align; a column's width and
+    align. Returns what was taken out, each named once ("a column's
+    width"), in the document's order. Walked with a list of where it is."""
+    taken = []
+    stack = [doc.get("blocks")]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(reversed(node))
+            continue
+        if not isinstance(node, dict):
+            continue
+        kind, content = node.get("t"), node.get("c")
+        attr, rules = None, {}
+        if kind == "Header" and isinstance(content, list) and len(content) == 3:
+            attr = content[1]
+            rules = {key: ("a slide's " + key, lambda v, k=key: _frame_attribute(k, v))
+                     for key in FRAME_ATTRIBUTES + ("frameoptions",)}
+        elif kind == "Div" and isinstance(content, list) and len(content) == 2:
+            attr = content[0]
+            classes = attr[1] if isinstance(attr, list) and len(attr) == 3 else []
+            if "columns" in classes:
+                rules["totalwidth"] = ("the columns' totalwidth",
+                                       lambda v: bool(LENGTH.fullmatch(v.strip())))
+                rules["align"] = ("the columns' align", lambda v: v.strip() in ALIGNMENTS)
+            if "column" in classes:
+                rules["width"] = ("a column's width",
+                                  lambda v: bool(COLUMN_WIDTH.fullmatch(v.strip())))
+                rules["align"] = ("a column's align", lambda v: v.strip() in ALIGNMENTS)
+        if isinstance(attr, list) and len(attr) == 3 and isinstance(attr[2], list):
+            kept = []
+            for pair in attr[2]:
+                key, value = (pair + [None, None])[:2] if isinstance(pair, list) else (None, None)
+                if key in rules and not (isinstance(value, str) and rules[key][1](value)):
+                    if rules[key][0] not in taken:
+                        taken.append(rules[key][0])
+                    continue
+                kept.append(pair)
+            attr[2][:] = kept
+        stack.extend(reversed([v for v in node.values() if isinstance(v, (list, dict))]))
+    return taken
+
+
 # Columns as the writer opens them (wrapDiv in Writers/LaTeX/Util.hs):
 # columns with an alignment, beamer's T by default, and perhaps
 # totalwidth and onlytextwidth; a column with an alignment if it has one.
@@ -564,10 +674,11 @@ def frame_options(options, counts):
             continue
         if option in FRAME_KEYS:
             keys.append(FRAME_KEYS[option])
-        elif key == "allowframebreaks" and value.strip():
+        elif key == "allowframebreaks" and fraction(value.strip()):
             # beamer's fraction of the slide filled before a break.
             keys += ["auto-break=true", "auto-break-coverage=" + value.strip()]
-        elif value and key in TALK_FRAME_KEYS:
+        elif value and key in TALK_FRAME_KEYS and (
+                key not in TALK_FRAME_FORMS or TALK_FRAME_FORMS[key](value.strip())):
             keys.append(option)
         elif option not in counts["dropped"]:
             counts["dropped"].append(option)
@@ -718,8 +829,9 @@ def talkify(tex):
                     COLUMN_ALIGNMENTS[COLUMN_KEYS[option]])
             elif option in COLUMN_KEYS:
                 keys.append(COLUMN_KEYS[option])
-            elif option.startswith("totalwidth=") and m.group(1) == "columns":
-                keys.append("width=" + option.split("=", 1)[1])
+            elif option.startswith("totalwidth=") and m.group(1) == "columns" \
+                    and LENGTH.fullmatch(option.split("=", 1)[1].strip()):
+                keys.append("width=" + option.split("=", 1)[1].strip())
             elif option and option != "onlytextwidth" and option not in counts["dropped"]:
                 counts["dropped"].append(option)
         return "\\begin{%s}%s%s" % (m.group(1), "[%s]" % ",".join(keys) if keys else "",
@@ -1095,6 +1207,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
               "ratio": shape, "ratio_why": why, "level": level, "tag": None, "own_levels": True,
               "linked_marks": True, "block_headings": True, "tidied": None,
               "talkify": None, "svg_failed": [], "retag": None, "paragraphs": None, "headings": None,
+              "held": [],
               "beamer_commands": sorted(set(BEAMER_COMMANDS.findall(
                   raw_text(meta.get("header-includes"))))),
               "pdf": out_pdf}
@@ -1137,6 +1250,8 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
                 f"! An SVG image couldn't be made a PDF, which LaTeX can't show: {src}: "
                 f"{reason}.\n" for src, reason in result["svg_failed"])
             return result
+        # What the beamer writer writes as it is, held to its form first.
+        result["held"] = held_attributes(doc)
         source = os.path.join(work, "deck.json")
         with open(source, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
