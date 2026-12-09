@@ -6,6 +6,10 @@ Versions are two-part and pre-1.0: breaking changes may land in any of them unti
 
 ## [Unreleased]
 
+### Fixed
+
+- **A stranger's `conversion.yaml` of a few dozen lines of spaces under `latex:` held a run for hours or days** (`lib/latexsource.py`, `bin/convert.py`). Whether a folder is a LaTeX book, which a run asks where the folder holds no book sources (a book that arrives as an archive, or a folder of decks), was asked of its `conversion.yaml` by a pattern that read a line of spaces in a `latex:` block either as blank or as indented, so a block with no `main:` cost two readings a line, doubled for each: measured through `convert.py` on a book that arrives as a zip, 22, 24, and 26 such lines added 0.7, 2.7, and 10.7 seconds to a run, and 40, a file of under 200 bytes, would add some two days, by extrapolation. `latexsource.names_main` reads it line by line once, as the pattern answered: 100,000 such lines take hundredths of a second.
+
 ## [0.11] - 2026-11-30
 
 Security fixes, mostly, for anyone who converts a book they didn't make. A source whose name begins with a hyphen is no longer read by Pandoc as one of its options, which let two files in a book's folder run a program as the person converting. An EPUB, a cartridge, a Jekyll site, and OpenStax's CNXML are unpacked without writing or reading outside their own folders, and an archive is held to limits of size and count. A LaTeX book's `.latexmkrc` is read only when `--latexmkrc` asks for it. A control character in a file's name is shown as its escape in a run's messages. And the installation page checks each download before it's unpacked or run. Three of these stop a run that 0.10 made: a source whose name begins with a hyphen, an archive past the limits, and a LaTeX book that needs its `.latexmkrc`, which now wants the option (under Breaking). With them come fixes for TeX Live's packages of November 2026 (ltx-talk 0.6.14, l3kernel, and the tagging status list), photographs turned by their EXIF orientation, and the first pieces of the next release's layout: its settings, read and checked, and `util/move-to-src.py`, whose `--dry-run` shows what moving a book would do.

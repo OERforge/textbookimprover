@@ -467,6 +467,42 @@ def check_naming_rule():
     ]
 
 
+def check_latex_main_named():
+    """latexsource.names_main, which convert.py asks of the book's
+    conversion.yaml where its folder holds no book sources: the old
+    pattern's answer on random settings, a line read once, and a block
+    of lines of spaces under `latex:` with no `main:` read in time, where
+    the pattern read each such line two ways, 2 ** n readings in all."""
+    import random
+    import time
+    import latexsource
+    old = re.compile(r"^([ \t]*)latex:[ \t]*\n(?:\1[ \t]+[^\n]*\n|[ \t]*\n)*?\1[ \t]+main:",
+                     re.M)
+    rng = random.Random(86)
+    pieces = ["latex:", "main:", "main: x", "x", "latex: y", "maine:", "", " ", "\t", "#c",
+              "latex:  ", "mainx:"]
+    differ, named = [], 0
+    for trial in range(20000):
+        text = "\n".join("".join(rng.choice(" \t") for _ in range(rng.randint(0, 3)))
+                         + rng.choice(pieces) for _ in range(rng.randint(0, 7))) \
+            + rng.choice(("", "\n"))
+        named += bool(old.search(text))
+        if bool(old.search(text)) != latexsource.names_main(text):
+            differ.append(text)
+    long = "defaults:\n  latex:\n" + "   \n" * 100000 + "  draft: true\n"
+    started = time.process_time()
+    answers = (latexsource.names_main(long),
+               latexsource.names_main(long.replace("  draft:", "    main: a.tex\n  draft:")))
+    took = time.process_time() - started
+    return [
+        ("latex.main read as the old pattern read it, on 20,000 random settings files",
+         lambda: not differ and 300 < named < 19000 or fail(repr((differ[:3], named)))),
+        ("a block of 100,000 lines of spaces under latex: read in time, with and without main: "
+         "(26 such lines had added 11 seconds to a run, and 40 would some two days)",
+         lambda: answers == (False, True) and took < 2 or fail(repr((answers, took)))),
+    ]
+
+
 def check_stamps():
     import stamps
     work = scratch("stamps-")
@@ -11231,6 +11267,7 @@ with zipfile.ZipFile(os.path.join(out, name), "w") as z:
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
+    ("convert.py's scan of conversion.yaml for latex.main, line by line", check_latex_main_named),
     ("util/move-to-src.py, on each layout today's books use", check_move_to_src),
     ("lib/projectpaths.py, where a project's files are", check_project_paths),
     ("every message, a control character shown as its escape", check_messages_shown),

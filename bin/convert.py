@@ -403,10 +403,6 @@ def pass_on(run):
             say(line)
 
 
-LATEX_MAIN_SET = re.compile(
-    r"^([ \t]*)latex:[ \t]*\n(?:\1[ \t]+[^\n]*\n|[ \t]*\n)*?\1[ \t]+main:", re.M)
-
-
 def latex_book_here(base):
     """Whether base holds a LaTeX book: a master file at its top, or a
     conversion.yaml that names one (latex.main)."""
@@ -419,7 +415,7 @@ def latex_book_here(base):
     path = P(base).config_file()
     if os.path.isfile(path):
         with open(path, encoding="utf-8", errors="replace") as fh:
-            return bool(LATEX_MAIN_SET.search(fh.read()))
+            return latexsource.names_main(fh.read())
     return False
 
 
