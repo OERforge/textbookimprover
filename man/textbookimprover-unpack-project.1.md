@@ -77,6 +77,10 @@ A thin project archive lists some of its files by address in place of holding th
 
   With --replicate: the outline the recorded build read (a PDF or an EPUB), used in place of the stub the archive holds; its SHA-256 must be the record's.
 
+- **--trust-latex** _LEVEL_
+
+  With --replicate: how far the build trusts the book's LaTeX (lib/latextrust.py): onlysafe by default, or the record's level where that's stricter, since an archive may be anyone's; the record's level builds it as it was built, and --paranoid gives no.
+
 - **--active-content** _HOW_
 
   With --replicate: refuse builds it with --active-content refuse, refusing one whose pages, files, or template hold what can run in a reader's browser, since an archive may be someone else's; allow (the default) as its record has it.

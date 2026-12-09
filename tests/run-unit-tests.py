@@ -6123,8 +6123,10 @@ def check_presets():
     beside --paranoid; one stricter beside --dont-blame-ti taken and left
     out of what's given up; a value named as the preset set it; and
     against standing for a preset where none is given (an archive's
-    level)."""
+    level); and each option looser than the preset as the build record
+    writes it."""
     import argparse
+    import buildrecord
     import latextrust
     import presets
 
@@ -6186,6 +6188,19 @@ def check_presets():
              "--trust-latex onlysafe: an option given wins over it."]
          or fail(archive_said.lines())),
         ("the two presets together refused", lambda: both is None),
+        ("the build record names the level, the preset, and each option looser than it as "
+         "written, none for none",
+         lambda: loose_said.looser_written() == ["--trust-latex yes", "--no-sandbox",
+                                                 "--sandbox-read"]
+         and archive_said.looser_written() == ["--trust-latex yes"]
+         and plain_said.looser_written() == [] == blame_said.looser_written()
+         and buildrecord._trust({"level": "yes", "preset": "paranoid",
+                                 "looser": loose_said.looser_written()})
+         == {"trust level": "yes", "preset": "paranoid",
+             "looser than the preset": ["--trust-latex yes", "--no-sandbox", "--sandbox-read"]}
+         and buildrecord._trust(None) == {"trust level": "yes", "preset": "none",
+                                          "looser than the preset": []}
+         or fail(repr(loose_said.looser_written()))),
     ]
 
 
@@ -9090,6 +9105,129 @@ def check_replicate():
          "and cut",
          lambda: shown.startswith("a?[31m?b?c") and len(shown) == replicate.LONGEST_SHOWN
          and shown.endswith("\u2026") or fail(repr(shown))),
+    ]
+
+
+def check_replication_trust():
+    """lib/replicate.py: the level a recorded build ran at, from the
+    record's own field or an older record's command line; a replication's
+    level, onlysafe or the record's where stricter; what of a build only
+    TeX builds; and what a build was given that no replication passes,
+    which changed or may have changed what it built; the record's
+    --paranoid passed again and its --active-content allow passed over
+    without a note; and the .latexmkrc files packing finds that the
+    manifest doesn't list."""
+    import archives
+    import replicate
+    work = scratch("replication-trust-")
+    for path in ("src/book/.latexmkrc", "src/book/sub/.latexmkrc", "src/book/latexmkrc",
+                 "src/book/.git/.latexmkrc", "src/notes/.latexmkrc", "elsewhere/.latexmkrc"):
+        os.makedirs(os.path.join(work, os.path.dirname(path)), exist_ok=True)
+        with open(os.path.join(work, path), "w") as fh:
+            fh.write("$pdf_mode = 4;\n")
+    os.makedirs(os.path.join(work, "outside", "inner"))
+    with open(os.path.join(work, "outside", "inner", ".latexmkrc"), "w") as fh:
+        fh.write("$pdf_mode = 4;\n")
+    os.symlink(os.path.join(work, "outside"), os.path.join(work, "src", "book", "linked"))
+    unlisted = archives._latexmkrc_unlisted(work)
+    kept = replicate.options({"run": {"command": [
+        "convert.py", "--paranoid", "--active-content", "allow", "--dont-blame-ti",
+        "--trust-latex", "yes"]}}, work)
+
+    def made(*command, level=None, preset=None, parts=None):
+        run_ = {"command": ["convert.py"] + list(command)}
+        if level:
+            run_.update({"trust level": level, "preset": preset or "none"})
+        return {"run": run_, "parts": parts or {}}
+    levels = [replicate.recorded_trust(m) for m in (
+        made("--trust-latex", "no", level="onlymath"),
+        made(level="no", preset="paranoid"),
+        made(level="yes", preset="dont-blame-ti"),
+        made("--trust-latex", "onlymath"),
+        made("--trust-latex=no", "--trust-latex", "onlysafe"),
+        made("--paranoid"),
+        made("--paranoid", "--trust-latex", "yes"),
+        made("--dont-blame-ti"),
+        made("--trust-latex", "maybe"),
+        made(),
+        {"run": "x"})]
+    replication = [replicate.replication_level(level) for level in replicate.LEVELS]
+    picture = {"book": {"pictures by URL": "2", "sandbox": {"read": [], "env": []}}}
+    shared = {"book": {"sandbox": {"read": "1 folder(s), not named in a shared copy"}}}
+    given = {
+        "remote": replicate.unreplicated(made("--allow-remote-pictures", parts=picture)),
+        "remote, none named": replicate.unreplicated(made(
+            "--allow-remote-pictures", parts={"book": {"pictures by URL": "0"}})),
+        "remote, not given": replicate.unreplicated(made(parts=picture)),
+        "remote, uncounted": replicate.unreplicated(made(
+            "--allow-remote-pictures", parts={"book": {"sandbox": {}}})),
+        "blameless": replicate.unreplicated(made("--dont-blame-ti", parts=picture),
+                                            ["src/book/latexmkrc"]),
+        "blameless, stricter": replicate.unreplicated(
+            made("--dont-blame-ti", "--trust-latex", "onlysafe", parts=picture),
+            ["src/book/latexmkrc"]),
+        "rc": replicate.unreplicated(made("--trust-latexmkrc"), ["src/book/.latexmkrc"]),
+        "rc, old name": replicate.unreplicated(made("--latexmkrc"), ["src/book/latexmkrc"]),
+        "rc, none held": replicate.unreplicated(made("--trust-latexmkrc")),
+        "read": replicate.unreplicated(made("--sandbox-read=/srv/x")),
+        "read, shared": replicate.unreplicated(made(parts=shared)),
+        "env": replicate.unreplicated(made(parts={"book": {"sandbox": {"env": ["HOME"]}}})),
+        "plain": replicate.unreplicated(made("--quick", "--no-sandbox")),
+    }
+    mixed = replicate.needs_tex({"parts": {1: {"targets": {2: {"format": "pdf"}}},
+                                           "book": {"targets": ["x"]}}})
+    tex = replicate.needs_tex(
+        {"parts": {"book": {"targets": {"html": {"format": "html"}, "print": {"format": "pdf"}}},
+                   "notes": {"targets": {"tex": {"format": "latex"}}},
+                   "web": {"targets": {"html": {"format": "html"}}},
+                   "theory": {"targets": {"html": {"format": "html"}}}}}, {"theory", "gone"})
+    return [
+        ("the level is the record's own, or an older record's command line's, its last "
+         "--trust-latex, --paranoid's no, --dont-blame-ti's yes, or yes",
+         lambda: levels == [("onlymath", None), ("no", "paranoid"), ("yes", "dont-blame-ti"),
+                            ("onlymath", None), ("onlysafe", None), ("no", "paranoid"),
+                            ("yes", "paranoid"), ("yes", "dont-blame-ti"), ("yes", None),
+                            ("yes", None), ("yes", None)] or fail(repr(levels))),
+        ("a replication builds at onlysafe, or at the record's level where it's stricter",
+         lambda: replication == ["no", "onlymath", "onlysafe", "onlysafe"]
+         or fail(repr(replication))),
+        ("what only TeX builds: a PDF or latex target, and a LaTeX book's part, once",
+         lambda: tex == ["print, a PDF target", "tex, a latex target",
+                         "src/theory/, a LaTeX book"] and mixed == ["2, a PDF target"]
+         or fail(repr((tex, mixed)))),
+        ("--allow-remote-pictures is named where a page named a picture by URL, or where "
+         "an older record doesn't count them",
+         lambda: [o for o, _ in given["remote"]] == ["--allow-remote-pictures"]
+         and "2 picture(s)" in given["remote"][0][1]
+         and given["remote, none named"] == given["remote, not given"] == []
+         and "an older one, doesn't count" in given["remote, uncounted"][0][1]
+         or fail(repr(given))),
+        ("--dont-blame-ti's pictures and latexmk settings are named as what it set, the "
+         "settings only at yes",
+         lambda: [o for o, _ in given["blameless"]] == [
+             "--dont-blame-ti's --allow-remote-pictures", "--dont-blame-ti's --trust-latexmkrc"]
+         and [o for o, _ in given["blameless, stricter"]] == [
+             "--dont-blame-ti's --allow-remote-pictures"] or fail(repr(given))),
+        ("--trust-latexmkrc and its old name are named where a LaTeX book holds latexmk "
+         "settings, a dot name said not to be held",
+         lambda: [o for o, _ in given["rc"]] == ["--trust-latexmkrc"]
+         and "which the archive doesn't hold" in given["rc"][0][1]
+         and [o for o, _ in given["rc, old name"]] == ["--latexmkrc"]
+         and "doesn't hold" not in given["rc, old name"][0][1]
+         and given["rc, none held"] == [] or fail(repr(given))),
+        ("--sandbox-read and --sandbox-env are named given, or as a part's sandbox says, a "
+         "shared copy's count too; a build given neither, nothing",
+         lambda: [o for o, _ in given["read"]] == [o for o, _ in given["read, shared"]]
+         == ["--sandbox-read"] and [o for o, _ in given["env"]] == ["--sandbox-env"]
+         and given["plain"] == [] and "/srv/x" not in repr(given["read"])
+         or fail(repr(given))),
+        ("the record's --paranoid is passed again, its --active-content allow and "
+         "--trust-latex passed over without a note, --dont-blame-ti named as left out",
+         lambda: kept == (["--paranoid"], ["--dont-blame-ti"], []) or fail(repr(kept))),
+        ("packing finds each .latexmkrc under a part's sources, in no dot folder and through "
+         "no link",
+         lambda: unlisted == ["src/book/.latexmkrc", "src/book/sub/.latexmkrc",
+                              "src/notes/.latexmkrc"] or fail(repr(unlisted))),
     ]
 
 
@@ -26886,6 +27024,8 @@ GROUPS = [
      check_record_checkers),
     ("lib/replicate.py, what replicating a build takes from its record, and how it compares",
      check_replicate),
+    ("lib/replicate.py, the level a replication builds at, and what no replication passes",
+     check_replication_trust),
     ("lib/outlinestub.py, a stub of the outline a build read; an output that differs only in "
      "its colophon", check_outline_stub),
     ("util/move-to-src.py, on each layout today's books use", check_move_to_src),

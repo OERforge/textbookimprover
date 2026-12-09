@@ -37,7 +37,23 @@ machine without the network). It leaves a copy of the archive's manifest, ti-arc
 at the project's top, which later runs compare the project with. It
 reads the project's files and builds nothing; Python and PyYAML are all
 it needs, but for --toc-stub's stub of a PDF, which needs pypdf and
-pikepdf.
+pikepdf, and for the warning below, which reads the pages with Pandoc.
+
+Packing a build's record, it warns where that build wouldn't be
+replicated as recorded at a replication's defaults (unpack-project.py
+--replicate, which builds at --trust-latex onlysafe, or the record's
+level where that's stricter, and passes no option that lets a build read
+or reach more), and says what it would take: a build at yes of a project
+holding what onlysafe refuses (what unpack-project.py's report finds,
+a LaTeX book always among it) is replicated with --trust-latex yes; one
+made with --allow-remote-pictures where a page names a picture by URL,
+with --trust-latexmkrc where a LaTeX book holds a .latexmkrc, or with
+--sandbox-read or --sandbox-env (or with what --dont-blame-ti set of
+these) can't be replicated as recorded. It packs it all the same. It
+reads each page with Pandoc in a sandbox, as the import does
+(bubblewrap, or Landlock; --no-sandbox without one), and where that or
+Pandoc can't be had, says the pages weren't read for the warning, and
+why.
 
 Copyright 2026 Robert Szarka
 
@@ -184,8 +200,9 @@ def main():
                         help="with --thin: take http: addresses and certificates that aren't "
                              "valid when checking; each file is still checked by its hash")
     parser.add_argument("--no-sandbox", action="store_true", default=None,
-                        help="with --thin: check where neither bubblewrap nor Landlock can keep "
-                             "the download from the rest of the computer")
+                        help="check (with --thin), and read the pages for the warning on "
+                             "replicating the build, where neither bubblewrap nor Landlock can "
+                             "keep the download and Pandoc from the rest of the computer")
     parser.add_argument("--max-memory", metavar="SIZE",
                         help="the memory this program and each program it starts may use "
                              "(6G, 6000M; 0 for no limit); by default three quarters of the "
@@ -210,12 +227,11 @@ def main():
         print(f"{error}. Nothing was packed.", file=sys.stderr)
         return 2
     for given, name in ((args.thin_unchecked, "--thin-unchecked"), (args.store, "--store"),
-                        ("insecure_urls" in settled.explicit, "--insecure-urls"),
-                        ("no_sandbox" in settled.explicit, "--no-sandbox")):
+                        ("insecure_urls" in settled.explicit, "--insecure-urls")):
         if given and not args.thin:
             print(f"{name} is for --thin; give it with --thin.", file=sys.stderr)
             return 2
-    for line in settled.lines() if args.thin else []:
+    for line in settled.lines():
         print(line, file=sys.stderr)
     root = args.dir
     if not os.path.isdir(root):
@@ -232,7 +248,8 @@ def main():
                                include_all_html=args.include_all_html,
                                require_record=args.require_record, toc_stub=args.toc_stub,
                                with_outputs=args.with_outputs, built_by=args.built_by,
-                               built_by_orcid=args.built_by_orcid, thin=thin, check_thin=check_thin)
+                               built_by_orcid=args.built_by_orcid, thin=thin, check_thin=check_thin,
+                               sandboxed=not args.no_sandbox)
     except (archives.Stop, projectpaths.Refused) as error:
         sys.exit(str(error))
     except OSError as error:

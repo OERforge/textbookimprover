@@ -140,6 +140,13 @@ class Settled:
             return f"--{self.preset}'s {said}"
         return said
 
+    def looser_written(self):
+        """Each option given looser than the preset, as it's written
+        (--trust-latex yes, --no-sandbox, --sandbox-read), for the build
+        record."""
+        return [WIDENING[dest][0] if dest in WIDENING else written(dest, value)
+                for dest, value, _ in self.looser]
+
     def lines(self):
         """The warnings to say at the program's start: --dont-blame-ti's
         what's given up, and each option looser than the preset."""

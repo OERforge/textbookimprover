@@ -1039,7 +1039,9 @@ def record_part(base, targets):
         import buildrecord
         try:
             buildrecord.write_part(base, PART, targets, LIMITS, SANDBOX_ENV, SANDBOX_READ,
-                                   texreads.ALLOWED)
+                                   texreads.ALLOWED,
+                                   len({pair for part, remote in REMOTE_SAID if part == PART
+                                        for pair in remote}))
         except OSError as exc:
             say(f"NOTE: the build record won't say what the part {PART} built: {exc}.")
 
@@ -2606,6 +2608,9 @@ ALLOW_ARGS = []
 TRUST = "yes"
 # How the level is said: --trust-latex no, or --paranoid's --trust-latex no.
 TRUST_SAID = "--trust-latex yes"
+# What the build record says of the run's trust (lib/buildrecord.py's
+# _trust): its level, its preset, and each option looser than it.
+TRUST_RECORD = {}
 TEX_FORMATS = ("pdf", "latex")
 # --allow-remote-pictures: a picture or a medium a page names by URL is
 # left for the writers and the readers to fetch, warned of once a part
@@ -10319,7 +10324,7 @@ def main():
     # And one answer for the copy's commit, which the colophon and the
     # build record both name, found here, outside the sandbox.
     tiversion.one_commit()
-    global LATEXMKRC, ALLOW_ARGS, ALLOW_REMOTE, ACTIVE, TRUST, TRUST_SAID
+    global LATEXMKRC, ALLOW_ARGS, ALLOW_REMOTE, ACTIVE, TRUST, TRUST_SAID, TRUST_RECORD
     # A run in the sandbox, or a part's, is this one started again: what
     # it said before isn't said twice.
     again = bool(os.environ.get(sandbox.INSIDE))
@@ -10346,6 +10351,8 @@ def main():
     LATEXMKRC = args.trust_latexmkrc
     TRUST = args.trust_latex
     TRUST_SAID = settled.named(args, "trust_latex")
+    TRUST_RECORD = {"level": TRUST, "preset": settled.preset,
+                    "looser": settled.looser_written()}
     ACTIVE = None if args.active_content == "allow" else args.active_content
     for how in ("refuse", "strip"):
         ACTIVE_OPTION[how] = settled.named(args, "active_content") if ACTIVE == how \
@@ -11596,7 +11603,7 @@ def write_record(code):
     import buildrecord
     try:
         path = buildrecord.write(RECORD_BASE, sys.argv[1:], MOMENT[0], MOMENT[1], code or 0,
-                                 RECORD_CHECKS, inputs=RUN_INPUTS)
+                                 RECORD_CHECKS, inputs=RUN_INPUTS, trust=TRUST_RECORD)
         say(f"Build record: {projectpaths.placed(path)}.")
     except (OSError, ValueError) as exc:
         say(f"NOTE: the build record wasn't written: {exc}.")

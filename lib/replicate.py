@@ -7,6 +7,10 @@ with convert.py, and says whether each output the record lists came out
 the same. This module is the part of that that reads the record:
 
     options(made, root)       # the command line's options a replication keeps
+    recorded_trust(made)      # the level and the preset the recorded build ran at
+    replication_level(level)  # the level a replication builds at unless told
+    unreplicated(made)        # what the recorded build was given that no replication is
+    needs_tex(made)           # what of the recorded build only TeX builds
     environment(made)         # the variables standing for a setting, as recorded
     moment(made)              # SOURCE_DATE_EPOCH, the recorded build's moment
     software_differences(old, new)   # what the software was then and is now
@@ -14,10 +18,11 @@ the same. This module is the part of that that reads the record:
 
 An archive may be someone else's, so a record is data, never a command.
 A replication takes from its command line only the options that change
-what a build writes and loosen nothing (KEPT): never one that lets a run
-read or reach more (--no-sandbox, --allow-read, --allow-read-anyway,
---allow-remote-pictures, --sandbox-env, --sandbox-read,
---trust-latexmkrc, --latexmkrc, --dont-blame-ti),
+what a build writes and loosen nothing (KEPT), --paranoid among them:
+never one that lets a run read or reach more (--no-sandbox,
+--allow-read, --allow-read-anyway, --allow-remote-pictures,
+--sandbox-env, --sandbox-read, --trust-latexmkrc, --latexmkrc,
+--dont-blame-ti),
 one that changes the project (--strip-sources, --clean, the proposals'
 flags), a limit, or a path; each it leaves out is named. A build that
 let LaTeX read outside the project (--allow-read) is refused, since the
@@ -26,7 +31,10 @@ only where the record says the outline placed pages, and only naming a
 file inside the extracted project whose SHA-256 is the outline the
 record's build read. Of the environment, only the variables that stand
 for a setting (stamps.OUTPUT_VARIABLES) and TZ, each a short plain
-value, and never one that names a folder.
+value, and never one that names a folder. It builds at --trust-latex
+onlysafe, or at the recorded build's level where that's stricter
+(replication_level), since an archive may be anyone's; --trust-latex is
+the replication's own, so the record's isn't passed again.
 
 Copyright 2026 Robert Szarka
 
@@ -54,7 +62,7 @@ import buildrecord
 # value: what changes what a build writes, or which of it is built,
 # and loosens nothing.
 KEPT = {"--include-all-html": False, "--linked-documents": False,
-        "--active-content": True, "--zip": False,
+        "--active-content": True, "--zip": False, "--paranoid": False,
         "--draft": False, "--quick": False, "--toc": True, "--part": True}
 # --active-content's values a replication passes again: allow, the
 # default, needs no passing.
@@ -70,7 +78,12 @@ VALUED = ("-d", "--dir", "--allow-read", "--allow-read-anyway", "--sandbox-env",
           "--pages")
 # Options said nothing of: where the project is, which the replication
 # gives itself, and how much the run says.
-UNSAID = ("-d", "--dir", "--quiet", "--verbose", "--locked")
+UNSAID = ("-d", "--dir", "--quiet", "--verbose", "--locked", "--trust-latex")
+# --trust-latex's levels, from the strictest; a replication's own unless
+# the record's is stricter (replication_level).
+LEVELS = ("no", "onlymath", "onlysafe", "yes")
+REPLICATION_LEVEL = "onlysafe"
+PRESETS = ("paranoid", "dont-blame-ti")
 PART_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 # A value a variable standing for a setting may have to be passed again.
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.,:+-]{0,63}\Z")
@@ -152,9 +165,9 @@ def options(made, root):
             if name == "--active-content":
                 if value in ACTIVE_KEPT and "--active-content" not in kept:
                     kept += ["--active-content", value]
-                elif value not in ACTIVE_KEPT:
-                    notes.append("--active-content's value isn't refuse or strip, and was "
-                                 "left out")
+                elif value not in ACTIVE_KEPT + ("allow",):
+                    notes.append("--active-content's value isn't refuse, strip, or allow, and "
+                                 "was left out")
             elif name == "--part":
                 if PART_NAME.match(value):
                     kept += ["--part", value]
@@ -174,6 +187,118 @@ def options(made, root):
         if name not in UNSAID and name not in left:
             left.append(name)
     return kept, left, notes
+
+
+def _command_trust(command):
+    """(the level, the preset) a command line gives: --trust-latex's last
+    value, and --paranoid or --dont-blame-ti; each None where it gives
+    none."""
+    level = preset = None
+    args = [str(arg) for arg in command]
+    for i, arg in enumerate(args):
+        name, equals, value = arg.partition("=")
+        if name == "--trust-latex":
+            value = value if equals else (args[i + 1] if i + 1 < len(args) else "")
+            if value in LEVELS:
+                level = value
+        elif name in ("--paranoid", "--dont-blame-ti") and not equals:
+            preset = name[2:]
+    return level, preset
+
+
+def recorded_trust(made):
+    """(level, preset) the recorded build ran at: the record's own "trust
+    level" and "preset", or, for a record made before it said them, its
+    command line's --trust-latex or preset (--paranoid no, --dont-blame-ti
+    yes), and yes where it names none, a project folder's default then.
+    preset is None for none."""
+    run_ = made.get("run") if isinstance(made.get("run"), dict) else {}
+    level, preset = run_.get("trust level"), run_.get("preset")
+    if level in LEVELS:
+        return level, preset if preset in PRESETS else None
+    command = run_.get("command") if isinstance(run_.get("command"), list) else []
+    level, preset = _command_trust(command[1:])
+    if level is None:
+        level = "no" if preset == "paranoid" else "yes"
+    return level, preset
+
+
+def replication_level(recorded):
+    """The level a replication builds at unless told otherwise: onlysafe,
+    or recorded where that's stricter (onlymath, no)."""
+    return recorded if LEVELS.index(recorded) < LEVELS.index(REPLICATION_LEVEL) \
+        else REPLICATION_LEVEL
+
+
+def unreplicated(made, latexmkrc=()):
+    """[(option, what it gave)] for what the recorded build was given that
+    no replication passes or takes (never any of KEPT), which changed or
+    may have changed what it built, so that it can't be replicated as
+    recorded: --allow-remote-pictures, where a part's pages named a
+    picture or a medium by URL it left as it was, or the record, made
+    before parts counted them, doesn't say; --trust-latexmkrc (or
+    --latexmkrc), where a LaTeX book's part holds a latexmkrc file
+    (latexmkrc, their paths, as latextrust.project_refused finds them in
+    the project); --sandbox-read and --sandbox-env, given or as a part's
+    record of its sandbox says; and what --dont-blame-ti set of these."""
+    run_ = made.get("run") if isinstance(made.get("run"), dict) else {}
+    command = [str(a) for a in run_.get("command") or []][1:] \
+        if isinstance(run_.get("command"), list) else []
+    names = {arg.partition("=")[0] for arg in command}
+    level, preset = recorded_trust(made)
+    parts = made.get("parts") if isinstance(made.get("parts"), dict) else {}
+    found = []
+    # A count as a record writes it: digits, no more than a run counts. A
+    # record made before parts counted them says nothing of them.
+    counts = [int(str(p.get("pictures by URL"))) for p in parts.values()
+              if isinstance(p, dict) and re.fullmatch(r"[0-9]{1,9}",
+                                                      str(p.get("pictures by URL")))]
+    if (sum(counts) or not counts) \
+            and ("--allow-remote-pictures" in names or preset == "dont-blame-ti"):
+        found.append(("--allow-remote-pictures" if "--allow-remote-pictures" in names
+                      else "--dont-blame-ti's --allow-remote-pictures",
+                      (f"{sum(counts)} picture(s) or media a page names by URL" if counts
+                       else "any picture or medium a page names by URL, which the record, "
+                       "an older one, doesn't count")
+                      + ", which a Word, PDF, or PowerPoint target fetches as it builds"))
+    given = [n for n in ("--trust-latexmkrc", "--latexmkrc") if n in names]
+    if latexmkrc and level == "yes" and (given or preset == "dont-blame-ti"):
+        found.append((given[0] if given else "--dont-blame-ti's --trust-latexmkrc",
+                      f"{printable(latexmkrc[0])}, latexmk's settings, run as Perl as the book "
+                      "built" + (", which the archive doesn't hold, being a dot name"
+                                 if latexmkrc[0].rsplit("/", 1)[-1].startswith(".") else "")))
+    for option, key in (("--sandbox-read", "read"), ("--sandbox-env", "env")):
+        given = option in names or any(
+            isinstance(p, dict) and isinstance(p.get("sandbox"), dict)
+            and p["sandbox"].get(key) not in (None, "", [], "[]")
+            for p in parts.values())
+        if given:
+            found.append((option, "folders of the machine it built on, shown to its sandbox"
+                          if key == "read" else "variables of the machine it built on, set "
+                          "in its sandbox"))
+    return found
+
+
+def needs_tex(made, latex_books=()):
+    """What of the recorded build only TeX builds, as said in a message:
+    each part's target of a format only TeX builds (a PDF, a latex
+    target), and each part the record names that latex_books holds (the
+    parts the project holds a LaTeX book in, whose drawings and macros
+    LaTeX renders for every target); [] where nothing."""
+    parts = made.get("parts") if isinstance(made.get("parts"), dict) else {}
+    found = []
+    for part, said in sorted(parts.items(), key=lambda item: str(item[0])):
+        if part in latex_books:
+            found.append(f"src/{printable(part)}/, a LaTeX book")
+            continue
+        targets = said.get("targets") if isinstance(said, dict) else None
+        for name, target in sorted((targets if isinstance(targets, dict) else {}).items(),
+                                   key=lambda item: str(item[0])):
+            kind = target.get("format") if isinstance(target, dict) else None
+            if kind in ("pdf", "latex"):
+                found.append(f"{printable(name)}, a {'PDF' if kind == 'pdf' else 'latex'} "
+                             "target")
+    return found
 
 
 def read_outside(made):

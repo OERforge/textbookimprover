@@ -7,9 +7,13 @@ A run writes it when it ends, built or not, beside the outputs it
 describes, and a later run replaces it. Each part's run, inside the
 sandbox, leaves what only it knows in output/work/record/<part>.json
 (write_part): which targets it built and which were up to date, the
-sandbox it ran in, and the limits it had. The run that holds the
-project's lock, outside the sandbox, puts those together with what it
-asks itself (write): the moment, the command line, the project, its
+sandbox it ran in, the limits it had, and how many pictures and media
+its pages name by URL that --allow-remote-pictures left as they were.
+The run that holds the project's lock, outside the sandbox, puts those
+together with what it asks itself (write): the moment, the command
+line, how far it trusted the book (the level of --trust-latex its build
+ran at, the preset, and each option given looser than it), the project,
+its
 inputs (the inputs digest lib/projectarchive.py makes, the files parts'
 too where there's a manifest, what the check against it found, and
 whether the build is a draft), this copy
@@ -199,11 +203,12 @@ def sandbox_said():
 
 
 def write_part(base, part, targets, limits=None, sandbox_env=(), sandbox_read=(),
-               allowed=()):
+               allowed=(), remote=0):
     """What this part's run knows that the run holding the lock doesn't:
-    each target built this run or up to date, the sandbox, and the
-    limits. Written into output/work/record/, which a run inside the
-    sandbox may write."""
+    each target built this run or up to date, the sandbox, the limits,
+    and how many pictures or media its pages name by URL that
+    --allow-remote-pictures left as they are (remote). Written into
+    output/work/record/, which a run inside the sandbox may write."""
     folder = projectpaths.of(base).top(*FRAGMENTS)
     os.makedirs(folder, exist_ok=True)
     values = {
@@ -213,6 +218,7 @@ def write_part(base, part, targets, limits=None, sandbox_env=(), sandbox_read=()
                              else "no"} for t in targets},
         "sandbox": dict(sandbox_said(), env=list(sandbox_env), read=list(sandbox_read)),
         "allow_read": [str(p) for p in allowed],
+        "pictures by URL": int(remote),
     }
     if limits is not None:
         values["limits"] = {"memory": limits.memory, "seconds": limits.seconds,
@@ -552,8 +558,20 @@ MANIFEST_STATES = {"none": "none", "release": "the release it records",
                    "draft": "changed under the identifier and version it records"}
 
 
-def values(base, argv, moment, moment_from, status, checks="full", inputs=None):
-    """What the record says, every value a string."""
+def _trust(trust):
+    """The run's trust as the record says it: the level its build ran
+    at, the preset given, and each option given looser than the preset
+    (or than a project archive's level), from trust, {"level", "preset",
+    "looser"}, as convert.py settles them (lib/presets.py)."""
+    trust = trust or {}
+    return {"trust level": trust.get("level") or "yes",
+            "preset": trust.get("preset") or "none",
+            "looser than the preset": list(trust.get("looser") or [])}
+
+
+def values(base, argv, moment, moment_from, status, checks="full", inputs=None, trust=None):
+    """What the record says, every value a string: trust, how far the run
+    trusted the book (_trust)."""
     import stamps
     import tiversion
     tools = sorted(set(stamps.COMMON_TOOLS + stamps.TEX_TOOLS))
@@ -571,6 +589,7 @@ def values(base, argv, moment, moment_from, status, checks="full", inputs=None):
             "moment from": moment_from,
             "exit status": status,
             "command": _command(base, argv),
+            **_trust(trust),
         },
         "project": _project(base),
         "inputs": _inputs(base, inputs),
@@ -625,12 +644,13 @@ def software_digest(made):
     return hashlib.sha256(json.dumps(part, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def write(base, argv, moment, moment_from, status, checks="full", inputs=None):
+def write(base, argv, moment, moment_from, status, checks="full", inputs=None, trust=None):
     """Write output/ti-build.yaml whole, then put it in place."""
     import yaml
     path = os.path.join(projectpaths.of(base).run_output(), NAME)
     text = ("# How this run of TextbookImprover was made (lib/buildrecord.py).\n"
-            + yaml.safe_dump(values(base, argv, moment, moment_from, status, checks, inputs),
+            + yaml.safe_dump(values(base, argv, moment, moment_from, status, checks, inputs,
+                                    trust),
                              default_style='"', sort_keys=False, allow_unicode=True,
                              width=100))
     _write_new(path, text)

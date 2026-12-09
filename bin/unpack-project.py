@@ -9,6 +9,7 @@ any BagIt bag, zipped, tarred, or as a folder, and any RO-Crate.
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj           # builds it again
     python3 bin/unpack-project.py --replicate econ-1.2.tiproj -o again  # and keeps ./again/
     python3 bin/unpack-project.py --replicate --active-content refuse econ-1.2.tiproj
+    python3 bin/unpack-project.py --replicate --trust-latex yes econ-1.2.tiproj
     python3 bin/unpack-project.py --fetch econ-1.2.tiproj    # a thin archive, completed
 
 A project archive becomes a working folder, the project as it was packed,
@@ -55,7 +56,8 @@ that's deleted after), sets SOURCE_DATE_EPOCH to the moment the record gives,
 and the variables that stand for a setting as it gives them, runs
 convert.py there, in its sandbox, with the options of the recorded
 command line that change what a build writes and loosen nothing
-(lib/replicate.py), and says how the software differs from what's
+(lib/replicate.py), at --trust-latex onlysafe or the record's level
+where that's stricter, and says how the software differs from what's
 recorded and whether each output the record lists came out the same.
 The archive may be someone else's, so every other option the record
 names is left out, and named; --toc gives the outline the recorded
@@ -65,11 +67,20 @@ build read where the archive holds a stub of it (pack-project.py
 whose pages, files, or template hold what can run in a reader's browser
 is refused, where the record's own build didn't refuse it. It changes
 nothing a build writes, so the outputs are compared as before; a
-record's own --active-content strip is kept. Exits 0 when every output came out the
-same, the run's reports aside, which say how a run went, 1 when one
-differs or is missing, and 2 when the build couldn't be made again: no
-record, an archive that isn't valid, a record of a build in which LaTeX
-read outside the project (--allow-read), or a run that failed. That needs
+record's own --active-content strip is kept. The level is read from the
+record, or an older record's command line, and is yes where it names
+none. Where the replication's is stricter, a line at the start says the
+build may be refused or its outputs differ, and --trust-latex given the
+record's level builds it as it was built; --trust-latex names another
+level, one looser than the default said at the start, and --paranoid
+gives no, at which a record whose build needed TeX (a PDF, a latex
+target, or a LaTeX book) stops before anything is built. Exits 0 when
+every output came out the same, the run's reports aside, which say how
+a run went, 1 when one differs or is missing, and 2 when the build
+couldn't be made again: no record, an archive that isn't valid, a record
+of a build in which LaTeX read outside the project (--allow-read), a
+record whose build needed TeX replicated at --trust-latex no, or a run
+that failed. That needs
 what building the book needs (Pandoc, and LaTeX for a PDF).
 
 Copyright 2026 Robert Szarka
@@ -142,46 +153,23 @@ def report(checked, label):
 
 def trust_report(top, manifest, level="onlysafe", sandboxed=True):
     """Say what level would refuse of the project at top, as its manifest
-    lists its files, each page read by Pandoc in the import's sandbox, or
-    without one where not sandboxed (--no-sandbox); where that can't be
-    had, the pages are said to be unread, and why. True where it refuses
-    nothing it read."""
+    lists its files (latextrust.project_refused), each page read by
+    Pandoc in the import's sandbox, or without one where not sandboxed
+    (--no-sandbox); where that can't be had, the pages are said to be
+    unread, and why. True where it refuses nothing it read."""
     import importpages
     import latextrust
     import mergeprojects
     import renaming
-    files = [f for f in manifest.get("files") or []
-             if f.get("role") in mergeprojects.MERGED_ROLES and f.get("held") != "no"
-             and "link" not in f]
 
-    def read(path, side):
+    def read(path):
         try:
             return renaming.read_below(top, path, mergeprojects.MOST_CHECKED)
         except (renaming.Refused, OSError) as error:
             raise importpages.Stop(f"it can't be read as a file of its own ({error})")
-    settings = {}
-    for entry in files:
-        if mergeprojects._is_settings(entry["path"], entry):
-            try:
-                settings[entry["path"]] = latextrust.settings_data(read(entry["path"], "new"))
-            except importpages.Stop:
-                settings[entry["path"]] = None
-    project = settings.get("project.yaml")
-    folder = importpages.passthrough(project.get("project") if isinstance(project, dict)
-                                     else None)
-    pages = [f["path"] for f in files if latextrust.page_kind(f["path"], folder) == "read"]
-    why = importpages.pandoc_problem() if pages else None
-    if pages and not why:
-        try:
-            importpages.confine(sandboxed, "the archive's", "")
-        except importpages.Stop as error:
-            why = str(error).strip().rstrip(".")
-    found = latextrust.files_refused(
-        level, [(f["path"], "new") for f in files], [], read, settings,
-        passthrough=folder, present=[f["path"] for f in files],
-        # Where the pages can't be read here, none is, and that's said.
-        document=(lambda path, side: None) if why else None)
-    unread = (f"Its {len(pages)} page(s) weren't read, so this says nothing of their LaTeX: "
+    found, (count, why), _ = latextrust.project_refused(manifest.get("files") or [], read,
+                                                        level, sandboxed)
+    unread = (f"Its {count} page(s) weren't read, so this says nothing of their LaTeX: "
               f"{why}.") if why else None
     if not found:
         print(f"At --trust-latex {level}, a build would refuse none of its LaTeX"
@@ -267,8 +255,79 @@ def original_outline(made_at, made, given):
             "its SHA-256 the record's"), None
 
 
+def latex_books(top, parts):
+    """The parts of parts the project at top holds a LaTeX book in: a
+    whole LaTeX document (\\documentclass and \\begin{document}) at
+    src/<part>/'s top, as convert.py finds a book's master. A book whose
+    masters latex.main names below its top alone is found by the build,
+    which refuses it there."""
+    import latexsource
+    import mergeprojects
+    import renaming
+    found = set()
+    for part in parts:
+        if not projectpaths.PART_NAME.match(str(part)):
+            continue
+        folder = os.path.join(top, "src", part)
+        try:
+            names = sorted(os.listdir(folder)) if not os.path.islink(folder) else []
+        except OSError:
+            names = []
+        for name in names:
+            if not name.endswith(".tex"):
+                continue
+            try:
+                text = renaming.read_below(top, f"src/{part}/{name}",
+                                           mergeprojects.MOST_CHECKED)
+            except (renaming.Refused, OSError):
+                continue
+            if latexsource.is_master(text.decode("utf-8", "surrogateescape")):
+                found.add(part)
+                break
+    return found
+
+
+def replicate_level(old, made_at, label, given, said, preset=None):
+    """(the level the replication builds at, or None where it stops before
+    building): given, the level --trust-latex or a preset gave (said, as
+    the option says it), else the record's where it's stricter than
+    onlysafe, else onlysafe (lib/replicate.py's replication_level). Says
+    at the start where it's looser than that default, given without a
+    preset (whose own warnings say so, lib/presets.py), and where it's
+    stricter than the record's, that the build may be refused or
+    its outputs differ; stops where it's no and the record's build needs
+    TeX, saying why."""
+    import latextrust
+    recorded, _ = replicate.recorded_trust(old)
+    default = replicate.replication_level(recorded)
+    level = given or default
+    said = said if given else f"{latextrust.OPTION} {level}"
+    rank = replicate.LEVELS.index
+    if given and not preset and rank(level) > rank(default):
+        print(f"WARNING: {said} loosens a replication's default, which is "
+              f"{latextrust.OPTION} {default}, since an archive may be anyone's: an option "
+              "given wins over it.", file=sys.stderr)
+    if level == "no":
+        parts = old.get("parts") if isinstance(old.get("parts"), dict) else {}
+        needed = replicate.needs_tex(old, latex_books(made_at, list(parts)))
+        if needed:
+            book = any(n.endswith(", a LaTeX book") for n in needed)
+            print(f"{label}'s record is of a build that needs TeX, for {_listed(needed)}, and "
+                  f"{said} runs none, so it can't be replicated at that level: "
+                  + (f"{latextrust.OPTION} yes runs a LaTeX book's own LaTeX"
+                     if book else f"{latextrust.OPTION} onlymath or above runs TeX")
+                  + ", for an archive you trust. Nothing was built.", file=sys.stderr)
+            return None
+    if rank(level) < rank(recorded):
+        print(f"NOTE: The recorded build ran at {latextrust.OPTION} {recorded}, and this one "
+              f"runs at {said}, which is stricter: where the archive holds what it refuses, "
+              "the build is refused, and its outputs may differ from the record's. "
+              f"{latextrust.OPTION} {recorded} builds it as it was built.")
+    return level
+
+
 def replicate_build(path, label, dest, differences=None, refuse_active=False, fetch=None,
-                    outline=None):
+                    outline=None, level=None, level_said=None, preset=None):
     """--replicate: the archive at path extracted into dest (or a folder
     in the current one, deleted after), built again from its record, and
     compared with it; outline, the original outline the record's build
@@ -276,8 +335,10 @@ def replicate_build(path, label, dest, differences=None, refuse_active=False, fe
     differs left in differences (<archive>-differences in the current
     folder) as the archive holds it and as built again; refuse_active,
     --active-content refuse added to the build, as said (the option, or the
-    preset that set it). The exit status, as the
-    module's description says."""
+    preset that set it); level, the --trust-latex level given or a
+    preset's (level_said, as said; preset, the preset given), else the
+    replication's own (replicate_level). The exit status, as the module's
+    description says."""
     keep = dest is not None
     # A folder of the run's own beside the build, for the archive's
     # outputs while the build makes its own; deleted after.
@@ -316,7 +377,11 @@ def replicate_build(path, label, dest, differences=None, refuse_active=False, fe
                 print(f"--toc {replicate.printable(outline)}: {why}. Nothing was built.",
                       file=sys.stderr)
                 return 2
+        level = replicate_level(old, made_at, label, level, level_said, preset)
+        if level is None:
+            return 2
         kept, left, notes = replicate.options(old, made_at)
+        kept += ["--trust-latex", level]
         if given_note:
             notes.append(given_note)
         recorded = kept[kept.index("--active-content") + 1] \
@@ -530,6 +595,13 @@ def main():
                         help="with --replicate: the outline the recorded build read (a PDF "
                              "or an EPUB), used in place of the stub the archive holds; its "
                              "SHA-256 must be the record's")
+    parser.add_argument("--trust-latex", choices=replicate.LEVELS, default=None,
+                        metavar="LEVEL",
+                        help="with --replicate: how far the build trusts the book's LaTeX "
+                             "(lib/latextrust.py): onlysafe by default, or the record's level "
+                             "where that's stricter, since an archive may be anyone's; the "
+                             "record's level builds it as it was built, and --paranoid gives "
+                             "no")
     parser.add_argument("--active-content", choices=("refuse", "allow"), default=None,
                         metavar="HOW",
                         help="with --replicate: refuse builds it with --active-content "
@@ -550,7 +622,9 @@ def main():
                         help="how many more processes and threads than you have now its "
                              "programs may start (0 for no limit); by default 2048")
     args = parser.parse_args()
-    settled = presets.settle(args)
+    # --trust-latex's default is the replication's own, which the record
+    # decides (replicate_level): a preset's, or None.
+    settled = presets.settle(args, {"trust_latex": None})
     # The limits first, before anything is read: the archive may come from
     # anyone (lib/limits.py).
     try:
@@ -562,6 +636,10 @@ def main():
     label = os.path.basename(os.path.abspath(args.archive).rstrip(os.sep))
     if args.check and args.replicate:
         print("--check and --replicate: give one.", file=sys.stderr)
+        return 2
+    if "trust_latex" in settled.explicit and not args.replicate:
+        print("--trust-latex is for the build --replicate makes; give it with --replicate.",
+              file=sys.stderr)
         return 2
     if "active_content" in settled.explicit and not args.replicate:
         print("--active-content is for the build --replicate makes; give it with "
@@ -597,7 +675,9 @@ def main():
                                args.differences,
                                settled.named(args, "active_content")
                                if args.active_content == "refuse" else None, fetcher(args),
-                               os.path.abspath(args.toc) if args.toc else None)
+                               os.path.abspath(args.toc) if args.toc else None,
+                               args.trust_latex, settled.named(args, "trust_latex")
+                               if args.trust_latex else None, settled.preset)
     if args.check:
         work = projectpaths.mkdtemp(prefix="checking-")
         try:

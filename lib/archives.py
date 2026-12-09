@@ -329,7 +329,7 @@ project:
 def pack(root, target=None, include_restricted=False, with_upstream=False,
          environ=None, toc=None, include_all_html=False, require_record=False,
          toc_stub=None, with_outputs=False, built_by=None, thin=None, check_thin=None,
-         built_by_orcid=None):
+         built_by_orcid=None, sandboxed=True):
     """Pack the project at root as a project archive (this module's
     description), at target or output/archives/<name>-<version>.tiproj.
     require_record: stop where the build record would be left out, not
@@ -345,7 +345,11 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     alone), in fetch.txt and the manifest, for the fetch step
     (lib/fetching.py); check_thin(entries), given the manifest's entries
     listed so before anything is written, may raise Stop (pack-project.py
-    fetches each to see that its address serves it).
+    fetches each to see that its address serves it). Where it packs the
+    build's record, it warns where that build wouldn't be replicated as
+    recorded at a replication's defaults (replication_warnings), each
+    page read by Pandoc in a sandbox, or without one where not sandboxed
+    (--no-sandbox).
     Returns Packed; raises Stop where packing refuses."""
     if toc and toc_stub:
         raise Stop("--toc and --toc-stub each pack the outline a build read; give one. "
@@ -547,6 +551,16 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         root, paths, archived, now, held, toc, include_all_html, require_record, toc_stub,
         with_outputs)
     notes.extend(record_notes)
+    if record is not None:
+        # What a replication of the build would read: each file the
+        # archive holds or lists by URL.
+        found, unread = replication_warnings(
+            made, [dict(f, held="yes") for f in kept_files
+                   if f.get("held") != "no" or "url" in f],
+            lambda path: _read_packed(root, disk.get(path, path)), sandboxed,
+            _latexmkrc_unlisted(root))
+        warnings.extend(found)
+        notes.extend(unread)
     run = None
     if with_outputs:
         outputs = _outputs_to_pack(root, made)
@@ -625,6 +639,100 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         notes.append("The project has no license, so its crate says none was given.")
     return Packed(target, len(held), os.path.getsize(target), sorted(left_out), unheld, notes,
                   archived, warnings)
+
+
+# How many of what a replication's level would refuse a warning names.
+REFUSED_NAMED = 10
+
+
+def _read_packed(root, path):
+    """A file of the project at root by its path from there, read as
+    the check of a whole project reads one (latextrust.project_refused):
+    never through a link, and no more than mergeprojects.MOST_CHECKED."""
+    import importpages
+    import mergeprojects
+    import renaming
+    try:
+        return renaming.read_below(root, path, mergeprojects.MOST_CHECKED)
+    except (renaming.Refused, OSError) as error:
+        raise importpages.Stop(f"it can't be read as a file of its own ({error})")
+
+
+def _latexmkrc_unlisted(root):
+    """The paths, from root, of the .latexmkrc files under its parts'
+    sources, which a run with --trust-latexmkrc reads and the manifest
+    doesn't list, being dot names (lib/inputs.py): found as convert.py
+    finds them, in no folder whose name starts with a dot, and never
+    through a link."""
+    import latextrust
+    found = []
+    src = os.path.join(root, "src")
+    if not os.path.isdir(src) or os.path.islink(src):
+        return found
+    for here, dirs, files in os.walk(src):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".")
+                         and not os.path.islink(os.path.join(here, d)))
+        found += [os.path.relpath(os.path.join(here, n), root).replace(os.sep, "/")
+                  for n in sorted(files) if n in latextrust.LATEXMKRC and n.startswith(".")]
+    return found
+
+
+def replication_warnings(made, files, read, sandboxed=True, unlisted=()):
+    """(warnings, notes) for packing the build record made: where the
+    build wouldn't be replicated as recorded at a replication's defaults
+    (unpack-project.py --replicate; lib/replicate.py), what it would take.
+    Two kinds: a build at a level above a replication's (yes, where a
+    replication's is onlysafe) of a project holding what that level
+    refuses (latextrust.project_refused over files, the manifest's entries
+    of what a replication reads, by read(path)), which --trust-latex yes
+    replicates; and an option the record names that no replication passes,
+    which changed or may have changed what was built
+    (replicate.unreplicated), with which it can't be replicated as
+    recorded; unlisted, the .latexmkrc files the project holds and
+    doesn't list (_latexmkrc_unlisted). A note says where pages weren't
+    read for the first, and why: a sandbox (sandboxed) or Pandoc that
+    can't be had."""
+    import latextrust
+    import replicate
+    recorded, _ = replicate.recorded_trust(made)
+    default = replicate.replication_level(recorded)
+    warnings, notes = [], []
+    if recorded == default:
+        # Built at onlysafe or stricter: a replication builds at the same
+        # level, and no latexmkrc was run.
+        if replicate.unreplicated(made):
+            warnings.append(_unreplicated_said(made, ()))
+        return warnings, notes
+    found, (count, why), latexmkrc = latextrust.project_refused(
+        files, read, default, sandboxed, whose="the project's", unlisted=unlisted)
+    if found:
+        lines = latextrust.finding_lines(found, REFUSED_NAMED)
+        warnings.append(
+            f"The build its record describes ran at {latextrust.OPTION} {recorded}, and a "
+            f"replication builds at {latextrust.OPTION} {default} unless told otherwise, since "
+            f"an archive may be anyone's, which refuses {len(found)} thing(s) the archive "
+            f"holds, so it may not be replicated as recorded at that level: unpack-project.py "
+            f"--replicate {latextrust.OPTION} {recorded} replicates it, for an archive you "
+            "trust. "
+            f"What {default} refuses:\n" + "\n".join(lines))
+    if why:
+        notes.append(f"The project's {count} page(s) weren't read for what a replication at "
+                     f"{latextrust.OPTION} {default} would refuse of it, so the warnings say "
+                     f"nothing of their LaTeX: {why}.")
+    if replicate.unreplicated(made, latexmkrc):
+        warnings.append(_unreplicated_said(made, latexmkrc))
+    return warnings, notes
+
+
+def _unreplicated_said(made, latexmkrc):
+    """The warning for what the build was given that no replication
+    passes (replicate.unreplicated)."""
+    import replicate
+    given = replicate.unreplicated(made, latexmkrc)
+    return ("The build its record describes was made with what no replication passes, since "
+            "an archive may be anyone's, and it changed or may have changed what was built, "
+            "so the archive can't be replicated as recorded: "
+            + "; ".join(f"{option} ({what})" for option, what in given) + ".")
 
 
 def _record_to_pack(root, paths, archived, now, held, toc, include_all_html,

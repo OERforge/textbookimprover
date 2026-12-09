@@ -99,7 +99,7 @@ Packing leaves a copy of the archive's manifest, `ti-archive.yaml`, at the proje
 
 - **--no-sandbox**
 
-  With --thin: check where neither bubblewrap nor Landlock can keep the download from the rest of the computer.
+  Check (with --thin), and read the pages for the warning on replicating the build, where neither bubblewrap nor Landlock can keep the download and Pandoc from the rest of the computer.
 
 - **--max-memory** _SIZE_
 
