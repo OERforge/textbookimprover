@@ -6193,9 +6193,11 @@ def check_brought_active():
     """lib/importpages.py's brought_active, what a merge finds that can
     run in what THEIRS brings, as the import finds it: a page of THEIRS'
     whole, a merged page for what it holds that OURS' doesn't, kind by
-    kind and counted, any other file checked as a copied one is, the
-    same file and kind said once, and an AsciiDoc page, which it can't
-    read, a Stop."""
+    kind and counted, any other file checked as a copied one is, in goes
+    of BROUGHT_BATCH bytes, a picture's name not read at all, the same
+    file and kind said once, and an AsciiDoc page, which it can't read,
+    a Stop."""
+    import activecontent
     import importpages
     importpages.confine(sandboxed=False)
     files = {
@@ -6234,11 +6236,51 @@ def check_brought_active():
     def kind(path):
         return "read" if path.endswith(".html") else "unread" if path.endswith(".adoc") \
             else None
-    found = importpages.brought_active(
-        [("src/book/a.html", "theirs"), ("src/book/pic.svg", "theirs")],
-        ["src/book/b.html", "src/book/c.html", "src/book/pic.svg", "src/book/mine.svg"],
-        read, document, kind)
+    # A picture's name, whose bytes the check never reads, whatever they
+    # hold; a name it doesn't know, read by its first bytes.
+    script_svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'
+    files[("src/book/fig.png", "theirs")] = script_svg
+    files[("src/book/fig.png", "new")] = script_svg
+    files[("src/book/notes.unknown", "theirs")] = script_svg
+    asked = []
+
+    def counted(path, side):
+        asked.append((path, side))
+        return read(path, side)
+    whole = [("src/book/a.html", "theirs"), ("src/book/pic.svg", "theirs"),
+             ("src/book/fig.png", "theirs"), ("src/book/notes.unknown", "theirs")]
+    added = ["src/book/b.html", "src/book/c.html", "src/book/pic.svg", "src/book/mine.svg",
+             "src/book/fig.png"]
+    found = importpages.brought_active(whole, added, counted, document, kind)
     by = {(path, what): int(count) for path, what, count, _ in found}
+    # The same, the other files checked in goes of one file's bytes or so.
+    goes = []
+    findings = importpages.files_findings
+    batch = importpages.BROUGHT_BATCH
+
+    def going(gathered):
+        goes.append([key for key, _ in gathered])
+        return findings(gathered)
+    importpages.files_findings, importpages.BROUGHT_BATCH = going, 64
+    try:
+        batched = importpages.brought_active(whole, added, read, document, kind)
+    finally:
+        importpages.files_findings, importpages.BROUGHT_BATCH = findings, batch
+    # What read_by_check rests on: a file named as a picture, a medium, or
+    # a source isn't one the check reads, whatever it holds.
+    import filekinds
+    folder = tempfile.mkdtemp()
+    try:
+        read_anyway = []
+        for ext in sorted(filekinds.EXPECTED):
+            name = "x" + ext
+            full = os.path.join(folder, name)
+            with open(full, "wb") as fh:
+                fh.write(script_svg)
+            if not importpages.read_by_check(name) and activecontent.checked(name, full):
+                read_anyway.append(name)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
     try:
         importpages.brought_active([("src/book/x.adoc", "theirs")], [], read, document, kind)
         unread = None
@@ -6247,6 +6289,17 @@ def check_brought_active():
     finally:
         importpages.CONFINED = None
     return [
+        ("a picture's name, which the check never reads, not read at all, whatever it holds; "
+         "a name it doesn't know read, and its SVG's script found",
+         lambda: not any(p == "src/book/fig.png" for p, _ in asked)
+         and not any(p == "src/book/fig.png" for p, *_ in found)
+         and by.get(("src/book/notes.unknown", "scripts")) == 1 or fail((asked, found))),
+        ("the other files checked in goes of BROUGHT_BATCH bytes, a merged file beside OURS', "
+         "finding what one go does",
+         lambda: len(goes) > 2 and ["new/src/book/mine.svg", "ours/src/book/mine.svg"] in goes
+         and sorted(batched) == sorted(found) or fail((goes, batched))),
+        ("no name read_by_check passes over is one the check reads",
+         lambda: not read_anyway or fail(read_anyway)),
         ("THEIRS' page whole: its handler and its script",
          lambda: by.get(("src/book/a.html", "event handlers")) == 1
          and by.get(("src/book/a.html", "scripts")) == 1 or fail(found)),

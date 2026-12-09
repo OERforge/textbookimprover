@@ -1635,25 +1635,41 @@ def file_findings(real, data):
             for inside, what, count, example in found]
 
 
+# How many bytes of the files a merge brings brought_active holds at once
+# to check apart (files_findings): more are checked in another go, so a
+# THEIRS of many large PDFs isn't all in memory together.
+BROUGHT_BATCH = 256 << 20
+
+
+def read_by_check(name):
+    """Whether activecontent.check may read a file of this name: not one
+    named as a picture, a medium, or a source (filekinds' names that
+    aren't its own), which it never reads whatever it holds (markup_kind),
+    so that its bytes needn't be read to be checked."""
+    import filekinds
+    return activecontent.checked(name) or filekinds.expected(name) is None
+
+
 def brought_active(whole, added, read, document, kind):
     """[(path, what, count, example)]: what can run in a reader's browser
     or a document's reader in the files a project brings in (a merge's,
     from THEIRS), checked as the import checks the pages it imports and
     the files it copies: a page as Pandoc reads it (active_rows), any other
-    file apart from this program (files_findings). whole: [(path, side)],
-    each checked whole as side holds it; added: the paths whose merged
-    copy ("new") is checked for what it holds that OURS' ("ours")
-    doesn't, kind by kind, counted. read(path, side) gives a file's bytes
-    or None; document(path, side) a page as Pandoc reads it, or None;
-    kind(path) "read" for a page the check reads, "unread" for one it
-    can't (an AsciiDoc page), else None. Raises Stop where one can't be
-    read."""
+    file apart from this program (files_findings), in goes of no more than
+    BROUGHT_BATCH bytes, a file the check never reads by its name
+    (read_by_check) not read at all. whole: [(path, side)], each checked
+    whole as side holds it; added: the paths whose merged copy ("new") is
+    checked for what it holds that OURS' ("ours") doesn't, kind by kind,
+    counted. read(path, side) gives a file's bytes or None;
+    document(path, side) a page as Pandoc reads it, or None; kind(path)
+    "read" for a page the check reads, "unread" for one it can't (an
+    AsciiDoc page), else None. Raises Stop where one can't be read."""
     sides = collections.OrderedDict()
     for path, side in whole:
         sides.setdefault(path, []).append(side)
     for path in added:
         sides.setdefault(path, []).append("new")
-    found, gathered, ours_of = [], [], {}
+    found, gathered, ours_of, held = [], [], {}, [0]
 
     def less(rows, had):
         counts = collections.Counter()
@@ -1666,6 +1682,24 @@ def brought_active(whole, added, read, document, kind):
             if left > 0:
                 out.append((what, left, example))
         return out
+
+    def check_gathered():
+        # What's gathered, checked in one go and let go of: a merged
+        # file's copy with OURS', beside it.
+        if not gathered:
+            return
+        checked = files_findings(gathered)
+        for key, _ in gathered:
+            side, path = key.split("/", 1)
+            if side == "ours":
+                continue
+            rows = checked.get(key, [])
+            if side == "new" and path in ours_of:
+                rows = less(rows, checked.get(ours_of[path], []))
+            found.extend((path, what, count, example) for what, count, example in rows)
+        del gathered[:]
+        ours_of.clear()
+        held[0] = 0
     for path, wanted in sides.items():
         how = kind(path)
         if how == "unread":
@@ -1688,25 +1722,22 @@ def brought_active(whole, added, read, document, kind):
                     rows = less(rows, active_rows(old) if old is not None else [])
                 found.extend((path, what, count, example) for what, count, example in rows)
                 continue
+            if not read_by_check(posixpath.basename(path)):
+                continue
             data = read(path, side)
             if data is None:
                 continue
             gathered.append((f"{side}/{path}", data))
+            held[0] += len(data)
             if side == "new":
                 mine = read(path, "ours")
                 if mine is not None:
                     gathered.append((f"ours/{path}", mine))
                     ours_of[path] = f"ours/{path}"
-    if gathered:
-        checked = files_findings(gathered)
-        for key, _ in gathered:
-            side, path = key.split("/", 1)
-            if side == "ours":
-                continue
-            rows = checked.get(key, [])
-            if side == "new" and path in ours_of:
-                rows = less(rows, checked.get(ours_of[path], []))
-            found.extend((path, what, count, example) for what, count, example in rows)
+                    held[0] += len(mine)
+            if held[0] >= BROUGHT_BATCH:
+                check_gathered()
+    check_gathered()
     # Said once, where THEIRS' copy and the merged one hold the same.
     out, seen = [], set()
     for row in found:

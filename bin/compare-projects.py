@@ -154,8 +154,8 @@ def main():
         for line in settled.lines():
             print(line, file=sys.stderr)
         return merge(args, settled)
-    if args.base or args.output or settled.explicit & {"trust_latex", "active_content",
-                                                          "no_sandbox"}:
+    if args.base or args.output \
+            or settled.explicit & {"trust_latex", "active_content", "no_sandbox"}:
         print("--base, -o, --trust-latex, --active-content, and --no-sandbox are for --merge; "
               "give them with it.", file=sys.stderr)
         return 2

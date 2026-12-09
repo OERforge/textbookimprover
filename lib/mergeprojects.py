@@ -751,9 +751,14 @@ def _brought(ours, theirs, base, plan, level, active="allow", sandboxed=True):
         notes.append("What THEIRS brings wasn't read for what can run in a reader's browser, "
                      f"which --active-content allow names: {why.rstrip('.')}")
         return trusted, None, notes, None
+    # A merged file that's THEIRS' own copy as it is is checked whole as
+    # THEIRS holds it, and isn't read again for what OURS' doesn't hold.
+    whole = set(changed)
+    fresh = [p for p in added if p not in whole or isinstance(plan[p], bytes)
+             or plan[p][0] is not theirs]
     try:
         running = importpages.brought_active(
-            [(p, "theirs") for p in changed], added, read, document,
+            [(p, "theirs") for p in changed], fresh, read, document,
             lambda p: kind(p) if active == "refuse" else (
                 None if kind(p) == "unread" else kind(p)))
     except importpages.Stop as error:
