@@ -658,7 +658,9 @@ def case_replication_trust(work):
     warns of only for a PDF target; one of a LaTeX book, which onlysafe
     refuses, refused at the default and made again with --trust-latex yes,
     named as looser; --paranoid stopping a record with a PDF target, and
-    one of a LaTeX book, before anything is built, in words of its own;
+    one of a LaTeX book, before anything is built, in words of its own; a
+    LaTeX book whose master latex.main names below its part's top warned
+    of, and its replication said to be refusable, and refused;
     a record of --paranoid beside --active-content allow made again as it
     was built; packing warning of a level above a replication's where the
     project holds what that refuses, and of each option no replication passes
@@ -724,6 +726,18 @@ def case_replication_trust(work):
     tex_refused = replicated(tex_archive, "-o", "tex-refused")
     tex_trusted = replicated(tex_archive, "--trust-latex", "yes", "-o", "tex-trusted")
     tex_paranoid = replicated(tex_archive, "--paranoid", "-o", "tex-paranoid")
+    # A LaTeX book whose master latex.main names in a folder below its
+    # part's top, built at yes for its HTML alone.
+    notes = book(os.path.join(work, "notes"))
+    for name in ("01 Intro.md", "02-markets.md"):
+        os.remove(os.path.join(notes, "src", "book", name))
+    write(os.path.join(notes, "conversion.yaml"), "defaults:\n  latex:\n    main: topics/one.tex\n")
+    write(os.path.join(notes, "src", "book", "topics", "one.tex"),
+          "\\documentclass{article}\n\\begin{document}\n\\section{One}\nHello.\n"
+          "\\end{document}\n")
+    notes_built = run("convert.py", "-d", notes, env=epoch_env())
+    notes_packed = run("pack-project.py", "-d", notes, env=epoch_env())
+    notes_again = replicated(archive_of(notes), "-o", "notes-again")
     # A record with a PDF target, stopped by --paranoid before it's built.
     pdf = book(os.path.join(work, "pdf"))
     run("convert.py", "-d", pdf, env=epoch_env())
@@ -818,6 +832,18 @@ def case_replication_trust(work):
          and "--trust-latexmkrc" in tex_trusted.stdout.split("Left out")[1].splitlines()[0]
          or fail(tex_refused.stdout[-1000:] + tex_refused.stderr[-800:]
                  + tex_trusted.stdout[-1000:] + tex_trusted.stderr[-800:])),
+        ("a LaTeX book whose master latex.main names below its part's top, built for its HTML "
+         "alone: packing warns that onlysafe refuses it, and a replication says it may be "
+         "refused, and is",
+         lambda: notes_built.returncode == 0 and notes_packed.returncode == 0
+         and "the build made one of them in book;" in notes_packed.stdout
+         and "  src/book/topics/one.tex: " in notes_packed.stdout
+         and notes_again.returncode == 2
+         and "the build is refused, and its outputs may differ" in notes_again.stdout
+         and "The part is a LaTeX book (topics/one.tex)" in notes_again.stdout
+         + notes_again.stderr
+         or fail(notes_built.stderr[-600:] + notes_packed.stdout + notes_again.stdout[-1200:]
+                 + notes_again.stderr[-600:])),
         ("--paranoid stops a record with a PDF target, and one of a LaTeX book, before "
          "anything is built, in words of its own",
          lambda: pdf_paranoid.returncode == 2

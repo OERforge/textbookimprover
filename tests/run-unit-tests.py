@@ -9227,6 +9227,12 @@ def check_replication_trust():
                "src/other/main.tex": master}
     books = replicate.latex_books(list(sources), sources.get,
                                   {"theory", "notes", "deep", "gone"})
+    # A book whose master latex.main names in a folder below its part's top.
+    named = {"conversion.yaml": b"defaults:\n  latex:\n    main: sub/a.tex\n",
+             "src/subbook/sub/a.tex": b"\\section{A}\n", "src/web/a.md": b"# A\n"}
+    unnamed = dict(named, **{"conversion.yaml": b"defaults:\n  draft: true\n"})
+    below = (replicate.latex_books(list(named), named.get, {"subbook", "web"}),
+             replicate.latex_books(list(unnamed), unnamed.get, {"subbook", "web"}))
     held = replicate.tex_parts(
         {"parts": {"book": {"targets": {"html": {"format": "html"}}},
                    "print": {"targets": {"p": {"format": "pdf"}}},
@@ -9271,6 +9277,9 @@ def check_replication_trust():
          "parts a level holds, a PDF's, a latex target's, and a LaTeX book's",
          lambda: books == {"theory"} and held == {"print", "tex", "theory"}
          or fail(repr((books, held)))),
+        ("a LaTeX book's part where conversion.yaml gives latex.main, by a .tex file at any "
+         "depth, as convert.py's stamps find one, and not without it",
+         lambda: below == ({"subbook"}, set()) or fail(repr(below))),
         ("the whole-project check, held to the parts given, checks and counts only theirs",
          lambda: scoped == ["src/notes/upquote.sty"]
          and whole == ["src/book/upquote.sty", "src/notes/upquote.sty"]

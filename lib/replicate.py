@@ -294,24 +294,31 @@ TEX_FORMATS = ("pdf", "latex")
 
 
 def latex_books(paths, read, parts=None):
-    """The parts holding a LaTeX book, as convert.py finds a book's
-    master: a whole LaTeX document (\\documentclass and
-    \\begin{document}) directly in src/<part>/, among paths (from the
-    project's top), each read by read(path), its bytes or None where it
-    can't be read; parts, where given, the parts to look in. A book whose
-    masters latex.main names below its part's top alone isn't found here;
-    a build at a level below yes finds and refuses it."""
+    """The parts holding a LaTeX book, as convert.py finds one for its
+    stamps (latex_book_here): a whole LaTeX document (\\documentclass and
+    \\begin{document}) directly in src/<part>/, or, where the project's
+    conversion.yaml gives latex.main (latexsource.names_main), which can
+    name masters in a folder below, a .tex file anywhere in the part.
+    paths are from the project's top, each read by read(path), its bytes or
+    None where it can't be read; parts, where given, the parts to look
+    in."""
     import latexsource
     found = set()
+
+    def part_of(segments):
+        return segments[1] if len(segments) >= 3 and segments[0] == "src" \
+            and segments[-1].endswith(".tex") and PART_NAME.match(segments[1]) \
+            and (parts is None or segments[1] in parts) else None
     for path in sorted(paths):
         segments = path.split("/")
-        if len(segments) != 3 or segments[0] != "src" or not segments[2].endswith(".tex") \
-                or segments[1] in found or (parts is not None and segments[1] not in parts) \
-                or not PART_NAME.match(segments[1]):
+        if len(segments) != 3 or part_of(segments) is None or segments[1] in found:
             continue
         data = read(path)
         if data is not None and latexsource.is_master(data.decode("utf-8", "surrogateescape")):
             found.add(segments[1])
+    settings = read("conversion.yaml") if "conversion.yaml" in paths else None
+    if settings is not None and latexsource.names_main(settings.decode("utf-8", "replace")):
+        found.update(part for part in map(part_of, (p.split("/") for p in paths)) if part)
     return found
 
 

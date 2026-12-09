@@ -259,19 +259,20 @@ def original_outline(made_at, made, given):
 
 def latex_books(top, parts):
     """The parts of parts the project at top holds a LaTeX book in
-    (replicate.latex_books), each file read below top, never through a
-    link, and no more than mergeprojects.MOST_CHECKED."""
+    (replicate.latex_books), from the project's conversion.yaml and each
+    part's files at any depth, each read below top, never through a link,
+    and no more than mergeprojects.MOST_CHECKED."""
     import mergeprojects
     import renaming
-    paths = []
+    paths = ["conversion.yaml"]
     for part in parts:
         folder = os.path.join(top, "src", str(part))
         if not replicate.PART_NAME.match(str(part)) or os.path.islink(folder):
             continue
-        try:
-            paths += [f"src/{part}/{name}" for name in os.listdir(folder)]
-        except OSError:
-            continue
+        for here, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))]
+            below = os.path.relpath(here, top).replace(os.sep, "/")
+            paths += [f"{below}/{name}" for name in files]
 
     def read(path):
         try:
