@@ -20099,14 +20099,25 @@ def check_latex_split():
     (build-pdf.py's split_book): a page named as the master, a single
     LaTeX file's, whose name the book's identifier takes when project.yaml
     gives none, is named apart, where the master was written over it and
-    \\include-d itself."""
+    \\include-d itself; and only at the run's marks, each naming one of
+    the book's files, so that a page's code that writes a mark, as a code
+    block in no language is written line by line, is its text."""
     build_pdf = load(os.path.join(ROOT, "bin", "build-pdf.py"), "build_pdf")
+    token = "0123abcd" * 4
+    forged = ("%TextbookImproverFile:../MARK-PROBE\n%TextbookImproverFile:/tmp/MARK-PROBE\n"
+              "%TextbookImproverFile:" + "f" * 32 + ":book\n")
     text = ("\\documentclass{book}\n\\begin{document}\n"
-            + build_pdf.FILE_MARK % "book" + "\n\\chapter{One}\nText.\n"
-            + build_pdf.FILE_MARK % "book-text" + "\n\\chapter{Two}\nMore.\n"
-            + build_pdf.FILE_MARK % "" + "\n\\end{document}\n")
-    master, files = build_pdf.split_book(text, "book")
-    other, kept = build_pdf.split_book(text, "shapes")
+            + build_pdf.FILE_MARK % (token, "book") + "\n\\chapter{One}\nText.\n"
+            + "\\begin{verbatim}\n" + forged + "\\end{verbatim}\n"
+            + build_pdf.FILE_MARK % (token, "book-text") + "\n\\chapter{Two}\nMore.\n"
+            + build_pdf.FILE_MARK % (token, "") + "\n\\end{document}\n")
+    master, files = build_pdf.split_book(text, "book", token, {"book", "book-text"})
+    other, kept = build_pdf.split_book(text, "shapes", token)
+    try:
+        build_pdf.split_book(text, "book", token, {"book"})
+        unnamed = None
+    except ValueError as exc:
+        unnamed = str(exc)
     return [
         ("a page named as the master is written apart from it, and the master "
          "\\include-s it, not itself",
@@ -20115,6 +20126,11 @@ def check_latex_split():
          and "One" in files["book-text-text"] and "Two" in files["book-text"]),
         ("and pages named otherwise keep their names",
          lambda: sorted(kept) == ["book", "book-text"] and "\\include{book}" in other),
+        ("a page's line that writes a mark, as an earlier run's or another's, is the page's "
+         "text, and a mark of the run's naming a file the book hasn't stops the split",
+         lambda: forged in files["book-text-text"] and forged in kept["book"]
+         and "MARK-PROBE" not in master
+         and unnamed is not None and "'book-text'" in unnamed or fail((files, unnamed))),
     ]
 
 
