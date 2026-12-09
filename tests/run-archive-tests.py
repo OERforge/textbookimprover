@@ -659,8 +659,9 @@ def case_replication_trust(work):
     refuses, refused at the default and made again with --trust-latex yes,
     named as looser; --paranoid stopping a record with a PDF target, and
     one of a LaTeX book, before anything is built, in words of its own;
-    packing warning of a level above a replication's where the project
-    holds what that refuses, and of each option no replication passes
+    a record of --paranoid beside --active-content allow made again as it
+    was built; packing warning of a level above a replication's where the
+    project holds what that refuses, and of each option no replication passes
     (--trust-latexmkrc with a LaTeX book's latexmkrc,
     --allow-remote-pictures with a picture by URL, --sandbox-read), and of
     nothing for a build that replicates at the default; without Pandoc,
@@ -741,6 +742,17 @@ def case_replication_trust(work):
     run("convert.py", "-d", shown, env=epoch_env())
     _edit_record(shown, lambda m: m["run"]["command"].extend(["--sandbox-read", "/srv/fonts"]))
     shown_packed = run("pack-project.py", "-d", shown, env=epoch_env())
+    # --paranoid beside --active-content allow, of a page holding a script:
+    # the replication passes both again, and refuses it where told to.
+    scripted = book(os.path.join(work, "scripted"))
+    write(os.path.join(scripted, "src", "book", "02-markets.md"),
+          "# Markets\n\nSupply.\n\n```{=html}\n<script>var x = 1;</script>\n```\n")
+    scripted_built = run("convert.py", "-d", scripted, "--paranoid", "--active-content", "allow",
+                         env=epoch_env())
+    run("pack-project.py", "-d", scripted, env=epoch_env())
+    scripted_again = replicated(archive_of(scripted), "-o", "scripted-again")
+    scripted_refused = replicated(archive_of(scripted), "--active-content", "refuse", "-o",
+                                  "scripted-refused")
     # Without Pandoc on the path.
     tools = os.path.join(work, "tools")
     os.makedirs(tools)
@@ -832,6 +844,17 @@ def case_replication_trust(work):
          and "can't be replicated as recorded" in remote_packed.stdout
          or fail(repr(remote_record.get("parts")) + remote_packed.stdout
                  + remote_packed.stderr)),
+        ("a record of --paranoid beside --active-content allow, of a page holding a script, "
+         "made again as it was built, and refused where the replication is given "
+         "--active-content refuse",
+         lambda: scripted_built.returncode == 0 and scripted_again.returncode == 0
+         and "Replicated: each of the" in scripted_again.stdout
+         and "--paranoid --active-content allow" in scripted_again.stdout.split(
+             "Replicating")[1].splitlines()[0]
+         and scripted_refused.returncode == 2
+         and "hold what can run in a reader's browser" in scripted_refused.stderr
+         or fail(scripted_built.stderr[-600:] + scripted_again.stdout[-1200:]
+                 + scripted_again.stderr[-800:] + scripted_refused.stderr[-800:])),
         ("--sandbox-read is warned of, its folder never named",
          lambda: shown_packed.returncode == 0
          and "--sandbox-read (folders of the machine it built on" in shown_packed.stdout

@@ -9115,9 +9115,9 @@ def check_replication_trust():
     TeX builds; and what a build was given that no replication passes,
     which changed or may have changed what it built; the parts a level
     holds, a LaTeX book's found by its master, and the whole-project
-    check held to them; the record's
-    --paranoid passed again and its --active-content allow passed over
-    without a note; and the .latexmkrc files packing finds that the
+    check held to them; the record's --paranoid passed again, with an
+    --active-content allow given beside it, and one given alone passed
+    over without a note; and the .latexmkrc files packing finds that the
     manifest doesn't list."""
     import archives
     import replicate
@@ -9135,6 +9135,12 @@ def check_replication_trust():
     kept = replicate.options({"run": {"command": [
         "convert.py", "--paranoid", "--active-content", "allow", "--dont-blame-ti",
         "--trust-latex", "yes"]}}, work)
+    alone = [replicate.options({"run": {"command": ["convert.py"] + command}}, work)[0]
+             for command in (["--active-content", "allow", "--quick"],
+                             ["--active-content=allow", "--paranoid"],
+                             ["--paranoid", "--active-content", "allow", "--active-content",
+                              "refuse"],
+                             ["--paranoid", "--active-content", "strip"])]
 
     def made(*command, level=None, preset=None, parts=None):
         run_ = {"command": ["convert.py"] + list(command)}
@@ -9263,9 +9269,14 @@ def check_replication_trust():
          == ["--sandbox-read"] and [o for o, _ in given["env"]] == ["--sandbox-env"]
          and given["plain"] == [] and "/srv/x" not in repr(given["read"])
          or fail(repr(given))),
-        ("the record's --paranoid is passed again, its --active-content allow and "
-         "--trust-latex passed over without a note, --dont-blame-ti named as left out",
-         lambda: kept == (["--paranoid"], ["--dont-blame-ti"], []) or fail(repr(kept))),
+        ("the record's --paranoid is passed again, with the --active-content allow given "
+         "beside it, which isn't then the default, one given alone and --trust-latex passed "
+         "over without a note, --dont-blame-ti named as left out",
+         lambda: kept == (["--paranoid", "--active-content", "allow"], ["--dont-blame-ti"], [])
+         and alone == [["--quick"], ["--paranoid", "--active-content", "allow"],
+                       ["--paranoid", "--active-content", "refuse"],
+                       ["--paranoid", "--active-content", "strip"]]
+         or fail(repr((kept, alone)))),
         ("packing finds each .latexmkrc under a part's sources, in no dot folder and through "
          "no link",
          lambda: unlisted == ["src/book/.latexmkrc", "src/book/sub/.latexmkrc",

@@ -67,7 +67,7 @@ KEPT = {"--include-all-html": False, "--linked-documents": False,
         "--active-content": True, "--zip": False, "--paranoid": False,
         "--draft": False, "--quick": False, "--toc": True, "--part": True}
 # --active-content's values a replication passes again: allow, the
-# default, needs no passing.
+# default, needs no passing, but beside --paranoid, which sets refuse.
 ACTIVE_KEPT = ("refuse", "strip")
 # The options of convert.py and build-cartridge.py that take a value, so
 # that the value of one left out isn't taken for an argument of its own.
@@ -142,6 +142,7 @@ def options(made, root):
     outlines = buildrecord.outline_hashes(made)
     kept, left, notes = [], [], []
     args = [str(arg) for arg in command[1:]]
+    active = None
     i = 0
     while i < len(args):
         arg = args[i]
@@ -165,6 +166,7 @@ def options(made, root):
                     notes.append(f"{name} was given no value, and was left out")
                     continue
             if name == "--active-content":
+                active = value
                 if value in ACTIVE_KEPT and "--active-content" not in kept:
                     kept += ["--active-content", value]
                 elif value not in ACTIVE_KEPT + ("allow",):
@@ -188,6 +190,11 @@ def options(made, root):
         name = printable(name)
         if name not in UNSAID and name not in left:
             left.append(name)
+    # Beside --paranoid, passed again, a recorded allow isn't the default:
+    # it's passed too, so the build takes what the record's did, as a
+    # replication without the preset would.
+    if "--paranoid" in kept and active == "allow" and "--active-content" not in kept:
+        kept += ["--active-content", "allow"]
     return kept, left, notes
 
 
