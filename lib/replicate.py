@@ -11,6 +11,8 @@ the same. This module is the part of that that reads the record:
     replication_level(level)  # the level a replication builds at unless told
     unreplicated(made)        # what the recorded build was given that no replication is
     needs_tex(made)           # what of the recorded build only TeX builds
+    tex_parts(made)           # the parts of the recorded build its level held
+    latex_books(paths, read)  # the parts holding a LaTeX book
     environment(made)         # the variables standing for a setting, as recorded
     moment(made)              # SOURCE_DATE_EPOCH, the recorded build's moment
     software_differences(old, new)   # what the software was then and is now
@@ -279,6 +281,51 @@ def unreplicated(made, latexmkrc=()):
     return found
 
 
+# The formats whose build the level holds: a PDF, whose LaTeX TeX runs,
+# and a latex target, whose LaTeX is written to be run.
+TEX_FORMATS = ("pdf", "latex")
+
+
+def latex_books(paths, read, parts=None):
+    """The parts holding a LaTeX book, as convert.py finds a book's
+    master: a whole LaTeX document (\\documentclass and
+    \\begin{document}) directly in src/<part>/, among paths (from the
+    project's top), each read by read(path), its bytes or None where it
+    can't be read; parts, where given, the parts to look in. A book whose
+    masters latex.main names below its part's top alone isn't found here;
+    a build at a level below yes finds and refuses it."""
+    import latexsource
+    found = set()
+    for path in sorted(paths):
+        segments = path.split("/")
+        if len(segments) != 3 or segments[0] != "src" or not segments[2].endswith(".tex") \
+                or segments[1] in found or (parts is not None and segments[1] not in parts) \
+                or not PART_NAME.match(segments[1]):
+            continue
+        data = read(path)
+        if data is not None and latexsource.is_master(data.decode("utf-8", "surrogateescape")):
+            found.add(segments[1])
+    return found
+
+
+def tex_parts(made, latex_books=()):
+    """The parts of the recorded build that its level held: each with a
+    target the level holds (TEX_FORMATS), and each the record names that
+    latex_books holds (latex_books()), whose drawings and macros LaTeX
+    renders for every target. Below yes, nothing else a build makes
+    changes with the level, so a replication at a stricter level builds
+    the rest as it was built."""
+    parts = made.get("parts") if isinstance(made.get("parts"), dict) else {}
+    found = set()
+    for part, said in parts.items():
+        targets = said.get("targets") if isinstance(said, dict) else None
+        if str(part) in latex_books or any(
+                isinstance(t, dict) and t.get("format") in TEX_FORMATS
+                for t in (targets.values() if isinstance(targets, dict) else ())):
+            found.add(str(part))
+    return found
+
+
 def needs_tex(made, latex_books=()):
     """What of the recorded build only TeX builds, as said in a message:
     each part's target of a format only TeX builds (a PDF, a latex
@@ -295,7 +342,7 @@ def needs_tex(made, latex_books=()):
         for name, target in sorted((targets if isinstance(targets, dict) else {}).items(),
                                    key=lambda item: str(item[0])):
             kind = target.get("format") if isinstance(target, dict) else None
-            if kind in ("pdf", "latex"):
+            if kind in TEX_FORMATS:
                 found.append(f"{printable(name)}, a {'PDF' if kind == 'pdf' else 'latex'} "
                              "target")
     return found

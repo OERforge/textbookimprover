@@ -43,17 +43,19 @@ Packing a build's record, it warns where that build wouldn't be
 replicated as recorded at a replication's defaults (unpack-project.py
 --replicate, which builds at --trust-latex onlysafe, or the record's
 level where that's stricter, and passes no option that lets a build read
-or reach more), and says what it would take: a build at yes of a project
-holding what onlysafe refuses (what unpack-project.py's report finds,
-a LaTeX book always among it) is replicated with --trust-latex yes; one
+or reach more), and says what it would take: a build at yes that made a
+PDF, a latex target, or a LaTeX book, of a project holding what onlysafe
+refuses in those parts (what unpack-project.py's report finds there, a
+LaTeX book always among it), is replicated with --trust-latex yes, the
+level holding nothing else a build makes; one
 made with --allow-remote-pictures where a page names a picture by URL,
 with --trust-latexmkrc where a LaTeX book holds a .latexmkrc, or with
 --sandbox-read or --sandbox-env (or with what --dont-blame-ti set of
 these) can't be replicated as recorded. It packs it all the same. It
-reads each page with Pandoc in a sandbox, as the import does
+reads those parts' pages with Pandoc in a sandbox, as the import does
 (bubblewrap, or Landlock; --no-sandbox without one), and where that or
 Pandoc can't be had, says the pages weren't read for the warning, and
-why.
+why; a build that made nothing the level holds reads none.
 
 Copyright 2026 Robert Szarka
 

@@ -71,7 +71,9 @@ record's own --active-content strip is kept. The level is read from the
 record, or an older record's command line, and is yes where it names
 none. Where the replication's is stricter, a line at the start says the
 build may be refused or its outputs differ, and --trust-latex given the
-record's level builds it as it was built; --trust-latex names another
+record's level builds it as it was built, or, where the recorded build
+made no PDF, latex target, or LaTeX book, which is all the level holds,
+that it changes nothing the build makes; --trust-latex names another
 level, one looser than the default said at the start, and --paranoid
 gives no, at which a record whose build needed TeX (a PDF, a latex
 target, or a LaTeX book) stops before anything is built. Exits 0 when
@@ -167,8 +169,8 @@ def trust_report(top, manifest, level="onlysafe", sandboxed=True):
             return renaming.read_below(top, path, mergeprojects.MOST_CHECKED)
         except (renaming.Refused, OSError) as error:
             raise importpages.Stop(f"it can't be read as a file of its own ({error})")
-    found, (count, why), _ = latextrust.project_refused(manifest.get("files") or [], read,
-                                                        level, sandboxed)
+    found, (count, why) = latextrust.project_refused(manifest.get("files") or [], read,
+                                                     level, sandboxed)
     unread = (f"Its {count} page(s) weren't read, so this says nothing of their LaTeX: "
               f"{why}.") if why else None
     if not found:
@@ -256,35 +258,27 @@ def original_outline(made_at, made, given):
 
 
 def latex_books(top, parts):
-    """The parts of parts the project at top holds a LaTeX book in: a
-    whole LaTeX document (\\documentclass and \\begin{document}) at
-    src/<part>/'s top, as convert.py finds a book's master. A book whose
-    masters latex.main names below its top alone is found by the build,
-    which refuses it there."""
-    import latexsource
+    """The parts of parts the project at top holds a LaTeX book in
+    (replicate.latex_books), each file read below top, never through a
+    link, and no more than mergeprojects.MOST_CHECKED."""
     import mergeprojects
     import renaming
-    found = set()
+    paths = []
     for part in parts:
-        if not projectpaths.PART_NAME.match(str(part)):
+        folder = os.path.join(top, "src", str(part))
+        if not replicate.PART_NAME.match(str(part)) or os.path.islink(folder):
             continue
-        folder = os.path.join(top, "src", part)
         try:
-            names = sorted(os.listdir(folder)) if not os.path.islink(folder) else []
+            paths += [f"src/{part}/{name}" for name in os.listdir(folder)]
         except OSError:
-            names = []
-        for name in names:
-            if not name.endswith(".tex"):
-                continue
-            try:
-                text = renaming.read_below(top, f"src/{part}/{name}",
-                                           mergeprojects.MOST_CHECKED)
-            except (renaming.Refused, OSError):
-                continue
-            if latexsource.is_master(text.decode("utf-8", "surrogateescape")):
-                found.add(part)
-                break
-    return found
+            continue
+
+    def read(path):
+        try:
+            return renaming.read_below(top, path, mergeprojects.MOST_CHECKED)
+        except (renaming.Refused, OSError):
+            return None
+    return replicate.latex_books(paths, read, set(map(str, parts)))
 
 
 def replicate_level(old, made_at, label, given, said, preset=None):
@@ -294,9 +288,10 @@ def replicate_level(old, made_at, label, given, said, preset=None):
     onlysafe, else onlysafe (lib/replicate.py's replication_level). Says
     at the start where it's looser than that default, given without a
     preset (whose own warnings say so, lib/presets.py), and where it's
-    stricter than the record's, that the build may be refused or
-    its outputs differ; stops where it's no and the record's build needs
-    TeX, saying why."""
+    stricter than the record's, that the build may be refused or its
+    outputs differ, or, where the record's build made nothing the level
+    holds (replicate.tex_parts), that it changes nothing; stops where it's
+    no and the record's build needs TeX, saying why."""
     import latextrust
     recorded, _ = replicate.recorded_trust(old)
     default = replicate.replication_level(recorded)
@@ -307,9 +302,10 @@ def replicate_level(old, made_at, label, given, said, preset=None):
         print(f"WARNING: {said} loosens a replication's default, which is "
               f"{latextrust.OPTION} {default}, since an archive may be anyone's: an option "
               "given wins over it.", file=sys.stderr)
+    parts = old.get("parts") if isinstance(old.get("parts"), dict) else {}
+    books = latex_books(made_at, list(parts))
     if level == "no":
-        parts = old.get("parts") if isinstance(old.get("parts"), dict) else {}
-        needed = replicate.needs_tex(old, latex_books(made_at, list(parts)))
+        needed = replicate.needs_tex(old, books)
         if needed:
             book = any(n.endswith(", a LaTeX book") for n in needed)
             print(f"{label}'s record is of a build that needs TeX, for {_listed(needed)}, and "
@@ -318,7 +314,12 @@ def replicate_level(old, made_at, label, given, said, preset=None):
                      if book else f"{latextrust.OPTION} onlymath or above runs TeX")
                   + ", for an archive you trust. Nothing was built.", file=sys.stderr)
             return None
-    if rank(level) < rank(recorded):
+    if rank(level) < rank(recorded) and not replicate.tex_parts(old, books):
+        print(f"NOTE: The recorded build ran at {latextrust.OPTION} {recorded}, and this one "
+              f"runs at {said}, which is stricter; the level holds only a PDF, a latex "
+              "target, and a LaTeX book, and the recorded build made none, so it changes "
+              "nothing this one builds.")
+    elif rank(level) < rank(recorded):
         print(f"NOTE: The recorded build ran at {latextrust.OPTION} {recorded}, and this one "
               f"runs at {said}, which is stricter: where the archive holds what it refuses, "
               "the build is refused, and its outputs may differ from the record's. "

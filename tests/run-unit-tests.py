@@ -9113,7 +9113,9 @@ def check_replication_trust():
     record's own field or an older record's command line; a replication's
     level, onlysafe or the record's where stricter; what of a build only
     TeX builds; and what a build was given that no replication passes,
-    which changed or may have changed what it built; the record's
+    which changed or may have changed what it built; the parts a level
+    holds, a LaTeX book's found by its master, and the whole-project
+    check held to them; the record's
     --paranoid passed again and its --active-content allow passed over
     without a note; and the .latexmkrc files packing finds that the
     manifest doesn't list."""
@@ -9176,6 +9178,38 @@ def check_replication_trust():
     }
     mixed = replicate.needs_tex({"parts": {1: {"targets": {2: {"format": "pdf"}}},
                                            "book": {"targets": ["x"]}}})
+    # The parts a level holds, and a LaTeX book's.
+    master = b"\\documentclass{book}\n\\begin{document}\nHi.\n\\end{document}\n"
+    sources = {"src/theory/main.tex": master, "src/notes/part.tex": b"\\section{A}\n",
+               "src/deep/sub/main.tex": master, "src/gone/main.tex": None,
+               "src/other/main.tex": master}
+    books = replicate.latex_books(list(sources), sources.get,
+                                  {"theory", "notes", "deep", "gone"})
+    held = replicate.tex_parts(
+        {"parts": {"book": {"targets": {"html": {"format": "html"}}},
+                   "print": {"targets": {"p": {"format": "pdf"}}},
+                   "tex": {"targets": {"t": {"format": "latex"}}},
+                   "theory": {"targets": {"html": {"format": "html"}}},
+                   "odd": {"targets": ["pdf"]}}}, books)
+    # The whole-project check held to the parts given: a name LaTeX reads
+    # in each of two parts, one checked.
+    import latextrust
+    both = [{"path": f"src/{part}/upquote.sty", "role": "source", "part": part}
+            for part in ("book", "notes")]
+    scoped = [f.path for f in latextrust.project_refused(
+        both, lambda path: b"", "onlysafe", parts={"notes"})[0]]
+    whole = [f.path for f in latextrust.project_refused(both, lambda path: b"", "onlysafe")[0]]
+    # Without Pandoc, the pages counted as unread are the checked parts'.
+    import importpages
+    pages = [{"path": path, "role": "source"}
+             for path in ("src/book/a.md", "src/notes/b.md", "src/notes/c.md")]
+    pandoc_problem = importpages.pandoc_problem
+    importpages.pandoc_problem = lambda: "no Pandoc here"
+    try:
+        unread = latextrust.project_refused(pages, lambda path: b"# A\n", "onlysafe",
+                                            parts={"notes"})[1]
+    finally:
+        importpages.pandoc_problem = pandoc_problem
     tex = replicate.needs_tex(
         {"parts": {"book": {"targets": {"html": {"format": "html"}, "print": {"format": "pdf"}}},
                    "notes": {"targets": {"tex": {"format": "latex"}}},
@@ -9191,6 +9225,14 @@ def check_replication_trust():
         ("a replication builds at onlysafe, or at the record's level where it's stricter",
          lambda: replication == ["no", "onlymath", "onlysafe", "onlysafe"]
          or fail(repr(replication))),
+        ("a LaTeX book's part, by a whole document at its top, in the parts asked of; the "
+         "parts a level holds, a PDF's, a latex target's, and a LaTeX book's",
+         lambda: books == {"theory"} and held == {"print", "tex", "theory"}
+         or fail(repr((books, held)))),
+        ("the whole-project check, held to the parts given, checks and counts only theirs",
+         lambda: scoped == ["src/notes/upquote.sty"]
+         and whole == ["src/book/upquote.sty", "src/notes/upquote.sty"]
+         and unread == (2, "no Pandoc here") or fail(repr((scoped, whole, unread)))),
         ("what only TeX builds: a PDF or latex target, and a LaTeX book's part, once",
          lambda: tex == ["print, a PDF target", "tex, a latex target",
                          "src/theory/, a LaTeX book"] and mixed == ["2, a PDF target"]

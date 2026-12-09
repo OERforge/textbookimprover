@@ -682,43 +682,64 @@ def replication_warnings(made, files, read, sandboxed=True, unlisted=()):
     build wouldn't be replicated as recorded at a replication's defaults
     (unpack-project.py --replicate; lib/replicate.py), what it would take.
     Two kinds: a build at a level above a replication's (yes, where a
-    replication's is onlysafe) of a project holding what that level
-    refuses (latextrust.project_refused over files, the manifest's entries
-    of what a replication reads, by read(path)), which --trust-latex yes
+    replication's is onlysafe) that made something the level holds (a
+    PDF, a latex target, a LaTeX book: replicate.tex_parts), of a project
+    holding what that level refuses in those parts (latextrust.
+    project_refused over files, the manifest's entries of what a
+    replication reads, by read(path)), which --trust-latex yes
     replicates; and an option the record names that no replication passes,
     which changed or may have changed what was built
     (replicate.unreplicated), with which it can't be replicated as
     recorded; unlisted, the .latexmkrc files the project holds and
-    doesn't list (_latexmkrc_unlisted). A note says where pages weren't
+    doesn't list (_latexmkrc_unlisted). A build that made nothing the
+    level holds reads no page for it. A note says where pages weren't
     read for the first, and why: a sandbox (sandboxed) or Pandoc that
     can't be had."""
+    import importpages
     import latextrust
     import replicate
     recorded, _ = replicate.recorded_trust(made)
     default = replicate.replication_level(recorded)
     warnings, notes = [], []
-    if recorded == default:
-        # Built at onlysafe or stricter: a replication builds at the same
-        # level, and no latexmkrc was run.
-        if replicate.unreplicated(made):
-            warnings.append(_unreplicated_said(made, ()))
-        return warnings, notes
-    found, (count, why), latexmkrc = latextrust.project_refused(
-        files, read, default, sandboxed, whose="the project's", unlisted=unlisted)
-    if found:
-        lines = latextrust.finding_lines(found, REFUSED_NAMED)
-        warnings.append(
-            f"The build its record describes ran at {latextrust.OPTION} {recorded}, and a "
-            f"replication builds at {latextrust.OPTION} {default} unless told otherwise, since "
-            f"an archive may be anyone's, which refuses {len(found)} thing(s) the archive "
-            f"holds, so it may not be replicated as recorded at that level: unpack-project.py "
-            f"--replicate {latextrust.OPTION} {recorded} replicates it, for an archive you "
-            "trust. "
-            f"What {default} refuses:\n" + "\n".join(lines))
-    if why:
-        notes.append(f"The project's {count} page(s) weren't read for what a replication at "
-                     f"{latextrust.OPTION} {default} would refuse of it, so the warnings say "
-                     f"nothing of their LaTeX: {why}.")
+
+    def read_or_none(path):
+        try:
+            return read(path)
+        except importpages.Stop:
+            return None
+    parts = made.get("parts") if isinstance(made.get("parts"), dict) else {}
+    paths = [f["path"] for f in files]
+    # Only a build at yes ran a LaTeX book's latexmk settings, or made
+    # something a replication's level would hold otherwise.
+    books = replicate.latex_books(paths, read_or_none, set(map(str, parts))) \
+        if recorded == "yes" else set()
+    # The latexmk settings a LaTeX book's build may have run.
+    latexmkrc = sorted({path for path in paths + list(unlisted)
+                        if len(path.split("/")) >= 3 and path.split("/")[0] == "src"
+                        and path.split("/")[1] in books
+                        and path.rsplit("/", 1)[-1] in latextrust.LATEXMKRC})
+    held = replicate.tex_parts(made, books)
+    if recorded != default and held:
+        found, (count, why) = latextrust.project_refused(
+            files, read, default, sandboxed, whose="the project's", parts=held)
+        names = [replicate.printable(p) for p in sorted(held)]
+        where = names[0] if len(names) == 1 else " and ".join(names) if len(names) == 2 \
+            else ", ".join(names[:-1]) + ", and " + names[-1]
+        if found:
+            lines = latextrust.finding_lines(found, REFUSED_NAMED)
+            warnings.append(
+                f"The build its record describes ran at {latextrust.OPTION} {recorded}, and a "
+                f"replication builds at {latextrust.OPTION} {default} unless told otherwise, "
+                "since an archive may be anyone's. That level holds what a PDF, a latex "
+                "target, or a LaTeX book takes of the book's LaTeX, and the build made one of "
+                f"them in {where}; it refuses {len(found)} thing(s) the archive holds there, "
+                "so the build may not be replicated as recorded at that level: "
+                f"unpack-project.py --replicate {latextrust.OPTION} {recorded} replicates it, "
+                f"for an archive you trust. What {default} refuses:\n" + "\n".join(lines))
+        if why:
+            notes.append(f"The {count} page(s) of {where} weren't read for what a replication "
+                         f"at {latextrust.OPTION} {default} would refuse there, so the warnings "
+                         f"say nothing of their LaTeX: {why}.")
     if replicate.unreplicated(made, latexmkrc):
         warnings.append(_unreplicated_said(made, latexmkrc))
     return warnings, notes

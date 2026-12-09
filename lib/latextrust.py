@@ -1009,23 +1009,30 @@ def _page_findings(path, level, read, sides, documents=None):
 
 
 def project_refused(files, read, level="onlysafe", sandboxed=True, whose="the archive's",
-                    unlisted=()):
+                    parts=None):
     """What level would refuse of a whole project, as files_refused finds
-    it: files, the manifest's entries ({"path", "role", ...}) of the files
-    a run would read, a merge's roles (mergeprojects.MERGED_ROLES), each
-    held and not a link; read(path) its bytes, raising importpages.Stop
-    where it can't be read. Each page is read by Pandoc in the import's
-    sandbox, or without one where not sandboxed (--no-sandbox); where
-    that or Pandoc can't be had, no page is read. Returns (findings, how
-    many pages weren't read, and why, or (0, None), the latexmkrc files a
-    LaTeX book's part holds, which latexmk runs as Perl given
-    --trust-latexmkrc): among files, or unlisted, the paths of files the
-    project holds that it doesn't list (a dot name, .latexmkrc), which
-    aren't read."""
+    it: files, the manifest's entries ({"path", "role", "part", ...}) of
+    the files a run would read, a merge's roles (mergeprojects.
+    MERGED_ROLES), each held and not a link; read(path) its bytes, raising
+    importpages.Stop where it can't be read. parts: where given, only the
+    settings and the files of these parts are checked (their own, those a
+    setting names, their upstream files), the rest counted as present.
+    Each page is read by Pandoc in the import's sandbox, or without one
+    where not sandboxed (--no-sandbox); where that or Pandoc can't be had,
+    no page is read. Returns (findings, how many pages weren't read, and
+    why, or (0, None))."""
     import importpages
     import mergeprojects
     files = [f for f in files if f.get("role") in mergeprojects.MERGED_ROLES
              and f.get("held") != "no" and "link" not in f]
+
+    def part_of(entry):
+        segments = entry["path"].split("/")
+        return entry.get("part") or (segments[1] if len(segments) >= 3
+                                     and segments[0] == "src" else None)
+    checked = files if parts is None else [
+        f for f in files if f.get("role") == "settings"
+        or (f.get("role") not in ("files", "extra") and part_of(f) in parts)]
     settings = {}
     for entry in files:
         if mergeprojects._is_settings(entry["path"], entry):
@@ -1036,7 +1043,7 @@ def project_refused(files, read, level="onlysafe", sandboxed=True, whose="the ar
     project = settings.get("project.yaml")
     folder = importpages.passthrough(project.get("project") if isinstance(project, dict)
                                      else None)
-    pages = [f["path"] for f in files if page_kind(f["path"], folder) == "read"]
+    pages = [f["path"] for f in checked if page_kind(f["path"], folder) == "read"]
     why = importpages.pandoc_problem() if pages else None
     if pages and not why:
         try:
@@ -1044,15 +1051,11 @@ def project_refused(files, read, level="onlysafe", sandboxed=True, whose="the ar
         except importpages.Stop as error:
             why = str(error).strip().rstrip(".")
     found = files_refused(
-        level, [(f["path"], "new") for f in files], [], lambda path, side: read(path),
+        level, [(f["path"], "new") for f in checked], [], lambda path, side: read(path),
         settings, passthrough=folder, present=[f["path"] for f in files],
         # Where the pages can't be read here, none is, and that's said.
         document=(lambda path, side: None) if why else None)
-    _, latex, _ = _built_parts(settings, [f["path"] for f in files])
-    rc = sorted({path for path in [f["path"] for f in files] + list(unlisted)
-                 if path.split("/")[0] == "src" and len(path.split("/")) >= 3
-                 and path.split("/")[1] in latex and path.rsplit("/", 1)[-1] in LATEXMKRC})
-    return found, (len(pages), why) if why else (0, None), rc
+    return found, (len(pages), why) if why else (0, None)
 
 
 def finding_lines(findings, most=20):

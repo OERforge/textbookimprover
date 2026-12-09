@@ -653,7 +653,9 @@ def case_replication_trust(work):
     warnings where a build wouldn't be replicated as recorded: the record
     naming the level its build ran at and the preset; a build at yes of a
     book onlysafe takes made again at onlysafe, a replication's default,
-    saying so, each output the same; one of a LaTeX book, which onlysafe
+    saying it changes nothing that build made, each output the same, and
+    so too of an HTML book holding what onlysafe refuses, which packing
+    warns of only for a PDF target; one of a LaTeX book, which onlysafe
     refuses, refused at the default and made again with --trust-latex yes,
     named as looser; --paranoid stopping a record with a PDF target, and
     one of a LaTeX book, before anything is built, in words of its own;
@@ -662,8 +664,9 @@ def case_replication_trust(work):
     (--trust-latexmkrc with a LaTeX book's latexmkrc,
     --allow-remote-pictures with a picture by URL, --sandbox-read), and of
     nothing for a build that replicates at the default; without Pandoc,
-    the pages said to be unread and the archive packed; and --trust-latex
-    without --replicate refused."""
+    a PDF's pages said to be unread and the archive packed, and an HTML
+    book's not read at all; and --trust-latex without --replicate
+    refused."""
     import sandbox
     if sandbox.available()[0] is None:
         return [("a replication's level and packing's warnings",
@@ -689,6 +692,22 @@ def case_replication_trust(work):
     plain_packed = run("pack-project.py", "-d", plain, env=epoch_env())
     plain_again = replicated(archive_of(plain), "-o", "plain-again")
     plain_again_record = record(os.path.join(work, "plain-again"))
+    # An HTML book holding what onlysafe refuses, which only TeX would
+    # read: a page's raw LaTeX and formula, and a package's name at its
+    # part's top. Made again at the default the same; warned of only once
+    # its record names a PDF target.
+    html = book(os.path.join(work, "html"))
+    write(os.path.join(html, "src", "book", "02-markets.md"),
+          "# Markets\n\nSupply.\n\n```{=latex}\n\\vspace{3in}\n```\n\n"
+          "A formula: $\\mathbin{\\vcenter{x}}$.\n")
+    write(os.path.join(html, "src", "book", "upquote.sty"), "\\ProvidesPackage{upquote}\n")
+    run("convert.py", "-d", html, env=epoch_env())
+    html_packed = run("pack-project.py", "-d", html, env=epoch_env())
+    html_again = replicated(archive_of(html), "-o", "html-again")
+    _edit_record(html, lambda m: m["parts"]["book"]["targets"].update(
+        {"print": {"format": "pdf", "built": "yes"}}))
+    html_pdf = run("pack-project.py", "-d", html, "-o", os.path.join(work, "html-pdf.tiproj"),
+                   env=epoch_env())
     # A LaTeX book, built with latexmk settings of its own: refused at the
     # default, made again with --trust-latex yes, and stopped by --paranoid.
     texbook = book(os.path.join(work, "texbook"))
@@ -729,8 +748,10 @@ def case_replication_trust(work):
         if shutil.which(program):
             os.symlink(shutil.which(program), os.path.join(tools, program))
     unread_archive = os.path.join(work, "unread.tiproj")
-    unread = run("pack-project.py", "-d", plain, "-o", unread_archive,
+    unread = run("pack-project.py", "-d", html, "-o", unread_archive,
                  env=dict(epoch_env(), PATH=tools))
+    html_unread = run("pack-project.py", "-d", plain, "-o", os.path.join(work, "plain.tiproj"),
+                      env=dict(epoch_env(), PATH=tools))
     alone = run("unpack-project.py", "--trust-latex", "yes", archive_of(plain), cwd=work)
     tex_said = tex_packed.stdout + tex_packed.stderr
     return [
@@ -745,12 +766,26 @@ def case_replication_trust(work):
          lambda: plain_packed.returncode == 0 and "WARNING" not in plain_packed.stdout
          and plain_again.returncode == 0 and "Replicated: each of the" in plain_again.stdout
          and "NOTE: The recorded build ran at --trust-latex yes, and this one runs at "
-         "--trust-latex onlysafe, which is stricter" in plain_again.stdout
-         and "--trust-latex yes builds it as it was built." in plain_again.stdout
+         "--trust-latex onlysafe, which is stricter; the level holds only a PDF, a latex "
+         "target, and a LaTeX book, and the recorded build made none, so it changes nothing "
+         "this one builds." in plain_again.stdout
          and "--trust-latex onlysafe" in plain_again.stdout.split("Replicating")[1]
          .splitlines()[0]
          and (plain_again_record.get("run") or {}).get("trust level") == "onlysafe"
          or fail(plain_packed.stdout + plain_again.stdout[-1500:] + plain_again.stderr[-800:])),
+        ("an HTML book holding what onlysafe refuses is packed without a warning and made "
+         "again at onlysafe, each output the same; with a PDF target in its record, each "
+         "thing is named, by its part",
+         lambda: html_packed.returncode == 0 and "WARNING" not in html_packed.stdout
+         and html_again.returncode == 0 and "Replicated: each of the" in html_again.stdout
+         and "the recorded build made none" in html_again.stdout
+         and html_pdf.returncode == 0
+         and "the build made one of them in book; it refuses 3 thing(s)" in html_pdf.stdout
+         and all(f"  src/book/{name}" in html_pdf.stdout
+                 for name in ("02-markets.md: raw LaTeX, ", "02-markets.md: a formula, ",
+                              "upquote.sty: "))
+         or fail(html_packed.stdout + html_again.stdout[-1200:] + html_again.stderr[-600:]
+                 + html_pdf.stdout + html_pdf.stderr)),
         ("packing a LaTeX book built at yes warns that onlysafe refuses it, naming its files "
          "and --trust-latex yes, and that its latexmk settings ran, and packs it",
          lambda: tex_built.returncode == 0 and tex_packed.returncode == 0
@@ -802,13 +837,15 @@ def case_replication_trust(work):
          and "--sandbox-read (folders of the machine it built on" in shown_packed.stdout
          and "/srv/fonts" not in shown_packed.stdout + shown_packed.stderr
          or fail(shown_packed.stdout + shown_packed.stderr)),
-        ("without Pandoc, the pages are said to be unread for the warning, and the archive "
-         "packed",
+        ("without Pandoc, a PDF's pages are said to be unread for the warning, and the "
+         "archive packed; an HTML book's aren't read at all",
          lambda: unread.returncode == 0 and os.path.isfile(unread_archive)
-         and "NOTE: The project's 2 page(s) weren't read for what a replication at "
-         "--trust-latex onlysafe would refuse of it" in unread.stdout
+         and "NOTE: The 2 page(s) of book weren't read for what a replication at "
+         "--trust-latex onlysafe would refuse there" in unread.stdout
          and "Pandoc isn't on the path." in unread.stdout
-         or fail(unread.stdout + unread.stderr)),
+         and html_unread.returncode == 0 and "weren't read" not in html_unread.stdout
+         and "WARNING" not in html_unread.stdout
+         or fail(unread.stdout + unread.stderr + html_unread.stdout)),
         ("--trust-latex without --replicate is refused",
          lambda: alone.returncode == 2 and "--trust-latex is for the build --replicate makes"
          in alone.stderr or fail(alone.stderr)),
@@ -2648,8 +2685,8 @@ def case_convert_archive(work):
 
 def case_python_alone(work):
     """Packing, checking, and extracting need Python and PyYAML alone, a
-    build's record packed too, whose warning reads the pages with Pandoc,
-    a program, not a module."""
+    build's record packed too, whose warning reads a PDF's pages with
+    Pandoc, a program, not a module."""
     if not hasattr(sys, "stdlib_module_names"):
         return [("the archive scripts import nothing but Python's and PyYAML",
                  lambda: skip("Python before 3.10 doesn't list its own modules; the archive "
@@ -2663,6 +2700,9 @@ def case_python_alone(work):
     packed = guarded("pack-project.py", "-d", folder)
     built = book(os.path.join(work, "built"))
     run("convert.py", "-d", built, env=epoch_env())
+    # A PDF target in the record, so the warning reads the pages.
+    _edit_record(built, lambda m: m["parts"]["book"]["targets"].update(
+        {"print": {"format": "pdf", "built": "yes"}}))
     packed_record = guarded("pack-project.py", "-d", built)
     import sandbox
     readable = sandbox.available()[0] is not None and shutil.which("pandoc")
