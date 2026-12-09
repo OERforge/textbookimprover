@@ -2057,9 +2057,11 @@ def whole_paths(document, base, copies=None, upright=None):
 
 def trusted(base, resolved, pages_dir, stems, trust, as_latex=False):
     """Below --trust-latex yes (trust), what the book supplies held to the
-    level: the pages' formulas and raw LaTeX (lib/latextrust.py), and a
-    pdf.metadata file and a pdf.template refused, since each is LaTeX of
-    the book's own; the build stops where any is refused. Returns the
+    level: the pages' formulas and raw LaTeX (lib/latextrust.py), the
+    footer setting's as it's written at the foot of every page
+    (pagefooter.latex_document), and a pdf.metadata file and a
+    pdf.template refused, since each is LaTeX of the book's own; the
+    build stops where any is refused. Returns the
     LaTeX that loads the packages the layout list's entries the pages use
     need, by their paths in TeX's tree, or "": for a latex target
     (as_latex), whose LaTeX is built elsewhere, and at yes, by their
@@ -2084,6 +2086,14 @@ def trusted(base, resolved, pages_dir, stems, trust, as_latex=False):
         if value:
             lines.append(f"  {setting} is {value}: --trust-latex {trust} takes no file of LaTeX "
                          "or Pandoc's variables of the book's own")
+    # The footer's formulas reach LaTeX as they come back from its round
+    # trip through MathML (with Pandoc 3.14, as the setting wrote them,
+    # \text{^^5c...} among them, which TeX reads as a backslash): held to
+    # the level as a page's are, as they'll be written.
+    footer = pagefooter.latex_document(resolved["footer"], base)
+    if footer is not None:
+        lines += latextrust.refusal_lines(latextrust.refused(footer, trust),
+                                          "the footer setting")
     used = set()
     for stem in stems:
         found = latextrust.refused(load_page(pages_dir, stem), trust, used=used)

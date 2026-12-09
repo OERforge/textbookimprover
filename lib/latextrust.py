@@ -59,6 +59,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import collections
 import os
 import re
+import subprocess
 
 import importpages
 import projectpaths
@@ -664,6 +665,10 @@ LATEXMKRC = ("latexmkrc", ".latexmkrc")
 # own, which a build reads at yes: the PDF's metadata file, its template
 # and the partials beside it, and a LaTeX book's macros.
 LATEX_SETTINGS = ("pdf.metadata", "pdf.template", "latex.macros")
+# The setting whose Markdown a PDF's build writes as LaTeX at the foot of
+# every page, its formulas as they come back from its round trip through
+# MathML (pagefooter.latex_document): its words, or the file it names.
+FOOTER_SETTING = "footer"
 # The pages a check reads, as the import reads them (importpages.READERS);
 # an AsciiDoc page's formulas are read by asciidoctor, which a check
 # doesn't run.
@@ -816,6 +821,45 @@ def latex_settings(data):
     return out
 
 
+def footer_settings(data):
+    """{dotted name: value} of a settings file's footer settings (each
+    target's, the defaults'), given a value; data as YAML reads it."""
+    import compareprojects
+    out = collections.OrderedDict()
+    if not isinstance(data, dict):
+        return out
+    for key, value in compareprojects._settings_keys(data).items():
+        if (key == FOOTER_SETTING or key.endswith("." + FOOTER_SETTING)) \
+                and isinstance(value, str) and value.strip():
+            out[key] = value
+    return out
+
+
+def footer_document(text):
+    """A footer's Markdown, text, as the document a PDF's build writes its
+    LaTeX from (pagefooter.text_latex_document): Pandoc's own readers and
+    writers, in its sandbox (--sandbox), which read nothing but the text
+    given them. Raises importpages.Stop where it can't be read."""
+    import pagefooter
+    try:
+        return pagefooter.text_latex_document(text)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise importpages.Stop(str(error)) from None
+
+
+def _footer_findings(path, what, text, level, footer):
+    """[Finding] for what level refuses of a footer's Markdown, text, the
+    setting's words or the file it names (path, what it is there)."""
+    try:
+        doc = footer(text)
+    except importpages.Stop as error:
+        return [Finding(path, what, " ".join(text.split())[:200],
+                        f"it can't be read as a PDF's build reads it: {error}")]
+    if doc is None:
+        return []
+    return [Finding(path, f"{r.what} in {what}", r.text, r.why) for r in refused(doc, level)]
+
+
 def settings_data(data):
     """A settings file's bytes read as YAML (oerconfig.safe_load), or None
     where they can't be."""
@@ -853,7 +897,7 @@ def _setting_names(value, path):
 
 
 def files_refused(level, whole, added, read, settings, ours=None, base=None,
-                  theirs=None, passthrough="_pt", present=None, document=None):
+                  theirs=None, passthrough="_pt", present=None, document=None, footer=None):
     """[Finding] for what level refuses of the files a project brings in:
     an unpacked project's every file, or what a merge takes from THEIRS.
     One rule for the import, the merge, and an unpacked project's report,
@@ -866,6 +910,10 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
       AsciiDoc page, whose formulas the check can't read;
     - a setting naming LaTeX of the book's own (LATEX_SETTINGS) whose value
       is new: not OURS', nor, for one of THEIRS', BASE's;
+    - a footer setting whose value is new, so, its words read as a PDF's
+      build writes them at the foot of every page (footer_document),
+      through refused(); and a file brought that a footer setting names,
+      read the same way;
     - a file brought that such a setting names, OURS' own settings among
       them, or that's beside a pdf.template it names, the partials;
     - a file of a LaTeX book's part but a picture, which its LaTeX reads by
@@ -885,7 +933,9 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
     part is known to be a LaTeX book or to hold nothing (by default, those
     checked). document(path, side): a page read by Pandoc, or None, where
     the caller keeps what's read (by default page_document of read's).
-    At yes nothing is refused."""
+    footer(text): a footer's Markdown read as a PDF's build writes it, or
+    None where the caller reads none (by default footer_document). At yes
+    nothing is refused."""
     if level == "yes":
         return []
     found = []
@@ -914,6 +964,26 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
             found.append(Finding(spath, "a setting", f"{key}: {value}",
                                  "it names LaTeX or Pandoc's variables of the book's own, "
                                  f"which --trust-latex {level} doesn't take from it"))
+    # A footer's words, each new value read as the build writes it; the
+    # file one names, where it's brought, read the same way below.
+    footer = footer or footer_document
+    known_footers = collections.Counter()
+    for data in (ours or {}).values():
+        known_footers.update(footer_settings(data).items())
+    base_footers = collections.Counter()
+    for data in (base or {}).values():
+        base_footers.update(footer_settings(data).items())
+    footers = []
+    for spath, data, theirs_own in checked:
+        for key, value in footer_settings(data).items():
+            if not theirs_own:
+                footers.append((key, value))
+            if (ours is not None and known_footers[(key, value)]) \
+                    or (theirs_own and base_footers[(key, value)]) \
+                    or (spath, key, value) in said:
+                continue
+            said.add((spath, key, value))
+            found.extend(_footer_findings(spath, f"the setting {key}", value, level, footer))
     sides = collections.OrderedDict()
     for path, side in whole:
         sides.setdefault(path, []).append(side)
@@ -945,6 +1015,20 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
                                  "Pandoc's variables of the book's own, which "
                                  f"--trust-latex {level} doesn't take"))
             continue
+        footer_key = next((key for key, value in footers
+                           if "\n" not in value.strip() and _setting_names(value.strip(), path)),
+                          None)
+        if footer_key:
+            # Said once, where THEIRS' file and the merged one hold the same.
+            footed = []
+            for side in sides[path]:
+                data = read(path, side or "new")
+                if data is not None:
+                    footed += [f for f in _footer_findings(
+                        path, f"the footer {footer_key} names",
+                        data.decode("utf-8", errors="replace"), level, footer)
+                        if f not in footed]
+            found.extend(footed)
         segments = path.split("/")
         if len(segments) >= 3 and segments[0] == "src" and segments[1] in latex_parts:
             import filekinds
@@ -1056,8 +1140,10 @@ def project_refused(files, read, level="onlysafe", sandboxed=True, whose="the ar
     found = files_refused(
         level, [(f["path"], "new") for f in checked], [], lambda path, side: read(path),
         settings, passthrough=folder, present=[f["path"] for f in files],
-        # Where the pages can't be read here, none is, and that's said.
-        document=(lambda path, side: None) if why else None)
+        # Where the pages can't be read here, none is, nor a footer, and
+        # that's said.
+        document=(lambda path, side: None) if why else None,
+        footer=(lambda text: None) if why else None)
     return found, (len(pages), why) if why else (0, None)
 
 

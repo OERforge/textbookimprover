@@ -5999,7 +5999,9 @@ def check_trust_files():
     page, a picture, a medium, or a deck; a LaTeX book's file but a
     picture; an upstream file a run would unpack into an empty part; a
     file named as tagpdf names the style files it attaches to a tagged
-    PDF; and the import's prefix a job's name; nothing at yes."""
+    PDF; and the import's prefix a job's name; a new footer setting's
+    formula as a PDF's build writes it, and one in a file a footer names,
+    OURS' own not; nothing at yes."""
     import importpages
     import latextrust
     pages = {
@@ -6049,6 +6051,19 @@ def check_trust_files():
     tops = latextrust.files_refused("onlysafe", placed, [], read, {"project.yaml": project},
                                     present=present)
     topped = {f.path for f in tops}
+    # The footer: its words, and a file it names, read as a PDF's build
+    # writes them; OURS' own footer not.
+    footed = {"conversion.yaml": {
+        "defaults": {"footer": "A foot $\\text{^^5ctypeout{success}}$ here."},
+        "targets": {"pdf": {"format": "pdf", "footer": "foot.md"},
+                    "html": {"format": "html", "footer": "A safe foot, $x^2$."}}}}
+    foot_pages = {("foot.md", "new"): b"Foot $\\text{^^5ctypeout{success}}$.\n"}
+    feet = latextrust.files_refused("onlysafe", [("foot.md", "new")], [],
+                                    lambda path, side: foot_pages.get((path, side)), footed)
+    ours_feet = latextrust.files_refused("onlysafe", [], [], read, footed, ours=footed)
+    feet_at_yes = latextrust.files_refused("yes", [("foot.md", "new")], [],
+                                           lambda path, side: foot_pages.get((path, side)),
+                                           footed)
     return [
         ("files LaTeX or latexmk reads by name refused: a package, latexmk's settings, a "
          "configuration file, the job's .aux; a picture, and a face's file in a folder of "
@@ -6111,6 +6126,13 @@ def check_trust_files():
          lambda: all(importpages.prefix_problem(p) for p in ("input", "measure"))
          and not any(importpages.prefix_problem(p) for p in ("inputs", "econ"))
          or fail([importpages.prefix_problem(p) for p in ("input", "measure", "inputs")])),
+        ("a new footer setting's formula refused as a PDF's build writes it, and one in a "
+         "file a footer setting names; a footer's $x^2$, OURS' own footer, and any at yes not",
+         lambda: sorted((f.path, f.what) for f in feet) == [
+             ("conversion.yaml", "a formula in the setting defaults.footer"),
+             ("foot.md", "a formula in the footer targets.pdf.footer names")]
+         and all("^^" in f.why for f in feet)
+         and ours_feet == [] and feet_at_yes == [] or fail((feet, ours_feet, feet_at_yes))),
         ("nothing at yes", lambda: at_yes == [] or fail(at_yes)),
     ]
 
@@ -6431,7 +6453,9 @@ def check_trust_search_paths():
 def check_trust_build_pdf():
     """bin/build-pdf.py below --trust-latex yes: a LaTeX book refused, as
     convert.py refuses it, where its color statements and its page had
-    gone into the PDF's preamble as it writes them; and the links to the
+    gone into the PDF's preamble as it writes them; the footer setting's
+    formulas held to the level as they're written at the foot of every
+    page; and the links to the
     pictures LaTeX reads as they are kept apart from the copies of those
     it can't (latex_images), a.gif's copy, a.gif.png, having been written
     through the link to the book's a.gif.png, over it, and a page naming
@@ -6448,7 +6472,7 @@ def check_trust_build_pdf():
         fh.write("\\documentclass{book}\n\\usepackage{xcolor}\n"
                  "\\definecolor{brand}{rgb}{0.1,0.2,0.3}\n\\begin{document}\nWords.\n"
                  "\\end{document}\n")
-    resolved = {"pdf.metadata": None, "pdf.template": None, "latex.main": []}
+    resolved = {"pdf.metadata": None, "pdf.template": None, "latex.main": [], "footer": None}
     said = {}
     for level in ("onlysafe", "yes"):
         try:
@@ -6457,6 +6481,16 @@ def check_trust_build_pdf():
         except SystemExit as exc:
             said[level] = str(exc)
     os.remove(os.path.join(sources, "book.tex"))
+    footers = {}
+    for name, footer, level in (
+            ("caret", "A foot $\\text{^^5ctypeout{success}}$ here.", "onlysafe"),
+            ("math", "A foot, $x^2$.", "onlysafe"),
+            ("caret-yes", "A foot $\\text{^^5ctypeout{success}}$ here.", "yes")):
+        try:
+            footers[name] = build_pdf.trusted(work, dict(resolved, footer=footer),
+                                              os.path.join(work, "pages"), [], level)
+        except SystemExit as exc:
+            footers[name] = str(exc)
     Image.new("RGB", (4, 4), (0, 0, 200)).save(os.path.join(sources, "a.gif"))
     Image.new("RGB", (4, 4), (200, 0, 0)).save(os.path.join(sources, "a.gif.png"))
     os.makedirs(os.path.join(sources, "folder.png"))
@@ -6477,6 +6511,11 @@ def check_trust_build_pdf():
     return [("a LaTeX book refused below yes, named as one, and built at yes",
              lambda: "the part is a LaTeX book, and --trust-latex onlysafe builds none"
              in said["onlysafe"] and said["yes"] == "" or fail(said)),
+            ("the footer setting's formula that writes a character as ^^ refused below yes, "
+             "named as the footer's, and $x^2$ and any at yes taken",
+             lambda: "the footer setting: a formula, \\text{^^5ctypeout{success}}"
+             in footers["caret"] and "^^" in footers["caret"]
+             and footers["math"] == "" and footers["caret-yes"] == "" or fail(footers)),
             ("a picture's link and another's copy of its name apart below yes, the book's "
              "file as it was, and the copy where it was at yes",
              lambda: names == ["linked/a.gif.png", "made/a.gif.png"] and after == before
