@@ -58,6 +58,7 @@ import html
 import io
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -6982,21 +6983,27 @@ def case_minus_signs(work):
         in run_bare.stdout + run_bare.stderr, run_bare.stderr[-600:]
 
 
-def with_fonts(path, faces, size, used=False):
+def with_fonts(path, faces, size, used=False, panose=None, others=()):
     """The deck at path with an embedded font list of an entry for each
     of faces, every one naming one font file of size bytes, an Embedded
     OpenType header whose license restricts it, then zeros; used, the
-    faces named in a run on the first slide too."""
+    faces named in a run on the first slide too. panose: {face: its
+    PANOSE}, written beside each entry; others: [(typeface, PANOSE)], named
+    in runs on the first slide beside them, embedded nowhere."""
+    panose = panose or {}
     head = bytearray(82)
     struct.pack_into("<I", head, 8, 0x00020001)
     struct.pack_into("<H", head, 32, 0x0002)
     struct.pack_into("<H", head, 34, 0x504C)
     data = bytes(head) + struct.pack("<H", 8) + "Face".encode("utf-16-le")
     data += b"\0" * max(0, size - len(data))
-    entries = "".join('<p:embeddedFont><p:font typeface="%s"/><p:regular r:id="rIdFont"/>'
-                      '</p:embeddedFont>' % face for face in faces)
+    entries = "".join('<p:embeddedFont><p:font typeface="%s"%s/><p:regular r:id="rIdFont"/>'
+                      '</p:embeddedFont>' % (face, ' panose="%s"' % panose[face]
+                                             if face in panose else "") for face in faces)
     runs = "".join('<a:r><a:rPr><a:latin typeface="%s"/></a:rPr><a:t>x</a:t></a:r>' % face
-                   for face in faces)
+                   for face in (faces if used else ()))
+    runs += "".join('<a:r><a:rPr><a:latin typeface="%s" panose="%s"/></a:rPr><a:t>x</a:t></a:r>'
+                    % pair for pair in others)
     with zipfile.ZipFile(path) as z:
         members = [(i.filename, z.read(i.filename)) for i in z.infolist()]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -7009,7 +7016,7 @@ def with_fonts(path, faces, size, used=False):
             elif name == "ppt/_rels/presentation.xml.rels":
                 text = text.replace("</Relationships>", '<Relationship Id="rIdFont" Type="%sfont" '
                                     'Target="fonts/font1.fntdata"/></Relationships>' % REL)
-            elif name == "ppt/slides/slide1.xml" and used:
+            elif name == "ppt/slides/slide1.xml" and runs:
                 text = text.replace("</p:spTree>", "<p:sp>%s<p:spPr>%s</p:spPr><p:txBody>"
                                     "<a:bodyPr/><a:lstStyle/><a:p>%s</a:p></p:txBody></p:sp>"
                                     "</p:spTree>" % (nv("sp", 9, "Faces"),
@@ -7202,6 +7209,79 @@ def case_deck_loops(work):
         and "embeddedFont" not in pres and [r[2] for r in replaced] == [1] * 4000 \
         and took < 20, ({k: counts[k] for k in ("fonts_replaced", "fonts_unembedded")},
                         round(took, 2))
+
+    # The nearest font by PANOSE, against the old search written plainly:
+    # every typeface compared with every candidate, the least distance,
+    # then the first name.
+    class Embedded:
+        def __init__(self, restricted, panose):
+            self.restricted, self.panose = restricted, panose
+
+    class Named:
+        def __init__(self, used, embedded, numbers):
+            self.used, self.embedded, self.numbers = used, embedded, numbers
+
+        def panose(self, typeface):
+            return self.numbers.get(typeface)
+
+    def plainly(fonts, typefaces, avoid):
+        out = {}
+        for typeface in typefaces:
+            found = [(pptxfonts.distance(fonts.panose(typeface), fonts.panose(other)), other)
+                     for other in sorted(set(fonts.used) | set(fonts.embedded))
+                     if other != typeface and other not in avoid
+                     and not (other in fonts.embedded and fonts.embedded[other].restricted)]
+            found = [f for f in found if f[0] is not None]
+            out[typeface] = min(found)[1] if found else None
+        return out
+    rng, differ, trials = random.Random(84), [], 0
+    for trial in range(300):
+        names = ["F%d" % n for n in range(rng.randint(1, 30))]
+        # Few digits that vary, so numbers are shared and distances tie.
+        varied = rng.sample(range(1, 10), rng.choice((1, 2, 3)))
+        numbers = {n: "".join("%02X" % (rng.choice((2, 2, 3, 0, 1)) if k == 0 else
+                                        rng.choice((0, 1, 2)) if k in varied else 0)
+                              for k in range(10)) for n in names if rng.random() < 0.9}
+        embedded = {n: Embedded(rng.random() < 0.5, numbers.get(n))
+                    for n in names if rng.random() < 0.6}
+        used = {n: 1 for n in names if n not in embedded or rng.random() < 0.5}
+        fonts = Named(used, embedded, numbers)
+        typefaces = [n for n in names if rng.random() < 0.6]
+        avoid = {n for n in names if rng.random() < 0.2}
+        trials += 1
+        found = dict(pptxfonts.nearest_all(fonts, typefaces, avoid))
+        if found != plainly(fonts, typefaces, avoid):
+            differ.append(trial)
+    yield "the nearest font by PANOSE as the plain search finds it, on 300 random sets of " \
+        "fonts, numbers shared and typefaces among the candidates", \
+        trials == 300 and not differ, differ[:5]
+    faces = ["Face%d" % n for n in range(4000)]
+    numbered = with_fonts(
+        deck(os.path.join(work, "numbered.pptx"), [{"shapes": [title(2, "N")]}]), faces, 1000,
+        panose={face: "020B06%014X" % n for n, face in enumerate(faces)},
+        others=[("Used%d" % n, "020B05%014X" % n) for n in range(4000)])
+    d = pptxparse.read(numbered)
+    said = []
+    started = time.process_time()
+    deckrun.font_report([("numbered", numbered, d)], d.fonts.restricted(), [], said.append)
+    reported = time.process_time() - started
+    near = pptxfonts.nearest_all(d.fonts, faces, d.fonts.restricted())
+    first = [f for f in faces if f not in near.unsearched]
+    yield "4,000 restricted fonts and 4,000 others, each of its own PANOSE, the nearest looked " \
+        "for within NEAREST_WORK's comparisons, the rest named as not looked for (a slides " \
+        "run had taken 23 seconds, each compared with each)", \
+        reported < 12 and near.unsearched and first and len(first) + len(near.unsearched) == 4000 \
+        and {f: near[f] for f in first[:20]} == plainly(d.fonts, first[:20], d.fonts.restricted()) \
+        and "(Used0)" in said[0] and "not looked for in 1 deck(s) naming more fonts than the " \
+        "search for the nearest compares" in said[-1], \
+        (round(reported, 2), len(first), len(near.unsearched), said[-1][-260:])
+    problems = []
+    rem.remediate(numbered, os.path.join(work, "out", "numbered.pptx"), deck="numbered",
+                  fonts={face: None for face in faces}, problems=problems)
+    yield "a font whose nearest wasn't looked for isn't replaced, and the run says why", \
+        any("Face3999 isn't replaced: the deck names more fonts than the search for the "
+            "nearest by PANOSE compares" in why for _deck, why in problems) \
+        and not any("Face0 isn't replaced" in why for _deck, why in problems), problems[-1:]
 
     held, placed = 1600, os.path.join(work, "placed.pptx")
     deck(placed, [{"shapes": [content(10 + n, ["Item"], (0, n * 600, 400000, 300000)).replace(

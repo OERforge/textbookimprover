@@ -1793,7 +1793,12 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
             continue
         new = new or near.get(old)
         if not new:
-            if problems is not None:
+            if problems is not None and old in getattr(near, "unsearched", ()):
+                problems.append((deck, "%s isn't replaced: the deck names more fonts than the "
+                                       "search for the nearest by PANOSE compares (%s "
+                                       "comparisons); fonts.replacements can name one"
+                                       % (old, "{:,}".format(pptxfonts.NEAREST_WORK))))
+            elif problems is not None:
                 problems.append((deck, "%s isn't replaced: no font the deck uses is near it by "
                                        "PANOSE; fonts.replacements can name one" % old))
             continue

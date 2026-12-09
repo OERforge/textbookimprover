@@ -1077,7 +1077,15 @@ def font_report(parsed, restricted, targets, say):
             said.append("%d use it without embedding it, so it's shown in another font there"
                         % loose)
         nearest = sorted({nearest_of[id(d)].get(typeface) or "" for d in users})
-        near = ", ".join(n for n in nearest if n) or "none of them have one near it"
+        unsearched = sum(1 for d in users if typeface in nearest_of[id(d)].unsearched)
+        near = ", ".join(n for n in nearest if n) or (
+            "none of them have one near it" if not unsearched else "")
+        if unsearched:
+            # A deck naming more fonts than the search compares
+            # (pptxfonts.NEAREST_WORK) isn't searched for every one.
+            near += ("; " if near else "") + (
+                "not looked for in %d deck(s) naming more fonts than the search for the nearest "
+                "compares" % unsearched)
         if replacing:
             then = ("%s copies use another font in its place (fonts.restricted: replace): the "
                     "one fonts.replacements names, else the nearest each deck uses (%s)." % (

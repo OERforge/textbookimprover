@@ -287,29 +287,83 @@ def nearest(fonts, typeface, avoid=()):
     return nearest_all(fonts, [typeface], avoid)[typeface]
 
 
-def nearest_all(fonts, typefaces, avoid=()):
-    """{typeface: nearest(fonts, typeface, avoid)} for each of typefaces,
-    the fonts the deck names, and their PANOSE numbers, read once for all
-    of them, not read and sorted again for each (a deck of 4,000 restricted
-    fonts took a slides run 10 seconds, with deckrun's report on them).
-    Each of typefaces is still compared with each font the deck names."""
-    candidates = []
+# How many PANOSE numbers nearest_all compares in all for one deck: a deck
+# naming thousands of restricted fonts and thousands of others can't cost
+# their product (4,000 of each took a slides run 23 seconds, 16,000 of
+# each would take some six minutes). Each number is compared once for all
+# the fonts sharing it; a deck that names fewer than a thousand fonts of a
+# kind never comes near it.
+NEAREST_WORK = 1000000
+
+
+class Nearest(dict):
+    """nearest_all's {typeface: nearest typeface, or None}, and unsearched,
+    the typefaces it didn't look for a nearest to, NEAREST_WORK's
+    comparisons spent (each None here)."""
+
+    def __init__(self):
+        super().__init__()
+        self.unsearched = []
+
+
+def nearest_all(fonts, typefaces, avoid=(), work=None):
+    """A Nearest, {typeface: nearest(fonts, typeface, avoid)} for each of
+    typefaces, the fonts the deck names and their PANOSE numbers read once
+    for all of them. Each typeface is compared only with fonts of its
+    own kind, each PANOSE number once for all the fonts written with it,
+    and two typefaces of one number share an answer; past work comparisons
+    in all (NEAREST_WORK), the rest are left unsearched, named in the
+    result's unsearched, so a stranger's deck naming thousands of fonts
+    costs no more than that."""
+    work = NEAREST_WORK if work is None else work
+    # {kind: [(digits, [names in order])]}, a number's fonts by their names.
+    kinds = {}
+    by_digits = {}
+    names = set()
     for other in sorted(set(fonts.used) | set(fonts.embedded)):
         if other in avoid or (other in fonts.embedded and fonts.embedded[other].restricted):
             continue
         digits = _digits(fonts.panose(other))
-        if digits is not None:
-            candidates.append((other, digits))
-    out = {}
+        if digits is None or digits[0] < 2:
+            continue
+        key = tuple(digits)
+        if key not in by_digits:
+            by_digits[key] = []
+            kinds.setdefault(digits[0], []).append((key, by_digits[key]))
+        by_digits[key].append(other)
+        names.add(other)
+    out = Nearest()
+    answered = {}
+    spent = 0
     for typeface in typefaces:
         own = _digits(fonts.panose(typeface))
-        found = []
-        if own is not None:
-            for other, digits in candidates:
-                apart = _apart(own, digits) if other != typeface else None
-                if apart is not None:
-                    found.append((apart, other))
-        out[typeface] = min(found)[1] if found else None
+        if own is None or own[0] < 2 or own[0] not in kinds:
+            out[typeface] = None
+            continue
+        key = tuple(own)
+        # A typeface the deck also names as a candidate can't be its own
+        # nearest; any other of its number shares the answer.
+        if typeface not in names and key in answered:
+            out[typeface] = answered[key]
+            continue
+        group = kinds[own[0]]
+        if spent + len(group) > work:
+            out[typeface] = None
+            out.unsearched.append(typeface)
+            continue
+        spent += len(group)
+        best = None
+        for digits, those in group:
+            other = those[0] if those[0] != typeface \
+                else those[1] if len(those) > 1 else None
+            if other is None:
+                continue
+            found = (_apart(own, digits), other)
+            if best is None or found < best:
+                best = found
+        out[typeface] = best[1] if best else None
+        if typeface not in names:
+            answered[key] = out[typeface]
     return out
 
 
