@@ -9,6 +9,7 @@ Versions are two-part and pre-1.0: breaking changes may land in any of them unti
 ### Fixed
 
 - **A stranger's `conversion.yaml` of a few dozen lines of spaces under `latex:` held a run for hours or days** (`lib/latexsource.py`, `bin/convert.py`). Whether a folder is a LaTeX book, which a run asks where the folder holds no book sources (a book that arrives as an archive, or a folder of decks), was asked of its `conversion.yaml` by a pattern that read a line of spaces in a `latex:` block either as blank or as indented, so a block with no `main:` cost two readings a line, doubled for each: measured through `convert.py` on a book that arrives as a zip, 22, 24, and 26 such lines added 0.7, 2.7, and 10.7 seconds to a run, and 40, a file of under 200 bytes, would add some two days, by extrapolation. `latexsource.names_main` reads it line by line once, as the pattern answered: 100,000 such lines take hundredths of a second.
+- **The decks and PDF suites failed three checks under fancyvrb 4.9** (`tests/pdftext.py`, `tests/run-decks-tests.py`, `tests/run-pdf-tests.py`), which tags inline highlighted code as a Code of its own inside its paragraph: a paragraph's text is now read with its children's, and a footnote's code blocks counted by their own tag. The PDFs are as they were but for that Code, measured. [Testing](docs/testing.md).
 
 ## [0.11] - 2026-11-30
 
