@@ -3218,20 +3218,32 @@ def case_merge_trust(work):
     merged_page = read(page(os.path.join(work, "open-yes"))) \
         if os.path.isfile(page(os.path.join(work, "open-yes"))) else ""
     wrong = run("compare-projects.py", ours, theirs, "--trust-latex", "yes")
-    # unpack-project.py's report of what onlysafe would refuse.
+    # unpack-project.py's report of what a PDF's build at onlysafe would refuse.
     told = run("unpack-project.py", theirs, "-o", os.path.join(work, "told"))
     checked = run("unpack-project.py", "--check", theirs)
+    # And of a book of HTML alone, whose build runs no TeX: what a PDF's
+    # build of it would refuse.
+    html_alone = run("unpack-project.py", "--check", theirs3)
     return [
-        ("unpack-project.py says what onlysafe would refuse of THEIRS, extracting or checking "
-         "it, and extracts it; of 1.2, nothing",
+        ("unpack-project.py says what a PDF's build at onlysafe would refuse of THEIRS, "
+         "extracting or checking it, and extracts it; of 1.2, nothing",
          lambda: told.returncode == 0 and checked.returncode == 0
-         and all("At --trust-latex onlysafe, a build would refuse 5 thing(s)" in r.stdout
+         and all("At --trust-latex onlysafe, a PDF's build would refuse 5 thing(s) of it, "
+                 "whether or not its targets build one; a build of the folder runs its LaTeX "
+                 "(yes) where it builds a PDF or a latex target, or holds a LaTeX book" in r.stdout
                  and "src/book/upquote.sty: a file" in r.stdout
                  and "src/book/03-trade.md: a formula" in r.stdout
                  and "targets.pdf.pdf.metadata: meta.yaml" in r.stdout for r in (told, checked))
          and os.path.isfile(page(os.path.join(work, "told"), "upquote.sty"))
-         and "a build would refuse none of its LaTeX" in packed[1].stdout + packed[2].stdout
+         and "a PDF's build would refuse none of its LaTeX" in packed[1].stdout + packed[2].stdout
          or fail(told.stdout + told.stderr + checked.stdout + packed[2].stdout)),
+        ("and of a book of HTML alone, what a PDF's build of it would refuse, whether or not "
+         "its targets build one",
+         lambda: html_alone.returncode == 0
+         and "At --trust-latex onlysafe, a PDF's build would refuse 1 thing(s) of it, whether "
+         "or not its targets build one" in html_alone.stdout
+         and "src/book/02-markets.md: raw LaTeX" in html_alone.stdout
+         or fail(html_alone.stdout + html_alone.stderr)),
         ("the sides packed and extracted", lambda: all(p.returncode == 0 for p in packed)
          or fail("\n".join(p.stderr for p in packed if p.returncode))),
         ("at onlysafe, the default, what THEIRS brings refused, each named: its page's "
@@ -3402,11 +3414,11 @@ def case_merge_presets(work):
         ("unpack-project.py's report says the pages weren't read, and why; with --no-sandbox "
          "it reads them",
          lambda: unread.returncode == 0
-         and "a build would refuse none of its LaTeX that was read." in unread.stdout
+         and "a PDF's build would refuse none of its LaTeX that was read." in unread.stdout
          and "Its 4 page(s) weren't read, so this says nothing of their LaTeX: Pandoc isn't "
          "on the path." in unread.stdout and "can't be read" not in unread.stdout
          and opened.returncode == 0
-         and "a build would refuse none of its LaTeX." in opened.stdout
+         and "a PDF's build would refuse none of its LaTeX." in opened.stdout
          or fail(unread.stdout + unread.stderr + opened.stdout + opened.stderr)),
         ("--active-content without --merge, and --no-sandbox with --replicate and no --fetch, "
          "refused",

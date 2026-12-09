@@ -22,13 +22,15 @@ are all extracting needs; the report reads the pages with Pandoc too.
 Exits 0 when the archive is valid (and, without --check, extracted), 1
 when it isn't, and 2 when it can't be read as a bag or a crate at all.
 
-A project archive's report says what a build at --trust-latex onlysafe
-would refuse of it (lib/latextrust.py, the check the import and a merge
-make): a page's formulas and raw LaTeX the layout list doesn't take, a
-file LaTeX reads by its name, and a setting naming the book's own LaTeX.
-A build of the folder is at yes, which runs the book's LaTeX, so the
-report is there to read before adding files of your own; nothing is
-refused for it. It reads each page with Pandoc in a sandbox, as the
+A project archive's report says what a PDF's build at --trust-latex
+onlysafe would refuse of it, whether or not its targets build one
+(lib/latextrust.py, the check the import and a merge make): a page's
+formulas and raw LaTeX the layout list doesn't take, a file LaTeX reads
+by its name, and a setting naming the book's own LaTeX. A build of the
+folder is at yes, which runs the book's LaTeX where it builds a PDF or a
+latex target, or holds a LaTeX book, so the report is there to read
+before building one or adding files of your own; nothing is refused
+for it. It reads each page with Pandoc in a sandbox, as the
 import does (bubblewrap, or Landlock; --no-sandbox without one), and
 where that or Pandoc can't be had, says its pages weren't read, and why.
 
@@ -154,8 +156,10 @@ def report(checked, label):
 
 
 def trust_report(top, manifest, level="onlysafe", sandboxed=True):
-    """Say what level would refuse of the project at top, as its manifest
-    lists its files (latextrust.project_refused), each page read by
+    """Say what a PDF's build at level would refuse of the project at top,
+    whatever its targets, as its manifest lists its files
+    (latextrust.project_refused), so a book of HTML alone, whose build
+    runs no TeX, is told what a PDF of it would refuse; each page read by
     Pandoc in the import's sandbox, or without one where not sandboxed
     (--no-sandbox); where that can't be had, the pages are said to be
     unread, and why. True where it refuses nothing it read."""
@@ -174,14 +178,15 @@ def trust_report(top, manifest, level="onlysafe", sandboxed=True):
     unread = (f"Its {count} page(s) weren't read, so this says nothing of their LaTeX: "
               f"{why}.") if why else None
     if not found:
-        print(f"At --trust-latex {level}, a build would refuse none of its LaTeX"
+        print(f"At --trust-latex {level}, a PDF's build would refuse none of its LaTeX"
               + (" that was read." if unread else "."))
         if unread:
             print(unread)
         return not unread
-    print(f"At --trust-latex {level}, a build would refuse {len(found)} thing(s) of it; "
-          "a build of the folder runs its LaTeX (yes), so read these before you build it "
-          "or add files of your own:")
+    print(f"At --trust-latex {level}, a PDF's build would refuse {len(found)} thing(s) of it, "
+          "whether or not its targets build one; a build of the folder runs its LaTeX (yes) "
+          "where it builds a PDF or a latex target, or holds a LaTeX book, so read these "
+          "before you build it or add files of your own:")
     for line in latextrust.finding_lines(found):
         print(line)
     if unread:
