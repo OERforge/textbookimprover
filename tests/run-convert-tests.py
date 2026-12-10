@@ -10156,11 +10156,13 @@ def case_own_line_spans(work):
                 for para in re.findall(r"<w:p[ >].*?</w:p>", markup, re.S)]
     words = word_text(word)
     return [
+        # The label keeps its own color, which went with its weight.
         ("in a heading, a colon and a space set the label and the heading's words apart, "
-         "a space alone after punctuation",
-         lambda: re.search(r'<h2[^>]*id="part-1"[^>]*><strong>Part I</strong>: Lesson '
-                           r'Overview</h2>', flat) is not None
-         and "## **Part I**: Lesson Overview" in md
+         "a space alone after punctuation, the bold label its own color still",
+         lambda: re.search(r'<h2[^>]*id="part-1"[^>]*><span style="color:#0064E0;[^"]*">'
+                           r'<strong>Part I</strong></span>: Lesson Overview</h2>',
+                           flat) is not None
+         and '## [**Part I**]{style="color:#0064E0"}: Lesson Overview' in md
          and re.search(r"<h2[^>]*>Step 1: Begin</h2>", flat) is not None),
         ("in a paragraph, a line break on each side, where there's something on that side, "
          "and a space beside it taken in",
@@ -10181,14 +10183,137 @@ def case_own_line_spans(work):
          and "Part I: Lesson Overview" in words),
         ("the page read again has the same breaks, none added",
          lambda: all(line in back for line in (
-             "## **Part I**: Lesson Overview {", "**Key Idea**\\\nThis lesson opens",
+             "**Key Idea**\\\nThis lesson opens",
              "Before\\\n[set apart]{", "}\\\nafter, and ", "\nAlone\n"))
+         and re.search(r'## \[\*\*Part I\*\*\]\{style="color:#0064E0;[^"]*"\}: Lesson '
+                       r'Overview \{', back) is not None
          and back.count("\\\n") == md.count("\\\n")),
         ("a navy background whose paragraph's own light color the reader dropped gets the "
          "dark mode's text in both modes, and a light one keeps own-background",
          lambda: re.search(r'<div class="own-dark-background" style="padding:2rem;'
                            r'background:#122B54; color: #fdfdfd">', flat) is not None
          and '<div class="own-background" style="background:#F1FCFF;">' in flat),
+    ]
+
+
+COURSE_PAGE_HTML = """<!DOCTYPE html><html lang="en"><head><title>Course Page</title></head><body><main>
+<h1>Course Page</h1>
+<p>Time: <span aria-hidden="true">~4 hrs</span><span class="sr-only"
+ style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">About 4 hours</span>
+ a lesson.</p>
+<div aria-hidden="true">1</div>
+<h2 id="lesson-1"><span class="sr-only">Lesson 1: </span>Introduction</h2>
+<p><span aria-hidden="true">&#9733;</span> A star with no partner stays.</p>
+<p><span class="visually-hidden">Opens a new tab:</span> words for a screen reader with no partner stay.</p>
+<p><span style="font-weight:700;color:#0064E0;font-size:1.25em">Key Term</span> Data literacy.</p>
+<figure id="course-map"><ul><li>4 modules</li><li>12 lessons</li></ul>
+<ol><li>Module one</li><li>Module two</li></ol>
+<table><tr><th>Week</th><th>Topic</th></tr><tr><td>1</td><td>Intro</td></tr></table>
+<figcaption>Course Map</figcaption></figure>
+<figure><p><img src="red.png" alt="A red square"></p><p><img src="blue.png" alt="A blue square"></p>
+<figcaption>Two squares</figcaption></figure>
+</main></body></html>
+"""
+
+
+def case_course_page(work):
+    """What a course's page showed in Word (target-blocks.lua, docxtarget,
+    html-source.lua): text hidden from a screen reader beside the same
+    said for a screen reader alone, "~4 hrs" beside "About 4 hours" and a
+    lesson's number before a heading that opens "Lesson 1:" for a screen
+    reader, is the screen reader's alone in Word, LaTeX, and AsciiDoc,
+    which can hide neither, either one alone kept; the page and Markdown
+    keep both as written. A figure of two lists and a table, which Pandoc's
+    writer set side by side in one row of a table, is them one after
+    another in Word, its caption after them, where a figure of two pictures
+    keeps its row. And a bold label keeps its own color and size."""
+    import importlib.util
+    import zlib
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "lesson.html"), "w", encoding="utf-8") as fh:
+        fh.write(COURSE_PAGE_HTML)
+
+    def png(path, rgb):
+        raw = b"".join(b"\x00" + bytes(rgb) * 8 for _ in range(8))
+
+        def chunk(kind, data):
+            return (len(data).to_bytes(4, "big") + kind + data
+                    + (zlib.crc32(kind + data) & 0xffffffff).to_bytes(4, "big"))
+        header = bytes.fromhex("00000008000000080802000000")
+        with open(path, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    png(place(work, "red.png"), (255, 0, 0))
+    png(place(work, "blue.png"), (0, 0, 255))
+    convert(work, "targets:\n  html:\n    format: html\n  md:\n    format: markdown\n"
+                  "  word:\n    format: docx\n  tex:\n    format: latex\n"
+                  "  adoc:\n    format: asciidoc\n", fixtures=())
+
+    def text(*names):
+        return read(work, *names) if exists(work, *names) else ""
+    page = re.sub(r"\s+", " ", text("html", "lesson.html"))
+    md, tex, adoc = text("md", "lesson.md"), text("tex", "lesson.tex"), text("adoc", "lesson.adoc")
+    word = ""
+    if exists(work, "word", "lesson.docx"):
+        with zipfile.ZipFile(place(work, "word", "lesson.docx")) as docx:
+            word = docx.read("word/document.xml").decode("utf-8")
+    body = word[word.find("<w:body>"):]
+    # Each paragraph's style and text, a table's cells' among them.
+
+    def styled(para):
+        style = re.search(r'<w:pStyle w:val="([^"]*)"', para)
+        return (style.group(1) if style else "",
+                "".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", para)))
+    paragraphs = [styled(para) for para in re.findall(r"<w:p[ >].*?</w:p>", body, re.S)]
+    words = [t for _, t in paragraphs]
+    figure_tables = re.findall(r'<w:tbl><w:tblPr><w:tblStyle w:val="FigureTable" />.*?</w:tbl>',
+                               body, re.S)
+    report = text("fidelity.csv").lstrip("﻿")
+    rows = list(csv.reader(report.splitlines()))[1:]
+
+    def lost(target, kind):
+        return sorted(row[3] for row in rows if len(row) > 3 and row[0] == target
+                      and row[2] == kind)
+    return [
+        ("in Word, text hidden from a screen reader beside the same said for a screen "
+         "reader alone is left out, the screen reader's words kept, in a paragraph and "
+         "before a heading",
+         lambda: "Time: About 4 hours a lesson." in words and "4 hrs" not in word
+         and "Lesson 1: Introduction" in words
+         and words[words.index("Lesson 1: Introduction") - 1] == "Time: About 4 hours a lesson."),
+        ("either one alone is kept",
+         lambda: "★ A star with no partner stays." in words
+         and "Opens a new tab: words for a screen reader with no partner stay." in words),
+        ("LaTeX and AsciiDoc leave it out too, and fidelity.csv names each pair Word and "
+         "AsciiDoc left out",
+         lambda: "About 4 hours" in tex and "4 hrs" not in tex
+         and "About 4 hours" in adoc and "4 hrs" not in adoc
+         and lost("word", "screen-reader-pair") == ["1", "~4 hrs"]
+         and lost("adoc", "screen-reader-pair") == ["1", "~4 hrs"]),
+        ("the page keeps both, hidden as written, and Markdown both with their attributes",
+         lambda: '<span aria-hidden="true">~4 hrs</span><span class="sr-only"' in page
+         and '<div aria-hidden="true">' in page
+         and '[\\~4 hrs]{aria-hidden="true"}[About 4 hours]{.sr-only' in md),
+        ("in Word, a figure of two lists and a table is them, one after another, outside "
+         "any figure's table, its caption after them in Image Caption",
+         lambda: [p for p in paragraphs if p[1] in (
+             "4 modules", "12 lessons", "Module one", "Module two", "Intro", "Course Map")]
+         == [("Compact", "4 modules"), ("Compact", "12 lessons"), ("Compact", "Module one"),
+             ("Compact", "Module two"), ("Compact", "Intro"), ("ImageCaption", "Course Map")]
+         and not any("modules" in t or "Week" in t for t in figure_tables)
+         and lost("word", "figure-blocks") == ["Course Map"]),
+        ("a figure of two pictures keeps the writer's row, a picture in each cell, and the "
+         "page keeps both figures",
+         lambda: len(figure_tables) == 1 and figure_tables[0].count("<w:tc>") == 2
+         and figure_tables[0].count("<w:drawing>") == 2
+         and '<figure id="course-map"> <ul>' in page
+         and '<figure> <p><img src="red.png"' in page),
+        ("a bold label keeps its own color and size on the page and in Markdown",
+         lambda: re.search(r'<span style="color:#0064E0;[^"]*font-size:1\.25em[^"]*">'
+                           r'<strong>Key Term</strong></span>', page) is not None
+         and '[**Key Term**]{style="color:#0064E0;font-size:1.25em"}' in md),
     ]
 
 
@@ -18009,6 +18134,8 @@ CASES = [
     ("a span set on a line of its own, and a dark background whose text color was lost",
      case_own_line_spans),
     ("a box that opens with a heading styled in its own right", case_headed_divs),
+    ("a course's page in Word: text written twice for two readers, a figure of lists and a "
+     "table, and a bold label's color", case_course_page),
     ("a <details> box's own colors in dark mode", case_details_colors),
     ("a raw tag written as the page's check read it, own-colors.lua reading only <details> "
      "and <summary>", case_raw_tags_as_checked),

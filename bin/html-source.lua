@@ -85,7 +85,9 @@ nothing, which is the test.
   - Bold and italic written as a style (<span style="font-weight:
     bold">, as Scribble and many editors' exports write them) are Strong
     and Emph, which is what the reader makes of <b> and <i>: a header
-    row bold that way is a header row the census can see.
+    row bold that way is a header row the census can see. The rest of
+    the span's style stays on it, a label's own color and size, which
+    had gone with the weight.
   - A span whose style sets it on a line of its own (display: block,
     flex, grid, table, list-item, or flow-root) keeps the line: the
     reader drops the display with the rest of the style, and a label
@@ -181,6 +183,25 @@ local function lift_body_head(tbl)
   return true
 end
 
+-- A style without its declarations of the properties drop names (in
+-- small letters), the rest as written; nil where nothing is left. Each
+-- declaration is found once, at its semicolon.
+local function without_properties(style, drop)
+  local kept = {}
+  for declaration in (style .. ';'):gmatch('([^;]*);') do
+    local property = declaration:match('^%s*([%w-]+)%s*:')
+    if declaration:match('%S') and not (property and drop[property:lower()]) then
+      kept[#kept + 1] = declaration
+    end
+  end
+  if #kept == 0 then return nil end
+  return table.concat(kept, ';')
+end
+
+-- A span whose style makes it bold or italic is Strong or Emph, and keeps
+-- the rest of its style: a label's own color and size, which went with
+-- the weight (a course's blue "Part I" over its lesson's heading).
+local FONT_FACE = { ['font-weight'] = true, ['font-style'] = true }
 local function styled(span)
   local style = (span.attributes.style or ''):lower()
   local bold = style:match('font%-weight%s*:%s*bold') or
@@ -192,7 +213,7 @@ local function styled(span)
   local content = span.content
   if italic then content = { pandoc.Emph(content) } end
   if bold then content = { pandoc.Strong(content) } end
-  span.attributes.style = nil
+  span.attributes.style = without_properties(span.attributes.style, FONT_FACE)
   local others = false
   for _ in pairs(span.attributes) do others = true; break end
   if span.identifier == '' and #span.classes == 0 and not others then

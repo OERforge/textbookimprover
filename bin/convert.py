@@ -10001,6 +10001,10 @@ SOURCE_TARGET_LOSSES = {
     "frame": "a frame becomes a link to what it shows, a video's own page for a video",
     "remote-image": "an image on another server becomes a link to it, named by its alt text",
     "file-link": "a link to a local file keeps only its text (the output check lists it too)",
+    # Word, and any writer without styles or ARIA (target-blocks.lua)
+    "screen-reader-pair": "text hidden from a screen reader beside the same said for a "
+                          "screen reader alone is left out, since the file can hide neither: "
+                          "the screen reader's words are kept, for every reader",
     # AsciiDoc and Word (target-blocks.lua)
     "alt-formula": "a formula in an image's alt text is written as its text, which an "
                    "alt text holds alone: read back, it's text",

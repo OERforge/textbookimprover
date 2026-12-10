@@ -342,6 +342,82 @@ def _lone_image(figure):
     return None
 
 
+# A figure holding more than pictures. Pandoc's writer sets every figure
+# that isn't one picture as a table of one row, each block in a cell of its
+# own, centered (toFigureTable, Writers/Docx/OpenXML.hs, 3.9 to 3.14):
+# right for pictures set side by side, but a figure holding a list, a
+# table, or a paragraph had each beside the next, a course's map of two
+# lists and a table a row of nine cells. Such a figure, of more than one
+# block, is written as what it holds, one block after another, an anchor
+# for its id before them, and its caption after them in Image Caption, as
+# the writer captions a picture. Word has no figure but a picture's, so
+# the figure is lost (losses). A figure of one block keeps the writer's
+# table of one cell, which reading takes back as the figure-table loss
+# says.
+FIGURE_CAPTION_STYLE = "Image Caption"
+
+
+def _picture_block(block):
+    """Whether a block is pictures alone: a paragraph of nothing but
+    pictures, a figure, or a div of nothing but those."""
+    t = block.get("t")
+    if t in ("Plain", "Para"):
+        inlines = [i for i in block["c"] if i.get("t") not in ("Space", "SoftBreak", "LineBreak")]
+        return bool(inlines) and all(i.get("t") == "Image" for i in inlines)
+    if t == "Figure":
+        return True
+    if t == "Div":
+        return bool(block["c"][1]) and all(_picture_block(b) for b in block["c"][1])
+    return False
+
+
+def side_by_side(figure):
+    """Whether the writer would set a figure's blocks side by side, though
+    they aren't all pictures (FIGURE_CAPTION_STYLE)."""
+    body = figure["c"][2]
+    return len(body) > 1 and not all(_picture_block(b) for b in body)
+
+
+def _unfolded(figure):
+    """A figure side_by_side would set side by side, as its blocks: an
+    anchor for its id, what it holds, and its caption in Image Caption."""
+    (ident, _, _), (_, caption), body = figure["c"]
+    out = [{"t": "Div", "c": [[ident, ["anchor"], []], []]}] if ident else []
+    out.extend(body)
+    if caption:
+        paragraphs = [{"t": "Para", "c": b["c"]} if b.get("t") == "Plain" else b for b in caption]
+        out.append({"t": "Div", "c": [["", [], [["custom-style", FIGURE_CAPTION_STYLE]]],
+                                      paragraphs]})
+    return out
+
+
+def unfold_figures(value):
+    """value with each figure side_by_side would set side by side written
+    as its blocks (_unfolded), at any depth; returns (value, how many)."""
+    count = 0
+
+    def walk(node):
+        nonlocal count
+        if isinstance(node, dict):
+            if "c" in node:
+                node["c"] = walk(node["c"])
+            return node
+        if not isinstance(node, list):
+            return node
+        if not _elements(node):
+            return [walk(v) for v in node]
+        out = []
+        for item in node:
+            item = walk(item)
+            if item.get("t") == "Figure" and side_by_side(item):
+                count += 1
+                out.extend(_unfolded(item))
+            else:
+                out.append(item)
+        return out
+    return walk(value), count
+
+
 def _separator(prefix, n):
     """A paragraph Pandoc's reader keeps, to keep two blocks apart: a
     zero-width space and a bookmark. A bookmark alone was kept in one place
@@ -447,7 +523,8 @@ def mark_blocks(doc):
             out.append(item)
         return out
 
-    doc["blocks"] = visit(doc.get("blocks", []))
+    doc["blocks"], counts["figures"] = unfold_figures(doc.get("blocks", []))
+    doc["blocks"] = visit(doc["blocks"])
     counts["math"] = _mark_list_math(doc["blocks"], -1)
     counts["quote_tables"] = _mark_quote_tables(doc["blocks"])
     return doc, sum(counts.values())
@@ -1288,6 +1365,8 @@ def bar_accents(xml):
 LOSSES = {
     "uncaptioned-figure": "a figure with no caption comes back as an image",
     "figure-table": "a figure holding a table comes back as the table, its caption the table's description",
+    "figure-blocks": "a figure holding more than pictures is written as what it holds, one block "
+                     "after another, its caption after them, and comes back so",
     "code-language": "a code block's language (its highlighting) is lost; "
                      "only letters and digits fit in the bookmark that carries one",
     "layout-table": "a layout table comes back as a data table",
@@ -1334,6 +1413,9 @@ def losses(doc):
                 return
             if t == "CodeBlock" and code_language(node) and not _bookmarkable(code_language(node)):
                 found.append(("code-language", code_language(node)))
+            elif t == "Figure" and side_by_side(node):
+                found.append(("figure-blocks", words(
+                    [i for b in c[1][1] for i in (b.get("c") or [])]) if c[1][1] else ""))
             elif t == "Figure" and not c[1][1]:
                 alts = []
                 walk_alts(c[2], alts)

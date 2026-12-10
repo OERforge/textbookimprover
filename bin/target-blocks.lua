@@ -727,6 +727,137 @@ local function resolve(el)
   return el.content
 end
 
+-- Text written twice, once for the eye and once for a screen reader: an
+-- element hidden from a screen reader (aria-hidden), beside one hidden
+-- from the eye, by a class (sr-only and its kin) or a style that sets it
+-- absolutely and clips it, or shrinks it, to nothing: "~4 hrs" beside
+-- "About 4 hours", a lesson's number beside "Lesson 1: Introduction".
+-- A page and an EPUB hide each as the author meant; a writer with neither
+-- styles nor ARIA, Word's, LaTeX's, PowerPoint's, sets both for every
+-- reader ("~4 hrsAbout 4 hours"). There the screen reader's words are
+-- kept, which say the most, and the other's go, a loss the fidelity
+-- report names: where an element hidden from a screen reader has, beside
+-- it in the same paragraph or list of blocks, one hidden from the eye, or
+-- something that opens with one (after it) or ends with one (before it),
+-- through a link, a span, emphasis, a heading, or a div. Not for Pandoc's
+-- Markdown, a source again, whose file keeps both, as the author wrote
+-- them, with their attributes; AsciiDoc's keeps a class and not
+-- aria-hidden, so the pair is shown there too. An element hidden from one
+-- reader alone, with no partner, is kept.
+local EYE_HIDDEN_CLASSES = { ['sr-only'] = true, ['visually-hidden'] = true,
+                             visuallyhidden = true, ['screen-reader-text'] = true,
+                             ['screen-reader-only'] = true, ['element-invisible'] = true }
+local EDGE_HOLDERS = { Span = true, Strong = true, Emph = true, Link = true, Underline = true,
+                       SmallCaps = true, Strikeout = true, Div = true, Para = true,
+                       Plain = true, Header = true }
+local MAX_EDGE_DEPTH = 32
+
+-- A style's declarations, {property = value}, in small letters, each
+-- found once, at its semicolon.
+local function declarations(style)
+  local found = {}
+  for declaration in ((style or '') .. ';'):gmatch('([^;]*);') do
+    local property, value = declaration:match('^%s*([%w-]+)%s*:(.*)$')
+    if property then found[property:lower()] = value:lower() end
+  end
+  return found
+end
+
+local function hidden_from_eye(el)
+  if not el or (el.t ~= 'Span' and el.t ~= 'Div') then return false end
+  for _, class in ipairs(el.classes) do
+    if EYE_HIDDEN_CLASSES[class:lower()] then return true end
+  end
+  local style = el.attributes.style
+  if not style then return false end
+  local found = declarations(style)
+  local position = (found.position or ''):match('^%s*(%a+)')
+  if position ~= 'absolute' and position ~= 'fixed' then return false end
+  if found.clip or found['clip-path'] then return true end
+  local function tiny(value)
+    return value and (value:match('^%s*0') or value:match('^%s*1px')) ~= nil
+  end
+  return tiny(found.width) and tiny(found.height)
+end
+
+local function hidden_from_reader(el)
+  return (el.t == 'Span' or el.t == 'Div')
+    and (el.attributes['aria-hidden'] or ''):lower():match('^%s*true%s*$') ~= nil
+end
+
+local function is_blank(el)
+  return el and (el.t == 'Space' or el.t == 'SoftBreak')
+end
+
+-- The element of list beside index i, step 1 after it or -1 before, past
+-- spaces.
+local function beside(list, i, step)
+  local j = i + step
+  while is_blank(list[j]) do j = j + step end
+  return list[j]
+end
+
+-- Whether el is hidden from the eye, or opens with (first) or ends with
+-- such an element, through what holds it.
+local function edge_hidden(el, first, depth)
+  if el == nil or depth > MAX_EDGE_DEPTH then return false end
+  if hidden_from_eye(el) then return true end
+  if not EDGE_HOLDERS[el.t] then return false end
+  local content = el.content
+  return edge_hidden(beside(content, first and 0 or #content + 1, first and 1 or -1),
+                     first, depth + 1)
+end
+
+-- A block hidden from a screen reader: a div so, or a paragraph that
+-- holds nothing but a span so.
+local function block_hidden_from_reader(block)
+  if block.t == 'Div' then return hidden_from_reader(block) end
+  if block.t ~= 'Para' and block.t ~= 'Plain' then return false end
+  local only = nil
+  for _, inline in ipairs(block.content) do
+    if not is_blank(inline) then
+      if only then return false end
+      only = inline
+    end
+  end
+  return only ~= nil and hidden_from_reader(only)
+end
+
+-- list without each element hidden_here says is hidden from a screen
+-- reader that has a partner hidden from the eye beside it, and a space
+-- the element leaves at an edge or doubled; nil where none goes.
+local function partners_dropped(list, hidden_here)
+  local out, changed, skip_space, dropped = pandoc.List(), false, false, false
+  for i, el in ipairs(list) do
+    dropped = false
+    if skip_space and is_blank(el) then
+      skip_space = false
+    elseif hidden_here(el) and (edge_hidden(beside(list, i, 1), true, 0)
+                                or edge_hidden(beside(list, i, -1), false, 0)) then
+      lost('screen-reader-pair', pandoc.utils.stringify(el))
+      changed, dropped = true, true
+      skip_space = #out == 0 or is_blank(out[#out])
+    else
+      skip_space = false
+      out:insert(el)
+    end
+  end
+  if not changed then return nil end
+  if dropped and is_blank(out[#out]) then out:remove(#out) end
+  return out
+end
+
+local function screen_reader_pairs(doc)
+  if FORMAT == 'markdown' or FORMAT:match('html') or FORMAT:match('epub')
+      or FORMAT == 'revealjs' then
+    return nil
+  end
+  return doc:walk({
+    Inlines = function(inlines) return partners_dropped(inlines, hidden_from_reader) end,
+    Blocks = function(blocks) return partners_dropped(blocks, block_hidden_from_reader) end,
+  })
+end
+
 -- A page with no title is named by its own name in <title>, not by
 -- the intermediate's file name, which is what Pandoc falls back to
 -- ("costs.filtered").
@@ -915,6 +1046,7 @@ return {
   -- function before the div or span around it, and an EPUB reported a
   -- picture on another server and a link to a file it left out.
   { Div = resolve, Span = resolve },
+  { Pandoc = screen_reader_pairs },
   -- A formula in a picture's description is its text before an EPUB names
   -- a link by the description, and a caption is compared with the alt
   -- text, or with that link's text, once the link is made, and before a
