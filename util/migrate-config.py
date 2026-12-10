@@ -165,11 +165,21 @@ def main():
         sys.exit(f"{legacy_path} already uses the new shape. Nothing to do.")
 
     buckets = {"project": {}, "conversion": {}, "packaging": {}}
-    moved, missing = [], []
+    moved, missing, placed = [], [], []
+    # A folder that's a project already gives a part's sidecars and reports
+    # their places, sidecars/<part>/ and output/reports/<part>/, and a run
+    # stops at a setting that names them; a book kept in one folder keeps
+    # them, for util/move-to-src.py, which reads what they name, then
+    # takes them out.
+    project = projectpaths.is_tree(args.dir)
+    omit = ("sidecars", "reports") if project else ()
 
     for source, bucket, destination in MOVES:
         value, present = get_dotted(legacy, source)
         if not present:
+            continue
+        if destination.split(".")[0] in omit:
+            placed.append(source)
             continue
         set_dotted(buckets[bucket], destination, value)
         moved.append((source, bucket, destination))
@@ -197,7 +207,9 @@ def main():
         "project": dict(buckets["project"]),  # read, then written to
                                               # project.yaml only
         "defaults": buckets["conversion"],
-        "targets": {"html": {"format": "html", "output_dir": "."}},
+        # Its pages beside the sources, as v0.1 wrote them, in a book kept
+        # in one folder; in a project, output/html/.
+        "targets": {"html": {"format": "html", **({} if project else {"output_dir": "."})}},
     }
     packaging_doc = {
         "project": dict(buckets["project"]),
@@ -230,6 +242,12 @@ def main():
     if has_cartridge:
         print(f"  {CARTRIDGE_KEY:<{width}}  to packaging.yaml -> "
               "targets.cartridge.filename")
+    if placed:
+        print()
+        print("  NOT MOVED -- the project gives it its place:")
+        for key in placed:
+            print(f"    {key}: the run writes the report to output/reports/<part>/ "
+                  "under its standard name")
     if missing:
         print()
         print("  NOT MOVED -- no home in the new schema:")
@@ -252,7 +270,7 @@ def main():
     for path, schema, resolved, targets in outputs:
         oc.write_config(schema, project_schema, resolved, targets, path,
                         notes=[f"Migrated from {LEGACY_NAME}."],
-                        include_project=False)
+                        include_project=False, omit=omit)
         print(f"\nWrote {path}")
 
     # The project file repeats what the other two already carry inline, so
@@ -276,6 +294,9 @@ def main():
     print()
     print(f"{LEGACY_NAME} was not changed and is no longer read. Check the "
           "three new files, then delete it.")
+    if not project:
+        print(f"Then util/move-to-src.py -d {args.dir} moves the book into a project, "
+              "which convert.py builds.")
     return 0
 
 

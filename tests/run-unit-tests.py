@@ -11648,6 +11648,58 @@ def check_source_language_from_project():
     ]
 
 
+def check_migrate_config_project():
+    """util/migrate-config.py in a folder that's a project already writes
+    a conversion.yaml a run reads: no sidecars: or reports: block, which a
+    run stops at (convert.py's old_places), v0.1's images.spacer_log said
+    and not carried over, and the html target in output/html/; in a book
+    kept in one folder, it keeps both blocks and spacer_log's name, which
+    util/move-to-src.py reads, and names that step next."""
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_migrate")
+    legacy = ("manifest:\n  identifier: org.example.m\n  title: M\n  language: fr\n"
+              "images:\n  spacer_log: spacers.csv\n")
+
+    def migrated(parts):
+        work = scratch("migrate-config-")
+        with open(os.path.join(work, "imsmanifest.yaml"), "w", encoding="utf-8") as fh:
+            fh.write(legacy)
+        folder = os.path.join(work, *parts)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n")
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "util", "migrate-config.py"),
+                               "-d", work], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        try:
+            with open(os.path.join(work, "conversion.yaml"), encoding="utf-8") as fh:
+                written = fh.read()
+        except OSError:
+            written = ""
+        return done, written, work
+    project, project_yaml, project_top = migrated(("src", "book"))
+    flat, flat_yaml, flat_top = migrated(())
+    return [
+        ("in a project, the conversion.yaml written has no sidecars: or reports: block, so a "
+         "run doesn't stop at it, and the html target no output_dir of \".\"",
+         lambda: project.returncode == 0 and project_yaml
+         and not re.search(r"^  (sidecars|reports):", project_yaml, re.M)
+         and not re.search(r"^ *output_dir: \.$", project_yaml, re.M)
+         and convert.old_places(project_top) == []
+         or fail(project.stdout[-400:] + project.stderr[-400:])),
+        ("and says spacer_log isn't carried over, the report in output/reports/<part>/",
+         lambda: "NOT MOVED -- the project gives it its place:\n    images.spacer_log: the run "
+         "writes the report to output/reports/<part>/" in project.stdout
+         and "move-to-src.py" not in project.stdout),
+        ("in a book kept in one folder, both blocks are kept with spacer_log's name, for "
+         "util/move-to-src.py, which it names next",
+         lambda: flat.returncode == 0 and re.search(r"^  reports:", flat_yaml, re.M)
+         and "    spacer_images: spacers.csv\n" in flat_yaml
+         and "output_dir: ." in flat_yaml
+         and "util/move-to-src.py -d %s moves the book into a project" % flat_top in flat.stdout
+         or fail(flat.stdout[-400:] + flat.stderr[-400:])),
+    ]
+
+
 def check_word_page_links():
     """A Word target's link to another page names that page's Word file
     and the bookmark the writer gave the id there, as each Pandoc names
@@ -27862,6 +27914,7 @@ GROUPS = [
     ("caption contrast", check_contrast),
     ("manifest names", check_manifest_names),
     ("an audit of a project's source finds the book's language", check_source_language_from_project),
+    ("util/migrate-config.py in a project", check_migrate_config_project),
     ("a Word target's links between pages, written and read", check_word_page_links),
     ("repairing a .docx on the way in", check_docx_repair),
     ("a list item's later paragraphs, indented as Pandoc 3.13 writes them",

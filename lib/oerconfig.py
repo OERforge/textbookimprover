@@ -530,7 +530,8 @@ RETIRED = {
                 "description are under project:, version, modified, and keywords "
                 "are packaging.yaml settings, and cartridge is a package's filename "
                 "(util/migrate-config.py moves a v0.1 configuration whole)",
-    "images.spacer_log": "is reports.spacer_images since v0.2",
+    "images.spacer_log": "was v0.1's: a run writes the spacer images it finds to "
+                         "output/reports/<part>/spacer-images.csv",
     "reports.table_headers_missing": "was retired in v0.3 with "
                                      "table-headers-missing.csv: what it reported is "
                                      "a needs-source row in table-headers-report.csv",

@@ -1,3 +1,4 @@
 # A setting an earlier version had says where it went, not only that it
-# is unknown: v0.1's images.spacer_log is reports.spacer_images.
-error: "images.spacer_log is reports.spacer_images since v0.2"
+# is unknown: v0.1's images.spacer_log, whose report a run writes in
+# output/reports/<part>/, where no setting names it.
+error: "images.spacer_log was v0.1's: a run writes the spacer images it finds to output/reports/<part>/spacer-images.csv"

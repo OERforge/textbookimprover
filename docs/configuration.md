@@ -794,11 +794,11 @@ python3 /path/to/tools/util/migrate-config.py -d . --dry-run   # show the plan
 python3 /path/to/tools/util/migrate-config.py -d .             # do it
 ```
 
-It prints where every setting lands, lists anything it has no home for rather than dropping it, refuses to overwrite a file you may have edited, and never touches the original. Check the three new files, then delete the old one.
+It prints where every setting lands, lists anything it has no home for rather than dropping it, refuses to overwrite a file you may have edited, and never touches the original. Check the three new files, then delete the old one. In a book kept in one folder, as version 0.1 read one, `util/move-to-src.py` comes next ([Moving a book kept in one folder](layout.md#moving-a-book-kept-in-one-folder)), and the migration says so.
 
 Two settings change shape rather than moving:
 
-- `images.spacer_log` becomes `reports.spacer_images`, alongside the other report filenames. A run now stops at a `reports:` block, since a part's reports are written to `output/reports/<part>/` under their standard names: take the block out of the `conversion.yaml` the migration writes.
+- `images.spacer_log` becomes `reports.spacer_images`, alongside the other report filenames, in a book kept in one folder, where `util/move-to-src.py` reads the names in `sidecars:` and `reports:`, then takes both blocks out. A run stops at either block, since a part's sidecars are in `sidecars/<part>/` and its reports written to `output/reports/<part>/`, under their standard names, so in a folder that's a project already the migration writes neither, nor the `html` target's `output_dir: .`, and says that `spacer_log` isn't carried over.
 - `manifest.cartridge` becomes a package's `filename`, because a configuration can now describe more than one package.
 
 Sidecar files need no migration. `image-alt.csv` keys are unchanged, and `table-captions.csv` entries written against a position key such as `2-practice#table-18` still apply even where v0.2 now finds the table's real label.
