@@ -862,14 +862,19 @@ def _coerce(node, value, where, problems):
     return value
 
 
-def _coerce_tree(node, values, where, problems):
+def _coerce_tree(node, values, where, problems, origin=None, at=()):
+    """values checked against node's schema. A problem names where, or,
+    given origin (_origin), the file that gave the value its key's path
+    from the block, at, leads to."""
     out = {}
     for name, child in node.keys.items():
         present = values.get(name) if isinstance(values, dict) else None
         if child.is_section:
-            out[name] = _coerce_tree(child, present or {}, where, problems)
+            out[name] = _coerce_tree(child, present or {}, where, problems, origin,
+                                     at + (name,))
         else:
-            out[name] = _coerce(child, present, where, problems)
+            here = origin(at + (name,)) if origin else where
+            out[name] = _coerce(child, present, here, problems)
     # Anything the schema does not declare only reaches here when unknown
     # keys were allowed. It is carried through untouched so that writing
     # the config back out does not lose it.
@@ -878,6 +883,25 @@ def _coerce_tree(node, values, where, problems):
             if name not in node.keys:
                 out[name] = value
     return out
+
+
+def _origin(blocks, fallback):
+    """A function of a key's path that names the file whose block gave it
+    its value: the last of blocks, [(source, block)] in increasing
+    precedence, that holds the path, as _merge takes them; else fallback,
+    the value being the schema's default."""
+    def origin(path):
+        found = fallback
+        for source, block in blocks:
+            node = block
+            for part in path:
+                if not isinstance(node, dict) or part not in node:
+                    break
+                node = node[part]
+            else:
+                found = source
+        return found
+    return origin
 
 
 # --------------------------------------------------------------------------
@@ -985,9 +1009,13 @@ def resolve(schema, project_schema, documents, target=None,
     if problems:
         raise ConfigError("\n".join(problems))
 
+    # A problem names the file that gave the value, not the last read.
     where = documents[-1].source if documents else "configuration"
-    project = _coerce_tree(project_schema.root, project_raw, where, problems)
-    settings = _coerce_tree(schema.root, settings_raw, where, problems)
+    project = _coerce_tree(project_schema.root, project_raw, where, problems, _origin(
+        [(doc.source, doc.project) for doc in documents], where))
+    settings = _coerce_tree(schema.root, settings_raw, where, problems, _origin(
+        [(doc.source, doc.defaults) for doc in documents]
+        + ([(target_source, target_block)] if target_block is not None else []), where))
     if problems:
         raise ConfigError("\n".join(problems))
 
