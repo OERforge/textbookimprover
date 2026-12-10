@@ -10212,6 +10212,10 @@ COURSE_PAGE_HTML = """<!DOCTYPE html><html lang="en"><head><title>Course Page</t
 <figcaption>Course Map</figcaption></figure>
 <figure><p><img src="red.png" alt="A red square"></p><p><img src="blue.png" alt="A blue square"></p>
 <figcaption>Two squares</figcaption></figure>
+<figure id="stats"><ul><li>3 badges</li><li>1 capstone</li></ul><figcaption>Stats</figcaption></figure>
+<figure id="outline"><table><tr><th>Week</th><th>Topic</th></tr><tr><td>2</td><td>Ethics</td></tr></table>
+<figcaption>Outline</figcaption></figure>
+<p>See <a href="#outline">the outline</a>.</p>
 </main></body></html>
 """
 
@@ -10272,6 +10276,19 @@ def case_course_page(work):
                                body, re.S)
     report = text("fidelity.csv").lstrip("﻿")
     rows = list(csv.reader(report.splitlines()))[1:]
+    # The Word file read back, as a book of its own.
+    back = beside(work, "back")
+    page_back = ""
+    if exists(work, "word", "lesson.docx"):
+        os.makedirs(back)
+        shutil.copy(place(work, "word", "lesson.docx"), back)
+        with open(place(back, "conversion.yaml"), "w") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+        started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=back,
+                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        page_back = re.sub(r"\s+", " ", read(back, "html", "lesson.html")
+                           if exists(back, "html", "lesson.html") else "")
+    tables = re.findall(r"<w:tbl>.*?</w:tbl>", body, re.S)
 
     def lost(target, kind):
         return sorted(row[3] for row in rows if len(row) > 3 and row[0] == target
@@ -10303,7 +10320,25 @@ def case_course_page(work):
          == [("Compact", "4 modules"), ("Compact", "12 lessons"), ("Compact", "Module one"),
              ("Compact", "Module two"), ("Compact", "Intro"), ("ImageCaption", "Course Map")]
          and not any("modules" in t or "Week" in t for t in figure_tables)
-         and lost("word", "figure-blocks") == ["Course Map"]),
+         and "Course Map" in lost("word", "figure-blocks")),
+        ("a figure of one list is the list in Word, not a table of one cell around it, its "
+         "caption after it, and reads back so",
+         lambda: [p for p in paragraphs if p[1] in ("3 badges", "1 capstone", "Stats")]
+         == [("Compact", "3 badges"), ("Compact", "1 capstone"), ("ImageCaption", "Stats")]
+         and not any("badges" in t for t in tables)
+         and lost("word", "figure-blocks") == ["Course Map", "Stats"]
+         and re.search(r"<li>3 badges</li> <li>1 capstone</li> </ul> <p[^>]*>Stats</p>",
+                       page_back) is not None),
+        ("a figure holding only a table is the table in Word, the figure's caption its "
+         "caption, before it, no table around it, and reads back as a table with that caption, "
+         "the figure's id, which a link names, kept",
+         lambda: [p for p in paragraphs if p[1] in ("Outline", "Ethics")]
+         == [("TableCaption", "Outline"), ("Compact", "Ethics")]
+         and [t.count("<w:tbl>") for t in tables if "Ethics" in t] == [1]
+         and lost("word", "figure-table") == ["Outline"]
+         and re.search(r'<table[^>]*> <caption><p><span id="outline"[^>]*></span>Outline</p>'
+                       r"</caption>(?:(?!</table>).)*Ethics", page_back) is not None
+         and '<a href="#outline">the outline</a>' in page_back),
         ("a figure of two pictures keeps the writer's row, a picture in each cell, and the "
          "page keeps both figures",
          lambda: len(figure_tables) == 1 and figure_tables[0].count("<w:tc>") == 2

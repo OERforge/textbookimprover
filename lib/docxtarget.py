@@ -347,13 +347,17 @@ def _lone_image(figure):
 # own, centered (toFigureTable, Writers/Docx/OpenXML.hs, 3.9 to 3.14):
 # right for pictures set side by side, but a figure holding a list, a
 # table, or a paragraph had each beside the next, a course's map of two
-# lists and a table a row of nine cells. Such a figure, of more than one
-# block, is written as what it holds, one block after another, an anchor
-# for its id before them, and its caption after them in Image Caption, as
-# the writer captions a picture. Word has no figure but a picture's, so
-# the figure is lost (losses). A figure of one block keeps the writer's
-# table of one cell, which reading takes back as the figure-table loss
-# says.
+# lists and a table a row of nine cells, and a figure of one such block
+# was a table of one cell around it, which reading took for a data table,
+# a table in it a table in a table. Such a figure is written as what it
+# holds, one block after another, an anchor for its id before them, and
+# its caption after them in Image Caption, as the writer captions a
+# picture. Word has no figure but a picture's, so the figure is lost
+# (losses). A figure holding only a table with no caption of its own is
+# the table, the figure's caption and id the table's, as the AsciiDoc and
+# PDF targets write one (markdown-source.lua's and pdf-target.lua's
+# figure_table): its caption is then a table's, before it, which reading
+# pairs with it.
 FIGURE_CAPTION_STYLE = "Image Caption"
 
 
@@ -371,17 +375,45 @@ def _picture_block(block):
     return False
 
 
-def side_by_side(figure):
-    """Whether the writer would set a figure's blocks side by side, though
-    they aren't all pictures (FIGURE_CAPTION_STYLE)."""
+def not_pictures(figure):
+    """Whether the writer would set a figure as a table though it holds
+    more than pictures (FIGURE_CAPTION_STYLE)."""
     body = figure["c"][2]
-    return len(body) > 1 and not all(_picture_block(b) for b in body)
+    return bool(body) and not all(_picture_block(b) for b in body)
+
+
+def lone_table(figure):
+    """The table a figure holds and nothing else but empty paragraphs, as
+    markdown-source.lua's figure_table finds it, through divs of one block,
+    where it has no caption of its own; None otherwise."""
+    found = None
+    for block in figure["c"][2]:
+        inner = block
+        while inner.get("t") == "Div" and len(inner["c"][1]) == 1:
+            inner = inner["c"][1][0]
+        if inner.get("t") == "Table":
+            if found is not None:
+                return None
+            found = inner
+        elif not (block.get("t") in ("Plain", "Para") and not block["c"]):
+            return None
+    if found is None or found["c"][1][1]:
+        return None
+    return found
 
 
 def _unfolded(figure):
-    """A figure side_by_side would set side by side, as its blocks: an
-    anchor for its id, what it holds, and its caption in Image Caption."""
+    """A figure not_pictures says the writer would set as a table, as its
+    blocks: its lone table, given its caption and id, or an anchor for its
+    id, what it holds, and its caption in Image Caption."""
     (ident, _, _), (_, caption), body = figure["c"]
+    table = lone_table(figure)
+    if table is not None:
+        table["c"][1][1] = caption
+        if ident and not table["c"][0][0]:
+            table["c"][0][0] = ident
+            ident = ""
+        return ([{"t": "Div", "c": [[ident, ["anchor"], []], []]}] if ident else []) + [table]
     out = [{"t": "Div", "c": [[ident, ["anchor"], []], []]}] if ident else []
     out.extend(body)
     if caption:
@@ -392,8 +424,9 @@ def _unfolded(figure):
 
 
 def unfold_figures(value):
-    """value with each figure side_by_side would set side by side written
-    as its blocks (_unfolded), at any depth; returns (value, how many)."""
+    """value with each figure not_pictures says the writer would set as a
+    table written as its blocks (_unfolded), at any depth; returns (value,
+    how many)."""
     count = 0
 
     def walk(node):
@@ -409,7 +442,7 @@ def unfold_figures(value):
         out = []
         for item in node:
             item = walk(item)
-            if item.get("t") == "Figure" and side_by_side(item):
+            if item.get("t") == "Figure" and not_pictures(item):
                 count += 1
                 out.extend(_unfolded(item))
             else:
@@ -1364,7 +1397,8 @@ def bar_accents(xml):
 # What a page has that a Word file can't carry, known before writing.
 LOSSES = {
     "uncaptioned-figure": "a figure with no caption comes back as an image",
-    "figure-table": "a figure holding a table comes back as the table, its caption the table's description",
+    "figure-table": "a figure holding only a table is written as the table, the figure's caption and id "
+                    "its own: read back, it's a table",
     "figure-blocks": "a figure holding more than pictures is written as what it holds, one block "
                      "after another, its caption after them, and comes back so",
     "code-language": "a code block's language (its highlighting) is lost; "
@@ -1413,16 +1447,14 @@ def losses(doc):
                 return
             if t == "CodeBlock" and code_language(node) and not _bookmarkable(code_language(node)):
                 found.append(("code-language", code_language(node)))
-            elif t == "Figure" and side_by_side(node):
-                found.append(("figure-blocks", words(
-                    [i for b in c[1][1] for i in (b.get("c") or [])]) if c[1][1] else ""))
+            elif t == "Figure" and not_pictures(node):
+                found.append(("figure-table" if lone_table(node) is not None else "figure-blocks",
+                              words([i for b in c[1][1] for i in (b.get("c") or [])])
+                              if c[1][1] else ""))
             elif t == "Figure" and not c[1][1]:
                 alts = []
                 walk_alts(c[2], alts)
                 found.append(("uncaptioned-figure", alts[0] if alts else ""))
-            elif t == "Figure" and any(_held(b) == "t" for b in c[2]):
-                found.append(("figure-table", words(
-                    [i for b in c[1][1] for i in (b.get("c") or [])])))
             elif t == "Table":
                 attr = dict(c[0][2])
                 if attr.get("role") == "presentation":
