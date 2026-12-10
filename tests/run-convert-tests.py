@@ -5084,6 +5084,70 @@ def case_built_beside(work):
     ]
 
 
+def case_removed_page(work):
+    """A page whose source is deleted, or renamed, between two runs
+    without --clean is in neither the EPUB nor the pages folder after
+    the second, its intermediates gone from output/work/: the builders
+    read every intermediate there, and an earlier run's was taken for a
+    page of the book."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build():
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC"))
+
+    def words():
+        """The pages' words found in the EPUB, the site's pages, and the
+        part's intermediates."""
+        epub = os.path.join(work, "output", "ebook", "org.example.removed.epub")
+        with zipfile.ZipFile(epub) as z:
+            text = b"".join(z.read(n) for n in z.namelist() if n.endswith(".xhtml"))
+        site = sorted(os.listdir(os.path.join(work, "output", "site")))
+        work_pages = sorted(n for n in os.listdir(os.path.join(work, "output", "work", "parts",
+                                                               "book"))
+                            if n.endswith(".json") and n != "review-counts.json")
+        return (sorted(set(re.findall(r"Zq(\w+?)word", text.decode("utf-8")))),
+                [n for n in site if n.endswith(".html")], work_pages)
+
+    write("project.yaml", "project:\n  identifier: org.example.removed\n  title: Removed\n"
+          "  language: en-US\n")
+    write("conversion.yaml", "targets:\n  site:\n    format: html\n  ebook:\n    format: epub3\n")
+    for name in ("one", "two", "three"):
+        write(f"src/book/{name}.md", f"# Page {name}\n\nThe words of page {name}, Zq{name}word.\n")
+    first = build()
+    before = words() if first.returncode == 0 else None
+    os.remove(os.path.join(work, "src", "book", "three.md"))
+    second = build()
+    after = words() if second.returncode == 0 else None
+    os.rename(os.path.join(work, "src", "book", "two.md"), os.path.join(work, "src", "book",
+                                                                        "deux.md"))
+    third = build()
+    renamed = words() if third.returncode == 0 else None
+    return [
+        ("a book of three pages is built with each",
+         lambda: before and before[0] == ["one", "three", "two"]
+         or fail(first.stderr[-800:] + repr(before))),
+        ("with one page's source deleted, the next run without --clean leaves it out of the EPUB "
+         "and the pages, its intermediates gone",
+         lambda: after == (["one", "two"], ["one.html", "two.html"],
+                           ["one.filtered.json", "one.json", "two.filtered.json", "two.json"])
+         or fail(second.stderr[-800:] + repr(after))),
+        ("and with another renamed, the page is built under its new name alone",
+         lambda: renamed == (["one", "two"], ["deux.html", "one.html"],
+                             ["deux.filtered.json", "deux.json", "one.filtered.json", "one.json"])
+         or fail(third.stderr[-800:] + repr(renamed))),
+    ]
+
+
 def case_stamps(work):
     """A target is built again only when what it's built from changed,
     by content: a second run builds nothing, a chapter its part's
@@ -17896,6 +17960,8 @@ CASES = [
     ("variant files for an audience", case_audience_variants),
     ("the book's facts in the PDF's XMP", case_xmp_pdf),
     ("a target built again only when what it's built from changed", case_stamps),
+    ("a page whose source is deleted or renamed is built no more, without --clean",
+     case_removed_page),
     ("a part reads only its own sources", case_reads),
     ("the LaTeX a book supplies reads only what its part may", case_latex_reads),
     ("a run converts in a sandbox", case_sandbox),

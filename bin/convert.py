@@ -6248,6 +6248,23 @@ def rewrite_publisher_links(pages):
         say(f"{total} publisher link(s) now point at pages of this book.")
 
 
+def drop_stale_pages(folder, pages):
+    """Take out of folder, the run's own under output/work/, each
+    intermediate that isn't one of this run's pages, and the reading
+    beside it: an earlier run's, of a source since deleted or renamed,
+    which the builders, reading every intermediate there
+    (bookassembly.page_stems), would take for a page of the book. A
+    hand-written page's is written again after this."""
+    kept = {os.path.basename(p) for p in pages}
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith(INTERMEDIATE) or name in kept:
+            continue
+        for gone in (name, name[:-len(INTERMEDIATE)] + ".json"):
+            path = os.path.join(folder, gone)
+            if os.path.lexists(path) and not os.path.isdir(path):
+                os.remove(path)
+
+
 def split_pages(target, pages, paths, reports, splitting=False):
     """split-pages.py runs on the filtered intermediates, after the
     filter and before the render, so the pieces carry everything the
@@ -11134,6 +11151,7 @@ def main():
             pages_by_dir[target.pages_dir] = split_pages(
                 target, pages, paths, reports,
                 splitting=any(int(t["pages.split_level"]) > 0 for t in targets))
+            drop_stale_pages(target.pages_dir, pages_by_dir[target.pages_dir])
         report_languages(project, reports, paths, wholes=whole_book_outputs(
             targets, bool(master), book_packaged(targets, base)))
         # Formulas in running text the pages set in display style, kept so
