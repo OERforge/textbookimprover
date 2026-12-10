@@ -26440,6 +26440,65 @@ def check_active_files():
     ]
 
 
+def check_active_script_links():
+    """lib/activecontent.py on a PDF's links to a script's address: a
+    link's URI action to javascript:, to one written in capitals after a
+    space and a control character, to data:text/html, the next action of
+    a link that goes to a page, and an outline entry's, each counted by
+    pdf() and taken out by strip_pdf_bytes, the annotations and the entry
+    kept; a link to an https: address and a page kept as they were."""
+    import io
+    import activecontent
+    import pikepdf
+    doc = pikepdf.new()
+    doc.add_blank_page()
+
+    def uri(address):
+        return pikepdf.Dictionary(S=pikepdf.Name.URI, URI=pikepdf.String(address))
+
+    def link(action):
+        return pikepdf.Dictionary(Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Link,
+                                  Rect=[0, 0, 10, 10], A=action)
+    page = doc.pages[0].obj
+    doc.pages[0].Annots = doc.make_indirect(pikepdf.Array([
+        link(uri("javascript:app.alert('success')")),
+        link(uri(" \x01JavaScript:void(0)")),
+        link(uri("data:text/html,<p>success</p>")),
+        link(uri("https://example.org/a.html")),
+        link(pikepdf.Dictionary(S=pikepdf.Name.GoTo, D=[page, pikepdf.Name.Fit],
+                                Next=uri("javascript:void(0)")))]))
+    entry = doc.make_indirect(pikepdf.Dictionary(Title=pikepdf.String("One"),
+                                                 A=uri("vbscript:x")))
+    doc.Root.Outlines = doc.make_indirect(pikepdf.Dictionary(
+        Type=pikepdf.Name.Outlines, First=entry, Last=entry, Count=1))
+    entry.Parent = doc.Root.Outlines
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    data = buffer.getvalue()
+    found = activecontent.pdf(io.BytesIO(data))
+    stripped, rows, why = activecontent.strip_pdf_bytes(data)
+    with pikepdf.open(io.BytesIO(stripped)) as done:
+        annots = list(done.pages[0].Annots)
+        actions = [(str(a.A.get("/S")), str(a.A.get("/URI", "")), "/Next" in a.A)
+                   if "/A" in a else None for a in annots]
+        outline = done.Root.Outlines.First
+        entry_kept = str(outline.Title) == "One" and "/A" not in outline
+    said = activecontent.SCRIPT_LINKS
+    return [
+        ("a link to javascript:, one in capitals after a space and a control character, "
+         "one to data:text/html, a page link's next action, and an outline entry's are "
+         "counted, an https: link not",
+         lambda: found == [("", said, 5, "")] or fail(repr(found))),
+        ("strip_pdf_bytes takes each out, the annotations and the outline entry kept, the "
+         "https: link and the page link kept",
+         lambda: why is None and rows == [(said, 5, "")]
+         and actions == [None, None, None, ("/URI", "https://example.org/a.html", False),
+                         ("/GoTo", "", False)]
+         and entry_kept and activecontent.pdf(io.BytesIO(stripped)) == []
+         or fail(repr((why, rows, actions, entry_kept)))),
+    ]
+
+
 def check_active_built():
     """lib/activecontent.py on what a run builds: a formula's MathML, as
     LaTeX's tagging attaches it through a structure element's /AF and the
@@ -27106,6 +27165,7 @@ GROUPS = [
      check_active_files),
     ("lib/activecontent.py, a built target's formulas, links, and Office files' SVGs",
      check_active_built),
+    ("lib/activecontent.py, a PDF's links to a script's address", check_active_script_links),
     ("lib/activecontent.py, raw blocks of every format, and markup by what it is",
      check_active_formats),
     ("lib/knownattachments.py, the files LaTeX attaches that the checks keep",

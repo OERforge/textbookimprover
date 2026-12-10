@@ -21,7 +21,9 @@ person can judge it before the book goes out.
   tagging attaches them, and a file LaTeX attaches whose bytes are a
   known release's, lib/known-attachments.yaml), forms (XFA among them), and launch, submit, import, and
   remote-go-to actions (but a link to another PDF beside it, LOCAL_PDF),
-  rich media, movies, sounds, and 3D.
+  links to a script's address (javascript: and the others SCRIPT_SCHEMES
+  names, which a reader may hand to a browser), rich media, movies,
+  sounds, and 3D.
 - **HTML pages and SVG pictures**, and any file a server serves as
   markup, by its name or its first bytes (markup_kind): scripts, event
   handlers, javascript: and other script addresses, embedded frames,
@@ -336,6 +338,8 @@ def _pdf_dictionary(obj, found, is_root, local_links=False, counted=None):
     kind = str(obj.get("/S", ""))
     if kind in PDF_ACTIONS and not (local_links and _local_link(obj)):
         found.add(f"{kind[1:]} actions")
+    elif _script_link(obj):
+        found.add(SCRIPT_LINKS)
     subtype = str(obj.get("/Subtype", ""))
     if subtype in PDF_ANNOTATIONS:
         found.add(f"{subtype[1:]} annotations")
@@ -1578,9 +1582,30 @@ def strip_svg_bytes(data):
     return cleaned.encode("utf-8"), rows, None
 
 
-def _pdf_action(value):
+# A link's action whose address a browser would run (javascript: and
+# SCRIPT_SCHEMES' others), as a PDF reader may hand it to one; a link to
+# any other address is kept.
+SCRIPT_LINKS = "links to a script's address (javascript: and the like)"
+
+
+def _script_link(value):
+    """Whether value is a URI action whose address is a script's."""
     import pikepdf
-    return isinstance(value, pikepdf.Dictionary) and str(value.get("/S", "")) in PDF_ACTIONS
+    return isinstance(value, pikepdf.Dictionary) and str(value.get("/S", "")) == "/URI" \
+        and _script_address(str(value.get("/URI", "")))
+
+
+def _pdf_action(value):
+    """Whether value is an action strip_pdf_bytes takes out: one
+    PDF_ACTIONS names, or a link to a script's address."""
+    import pikepdf
+    return isinstance(value, pikepdf.Dictionary) and (
+        str(value.get("/S", "")) in PDF_ACTIONS or _script_link(value))
+
+
+def _action_said(value):
+    """What the report calls an action taken out."""
+    return SCRIPT_LINKS if _script_link(value) else f"{str(value.get('/S'))[1:]} actions"
 
 
 # A link to another PDF of the book's, as LaTeX's hyperref writes one
@@ -1618,7 +1643,9 @@ def strip_pdf_bytes(data):
     its scripts and actions: the action on opening unless it goes to a
     page, the document's, a page's, a field's, and an annotation's
     actions (/AA), every action PDF_ACTIONS names wherever it's put (a
-    link's, an outline entry's, the next of another's), the named scripts
+    link's, an outline entry's, the next of another's) and every link to
+    a script's address (its annotation kept, a link that does nothing),
+    the named scripts
     and attached files, the name tree's and those an object's /AF
     names (a formula's MathML and TeX source and a known file kept,
     _kept_file and _kept_af), the
@@ -1721,7 +1748,7 @@ def strip_pdf_bytes(data):
                                 URI=pikepdf.String(_local_link(value)))
                             found.add("links to another PDF, kept as links to its address")
                         elif _pdf_action(value):
-                            found.add(f"{str(value.get('/S'))[1:]} actions")
+                            found.add(_action_said(value))
                             del here[key]
                         elif key == "/Annots" and isinstance(value, pikepdf.Array):
                             kept = [a for a in value if not (
@@ -1735,7 +1762,7 @@ def strip_pdf_bytes(data):
                 elif isinstance(here, pikepdf.Array):
                     for index in reversed(range(len(here))):
                         if _pdf_action(here[index]):
-                            found.add(f"{str(here[index].get('/S'))[1:]} actions")
+                            found.add(_action_said(here[index]))
                             del here[index]
                     children = list(here)
                 else:
