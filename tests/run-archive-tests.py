@@ -1201,7 +1201,8 @@ def case_replicate(work):
          "each output the same",
          lambda: kept.returncode == 0 and "Replicated: each of the" in kept.stdout
          and "at its moment (1764000000)" in kept.stdout
-         and "Converting in a sandbox" in kept.stdout + kept.stderr
+         and re.search(r"Converting in a sandbox|sandboxed with Landlock",
+                       kept.stdout + kept.stderr)
          or fail(kept.stdout[-1500:] + kept.stderr[-1500:])),
         ("the option that loosened the recorded run is left out, and named",
          lambda: "Left out, since an archive may be someone else's" in kept.stdout
