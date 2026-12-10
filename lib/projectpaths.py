@@ -631,9 +631,13 @@ class _Messages:
     and, once named, a file of the project's by its path from the
     project's folder (name_from_project)."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, line_ends=False):
         self._stream = stream
         self._inside = None
+        # A carriage return before a line break, which ends a CSV's row,
+        # kept as it is, for a terminal moves to the line's start and then
+        # to the next whatever it shows.
+        self._line_ends = line_ends
 
     def name_from(self, roots):
         # A path of the project's: the folder, a separator, and a name
@@ -647,10 +651,20 @@ class _Messages:
         # folder, and is printed as it was run.
         if self._inside is not None and not text.startswith("+ "):
             text = self._inside.sub("", text)
+        if self._line_ends:
+            return self._stream.write("\r\n".join(shown(part) for part in text.split("\r\n")))
         return self._stream.write(shown(text))
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
+
+
+def _terminal(stream):
+    """Whether stream is a terminal's."""
+    try:
+        return stream is not None and stream.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
 
 
 def name_from_project(root=None, stdout=False):
@@ -667,7 +681,10 @@ def name_from_project(root=None, stdout=False):
     left as it is unless stdout says it holds messages too: a tool whose
     standard output is read by the run that started it (the files
     split-pages.py, build-epub.py, and build-pdf.py wrote, a line each)
-    writes whole paths there, which are read from another folder.
+    writes whole paths there, which are read from another folder. On a
+    terminal, though, a person reads it, so a control character there is
+    shown as its escape all the same, its paths kept whole: a book's file
+    names reach those lines, and its tables' labels table-census.py's CSV.
 
     Every message, with a project's folder or without one, shows a
     control character as its escape (shown): a book's file names and
@@ -680,6 +697,8 @@ def name_from_project(root=None, stdout=False):
             setattr(sys, name, _Messages(stream))
         if getattr(sys, name) is not None:
             streams.append(getattr(sys, name))
+    if not stdout and _terminal(sys.stdout) and not isinstance(sys.stdout, _Messages):
+        sys.stdout = _Messages(sys.stdout, line_ends=True)
     if root is not None:
         os.environ[NAMED_FROM] = os.path.abspath(root)
     root = os.environ.get(NAMED_FROM, "")

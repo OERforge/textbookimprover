@@ -15320,6 +15320,35 @@ def check_named_from_project():
                  "print('plain says: ' + chr(27) + '[7m', file=sys.stderr)\n" % lib)
     plain = subprocess.run([sys.executable, os.path.join(work, "plain.py")],
                            capture_output=True, text=True, env=env)
+    # And on a terminal, where a person reads it, standard output shown so
+    # too: the program's on a pseudo-terminal, read to its end, a CSV's
+    # row among what it writes.
+    with open(os.path.join(work, "rows.py"), "w", encoding="utf-8") as fh:
+        fh.write("import sys\nsys.path.insert(0, %r)\nimport projectpaths\n"
+                 "projectpaths.name_from_project()\n"
+                 "print('plain: ' + chr(27) + '[7m')\n"
+                 "sys.stdout.write('a row, ' + chr(13) + 'x' + chr(13) + chr(10))\n" % lib)
+    on_terminal = None
+    try:
+        import pty
+        master, child_end = pty.openpty()
+    except (ImportError, OSError):
+        master = None
+    if master is not None:
+        subprocess.run([sys.executable, os.path.join(work, "rows.py")], stdout=child_end,
+                       stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env)
+        os.close(child_end)
+        got = b""
+        while True:
+            try:
+                piece = os.read(master, 4096)
+            except OSError:     # the far end closed, as Linux says it
+                break
+            if not piece:
+                break
+            got += piece
+        os.close(master)
+        on_terminal = got.decode("utf-8", "replace")
     lines = ran.stdout.splitlines()
     users = {}
     for name in ("convert.py", "build-pdf.py", "build-epub.py", "build-cartridge.py",
@@ -15405,6 +15434,12 @@ def check_named_from_project():
          "may read keeps its bytes",
          lambda: plain.stderr == "plain says: \\x1b[7m\n"
          and plain.stdout == "plain: \x1b[7m\n"),
+        ("but on a terminal, which a person reads, standard output is shown so too, a "
+         "carriage return that ends a CSV's row before its line break kept (where Python "
+         "has pty)",
+         lambda: on_terminal is None
+         or (on_terminal == "plain: \\x1b[7m\r\na row, \\x0dx\r\r\n"
+             or fail(repr(on_terminal)))),
         ("every program in bin/ and util/ asks for it before anything else, for standard "
          "output too but in split-pages.py, build-epub.py, and build-pdf.py, whose standard "
          "output is the files they wrote, and table-census.py, whose standard output is a CSV",
