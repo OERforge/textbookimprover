@@ -1744,6 +1744,95 @@ def bookmark_names(ident):
     return (older, newer)
 
 
+# The Pandoc from which the writer names bookmarks as bookmark_names'
+# second (#11845).
+HIDDEN_BOOKMARKS_PANDOC = (3, 12)
+
+
+def bookmark_name(ident):
+    """The bookmark name the Pandoc on the path gives an id."""
+    return bookmark_names(ident)[pandoc_version() >= HIDDEN_BOOKMARKS_PANDOC]
+
+
+# Links between pages. A page links another as <page>.html or
+# <page>.html#id, the page the run writes, which no Word file has beside
+# it: a link in a Word file to another of the target's files names that
+# file and the bookmark the writer gave the id there, as Word itself
+# links a place in another file.
+PAGE_LINK = re.compile(r"([^/\\#?:]+)\.html(?:#(.*))?\Z", re.S)
+
+
+def page_links(doc, files):
+    """Each link in the page's AST to a page whose Word file is one of
+    files (the stems the target writes), <stem>.html or <stem>.html#id,
+    made a link to that file, <stem>.docx, and the id's bookmark, as the
+    writer names it there; changed in place. Returns how many."""
+    newer = pandoc_version() >= HIDDEN_BOOKMARKS_PANDOC
+    changed = 0
+    stack = [doc.get("blocks", [])]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            c = node.get("c")
+            if node.get("t") == "Link" and isinstance(c, list) and len(c) == 3:
+                target = c[2]
+                m = PAGE_LINK.match(target[0]) if isinstance(target[0], str) else None
+                if m and m.group(1) in files:
+                    fragment = m.group(2)
+                    target[0] = m.group(1) + ".docx" + (
+                        "#" + bookmark_names(fragment)[newer] if fragment else "")
+                    changed += 1
+            if isinstance(c, (list, dict)):
+                stack.append(c)
+    return changed
+
+
+HYPERLINK_RELATIONSHIP = re.compile(r"<Relationship\b[^<>]*>")
+HYPERLINK_OPENING = re.compile(r"<w:hyperlink\b([^<>]*?)(/?)>")
+
+
+def file_anchors(xml, rels, files):
+    """A hyperlink to a place in another of the target's Word files
+    (files, their stems), whose address Pandoc's writer gives as the file
+    and the place after a "#" (b.docx#_name), written as Word writes
+    one: the relationship's address the file alone, and the place the
+    hyperlink's w:anchor, which Word adds to the address
+    (MS-OI29500 2.1.521). Returns (xml, rels, how many hyperlinks)."""
+    places = {}
+
+    def relationship(m):
+        tag = m.group(0)
+        rid = re.search(r'\bId="([^"]*)"', tag)
+        target = re.search(r'\bTarget="([^"]*)"', tag)
+        if not (rid and target and 'TargetMode="External"' in tag
+                and "/relationships/hyperlink\"" in tag):
+            return tag
+        name, mark, place = html.unescape(target.group(1)).partition("#")
+        if not (mark and place and name.endswith(".docx") and name[:-5] in files):
+            return tag
+        places[rid.group(1)] = place
+        return tag[:target.start(1)] + html.escape(name, quote=True) + tag[target.end(1):]
+
+    rels = HYPERLINK_RELATIONSHIP.sub(relationship, rels)
+    if not places:
+        return xml, rels, 0
+    count = 0
+
+    def hyperlink(m):
+        nonlocal count
+        attrs = m.group(1)
+        rid = re.search(r'\br:id="([^"]*)"', attrs)
+        if not rid or rid.group(1) not in places or "w:anchor=" in attrs:
+            return m.group(0)
+        count += 1
+        return '<w:hyperlink%s w:anchor="%s"%s>' % (
+            attrs, html.escape(places[rid.group(1)], quote=True), m.group(2))
+
+    return HYPERLINK_OPENING.sub(hyperlink, xml), rels, count
+
+
 def id_map(doc):
     """{bookmark name: id} for every id on the page, and every link to one
     within it, whose bookmark name isn't the id."""
@@ -1903,13 +1992,15 @@ def unread_said(exc):
     return " ".join(str(exc).split())[:UNREAD_SAID]
 
 
-def finish(path, doc, keep=None, footer=()):
+def finish(path, doc, keep=None, footer=(), files=()):
     """Rewrite the .docx at path with what the page's AST says; returns a
     dict of counts: tooltips, decorative, first_columns, bars, and compat
     (1 when the mode was set). keep: the bookmark names links go to, when
     the others are to go (bookmarks: linked); None keeps them all.
     footer: the footer setting's paragraphs, as text (pagefooter), for
-    every page's footer."""
+    every page's footer. files: the stems of the target's other Word
+    files, a link to a place in which is written as Word writes it
+    (file_anchors)."""
     if isinstance(doc, str):
         with open(doc, encoding="utf-8") as fh:
             doc = json.load(fh)
@@ -1941,6 +2032,10 @@ def finish(path, doc, keep=None, footer=()):
         xml = text(part)
         xml, n = screentips(xml, text(rels), facts["links"])
         counts["tooltips"] += n
+        if files and rels in parts:
+            xml, written, n = file_anchors(xml, text(rels), files)
+            parts[rels] = written.encode("utf-8")
+            counts["page_links"] = counts.get("page_links", 0) + n
         # A table's caption in its style, while the tables' marks show it.
         xml, n = table_captions(xml)
         counts["table_captions"] = counts.get("table_captions", 0) + n

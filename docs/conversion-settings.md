@@ -186,7 +186,7 @@ A link to a page of this book on the publisher's site -- https://openstax.org/bo
 
 **`merge`**—one of `off`, `groups`; default `off`
 
-For a markdown, asciidoc, or docx target: off writes one file per page, as the rest of the run sees pages. groups writes one file per top-level entry of the book's contents, with each page under it as a section, so a book whose sources are one file per section comes back as one file per chapter. Links between merged pages become links inside the file, and links to a page in another file name that file.
+For a markdown, asciidoc, or docx target: off writes one file per page, as the rest of the run sees pages. groups writes one file per top-level entry of the book's contents, with each page under it as a section, so a book whose sources are one file per section comes back as one file per chapter. Links between merged pages become links inside the file, and links to a page in another file name that file, a Word file's at the bookmark there.
 
 ## notes
 

@@ -1376,6 +1376,46 @@ def apply_id_map(docx_path, json_path):
     return renamed
 
 
+FILE_LINK = re.compile(r"(?:\./)?([^/\\#?:]+\.docx)(?:#(.*))?\Z", re.S)
+
+
+def page_links(json_path, pages):
+    """Each link in the page to another Word file of the book, <name>.docx
+    or <name>.docx#bookmark, as Word links a place in another file and a
+    Word target writes a link to another page, made a link to that file's
+    page, <stem>.html or <stem>.html#id: the bookmark named again from
+    that file's own id map, or kept, a name an author gave it in Word.
+    pages: {file name: (stem, {bookmark: id})}. Returns how many."""
+    import json
+    from urllib.parse import unquote
+    with open(json_path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    changed = 0
+    stack = [doc.get("blocks", [])]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            c = node.get("c")
+            if node.get("t") == "Link" and isinstance(c, list) and len(c) == 3:
+                target = c[2]
+                m = FILE_LINK.match(target[0]) if isinstance(target[0], str) else None
+                found = m and pages.get(unquote(m.group(1)))
+                if found:
+                    stem, names = found
+                    place = m.group(2)
+                    target[0] = stem + ".html" + (
+                        "#" + names.get(place, place) if place else "")
+                    changed += 1
+            if isinstance(c, (list, dict)):
+                stack.append(c)
+    if changed:
+        with open(json_path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False)
+    return changed
+
+
 def numbered_code(docx_path):
     """[(text as Pandoc reads it, text without the numbers, first number or
     0, language or None)] for each code paragraph a Word target numbered

@@ -11597,6 +11597,177 @@ def check_deck_math_note():
     ]
 
 
+def check_word_page_links():
+    """A Word target's link to another page names that page's Word file
+    and the bookmark the writer gave the id there, as each Pandoc names
+    it (docxtarget.page_links), written as Word writes a link to a place
+    in another file, the file the address and the bookmark the
+    hyperlink's anchor (file_anchors); a merged file's names the file
+    it's in (retarget_links); and reading a Word file, a link to a place
+    in another of the book's makes a link to its page and the id the
+    bookmark stood for (docxrepair.page_links)."""
+    import docxrepair
+    import docxtarget
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_word_links")
+
+    def link(url):
+        return {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "x"}], [url, ""]]}
+
+    def page(*urls):
+        # Inside a note, a quotation, and a list item, as well as a paragraph.
+        links = [link(u) for u in urls]
+        return {"pandoc-api-version": [1, 23], "meta": {}, "blocks": [
+            {"t": "Para", "c": links[:2]},
+            {"t": "BlockQuote", "c": [{"t": "BulletList", "c": [[{"t": "Plain", "c": [
+                {"t": "Note", "c": [{"t": "Para", "c": links[2:]}]}]}]]}]}]}
+
+    def urls(doc):
+        found, stack = [], [doc["blocks"]]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, list):
+                stack.extend(reversed(node))
+            elif isinstance(node, dict):
+                if node.get("t") == "Link":
+                    found.append(node["c"][2][0])
+                stack.append(node.get("c"))
+        return found
+    given = ("b.html#fs-there", "b.html", "c.html#x", "https://example.org/b.html#y",
+             "#also", "b.html#plain", "sub/b.html#z", "b.html#")
+
+    def written(version):
+        saved = docxtarget.pandoc_version
+        docxtarget.pandoc_version = lambda: version
+        try:
+            doc = page(*given)
+            n = docxtarget.page_links(doc, {"a", "b"})
+            return urls(doc), n
+        finally:
+            docxtarget.pandoc_version = saved
+    hashed = "_" + hashlib.sha1(b"fs-there").hexdigest()[1:]
+    newer, newer_n = written((3, 14))
+    older, older_n = written((3, 11, 4))
+    # The writer's relationships and hyperlinks, as Pandoc writes them.
+    rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/hyperlink" Id="rId8" Target="b.docx#%s" TargetMode="External" />'
+            '<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/hyperlink" Id="rId9" Target="b.docx" TargetMode="External" />'
+            '<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/hyperlink" Id="rId10" Target="c.docx#_y" TargetMode="External" />'
+            '<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/hyperlink" Id="rId11" Target="https://example.org/b.docx#_z" '
+            'TargetMode="External" />'
+            '<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/image" Id="rId12" Target="b.docx#_w" />'
+            '<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/hyperlink" Id="rId13" Target="b.docx#_a&amp;b" '
+            'TargetMode="External" /></Relationships>' % hashed)
+    xml = ('<w:p><w:hyperlink r:id="rId8"><w:r><w:t>one</w:t></w:r></w:hyperlink>'
+           '<w:hyperlink r:id="rId8"><w:r><w:t>again</w:t></w:r></w:hyperlink>'
+           '<w:hyperlink r:id="rId9"><w:r><w:t>top</w:t></w:r></w:hyperlink>'
+           '<w:hyperlink r:id="rId10"><w:r><w:t>other</w:t></w:r></w:hyperlink>'
+           '<w:hyperlink r:id="rId11"><w:r><w:t>site</w:t></w:r></w:hyperlink>'
+           '<w:hyperlink r:id="rId13" w:history="1"><w:r><w:t>amp</w:t></w:r></w:hyperlink>'
+           '<w:hyperlink w:anchor="_also"><w:r><w:t>here</w:t></w:r></w:hyperlink></w:p>')
+    anchored, new_rels, anchored_n = docxtarget.file_anchors(xml, rels, {"a", "b"})
+    targets = dict(re.findall(r'Id="(rId\d+)" Target="([^"]*)"', new_rels))
+    anchors = re.findall(r'<w:hyperlink ([^>]*)>', anchored)
+    untouched = docxtarget.file_anchors(xml, rels, {"a"})
+    # Long runs with no closing angle bracket, in a part and its relationships.
+    slow = "<w:hyperlink " * 20000 + "x" * 200000
+    started_at = time.process_time()
+    docxtarget.file_anchors(slow, rels + "<Relationship " * 20000 + "y" * 200000, {"b"})
+    slow_time = time.process_time() - started_at
+    # Read back: the bookmark named again by the file's own map, an
+    # author's own kept, a file's name with a space in it, and what isn't
+    # another of the book's Word files left.
+    work = tempfile.mkdtemp(prefix="unit-word-links-")
+    atexit.register(shutil.rmtree, work, True)
+    target_doc = {"blocks": [{"t": "Header", "c": [2, ["fs-there", [], []], []]},
+                             {"t": "Header", "c": [2, ["plain", [], []], []]}]}
+    pages = {"b.docx": ("b", docxtarget.id_map(target_doc)),
+             "Chapter 2.docx": ("Chapter-2", {})}
+    read_given = ["b.docx#" + hashed, "b.docx#AuthorsMark", "b.docx", "Chapter%202.docx#Intro",
+                  "./b.docx#_plain", "../b.docx#x", "c.docx#x", "https://example.org/b.docx#y",
+                  "b.docx.bak#x", "b.DOCX#x"]
+    path = os.path.join(work, "a.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(page(*read_given), fh)
+    read_n = docxrepair.page_links(path, pages)
+    with open(path, encoding="utf-8") as fh:
+        read = urls(json.load(fh))
+    # A round trip, as each Pandoc names a page's ids.
+    round_trip = []
+    for version in ((3, 14), (3, 11, 4)):
+        saved = docxtarget.pandoc_version
+        docxtarget.pandoc_version = lambda: version
+        try:
+            doc = page("b.html#fs-there", "b.html#plain", "b.html#_lead")
+            docxtarget.page_links(doc, {"b"})
+        finally:
+            docxtarget.pandoc_version = saved
+        target_doc["blocks"].append({"t": "Header", "c": [2, ["_lead", [], []], []]})
+        back = os.path.join(work, "round.json")
+        with open(back, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        docxrepair.page_links(back, {"b.docx": ("b", docxtarget.id_map(target_doc))})
+        with open(back, encoding="utf-8") as fh:
+            round_trip.append(urls(json.load(fh)))
+    # A merged file's link to a page in another file, with the extension
+    # a Word target asks for.
+    merged = [{"t": "Para", "c": [link("b.html#fs-there"), link("c.html"), link("b.html")]}]
+    convert.retarget_links(merged, {"b": "First", "a": "First", "c": "Second",
+                                    "__here__": "Second"}, ".html")
+    merged_urls = [x["c"][2][0] for x in merged[0]["c"]]
+    plain = [{"t": "Para", "c": [link("b.html#fs-there")]}]
+    convert.retarget_links(plain, {"b": "First", "__here__": "Second"})
+    return [
+        ("a link to another page's id names its Word file and the bookmark Pandoc 3.12 or "
+         "later gives the id there, a hidden one, hashed where the id has a hyphen, in a "
+         "paragraph, a list, a quotation, and a note",
+         lambda: newer == ["b.docx#" + hashed, "b.docx", "c.html#x",
+                           "https://example.org/b.html#y", "#also", "b.docx#_plain",
+                           "sub/b.html#z", "b.docx"] and newer_n == 4),
+        ("and the one an earlier Pandoc gives it, the id itself where it starts with a letter",
+         lambda: older[0] == "b.docx#fs-there" and older[5] == "b.docx#plain"
+         and older_n == 4),
+        ("a hyperlink to a place in another of the target's files is written as Word writes "
+         "one: the file the relationship's address, the place the hyperlink's anchor, each "
+         "hyperlink of a shared relationship, an escape kept as one",
+         lambda: targets["rId8"] == "b.docx" and targets["rId13"] == "b.docx"
+         and anchors[:2] == ['r:id="rId8" w:anchor="%s"' % hashed] * 2
+         and anchors[5] == 'r:id="rId13" w:history="1" w:anchor="_a&amp;b"'
+         and anchored_n == 3),
+        ("a link to a file alone, to a file the target doesn't write, to a site, and a "
+         "relationship that isn't a hyperlink's, are left as they were, as is a link within "
+         "the file",
+         lambda: targets["rId9"] == "b.docx" and targets["rId10"] == "c.docx#_y"
+         and targets["rId11"] == "https://example.org/b.docx#_z"
+         and targets["rId12"] == "b.docx#_w"
+         and anchors[2:5] == ['r:id="rId9"', 'r:id="rId10"', 'r:id="rId11"']
+         and anchors[6] == 'w:anchor="_also"'
+         and untouched == (xml, rels, 0)),
+        ("a part and relationships of long runs with no tag's end are read in time",
+         lambda: slow_time < 4),
+        ("read back, a link to a place in another of the book's Word files is a link to its "
+         "page, the bookmark the id the file's map gives, an author's own bookmark kept, and "
+         "a file's name with a space found, in a paragraph, a list, a quotation, and a note",
+         lambda: read[:5] == ["b.html#fs-there", "b.html#AuthorsMark", "b.html",
+                              "Chapter-2.html#Intro", "b.html#plain"] and read_n == 5),
+        ("and a link to another folder's, a file that isn't one of the book's, a site, a "
+         "name that only starts as one's, and another case's are left",
+         lambda: read[5:] == ["../b.docx#x", "c.docx#x", "https://example.org/b.docx#y",
+                              "b.docx.bak#x", "b.DOCX#x"]),
+        ("written with either Pandoc and read back, a link is to the page and id it was",
+         lambda: round_trip == [["b.html#fs-there", "b.html#plain", "b.html#_lead"]] * 2),
+        ("a merged Word file's link to a page in another names that file as the Word target "
+         "asks, and a Markdown file's as before",
+         lambda: merged_urls == ["First.html#fs-there", "#c", "First.html#b"]
+         and plain[0]["c"][0]["c"][2][0] == "First.md#fs-there"),
+    ]
+
+
 def check_docx_repair():
     """Bookmarks between blocks move into the block that follows."""
     import xml.etree.ElementTree as ET
@@ -27639,6 +27810,7 @@ GROUPS = [
     ("the project's sample", check_project_sample),
     ("caption contrast", check_contrast),
     ("manifest names", check_manifest_names),
+    ("a Word target's links between pages, written and read", check_word_page_links),
     ("repairing a .docx on the way in", check_docx_repair),
     ("a list item's later paragraphs, indented as Pandoc 3.13 writes them",
      check_list_continuations),

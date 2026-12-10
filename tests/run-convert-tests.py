@@ -11091,6 +11091,113 @@ def case_word_bookmarks(work):
     ]
 
 
+def case_word_page_links(work):
+    """A docx target's link to a place on another page is a link to that
+    page's Word file and its bookmark there, as Word writes one, the
+    relationship's address the file and the place the hyperlink's anchor,
+    and the bookmark kept; with merge: groups, to the file the page is in,
+    and within a file to the page's heading, its bookmark kept too. Read
+    back as a book's sources, each is a link to the page and id it was."""
+    os.makedirs(work)
+    for name, text in (
+            ("a.md", "# Alpha\n\n## Linked here {#here}\n\nSee [the other page](b.md#fs-there), "
+                     "[its top](b.md), and [below](#also).\n\n## Also {#also}\n\nText.\n"),
+            ("b.md", "# Beta\n\n## Over there {#fs-there}\n\nBack to [alpha](a.md#here).\n"),
+            ("c.md", "# Gamma\n\nTo [alpha's place](a.md#here), [beta's](b.md#fs-there), "
+                     "and [beta](b.md).\n")):
+        with open(place(work, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.links\n  title: Links\n  contents:\n"
+                 "    - title: First\n      items: [a, b]\n    - title: Second\n      items: [c]\n")
+    result = convert(work, "targets:\n  word:\n    format: docx\n  merged:\n    format: docx\n"
+                     "    merge: groups\n", project=False, fixtures=())
+
+    def word(*parts):
+        """(hyperlinks as (address, anchor), bookmark names) of a Word file."""
+        if not exists(work, *parts):
+            return [], set()
+        with zipfile.ZipFile(place(work, *parts)) as z:
+            xml = z.read("word/document.xml").decode("utf-8")
+            rels = z.read("word/_rels/document.xml.rels").decode("utf-8")
+        targets = {}
+        for tag in re.findall(r"<Relationship\b[^>]*>", rels):
+            rid, target = re.search(r'Id="([^"]*)"', tag), re.search(r'Target="([^"]*)"', tag)
+            targets[rid.group(1)] = target.group(1)
+        links = []
+        for attrs in re.findall(r"<w:hyperlink\b([^>]*)>", xml):
+            rid, anchor = re.search(r'r:id="([^"]*)"', attrs), re.search(r'w:anchor="([^"]*)"', attrs)
+            links.append((targets.get(rid.group(1)) if rid else None,
+                          anchor.group(1) if anchor else None))
+        return links, set(re.findall(r'<w:bookmarkStart w:id="\d+" w:name="([^"]+)"', xml))
+    a, b, c = word("word", "a.docx"), word("word", "b.docx"), word("word", "c.docx")
+    first, second = word("merged", "First.docx"), word("merged", "c.docx")
+
+    def lands(links, files):
+        """Every link to another file names one of them, at a bookmark it has."""
+        return links and all(
+            address is None and anchor in files["."][1]
+            or address in files and (anchor is None or anchor in files[address][1])
+            for address, anchor in links)
+
+    def back(folder):
+        """The target's Word files read back as a book: {page: (links, ids)}."""
+        again = beside(work, "back-" + folder)
+        os.makedirs(again)
+        for name in os.listdir(os.path.join(work, "output", folder)) \
+                if os.path.isdir(os.path.join(work, "output", folder)) else ():
+            if name.endswith(".docx"):
+                shutil.copy(os.path.join(work, "output", folder, name), place(again, name))
+        convert(again, "targets:\n  html:\n    format: html\n", project=False, fixtures=())
+        pages = {}
+        folder_out = os.path.join(again, "output", "html")
+        for name in sorted(os.listdir(folder_out)) if os.path.isdir(folder_out) else ():
+            if name.endswith(".html"):
+                text = read(os.path.join(folder_out, name))
+                main = text[text.find("<main"):text.find("</main>")]
+                pages[name] = ([h for h in re.findall(r'href="([^"]*)"', main)],
+                               set(re.findall(r'id="([^"]*)"', main)))
+        return pages
+    pages, merged_pages = back("word"), back("merged")
+
+    def resolves(pages):
+        """Every link between pages goes to a page and an id it has."""
+        found = [(name, h) for name, (links, _) in pages.items() for h in links
+                 if not h.startswith("http")]
+        return found and all(
+            (h.split("#")[0] or name) in pages
+            and ("#" not in h or h.split("#", 1)[1] in pages[h.split("#")[0] or name][1])
+            for name, h in found)
+    return [
+        ("the book converts", lambda: result.returncode == 0),
+        ("a Word file's link to another page's place names the page's Word file, its anchor "
+         "the bookmark the page's file has for the id, and a link to the page names the "
+         "file alone",
+         lambda: a[0] and ("b.docx", None) in a[0]
+         and sum(1 for t, n in a[0] if t == "b.docx" and n in b[1]) == 1
+         and sum(1 for t, n in c[0] if t == "b.docx" and n in b[1]) == 1
+         and sum(1 for t, n in c[0] if t == "a.docx" and n in a[1]) == 1
+         and lands(a[0], {".": a, "b.docx": b}) and lands(b[0], {".": b, "a.docx": a})
+         and lands(c[0], {".": c, "a.docx": a, "b.docx": b})),
+        ("no Word file links to a page the run writes",
+         lambda: not any(t and re.search(r"\.(?:html|md)(?:#|\Z)", t)
+                         for links, _ in (a, b, c, first, second) for t, _ in links)),
+        ("merged, a file's link to a page in another names that file, at the page's own "
+         "heading or the place, and a link within a file reaches the page's heading, each "
+         "bookmark kept",
+         lambda: len(second[0]) == 3 and all(t == "First.docx" and n in first[1]
+                                             for t, n in second[0])
+         and lands(first[0], {".": first})),
+        ("read back as a book, each link between pages is to the page and id it was",
+         lambda: resolves(pages) and "b.html#fs-there" in pages.get("a.html", ([], ()))[0]
+         and "a.html#here" in pages.get("c.html", ([], ()))[0]),
+        ("and so is the merged files'",
+         lambda: resolves(merged_pages)
+         and "First.html#fs-there" in merged_pages.get("c.html", ([], ()))[0]
+         and "First.html#b" in merged_pages.get("c.html", ([], ()))[0]),
+    ]
+
+
 def case_pdf_svg_without_converter(work):
     """A book with an SVG image and a pdf target, on a machine without
     rsvg-convert: the run stops before LaTeX, saying what to install. The
@@ -18021,6 +18128,7 @@ CASES = [
     ("a Word source whose part holds more than it declares", case_word_part_lies),
     ("a Word source whose document isn't well-formed XML", case_word_part_ill_formed),
     ("a docx target's bookmarks", case_word_bookmarks),
+    ("a docx target's links between pages", case_word_page_links),
     ("a page's title heading, and the title page", case_title_heading),
     ("who drafted a sidecar value, and whether it's reviewed", case_review_columns),
     ("reports and sidecars as Excel opens and saves them", case_excel_sidecars),

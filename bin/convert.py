@@ -2554,6 +2554,9 @@ LANGUAGE_DECLARED = False
 # by its master, as its preamble gives it. LANGUAGES: each page's
 # languages.Decision, by its name, worked out once for every target.
 PAGE_SOURCES = {}
+# The book's Word files, by name: (the page's name, the file's map of the
+# ids the Word target hashed), for a link from one to another.
+WORD_PAGES = {}
 # media.fix_names: whether a name in the sources that doesn't name its file
 # as every reader would is read as its file (portable_media_paths), or
 # stops the run; and the names met, for the stop.
@@ -4777,6 +4780,14 @@ def read_to_json(base, docs, env, work):
             say(f"# {name}: {tips} ScreenTip(s) kept as link titles")
         stems.append(stem)
         PAGE_SOURCES[stem] = ("docx", name)
+    # A link to another of the Word files, to a place in it as Word links
+    # one or as a Word target writes one, is a link to its page, the
+    # place named again from that file's own map of the ids it hashed.
+    WORD_PAGES.clear()
+    WORD_PAGES.update({name: (safe_stem(name[:-5]), docxrepair.id_map(
+        os.path.join(repaired_dir, name))) for name in docs})
+    for name, (stem, _) in WORD_PAGES.items():
+        docxrepair.page_links(P(base).raw(stem), WORD_PAGES)
     return stems
 
 
@@ -5008,6 +5019,8 @@ def read_variant(base, stem, path, work, env):
                                      if not os.path.isabs(out) else out)
         docxrepair.apply_number_lines(repaired, P(base).media(out)
                                       if not os.path.isabs(out) else out)
+        docxrepair.page_links(P(base).media(out) if not os.path.isabs(out) else out,
+                              WORD_PAGES)
         portable_media_paths(out, base, name)
     elif name.endswith((".adoc", ".asciidoc")):
         check_adoc_includes(base, [path])
@@ -6380,10 +6393,10 @@ def shift_headers(blocks, by):
                                   else [value], by)
 
 
-def retarget_links(blocks, where):
+def retarget_links(blocks, where, extension=".md"):
     """A link to a page becomes a link to the file that page is in:
     inside this file, just the fragment; in another, that file and the
-    page's anchor."""
+    page's anchor, the file named with extension."""
     def walk(node, here):
         if isinstance(node, dict):
             if node.get("t") == "Link":
@@ -6397,7 +6410,7 @@ def retarget_links(blocks, where):
                         node["c"][2][0] = fragment or (
                             "" if names_file else "#" + stem)
                     else:
-                        node["c"][2][0] = holder + ".md" + (
+                        node["c"][2][0] = holder + extension + (
                             fragment or ("" if names_file else "#" + stem))
             for value in node.values():
                 walk(value, here)
@@ -6500,12 +6513,13 @@ def unique_within_file(body, seen):
     return len(renamed)
 
 
-def merged_document(members, title, where, holder, base, book_language=None):
+def merged_document(members, title, where, holder, base, book_language=None,
+                    extension=".md"):
     """One document from several pages: the group's title as its own
     heading, each page a section under it, every page anchored by its
-    stem so a link can still name it. Its language is its pages', when
-    they're all in one, else the book's, and a page in another is a div
-    in its own."""
+    stem so a link can still name it, a link to another file naming it
+    with extension. Its language is its pages', when they're all in
+    one, else the book's, and a page in another is a div in its own."""
     api, blocks, seen, moved = None, [], set(), 0
     docs = []
     for stem, _, _ in members:
@@ -6551,7 +6565,7 @@ def merged_document(members, title, where, holder, base, book_language=None):
             part = [{"t": "Div", "c": [["", [], [["lang", own]]], part]}]
         blocks += part
     where = dict(where); where["__here__"] = holder
-    retarget_links(blocks, where)
+    retarget_links(blocks, where, extension)
     if moved:
         say(f"  {holder}: {moved} id(s) renamed where two pages used one")
     meta = {"title": {"t": "MetaString", "c": title}}
@@ -8745,15 +8759,6 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
     if target["media.lowercase"]:
         lowered = ["--lua-filter=" + SAFE_MEDIA_FILTER]
         env = dict(env, MEDIA_SAFE="0", MEDIA_LOWERCASE="1")
-    # bookmarks: linked keeps the bookmarks a link anywhere in the book goes
-    # to, within its page or from another, and the Word target's own.
-    keep = None
-    if str(target["format"]) == "docx" and str(target["bookmarks"]) == "linked":
-        docs = []
-        for path in pages:
-            with open(path, encoding="utf-8") as fh:
-                docs.append(json.load(fh))
-        keep = docxtarget.keep_bookmarks(docxtarget.linked_ids(docs))
     if str(target["merge"]) == "groups":
         tree, titles, _ = book_tree(project, every, numbering_for(target, project),
                                     target_audience(target))
@@ -8766,8 +8771,11 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
             where.setdefault(holder, holder)
         jobs = []
         for holder, title, members in plan:
+            # A Word file's link to another is written once each file's
+            # name is known (docxtarget.page_links), from the page's.
             document = merged_document(members, title, where, holder,
-                                       os.path.dirname(pages[0]), project["language"])
+                                       os.path.dirname(pages[0]), project["language"],
+                                       ".html" if target.format == "docx" else ".md")
             if target.format == "docx":
                 # Word's outline opens at Heading 1, the group's title, as
                 # a page's does (target-blocks.lua), not at its pages'
@@ -8786,6 +8794,21 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
     if word:
         jobs += colophon_documents(target, pages, work, project, withheld={"colophon"} if str(
             target["colophon"]) == "off" else ())
+    # A Word file's link to a page in another is to that file and the
+    # bookmark there (docxtarget.page_links), not to the page the run
+    # writes, which no Word file has beside it.
+    files = {stem for stem, _ in jobs} if word else set()
+    # bookmarks: linked keeps the bookmarks a link anywhere in the book goes
+    # to, within its file or from another, and the Word target's own: read
+    # from the files' documents, where a merged file's link to a page in
+    # it, or in another, goes to the page's own heading.
+    keep = None
+    if word and str(target["bookmarks"]) == "linked":
+        docs = []
+        for _, path in jobs:
+            with open(path, encoding="utf-8") as fh:
+                docs.append(json.load(fh))
+        keep = docxtarget.keep_bookmarks(docxtarget.linked_ids(docs))
     added = {"compat": 0, "tooltips": 0, "decorative": 0, "first_columns": 0}
     # The footer setting on every page (pagefooter): a Word file's own
     # footer, its words; the end of a Markdown or AsciiDoc file's text,
@@ -8811,8 +8834,9 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
             if losses is not None:
                 losses.extend((target.name, stem, kind, detail)
                               for kind, detail in docxtarget.losses(source))
+            linked = docxtarget.page_links(source, files)
             marked, marks = docxtarget.mark_blocks(source)
-            if marks:
+            if marks or linked:
                 page = os.path.join(work, f"{target.name}-{stem}.docx.json")
                 with open(page, "w", encoding="utf-8") as fh:
                     json.dump(marked, fh)
@@ -8838,7 +8862,7 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
             # 4,300 digits): the file isn't kept, and the run stops saying
             # why, where it stopped with a traceback.
             try:
-                finished = docxtarget.finish(out, page, keep, footer)
+                finished = docxtarget.finish(out, page, keep, footer, files)
             except (ValueError, ArithmeticError) as exc:
                 os.remove(out)
                 die(f"{stem}'s Word file for target {target.name} wasn't written: a number in it "
