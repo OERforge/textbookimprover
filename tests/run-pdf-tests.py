@@ -4208,7 +4208,24 @@ def build_cff2_face(work):
     where fontTools or LuaLaTeX isn't there."""
     if not shutil.which("lualatex"):
         return None
-    fonts = place(work, CFF2_FOLDER)
+    # The faces among the book's own sources, where its LaTeX may read
+    # them, and the pages set from there too: a book whose faces were
+    # beside it, outside the project, stopped in node mode on what LaTeX
+    # said it read ("which leads out of the project"), HarfBuzz mode's
+    # reading of a face being missing from that list.
+    book = place(work, "book")
+    os.makedirs(book)
+    files = {"chapter.md": f"# A chapter\n\n{CFF2_TEXT}\n",
+             "project.yaml": "project:\n  title: Boxes\n  identifier: org.example.boxes\n"
+                             "  language: en-US\n  contents:\n    - chapter\n",
+             "conversion.yaml": "targets:\n" + "".join(
+                 f"  {way}:\n    format: pdf\n    pdf:\n      metadata: {way}.yaml\n"
+                 for way in ("harf", "node"))}
+    for name, text in files.items():
+        with open(place(book, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    laid_out = laidout.settle(book, top=laidout.named_at_top(book))
+    fonts = place(book, CFF2_FOLDER)
     os.makedirs(fonts)
     if not (make_cff2_face(os.path.join(fonts, CFF2_FACE))
             and make_cff2_face(os.path.join(fonts, CFF2_WEIGHT), 1)):
@@ -4237,20 +4254,10 @@ def build_cff2_face(work):
         pages[way] = (place(work, way + ".pdf"),
                       open(log, encoding="utf-8", errors="replace").read()
                       if os.path.exists(log) else "")
-    book = place(work, "book")
-    os.makedirs(book)
-    files = {"chapter.md": f"# A chapter\n\n{CFF2_TEXT}\n",
-             "project.yaml": "project:\n  title: Boxes\n  identifier: org.example.boxes\n"
-                             "  language: en-US\n  contents:\n    - chapter\n",
-             "conversion.yaml": "targets:\n" + "".join(
-                 f"  {way}:\n    format: pdf\n    pdf:\n      metadata: {way}.yaml\n"
-                 for way in ("harf", "node"))}
     for way, renderer in (("harf", "  - Renderer=HarfBuzz\n"), ("node", "")):
-        files[way + ".yaml"] = (f"mainfont: {CFF2_FACE}\nmainfontoptions:\n"
-                                f"  - Path={fonts}/\n" + renderer)
-    for name, text in files.items():
-        with open(place(book, name), "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with open(laid_out.top(way + ".yaml"), "w", encoding="utf-8") as fh:
+            fh.write(f"mainfont: {CFF2_FACE}\nmainfontoptions:\n"
+                     f"  - Path={fonts}/\n" + renderer)
     converted = run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], book)
     built = {way: os.path.exists(place(book, way, "org.example.boxes.pdf"))
              for way in ("harf", "node")}

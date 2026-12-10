@@ -22,8 +22,10 @@ warning instead.
 
 The recorder is LuaLaTeX's -recorder, which lists every file TeX opens in
 a .fls file beside the PDF. It caught \\input, \\openin, \\includegraphics,
-img.scan, and Lua's io.open, and missed Lua's io.lines and loadfile
-(measured), so it's a second net, not a wall; a sandbox is the wall.
+img.scan, and Lua's io.open, and missed Lua's io.lines and loadfile,
+and a face luaotfload sets in HarfBuzz mode, which node mode's reading
+of the same face lists (measured), so it's a second net, not a wall; a
+sandbox is the wall.
 
 --allow-read FOLDER (allow) lets both accept LaTeX's own files under a
 folder of the person's, for one run: a package, a class, a bibliography,
