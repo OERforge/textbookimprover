@@ -561,13 +561,15 @@ node --version
 
 The first Node nvm installs becomes its default, the one each new terminal has; `node --version` says which, and Ace needs `v20` or later.
 
-**Ace, from npm.** As Ace's packages install, two of them download a browser each, Puppeteer's Chrome and Electron. Ace is to use Playwright's Chromium instead, so the two variables skip both:
+**Ace, from npm.** A package from npm can have an install script, which npm runs as you while it installs the package. Of the packages Ace 1.4.6 installs, two have one, Puppeteer and Electron, and each script downloads a browser. Ace is to use Playwright's Chromium instead, so `--ignore-scripts` installs Ace with no package's install script run:
 
 ```bash
-ELECTRON_SKIP_BINARY_DOWNLOAD=1 PUPPETEER_SKIP_DOWNLOAD=1 npm install -g @daisy/ace
+npm install -g --ignore-scripts @daisy/ace
 ```
 
-It takes about 110 MB and installs four commands. The one to use is `ace-puppeteer`, which checks in Chromium without a window; `ace` itself runs Electron, which wants a display. npm 11.20, which Node 26.13 comes with, ends with a warning that the two packages' install scripts aren't covered by `allowScripts`, without which npm 12 won't run them: they're the two downloads, so there's nothing to allow. `npm install -g --ignore-scripts @daisy/ace`, without the two variables, installs the same files and runs no package's install script: of the packages Ace 1.4.6 installs, only Puppeteer and Electron have one (measured with npm 10.9.9 on 2026-12-10, the two installations compared file by file; Ace installed that way printed its version and wasn't run on an EPUB). Its warnings of deprecated packages Ace uses, and its notice of a newer npm, don't matter here either.
+It takes about 110 MB and installs four commands. The one to use is `ace-puppeteer`, which checks in Chromium without a window; `ace` itself runs Electron, which wants a display. npm's warnings of deprecated packages Ace uses, and its notice of a newer npm, don't matter here. This page's command was `ELECTRON_SKIP_BINARY_DOWNLOAD=1 PUPPETEER_SKIP_DOWNLOAD=1 npm install -g @daisy/ace` before, which runs the two scripts and has each skip its download. The two commands install the same files (compared file by file with npm 10.9.9 and 11.21.3 on 2026-12-10), so an Ace installed that way needs nothing done. With the variables, npm 11.21 ends with a warning that the two scripts aren't covered by `allowScripts`, without which npm 12 won't run them; with `--ignore-scripts` it doesn't.
+
+If the command stops with `EACCES` on `/usr/local/lib/node_modules`, usually after warnings of `EBADENGINE` that name npm 9, the `npm` that ran is the system's and not nvm's: `command -v npm` names `/usr/bin/npm`. Don't run it again with `sudo`, as npm's message suggests, which would install Ace as root with the system's Node and npm, older than Ace asks for. Put nvm's first in that terminal instead: where `command -v nvm` says nothing, nvm isn't loaded there, and `source ~/.bashrc` loads it, its default Node first; where nvm is loaded, `nvm use --lts` puts its Node and npm first. Then run the command again.
 
 **Ace given Playwright's Chromium.** Add this line to `~/.bashrc`, as the validators' lines go in ([above](#optional-the-full-validators)):
 
@@ -599,7 +601,7 @@ python3 $T/bin/check-output.py --wcag --epub book.epub
 python3 $T/bin/audit.py --wcag book.epub
 ```
 
-Ace belongs to the Node it was installed with: a Node nvm installs later has no Ace until the `npm install -g` line runs with it. The run finds `ace-puppeteer` on the path; `ACE` names another command, or Ace's `bin/ace.js`, which runs with `node`. Ace 1.4.6 ran so under WSL 2, set up as above, on _Principles of Marketing_'s EPUB, and with Node 26.13.0 and 22.23.4 and Playwright 1.63's headless Chromium in an Ubuntu 24.04 container.
+Ace belongs to the Node it was installed with: a Node nvm installs later has no Ace until the `npm install -g` line runs with it. The run finds `ace-puppeteer` on the path; `ACE` names another command, or Ace's `bin/ace.js`, which runs with `node`. Ace 1.4.6 ran so under WSL 2 on _Principles of Marketing_'s EPUB, and with Node 26.13.0 and 22.23.4 and Playwright 1.63's headless Chromium in an Ubuntu 24.04 container, installed each time with the two variables. Installed with `--ignore-scripts`, by npm 11.21.3 with Node 26.15.0, it checked its probe EPUB in its sandbox, in Playwright 1.63.0's headless Chromium (2026-12-10).
 
 ## Optional: manual pages
 
