@@ -2480,6 +2480,7 @@ def _write(path, infos, parts, texts, added):
                 # Dated SOURCE_DATE_EPOCH's moment where it's set, as
                 # Pandoc dates the parts it wrote.
                 archivedates.write_file(zout, svg, media)
+        projectpaths.as_written(temporary)
         os.replace(temporary, path)
     except BaseException:
         if os.path.exists(temporary):

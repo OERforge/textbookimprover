@@ -213,6 +213,12 @@ def set_mode(path, mode, output=None):
                 if SETTINGS_PART not in names:
                     out.writestr(SETTINGS_PART,
                                  patch_settings(EMPTY_SETTINGS, mode))
+        # mkstemp's file is the owner's alone: a file set in place keeps
+        # its own mode, a new one gets the umask's.
+        if output:
+            projectpaths.as_written(temporary)
+        else:
+            os.chmod(temporary, os.stat(path).st_mode & 0o7777)
         shutil.move(temporary, target)
     finally:
         if os.path.exists(temporary):

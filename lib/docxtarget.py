@@ -2042,6 +2042,7 @@ def finish(path, doc, keep=None, footer=()):
         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as out:
             for name in names:
                 out.writestr(infos[name], parts[name])
+        projectpaths.as_written(temporary)
         shutil.move(temporary, path)
     finally:
         if os.path.exists(temporary):

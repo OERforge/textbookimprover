@@ -1578,6 +1578,7 @@ def remediate(source, destination, tables=None, alts=None, titles=None, compat=F
     with zipfile.ZipFile(temporary, "w") as out:
         for info in infos:
             out.writestr(info, parts[info.filename])
+    projectpaths.as_written(temporary)
     shutil.move(temporary, destination)
     counts["relanguaged"] = 1 if relanguaged else 0
     counts["parts_changed"] = len(changed)

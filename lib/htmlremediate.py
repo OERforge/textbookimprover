@@ -433,6 +433,7 @@ def remediate(source, destination, tables=None, alts=None, links=None, language=
     os.close(handle)
     with open(temporary, "wb") as fh:
         fh.write(raw if new == page else new.encode("utf-8"))
+    projectpaths.as_written(temporary)
     shutil.move(temporary, destination)
     counts["changed"] = int(new != page)
     return counts

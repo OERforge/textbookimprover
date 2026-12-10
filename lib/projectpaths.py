@@ -1355,6 +1355,16 @@ def mkstemp(suffix=None, prefix=None, dir=None, text=False):
     return tempfile.mkstemp(suffix=suffix, prefix=prefix, dir=dir, text=text)
 
 
+def as_written(path):
+    """path, a file mkstemp made, given the mode a file written plainly
+    would have: what the umask allows of 0o666. mkstemp's is the owner's
+    alone (0o600), which an output moved into place would keep, where a
+    copy or a target is for handing on."""
+    mask = os.umask(0o022)
+    os.umask(mask)
+    os.chmod(path, 0o666 & ~mask)
+
+
 def TemporaryDirectory(*args, **kwargs):
     return tempfile.TemporaryDirectory(*args, **kwargs)
 

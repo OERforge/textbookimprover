@@ -26440,6 +26440,70 @@ def check_active_files():
     ]
 
 
+def check_written_modes():
+    """What a run writes through a temporary file and moves into place,
+    given the mode a file written plainly has, what the umask allows of
+    0o666, not mkstemp's 0o600: projectpaths.as_written, a source
+    target's Word and HTML copies (docxremediate, htmlremediate), and a
+    Word and a PowerPoint target's files rewritten after Pandoc
+    (docxtarget.finish, pptxtarget's writer), under umasks 022 and 027.
+    The metadata strip, which writes most outputs again, hid it, but at
+    strip_metadata: report, or where nothing is stripped, it showed."""
+    import shutil
+    import zipfile
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import docxremediate
+    import docxtarget
+    import htmlremediate
+    import pptxtarget
+    import projectpaths
+    work = scratch("modes-")
+    word = os.path.join(ROOT, "tests", "fixtures", "tables.docx")
+    page = os.path.join(work, "page.html")
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html><html lang="en"><head><title>T</title></head>'
+                 '<body><p>A word.</p></body></html>')
+    deck = os.path.join(work, "deck.pptx")
+    with zipfile.ZipFile(deck, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("ppt/slides/slide1.xml", "<p:sld/>")
+    with zipfile.ZipFile(deck) as z:
+        infos = z.infolist()
+        parts = {info.filename: z.read(info) for info in infos}
+    found = {}
+    old = os.umask(0o022)
+    try:
+        for mask in (0o022, 0o027):
+            os.umask(mask)
+            made = {}
+            handle, temporary = projectpaths.mkstemp(dir=work)
+            os.close(handle)
+            projectpaths.as_written(temporary)
+            made["as_written"] = temporary
+            made["Word copy"] = os.path.join(work, "copy-%o.docx" % mask)
+            docxremediate.remediate(word, made["Word copy"])
+            made["HTML copy"] = os.path.join(work, "copy-%o.html" % mask)
+            htmlremediate.remediate(page, made["HTML copy"])
+            made["Word target"] = os.path.join(work, "target-%o.docx" % mask)
+            shutil.copyfile(word, made["Word target"])
+            docxtarget.finish(made["Word target"],
+                              {"pandoc-api-version": [1, 23, 1], "meta": {}, "blocks": []})
+            made["PowerPoint target"] = os.path.join(work, "target-%o.pptx" % mask)
+            shutil.copyfile(deck, made["PowerPoint target"])
+            pptxtarget._write(made["PowerPoint target"], infos, parts, {}, {})
+            found[mask] = {what: os.stat(path).st_mode & 0o777 for what, path in made.items()}
+    finally:
+        os.umask(old)
+    return [
+        ("each is written readable as the umask allows, 0o644 under 022",
+         lambda: set(found[0o022].values()) == {0o644}
+         or fail(repr({k: oct(v) for k, v in found[0o022].items()}))),
+        ("and 0o640 under 027",
+         lambda: set(found[0o027].values()) == {0o640}
+         or fail(repr({k: oct(v) for k, v in found[0o027].items()}))),
+    ]
+
+
 def check_active_script_links():
     """lib/activecontent.py on a PDF's links to a script's address: a
     link's URI action to javascript:, to one written in capitals after a
@@ -27166,6 +27230,7 @@ GROUPS = [
     ("lib/activecontent.py, a built target's formulas, links, and Office files' SVGs",
      check_active_built),
     ("lib/activecontent.py, a PDF's links to a script's address", check_active_script_links),
+    ("a copy and a Word or PowerPoint target written with the umask's mode", check_written_modes),
     ("lib/activecontent.py, raw blocks of every format, and markup by what it is",
      check_active_formats),
     ("lib/knownattachments.py, the files LaTeX attaches that the checks keep",
