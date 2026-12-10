@@ -737,7 +737,10 @@ end
 -- reader ("~4 hrsAbout 4 hours"). There the screen reader's words are
 -- kept, which say the most, and the other's go, a loss the fidelity
 -- report names: where an element hidden from a screen reader has, beside
--- it in the same paragraph or list of blocks, one hidden from the eye, or
+-- it in the same paragraph or list of blocks, past spaces and line breaks
+-- (html-source.lua puts one between two spans each set on a line of its
+-- own, a lesson's number over its sr-only "Lesson 1: "), one hidden from
+-- the eye, or
 -- something that opens with one (after it) or ends with one (before it),
 -- through a link, a span, emphasis, a heading, or a div. Not for Pandoc's
 -- Markdown, a source again, whose file keeps both, as the author wrote
@@ -786,11 +789,11 @@ local function hidden_from_reader(el)
 end
 
 local function is_blank(el)
-  return el and (el.t == 'Space' or el.t == 'SoftBreak')
+  return el and (el.t == 'Space' or el.t == 'SoftBreak' or el.t == 'LineBreak')
 end
 
 -- The element of list beside index i, step 1 after it or -1 before, past
--- spaces.
+-- spaces and line breaks.
 local function beside(list, i, step)
   local j = i + step
   while is_blank(list[j]) do j = j + step end
@@ -825,13 +828,15 @@ end
 
 -- list without each element hidden_here says is hidden from a screen
 -- reader that has a partner hidden from the eye beside it, and a space
--- the element leaves at an edge or doubled; nil where none goes.
+-- the element leaves at an edge or doubled, of the two it stood between a
+-- line break kept; nil where none goes.
 local function partners_dropped(list, hidden_here)
   local out, changed, skip_space, dropped = pandoc.List(), false, false, false
   for i, el in ipairs(list) do
     dropped = false
     if skip_space and is_blank(el) then
       skip_space = false
+      if el.t == 'LineBreak' and #out > 0 then out[#out] = el end
     elseif hidden_here(el) and (edge_hidden(beside(list, i, 1), true, 0)
                                 or edge_hidden(beside(list, i, -1), false, 0)) then
       lost('screen-reader-pair', pandoc.utils.stringify(el))

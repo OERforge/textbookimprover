@@ -10205,6 +10205,10 @@ COURSE_PAGE_HTML = """<!DOCTYPE html><html lang="en"><head><title>Course Page</t
 <h2 id="lesson-1"><span class="sr-only">Lesson 1: </span>Introduction</h2>
 <p><span aria-hidden="true">&#9733;</span> A star with no partner stays.</p>
 <p><span class="visually-hidden">Opens a new tab:</span> words for a screen reader with no partner stay.</p>
+<p><span class="am-num" aria-hidden="true" style="display:block">2</span><span
+ style="display:block"><span class="sr-only">Lesson 2: </span>Data Privacy</span></p>
+<p>Rated <span aria-hidden="true">&#9733;&#9733;&#9733;</span><br><span
+ class="sr-only">three stars</span> by students.</p>
 <p><span style="font-weight:700;color:#0064E0;font-size:1.25em">Key Term</span> Data literacy.</p>
 <figure id="course-map"><ul><li>4 modules</li><li>12 lessons</li></ul>
 <ol><li>Module one</li><li>Module two</li></ol>
@@ -10293,6 +10297,11 @@ def case_course_page(work):
     def lost(target, kind):
         return sorted(row[3] for row in rows if len(row) > 3 and row[0] == target
                       and row[2] == kind)
+
+    def lined(para):
+        # A paragraph's text, a line break as a newline.
+        return "".join(t or "\n" for t, _ in
+                       re.findall(r"<w:t[^>]*>([^<]*)</w:t>|(<w:br ?/>)", para))
     return [
         ("in Word, text hidden from a screen reader beside the same said for a screen "
          "reader alone is left out, the screen reader's words kept, in a paragraph and "
@@ -10307,8 +10316,15 @@ def case_course_page(work):
          "AsciiDoc left out",
          lambda: "About 4 hours" in tex and "4 hrs" not in tex
          and "About 4 hours" in adoc and "4 hrs" not in adoc
-         and lost("word", "screen-reader-pair") == ["1", "~4 hrs"]
-         and lost("adoc", "screen-reader-pair") == ["1", "~4 hrs"]),
+         and lost("word", "screen-reader-pair") == ["1", "2", "~4 hrs", "★★★"]
+         and lost("adoc", "screen-reader-pair") == ["1", "2", "~4 hrs", "★★★"]),
+        ("past a line break too, a lesson's number on a line of its own over its "
+         "\"Lesson 2: \" for a screen reader one line in Word, and a break the pair stood "
+         "beside kept",
+         lambda: [lined(p) for p in re.findall(r"<w:p[ >].*?</w:p>", body, re.S)
+                  if "Data Privacy" in p or "Rated" in p]
+         == ["Lesson 2: Data Privacy", "Rated\nthree stars by students."]
+         and "★★★" not in word),
         ("the page keeps both, hidden as written, and Markdown both with their attributes",
          lambda: '<span aria-hidden="true">~4 hrs</span><span class="sr-only"' in page
          and '<div aria-hidden="true">' in page
