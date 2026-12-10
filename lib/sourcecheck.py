@@ -142,15 +142,23 @@ def picture(path, kind):
 
 
 def book_language(path):
-    """The language a project.yaml beside the file declares, if any."""
-    candidate = os.path.join(os.path.dirname(os.path.abspath(path)),
-                             "project.yaml")
-    try:
-        with open(candidate, encoding="utf-8") as fh:
-            m = re.search(r"^[^\S\n]*language:\s*(\S+)", fh.read(), re.M)
-            return m.group(1).strip("'\"") if m else ""
-    except OSError:
-        return ""
+    """The language the book declares, project.language, if it does: in
+    the project.yaml or conversion.yaml of the project the file is in the
+    sources of (projectpaths.inside_project), as a run reads them, or of
+    the folder it's in, a book kept in one folder. Read as a run reads
+    them (oerconfig.inline_project), so a language: of another block
+    isn't taken for the book's."""
+    import oerconfig
+    import projectpaths
+    here = os.path.dirname(os.path.abspath(path))
+    top = projectpaths.inside_project(here)
+    for folder in ([top] if top else []) + [here]:
+        for name in (projectpaths.PROJECT_NAME, projectpaths.CONFIG_NAME):
+            block = oerconfig.inline_project(os.path.join(folder, name))
+            language = (block or {}).get("language")
+            if isinstance(language, str) and language.strip():
+                return language.strip()
+    return ""
 
 
 def check(path, kind, markers=("matrix", "row-headers")):
@@ -172,8 +180,8 @@ def check(path, kind, markers=("matrix", "row-headers")):
                            file=name, kind=kind))
     if kind == "source-md" and "lang" not in meta and not book_language(path):
         out.append(Finding(name, "source-no-language",
-                           "no lang: in the YAML header and no language in a "
-                           "project.yaml beside it (the run's default, en, "
+                           "no lang: in the YAML header and no language in the "
+                           "project's settings (the run's default, en, "
                            "applies)", file=name, kind=kind, severity="note"))
 
     marked_tables = set()

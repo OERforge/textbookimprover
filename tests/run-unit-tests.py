@@ -11597,6 +11597,57 @@ def check_deck_math_note():
     ]
 
 
+def check_source_language_from_project():
+    """An audit of a project's Markdown source finds the book's language
+    where a run does, in the project.yaml or conversion.yaml at the
+    project's top, its sources in src/<part>/, where it looked only
+    beside the file; a book kept in one folder has its settings beside
+    the file, as before; and a language: of another block, or of a
+    folder that isn't the project's, isn't the book's."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import sourcecheck
+    page = "---\ntitle: A page\n---\n\nText.\n"
+
+    def book(files, where=("src", "book")):
+        work = scratch("source-language-")
+        for name, text in files.items():
+            path = os.path.join(work, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        folder = os.path.join(work, *where)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "page.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(page)
+        return sourcecheck.book_language(path), [
+            f.check for f in sourcecheck.check(path, "source-md")]
+    top = book({"project.yaml": "project:\n  title: A book\n  language: fr\n"})
+    config = book({"conversion.yaml": "project:\n  language: es\ntargets:\n  web:\n"
+                                      "    format: html\n"})
+    deeper = book({"project.yaml": "project:\n  language: de\n"}, ("src", "book", "chapter"))
+    beside = book({"project.yaml": "project:\n  language: it\n"}, ())
+    none = book({"project.yaml": "project:\n  title: A book\n"})
+    other = book({"project.yaml": "project:\n  title: A book\nnot_project:\n  language: nl\n",
+                  "conversion.yaml": "defaults:\n  language: nl\n"})
+    unread = book({"project.yaml": "project:\n  language: [fr\n"})
+    # A folder named src whose parent holds no settings isn't a project's,
+    # nor is a folder of settings above it.
+    loose = book({"project.yaml": "project:\n  language: pt\n"}, ("elsewhere", "src", "a"))
+    return [
+        ("a project's source finds the language in project.yaml at the project's top, and "
+         "the audit says nothing of it",
+         lambda: top == ("fr", []) and deeper[0] == "de"),
+        ("or in conversion.yaml's project: block", lambda: config == ("es", [])),
+        ("a book kept in one folder, beside the file, as before", lambda: beside == ("it", [])),
+        ("a project with no language, another block's language:, settings that can't be "
+         "read, and a folder named src outside any project's, give none, and the audit "
+         "notes it",
+         lambda: all(found == ("", ["source-no-language"])
+                     for found in (none, other, unread, loose))),
+    ]
+
+
 def check_word_page_links():
     """A Word target's link to another page names that page's Word file
     and the bookmark the writer gave the id there, as each Pandoc names
@@ -17150,7 +17201,7 @@ def check_stranger_runs_in_time():
     pattern that backtracks can't be stopped from within."""
     work = tempfile.mkdtemp(prefix="stranger-runs-")
     with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
-        fh.write("\n" * 200000 + "title: x\n  language: fr\n")
+        fh.write("\n" * 200000 + "project:\n  title: x\n" + "\n" * 200000 + "  language: fr\n")
     code = textwrap.dedent('''
         import importlib.util, sys, time
         sys.path.insert(0, sys.argv[1])
@@ -27810,6 +27861,7 @@ GROUPS = [
     ("the project's sample", check_project_sample),
     ("caption contrast", check_contrast),
     ("manifest names", check_manifest_names),
+    ("an audit of a project's source finds the book's language", check_source_language_from_project),
     ("a Word target's links between pages, written and read", check_word_page_links),
     ("repairing a .docx on the way in", check_docx_repair),
     ("a list item's later paragraphs, indented as Pandoc 3.13 writes them",
