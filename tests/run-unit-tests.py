@@ -9790,8 +9790,8 @@ def check_texreads_verbatim_input():
     """lib/texreads.py's scan taking \\verbatiminput and \\VerbatimInput,
     which read a file, as the readers they are, not as \\verb or \\Verb
     with a delimiter of a, which blanked the rest of their line; \\verb's
-    and \\Verb's own text still not read; and read_names giving what each
-    reading command names."""
+    and \\Verb's own text read too (check_texreads_verbatim_read); and
+    read_names giving what each reading command names."""
     import texreads
 
     def readable(path):
@@ -9799,24 +9799,85 @@ def check_texreads_verbatim_input():
     text = "\n".join([
         r"\verbatiminput{/etc/a} \input{/etc/e}",            # 1, both stop
         r"\VerbatimInput{/etc/b}",                           # 2, stop
-        r"\verb|\input{/etc/c}| \Verb!\input{/etc/d}!",       # 3, neither
-        r"\verb*+\input{/etc/f}+ \lstinputlisting{/etc/g}",   # 4, the second
+        r"\verb|\input{/etc/c}| \Verb!\input{/etc/d}!",       # 3, both
+        r"\verb*+\input{/etc/f}+ \lstinputlisting{/etc/g}",   # 4, both
     ])
     found = texreads.scan(text, "x", ["/nowhere"], readable)
     stopped = sorted((n, c, name) for _w, n, c, name, _y in found.stops)
     names = texreads.read_names(text)
     return [
-        ("\\verbatiminput and \\VerbatimInput are read, and what follows on the line; "
-         "\\verb's and \\Verb's text isn't",
+        ("\\verbatiminput and \\VerbatimInput are read, and what follows on the line, "
+         "\\verb's and \\Verb's text too",
          lambda: stopped == [(1, "\\input", "/etc/e"), (1, "\\verbatiminput", "/etc/a"),
-                             (2, "\\VerbatimInput", "/etc/b"),
+                             (2, "\\VerbatimInput", "/etc/b"), (3, "\\input", "/etc/c"),
+                             (3, "\\input", "/etc/d"), (4, "\\input", "/etc/f"),
                              (4, "\\lstinputlisting", "/etc/g")]
          or fail(repr(stopped))),
         ("read_names gives each name written out, with its command and kind",
          lambda: names == [("verbatiminput", "/etc/a", "file"), ("input", "/etc/e", "tex"),
-                           ("VerbatimInput", "/etc/b", "file"),
+                           ("VerbatimInput", "/etc/b", "file"), ("input", "/etc/c", "tex"),
+                           ("input", "/etc/d", "tex"), ("input", "/etc/f", "tex"),
                            ("lstinputlisting", "/etc/g", "file")]
          or fail(repr(names))),
+    ]
+
+
+def check_texreads_verbatim_read():
+    """lib/texreads.py's scan reading verbatim text as LaTeX, since TeX
+    runs it where an option, a setting, or an argument says so, and
+    finding where it ends as TeX does, for a % in it is no comment: each
+    line read as LuaLaTeX read it, measured offline with a harmless file
+    (where the scan had passed over 34 such lines TeX read a file in), a
+    file TeX reads stopping the scan, and one a comment names not."""
+    import texreads
+
+    def readable(path):
+        return "which leads out of the project"
+    read = [
+        r"\Verb[commandchars=\\\{\}]|\input{/etc/x}|",                     # an option
+        r"\Verb[formatcom=\input{/etc/x}]|a|",
+        r"\lstinline[literate={a}{{\input{/etc/x}}}1]|a|",
+        r"\lstinline[mathescape]|$\input{/etc/x}$|",
+        "\\begin{Verbatim}[commandchars=\\\\\\{\\}]\n50% \\input{/etc/x}\n\\end{Verbatim}",
+        "\\lstset{escapechar=!}\n\\begin{lstlisting}\n!\\input{/etc/x}!\n\\end{lstlisting}",
+        r"\textbf{\verb|\input{/etc/x}|}",                                 # an argument
+        r"\verb |a|\input{/etc/x}",                                        # where it ends
+        r"\verb{a{\input{/etc/x}}",
+        r"\verb|%|\input{/etc/x}",
+        "\\verb\na%b\n\\input{/etc/x}",
+        "\\verb\t%\t\\input{/etc/x}",
+        r"\verb{a}%{\input{/etc/x}",
+        r"\verb |a %|\input{/etc/x}",
+        r"\lstinline{a} \input{/etc/x}",
+        r"\lstinline{a{b}\input{/etc/x}}",
+        r"\lstinline{a %} \input{/etc/x}",
+        r"\lstinline{a{b %}\input{/etc/x}",
+        r"\Verb{a %} \input{/etc/x}",
+        "\\lstinline[basicstyle=\\ttfamily % ]\n]|b%c|\\input{/etc/x}",
+        "\\lstinline%c\n|a%b|\\input{/etc/x}",
+        "\\Verb%c\n|a%b|\\input{/etc/x}",
+        r"\Verb[fontsize=\small]%a%\input{/etc/x}",
+        r"\Verb* |a%b|\input{/etc/x}",
+        "\\begin%c\n{Verbatim}[commandchars=\\\\\\{\\}]\n50% \\input{/etc/x}\n\\end{Verbatim}",
+        r"\url{a%20b}\input{/etc/x}",
+        r"\href{a%20b}{\input{/etc/x}}",
+        r"\path|a%b|\input{/etc/x}",
+    ]
+    unread = [r"a % \input{/etc/x}", r"\verb|x| % \input{/etc/x}",
+              r"\lstinline[language=C]|a| % \input{/etc/x}", r"\\% \input{/etc/x}"]
+    missed = [t for t in read if not texreads.scan(t, "x", ["/nowhere"], readable).stops]
+    over = [t for t in unread if texreads.scan(t, "x", ["/nowhere"], readable).stops]
+    lines = texreads.runnable("a % b\n\\verb|%|c % d\n\\begin{verbatim}\n50% e\n"
+                              "\\end{verbatim} % f\n")[0]
+    return [
+        ("verbatim text TeX runs is read, and a file read after verbatim text is found, "
+         "wherever TeX ends it",
+         lambda: not missed or fail(missed)),
+        ("a comment, after verbatim text too, isn't read",
+         lambda: not over or fail(over)),
+        ("each line kept at its number, the comments out but a % in verbatim text",
+         lambda: lines == ["a ", "\\verb|%|c ", "\\begin{verbatim}", "50% e",
+                           "\\end{verbatim} ", ""] or fail(lines)),
     ]
 
 
@@ -9844,9 +9905,9 @@ def check_texreads():
         r"\documentclass[12pt]{book}",                       # 1, inside
         r"\usepackage{amsmath,../../outside/mine}",          # 2, stop
         r"\input{/etc/hostname} % \input{/etc/shadow}",      # 3, stop; comment not
-        r"\verb|\input{/etc/a}| \input chapter",             # 4, verb not; plain inside
+        r"\verb|\input{/etc/a}| \input chapter",             # 4, verb too; plain inside
         r"\begin{verbatim}",                                 # 5
-        r"\input{/etc/b}",                                   # 6, verbatim not
+        r"\input{/etc/b}",                                   # 6, verbatim too
         r"\end{verbatim}",                                   # 7
         r"\includegraphics[width=1in]{figs/a}",              # 8, inside
         r"\includegraphics{../../outside/b}",                # 9, stop
@@ -9858,7 +9919,7 @@ def check_texreads():
         r"\import{../../outside/}{e}",                       # 15, stop
         r"\graphicspath{{figs/}{../../outside/}}",            # 16, stop (second)
         r"\begin{luacode}",                                  # 17, lua
-        r"io.open('/etc/f')  \input{/etc/f}",                # 18, Lua's text not
+        r"io.open('/etc/f')  \input{/etc/f}",                # 18, Lua's text too
         r"\end{luacode}",                                    # 19
         r"\newwrite\w \immediate\openout\w=notes.txt",       # 20, write
         r"\input{\%not a name}",                             # 21, made
@@ -9970,11 +10031,12 @@ def check_texreads():
     return [
         ("a name written out that leads outside stops, by each command that reads a file: "
          "a package, \\input with and without braces, a picture, expl3's file input, "
-         "\\openin, \\import, and \\graphicspath; a comment, \\verb, verbatim, and Lua's own "
-         "text don't count",
-         lambda: stopped == [(2, "\\usepackage"), (3, "\\input"), (9, "\\includegraphics"),
+         "\\openin, \\import, and \\graphicspath; a comment doesn't count, and \\verb's, "
+         "verbatim's, and Lua's own text do, which TeX can run",
+         lambda: stopped == [(2, "\\usepackage"), (3, "\\input"), (4, "\\input"),
+                             (6, "\\input"), (9, "\\includegraphics"),
                              (12, "\\file_input:n"), (13, "\\openin"), (15, "\\import"),
-                             (16, "\\graphicspath")] or fail(str(stopped))),
+                             (16, "\\graphicspath"), (18, "\\input")] or fail(str(stopped))),
         ("what can't be followed is noted: a name a macro makes, Lua, shell escape, and "
          "\\openout",
          lambda: noted == [(10, "made"), (11, "lua"), (14, "shell"), (17, "lua"),
@@ -18682,11 +18744,13 @@ def check_readers_kept_in_time():
     \\AtBeginDocument{ nested; and a deck 5 for \\begin{lstlisting}{,
     29 for \\section{, and 64 for \\subsubsection[. A long text's groups are
     found once when reading it has cost twice its length (texreads._Pairs,
-    decks._Groups), a line's code's options and arguments and a deck's
-    code's ends looked up, each caption's note found among the marks, each
-    hook's language among the preamble's, and a name shown to its 200th
-    character. Eight thousand of each in time in a child process, what
-    each gives, and the answers kept against the scans."""
+    decks._Groups), the scan's verbatim text and its commands' options
+    read once each (\\lstinline[, \\Verb[{, \\href{, and \\begin%
+    on lines of their own too), a deck's code's ends looked up, each
+    caption's note found among the marks, each hook's language among the
+    preamble's, and a name shown to its 200th character. Eight thousand
+    of each in time in a child process, what each gives, and the answers
+    kept against the scans."""
     import decks
     import latexsource
     import texreads
@@ -18701,7 +18765,8 @@ def check_readers_kept_in_time():
         real = os.path.realpath(base)
         try:
             for body in ("\\usepackage{" * n, "\\graphicspath[" * n, "\\input{x" * n + "}" * n,
-                         "\\verb[" * n):
+                         "\\verb[" * n, "\\lstinline[" * n, "\\Verb[{" * n, "\\href{" * n,
+                         "\\begin%\n" * n):
                 found = texreads.scan("\\documentclass{book}\n\\begin{document}\n" + body
                                       + "\n\\end{document}\n", "book.tex", [base],
                                       lambda path: os.path.realpath(path).startswith(real + os.sep))
@@ -18725,7 +18790,7 @@ def check_readers_kept_in_time():
     except subprocess.TimeoutExpired:
         print("  not done in 120 s")
     took, _, rest = said.partition(" ")
-    expected = repr([[8000, 11], [8000, 13], [7999, 211], [0, 0], 0, 8000, "french"]
+    expected = repr([[8000, 11], [8000, 13], [7999, 211]] + [[0, 0]] * 5 + [0, 8000, "french"]
                     + [True] * 4)
     # The answers once the groups are found once: every opening of a long
     # text asked of, each against the scan, and the code's spans of lines
@@ -18744,10 +18809,6 @@ def check_readers_kept_in_time():
                     for i in places] * 3
     asked = [texreads._asked_pairs(text, "{", "}"), texreads._asked_pairs(text, "[", "]"),
              decks._asked_groups(text)]
-    lines = ["\\verb[a]{b}\\verb[\\lstinline{x}[y]\\Verb*{z}]", "\\verb" * 3 + "[{]}",
-             "a\\mintinline[q]{py}|x|\\spverb[]", "\\lstinline[" * 3 + "]" + "}" * 2]
-    inline = ([list(texreads._inline_verbatim(line)) for line in lines],
-              [[m.span() for m in texreads.INLINE_VERBATIM.finditer(line)] for line in lines])
     deck = ("\\begin{verbatim}a\\end{lstlisting}\\begin{lstlisting}x\\begin{verbatim}"
             "\\end{lstlisting}\\begin{Highlighting}[]\\end{verbatim}\\begin{Verbatim}")
     spans = (decks.verbatim_spans(deck), [m.span() for m in decks.VERBATIM_TEXT.finditer(deck)])
@@ -18763,10 +18824,10 @@ def check_readers_kept_in_time():
             ("a long text's groups found once give the scans' answers at every opening",
              lambda: all(a is not None and a.index is not None for a in asked)
              and kept == scanned or fail("differ")),
-            ("a line's code, a deck's code, and the language a hook selects, as the patterns "
-             "and the hooks' bodies read them",
-             lambda: inline[0] == inline[1] and spans[0] == spans[1]
-             and spans[0] and language == "spanish" or fail((inline, spans, language)))]
+            ("a deck's code and the language a hook selects, as the pattern and the hooks' "
+             "bodies read them",
+             lambda: spans[0] == spans[1] and spans[0] and language == "spanish"
+             or fail((spans, language)))]
 
 def check_lines_matched_in_time():
     """difflib's SequenceMatcher, which lines up the reading copy's line
@@ -27284,6 +27345,7 @@ GROUPS = [
      check_texreads),
     ("\\verbatiminput and \\VerbatimInput scanned as readers, not as \\verb",
      check_texreads_verbatim_input),
+    ("verbatim text read as LaTeX, and where TeX ends it", check_texreads_verbatim_read),
     ("lib/texreads.py, the files LaTeX's output says it opened", check_texreads_opened),
     ("lib/sandbox.py, the sandbox a run converts in", check_sandbox),
     ("lib/sandbox.py, a builder run by hand started again inside the sandbox",

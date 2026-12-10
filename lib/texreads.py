@@ -453,17 +453,27 @@ UNFOLLOWED = {
 }
 LUA_ENVIRONMENTS = ("luacode", "luacode*", "luacodestar")
 
-# Environments whose text is set as it is written, not run.
+# Environments whose text is set as it is written, where a % is no
+# comment, and the Lua environments' own. TeX runs a verbatim
+# environment's text all the same where an option or a setting says so
+# (fancyvrb's commandchars and formatcom, listings' escapechar,
+# mathescape, and literate, in \lstset or \fvset too), so it's read.
 VERBATIM = ("verbatim", "verbatim*", "Verbatim", "Verbatim*", "BVerbatim", "BVerbatim*",
             "LVerbatim", "LVerbatim*", "lstlisting", "minted", "comment", "luacode",
             "luacode*", "luacodestar")
-# \verb and its kin, whose text runs to the next of the character after:
-# the command's name whole, so \verbatiminput and \VerbatimInput, which
-# read a file, aren't taken for \verb with a delimiter of a.
-INLINE_VERBATIM = re.compile(r"\\(verb|lstinline|mintinline|Verb|spverb)(?![A-Za-z@])\*?"
-                             r"(?:\[[^\]\n]*\])?(?:\{[^}\n]*\})?")
-# Its command, which _inline_verbatim reads the rest after.
-INLINE_VERBATIM_NAME = re.compile(r"\\(verb|lstinline|mintinline|Verb|spverb)(?![A-Za-z@])\*?")
+LONGEST_VERBATIM = max(len(name) for name in VERBATIM)
+
+# Commands whose argument takes a % as written: \verb and its kin, whose
+# text runs between two of a character or in braces (_inline_end), and
+# an address, url's and hyperref's. Each name whole, so \verbatiminput
+# and \VerbatimInput, which read a file, aren't taken for \verb.
+INLINE_VERBATIM = ("verb", "spverb", "lstinline", "Verb", "mintinline", "url", "nolinkurl",
+                   "path", "href")
+
+# What runnable() looks for: a comment, one of those, or a \begin.
+_MARKS = re.compile(r"%|\\(" + "|".join(INLINE_VERBATIM) + r"|begin)(?![A-Za-z@])")
+_ARGUMENT_MARK = re.compile(r"[\\%{}\]]")
+_BRACE = re.compile(r"[{}]")
 
 # A command's name: expl3's, with its underscores and signature, or
 # LaTeX's, with the @ of a package's own.
@@ -495,93 +505,208 @@ class Findings:
         return self
 
 
-def without_comments(line):
-    """A line of LaTeX less its comment: from the first % not escaped by
-    a backslash."""
-    index = 0
-    while True:
-        index = line.find("%", index)
-        if index < 0:
-            return line
-        slashes = 0
-        while index - slashes - 1 >= 0 and line[index - slashes - 1] == "\\":
-            slashes += 1
-        if slashes % 2 == 0:
-            return line[:index]
-        index += 1
+class _LineEnds:
+    """Where the line holding an index ends, kept for the line last asked
+    of, since runnable() asks in order: a stranger's thousands of \\verb
+    on one line each looked for its end."""
+
+    def __init__(self, text):
+        self.text, self.start, self.end = text, 0, -1
+
+    def __call__(self, i):
+        if not self.start <= i <= self.end:
+            end = self.text.find("\n", i)
+            self.start, self.end = i, len(self.text) if end < 0 else end
+        return self.end
 
 
-def _inline_verbatim(line):
-    """INLINE_VERBATIM's matches in line as (start, end), as finditer
-    gives them: each option and braced argument found through the next
-    ] or } in the line, looked up, where the pattern read on for each
-    command to its line's end, the square of a stranger's thousands of
-    \\verb[ on one line."""
-    closes, end = {}, 0
-    for match in INLINE_VERBATIM_NAME.finditer(line):
-        if match.start() < end:
-            continue
-        end = match.end()
-        for opening, closing in (("[", "]"), ("{", "}")):
-            if line.startswith(opening, end):
-                if closing not in closes:
-                    closes[closing] = [m.start() for m in re.finditer(re.escape(closing), line)]
-                after = closes[closing]
-                k = bisect.bisect_right(after, end)
-                if k < len(after):
-                    end = after[k] + 1
-        yield match.start(), end
+def _comment(text, i, drop):
+    """The end of the line of the comment at i, put in drop."""
+    end = text.find("\n", i)
+    end = len(text) if end < 0 else end
+    drop.append((i, end))
+    return end
 
 
-def _blank_inline_verbatim(line):
-    out, position = [], 0
-    for start, end in _inline_verbatim(line):
-        if start < position:
-            continue
-        if end < len(line):
-            delimiter = line[end]
-            close = "}" if delimiter == "{" else delimiter
-            stop = line.find(close, end + 1)
-            stop = len(line) - 1 if stop < 0 else stop
-            out.append(line[position:start] + " " * (stop + 1 - start))
-            position = stop + 1
+def _gap(text, i, drop, keep_percent=False):
+    """i past what TeX skips before a command's next argument: spaces, a
+    line's end but a blank line's, which is a \\par, and a comment, put in
+    drop; with keep_percent, i at a %, not past it."""
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\r":
+            i += 1
+        elif c == "\n":
+            j = i + 1
+            while j < n and text[j] in " \t\r":
+                j += 1
+            if j < n and text[j] == "\n":
+                return i
+            i = j
+        elif c == "%" and not keep_percent:
+            i = _comment(text, i, drop)
         else:
-            out.append(line[position:start] + " " * (end - start))
-            position = end
-    out.append(line[position:])
-    return "".join(out)
+            return i
+    return n
+
+
+def _closing(text, i, drop):
+    """The index past the ] or } that closes the argument opening at i,
+    as TeX reads one: braces nested, a control symbol (\\], \\}, \\%)
+    passed over, a comment put in drop; len(text) where none does."""
+    depth, closing = 0, "]" if text[i] == "[" else "}"
+    i += 1
+    while True:
+        m = _ARGUMENT_MARK.search(text, i)
+        if not m:
+            return len(text)
+        c, k = m.group(), m.start()
+        if c == "\\":
+            i = k + 2
+            continue
+        if c == "%":
+            i = _comment(text, k, drop)
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            if depth == 0:
+                return k + 1
+            depth -= 1
+        elif depth == 0 and closing == "]":
+            return k + 1
+        i = k + 1
+
+
+def _balanced(text, i, end):
+    """The index past the } that closes the { at i before end, braces
+    counted as they're written; end where none does."""
+    depth = 0
+    for m in _BRACE.finditer(text, i, end):
+        depth += 1 if m.group() == "{" else -1
+        if depth == 0:
+            return m.end()
+    return end
+
+
+def _delimited(text, i, drop, line_end, percent=False):
+    """The index past verbatim text whose delimiter TeX takes at i, past
+    what it skips (_gap): a { closed by its } on its line, or a
+    character by the next of it; where none closes, the line's end.
+    percent: a % there is the delimiter where the package reads it so
+    (fvextra's \\Verb, an address) and a comment where it doesn't
+    (fancyvrb's), so its line is kept whole and read on from for the
+    second."""
+    n = len(text)
+    while True:
+        i = _gap(text, i, drop, keep_percent=percent)
+        if i >= n or text[i] == "\n":
+            return i
+        if text[i] != "%":
+            break
+        i = line_end(i)
+    end = line_end(i)
+    if text[i] == "{":
+        return _balanced(text, i, end)
+    if text[i] == "\\":
+        return end
+    close = text.find(text[i], i + 1, end)
+    return close + 1 if close >= 0 else end
+
+
+def _inline_end(text, i, name, drop, line_end):
+    """The index past the text of the inline verbatim command name, its
+    name ending at i, as TeX reads it (each package's source, and
+    measured): \\verb's and \\spverb's delimiter the next character but
+    spaces (a tab is one), a * right after the name a star, and the text
+    to that character again on its line, a { too, or the next line whole
+    where the line ends first; \\lstinline's, \\Verb's, and \\mintinline's
+    options and language read as LaTeX, comments and all, and their
+    delimiter, a { closed by its }, past spaces and a line's end (TeX's
+    \\@ifnextchar); an address's \\url{...}, \\path|...|, or \\href's
+    {...}. Comments TeX skips on the way are put in drop."""
+    n = len(text)
+    if name in ("verb", "spverb"):
+        if i < n and text[i] == "*":
+            i += 1
+        while i < n and text[i] == " ":
+            i += 1
+        if i >= n:
+            return n
+        if text[i] in "\r\n":
+            following = text.find("\n", i) + 1
+            return line_end(following) if following else n
+        end = line_end(i)
+        close = text.find(text[i], i + 1, end)
+        return close + 1 if close >= 0 else end
+    if name in ("url", "nolinkurl", "path"):
+        return _delimited(text, i, drop, line_end, percent=True)
+    i = _gap(text, i, drop)
+    if name == "Verb" and text.startswith("*", i):
+        i = _gap(text, i + 1, drop)
+    options = text.startswith("[", i)
+    if options:
+        i = _closing(text, i, drop)
+    if name == "href":
+        i = _gap(text, i, drop)
+        return _balanced(text, i, line_end(i)) if text.startswith("{", i) else i
+    if name == "mintinline":
+        i = _gap(text, i, drop)
+        if text.startswith("{", i):
+            i = _closing(text, i, drop)
+        elif i < n:
+            m = COMMAND.match(text, i)
+            i = m.end() if m else i + 1
+    # A % after \Verb's options is fvextra's delimiter, fancyvrb's comment;
+    # before them it's a comment to both, as \@ifnextchar reads it.
+    return _delimited(text, i, drop, line_end,
+                      percent=name == "mintinline" or name == "Verb" and options)
 
 
 def runnable(text):
-    """text's lines as TeX would run them, each kept at its number: the
-    comments out, and the text of verbatim environments and \\verb blanked;
-    and [(line, environment)] for each Lua environment met."""
-    lines, inside, lua = [], None, []
-    begin = re.compile(r"\\begin\s*\{(" + "|".join(re.escape(v) for v in VERBATIM) + r")\}")
-    for number, raw in enumerate(text.split("\n"), 1):
-        line = raw
-        kept = ""
-        while True:
-            if inside:
-                end = line.find("\\end{" + inside + "}")
-                if end < 0:
-                    line = ""
-                    break
-                line = line[end + len("\\end{" + inside + "}"):]
-                inside = None
-                continue
-            line = without_comments(_blank_inline_verbatim(line))
-            match = begin.search(line)
-            if not match:
-                kept += line
-                break
-            kept += line[:match.end()]
-            if match.group(1) in LUA_ENVIRONMENTS:
-                lua.append((number, match.group(1)))
-            inside = match.group(1)
-            line = line[match.end():]
-        lines.append(kept)
-    return lines, lua
+    """text's lines as TeX may run them, each kept at its number: the
+    comments out, as TeX finds one (a % in verbatim text, \\verb's, an
+    environment's, or an address, isn't one), and the rest kept,
+    verbatim text too, which TeX runs where an option, a setting, or an
+    argument says so (fancyvrb's commandchars, listings' escapechar,
+    \\textbf{\\verb|...|}); and [(line, environment)] for each Lua
+    environment met."""
+    drop, lua = [], []
+    n, i, counted, line = len(text), 0, 0, 1
+    line_end = _LineEnds(text)
+    while True:
+        m = _MARKS.search(text, i)
+        if not m:
+            break
+        k = m.start()
+        if _escaped(text, k):
+            i = k + 1
+            continue
+        name = m.group(1)
+        if name is None:
+            i = _comment(text, k, drop)
+            continue
+        if name != "begin":
+            i = _inline_end(text, m.end(), name, drop, line_end)
+            continue
+        i = _gap(text, m.end(), drop)
+        close = text.find("}", i + 1, i + 2 + LONGEST_VERBATIM) if text.startswith("{", i) else -1
+        environment = text[i + 1:close] if close >= 0 else None
+        if environment not in VERBATIM:
+            continue
+        if environment in LUA_ENVIRONMENTS:
+            line += text.count("\n", counted, k)
+            counted = k
+            lua.append((line, environment))
+        end = text.find("\\end{" + environment + "}", close + 1)
+        i = n if end < 0 else end + len("\\end{" + environment + "}")
+    kept, at = [], 0
+    for start, end in drop:
+        kept.append(text[at:start])
+        at = end
+    kept.append(text[at:])
+    return "".join(kept).split("\n"), lua
 
 
 def _skip_space(text, i):
