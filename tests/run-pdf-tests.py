@@ -1305,6 +1305,42 @@ def build_fancy(work):
         converted.stdout + converted.stderr
 
 
+# A book in Noto Sans, named by its files as OpenStax's designs name it
+# (cnx.project), whose text holds symbols TeX Live's Noto Sans lacks, and
+# two that IBM Plex Sans, the sans-serif family's, lacks: each had been
+# drawn from Latin Modern Math, in the serif design of TeX's own, where a
+# sans-serif face's fallbacks begin with DejaVu Sans, and New Computer
+# Modern Sans, which has the minus sign (build-pdf.py's FALLBACK). The
+# ballot box is DejaVu Sans's alone, so it's drawn where DejaVu Sans is
+# installed, and missing where it isn't.
+SANS_TEXT = ("# One\n\nIn Noto Sans: −5 ≤ 3, x ∈ A ⇒ b, and a box ☐.\n\n"
+             "In Plex Sans: `\\textsf{y ∈ B ⇒ c}`{=latex}.\n")
+SANS_SYMBOLS = "−≤∈⇒"
+SANS_LAYOUT = ("mainfont: NotoSans\nmainfontoptions:\n  - Extension=.ttf\n"
+               "  - UprightFont=*-Regular\n  - BoldFont=*-Bold\n  - ItalicFont=*-Italic\n"
+               "  - BoldItalicFont=*-BoldItalic\n")
+
+
+def build_sans(work):
+    """SANS_TEXT in SANS_LAYOUT's Noto Sans: (the PDF's path, what the run
+    said), or None where TeX lacks Noto Sans."""
+    if not font_installed("NotoSans-Regular.ttf"):
+        return None
+    os.makedirs(work)
+    for name, text in (("one.md", SANS_TEXT), ("sans.yaml", SANS_LAYOUT),
+                       ("project.yaml",
+                        "project:\n  title: Sans\n  identifier: org.example.sans\n"
+                        "  language: en-US\n  contents:\n    - one\n"),
+                       ("conversion.yaml",
+                        "targets:\n  pdf:\n    format: pdf\n    pdf:\n"
+                        "      metadata: sans.yaml\n")):
+        with open(place(work, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    converted = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                        cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return place(work, "pdf", "org.example.sans.pdf"), converted.stdout + converted.stderr
+
+
 
 # A book written for a Pandoc PDF build, its metadata file loading the
 # packages for its own margins and line spacing, as Pandoc's own page
@@ -5297,6 +5333,24 @@ def tex_missing():
                                   stdin=subprocess.DEVNULL).stdout.strip()]
 
 
+def drawn_from(path):
+    """{character: the fonts' names a PDF's pages draw it in}, each name
+    without its subset's prefix, for the characters past ASCII."""
+    found = {}
+    if not os.path.exists(path):
+        return found
+
+    def visit(text, cm, tm, font, size):
+        if font is not None:
+            name = str(font.get("/BaseFont", "")).lstrip("/").split("+")[-1]
+            for character in text:
+                if ord(character) > 0x7F:
+                    found.setdefault(character, set()).add(name)
+    for page in pypdf.PdfReader(path).pages:
+        page.extract_text(visitor_text=visit)
+    return found
+
+
 def font_installed(name):
     """Whether TeX finds the font file."""
     if not shutil.which("kpsewhich"):
@@ -7576,11 +7630,42 @@ def fancy_checks(fancy_path, fancy_said):
          and any("IBMPlexSerif-Regular" in name for name in font_names(reader))
          and "rain ⇒ wet" in "".join(page.extract_text() or "" for page in reader.pages)
          and "missing from the PDF" not in fancy_said),
+        # IBM Plex Serif is no sans-serif face, so its fallbacks begin
+        # with Latin Modern Math, as they did (SANS_TEXT).
+        ("and a serif face's arrow is drawn from Latin Modern Math, its fallbacks' first",
+         lambda: drawn_from(fancy_path).get("⇒") == {"LatinModernMath-Regular"}),
     ]
 
 
+def sans_checks(result):
+    """The sans book's checks (build_sans)."""
+    if result is None:
+        print("  skip  TeX lacks Noto Sans (noto); the sans-serif fallbacks aren't checked")
+        return []
+    path, said = result
+    drawn = drawn_from(path)
+    items = [("a book in Noto Sans, named by its files, builds in it",
+              lambda: os.path.exists(path) and any(
+                  "NotoSans-Regular" in name for name in font_names(pypdf.PdfReader(path))))]
+    if "DejaVuSans" in drawn.get("☐", set()):
+        items.append(("where DejaVu Sans is installed, each symbol a sans-serif face lacks, "
+                      "the text's in Noto Sans and the sans-serif family's in IBM Plex Sans, "
+                      "is drawn from it, not from Latin Modern Math",
+                      lambda: all(drawn.get(c) == {"DejaVuSans"} for c in SANS_SYMBOLS)))
+    elif font_installed("NewCMSans10-Regular.otf"):
+        print("  skip  DejaVu Sans isn't installed; the sans-serif fallbacks' first isn't "
+              "checked")
+        items.append(("without DejaVu Sans, Noto Sans's minus sign is drawn from New Computer "
+                      "Modern Sans, not from Latin Modern Math",
+                      lambda: drawn.get("−") == {"NewCMSans10-Regular"}))
+    else:
+        print("  skip  neither DejaVu Sans nor New Computer Modern Sans is installed; the "
+              "sans-serif fallbacks aren't checked")
+    return items
+
+
 # The folders the books are built in, each the main book's (work) with its
-# suffix: the PDF/UA-1, untagged, notes, footer, headings, sized, fancy, default,
+# suffix: the PDF/UA-1, untagged, notes, footer, headings, sized, fancy, sans, default,
 # preamble, AAA, fit, two-column, evaluation bar's, drawn blanks', languages,
 # rules, code, code margins, code tall, math font, and measured books are built
 # beside it (build_ua1 to build_measured), and the default book's copy,
@@ -7590,7 +7675,7 @@ def fancy_checks(fancy_path, fancy_said):
 # left in the temporary directory by every run, when the cleanup and the
 # message each had a list of their own.
 BOOK_FOLDERS = ("", "-ua1", "-untagged", "-notes", "-footer", "-headings", "-sized", "-fancy",
-                "-default", "-default-lacking", "-preamble", "-aaa", "-aaa-latin",
+                "-sans", "-default", "-default-lacking", "-preamble", "-aaa", "-aaa-latin",
                 "-aaa-lacking", "-fit", "-fit-third", "-columns", "-bars", "-drawn",
                 "-languages", "-rules", "-code", "-code-margins", "-code-tall", "-code-wrap",
                 "-mathfont", "-cff2", "-measured", "-numbered", "-ams", "-doctoc", "-own",
@@ -8217,6 +8302,7 @@ BUILDS = {
     "-headings": build_headings,
     "-sized": build_sized,
     "-fancy": build_fancy,
+    "-sans": build_sans,
     "-default": build_default,
     "-preamble": build_preamble,
     "-aaa": build_aaa,
@@ -9204,6 +9290,7 @@ def checks(work, built):
     items += headings_checks(headings_path)
     items += sized_checks(sized_path, sized_said)
     items += fancy_checks(fancy_path, fancy_said)
+    items += sans_checks(built["-sans"])
     items += default_checks(default_path, default_said, lacking_path, lacking_said)
     items += math_font_checks(math_paths, math_said)
     items += cff2_face_checks(cff2_result)

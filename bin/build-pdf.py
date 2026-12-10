@@ -222,18 +222,52 @@ OWN_MATH_FONT = re.compile(r"\\setmathfont(?![A-Za-z@])")
 # ends one with a globe, books, and a smiling face), which none of the
 # others has but DejaVu Sans's faces (the smiling one); without it, each
 # was the font's .notdef, which PDF/UA-2 forbids (veraPDF's 8.4.5.9-1).
-FALLBACK = ("\\def\\OERFallbackFonts{\"Latin Modern Math:mode=harf;\"}\n"
-            "\\IfFontExistsTF{DejaVu Sans}\n"
-            "  {\\edef\\OERFallbackFonts{\\OERFallbackFonts, "
-            "\"DejaVu Sans:mode=harf;\"}}{}\n"
+# A sans-serif face has those fallbacks in another order (oersansfallback):
+# DejaVu Sans first, then New Computer Modern Sans, before Latin Modern
+# Math, whose symbols are drawn in the serif design of TeX's own, so that
+# a symbol the face lacks is drawn sans-serif where one of them has it.
+# It's the sans-serif family's, and the text's where its face's name says
+# Sans (SANS_FACE), as OpenStax's are, IBM Plex Sans and Noto Sans: TeX
+# Live's Noto Sans has no minus sign, less-than-or-equal, element-of, or
+# implies, and each was drawn from Latin Modern Math, as IBM Plex Sans's
+# element-of and implies were (measured with fontTools and a book in Noto
+# Sans, 2026-12-10). New Computer Modern Sans, which TeX Live has where
+# DejaVu Sans isn't installed, as on Windows and macOS, has the minus sign
+# and the arrows, not the rest. Each name is written with the comma after
+# it, which Lua's table takes after its last.
+FALLBACK = ("\\def\\OERFallbackRest{}\n"
             "\\IfFontExistsTF{NewCMMath-Book.otf}\n"
-            "  {\\edef\\OERFallbackFonts{\\OERFallbackFonts, "
-            "\"NewCMMath-Book.otf:mode=harf;\"}}{}\n"
+            "  {\\edef\\OERFallbackRest{\\OERFallbackRest "
+            "\"NewCMMath-Book.otf:mode=harf;\",}}{}\n"
             "\\IfFontExistsTF{NotoEmoji-Regular.ttf}\n"
-            "  {\\edef\\OERFallbackFonts{\\OERFallbackFonts, "
-            "\"NotoEmoji-Regular.ttf:mode=harf;\"}}{}\n"
+            "  {\\edef\\OERFallbackRest{\\OERFallbackRest "
+            "\"NotoEmoji-Regular.ttf:mode=harf;\",}}{}\n"
+            "\\def\\OERFallbackDejaVu{}\n"
+            "\\IfFontExistsTF{DejaVu Sans}\n"
+            "  {\\def\\OERFallbackDejaVu{\"DejaVu Sans:mode=harf;\",}}{}\n"
+            "\\def\\OERFallbackSans{}\n"
+            "\\IfFontExistsTF{NewCMSans10-Regular.otf}\n"
+            "  {\\def\\OERFallbackSans{\"NewCMSans10-Regular.otf:mode=harf;\",}}{}\n"
             "\\directlua{luaotfload.add_fallback(\"oerfallback\", "
-            "{\\OERFallbackFonts})}\n")
+            "{\"Latin Modern Math:mode=harf;\", \\OERFallbackDejaVu\\OERFallbackRest})}\n"
+            "\\directlua{luaotfload.add_fallback(\"oersansfallback\", "
+            "{\\OERFallbackDejaVu\\OERFallbackSans\"Latin Modern Math:mode=harf;\", "
+            "\\OERFallbackRest})}\n")
+# A face whose name says it's sans-serif: Sans, sans, or SANS, not
+# followed by a small letter, so NotoSans, IBM Plex Sans, NotoSansDisplay,
+# and opensans-regular.ttf, not Sansita. A face named otherwise, Arial
+# say, keeps the serif order.
+SANS_FACE = re.compile(r"(?:Sans|sans|SANS)(?![a-z])")
+
+
+def fallback_of(field, name=""):
+    """The fallback a family's face is given: oersansfallback for the
+    sans-serif family's, and the text's where its face's name (name)
+    says Sans; oerfallback otherwise."""
+    sans = field == "sansfont" or (field == "mainfont" and SANS_FACE.search(name))
+    return "RawFeature={fallback=" + ("oersansfallback" if sans else "oerfallback") + "}"
+
+
 # The default's faces: IBM Plex, its Serif for the text, its Sans and Mono
 # for the sans-serif and monospaced families, and IBM Plex Math for
 # formulas, whose letters are Plex Serif's (the default since 2026-10-27,
@@ -420,20 +454,19 @@ def default_faces(meta):
         return ""
     files = [f"{stem}-{shape}.otf" for _field, _command, stem, _latin in families
              for _key, shape in PLEX_SHAPES] + ([PLEX_MATH] if math else [])
-    options = ",".join(["Extension=.otf"] + [f"{key}=*-{shape}" for key, shape in PLEX_SHAPES]
-                       + ["RawFeature={fallback=oerfallback}"])
+    options = ",".join(["Extension=.otf"] + [f"{key}=*-{shape}" for key, shape in PLEX_SHAPES])
     faces, said = latin_modern_said(families, math)
     return ("".join(f"\\IfFontExistsTF{{{name}}}{{}}"
                     f"{{\\def\\OERPlexLacks{{}}\\typeout{{TextbookImprover face: no {name}}}}}\n"
                     for name in files)
             + "\\ifdefined\\OERPlexLacks\n"
-            + "".join(f"  {command}{{{latin}}}[RawFeature={{fallback=oerfallback}}]\n"
-                      for _field, command, _stem, latin in families)
+            + "".join(f"  {command}{{{latin}}}[{fallback_of(field)}]\n"
+                      for field, command, _stem, latin in families)
             + f"  \\PackageWarningNoLine{{TextbookImprover}}{{TeX lacks the default's faces, "
               f"{faces},\\MessageBreak so {said}}}\n"
             + "\\else\n"
-            + "".join(f"  {command}{{{stem}}}[{options}]\n"
-                      for _field, command, stem, _latin in families)
+            + "".join(f"  {command}{{{stem}}}[{options},{fallback_of(field)}]\n"
+                      for field, command, stem, _latin in families)
             + (f"  \\setmathfont{{{PLEX_MATH}}}\n" if math else "")
             + "\\fi\n")
 
@@ -1377,7 +1410,7 @@ def book_metadata(project, resolved, base, numbered, labeled=True):
             # Set again, as the template set it, with the fallbacks: for
             # the text's face, babel's too, which the template gives the
             # language the book is in, and which is the one the text gets.
-            options = ",".join(given(field) + ["RawFeature={fallback=oerfallback}"])
+            options = ",".join(given(field) + [fallback_of(field, name)])
             faces.append(f"{command}{{{name}}}[{options}]\n")
             if field == "mainfont":
                 faces.append(f"\\ifdefined\\babelfont\\babelfont{{rm}}[{options}]{{{name}}}\\fi\n")
