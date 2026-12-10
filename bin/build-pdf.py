@@ -233,8 +233,17 @@ OWN_MATH_FONT = re.compile(r"\\setmathfont(?![A-Za-z@])")
 # element-of and implies were (measured with fontTools and a book in Noto
 # Sans, 2026-12-10). New Computer Modern Sans, which TeX Live has where
 # DejaVu Sans isn't installed, as on Windows and macOS, has the minus sign
-# and the arrows, not the rest. Each name is written with the comma after
-# it, which Lua's table takes after its last.
+# and the arrows, not the rest. And the monospaced family's fallbacks
+# (oermonofallback) begin with DejaVu Sans Mono, then New Computer Modern
+# Mono, before the serif order, so that a symbol its face lacks takes a
+# character's width as the face's own do and a block of code keeps its
+# columns: IBM Plex Mono has no Greek, element-of, implies, or star, each
+# drawn from Latin Modern Math or DejaVu Sans, 0.56 to 1 em wide (an
+# alpha 0.641, implies 1) where Plex Mono's characters are 0.6, and DejaVu
+# Sans Mono's are 0.602 (measured with fontTools, 2026-12-10). New Computer
+# Modern Mono, for a TeX without DejaVu, has the Greek, its letters 0.525
+# of an em, each as wide as the next. Each name is written with the comma
+# after it, which Lua's table takes after its last.
 FALLBACK = ("\\def\\OERFallbackRest{}\n"
             "\\IfFontExistsTF{NewCMMath-Book.otf}\n"
             "  {\\edef\\OERFallbackRest{\\OERFallbackRest "
@@ -248,11 +257,20 @@ FALLBACK = ("\\def\\OERFallbackRest{}\n"
             "\\def\\OERFallbackSans{}\n"
             "\\IfFontExistsTF{NewCMSans10-Regular.otf}\n"
             "  {\\def\\OERFallbackSans{\"NewCMSans10-Regular.otf:mode=harf;\",}}{}\n"
+            "\\def\\OERFallbackMono{}\n"
+            "\\IfFontExistsTF{DejaVu Sans Mono}\n"
+            "  {\\def\\OERFallbackMono{\"DejaVu Sans Mono:mode=harf;\",}}{}\n"
+            "\\IfFontExistsTF{NewCMMono10-Regular.otf}\n"
+            "  {\\edef\\OERFallbackMono{\\OERFallbackMono "
+            "\"NewCMMono10-Regular.otf:mode=harf;\",}}{}\n"
             "\\directlua{luaotfload.add_fallback(\"oerfallback\", "
             "{\"Latin Modern Math:mode=harf;\", \\OERFallbackDejaVu\\OERFallbackRest})}\n"
             "\\directlua{luaotfload.add_fallback(\"oersansfallback\", "
             "{\\OERFallbackDejaVu\\OERFallbackSans\"Latin Modern Math:mode=harf;\", "
-            "\\OERFallbackRest})}\n")
+            "\\OERFallbackRest})}\n"
+            "\\directlua{luaotfload.add_fallback(\"oermonofallback\", "
+            "{\\OERFallbackMono\"Latin Modern Math:mode=harf;\", "
+            "\\OERFallbackDejaVu\\OERFallbackRest})}\n")
 # A face whose name says it's sans-serif: Sans, sans, or SANS, not
 # followed by a small letter, so NotoSans, IBM Plex Sans, NotoSansDisplay,
 # and opensans-regular.ttf, not Sansita. A face named otherwise, Arial
@@ -261,11 +279,14 @@ SANS_FACE = re.compile(r"(?:Sans|sans|SANS)(?![a-z])")
 
 
 def fallback_of(field, name=""):
-    """The fallback a family's face is given: oersansfallback for the
-    sans-serif family's, and the text's where its face's name (name)
-    says Sans; oerfallback otherwise."""
+    """The fallback a family's face is given: oermonofallback for the
+    monospaced family's, oersansfallback for the sans-serif family's, and
+    the text's where its face's name (name) says Sans; oerfallback
+    otherwise."""
     sans = field == "sansfont" or (field == "mainfont" and SANS_FACE.search(name))
-    return "RawFeature={fallback=" + ("oersansfallback" if sans else "oerfallback") + "}"
+    chain = "oermonofallback" if field == "monofont" else "oersansfallback" if sans \
+        else "oerfallback"
+    return "RawFeature={fallback=" + chain + "}"
 
 
 # The default's faces: IBM Plex, its Serif for the text, its Sans and Mono

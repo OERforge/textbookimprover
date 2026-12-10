@@ -1312,9 +1312,15 @@ def build_fancy(work):
 # sans-serif face's fallbacks begin with DejaVu Sans, and New Computer
 # Modern Sans, which has the minus sign (build-pdf.py's FALLBACK). The
 # ballot box is DejaVu Sans's alone, so it's drawn where DejaVu Sans is
-# installed, and missing where it isn't.
+# installed, and missing where it isn't. And a block of code in IBM Plex
+# Mono, which has no Greek, whose letters had been Latin Modern Math's,
+# 0.558 to 0.641 of an em where Plex Mono's are 0.6: the monospaced
+# family's fallbacks begin with DejaVu Sans Mono, 0.602, and New Computer
+# Modern Mono, so the code keeps its columns.
+SANS_CODE = ("x = α + β + γ", "x = a + b + c")
 SANS_TEXT = ("# One\n\nIn Noto Sans: −5 ≤ 3, x ∈ A ⇒ b, and a box ☐.\n\n"
-             "In Plex Sans: `\\textsf{y ∈ B ⇒ c}`{=latex}.\n")
+             "In Plex Sans: `\\textsf{y ∈ B ⇒ c}`{=latex}.\n\n"
+             + "".join("    " + line + "\n" for line in SANS_CODE))
 SANS_SYMBOLS = "−≤∈⇒"
 SANS_LAYOUT = ("mainfont: NotoSans\nmainfontoptions:\n  - Extension=.ttf\n"
                "  - UprightFont=*-Regular\n  - BoldFont=*-Bold\n  - ItalicFont=*-Italic\n"
@@ -5360,6 +5366,19 @@ def font_installed(name):
     return bool(found.stdout.strip())
 
 
+def face_installed(family, name):
+    """Whether a build finds the face: TeX finds its file, or fontconfig,
+    whose folders luaotfload reads too, lists its family (a system font,
+    which kpsewhich finds only where OSFONTDIR is set)."""
+    if font_installed(name):
+        return True
+    if not shutil.which("fc-list"):
+        return False
+    found = started(["fc-list", family, "file"], capture_output=True, text=True,
+                    stdin=subprocess.DEVNULL)
+    return bool(found.stdout.strip())
+
+
 def image_widths(reader):
     """The width, in points, each image a page draws is drawn at: its
     matrix's, as the page's q, Q, and cm operators leave it."""
@@ -7661,7 +7680,45 @@ def sans_checks(result):
     else:
         print("  skip  neither DejaVu Sans nor New Computer Modern Sans is installed; the "
               "sans-serif fallbacks aren't checked")
+    # Each line of the code, its glyphs and their faces (code_glyphs).
+    code = code_glyphs(path, SANS_CODE) if os.path.exists(path) else {}
+    greek, latin = code.get(SANS_CODE[0], []), code.get(SANS_CODE[1], [])
+    # Whether it's installed, as TeX or fontconfig finds it or as the build
+    # drew it, not by the order under test alone.
+    if face_installed("DejaVu Sans Mono", "DejaVuSansMono.ttf") \
+            or any(face == "DejaVuSansMono" for _, _, face in greek):
+        items.append(("where DejaVu Sans Mono is installed, the Greek IBM Plex Mono lacks in a "
+                      "block of code is drawn from it, and the code keeps its columns, each of "
+                      "its characters starting where the line of Latin letters below has one",
+                      lambda: {face for _, char, face in greek if char in "αβγ"}
+                      == {"DejaVuSansMono"} and len(greek) == len(latin) > 0
+                      and all(abs(a[0] - b[0]) < 0.5 for a, b in zip(greek, latin))))
+    elif font_installed("NewCMMono10-Regular.otf"):
+        print("  skip  DejaVu Sans Mono isn't installed; the monospaced fallbacks' first "
+              "isn't checked")
+        items.append(("without DejaVu Sans Mono, the Greek in a block of code is drawn from "
+                      "New Computer Modern Mono, not from Latin Modern Math",
+                      lambda: {face for _, char, face in greek if char in "αβγ"}
+                      == {"NewCMMono10-Regular"}))
+    else:
+        print("  skip  neither DejaVu Sans Mono nor New Computer Modern Mono is installed; "
+              "the monospaced fallbacks aren't checked")
     return items
+
+
+def code_glyphs(path, lines):
+    """{line: [(left, character, face)]} for each of lines, a line of code
+    the PDF shows, its glyphs as pdftext.glyph_boxes reads them."""
+    rows = {}
+    for page, baseline, left, _right, char, face in pdftext.glyph_boxes(path, faces=True):
+        rows.setdefault((page, round(baseline, 1)), []).append((left, char, face))
+    found = {}
+    for glyphs in rows.values():
+        text = "".join(char for _, char, _ in glyphs)
+        for line in lines:
+            if text.replace(" ", "") == line.replace(" ", ""):
+                found[line] = [g for g in glyphs if g[1] != " "]
+    return found
 
 
 # The folders the books are built in, each the main book's (work) with its
