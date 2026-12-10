@@ -6018,6 +6018,62 @@ def case_sandbox_by_hand(work):
     ]
 
 
+def case_face_reads(work):
+    """A face whose file is outside the part stops the PDF before LaTeX
+    runs, by where the file is: a face the pdf.metadata file names with
+    a Path, set in HarfBuzz mode, which reads its file where LaTeX's own
+    list of what it opened doesn't show it; a fallback's [file]; and a
+    page's raw LaTeX's \\newfontfamily with a Path. Each is named, with
+    its field or its page; the file outside is a line of words, never
+    read."""
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; a face's file isn't checked")
+        return []
+
+    def write(name, text, folder):
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    elsewhere = os.path.join(os.path.dirname(work), os.path.basename(work) + "-faces")
+    write("Outside.otf", "Not a face.\n", elsewhere)
+    face = os.path.join(elsewhere, "Outside.otf")
+    folder = os.path.join(work, "faces")
+    write("project.yaml", "project:\n  identifier: org.example.face-reads\n"
+          "  title: Face reads\n", folder)
+    write("conversion.yaml", "targets:\n  pdf:\n    format: pdf\n    pdf:\n"
+          "      metadata: faces.yaml\n", folder)
+    write("faces.yaml", "mainfont: Outside.otf\nmainfontoptions:\n"
+          f'  - "Path={elsewhere}/"\n  - Renderer=HarfBuzz\n'
+          f'mainfontfallback:\n  - "[{face}]:mode=harf"\n'
+          "sansfont: Latin Modern Sans\n", folder)
+    write("one.md", "# One\n\nWords.\n\n```{=latex}\n"
+          f"\\newfontfamily\\outside{{Outside.otf}}[Path={elsewhere}/]\n```\n",
+          os.path.join(folder, "src", "book"))
+    run = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+        cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    said = run.stdout + run.stderr
+    built = glob.glob(os.path.join(folder, "output", "pdf", "*.pdf"))
+    return [
+        ("a face the pdf.metadata file names with a Path outside the part, in HarfBuzz mode, "
+         "stops the PDF before LaTeX runs, naming the setting's field and the file",
+         lambda: run.returncode != 0 and not built
+         and f"faces.yaml (pdf.metadata): mainfont {face}, which leads out of the project."
+         in said and "LaTeX failed" not in said or fail(said[-900:])),
+        ("and so do a fallback's [file] and a page's \\newfontfamily with a Path, a face named "
+         "by its name alone not",
+         lambda: f"faces.yaml (pdf.metadata): mainfontfallback {face}, which leads out of the "
+         "project." in said
+         and f"the page one's raw LaTeX: \\newfontfamily{{{face}}}, which leads out of the "
+         "project." in said
+         and "Latin Modern Sans" not in said and said.count("which leads out of the project") == 3
+         or fail(said[-900:])),
+    ]
+
+
 def case_reads(work):
     """A part reads only its own sources: a page naming a picture, a
     linked file, raw HTML's src, srcset, or a stylesheet's url() outside
@@ -18329,6 +18385,7 @@ CASES = [
      case_removed_page),
     ("a part reads only its own sources", case_reads),
     ("the LaTeX a book supplies reads only what its part may", case_latex_reads),
+    ("a face's file outside the part stops the PDF before LaTeX runs", case_face_reads),
     ("a run converts in a sandbox", case_sandbox),
     ("what a run shows inside its sandbox", case_sandbox_shown),
     ("a builder run by hand builds in the sandbox too", case_sandbox_by_hand),

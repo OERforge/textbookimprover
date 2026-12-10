@@ -9786,6 +9786,90 @@ def check_texreads_opened():
     ]
 
 
+def check_texreads_faces():
+    """lib/texreads.py's reading of a face's files: fontspec's Path, a
+    name with a folder in it, and luaotfload's [file], in fontspec's and
+    unicode-math's commands, TeX's \\font, and a fallback's entry, each
+    file outside the part stopping the scan, one the system's fonts hold
+    or one inside taken, a face named by its name alone read as none, and
+    one a macro makes noted; LuaLaTeX reads a face set in HarfBuzz mode
+    where its own list of what it opened doesn't show it."""
+    import texreads
+    work = scratch("texreads-faces-")
+    part = os.path.realpath(os.path.join(work, "src", "book"))
+    os.makedirs(os.path.join(part, "fonts"))
+
+    def readable(path):
+        real = os.path.realpath(path)
+        return None if real == part or real.startswith(part + os.sep) \
+            else "which leads out of the project"
+    files = {
+        "path": texreads.face_files("Foo", ["Path=fonts/, Extension=.otf",
+                                            "BoldFont=*-Bold, UprightFont=*-Regular"]),
+        "braced": texreads.face_files("x.otf", ["Path={/elsewhere/}"]),
+        "folder": texreads.face_files("/elsewhere/x.otf"),
+        "name": texreads.face_files("TeX Gyre Termes", ["Scale=MatchLowercase"]),
+        "features": texreads.face_files(None, ["Path=/elsewhere/d/"]),
+        "fontface": texreads.face_files("Foo", ["FontFace={b}{n}{Font=/elsewhere/b.otf}",
+                                                "FontFace={m}{it}{../i.otf}"]),
+        "made": texreads.face_files("\\myface") + texreads.face_files("x", ["Path=\\where"]),
+    }
+    requests = {r: texreads.request_file(r) for r in (
+        "[/elsewhere/x.otf]:mode=harf", "file:/elsewhere/x.otf:+liga", "kpse:../x.otf",
+        "name:Foo", "NotoColorEmoji:mode=harf", "cmr10", "{file:x.otf}", "[\\where]")}
+    system = sorted(f for f in texreads.font_files() if not texreads.NOT_LITERAL.search(f))
+    text = "\n".join([
+        r"\setmainfont{Foo.otf}[Path=fonts/]",                          # 1, inside
+        r"\setsansfont{Bar.otf}[Path=../../outside/, Renderer=HarfBuzz]",  # 2, stop
+        r"\setmonofont{DejaVu Sans Mono}\setmathfont{latinmodern-math.otf}",  # 3, names
+        r"\newfontfamily\x[Path=/elsewhere/]{Baz.otf}",                 # 4, stop
+        r'\font\y="[/elsewhere/z.otf]:mode=harf" \fontname\font',       # 5, stop
+        r"\babelfont[german]{rm}[Path=/elsewhere/g/]{G.otf}",           # 6, stop
+        r"\defaultfontfeatures{Path=/elsewhere/d/}",                    # 7, stop
+        r"\setmainfont{\fontname}\font\z=cmr10 at 12pt \edef\a{\the\font}",  # 8, made
+        (r"\newfontface\w{" + system[0] + "}") if system else "",       # 9, the system's
+    ])
+    found = texreads.scan(text, "src/book/book.tex", [part], readable)
+    stopped = sorted((n, c, name) for _w, n, c, name, _y in found.stops)
+    noted = sorted((n, k, t) for _w, n, k, t in found.notes)
+    said = texreads.stop_lines([("faces.yaml (pdf.metadata)", None, "mainfont",
+                                 "/elsewhere/x.otf", "which leads out of the project")])
+    shutil.rmtree(work, ignore_errors=True)
+    return [
+        ("a face's files with a Path are the Path, each name, and the Extension run "
+         "together, BoldFont's and the rest's \"*\" the face's, a braced Path's too",
+         lambda: files["path"] == ["fonts/Foo.otf", "fonts/Foo-Bold.otf", "fonts/Foo-Regular.otf"]
+         and files["braced"] == ["/elsewhere/x.otf"] or fail(repr(files))),
+        ("without one, a name with a folder in it is a file, one alone is none, a Path with "
+         "no face its folder, FontFace's faces too, and a macro's None",
+         lambda: files["folder"] == ["/elsewhere/x.otf"] and files["name"] == []
+         and files["features"] == ["/elsewhere/d/"]
+         and files["fontface"] == ["/elsewhere/b.otf", "../i.otf"]
+         and files["made"] == [None, None] or fail(repr(files))),
+        ("luaotfload's request names a file by [file], file:, or kpse: with a folder in it, "
+         "a face by its name or its file's name alone none",
+         lambda: requests == {"[/elsewhere/x.otf]:mode=harf": "/elsewhere/x.otf",
+                              "file:/elsewhere/x.otf:+liga": "/elsewhere/x.otf",
+                              "kpse:../x.otf": "../x.otf", "name:Foo": "",
+                              "NotoColorEmoji:mode=harf": "", "cmr10": "", "{file:x.otf}": "",
+                              "[\\where]": None} or fail(repr(requests))),
+        ("the scan stops on a face's file outside the part in fontspec's commands, "
+         "\\babelfont, \\defaultfontfeatures, and \\font, and takes one inside, one the "
+         "system's fonts hold, and a face named by its name",
+         lambda: stopped == [(2, "\\setsansfont", "../../outside/Bar.otf"),
+                             (4, "\\newfontfamily", "/elsewhere/Baz.otf"),
+                             (5, "\\font", "/elsewhere/z.otf"),
+                             (6, "\\babelfont", "/elsewhere/g/G.otf"),
+                             (7, "\\defaultfontfeatures", "/elsewhere/d/")]
+         or fail(repr(stopped))),
+        ("and notes a face a macro names, and not \\font alone or a TeX font by its name",
+         lambda: noted == [(8, "made", "\\setmainfont")] or fail(repr(noted))),
+        ("a setting's face is said by its field and its file",
+         lambda: said == ["  faces.yaml (pdf.metadata): mainfont /elsewhere/x.otf, which "
+                          "leads out of the project."] or fail(repr(said))),
+    ]
+
+
 def check_texreads_verbatim_input():
     """lib/texreads.py's scan taking \\verbatiminput and \\VerbatimInput,
     which read a file, as the readers they are, not as \\verb or \\Verb
@@ -27654,6 +27738,7 @@ GROUPS = [
      check_texreads),
     ("\\verbatiminput and \\VerbatimInput scanned as readers, not as \\verb",
      check_texreads_verbatim_input),
+    ("a face's files read by the scan of the LaTeX a book supplies", check_texreads_faces),
     ("verbatim text read as LaTeX, and where TeX ends it", check_texreads_verbatim_read),
     ("lib/texreads.py, the files LaTeX's output says it opened", check_texreads_opened),
     ("lib/sandbox.py, the sandbox a run converts in", check_sandbox),

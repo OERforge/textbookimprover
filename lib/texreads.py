@@ -16,9 +16,14 @@ trees, the system's fonts, and TextbookImprover's own folder:
 The scan reads the LaTeX the book supplies (a page's raw LaTeX and
 front matter, the PDF settings' files, a LaTeX book's own files) for the
 commands that read a file, resolves a name written out as TeX would,
-and stops on one that leads outside. A name a macro makes, and Lua,
-shell escape, and \\openout, it can't follow, so it names them in a
-warning instead.
+and stops on one that leads outside. A face's file is one such name
+where the face is named by where its file is (fontspec's Path, a name
+with a folder in it, luaotfload's [file]), in fontspec's and
+unicode-math's commands, TeX's \\font, and the faces a metadata file
+names (face_files, request_file); a face named by its name alone is the
+system's or TeX's, as luaotfload finds it. A name a macro makes, and
+Lua, shell escape, and \\openout, it can't follow, so it names them in
+a warning instead.
 
 The recorder is LuaLaTeX's -recorder, which lists every file TeX opens in
 a .fls file beside the PDF. It caught \\input, \\openin, \\includegraphics,
@@ -243,6 +248,12 @@ def font_files():
     return _FONTS[0]
 
 
+def font_folders():
+    """The folders the font files fontconfig knows are in: a Path may
+    name one."""
+    return {os.path.dirname(f) for f in font_files()}
+
+
 def font_settings():
     """The folders of fontconfig's settings, which luaotfload reads."""
     home = os.path.expanduser("~")
@@ -440,6 +451,30 @@ READERS = {
     "file_hex_dump:nnn": (0, "arg", "file"), "file_get_full_name:nN": (0, "arg", "file"),
     "ior_open:Nn": (0, "after_cs", "file"), "ior_open:NnTF": (0, "after_cs", "file"),
     "ior_open:NnT": (0, "after_cs", "file"), "ior_open:NnF": (0, "after_cs", "file"),
+    # A face: "face" its options and its name, [options]{name}[options];
+    # "cs_face" a control sequence first; skip, braced arguments before
+    # the name (\babelfont's family); "features" options alone, whose
+    # Path the faces after them take; "tex_font" TeX's \font, a control
+    # sequence and luaotfload's request. HarfBuzz mode reads a face's
+    # file where LaTeX's own list of what it opened doesn't show it.
+    "fontspec": (0, "face", "font"), "setmainfont": (0, "face", "font"),
+    "setsansfont": (0, "face", "font"), "setmonofont": (0, "face", "font"),
+    "setromanfont": (0, "face", "font"), "setmathfont": (0, "face", "font"),
+    "setmathrm": (0, "face", "font"), "setmathsf": (0, "face", "font"),
+    "setmathtt": (0, "face", "font"), "setboldmathrm": (0, "face", "font"),
+    "setmainjfont": (0, "face", "font"), "setsansjfont": (0, "face", "font"),
+    "setmonojfont": (0, "face", "font"), "setCJKmainfont": (0, "face", "font"),
+    "setCJKsansfont": (0, "face", "font"), "setCJKmonofont": (0, "face", "font"),
+    "babelfont": (1, "face", "font"), "setCJKfamilyfont": (1, "face", "font"),
+    "newfontfamily": (0, "cs_face", "font"), "renewfontfamily": (0, "cs_face", "font"),
+    "providefontfamily": (0, "cs_face", "font"), "setfontfamily": (0, "cs_face", "font"),
+    "newfontface": (0, "cs_face", "font"), "renewfontface": (0, "cs_face", "font"),
+    "providefontface": (0, "cs_face", "font"), "setfontface": (0, "cs_face", "font"),
+    "newjfontfamily": (0, "cs_face", "font"), "newjfontface": (0, "cs_face", "font"),
+    "setjfontfamily": (0, "cs_face", "font"), "newCJKfontfamily": (0, "cs_face", "font"),
+    "defaultfontfeatures": (0, "features", "font"), "addfontfeatures": (0, "features", "font"),
+    "addfontfeature": (0, "features", "font"),
+    "font": (0, "tex_font", "font"),
 }
 
 # What the scan can't follow, by kind: Lua, which can open any file;
@@ -856,6 +891,8 @@ def _plain_name(text, i):
 def names_at(text, i, how, skip):
     """The names a reading command gives, the command's own name ending at
     i: [(name or None where it can't be read)], by how (READERS)."""
+    if how in ("face", "cs_face", "features", "tex_font"):
+        return _face_names(text, i, how, skip)
     if how == "input":
         j = _options(text, i)
         if j < len(text) and text[j] == "{":
@@ -923,7 +960,205 @@ def names_at(text, i, how, skip):
 
 
 EXTENSIONS = {"tex": (".tex",), "sty": (".sty",), "cls": (".cls",), "bib": (".bib",),
-              "bst": (".bst",), "picture": (), "file": (), "folder": ()}
+              "bst": (".bst",), "picture": (), "file": (), "folder": (), "font": ()}
+
+
+# -- a face's files ---------------------------------------------------------
+
+# fontspec's options that name a face's other files, each a name, "*" in
+# it the face's own (BoldFont=*-Bold).
+FACE_KEYS = ("UprightFont", "BoldFont", "ItalicFont", "BoldItalicFont", "SlantedFont",
+             "BoldSlantedFont", "SmallCapsFont", "SwashFont", "BoldSwashFont")
+# luaotfload's lookups of a file by its name, and of a face by its.
+FILE_LOOKUPS = ("file:", "kpse:")
+NAME_LOOKUPS = ("name:", "my:")
+CONTROL_SEQUENCE = re.compile(r"\\(?:[A-Za-z@]+|.)")
+
+
+def _split_top(text, at=","):
+    """text cut at each of at outside braces."""
+    pieces, depth, start = [], 0, 0
+    for k, c in enumerate(text):
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth = max(0, depth - 1)
+        elif c == at and depth == 0:
+            pieces.append(text[start:k])
+            start = k + 1
+    pieces.append(text[start:])
+    return pieces
+
+
+def _unbraced(value):
+    """value without one pair of braces around it all."""
+    value = value.strip()
+    if value.startswith("{") and value.endswith("}"):
+        inner, after = _scanned_group(value, 0)
+        if inner is not None and after == len(value):
+            return inner.strip()
+    return value
+
+
+def font_options(texts):
+    """[(key, value or None)] of fontspec's options, each of texts a list
+    of them as written (Path=fonts/, BoldFont=*-Bold)."""
+    pairs = []
+    for text in texts:
+        for item in _split_top(str(text)):
+            key, equals, value = item.partition("=")
+            if key.strip():
+                pairs.append((key.strip(), _unbraced(value) if equals else None))
+    return pairs
+
+
+def _by_place(name):
+    """Whether a face's name says where its file is: a folder in it."""
+    return "/" in name or "\\" in name
+
+
+def request_file(request):
+    """The file luaotfload's request (TeX's \\font, a fallback's entry)
+    names by where it is, written out; "" for a face named by its name
+    or its file's name alone, which luaotfload finds among the system's
+    and TeX's; None where a macro makes it."""
+    request = _unbraced(str(request).strip().strip('"').strip())
+    if request.startswith("["):
+        end = request.find("]")
+        name = request[1:end] if end > 0 else request[1:]
+    else:
+        if request.lower().startswith(NAME_LOOKUPS):
+            return ""
+        for prefix in FILE_LOOKUPS:
+            if request.lower().startswith(prefix):
+                request = request[len(prefix):]
+                break
+        name = re.split(r"[:(]", request, maxsplit=1)[0]
+    name = name.strip()
+    if NOT_LITERAL.search(name):
+        return None
+    return name if _by_place(name) else ""
+
+
+def face_files(name, options=()):
+    """The files a face reads that are named by where they are, as
+    fontspec finds them: with a Path, the Path, each name (the face's,
+    and BoldFont's and the rest, "*" the face's), and the Extension run
+    together; without one, a name with a folder in it, or luaotfload's
+    [file]. A Path with no face (\\defaultfontfeatures) is its folder.
+    None for one a macro makes; [] where the face is named by its name
+    alone. name None for options alone; options, texts of them."""
+    pairs = font_options(options)
+    path = next((v for k, v in reversed(pairs) if k == "Path" and v is not None), None)
+    extension = next((v for k, v in reversed(pairs) if k == "Extension" and v), "")
+    base = _unbraced(name) if name is not None else ""
+    names = [base] if base else []
+    for key, value in pairs:
+        if key in FACE_KEYS and value:
+            names.append(value)
+        elif key == "FontFace" and value:
+            # {series}{shape}{name}, or {series}{shape}{Font=name, ...}.
+            groups, k = [], 0
+            while k < len(value):
+                k = _skip_space(value, k)
+                group, after = _scanned_group(value, k)
+                if group is None:
+                    break
+                groups.append(group)
+                k = after
+            if len(groups) == 3:
+                face = dict(font_options([groups[2]])).get("Font") \
+                    if "Font=" in groups[2] else groups[2]
+                if face:
+                    names.append(face)
+    if path is not None:
+        if NOT_LITERAL.search(path) or NOT_LITERAL.search(extension):
+            return [None]
+        if not names:
+            return [path]
+        return [None if NOT_LITERAL.search(n) else path + n.replace("*", base) + extension
+                for n in names]
+    files = []
+    for n in names:
+        n = n.replace("*", base)
+        if NOT_LITERAL.search(n):
+            files.append(None)
+        elif n.startswith("["):
+            found = request_file(n)
+            if found != "":
+                files.append(found)
+        elif _by_place(n):
+            files.append(n + extension)
+    return files
+
+
+def _bracketed(text, j):
+    """The optional arguments ([...]) from j, and the index after them."""
+    found = []
+    while True:
+        k = _skip_space(text, j)
+        if k >= len(text) or text[k] != "[":
+            return found, j
+        group, after = _group(text, k, "[", "]")
+        if group is None:
+            return found, j
+        found.append(group)
+        j = after
+
+
+def _face_names(text, i, how, skip):
+    """The files a face's command names by where they are (face_files),
+    the command's own name ending at i."""
+    if how == "tex_font":
+        j = _skip_space(text, i)
+        match = CONTROL_SEQUENCE.match(text, j)
+        if not match:
+            return []       # \font alone, the font in use
+        j = _skip_space(text, match.end())
+        if j < len(text) and text[j] == "=":
+            j = _skip_space(text, j + 1)
+        if j >= len(text) or text[j] in "}%":
+            return []
+        if text[j] == '"':
+            end = text.find('"', j + 1)
+            request = text[j + 1:end if end > 0 else len(text)]
+        elif text[j] == "{":
+            request, _ = _group(text, j)
+            if request is None:
+                return [None]
+        elif text[j] == "\\":
+            return [None]
+        else:
+            k = j
+            while k < len(text) and text[k] not in " \t\r\n\\{}%":
+                k += 1
+            request = text[j:k]
+        found = request_file(request)
+        return [] if found == "" else [found]
+    if how == "features":
+        _, j = _bracketed(text, i)
+        group, _ = _group(text, _skip_space(text, j))
+        return [] if group is None else face_files(None, [group])
+    j = _skip_space(text, i)
+    if how == "cs_face":
+        match = CONTROL_SEQUENCE.match(text, j)
+        if not match:
+            return [None]
+        j = match.end()
+    options, j = _bracketed(text, j)
+    for _ in range(skip):
+        k = _skip_space(text, j)
+        _, after = _group(text, k)
+        if after == k:
+            return [None]
+        more, j = _bracketed(text, after)
+        options += more
+    k = _skip_space(text, j)
+    name, after = _group(text, k)
+    if name is None:
+        return [None]
+    more, _ = _bracketed(text, after)
+    return face_files(name, options + more)
 
 
 def resolve(name, kind, starts, readable):
@@ -938,7 +1173,9 @@ def resolve(name, kind, starts, readable):
         place = os.path.normpath(name if start is None else os.path.join(start, name))
         for candidate in [place] + [place + e for e in EXTENSIONS.get(kind, ())]:
             real = os.path.realpath(candidate)
-            if kind != "picture" and allowed_elsewhere(real, fonts=False):
+            if kind == "font" and (allowed_elsewhere(real) or real in font_folders()):
+                continue
+            if kind not in ("picture", "font") and allowed_elsewhere(real, fonts=False):
                 continue
             if kind == "picture" and (_under(real, OWN)
                                       or any(_under(real, t) for t in tex_trees())):
@@ -1098,7 +1335,8 @@ def template_files(path):
 def stop_lines(stops):
     """What to say of each name that leads outside, a line each."""
     return [f"  {where}" + (f", line {number}" if number else "")
-            + f": {command}{{{name}}}, {why}." for where, number, command, name, why in stops]
+            + (f": {command}{{{name}}}" if command.startswith("\\") else f": {command} {name}")
+            + f", {why}." for where, number, command, name, why in stops]
 
 
 def part_of(project):

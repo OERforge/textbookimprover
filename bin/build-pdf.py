@@ -2351,13 +2351,53 @@ def latex_stopped(code, run, log, said, source, tex_dir, pages):
             "the last of what it said:"] + last
 
 
+# The faces a metadata file names, each with the field of its options, as
+# Pandoc's template writes them into fontspec's commands; and the fields
+# of fallbacks, each entry luaotfload's request.
+FACES = (("mainfont", "mainfontoptions"), ("sansfont", "sansfontoptions"),
+         ("monofont", "monofontoptions"), ("mathfont", "mathfontoptions"),
+         ("CJKmainfont", "CJKoptions"), ("CJKsansfont", "CJKoptions"),
+         ("CJKmonofont", "CJKoptions"))
+FALLBACKS = ("mainfontfallback", "sansfontfallback", "monofontfallback")
+
+
+def faces_read(meta, where, starts, readable):
+    """Findings for the faces a metadata file (meta) names by where their
+    files are (texreads.face_files, texreads.request_file): a file that
+    leads outside what the part reads stops the build, as a name in its
+    LaTeX does, since LuaLaTeX reads a face set in HarfBuzz mode where
+    its own list of what it opened doesn't show it. A face named by its
+    name alone is the system's or TeX's."""
+    def items(field):
+        value = meta.get(field)
+        if not isinstance(value, dict):
+            return []
+        if value.get("t") == "MetaList":
+            return [written(v) for v in value["c"] if isinstance(v, dict)]
+        return [written(value)]
+    found = texreads.Findings()
+    read = [(face, name) for face, options in FACES for item in items(face)
+            for name in texreads.face_files(item, items(options))]
+    read += [(field, texreads.request_file(item)) for field in FALLBACKS
+             for item in items(field)]
+    for field, name in read:
+        if name is None:
+            found.notes.append((where, None, "made", field))
+        elif name:
+            why = texreads.resolve(name, "font", starts, readable)
+            if why:
+                found.stops.append((where, None, field, name, why))
+    return found
+
+
 def scan_supplied(base, resolved, pages_dir, stems):
     """The LaTeX the book supplies, read before LaTeX runs for the files
     it names (texreads): each page's raw LaTeX, formulas, and front
-    matter, the file pdf.metadata names, and the book's own template and
-    its partials. A name leading outside what the part reads stops the
-    build; what the scan can't follow is warned of. TextbookImprover's
-    own LaTeX isn't read: it names no file of the book's."""
+    matter, the file pdf.metadata names and the faces it names (faces_read),
+    and the book's own template and its partials. A name leading outside
+    what the part reads stops the build; what the scan can't follow is
+    warned of. TextbookImprover's own LaTeX isn't read: it names no file
+    of the book's."""
     project = P(base)
     starts = [project.run_dir(), project.sources()]
     readable = texreads.rule(project)
@@ -2368,8 +2408,10 @@ def scan_supplied(base, resolved, pages_dir, stems):
                                             f"the page {stem}'s formula"))
     setting = str(resolved["pdf.metadata"] or "").strip()
     if setting:
-        found.extend(texreads.scan_document({"meta": metadata_file(base, setting)},
-                                            f"{setting} (pdf.metadata)", starts, readable))
+        meta = metadata_file(base, setting)
+        found.extend(texreads.scan_document({"meta": meta}, f"{setting} (pdf.metadata)",
+                                            starts, readable))
+        found.extend(faces_read(meta, f"{setting} (pdf.metadata)", starts, readable))
     own = own_template(base, resolved)
     if own:
         for path in texreads.template_files(own):
