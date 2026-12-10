@@ -69,7 +69,10 @@ nothing, which is the test.
     and the chapter's own h1 a second one, on 166 of 168 pages. Lifted
     out of a box with a background of its own, it leaves behind the
     colors its style gave it for that background, which on the page
-    left it white on white where it stayed a heading of its own.
+    left it white on white where it stayed a heading of its own; and it
+    leaves a mark where it was, where the page's writer puts it back
+    (target-blocks.lua): a navy banner holding a label over the h1 held
+    the label alone, under the page's title.
   - HTML's obsolete presentational attributes (align, valign, bgcolor,
     cellpadding, hspace, and their kind) are dropped from what keeps its
     attributes: a div, a span, an image, a link, a heading, a table.
@@ -870,15 +873,27 @@ local function without_colors(style)
   return table.concat(kept, '; ')
 end
 
+-- The mark a page's only h1 leaves where it was in a box with a
+-- background of its own (take_h1): an empty div of this class, where the
+-- page's writer puts the heading back (target-blocks.lua's title_place),
+-- and every other writer drops. A div of the page's own of the class
+-- loses it, so that only the lift makes one.
+local TITLE_PLACE = 'own-title-place'
+
 -- Remove the first level-1 Header inside a Div, however deep; return it.
 -- Taken out of a box with a background of its own, it leaves the colors
 -- it was given for that background behind: a white heading on a navy
 -- banner stood white on the white page where it wasn't made the title.
+-- And it leaves the mark of its place there: a banner holding a label
+-- over the page's h1 held only the label, under the page's title.
 local function take_h1(div, boxed)
   boxed = boxed or has_background(div.attributes.style)
   for i, block in ipairs(div.content) do
     if block.t == 'Header' and block.level == 1 then
       table.remove(div.content, i)
+      if boxed then
+        table.insert(div.content, i, pandoc.Div({}, pandoc.Attr('', { TITLE_PLACE })))
+      end
       if boxed and block.attributes.style then
         local style = without_colors(block.attributes.style)
         block.attributes.style = style ~= '' and style or nil
@@ -986,6 +1001,12 @@ function Pandoc(doc)
     end
   end })
   doc = doc:walk({ Inline = repair_attributes, Block = repair_attributes })
+  doc = doc:walk({ Div = function(div)
+    if div.classes:includes(TITLE_PLACE) then
+      div.classes = div.classes:filter(function(class) return class ~= TITLE_PLACE end)
+      return div
+    end
+  end })
   lift_h1(doc)
   local ids = {}
   doc:walk(with_attr(function(el)

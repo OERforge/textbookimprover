@@ -10745,6 +10745,21 @@ HEADED_DIVS_BANNER = """<!DOCTYPE html><html lang="en"><head><title>Course Sylla
 </main></body></html>
 """
 
+# A banner holding a label over the page's title, a div of the page's own
+# of the class the lift's mark has before it, and one holding a title alone.
+HEADED_DIVS_TITLED = """<!DOCTYPE html><html lang="en"><head><title>Lesson Two</title></head><body><main>
+<div class="own-title-place"></div>
+<div style="padding:2rem;background:#122B54;"><p style="color:#C7F3FF;">Micro-Credential</p>
+<h1 style="color:#FFFFFF;">Lesson Two</h1></div>
+<p>The lesson.</p>
+</main></body></html>
+"""
+HEADED_DIVS_ALONE = """<!DOCTYPE html><html lang="en"><head><title>Lesson Three</title></head><body><main>
+<div style="padding:1rem;background:#122B54;"><div><h1 style="color:#FFFFFF;">Lesson Three</h1></div></div>
+<p>Under it.</p>
+</main></body></html>
+"""
+
 
 def case_headed_divs(work):
     """A div of an HTML page's own that opens with a heading styled in its
@@ -10757,7 +10772,12 @@ def case_headed_divs(work):
     and the page read again is the same. And a page's only h1, lifted out
     of a navy banner to be seen as the page's title (html-source.lua) and
     left a heading of its own beside a <title> that says something else,
-    leaves its white behind, which stood white on the white page."""
+    leaves its white behind, which stood white on the white page. On the
+    page it goes back in the banner, after the label it was under, made the
+    title or not, where the banner had held the label alone; a book's
+    chapter and Markdown start with it, and a box that held it alone is
+    gone there, where it was an empty band under it. A div of the page's
+    own with the class of the lift's mark is a div."""
     import importlib.util
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
@@ -10766,8 +10786,12 @@ def case_headed_divs(work):
         fh.write(HEADED_DIVS_HTML)
     with open(place(work, "syllabus.html"), "w", encoding="utf-8") as fh:
         fh.write(HEADED_DIVS_BANNER)
-    convert(work, "targets:\n  html:\n    format: html\n  ebook:\n    format: epub3\n",
-            fixtures=())
+    with open(place(work, "lesson-two.html"), "w", encoding="utf-8") as fh:
+        fh.write(HEADED_DIVS_TITLED)
+    with open(place(work, "lesson-three.html"), "w", encoding="utf-8") as fh:
+        fh.write(HEADED_DIVS_ALONE)
+    convert(work, "targets:\n  html:\n    format: html\n  ebook:\n    format: epub3\n"
+                  "  md:\n    format: markdown\n", fixtures=())
     page = read(work, "html", "boxes.html") if exists(work, "html", "boxes.html") else ""
     flat = re.sub(r"\s+", " ", page)
     syllabus = re.sub(r"\s+", " ", read(work, "html", "syllabus.html")) \
@@ -10780,15 +10804,45 @@ def case_headed_divs(work):
                               if n.endswith(".xhtml") and "Skill Check" in
                               book.read(n).decode("utf-8"))
     chapter = re.sub(r"\s+", " ", chapter)
+    titled = {}
+    for stem in ("lesson-two", "lesson-three"):
+        text = read(work, "html", stem + ".html") if exists(work, "html", stem + ".html") else ""
+        md = read(work, "md", stem + ".md") if exists(work, "md", stem + ".md") else ""
+        titled[stem] = (re.sub(r"\s+", " ", text), md)
+    chapters = []
+    if books:
+        with zipfile.ZipFile(books[0]) as book:
+            chapters = [re.sub(r"\s+", " ", book.read(n).decode("utf-8"))
+                        for n in book.namelist() if n.endswith(".xhtml")]
+
+    def chapter_of(words):
+        return next((c for c in chapters if words in c), "")
     again = beside(work, "again")
     back = ""
+    back_syllabus = back_lesson = ""
     if page:
         os.makedirs(again)
         with open(place(again, "boxes.html"), "w", encoding="utf-8") as fh:
             fh.write(page)
+        with open(place(again, "syllabus.html"), "w", encoding="utf-8") as fh:
+            fh.write(syllabus)
+        with open(place(again, "lesson-two.html"), "w", encoding="utf-8") as fh:
+            fh.write(titled["lesson-two"][0])
         convert(again, "targets:\n  html:\n    format: html\n", fixtures=())
         back = read(again, "html", "boxes.html") if exists(again, "html", "boxes.html") else ""
+        if exists(again, "html", "syllabus.html"):
+            back_syllabus = re.sub(r"\s+", " ", read(again, "html", "syllabus.html"))
+        if exists(again, "html", "lesson-two.html"):
+            back_lesson = re.sub(r"\s+", " ", read(again, "html", "lesson-two.html"))
     back = re.sub(r"\s+", " ", back)
+
+    def banner(markup):
+        # The navy banner, from its start to its end.
+        found = re.search(r'<div[^>]*background:#122B54[^>]*>(?:(?!</?div).)*'
+                          r'(?:<div[^>]*>(?:(?!</?div).)*</div>(?:(?!</?div).)*)?</div>', markup)
+        return found.group(0) if found else ""
+    lesson, lesson_md = titled["lesson-two"]
+    alone, alone_md = titled["lesson-three"]
 
     def boxed(markup, background, heading):
         found = re.search(r'<div[^>]*style="[^"]*' + re.escape(background) + r'[^"]*"[^>]*>'
@@ -10817,6 +10871,32 @@ def case_headed_divs(work):
         ("the page read again is the same, no div added",
          lambda: bool(back) and back.count("background:#122B54") == 1
          and back.count("<div") == flat.count("<div")),
+        ("on the page, an h1 lifted out of a banner goes back in it after its label, made "
+         "the page's title or not, and one alone in a box goes back in it",
+         lambda: re.search(r'<div[^>]*background:#122B54[^>]*> <p>The Course</p> '
+                           r'<h1 style="margin:0; font-size:2.1rem"[^>]*>A Journey</h1> </div>',
+                           syllabus) is not None
+         and re.search(r'<p>Micro-Credential</p> <h1[^>]*>Lesson Two</h1> </div>',
+                       banner(lesson)) is not None
+         and lesson.count("<h1") == 1
+         and re.search(r'<h1[^>]*>Lesson Three</h1> </div> </div>', banner(alone)) is not None
+         and alone.count("<h1") == 1),
+        ("a div of the page's own with the class of the lift's mark is a div, and the mark "
+         "is written nowhere",
+         lambda: lesson.find("<h1") > lesson.find("Micro-Credential") > 0
+         and not any("own-title-place" in text for pair in titled.values() for text in pair)
+         and "own-title-place" not in syllabus and "own-title-place" not in "".join(chapters)),
+        ("a book's chapter and Markdown start with the h1, a box that held it alone gone",
+         lambda: re.search(r'<h1[^>]*>Lesson Two</h1> (?:<div> </div> )?'
+                           r'<div[^>]*background:#122B54[^>]*> <p>Micro-Credential</p> </div>',
+                           chapter_of("The lesson.")) is not None
+         and re.search(r'<h1[^>]*>Lesson Three</h1> <p>Under it.</p>', chapter_of("Under it."))
+         is not None
+         and lesson_md.find("# Lesson Two") < lesson_md.find("Micro-Credential")
+         and "122B54" not in alone_md and "# Lesson Three" in alone_md),
+        ("the pages read again are the same",
+         lambda: bool(banner(syllabus)) and banner(back_syllabus) == banner(syllabus)
+         and bool(banner(lesson)) and banner(back_lesson) == banner(lesson)),
     ]
 
 

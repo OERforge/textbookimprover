@@ -889,10 +889,85 @@ local function holds_formula(title)
   return found
 end
 
+-- The mark a page's only H1 left in the box with a background it was
+-- lifted out of (html-source.lua's take_h1), so that the title could be
+-- taken from it: a navy banner holding a label over the H1 held the label
+-- alone, under the page's title. Found through divs from the page's top,
+-- as the lift went, where the page puts the heading back in a div of no
+-- attributes, which the writer makes the heading's section and writes as
+-- nothing, so that a box the heading opens keeps its own (kept_div). A
+-- book (EPUB, PDF) starts a chapter at a heading at the top, and Word,
+-- Markdown, and AsciiDoc write the title's heading first: the mark is
+-- dropped there, as it is wherever it's left, and a box that held the
+-- heading alone with it, which drew an empty band under the title.
+local TITLE_PLACE = 'own-title-place'
+
+local function title_place(blocks)
+  for _, block in ipairs(blocks) do
+    if block.t == 'Div' then
+      if block.classes:includes(TITLE_PLACE) and #block.content == 0 then
+        return block
+      end
+      local found = title_place(block.content)
+      if found then return found end
+    end
+  end
+  return nil
+end
+
+local function empty_place(block)
+  return block.t == 'Div' and block.classes:includes(TITLE_PLACE) and #block.content == 0
+end
+
+-- A div that holds nothing but marks left empty, and no id a link may
+-- lead to, is one itself, from the inside out: each div is read once,
+-- however deep a stranger's page nests them.
+local function emptied(div)
+  if div.identifier ~= '' or #div.content == 0 or div.classes:includes(TITLE_PLACE) then
+    return nil
+  end
+  for _, block in ipairs(div.content) do
+    if not empty_place(block) then return nil end
+  end
+  return pandoc.Div({}, pandoc.Attr('', { TITLE_PLACE }))
+end
+
+local function put_back(place, heading)
+  place.content = { heading }
+  place.attr = pandoc.Attr()
+end
+
+-- A page's H1 that stayed a heading of its own (promote_h1_to_title left
+-- the page its declared title) stands before the box it was lifted out
+-- of, which holds the mark, and goes back there on the page.
+local function title_places(doc)
+  if TITLE_WRITER == 'html' then
+    for i = 2, #doc.blocks do
+      local place = doc.blocks[i].t == 'Div' and title_place({ doc.blocks[i] })
+      if place then
+        local heading = doc.blocks[i - 1]
+        if heading.t == 'Header' and heading.level == 1 then
+          doc.blocks:remove(i - 1)
+          put_back(place, heading)
+        end
+        break
+      end
+    end
+  end
+  return doc:walk({ Div = emptied }):walk({ Div = function(div)
+    if empty_place(div) then return {} end
+    if div.classes:includes(TITLE_PLACE) then
+      div.classes = div.classes:filter(function(class) return class ~= TITLE_PLACE end)
+      return div
+    end
+  end })
+end
+
 -- A page whose title is its own H1 (the filter marked it title-heading,
 -- having taken the heading out of the body so the split, the contents,
 -- and the numbering find the title in one place) gets the heading back as
--- its first block, its id with it. HTML then names the page with
+-- its first block, its id with it, or on the page in the box it was
+-- lifted out of (title_place). HTML then names the page with
 -- pagetitle, for <title>, and has no title block to say it twice; Word
 -- gets a Heading 1 rather than a Title paragraph (docxtarget.py puts the
 -- title in the file's properties); Markdown and AsciiDoc keep the title in
@@ -978,7 +1053,13 @@ local function title_heading(doc)
   if TITLE_WRITER == 'markdown' and page_type ~= '' then
     attributes = { ['epub:type'] = page_type }
   end
-  doc.blocks:insert(1, pandoc.Header(1, content, pandoc.Attr(id, {}, attributes)))
+  local heading = pandoc.Header(1, content, pandoc.Attr(id, {}, attributes))
+  local place = TITLE_WRITER == 'html' and title_place(doc.blocks)
+  if place then
+    put_back(place, heading)
+  else
+    doc.blocks:insert(1, heading)
+  end
   if TITLE_WRITER == 'html' then
     meta.pagetitle = pandoc.MetaString(title_text(meta.title, texts))
     meta.title = nil
@@ -1061,5 +1142,6 @@ return {
   { Div = kept_div },
   { CodeBlock = focusable_code },
   { Pandoc = title_heading },
+  { Pandoc = title_places },
   { Meta = drop_title_block },
 }
