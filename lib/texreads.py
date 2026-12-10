@@ -457,11 +457,13 @@ LUA_ENVIRONMENTS = ("luacode", "luacode*", "luacodestar")
 VERBATIM = ("verbatim", "verbatim*", "Verbatim", "Verbatim*", "BVerbatim", "BVerbatim*",
             "LVerbatim", "LVerbatim*", "lstlisting", "minted", "comment", "luacode",
             "luacode*", "luacodestar")
-# \verb and its kin, whose text runs to the next of the character after.
-INLINE_VERBATIM = re.compile(r"\\(verb|lstinline|mintinline|Verb|spverb)\*?"
+# \verb and its kin, whose text runs to the next of the character after:
+# the command's name whole, so \verbatiminput and \VerbatimInput, which
+# read a file, aren't taken for \verb with a delimiter of a.
+INLINE_VERBATIM = re.compile(r"\\(verb|lstinline|mintinline|Verb|spverb)(?![A-Za-z@])\*?"
                              r"(?:\[[^\]\n]*\])?(?:\{[^}\n]*\})?")
 # Its command, which _inline_verbatim reads the rest after.
-INLINE_VERBATIM_NAME = re.compile(r"\\(verb|lstinline|mintinline|Verb|spverb)\*?")
+INLINE_VERBATIM_NAME = re.compile(r"\\(verb|lstinline|mintinline|Verb|spverb)(?![A-Za-z@])\*?")
 
 # A command's name: expl3's, with its underscores and signature, or
 # LaTeX's, with the @ of a package's own.

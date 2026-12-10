@@ -9724,6 +9724,33 @@ def check_texreads_opened():
     ]
 
 
+def check_texreads_verbatim_input():
+    """lib/texreads.py's scan taking \\verbatiminput and \\VerbatimInput,
+    which read a file, as the readers they are, not as \\verb or \\Verb
+    with a delimiter of a, which blanked the rest of their line; \\verb's
+    and \\Verb's own text still not read."""
+    import texreads
+
+    def readable(path):
+        return "which leads out of the project"
+    text = "\n".join([
+        r"\verbatiminput{/etc/a} \input{/etc/e}",            # 1, both stop
+        r"\VerbatimInput{/etc/b}",                           # 2, stop
+        r"\verb|\input{/etc/c}| \Verb!\input{/etc/d}!",       # 3, neither
+        r"\verb*+\input{/etc/f}+ \lstinputlisting{/etc/g}",   # 4, the second
+    ])
+    found = texreads.scan(text, "x", ["/nowhere"], readable)
+    stopped = sorted((n, c, name) for _w, n, c, name, _y in found.stops)
+    return [
+        ("\\verbatiminput and \\VerbatimInput are read, and what follows on the line; "
+         "\\verb's and \\Verb's text isn't",
+         lambda: stopped == [(1, "\\input", "/etc/e"), (1, "\\verbatiminput", "/etc/a"),
+                             (2, "\\VerbatimInput", "/etc/b"),
+                             (4, "\\lstinputlisting", "/etc/g")]
+         or fail(repr(stopped))),
+    ]
+
+
 def check_texreads():
     """The scan of the LaTeX a book supplies, and LaTeX's own list of what
     it opened (lib/texreads.py), on text and files written here."""
@@ -27186,6 +27213,8 @@ GROUPS = [
     ("a book's PDF figure reached by two names", check_figure_names),
     ("the LaTeX a book supplies, scanned, and LaTeX's own list of what it opened",
      check_texreads),
+    ("\\verbatiminput and \\VerbatimInput scanned as readers, not as \\verb",
+     check_texreads_verbatim_input),
     ("lib/texreads.py, the files LaTeX's output says it opened", check_texreads_opened),
     ("lib/sandbox.py, the sandbox a run converts in", check_sandbox),
     ("lib/sandbox.py, a builder run by hand started again inside the sandbox",
