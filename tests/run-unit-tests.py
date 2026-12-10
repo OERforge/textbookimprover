@@ -5987,6 +5987,68 @@ def check_import_formulas():
     ]
 
 
+def check_trust_ours_reads():
+    """lib/latextrust.py's files_refused in a merge: a file THEIRS brings
+    that OURS' own LaTeX reads by its name refused below yes, a raw block's
+    \\input, a raw inline's \\verbatiminput, a formula's, a \\bibliography
+    TeX adds .bib to, and the header-includes of a pdf.metadata file OURS
+    names; a picture OURS includes, a file no LaTeX of OURS' reads, one
+    named in a code block, one a macro names, and one OURS' Word page could
+    name taken; and nothing of it for the import's own check (no OURS), or
+    at yes."""
+    import latextrust
+    ours_pages = {
+        "src/book/one.md": (b"# One\n\n```{=latex}\n\\input{extra/notes.txt}\n```\n\n"
+                            b"A list `\\verbatiminput{data/list.dat}`{=latex} and "
+                            b"$\\input{eqs/formula.txt}$, a picture "
+                            b"`\\includegraphics{figs/a.png}`{=latex}, and "
+                            b"`\\bibliography{refs/works}`{=latex}.\n"),
+        "src/book/two.md": (b"# Two\n\n```\n\\input{extra/shown.txt}\n```\n\n"
+                            b"```{=latex}\n\\input{\\folder/sub/made.txt}\n```\n"),
+        "meta.yaml": (b"header-includes: |\n  ```{=latex}\n  \\input{extra/macros.txt}\n"
+                      b"  ```\n"),
+    }
+    brought = ["src/book/extra/notes.txt", "src/book/data/list.dat",
+               "src/book/eqs/formula.txt", "src/book/refs/works.bib",
+               "src/book/extra/macros.txt", "src/book/figs/a.png",
+               "src/book/extra/other.txt", "src/book/extra/shown.txt",
+               "src/book/sub/made.txt", "src/book/extra/made.txt"]
+
+    def read(path, side):
+        if side == "ours":
+            return ours_pages.get(path)
+        return b"success\n" if path in brought else None
+    present = sorted(set(ours_pages) | set(brought) | {"src/book/three.docx"})
+    settings = {"conversion.yaml": {"targets": {"pdf": {"format": "pdf",
+                                                        "pdf": {"metadata": "meta.yaml"}}}}}
+    whole = [(p, "theirs") for p in brought]
+    found = latextrust.files_refused("onlysafe", whole, [], read, settings, ours=settings,
+                                     present=present)
+    refused = sorted(f.path for f in found)
+    why = {f.path: f.why for f in found}
+    alone = [f for f in latextrust.files_refused(
+        "onlysafe", [(p, "new") for p in brought], [], read, settings, present=present)
+        if "OURS' own" in f.why]
+    at_yes = latextrust.files_refused("yes", whole, [], read, settings, ours=settings,
+                                      present=present)
+    return [
+        ("a file OURS' raw LaTeX, formula, or metadata file reads by its name is refused",
+         lambda: refused == ["src/book/data/list.dat", "src/book/eqs/formula.txt",
+                             "src/book/extra/macros.txt", "src/book/extra/notes.txt",
+                             "src/book/refs/works.bib"]
+         or fail(repr(refused))),
+        ("each saying what of OURS' reads it",
+         lambda: "\\input{extra/notes.txt} in src/book/one.md" in why["src/book/extra/notes.txt"]
+         and "\\bibliography{refs/works} in src/book/one.md" in why["src/book/refs/works.bib"]
+         and "in meta.yaml (targets.pdf.pdf.metadata)" in why["src/book/extra/macros.txt"]
+         or fail(repr(why))),
+        ("nothing of it where there's no OURS, as an unpacked project's report has none",
+         lambda: not alone or fail(repr(alone))),
+        ("and nothing at yes",
+         lambda: at_yes == [] or fail(repr(at_yes))),
+    ]
+
+
 def check_trust_files():
     """lib/latextrust.py's files_refused, the one rule for what the import,
     a merge, and an unpacked project's report refuse of a project's files
@@ -9728,7 +9790,8 @@ def check_texreads_verbatim_input():
     """lib/texreads.py's scan taking \\verbatiminput and \\VerbatimInput,
     which read a file, as the readers they are, not as \\verb or \\Verb
     with a delimiter of a, which blanked the rest of their line; \\verb's
-    and \\Verb's own text still not read."""
+    and \\Verb's own text still not read; and read_names giving what each
+    reading command names."""
     import texreads
 
     def readable(path):
@@ -9741,6 +9804,7 @@ def check_texreads_verbatim_input():
     ])
     found = texreads.scan(text, "x", ["/nowhere"], readable)
     stopped = sorted((n, c, name) for _w, n, c, name, _y in found.stops)
+    names = texreads.read_names(text)
     return [
         ("\\verbatiminput and \\VerbatimInput are read, and what follows on the line; "
          "\\verb's and \\Verb's text isn't",
@@ -9748,6 +9812,11 @@ def check_texreads_verbatim_input():
                              (2, "\\VerbatimInput", "/etc/b"),
                              (4, "\\lstinputlisting", "/etc/g")]
          or fail(repr(stopped))),
+        ("read_names gives each name written out, with its command and kind",
+         lambda: names == [("verbatiminput", "/etc/a", "file"), ("input", "/etc/e", "tex"),
+                           ("VerbatimInput", "/etc/b", "file"),
+                           ("lstinputlisting", "/etc/g", "file")]
+         or fail(repr(names))),
     ]
 
 
@@ -27296,6 +27365,8 @@ GROUPS = [
      check_trust_search_paths),
     ("lib/latextrust.py, what a project's files bring, for the import, a merge, and an "
      "unpacked project's report", check_trust_files),
+    ("lib/latextrust.py, a file THEIRS brings that OURS' own LaTeX reads, in a merge",
+     check_trust_ours_reads),
     ("bin/build-pdf.py below --trust-latex yes: a LaTeX book, and a picture's link and "
      "another's copy", check_trust_build_pdf),
     ("lib/rawfigure.py, a picture written as raw LaTeX", check_raw_figures),

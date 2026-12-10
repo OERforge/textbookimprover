@@ -3137,6 +3137,61 @@ def case_merge(work):
     ]
 
 
+def case_merge_ours_reads(work):
+    """compare-projects.py --merge refusing below yes a file THEIRS changes
+    that OURS' own raw LaTeX reads by its name, \\input{extra/notes.txt},
+    which a build at yes runs as OURS' own, saying what reads it; a file no
+    LaTeX of OURS' reads taken; and --trust-latex yes taking both."""
+    env = epoch_env()
+    folder = book(os.path.join(work, "econ"))
+    write(os.path.join(folder, "src", "book", "01 Intro.md"),
+          "# Intro\n\n```{=latex}\n\\input{extra/notes.txt}\n```\n")
+    write(os.path.join(folder, "src", "book", "extra", "notes.txt"), "Words.\n")
+    write(os.path.join(folder, "src", "book", "extra", "other.txt"), "Other words.\n")
+    base = os.path.join(work, "econ-1.2.tiproj")
+    packed = [run("pack-project.py", "-d", folder, "-o", base, env=env)]
+    theirs_folder = os.path.join(work, "theirs")
+    shutil.copytree(folder, theirs_folder)
+    _version(theirs_folder, "1.3")
+    write(os.path.join(theirs_folder, "src", "book", "extra", "notes.txt"), "Changed words.\n")
+    theirs = os.path.join(work, "econ-1.3.tiproj")
+    packed.append(run("pack-project.py", "-d", theirs_folder, "-o", theirs, env=env))
+    other_folder = os.path.join(work, "other")
+    shutil.copytree(folder, other_folder)
+    _version(other_folder, "1.3")
+    write(os.path.join(other_folder, "src", "book", "extra", "other.txt"), "Changed words.\n")
+    other = os.path.join(work, "econ-1.3b.tiproj")
+    packed.append(run("pack-project.py", "-d", other_folder, "-o", other, env=env))
+    refused = run("compare-projects.py", "--merge", folder, theirs, "--base", base, "-o",
+                  os.path.join(work, "refused"))
+    taken_to = os.path.join(work, "taken")
+    taken = run("compare-projects.py", "--merge", folder, theirs, "--base", base, "-o",
+                taken_to, "--trust-latex", "yes")
+    unread_to = os.path.join(work, "unread")
+    unread = run("compare-projects.py", "--merge", folder, other, "--base", base, "-o",
+                 unread_to)
+    notes = os.path.join(taken_to, "src", "book", "extra", "notes.txt")
+    return [
+        ("the sides packed", lambda: all(p.returncode == 0 for p in packed)
+         or fail("\n".join(p.stderr for p in packed if p.returncode))),
+        ("at onlysafe, a file THEIRS changes that OURS' raw LaTeX reads is refused, naming "
+         "what reads it; nothing written",
+         lambda: refused.returncode == 2
+         and "src/book/extra/notes.txt: a file: OURS' own LaTeX reads it "
+             "(\\input{extra/notes.txt} in src/book/01 Intro.md)" in refused.stderr
+         and "Nothing was written" in refused.stderr
+         and not os.path.exists(os.path.join(work, "refused", "src"))
+         or fail(refused.stdout + refused.stderr)),
+        ("at yes, it's taken",
+         lambda: taken.returncode == 0 and os.path.isfile(notes)
+         and read(notes) == "Changed words.\n" or fail(taken.stdout + taken.stderr)),
+        ("a file THEIRS changes that no LaTeX of OURS' reads is taken at onlysafe",
+         lambda: unread.returncode == 0
+         and read(os.path.join(unread_to, "src", "book", "extra", "other.txt"))
+         == "Changed words.\n" or fail(unread.stdout + unread.stderr)),
+    ]
+
+
 def case_merge_trust(work):
     """compare-projects.py --merge held to --trust-latex, onlysafe by
     default: what THEIRS brings refused, each named, nothing written,
@@ -4015,6 +4070,7 @@ CASES = [
     ("merge", case_merge),
     ("import", case_import),
     ("merge trust", case_merge_trust),
+    ("merge, what OURS' own LaTeX reads", case_merge_ours_reads),
     ("merge presets", case_merge_presets),
     ("thin", case_thin),
     ("fetch", case_fetch_project),

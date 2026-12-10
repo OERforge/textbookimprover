@@ -58,6 +58,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import collections
 import os
+import posixpath
 import re
 import subprocess
 
@@ -1050,7 +1051,103 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
                                  "reads Markdown, HTML, and Word pages"))
         elif kind == "read":
             found.extend(_page_findings(path, level, read, sides[path], document))
+    if ours is not None:
+        flagged = {f.path for f in found}
+        found.extend(_read_by_ours(
+            [p for p in sorted(sides) if p not in flagged and page_kind(p, passthrough) is None],
+            present, read, document, ours, level, files_parts, passthrough))
     return found
+
+
+def _read_by_ours(brought, present, read, document, ours, level, files_parts, passthrough):
+    """[Finding] for each file of brought, what a merge takes from THEIRS
+    that isn't a page, that OURS' own LaTeX reads by its name: a raw
+    LaTeX block or formula of OURS' pages (\\input{extra/notes.txt}), or a
+    file of LaTeX OURS' settings name (LATEX_SETTINGS). OURS' pages are
+    the person's, taken whole, and a build at yes, a project folder's
+    default, reads such a name from the part's folder, so what THEIRS
+    puts there reaches LaTeX as OURS' own. A picture is taken, as a page's
+    is; a name a macro makes isn't followed. A page of OURS' is read by
+    Pandoc only where its text holds a brought file's name; a Word page,
+    whose reading holds no raw LaTeX, isn't read."""
+    import texreads
+    wanted = {}
+    for path in brought:
+        segments = path.split("/")
+        if len(segments) < 3 or segments[0] != "src" or segments[1] in files_parts \
+                or texreads.is_picture(path):
+            continue
+        # The words of its name but its extension, which TeX may add.
+        wanted[path] = set(re.findall(rb"\w+", (os.path.splitext(segments[-1])[0]
+                                                or segments[-1]).encode("utf-8")))
+    if not wanted:
+        return []
+
+    def doc(path):
+        if document is not None:
+            return document(path, "ours")
+        data = read(path, "ours")
+        return None if data is None else page_document(data, path)
+
+    def reads(text, starts, where):
+        out = []
+        for command, name, kind in texreads.read_names(text):
+            if kind in ("picture", "folder") or os.path.isabs(name):
+                continue
+            for start in starts:
+                place = posixpath.normpath(posixpath.join(start, name.replace("\\", "/")))
+                for candidate in [place] + [place + e for e in texreads.EXTENSIONS.get(kind, ())]:
+                    if candidate in wanted:
+                        out.append((candidate, f"\\{command}{{{name}}} in {where}"))
+        return out
+
+    reader = re.compile(rb"\\(?:" + b"|".join(re.escape(c.encode("utf-8"))
+                                              for c in texreads.READERS) + rb")(?![A-Za-z@])")
+    hits = []
+    for path in present:
+        if page_kind(path, passthrough) != "read" or path.lower().endswith(".docx"):
+            continue
+        data = read(path, "ours")
+        if data is None:
+            continue
+        # Read by Pandoc only where the page's text holds a reading
+        # command and a brought file's name's words: its words found once,
+        # each name looked up.
+        if not reader.search(data):
+            continue
+        words = set(re.findall(rb"\w+", data))
+        if not any(name <= words for name in wanted.values()):
+            continue
+        try:
+            page = doc(path)
+        except importpages.Stop:
+            continue
+        if page is None:
+            continue
+        segments = path.split("/")
+        starts = ["/".join(segments[:2]), posixpath.dirname(path)]
+        for text in [t for _, t in texreads.raw_latex(page)] + texreads.formulas(page):
+            hits += reads(text, starts, path)
+    parts = sorted({"/".join(p.split("/")[:2]) for p in present
+                    if p.startswith("src/") and p.count("/") >= 2})
+    for spath, data in sorted(ours.items()):
+        for key, value in latex_settings(data).items():
+            for path in present:
+                if not _setting_names(value, path):
+                    continue
+                data = read(path, "ours")
+                if data is not None:
+                    hits += reads(data.decode("utf-8", errors="replace"),
+                                  [posixpath.dirname(path)] + parts, f"{path} ({key})")
+    out, said = [], set()
+    for path, how in hits:
+        if path not in said:
+            said.add(path)
+            out.append(Finding(path, "a file", path,
+                               f"OURS' own LaTeX reads it ({how}), and THEIRS changes it: a "
+                               "build at yes, a project folder's default, runs it as OURS' own, "
+                               f"which --trust-latex {level} doesn't take from THEIRS"))
+    return out
 
 
 def _page_findings(path, level, read, sides, documents=None):

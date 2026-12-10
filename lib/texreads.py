@@ -864,6 +864,27 @@ def scan(text, where, starts, readable, first_line=1):
     return found
 
 
+def read_names(text):
+    """[(command, name, kind)] for each name a reading command (READERS)
+    in text, LaTeX, gives written out: what it reads by name, before TeX
+    adds an extension (EXTENSIONS). A name a macro makes, Lua, shell
+    escape, and \\openout are left out, as scan() notes them."""
+    found = []
+    lines, _lua = runnable(text)
+    for index, line in enumerate(lines):
+        tail = "\n".join([line] + lines[index + 1:index + 4])
+        for match in COMMAND.finditer(line):
+            command = match.group(1)
+            if command not in READERS:
+                continue
+            skip, how, kind = READERS[command]
+            for name in names_at(tail, match.end(), how, skip):
+                if name is not None and not NOT_LITERAL.search(name) \
+                        and name.strip().strip('"'):
+                    found.append((command, name.strip().strip('"'), kind))
+    return found
+
+
 def scan_file(path, where, starts, readable):
     """scan() of a file of LaTeX."""
     try:
