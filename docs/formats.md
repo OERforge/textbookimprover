@@ -14,6 +14,12 @@ The books a rating rests on are named in short on this page and the others: the 
 
 Testing with assistive technology has been limited. Where these pages say how a screen reader reads an output, that's NVDA, mostly in Chrome and in Acrobat, with a few things tried in Firefox, and NVDA and Narrator in Word and PowerPoint. Other screen readers (JAWS, VoiceOver, TalkBack, Orca) and other browsers and readers have had little testing or none, and reports of how the outputs work in them are welcome.
 
+For three screen readers that haven't been tested on the HTML pages a run writes, [TetraLogical's tables of screen readers' support for HTML](https://github.com/TetraLogical/screen-reader-HTML-support), which their README calls a constant work in progress, record behavior that bears on those pages. Each statement below was read in those tables in December 2026, and none was heard in a test of TextbookImprover's output:
+
+- **Narrator** announces a column's header only at verbosity level 3, above its default. In Firefox it doesn't announce that a table is there, and in Chrome and Edge it gives a row's header only when a key command asks for it.
+- **VoiceOver on iOS** moves by table, by list, or by landmark with its rotor only after each of those has been added to the rotor in VoiceOver's settings.
+- **TalkBack** conveys none of the landmarks a page has (`main`, `nav`, `header`, and `footer`), and doesn't announce the contents menu's label, so headings are the way to move around a page there.
+
 ## At a glance
 
 | Input | HTML | EPUB | Markdown | AsciiDoc | PDF | Word | LaTeX | Round trip to itself |

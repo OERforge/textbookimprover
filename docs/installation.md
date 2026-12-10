@@ -129,7 +129,7 @@ echo "<digest>  <file>" | sha256sum -c -
 
 `sha256sum` computes the file's SHA-256 digest and compares it with the one in the line. It prints `<file>: OK` where the two are the same and `<file>: FAILED` where they differ. A file that fails isn't the file this page was written with, so don't unpack or run it: download it again, and if it fails again, [open an issue](https://github.com/OERforge/textbookimprover/issues).
 
-Each digest was computed from the file as it was downloaded on 2026-11-29. The digests of the two packages from the npm registry, the Nu checker and reveal.js, were compared with the registry's own. epubcheck's, TinyTeX's, Noto Sans Math's, and those of veraPDF's installer and modules were the same on an earlier download; Pandoc's and nvm's were computed from that one download. Two installers are checked against their projects' signatures: veraPDF's, as well as against a digest, and TeX Live's, which changes daily and so has no digest here. A signature check needs `gpg` and `gpgv` (`sudo apt install gnupg gpgv`), and each begins by checking that the downloaded key is the project's, by its fingerprint.
+Each digest was computed from the file as it was downloaded on 2026-11-29, and the Nu checker's on 2026-12-10. The digests of the two packages from the npm registry, the Nu checker and reveal.js, were compared with the registry's own. epubcheck's, TinyTeX's, Noto Sans Math's, and those of veraPDF's installer and modules were the same on an earlier download; Pandoc's and nvm's were computed from that one download. Two installers are checked against their projects' signatures: veraPDF's, as well as against a digest, and TeX Live's, which changes daily and so has no digest here. A signature check needs `gpg` and `gpgv` (`sudo apt install gnupg gpgv`), and each begins by checking that the downloaded key is the project's, by its fingerprint.
 
 Where the commands need a place for a download, they make one with `mktemp -d` and use it as `$D` or as the current folder. `mktemp -d` makes a new, empty folder that only you can read and write, under a name chosen at random. A fixed name in `/tmp` is open to anyone else who uses the machine: they could make a file of that name first, or replace it between the check and the command that unpacks or runs it. Each folder stays after its commands have run, and can be deleted then.
 
@@ -200,10 +200,10 @@ curl -L -o "$D/epubcheck.zip" https://github.com/w3c/epubcheck/releases/download
 echo "33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  $D/epubcheck.zip" | sha256sum -c -
 unzip -o "$D/epubcheck.zip" -d ~/tools          # gives ~/tools/epubcheck-5.4.0/epubcheck.jar
 
-curl -L -o "$D/vnu-jar.tgz" https://registry.npmjs.org/vnu-jar/-/vnu-jar-26.11.20.tgz
-echo "ebd60284d4c918754d4e21204db6ac46fb59108313ea69d6cbf93e009e616e45  $D/vnu-jar.tgz" | sha256sum -c -
-mkdir -p ~/tools/vnu-26.11.20
-tar xzf "$D/vnu-jar.tgz" -C ~/tools/vnu-26.11.20 --strip-components=3 package/build/dist/vnu.jar    # gives ~/tools/vnu-26.11.20/vnu.jar
+curl -L -o "$D/vnu-jar.tgz" https://registry.npmjs.org/vnu-jar/-/vnu-jar-26.11.28.tgz
+echo "1f686452591219dbe41e81c9ae66143f347036b6cf3890e0bd6a2c8201d9c3bb  $D/vnu-jar.tgz" | sha256sum -c -
+mkdir -p ~/tools/vnu-26.11.28
+tar xzf "$D/vnu-jar.tgz" -C ~/tools/vnu-26.11.28 --strip-components=3 package/build/dist/vnu.jar    # gives ~/tools/vnu-26.11.28/vnu.jar
 ```
 
 The Nu checker's jar is taken from the checker's package in the npm registry, [`vnu-jar`](https://www.npmjs.com/package/vnu-jar), which keeps each release as one file; unpacking it needs no Node.js. The `latest` jar among the checker's [GitHub releases](https://github.com/validator/validator/releases) is replaced as the checker is rebuilt, so no digest holds for it.
@@ -212,7 +212,7 @@ Then tell the run where they are. The two lines below go in `~/.bashrc`, the fil
 
 ```bash
 export EPUBCHECK_JAR="$HOME/tools/epubcheck-5.4.0/epubcheck.jar"
-export VNU_JAR="$HOME/tools/vnu-26.11.20/vnu.jar"
+export VNU_JAR="$HOME/tools/vnu-26.11.28/vnu.jar"
 ```
 
 Open a new terminal (or run `source ~/.bashrc` in this one) and check:
@@ -224,7 +224,7 @@ java -jar "$VNU_JAR" --version
 
 The next `convert.py` reports `epubcheck ran on 1 EPUB(s)` and `The Nu HTML checker ran on N page(s)`. If `java -version` still reports 11 after installing 17 (Ubuntu keeps both), `sudo update-alternatives --config java` picks the one the run sees. A `vnu:failed` finding carries the checker's own exception, which names the cause.
 
-Two notes on versions. Ubuntu packages `epubcheck` as well (`sudo apt install epubcheck`), which the run finds on the path with no variable set; it's 4.2.6 on 24.04, several years behind, and it checks EPUB 3 well enough that either works. And the Nu checker installed above is release 26.11.20, which is the version it prints and the one to note if a finding needs discussing. A later release is installed by the same commands with its version in the address, the folder's name, and `VNU_JAR`, and with its own digest ([Checking a download](#checking-a-download)).
+Two notes on versions. Ubuntu packages `epubcheck` as well (`sudo apt install epubcheck`), which the run finds on the path with no variable set; it's 4.2.6 on 24.04, several years behind, and it checks EPUB 3 well enough that either works. And the Nu checker installed above is release 26.11.28, which is the version it prints and the one to note if a finding needs discussing. A later release is installed by the same commands with its version in the address, the folder's name, and `VNU_JAR`, and with its own digest ([Checking a download](#checking-a-download)).
 
 ## For a PDF target: LuaLaTeX
 
@@ -508,13 +508,13 @@ Two things use these: `--wcag`, which checks each page, presentation, and EPUB's
 Ubuntu doesn't package Playwright, and Ubuntu 24.04's Python won't take a package from pip ([above](#requirements)), so it goes in a virtual environment that sees Ubuntu's own packages too (`--system-site-packages`), and the tools and the suites run with that environment's Python:
 
 ```bash
-sudo apt install python3-venv
+sudo apt install python3-venv libatomic1
 python3 -m venv --system-site-packages ~/venv
 ~/venv/bin/pip install playwright
 ~/venv/bin/python -m playwright install --with-deps --only-shell chromium
 ```
 
-`--only-shell` installs only the Chromium that runs without a window, which is all `--wcag` and the suites use: about 320 MB, in `~/.cache/ms-playwright`, where Chromium in full would add 600 MB. `--with-deps` installs the libraries and fonts it needs with `apt`, which asks for your password, about 110 MB of them where none is installed yet; Playwright itself is about 130 MB (sizes measured with Playwright 1.56 and its Chromium 141). Then, with the environment active, check the setup:
+`--only-shell` installs only the Chromium that runs without a window, which is all `--wcag` and the suites use: about 320 MB, in `~/.cache/ms-playwright`, where Chromium in full would add 600 MB. `--with-deps` installs the libraries and fonts it needs with `apt`, which asks for your password, about 110 MB of them where none is installed yet; Playwright itself is about 130 MB (sizes measured with Playwright 1.56 and its Chromium 141). `libatomic1` is a library that Playwright's own program needs in order to start, so the `playwright install` line needs it too, and `--with-deps` doesn't install it for Chromium (read in Playwright 1.65.3: its program's list of the libraries it loads, and its lists of packages for Ubuntu 22.04, 24.04, and 26.04 and Debian 13). A minimal system, such as a container's image, lacks it; where it's already installed, `apt` says so and changes nothing. Then, with the environment active, check the setup:
 
 ```bash
 source ~/venv/bin/activate
@@ -542,7 +542,7 @@ When these are missing, the suites say what and how to install them, and `run-al
 
 ## Optional: Ace by DAISY
 
-With `--wcag`, the output check and the audit run DAISY's [Ace](https://daisy.github.io/ace/) on each EPUB too when it's installed ([Checking](checking.md#daisys-ace)). Set up as below, Ace checks in the headless Chromium that Playwright installs for `--wcag` ([above](#optional-playwright-and-its-chromium)), so install that first. Ace runs in a sandbox made with bubblewrap ([Requirements](#requirements)), and without one isn't run ([Checking](checking.md#daisys-ace)). Ace is a Node.js program, and Ace 1.4.6 needs Node 20 or later, where Ubuntu 24.04 packages Node 18.19 ([`nodejs`](https://packages.ubuntu.com/noble/nodejs)). So there are three steps: a later Node, from nvm; Ace, from npm; and a line in `~/.bashrc` that gives Ace Playwright's Chromium. None of them needs `sudo`.
+With `--wcag`, the output check and the audit run DAISY's [Ace](https://daisy.github.io/ace/) on each EPUB too when it's installed ([Checking](checking.md#daisys-ace)). Set up as below, Ace checks in the headless Chromium that Playwright installs for `--wcag` ([above](#optional-playwright-and-its-chromium)), so install that first. Ace runs in a sandbox made with bubblewrap ([Requirements](#requirements)), and without one isn't run ([Checking](checking.md#daisys-ace)). Ace is a Node.js program, and Ace 1.4.6 needs Node 20 or later, where Ubuntu 24.04 packages Node 18.19 ([`nodejs`](https://packages.ubuntu.com/noble/nodejs)). It asks for npm 10 or later too, and the `npm` package of Ubuntu 26.04 and of Debian 13 is 9.2.0 (measured 2026-11-20), so Node and npm come from nvm on those as well, whatever Node the system packages. So there are three steps: a later Node, from nvm; Ace, from npm; and a line in `~/.bashrc` that gives Ace Playwright's Chromium. None of them needs `sudo`.
 
 **Node, from nvm.** [nvm](https://github.com/nvm-sh/nvm) keeps Node in your home folder, where `npm install -g` can write without `sudo`, and it's what Microsoft's [guide to Node.js on WSL](https://learn.microsoft.com/en-us/windows/dev-environment/javascript/nodejs-on-wsl) recommends. Its installer is a script, which [its README](https://github.com/nvm-sh/nvm#install-script) pipes from `curl` into `bash`. The commands below download release v0.41.0's script to a file instead, check the file, and run it only if the check passes. The check covers the script alone, not what the script and nvm then download. nvm publishes no checksum for the script, so for a later release than v0.41.0 the digest below doesn't apply, and the script is yours to read before it's run:
 
@@ -567,7 +567,7 @@ The first Node nvm installs becomes its default, the one each new terminal has; 
 ELECTRON_SKIP_BINARY_DOWNLOAD=1 PUPPETEER_SKIP_DOWNLOAD=1 npm install -g @daisy/ace
 ```
 
-It takes about 110 MB and installs four commands. The one to use is `ace-puppeteer`, which checks in Chromium without a window; `ace` itself runs Electron, which wants a display. npm 11.20, which Node 26.13 comes with, ends with a warning that the two packages' install scripts aren't covered by `allowScripts`, without which npm 12 won't run them: they're the two downloads, so there's nothing to allow. Its warnings of deprecated packages Ace uses, and its notice of a newer npm, don't matter here either.
+It takes about 110 MB and installs four commands. The one to use is `ace-puppeteer`, which checks in Chromium without a window; `ace` itself runs Electron, which wants a display. npm 11.20, which Node 26.13 comes with, ends with a warning that the two packages' install scripts aren't covered by `allowScripts`, without which npm 12 won't run them: they're the two downloads, so there's nothing to allow. `npm install -g --ignore-scripts @daisy/ace`, without the two variables, installs the same files and runs no package's install script: of the packages Ace 1.4.6 installs, only Puppeteer and Electron have one (measured with npm 10.9.9 on 2026-12-10, the two installations compared file by file; Ace installed that way printed its version and wasn't run on an EPUB). Its warnings of deprecated packages Ace uses, and its notice of a newer npm, don't matter here either.
 
 **Ace given Playwright's Chromium.** Add this line to `~/.bashrc`, as the validators' lines go in ([above](#optional-the-full-validators)):
 
