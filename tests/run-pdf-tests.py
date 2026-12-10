@@ -5329,11 +5329,15 @@ SUITE_TEX = [("geometry", "geometry.sty"), ("setspace", "setspace.sty"),
 # And what any tagged PDF loads, which TinyTeX lacks too (docs/
 # installation.md's first tlmgr line): LaTeX's tagging code, latex-lab's,
 # which \DocumentMetadata reads, and tagpdf; luamml, for the formulas'
-# MathML; and selnolig, which Pandoc's template loads under LuaLaTeX for a
-# book with a language, and luatexbase, which selnolig loads.
+# MathML; selnolig, which Pandoc's template loads under LuaLaTeX for a
+# book with a language, and luatexbase, which selnolig loads; and
+# nameref, which hyperref loads for every book, and which hyperref 7.01t
+# leaves to a package of its own that updating TeX Live doesn't install
+# where an older hyperref was: without it every PDF stops, and the
+# suite's checks of them had failed, not skipped.
 PDF_TEX = [("latex-lab", "documentmetadata-support.ltx"), ("tagpdf", "tagpdf.sty"),
            ("luamml", "luamml.sty"), ("luatexbase", "luatexbase.sty"),
-           ("selnolig", "selnolig.sty")]
+           ("selnolig", "selnolig.sty"), ("nameref", "nameref.sty")]
 
 
 def tex_missing():

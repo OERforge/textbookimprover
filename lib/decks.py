@@ -932,11 +932,14 @@ def svgs_to_pdf(doc, base, out_dir):
 
 RERUN = re.compile(r"Warning:.*Rerun", re.I)
 # ltx-talk (0.6.9 to 0.6.12) stops on an older LaTeX, and loads the font and the math
-# package below, which TinyTeX doesn't install with it.
+# package below, which TinyTeX doesn't install with it, and hyperref, which
+# loads nameref, a package of its own since hyperref 7.01t, which updating
+# TeX Live doesn't install where an older hyperref was.
 LTX_TALK_LATEX = "2026-06-01"
 LTX_TALK_FILES = (("ltx-talk.cls", "ltx-talk"),
                   ("lua-unicode-math.sty", "lua-unicode-math"),
-                  ("NewCMSans10-Regular.otf", "newcomputermodern"))
+                  ("NewCMSans10-Regular.otf", "newcomputermodern"),
+                  ("nameref.sty", "nameref"))
 
 
 def ltx_talk_problem():

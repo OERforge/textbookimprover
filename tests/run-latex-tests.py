@@ -709,11 +709,13 @@ SUITE_TEX = [("amsfonts", "amssymb.sty"), ("amsmath", "amsmath.sty"),
 # from its pages, which TinyTeX lacks (docs/installation.md's first tlmgr
 # line), by a file each holds: LaTeX's tagging code, latex-lab's, which
 # \DocumentMetadata reads, and tagpdf; luamml, for the formulas' MathML;
-# and selnolig, which Pandoc's template loads under LuaLaTeX for a book
-# with a language, and luatexbase, which selnolig loads.
+# selnolig, which Pandoc's template loads under LuaLaTeX for a book with a
+# language, and luatexbase, which selnolig loads; and nameref, which
+# hyperref loads, a package of its own since hyperref 7.01t, which
+# updating TeX Live doesn't install where an older hyperref was.
 PDF_TEX = [("latex-lab", "documentmetadata-support.ltx"), ("tagpdf", "tagpdf.sty"),
            ("luamml", "luamml.sty"), ("luatexbase", "luatexbase.sty"),
-           ("selnolig", "selnolig.sty")]
+           ("selnolig", "selnolig.sty"), ("nameref", "nameref.sty")]
 TEX_UNREADY = []
 # The languages the suite sets books in whose TeX packages a TeX Live of
 # fewer languages, or a distribution's, may lack, by a file each holds:
