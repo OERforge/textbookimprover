@@ -77,7 +77,7 @@ It never changes a page, an image, or any other content: it writes only the mani
 
 - **--emit-conversion-config** _DIR_
 
-  Write the conversion-time settings (header and footer sources, spacer rules) into DIR for convert.py to read, then stop. Writes only into DIR, never into the content directory.
+  Retired in v0.2: stops, naming bin/read-conversion-config.py, since convert.py reads its own settings.
 
 - **--part** _NAME_
 

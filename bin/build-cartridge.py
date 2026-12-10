@@ -1438,10 +1438,9 @@ def main():
                         # Retired in v0.2: conversion reads its own config
                         # now, so the packaging tool no longer has to be
                         # present for a folder of documents to convert.
-                        help="write the conversion-time settings (header and "
-                             "footer sources, spacer rules) into DIR for "
-                             "convert.py to read, then stop. Writes only into "
-                             "DIR, never into the content directory.")
+                        help="retired in v0.2: stops, naming "
+                             "bin/read-conversion-config.py, since convert.py "
+                             "reads its own settings")
     projectpaths.add_part_option(parser)
     # From convert.py, in a run that builds each package beside its
     # folder and swaps it in: write it there.

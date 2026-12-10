@@ -5,7 +5,7 @@ checkout had changes, and a digest of its own files.
 
 The version names a release on the release's commit alone. From the
 commit after it, it names the next release with ".dev" after it (PEP
-440's development release, "0.11.dev" after 0.10), so a copy of the code
+440's development release, "0.12.dev" after 0.11), so a copy of the code
 between releases never says it's the last one, even one with no Git to
 name its commit, as GitHub's archive of a branch has none; the release
 commit drops ".dev". A copy is told apart from another of the same
@@ -46,7 +46,7 @@ import shutil
 import subprocess
 import time
 
-VERSION = "0.11.dev"
+VERSION = "0.12.dev"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # The variable by which a run marks the SOURCE_DATE_EPOCH it set itself,
