@@ -1,6 +1,6 @@
 # Building the cartridge
 
-`build-cartridge.py`, the packager, turns a directory of pages into an IMS Common Cartridge, the package a learning management system (LMS) imports as a course's modules and pages: the manifest (`imsmanifest.xml`, which lists the pages, their files, and their order), the file list, and optionally the archive (`.imscc`). `convert.py` calls it for you and passes its options through.
+`build-cartridge.py`, the packager, turns the pages a project's `html` target holds into an IMS Common Cartridge, the package a learning management system (LMS) imports as a course's modules and pages: the manifest (`imsmanifest.xml`, which lists the pages, their files, and their order), the file list, and optionally the archive (`.imscc`). `convert.py` calls it for you and passes its options through.
 
 ## Building the cartridge
 
@@ -42,14 +42,17 @@ Note that it follows the book faithfully. If the PDF puts per-chapter answer pag
 | `--check` | off | Validate; write nothing |
 | `--no-validate` | off | Skip checking the manifest against the Common Cartridge schemas ([below](#validating-the-manifest)) |
 | `--init` | off | Write `packaging-sample.yaml`, and `project-sample.yaml` when nothing names the book and no run has written one, and stop |
+| `--part NAME` | the book's | The part of the project to package, as `convert.py` passes it |
+
+Run by hand, it builds in the sandbox a run builds in, and takes the options that say how far the book is trusted (`--paranoid`, `--dont-blame-ti`, `--no-sandbox`, `--sandbox-env`, and `--sandbox-read`) as `convert.py` does ([The sandbox](layout.md#the-sandbox), [The presets](layout.md#the-presets)). Its manual page, [`textbookimprover-build-cartridge(1)`](../man/textbookimprover-build-cartridge.1.md), lists every option.
 
 `--emit-conversion-config`, which `convert.py` once used to read its settings through the packager, was retired in v0.2 and now only says so.
 
-`build-cartridge.py` is **read-only with respect to page content**. It never edits an HTML file or anything under a media directory; it writes only the manifest, the file list, the samples, and the archive. That is what makes it safe to run repeatedly, and what lets it work on any tidy directory of HTML rather than only on output from `convert.py`.
+`build-cartridge.py` is **read-only with respect to page content**. It never edits an HTML file or anything under a media directory; it writes only the manifest, the file list, the samples, and the archive. That is what makes it safe to run repeatedly. It reads the pages of a project's `html` target, in an `output/` a run made: a folder that isn't a project, or an `output/` no run made, stops it.
 
 Which files each page needs is discovered from the `src` and `href` attributes the page actually uses, so a stray file left in a media directory isn't shipped, and a referenced file missing from disk is an error that writes nothing. Links to other pages in the cartridge are skipped — each page is already its own resource.
 
-Pages in the directory that `contents` doesn't list are reported and left out. `--include-all-html` adds them (`--includeallhtml`, its old name, still works, with a warning, and goes after 1.0), placing each one as precisely as the filename allows:
+Pages in the target's folder that `contents` doesn't list are reported and left out. `--include-all-html` adds them (`--includeallhtml`, its old name, still works, with a warning, and goes after 1.0), placing each one as precisely as the filename allows:
 
 - A page whose chapter already has a group in `contents` joins that group, in the order a guessed chapter has: its numbered sections, then its end-of-chapter pages (key terms, summary, exercises) in the order `grouping.back_matter` sets. This is what makes re-running after converting a few more files cheap.
 - A page naming a chapter with no group yet gets a new chapter group at the top level.

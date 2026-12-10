@@ -97,4 +97,4 @@ A table caption keyed on its position (`chapter-3#table-2`) rather than its labe
 
 ## Splitting your source files
 
-Nothing here changes a source file. To have the book's sources themselves split, write the pieces out and adopt them: a `markdown` target writes each piece as a Markdown file, and `adopt-pages.py` ([above](#adopting-the-pages-as-sources)) makes a book directory of them, as it does of an HTML target's pages. Word is the exception. A Word file Pandoc writes holds what Pandoc's reader kept of the author's and no more, so a `docx` target's pieces aren't the author's file cut in parts ([Word output](formats.md#word-output)).
+Nothing here changes a source file. To have the book's sources themselves split, write the pieces out and adopt them: a `markdown` target writes each piece as a Markdown file, and `adopt-pages.py` ([above](#adopting-the-pages-as-sources)) makes a project of them, as it does of an HTML target's pages. Word is the exception. A Word file Pandoc writes holds what Pandoc's reader kept of the author's and no more, so a `docx` target's pieces aren't the author's file cut in parts ([Word output](formats.md#word-output)).

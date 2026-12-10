@@ -371,7 +371,7 @@ A `from` block's `options` are given to its `unpacker`, and only those that chan
 
 ## Moving a book kept in one folder
 
-Versions through 0.10 kept a book in one folder: its sources beside its settings, and each target's folder beside them. A run in such a folder stops, saying it isn't a project, and so does each builder and unpacker. `util/move-to-src.py` moves the book into the folders above:
+Versions through 0.11 kept a book in one folder: its sources beside its settings, and each target's folder beside them. A run in such a folder stops, saying it isn't a project, and so does each builder and unpacker. `util/move-to-src.py` moves the book into the folders above:
 
 ```bash
 cd /path/to/book

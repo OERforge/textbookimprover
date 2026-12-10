@@ -8,9 +8,19 @@ These pages lean on a small vocabulary of TextbookImprover's own, on the names o
 
 **Part.** A book, a set of decks, or another collection with sources of its own, in a folder of its name under `src/`. A project with one part needs to say nothing of it, and its folder is usually `src/book/`; one with more names them under `project.parts` ([Parts](layout.md#parts)).
 
+**Upstream.** A file or folder as a publisher sent it (a cartridge, an EPUB, a WARC, a CNXML repository), kept in the project's `upstream/`. A part whose `from` names one is unpacked from it ([Unpacking a part from upstream](layout.md#unpacking-a-part-from-upstream)).
+
 **Source.** A file the book is converted from: a Word file (`.docx`), a Markdown file (`.md`), an AsciiDoc file (`.adoc`), an HTML page (`.html`), or a LaTeX book's files, read through its master file. A book that arrives another way (an EPUB, a saved website, a course cartridge, an OpenStax repository) is unpacked into sources first.
 
 **Run.** One go of `convert.py` in a project's folder, from reading the sources to checking what it wrote. "The run says" and "the run warns" mean a line it prints on the terminal. A slides run is a run on a folder of decks.
+
+**The sandbox.** What a run starts Pandoc, LuaLaTeX, and its other programs in, bubblewrap or Landlock: they see the project, their own files, and `output/`, and have no network ([The sandbox](layout.md#the-sandbox)).
+
+**Trust level.** How much of the LaTeX a book supplies a build takes, given on the command line with `--trust-latex`: `yes` (the default for a project's folder), `onlysafe`, `onlymath`, or `no` ([How far a book's LaTeX is trusted](layout.md#how-far-a-books-latex-is-trusted)).
+
+**The build record.** `output/ti-build.yaml`, which a run writes when it ends: its moment, its command line, the software it ran, and how far it trusted the book ([What a run writes](layout.md#what-a-run-writes)).
+
+**Project archive, the manifest.** A project archive (`.tiproj`) is a project packed as one file by `bin/pack-project.py`: a zip holding a BagIt bag of the project, without what runs write, with a manifest and an RO-Crate that describes it; `bin/unpack-project.py` checks and extracts one ([Project archives](archives.md)). The manifest, `ti-archive.yaml` at a project's top, says what the book is made of, under the identifier and version it's released as; a run reads it and never writes it ([The manifest](layout.md#the-manifest)).
 
 **`$T`.** The directory the tools themselves are in, wherever you unpacked or cloned them, so `python3 $T/bin/convert.py` runs the converter from any book's directory ([Installation](installation.md#getting-the-tools)).
 

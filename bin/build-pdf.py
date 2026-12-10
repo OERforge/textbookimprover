@@ -2920,12 +2920,12 @@ def main():
     parser = argparse.ArgumentParser(
         description="Assemble the filtered intermediates into a tagged PDF.")
     parser.add_argument("-d", "--dir", default=".",
-                        help="the content directory (default: .)")
+                        help="the project's folder (default: .)")
     parser.add_argument("--target", default=None,
                         help="build this pdf target only")
     parser.add_argument("--intermediates", default=None,
                         help="read the filtered intermediates from here "
-                             "rather than from the content directory")
+                             "rather than from the part's work folder")
     parser.add_argument("--if-declared", action="store_true",
                         help="exit quietly when no pdf target is declared")
     parser.add_argument("--keep", action="store_true",

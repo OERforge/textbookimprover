@@ -16,7 +16,7 @@ sidecars in sidecars/<part>/, and everything a run writes under output/,
 every target in a folder of its own there, output/html/ for the one
 implied when no configuration says otherwise. A folder that isn't a
 project stops the run (util/move-to-src.py moves a book kept in one
-folder, as versions through 0.10 read it). A page the author wrote by
+folder, as versions through 0.11 read it). A page the author wrote by
 hand -- an .html with no .docx behind it -- is copied into every HTML
 target's folder as it stands, with the local files it refers to, and
 read into an intermediate so the EPUB has it too. Such a page lives in

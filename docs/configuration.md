@@ -210,7 +210,7 @@ targets:
     format: html
 ```
 
-Every target is built, each into its own `output_dir`, named after the target unless it says otherwise: `html/` for the one implied when no configuration exists, and several HTML renderings with different headers, footers, or options, an EPUB, and whatever else the schema's `format` lists when they're declared. The content directory keeps the sources, the intermediates, the sidecars, and the reports. A page you finished by hand (an `.html` in the pass-through directory, `_pt/`; one beside the sources is a source like any other: [HTML sources](html.md)) is copied into every HTML target with the local files it refers to, and read into an intermediate so the EPUB has it too. The filtered intermediate is a page after the filter has done its work on it, which every target is written from. Two targets that agree on every setting that changes it (the schema's filter-stage settings: images, tables, captions, the split, the sidecars) share one; a target that differs gets its own under its output directory. Settings that only change how a target writes (`header`, `footer`, `output_dir`) or assemble a book (`epub.*`) cost nothing to vary. The packager reads the first HTML target's directory; a package whose `includes` name another is on the roadmap. `output_dir: .` would name `output/` itself, and stops the run: every target is written in a folder of its own. A name that becomes a folder or a file is held to one rule, since it's joined to the book's folder as it's written: a target's, a package's, and a part's name, and `output_dir`, are a lowercase letter, then lowercase letters, digits, `-`, and `_`, 64 characters at most, never `reports`, `work`, or `packages`, which `output/` keeps for itself, nor a name Windows keeps for a device (`con`, `nul`, `com1`); a `filename` is one file's name, and so is the `identifier` a file is named after when there's none: a letter or digit, then letters, digits, `.`, `-`, and `_`, with no `..`. Two targets can't share an `output_dir`. A name outside the rule stops the run, saying what would do.
+Every target is built, each into its own `output_dir`, a folder under `output/` named after the target unless it says otherwise: `output/html/` for the one implied when no configuration exists, and several HTML renderings with different headers, footers, or options, an EPUB, and whatever else the schema's `format` lists when they're declared. The sources stay in `src/<part>/` and the sidecars in `sidecars/<part>/`; the intermediates and the reports are written under `output/` too ([A project's folders](layout.md)). A page you finished by hand (an `.html` in the pass-through directory, `_pt/`; one beside the sources is a source like any other: [HTML sources](html.md)) is copied into every HTML target with the local files it refers to, and read into an intermediate so the EPUB has it too. The filtered intermediate is a page after the filter has done its work on it, which every target is written from. Two targets that agree on every setting that changes it (the schema's filter-stage settings: images, tables, captions, the split, the sidecars) share one; a target that differs gets its own under its output directory. Settings that only change how a target writes (`header`, `footer`, `output_dir`) or assemble a book (`epub.*`) cost nothing to vary. The packager reads the first HTML target's directory; a package whose `includes` name another is on the roadmap. `output_dir: .` would name `output/` itself, and stops the run: every target is written in a folder of its own. A name that becomes a folder or a file is held to one rule, since it's joined to the book's folder as it's written: a target's, a package's, and a part's name, and `output_dir`, are a lowercase letter, then lowercase letters, digits, `-`, and `_`, 64 characters at most, never `reports`, `work`, or `packages`, which `output/` keeps for itself, nor a name Windows keeps for a device (`con`, `nul`, `com1`); a `filename` is one file's name, and so is the `identifier` a file is named after when there's none: a letter or digit, then letters, digits, `.`, `-`, and `_`, with no `..`. Two targets can't share an `output_dir`. A name outside the rule stops the run, saying what would do.
 
 ```yaml
 targets:
@@ -244,7 +244,7 @@ Four layers, in this order: the schema's default, the `project:` block, the file
 - No coercion happens during the merge; each resolved value is checked once at the end against its declared type.
 - An unknown key is an error, with a suggestion if one is close, and where it went if an earlier version had it or where it belongs if it's another block's setting (`version` is packaging.yaml's). Pass `--allow-unknown-keys` to report and ignore them instead, which is for reading a config written for a newer version of the tools.
 
-Two kinds of setting have a place of their own. One that has to differ between targets, such as `format` and `output_dir`, is an error in `defaults:`. One the whole book shares, the `sidecars:` and `reports:` paths, is an error in a target: they're read once, for the whole book, so in a target they'd apply everywhere or nowhere depending on the order of the targets. Set them under `defaults:`.
+Two kinds of setting have a place of their own. One that has to differ between targets, such as `format` and `output_dir`, is an error in `defaults:`. One the whole book shares, such as the `word:` and `latex:` blocks, which say how the sources are read, is an error in a target: it's read once, for the whole book, so in a target it would apply everywhere or nowhere depending on the order of the targets. Set it under `defaults:`.
 
 ### Two YAML traps
 
@@ -360,7 +360,7 @@ Every book's PDF, and the LaTeX a `latex` target writes, is set on the page `bin
 # The PDF target's default page: every book's PDF has it, unless a
 # pdf.metadata file says otherwise, a field at a time, or the book is
 # LaTeX, whose PDF keeps the book's own layout. To change it for a book,
-# copy this file into the book's folder, change what you like, and name
+# copy this file into the project's folder, change what you like, and name
 # the copy in conversion.yaml (defaults: pdf: metadata: pdf-layout.yaml).
 # A field the copy leaves out keeps its value here.
 
@@ -403,7 +403,7 @@ ragged-right: true
 # PDF's page").
 ```
 
-To change the page for one book, copy the file into the book's folder, change what you like, and name the copy in `conversion.yaml`:
+To change the page for one book, copy the file into the project's folder, change what you like, and name the copy in `conversion.yaml`:
 
 ```yaml
 # in conversion.yaml
@@ -445,14 +445,14 @@ A face the file names sets its family in place of the default's, and one for san
 
 #### WCAG 1.4.8 (AAA)
 
-[Visual Presentation](https://www.w3.org/WAI/WCAG22/Understanding/visual-presentation.html) asks for five things a reader can have of a block of text, and lets the means be the reader's own PDF viewer ("the mechanism can be provided by the browser or other user agent"). Two are a viewer's whatever the page: colors the reader chooses, and text enlarged to twice its size without scrolling sideways, as a viewer's reflow of a tagged PDF gives it. The default page gives a third, text that isn't justified, and lines space-and-a-half apart, and misses the rest: its lines average about 81 characters in IBM Plex Serif, spaces counted, where the criterion asks for no more than 80 (Latin Modern's average 88), and its paragraphs are closer together than it asks, its footnotes' and captions' lines too. `bin/pdf-layout-wcag-aaa.yaml` is a page that gives them, for a book that's to meet the criterion, and a book on it is longer: *Introduction to Sociology 3e* runs to 1,139 pages on it in Plex, where the default gives it 1,032. It's the default page with three changes, below. Copy it into a book's folder and name the copy in `conversion.yaml`, as with a copy of the default, or copy it over `bin/pdf-layout.yaml` to make it every book's page:
+[Visual Presentation](https://www.w3.org/WAI/WCAG22/Understanding/visual-presentation.html) asks for five things a reader can have of a block of text, and lets the means be the reader's own PDF viewer ("the mechanism can be provided by the browser or other user agent"). Two are a viewer's whatever the page: colors the reader chooses, and text enlarged to twice its size without scrolling sideways, as a viewer's reflow of a tagged PDF gives it. The default page gives a third, text that isn't justified, and lines space-and-a-half apart, and misses the rest: its lines average about 81 characters in IBM Plex Serif, spaces counted, where the criterion asks for no more than 80 (Latin Modern's average 88), and its paragraphs are closer together than it asks, its footnotes' and captions' lines too. `bin/pdf-layout-wcag-aaa.yaml` is a page that gives them, for a book that's to meet the criterion, and a book on it is longer: *Introduction to Sociology 3e* runs to 1,139 pages on it in Plex, where the default gives it 1,032. It's the default page with three changes, below. Copy it into a project's folder and name the copy in `conversion.yaml`, as with a copy of the default, or copy it over `bin/pdf-layout.yaml` to make it every book's page:
 
 ```yaml
 # A page for a book whose PDF is to meet WCAG 1.4.8, Visual Presentation
 # (AAA): the PDF target's default page (bin/pdf-layout.yaml) with larger
 # type, paragraphs further apart, and footnotes and captions spaced as
 # the text is, which makes a book about 10 percent longer. To use it for
-# a book, copy it into the book's folder and name the copy in
+# a book, copy it into the project's folder and name the copy in
 # conversion.yaml (defaults: pdf: metadata: pdf-layout-wcag-aaa.yaml); to
 # make it every book's page, copy it over bin/pdf-layout.yaml.
 # docs/configuration.md, "The PDF's page", says what each setting gives.
@@ -512,7 +512,7 @@ Only the criterion's own words are normative, and they don't say what space-and-
 
 A run reads none of Pandoc's data folders: not its user data folder (`~/.local/share/pandoc`, or `~/.pandoc`), and not the folders Pandoc 3.14's `PANDOC_DATA_DIRS` names. A template, stylesheet, reference document, or `init.lua` kept there would change a book on one machine and not on another, so every call to Pandoc names an empty folder of its own as its data folder, and the variable is taken out of the run's environment. Where one of those folders holds a file a setting below would take, the run says so, and names the setting.
 
-A book's own files are named in `conversion.yaml` instead, kept with its configuration, where a copy of the book's folder carries them:
+A book's own files are named in `conversion.yaml` instead, kept with its configuration, where a copy of the project's folder carries them:
 
 ```yaml
 # in conversion.yaml
@@ -536,7 +536,7 @@ targets:
       template: templates/book.latex  # the PDF's, and a latex target's master
 ```
 
-Each is a path relative to the book's folder, or an absolute one. A file that doesn't exist stops the run. So does a template or reference document beside the book's sources with a source's extension (`page.html` or `reference.docx` at the top of the folder, or in its pass-through folder), since the run would read it as a page of the book: put it in a folder of its own, such as `templates/`.
+Each is a path from the project's top, where the file is kept, or in a folder of its own there ([What you keep](layout.md#what-you-keep)). A full path stops the run, as does a path that leads out of the project, and a file that doesn't exist. So does a template or reference document among a part's sources with a source's extension (`page.html` or `reference.docx` at the top of `src/book/`, or in its pass-through folder), since the run would read it as a page of the book: keep it at the project's top or in a folder of its own there, such as `templates/`.
 
 Start a template from Pandoc's own, as the Pandoc in use prints it: `pandoc -D html5` or `pandoc -D latex`. Keep the variables it fills and the partials it names, since the run puts its stylesheet, a page's header and footer, its menu, the PDF's tagging, and the fonts through them. A partial the template names is read from beside it before Pandoc's own. The run adds its font setting before a LaTeX template's `$fonts.latex()$` line, as it does to Pandoc's, and warns where there's no such line. Most changes to a PDF are smaller in its `pdf.metadata` file ([The PDF's page](#the-pdfs-page)) than in a template of the book's own. Start a Word reference document from Pandoc's too, so that every style Pandoc uses is in it: `pandoc -o custom-reference.docx --print-default-data-file reference.docx`, and change its styles in Word. A deck's look has its own setting, `slides.reference_doc`.
 
@@ -594,11 +594,9 @@ defaults:
   images:
     spacer_below: 0.3       # inches; anything narrower is a spacer, 0 disables
     strip_spacer: true      # true removes them, false marks them decorative
-  reports:
-    spacer_images: spacer-images.csv
 ```
 
-With the rule off, suspected spacers are still counted and reported so the setting is discoverable. Images with no readable width can't be judged and are reported separately.
+What the rule did is recorded in `output/reports/<part>/spacer-images.csv`. With the rule off, suspected spacers are still counted and reported so the setting is discoverable. Images with no readable width can't be judged and are reported separately.
 
 ```yaml
 # in conversion.yaml
@@ -779,9 +777,9 @@ The default edition is known by the book's own `identifier`, `isbn`, and `doi`, 
 
 ## Upgrading from v0.4
 
-Two changes alter what a run writes, so a directory converted with v0.4 looks different after its first v0.5 run.
+Two changes alter what a run writes, so a book converted with v0.4 looks different afterward.
 
-**Pages go into `html/`.** Nothing writes beside the sources any more. The pages v0.4 left there are named once on stderr as being from an earlier run and left alone; delete them when you're satisfied, or set `output_dir: .` on the HTML target to keep the old layout. The packager reads `html/` (`--pages`), and its configuration, manifest, and archive stay in the content directory. Sidecars and reports don't move.
+**Pages go into a folder of their target's.** Nothing writes beside the sources any more: v0.5 wrote the pages to `html/` in the book's folder, and a run now writes everything under the project's `output/`, the pages to `output/html/` ([A project's folders](layout.md)). A book kept in one folder, as v0.4 kept it, is moved into a project first ([Moving a book kept in one folder](layout.md#moving-a-book-kept-in-one-folder)), its sidecars to `sidecars/<part>/`; the pages and reports an earlier run left beside the sources are yours to delete.
 
 **A page name with a space changes.** `01 BigPicture.docx` used to be the page `01 BigPicture`; it is `01-BigPicture` now, because an LMS takes a link literally and a space in it never resolved. `contents` entries and `page-names.csv` rows naming such pages need the new spelling; nothing else does.
 
@@ -800,7 +798,7 @@ It prints where every setting lands, lists anything it has no home for rather th
 
 Two settings change shape rather than moving:
 
-- `images.spacer_log` becomes `reports.spacer_images`, alongside the other report filenames.
+- `images.spacer_log` becomes `reports.spacer_images`, alongside the other report filenames. A run now stops at a `reports:` block, since a part's reports are written to `output/reports/<part>/` under their standard names: take the block out of the `conversion.yaml` the migration writes.
 - `manifest.cartridge` becomes a package's `filename`, because a configuration can now describe more than one package.
 
 Sidecar files need no migration. `image-alt.csv` keys are unchanged, and `table-captions.csv` entries written against a position key such as `2-practice#table-18` still apply even where v0.2 now finds the table's real label.

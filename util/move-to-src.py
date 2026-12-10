@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 move-to-src.py -- move a book kept in one folder, as versions through
-0.10 read it, into a project: each part's sources in src/<part>/, its
+0.11 read it, into a project: each part's sources in src/<part>/, its
 sidecars in sidecars/<part>/, and the settings files at the top.
 
     python3 util/move-to-src.py --dry-run          # say what it would do

@@ -29,7 +29,7 @@ Pandoc's LaTeX writer and LuaLaTeX write the PDF, with LaTeX's tagging switched 
 
 - **-d** _DIR_, **--dir** _DIR_
 
-  The content directory (default: .).
+  The project's folder (default: .).
 
 - **--target** _TARGET_
 
@@ -37,7 +37,7 @@ Pandoc's LaTeX writer and LuaLaTeX write the PDF, with LaTeX's tagging switched 
 
 - **--intermediates** _INTERMEDIATES_
 
-  Read the filtered intermediates from here rather than from the content directory.
+  Read the filtered intermediates from here rather than from the part's work folder.
 
 - **--if-declared**
 

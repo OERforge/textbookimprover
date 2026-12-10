@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 build-cartridge.py -- build an IMS Common Cartridge manifest (and
-optionally the .imscc archive) from a directory of HTML pages.
+optionally the .imscc archive) from a project's HTML pages.
 
     build-cartridge.py                     # write imsmanifest.xml
     build-cartridge.py --check             # validate, write nothing
@@ -12,8 +12,8 @@ optionally the .imscc archive) from a directory of HTML pages.
 This script is read-only with respect to page content: it never edits an
 HTML file, an image, or anything under a media directory. It writes only
 the manifest, the file list, the samples, and the archive. That is
-what makes it safe to run repeatedly, and what lets it work on any tidy
-directory of HTML rather than only on output from convert.py.
+what makes it safe to run repeatedly. It reads the pages of a project's
+html target, in an output/ a run made.
 
 Configuration lives in packaging.yaml, with the book's own details in
 project.yaml. Everything that can be derived

@@ -55,7 +55,7 @@ A file a program reads may come from anyone. A run starts Pandoc, LuaLaTeX, and 
 
 - [**textbookimprover-build-cartridge**(1)](textbookimprover-build-cartridge.1.md)
 
-  `bin/build-cartridge.py`: write a Common Cartridge manifest, and optionally its archive, for a folder of pages.
+  `bin/build-cartridge.py`: write a Common Cartridge manifest, and optionally its archive, for a project's pages.
 
 - [**textbookimprover-build-epub**(1)](textbookimprover-build-epub.1.md)
 

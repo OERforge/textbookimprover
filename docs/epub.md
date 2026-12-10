@@ -1,6 +1,6 @@
 # Building an EPUB
 
-One EPUB for the whole book, assembled from the same pages the cartridge holds and ordered by the same `project.contents`. Declare an `epub3` target and `convert.py` builds it after the pages, or run `bin/build-epub.py` on its own against a directory that has already been converted.
+One EPUB for the whole book, assembled from the same pages the cartridge holds and ordered by the same `project.contents`. Declare an `epub3` target and `convert.py` builds it after the pages, or run `bin/build-epub.py` on its own in a project that has already been converted.
 
 ## Declaring the target
 
@@ -70,7 +70,7 @@ So the claims change as the sidecars are filled in. A book whose `image-alt-miss
   epub:
     format: epub3
     epub:
-      cover_image: cover.png       # absolute, or relative to the book's directory
+      cover_image: cover.png       # its path from the project's top
       cover_alt: Cover of Principles of Marketing, third edition
 ```
 

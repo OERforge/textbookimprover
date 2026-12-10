@@ -84,7 +84,7 @@ A browser saves the page as it stood after its scripts ran. Where the site rende
 
 ## A site's own source
 
-When the site is built from Markdown by Jekyll, as a just-the-docs book is, its repository beats any copy of the site. `unpack-jekyll.py` turns it into a book directory:
+When the site is built from Markdown by Jekyll, as a just-the-docs book is, its repository beats any copy of the site. `unpack-jekyll.py` turns it into a project:
 
 ```bash
 python3 $T/bin/unpack-jekyll.py textbook/ -o ~/books/cs168-md

@@ -1,6 +1,6 @@
 # A course cartridge as the source
 
-A Common Cartridge (`.imscc`) is how a course leaves an LMS: Brightspace, Canvas, Blackboard, and Moodle all export one, and publishers distribute course shells as cartridges. It's a zip whose manifest lists every resource and arranges them in an outline of modules. `unpack-cartridge.py` turns one into a book directory: each HTML page a source page, each Word document a source, every other file kept where the cartridge had it, and a `project.yaml` with the outline as `contents`.
+A Common Cartridge (`.imscc`) is how a course leaves an LMS: Brightspace, Canvas, Blackboard, and Moodle all export one, and publishers distribute course shells as cartridges. It's a zip whose manifest lists every resource and arranges them in an outline of modules. `unpack-cartridge.py` turns one into a project: each HTML page a source page, each Word document a source, every other file kept where the cartridge had it, and a `project.yaml` with the outline as `contents`.
 
 ## Converting one
 

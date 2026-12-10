@@ -4,7 +4,7 @@ A folder of PowerPoint decks is slides. Each deck is checked as PowerPoint's own
 
 So is a folder of decks written in Markdown, when `project.yaml` says so: each deck is read and filtered as a book's page is, and becomes a page, a tagged PDF, a PowerPoint file, or a reveal.js presentation of its own, as its targets say ([Decks written in Markdown](#decks-written-in-markdown)).
 
-Packaging decks beside a book comes later ([ROADMAP.md](../ROADMAP.md#3-slides-and-test-banks)).
+A project can keep a book and its decks as two parts, each built by its own targets ([Parts](layout.md#parts)). Packaging decks in a book's cartridge comes later ([ROADMAP.md](../ROADMAP.md#3-slides-and-test-banks)).
 
 Testing with assistive technology has been limited. Where this page says what a screen reader did, it's NVDA in PowerPoint, in Acrobat, and in Chrome, and as far as it was tried Firefox, and Narrator in PowerPoint, on small decks made for the purpose and a few real ones. Reports of how these outputs work with other screen readers, browsers, and readers are welcome ([How the paths are rated](formats.md#how-the-paths-are-rated)).
 
@@ -206,7 +206,7 @@ Some findings ask for work in PowerPoint itself, and the copy doesn't change the
 
 ## Converting a PowerPoint deck
 
-A target of another format than `source` converts each deck once it's checked and copied: an `html` target makes it a page, a `pdf` target a tagged PDF, a `revealjs` target a reveal.js presentation, and a `markdown` target a deck written in Markdown, each as a deck written in Markdown is made one ([below](#decks-written-in-markdown)). The deck is read into the intermediate a deck written in Markdown is read into (`lib/pptxsource.py`), and the filter and the writers take it from there. Its pictures are written beside the decks, in `media/`, each image once, under the name the alt-text report gives it. Converting needs Pandoc, as a book does, and a `pdf` target LuaLaTeX and ltx-talk ([The PDF](#the-pdf)).
+A target of another format than `source` converts each deck once it's checked and copied: an `html` target makes it a page, a `pdf` target a tagged PDF, a `revealjs` target a reveal.js presentation, and a `markdown` target a deck written in Markdown, each as a deck written in Markdown is made one ([below](#decks-written-in-markdown)). The deck is read into the intermediate a deck written in Markdown is read into (`lib/pptxsource.py`), and the filter and the writers take it from there. Its pictures are written among the run's working files (`output/work/parts/<part>/media/`), each image once, under the name the alt-text report gives it. Converting needs Pandoc, as a book does, and a `pdf` target LuaLaTeX and ltx-talk ([The PDF](#the-pdf)).
 
 ```yaml
 targets:

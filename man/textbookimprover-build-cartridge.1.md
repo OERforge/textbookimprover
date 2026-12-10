@@ -6,7 +6,7 @@ header: TextbookImprover
 
 # NAME
 
-textbookimprover-build-cartridge - write a Common Cartridge manifest, and optionally its archive, for a folder of pages
+textbookimprover-build-cartridge - write a Common Cartridge manifest, and optionally its archive, for a project's pages
 
 # SYNOPSIS
 
@@ -16,7 +16,7 @@ textbookimprover-build-cartridge - write a Common Cartridge manifest, and option
 
 # DESCRIPTION
 
-`build-cartridge.py` builds an IMS Common Cartridge manifest (`imsmanifest.xml`) from a folder of HTML pages and, with `--zip`, the cartridge's archive (`.imscc`). [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) runs it after the targets are built; it also works on any folder of HTML pages.
+`build-cartridge.py` builds an IMS Common Cartridge manifest (`imsmanifest.xml`) from the pages of a project's `html` target and, with `--zip`, the cartridge's archive (`.imscc`). [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) runs it after the targets are built; run by hand, it needs a project whose `output/` a run made.
 
 It never changes a page, an image, or any other content: it writes only the manifest, the list of files, the sample settings, and the archive. Its settings are in `packaging.yaml`, with the book's own details in `project.yaml`. What can be derived is derived: a page's title is read from its `<title>`, and the files a page needs from the `src` and `href` attributes it uses. The manifest it writes is checked as [**textbookimprover-validate-manifest**(1)](textbookimprover-validate-manifest.1.md) checks one.
 

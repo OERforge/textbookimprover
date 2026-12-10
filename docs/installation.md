@@ -300,7 +300,7 @@ Before installing anything, bring `tlmgr` itself up to date, since it refuses to
 tlmgr update --self
 ```
 
-`tlmgr` downloads from a CTAN mirror chosen for you. On a network that only allows named hosts, set a fixed one first, since the chooser redirects: `tlmgr option repository https://ctan.math.illinois.edu/systems/texlive/tlnet` is the one used here.
+`tlmgr` downloads from the repository the installation was set up with: TinyTeX's bundle names one of its own, `https://tlnet.yihui.org` (measured for v2026.09 and v2026.11, November 2026), and TeX Live's own installer a CTAN mirror chosen for you. Either way `tlmgr` checks what it downloads against TeX Live's signature, where `gpg` works; without a working `gpg` it prints `(not verified: gpg unavailable)` and installs all the same (measured 2026-11-19), so look for that line. On a network that only allows named hosts, set a fixed one first, since the chooser redirects: `tlmgr option repository https://ctan.math.illinois.edu/systems/texlive/tlnet` is the one used here.
 
 ### Everything at once
 
@@ -621,4 +621,4 @@ From the directory you cloned into:
 bash tests/run-all.sh
 ```
 
-Twenty-one suites run, side by side, and two checks, that the settings pages and the manual pages' sources are current. Each prints a letter a check under its name, `P` for one that passed, `S` for one skipped, and `F` for one that failed, and then its count, as `60 passed, 0 failed, 0 skipped` (`--verbose` prints a line for every check). A check that needs something not installed prints `skip` with the reason and what to install, a validator whose jar isn't set, say, or the checks that open a page in a browser, without the optional Playwright, and `run-all.sh` lists every skip at its end, so a pass without Java means the pipeline is sound and the validators are simply absent.
+Twenty-two suites run, side by side, and two checks, that the settings pages and the manual pages' sources are current. Each prints a letter a check under its name, `P` for one that passed, `S` for one skipped, and `F` for one that failed, and then its count, as `60 passed, 0 failed, 0 skipped` (`--verbose` prints a line for every check). A check that needs something not installed prints `skip` with the reason and what to install, a validator whose jar isn't set, say, or the checks that open a page in a browser, without the optional Playwright, and `run-all.sh` lists every skip at its end, so a pass without Java means the pipeline is sound and the validators are simply absent.

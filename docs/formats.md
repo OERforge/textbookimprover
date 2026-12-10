@@ -30,7 +30,7 @@ LaTeX as an input is new, and every path from it is rated NEEDS MORE TESTING, th
 
 **How it can arrive**
 
-- Files in the book's directory: one `.docx` per chapter or section, or one for the whole book, which [the split](splitting.md) cuts into pages.
+- Files in the part's folder (`src/book/`): one `.docx` per chapter or section, or one for the whole book, which [the split](splitting.md) cuts into pages.
 - A plain `.zip` of them, such as a publisher's DOCX download, which `convert.py` extracts when the book's `from` names it ([A book that arrives as an archive](first-run.md#a-book-that-arrives-as-an-archive)). Tested on OpenStax's download of *Introductory Business Statistics 2e*, its 169 files two folders deep: the same 169 pages and 253 images as the files converted from a folder.
 - Inside a [Common Cartridge](cartridge-input.md): a Word file the course outline names is a source, and with `--linked-documents` so is one a page only links to.
 
@@ -60,9 +60,9 @@ Two repairs change what reading a Word file means, and each is a setting, decide
 
 **How it can arrive**
 
-- Files in the book's directory, with images wherever they name them ([Markdown sources](markdown.md)), including a book set up for a Pandoc PDF build.
+- Files in the part's folder, with images wherever they name them ([Markdown sources](markdown.md)), including a book set up for a Pandoc PDF build.
 - A plain `.zip` of them.
-- A Jekyll site's source (just-the-docs), through [`unpack-jekyll.py`](site-input.md#a-sites-own-source), which writes a book directory of Markdown.
+- A Jekyll site's source (just-the-docs), through [`unpack-jekyll.py`](site-input.md#a-sites-own-source), which writes a project whose sources are Markdown.
 - A Markdown target's output from an earlier conversion, which is written to be a source.
 
 **What it becomes**
@@ -78,7 +78,7 @@ Two repairs change what reading a Word file means, and each is a setting, decide
 
 **How it can arrive**
 
-- Files in the book's directory: every `.html` beside the sources is a source ([HTML sources](html.md)), and a finished page that shouldn't be converted goes in `_pt/`, copied as it is.
+- Files in the part's folder: every `.html` among the sources is a source ([HTML sources](html.md)), and a finished page that shouldn't be converted goes in `_pt/`, copied as it is.
 - A plain `.zip` of them. A zip holding a browser's save (pages marked with the address they were saved from, or with a `_files` folder beside them, or `.mhtml` files) goes through `unpack-site.py`, as the save itself would. Tested on CS168 as a browser's save zipped: 62 pages, named from their addresses and ordered by the site's menus.
 - A website saved from a browser, or saved as `.mhtml`, through [`unpack-site.py`](site-input.md). Tested on CS168 and DCIC. A browser's `.mhtml` save holds only MathJax's rendering of a formula, not its TeX, and each rendering is made math again from what it still holds ([HTML sources](html.md) says how). MathJax 2's HTML-CSS rendering is TESTED, on DCIC's 410 formulas. The rest NEEDS MORE TESTING: MathJax 2's CommonHTML and SVG, and MathJax 3's and 4's CommonHTML and SVG, with and without the MathML they hide for screen readers, have been tested only on renderings MathJax itself produced, not on a page saved from a real book. MathJax 2's SVG without that hidden MathML can't be read back at all; such a formula is marked `[formula]`, and the output check reports it.
 - A WARC or WACZ, which `convert.py` unpacks when the book's `from` names it ([A book that arrives as an archive](first-run.md#a-book-that-arrives-as-an-archive), [Making a WARC](making-warcs.md)). Tested on DCIC, CS168, and the OER Commons business communication book.
@@ -101,7 +101,7 @@ Pages are parsed with html5lib, or with lxml where html5lib isn't installed; DCI
 
 **How it can arrive**
 
-- Files in the book's directory, with a master file whose `include::`s give the book's order ([AsciiDoc sources](asciidoc.md)).
+- Files in the part's folder, with a master file whose `include::`s give the book's order ([AsciiDoc sources](asciidoc.md)).
 - An AsciiDoc target's output from an earlier conversion, which is written to be a source.
 - A plain `.zip` of them.
 
@@ -118,7 +118,7 @@ Pages are parsed with html5lib, or with lxml where html5lib isn't installed; DCI
 
 **How it can arrive**
 
-- A master file in the book's directory, with `\documentclass` and `\begin{document}`, that `\include`s the chapters; `latex.main` names it when there are several, or lists them all when the book is a set of documents each built on its own ([LaTeX sources](latex.md)).
+- A master file in the part's folder, with `\documentclass` and `\begin{document}`, that `\include`s the chapters; `latex.main` names it when there are several, or lists them all when the book is a set of documents each built on its own ([LaTeX sources](latex.md)).
 
 **What it becomes**
 
@@ -168,7 +168,7 @@ A page and an EPUB follow the reader's dark mode, with Pandoc 3.12 or later: the
 
 ### HTML
 
-A directory of pages, one per target (`output_dir`), each page's images and linked files copied beside it under names that need no encoding in a link, and in lowercase with `media.lowercase`, for a server that tells case apart. Each page the run writes has its own content in `<main>`, and the `header` and `footer` settings are a `<header>` before it and a `<footer>` after it, so a screen reader can move among them ([Header and footer](configuration.md#header-and-footer)). `menu: on` adds a menu for posting the pages as a site. A formula is MathML. One whose TeX opens with `\displaystyle`, as a step the CNX unpacker marks does ([HTML input](html.md)), is set in an `<mstyle displaystyle="true">`, which Pandoc's writer doesn't write itself. A heading is the exception: there the formula is left as the writer writes it, in text style, because an EPUB takes a heading's text for its contents and its chapter's title, and MathML written into the page as is would leave them no text for the formula. A note in a link's text is set after the link, as in every format but a Markdown or AsciiDoc copy: Pandoc's writer set its mark, a link of its own, inside the link, an anchor in an anchor, which HTML doesn't allow. A code block takes keyboard focus, on a page and in an EPUB, so that one that scrolls, with a line too long for the window, can be scrolled with the keys (WCAG 2.1.1); since which scroll depends on the window, every code block is a stop for the Tab key. Packaged by [`build-cartridge.py`](packaging.md), which `convert.py` runs at the end of every run, and which builds once `project.yaml` names the book:
+A folder of pages for each target (`output/<target>/`), each page's images and linked files copied beside it under names that need no encoding in a link, and in lowercase with `media.lowercase`, for a server that tells case apart. Each page the run writes has its own content in `<main>`, and the `header` and `footer` settings are a `<header>` before it and a `<footer>` after it, so a screen reader can move among them ([Header and footer](configuration.md#header-and-footer)). `menu: on` adds a menu for posting the pages as a site. A formula is MathML. One whose TeX opens with `\displaystyle`, as a step the CNX unpacker marks does ([HTML input](html.md)), is set in an `<mstyle displaystyle="true">`, which Pandoc's writer doesn't write itself. A heading is the exception: there the formula is left as the writer writes it, in text style, because an EPUB takes a heading's text for its contents and its chapter's title, and MathML written into the page as is would leave them no text for the formula. A note in a link's text is set after the link, as in every format but a Markdown or AsciiDoc copy: Pandoc's writer set its mark, a link of its own, inside the link, an anchor in an anchor, which HTML doesn't allow. A code block takes keyboard focus, on a page and in an EPUB, so that one that scrolls, with a line too long for the window, can be scrolled with the keys (WCAG 2.1.1); since which scroll depends on the window, every code block is a stop for the Tab key. Packaged by [`build-cartridge.py`](packaging.md), which `convert.py` runs at the end of every run, and which builds once `project.yaml` names the book:
 
 - **A Common Cartridge** (`format: common-cartridge`), written to the 1.1 profile, which every major LMS imports. `--zip` builds the `.imscc`; without it, the manifest is written with the `zip` command that would build it. A cartridge this pipeline builds converts back to the same pages and files.
 - **The same package named `.zip`** (`format: zip`): the manifest and the pages as in the cartridge, in an archive named `.zip`.

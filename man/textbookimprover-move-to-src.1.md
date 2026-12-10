@@ -16,7 +16,7 @@ textbookimprover-move-to-src - move a book kept in one folder into a project
 
 # DESCRIPTION
 
-Versions through 0.10 read a book kept in one folder. `convert.py` now reads only a project, and stops in a folder that is not one. `move-to-src.py` moves such a book into a project: each part's sources into `src/`_part_`/`, its sidecars into `sidecars/`_part_`/`, and the settings files, with every file a setting names, left at the top. A folder that holds a book and its decks is split into parts (`--slides` names the decks' sources).
+Versions through 0.11 read a book kept in one folder. `convert.py` now reads only a project, and stops in a folder that is not one. `move-to-src.py` moves such a book into a project: each part's sources into `src/`_part_`/`, its sidecars into `sidecars/`_part_`/`, and the settings files, with every file a setting names, left at the top. A folder that holds a book and its decks is split into parts (`--slides` names the decks' sources).
 
 Run it from the book's folder, or give `-d`. `--dry-run` says what the move would do and changes nothing.
 

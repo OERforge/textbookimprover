@@ -79,7 +79,7 @@ Each is written to `output/reports/book/` and holds every setting with a line of
 
 Run the scripts with `python3`, as these pages do. Everything in `bin/` and `util/` is Python; the one shell script is `tests/run-all.sh`, which runs the test suites. Running a Python script with `bash` produces a confusing pile of `import: command not found`. The scripts carry a first line that names their interpreter and are marked executable in a release archive and in a clone, so `$T/bin/convert.py` works there too, but the mark doesn't survive every way of copying files (a commit made through GitHub's web interface drops it), so the `python3` form is what these pages use throughout.
 
-`convert.py` passes any option it doesn't take itself on to `build-cartridge.py`, the packager, so `--zip`, `--check`, `--toc`, and `--include-all-html` all work on `convert.py`.
+`convert.py` passes any option it doesn't take itself on to `build-cartridge.py`, the packager, so `--zip`, `--check`, `--toc`, and `--include-all-html` all work on `convert.py`. It takes its own options only in full, never by their first letters, so `--check` is always the packager's and not short for `--check-only`.
 
 Under WSL, keep the project on the Linux filesystem, in your home directory, not on a Windows or cloud-synced drive under `/mnt/c` or `/mnt/h`. See [Converting on a cloud-synced drive](troubleshooting.md#converting-on-a-cloud-synced-drive).
 
