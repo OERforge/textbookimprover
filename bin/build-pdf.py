@@ -2507,10 +2507,14 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
                "-interaction", "nonstopmode", "-jobname", LATEX_JOB,
                "-output-directory", tex_dir, f"\\setrandomseed {seed} \\input{{{tex}}}"]
     log_path = os.path.join(tex_dir, LATEX_JOB + ".log")
+    fls = os.path.join(tex_dir, LATEX_JOB + ".fls")
     said, log, code = "", "", 1
+    # Every run's list, as each writes its own afresh (texreads.Runs).
+    runs = texreads.Runs()
     for run in range(1, LATEX_RUNS + 1):
         done = subprocess.run(command, cwd=cwd, capture_output=True, env=env)
         code = done.returncode
+        runs.add(fls)
         said = done.stdout.decode("utf-8", "replace")
         try:
             with open(log_path, encoding="utf-8", errors="replace") as fh:
@@ -2543,16 +2547,14 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
                          f"{os.path.join(there, 'book.tex')}.")
         return subprocess.CompletedProcess(command, code or 43, "",
                                            stderr + "\n".join(lines) + "\n"), said, source
-    outside = texreads.recorded_outside(
-        os.path.join(tex_dir, LATEX_JOB + ".fls"),
-        texreads.rule(P(base), also=[work] + [d for d in searched if d]))
+    outside = runs.outside(texreads.rule(P(base), also=[work] + [d for d in searched if d]))
     if outside:
         return subprocess.CompletedProcess(
             command, 44, "", stderr + texreads.recorder_stop(
                 outside, lambda path: texreads.shown(P(base).top(), path),
                 part=texreads.part_of(P(base))) + "\n"), said, source
     record_tex(base, environment.get("TARGET_NAME") or "pdf",
-               os.path.join(tex_dir, LATEX_JOB + ".fls"), made, log)
+               runs.write(os.path.join(work, LATEX_JOB + "-runs.fls")), made, log)
     shutil.copyfile(made, out_path)
     return subprocess.CompletedProcess(command, 0, "", stderr + pandoc_warnings(log)), said, source
 

@@ -3664,6 +3664,43 @@ def case_svg(work):
     return checks
 
 
+def case_pdf_every_run(work):
+    """A deck's LaTeX's list of what it opened is checked for every run:
+    a file outside the project its raw LaTeX reads on the first run
+    alone, its line carried on to the next run through the .aux, stops
+    the deck's PDF, naming the file, where the last run's list alone
+    doesn't name it. The file is a line of words, never shown."""
+    problem = pdf_ready()
+    if problem:
+        print(f"  skip  {problem}; a deck's LaTeX's list of every run isn't checked")
+        return []
+    elsewhere = os.path.join(os.path.dirname(work), os.path.basename(work) + "-runs")
+    os.makedirs(elsewhere, exist_ok=True)
+    write(os.path.join(elsewhere, "notes.txt"), "Words from outside.\n")
+    head, tail = os.path.split(os.path.realpath(os.path.join(elsewhere, "notes.txt")))
+    deck = ("---\ntitle: Carry\n---\n\n# A Slide\n\n```{=latex}\n"
+            "\\ifx\\oerline\\undefined\n"
+            f"\\def\\oerp{{{head}/}}\\def\\oerq{{{tail}}}%\n"
+            "\\newread\\oerr\\immediate\\openin\\oerr=\\oerp\\oerq\\relax\n"
+            "\\read\\oerr to\\oerline\\closein\\oerr\n\\fi\n"
+            "\\immediate\\write\\csname @auxout\\endcsname{\\gdef\\string\\oerline"
+            "{\\oerline}}%\nCarried: \\oerline\n```\n")
+    work = folder(work, "targets:\n  pdf:\n    format: pdf\n", decks_given={"carry.md": deck})
+    done = convert(work, "--quick")
+    said = done.stdout + done.stderr
+
+    def fail(message):
+        raise AssertionError(message)
+    return [
+        ("a file a deck's raw LaTeX reads on its first run alone, carried on through the .aux, "
+         "stops the deck's PDF, by LaTeX's list of every run",
+         lambda: done.returncode != 0 and "Stopping: LaTeX read 1 file(s)" in said
+         and f"{os.path.join(head, tail)}, which leads out of the project" in said
+         and not os.path.exists(place(work, "pdf", "carry.pdf"))
+         or fail(said[-800:])),
+    ]
+
+
 def case_pdf_steady(work):
     """A deck's PDF built twice under SOURCE_DATE_EPOCH is the same file:
     its LuaLaTeX runs in a folder named at random, which LuaTeX's ID takes
@@ -6321,6 +6358,7 @@ CASES = [("the pieces", case_pieces),
          ("the PDF's settings", case_pdf_settings),
          ("an SVG the PDF can't show", case_svg),
          ("a deck's PDF built twice", case_pdf_steady),
+         ("a deck's LaTeX's list of every run", case_pdf_every_run),
          ("LaTeX that doesn't finish", case_timeout),
          ("LaTeX that doesn't settle", case_unsettled),
          ("a slide too wide", case_wide_slide),

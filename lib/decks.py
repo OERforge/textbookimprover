@@ -1326,6 +1326,8 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         log_path = os.path.join(work, "deck.log")
         aux_path, aux = os.path.join(work, "deck.aux"), None
         result["unsettled"] = True
+        # Every run's list, as each writes its own afresh (texreads.Runs).
+        runs = texreads.Runs()
         for run in range(1, LATEX_RUNS + 1):
             try:
                 done = subprocess.run(
@@ -1336,6 +1338,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
                     stdin=subprocess.DEVNULL, env=env, timeout=LATEX_TIMEOUT)
             except subprocess.TimeoutExpired:
                 done = None
+            runs.add(os.path.join(work, "deck.fls"))
             log = ""
             if os.path.exists(log_path):
                 with open(log_path, encoding="utf-8", errors="replace") as fh:
@@ -1361,8 +1364,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         result["own_levels"] = ONE_LEVEL not in result["log"]
         result["linked_marks"] = UNLINKED not in result["log"]
         result["block_headings"] = UNTAGGED_BLOCKS not in result["log"]
-        outside = texreads.recorded_outside(os.path.join(work, "deck.fls"),
-                                            texreads.rule(P(base), also=[work]))
+        outside = runs.outside(texreads.rule(P(base), also=[work]))
         if outside:
             result["refused"] = texreads.recorder_stop(
                 outside, lambda path: texreads.shown(P(base).top(), path),
@@ -1371,7 +1373,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         if record and projectpaths.builds_beside():
             import texrecord
             try:
-                texrecord.write(base, record, os.path.join(work, "deck.fls"),
+                texrecord.write(base, record, runs.write(os.path.join(work, "deck-runs.fls")),
                                 os.path.join(work, "deck.pdf"), result["log"], latexbuild.ENGINE)
             except OSError as exc:
                 result["unrecorded"] = str(exc)

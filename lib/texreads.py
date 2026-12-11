@@ -29,8 +29,15 @@ The recorder is LuaLaTeX's -recorder, which lists every file TeX opens in
 a .fls file beside the PDF. It caught \\input, \\openin, \\includegraphics,
 img.scan, and Lua's io.open, and missed Lua's io.lines and loadfile,
 and a face luaotfload sets in HarfBuzz mode, which node mode's reading
-of the same face lists (measured), so it's a second net, not a wall; a
-sandbox is the wall.
+of the same face lists, or one node mode takes from luaotfload's cache,
+an entry found by the face's file name and kept while its size and time
+match, so a first run reads a face and the next doesn't (measured); so
+it's a second net, not a wall; a sandbox is the wall. Each run writes
+its list afresh, so a build gathers every run's (Runs): a file only an
+earlier run read, its words carried on through the .aux, is on no later
+list. TeX can write over its own list, as \\openout can name it, so a
+list with NUL bytes, no PWD line first, or an OUTPUT line naming itself
+is taken for none.
 
 --allow-read FOLDER (allow) lets both accept LaTeX's own files under a
 folder of the person's, for one run: a package, a class, a bibliography,
@@ -309,23 +316,102 @@ def recorded(fls_path):
     """The files a .fls says TeX read, each a full path, in the order
     first read: a name it gives from the folder TeX ran in (its PWD line)
     made whole."""
+    return read_list(fls_path)[0]
+
+
+# Why a list LaTeX left can't be taken for what its run read.
+NO_LIST = "LaTeX left no list of the files it read"
+NO_RUN_LIST = "LaTeX left no list of the files one of its runs read"
+WRITTEN_OVER = "LaTeX's list of the files it read was written over as it ran"
+
+# What a line of a list holds at most: a path, which no system makes
+# this long.
+LONGEST_LINE = 1 << 16
+
+# The line Runs' latexmk hook (latexbuild.latexmk_runs_rc) writes for a
+# run that left no list, which no list of LaTeX's holds.
+NO_RUN_LINE = "TI-NO-LIST"
+
+
+def read_list(fls_path, written=None):
+    """(the files the list at fls_path says TeX read, as recorded gives
+    them; why the list can't be taken for what the run read, or None).
+    The whole list is read, however long: TeX lists a file each time it
+    opens it, so a book can make its list as long as it likes before the
+    file that matters. A list is LaTeX's only where its first line is a
+    PWD line and it holds no NUL byte, and no OUTPUT line names it
+    (written, where it's a copy of a list LaTeX wrote there): TeX's
+    \\openout can name the list as it's written, emptying what it had
+    listed, which comes back as NUL bytes. Read to the first sign of
+    that."""
+    own = os.path.basename(written or fls_path)
     try:
-        with open(fls_path, encoding="utf-8", errors="surrogateescape") as fh:
-            lines = fh.read(LARGEST * 4).splitlines()
+        fh = open(fls_path, "rb")
     except OSError:
-        return []
-    pwd, seen = None, []
-    for line in lines:
-        if line.startswith("PWD "):
-            pwd = line[4:]
-        elif line.startswith("INPUT "):
-            name = line[6:]
-            if not os.path.isabs(name):
-                name = os.path.join(pwd or os.path.dirname(os.path.abspath(fls_path)), name)
-            name = os.path.normpath(name)
-            if name not in seen:
-                seen.append(name)
-    return seen
+        return [], NO_LIST
+    pwd, seen, order, first = None, set(), [], True
+    with fh:
+        while True:
+            raw = fh.readline(LONGEST_LINE)
+            if not raw:
+                break
+            if b"\0" in raw or (not raw.endswith(b"\n") and len(raw) >= LONGEST_LINE):
+                return order, WRITTEN_OVER
+            line = raw.rstrip(b"\n").decode("utf-8", "surrogateescape")
+            if first and not line.startswith("PWD "):
+                return order, WRITTEN_OVER
+            first = False
+            if line == NO_RUN_LINE:
+                return order, NO_RUN_LIST
+            if line.startswith("PWD "):
+                pwd = line[4:]
+            elif line.startswith("OUTPUT ") and os.path.basename(line[7:]) == own:
+                return order, WRITTEN_OVER
+            elif line.startswith("INPUT "):
+                name = line[6:]
+                if not os.path.isabs(name):
+                    name = os.path.join(pwd or os.path.dirname(os.path.abspath(fls_path)), name)
+                name = os.path.normpath(name)
+                if name not in seen:
+                    seen.add(name)
+                    order.append(name)
+    return order, (NO_LIST if first else None)
+
+
+class Runs:
+    """What TeX read over every run of one build, by LaTeX's own lists.
+    Each run writes its list afresh, so the last run's alone misses a file
+    only an earlier one read: a first run can carry what it read on to
+    the next through the .aux, and luaotfload reads a face on a first run
+    and takes it from its cache after. add after each run; outside and
+    write after the last."""
+
+    def __init__(self):
+        self.read, self._seen, self.problem = [], set(), None
+
+    def add(self, fls_path, written=None):
+        """The list at fls_path, the run's own, or the runs' a latexmk
+        hook gathered, a copy of the lists LaTeX wrote at written."""
+        files, problem = read_list(fls_path, written)
+        self.problem = self.problem or problem
+        for path in files:
+            if path not in self._seen:
+                self._seen.add(path)
+                self.read.append(path)
+
+    def outside(self, readable):
+        """[(file, why)] as recorded_outside gives them, for every run."""
+        if self.problem:
+            return [(None, self.problem)]
+        return [(path, why) for path, why in
+                ((p, why_not(p, readable)) for p in self.read) if why]
+
+    def write(self, path):
+        """Every run's files as a list recorded reads, for the build
+        record (texrecord), at path."""
+        with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.write("PWD " + os.sep + "\n" + "".join(f"INPUT {p}\n" for p in self.read))
+        return path
 
 
 # A file LaTeX opens, as its output names it: "(" and the file's full
@@ -360,12 +446,12 @@ def opened(said, width=79):
 
 def recorded_outside(fls_path, readable):
     """[(file, why)] for each file the .fls at fls_path says TeX read and
-    the part's LaTeX may not (why_not). A .fls that isn't there gives
+    the part's LaTeX may not (why_not), for a build of one run. A .fls
+    that isn't there, or that TeX wrote over (read_list), gives
     [(None, why)], since then nothing says what was read."""
-    if not os.path.isfile(fls_path):
-        return [(None, "LaTeX left no list of the files it read")]
-    return [(path, why) for path, why in
-            ((p, why_not(p, readable)) for p in recorded(fls_path)) if why]
+    runs = Runs()
+    runs.add(fls_path)
+    return runs.outside(readable)
 
 
 def recorded_lines(outside, shown_from):

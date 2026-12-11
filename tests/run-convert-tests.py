@@ -6018,6 +6018,88 @@ def case_sandbox_by_hand(work):
     ]
 
 
+def case_latex_reads_every_run(work):
+    """LaTeX's list of what it opened is checked for every run, not the
+    last alone, as each run writes its own afresh: a file outside the
+    part read on a first run alone, its line carried on to the next run
+    through the .aux, stops a page's PDF, a LaTeX book's own (latexmk's),
+    each naming the file; and a page's raw LaTeX that reads the file and
+    then opens LaTeX's list for writing, emptying it, stops the PDF as one
+    whose list was written over. The file outside is a line of words,
+    never shown."""
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; LaTeX's list of every run isn't checked")
+        return []
+
+    def write(name, text, folder):
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    elsewhere = os.path.join(os.path.dirname(work), os.path.basename(work) + "-runs")
+    write("notes.txt", "Words from outside.\n", elsewhere)
+    outside = os.path.realpath(os.path.join(elsewhere, "notes.txt"))
+    # The name made by a macro, which the scan before LaTeX runs can't
+    # follow; read when the .aux doesn't define the line, and written to
+    # it on every run.
+    head, tail = os.path.split(outside)
+    carry = ("\\ifx\\oerline\\undefined\n"
+             f"\\def\\oerp{{{head}/}}\\def\\oerq{{{tail}}}%\n"
+             "\\newread\\oerr\\immediate\\openin\\oerr=\\oerp\\oerq\\relax\n"
+             "\\read\\oerr to\\oerline\\closein\\oerr\n\\fi\n"
+             "\\immediate\\write\\csname @auxout\\endcsname{\\gdef\\string\\oerline"
+             "{\\oerline}}%\nCarried: \\oerline\\label{oer-carried}\n")
+
+    def build(name, source, page, targets="  pdf:\n    format: pdf\n", more=()):
+        folder = os.path.join(work, name)
+        write("project.yaml", "project:\n  identifier: org.example.every-run\n"
+              "  title: Every run\n", folder)
+        write("conversion.yaml", "targets:\n" + targets, folder)
+        write(source, page, os.path.join(folder, "src", "book"))
+        for other, text in more:
+            write(other, text, os.path.join(folder, "src", "book"))
+        run = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return run, run.stdout + run.stderr, glob.glob(os.path.join(folder, "output", "pdf",
+                                                                    "*.pdf"))
+    page_run, page_said, page_pdf = build(
+        "page", "one.md", "# One\n\nWords.\n\n```{=latex}\n" + carry + "```\n")
+    book_run, book_said, book_pdf = build(
+        "book", "book.tex", "\\documentclass{book}\n\\usepackage{carry}\n\\begin{document}\n"
+        "\\chapter{One}\n\\oercarry\n\\end{document}\n",
+        targets="  pdf:\n    format: pdf\n    pdf:\n      from: book\n",
+        more=[("carry.sty", "\\def\\oercarry{%\n" + carry + "}\n")])
+    over_run, over_said, over_pdf = build(
+        "over", "one.md", "# One\n\nWords.\n\n```{=latex}\n"
+        f"\\def\\oerp{{{head}/}}\\def\\oerq{{{tail}}}%\n"
+        "\\newread\\oerr\\immediate\\openin\\oerr=\\oerp\\oerq\\relax\n"
+        "\\read\\oerr to\\oerline\\closein\\oerr\nRead: \\oerline\n"
+        "\\newwrite\\oerw\\immediate\\openout\\oerw=input.fls\\immediate\\closeout\\oerw\n"
+        "```\n")
+    return [
+        ("a file a page's raw LaTeX reads on LaTeX's first run alone, carried on through the "
+         ".aux, stops the PDF, by LaTeX's list of every run",
+         lambda: page_run.returncode != 0 and "Stopping: LaTeX read 1 file(s)" in page_said
+         and f"{outside}, which leads out of the project" in page_said and not page_pdf
+         or fail(page_said[-800:])),
+        ("so does a file a LaTeX book's package reads on latexmk's first run alone",
+         lambda: book_run.returncode != 0
+         and "that the PDF for target pdf may not be built from" in book_said
+         and f"{outside}, which leads out of the project" in book_said and not book_pdf
+         and "has no hooks" not in book_said
+         or fail(book_said[-800:])),
+        ("a page's raw LaTeX that opens LaTeX's list for writing, emptying it, stops the PDF "
+         "as one whose list was written over",
+         lambda: over_run.returncode != 0
+         and "LaTeX's list of the files it read was written over as it ran, so the PDF can't "
+         "be checked." in over_said and not over_pdf
+         or fail(over_said[-800:])),
+    ]
+
+
 def case_face_reads(work):
     """A face whose file is outside the part stops the PDF before LaTeX
     runs, by where the file is: a face the pdf.metadata file names with
@@ -18386,6 +18468,8 @@ CASES = [
     ("a part reads only its own sources", case_reads),
     ("the LaTeX a book supplies reads only what its part may", case_latex_reads),
     ("a face's file outside the part stops the PDF before LaTeX runs", case_face_reads),
+    ("LaTeX's list of what it opened checked for every run, and one written over refused",
+     case_latex_reads_every_run),
     ("a run converts in a sandbox", case_sandbox),
     ("what a run shows inside its sandbox", case_sandbox_shown),
     ("a builder run by hand builds in the sandbox too", case_sandbox_by_hand),

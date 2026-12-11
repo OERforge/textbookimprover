@@ -4885,6 +4885,47 @@ def latexmk_seed_rc(path, seed):
     return path
 
 
+# The variable that names, to latexmk_runs_rc's hook, the file it adds
+# each run's list to.
+RUNS_VARIABLE = "TI_LATEX_RUNS"
+
+
+def latexmk_runs_rc(path):
+    """An rc file for latexmk's -r that adds each LaTeX run's list of the
+    files it opened (-recorder's .fls, which the next run writes afresh)
+    to the file RUNS_VARIABLE names, so that a file only an earlier run
+    read is checked too (texreads.Runs). It makes that file, empty, when
+    latexmk reads it, if latexmk has hooks (add_hook, after_xlatex); a run
+    that left no list adds texreads.NO_RUN_LINE. Give the file outside
+    the folder LaTeX writes in, so the book's own \\openout can't empty
+    it. Where latexmk has no hooks, the file isn't made."""
+    import texreads
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("# Written by TextbookImprover: each LaTeX run's list of the files it opened\n"
+                 "# (-recorder), which the next run writes afresh, added to one file, so that\n"
+                 "# a file only an earlier run read is checked too.\n"
+                 f"if ($ENV{{{RUNS_VARIABLE}}} && defined &add_hook) {{\n"
+                 f"    my $runs = $ENV{{{RUNS_VARIABLE}}};\n"
+                 "    if (open(my $made, '>:raw', $runs)) { close($made); }\n"
+                 "    add_hook('after_xlatex', sub {\n"
+                 "        my %info = @_;\n"
+                 "        open(my $out, '>>:raw', $runs) or return;\n"
+                 "        my $list = $info{fls_file};\n"
+                 "        if (defined $list && open(my $in, '<:raw', $list)) {\n"
+                 "            my $chunk;\n"
+                 "            print $out $chunk while read($in, $chunk, 65536);\n"
+                 "            close($in);\n"
+                 "        }\n"
+                 "        else {\n"
+                 f"            print $out \"{texreads.NO_RUN_LINE}\\n\";\n"
+                 "        }\n"
+                 "        close($out);\n"
+                 "    });\n"
+                 "}\n"
+                 "1;\n")
+    return path
+
+
 def steady_id(path, env=None):
     """The PDF at path given an /ID made from its content, where
     SOURCE_DATE_EPOCH is set in env (os.environ where env is None; an

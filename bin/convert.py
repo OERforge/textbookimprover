@@ -7670,6 +7670,10 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
     # build to the next.
     seed_rc = latexbuild.latexmk_seed_rc(os.path.join(work, f"pdf-{target.name}-seed.rc"),
                                          latexbuild.latex_seed(project, target.name))
+    # Each LaTeX run's list of what it opened, gathered by a hook of
+    # latexmk's into a file outside the copy, as each run writes its own
+    # afresh (texreads.Runs).
+    runs_rc = latexbuild.latexmk_runs_rc(os.path.join(work, f"pdf-{target.name}-runs.rc"))
 
     def one(master):
         folder = os.path.join(build, os.path.dirname(master))
@@ -7688,32 +7692,45 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         command = (["latexmk", "-norc"] + (["-r", own[0]] if LATEXMKRC and own else [])
                    + ["-lualatex", texreads.RECORDER, "-outdir=.", "-auxdir=.",
                       "-interaction=nonstopmode", "-halt-on-error", "-file-line-error",
-                      "-r", seed_rc, "./" + os.path.basename(master)])
+                      "-r", seed_rc, "-r", runs_rc, "./" + os.path.basename(master)])
         if TRACE:
             say("+ (in a copy of the book) " + " ".join(shell_quote(c) for c in command))
+        gathered = projectpaths.mkdtemp(prefix=f"pdf-{target.name}-runs-", dir=work)
+        listed = os.path.join(gathered, "runs.fls")
         result = subprocess.run(command, cwd=folder, capture_output=True, text=True,
-                                errors="replace", stdin=subprocess.DEVNULL)
+                                errors="replace", stdin=subprocess.DEVNULL,
+                                env=dict(os.environ, **{latexbuild.RUNS_VARIABLE: listed}))
         stem = os.path.splitext(os.path.basename(master))[0]
         log_path = os.path.join(folder, stem + ".log")
         log = latexsource.read_text(log_path) if os.path.exists(log_path) else ""
         pdf = os.path.join(folder, stem + ".pdf")
         ok = result.returncode == 0 and os.path.exists(pdf)
         if ok:
-            outside = texreads.recorded_outside(os.path.join(folder, stem + ".fls"),
-                                                texreads.rule(P(base), also=[build, work]))
+            runs, fls = texreads.Runs(), os.path.join(folder, stem + ".fls")
+            if os.path.isfile(listed):
+                runs.add(listed, fls)
+            else:
+                # A latexmk without hooks: the last run's list alone.
+                runs.add(fls)
+                say(f"NOTE: {target.name}: this latexmk has no hooks (add_hook), so only "
+                    f"LaTeX's last run's list of the files it opened is checked for {master}, "
+                    "not an earlier run's. A newer latexmk (TeX Live's) checks every run's.")
+            outside = runs.outside(texreads.rule(P(base), also=[build, work]))
             if outside:
                 refused[master] = texreads.recorder_stop(
                     outside, lambda path: texreads.shown(P(base).top(), path),
                     f"the PDF for target {target.name}", part=PART)
+                shutil.rmtree(gathered, ignore_errors=True)
                 return master, False, pdf, log or result.stdout
             if projectpaths.builds_beside():
                 import texrecord
                 key = target.name if len(latex_parts) == 1 else f"{target.name} ({master})"
                 try:
-                    texrecord.write(base, key, os.path.join(folder, stem + ".fls"), pdf,
-                                    log, latexbuild.ENGINE)
+                    texrecord.write(base, key, runs.write(os.path.join(gathered, "every.fls")),
+                                    pdf, log, latexbuild.ENGINE)
                 except OSError as exc:
                     say(f"NOTE: the build record won't say what LaTeX built {key} with: {exc}.")
+        shutil.rmtree(gathered, ignore_errors=True)
         if not ok:
             # What latexmk itself said last, for a build that stopped with
             # no error in LaTeX's log (LuaLaTeX ended by the system, a file

@@ -9786,6 +9786,96 @@ def check_texreads_opened():
     ]
 
 
+def check_texreads_runs():
+    """LaTeX's lists of what it opened, as lib/texreads.py reads them: a
+    list read whole, however long; every run of a build gathered
+    (texreads.Runs), so a file only an earlier run read is caught, and
+    written back as one list; and a list TeX wrote over (NUL bytes, no
+    PWD line first, an OUTPUT line naming it, the copy's original
+    named), one a run left none of in latexmk's gathered lists, an empty
+    one, and none, each taken for no list."""
+    import texreads
+    import latexbuild
+    work = scratch("texreads-runs-")
+    part = os.path.realpath(os.path.join(work, "src", "book"))
+    os.makedirs(part)
+    outside = os.path.join(os.path.realpath(work), "outside", "notes.txt")
+
+    def readable(path):
+        real = os.path.realpath(path)
+        return None if real == part or real.startswith(part + os.sep) \
+            else "which leads out of the project"
+
+    def written(name, text, binary=False):
+        path = os.path.join(work, name)
+        with open(path, "wb") as fh:
+            fh.write(text if binary else text.encode("utf-8"))
+        return path
+    inside = f"INPUT {os.path.join(part, 'one.tex')}\n"
+    # A list longer than the most read before, the file that matters last.
+    saved = texreads.LARGEST
+    long_list = written("long.fls", f"PWD {part}\n" + inside * 200 + f"INPUT {outside}\n")
+    try:
+        texreads.LARGEST = 64
+        long_caught = texreads.recorded_outside(long_list, readable)
+    finally:
+        texreads.LARGEST = saved
+    # Two runs: the first read the file, the second, the last, didn't.
+    first = written("first.fls", f"PWD {part}\n{inside}INPUT {outside}\nOUTPUT input.aux\n")
+    last = written("last.fls", f"PWD {part}\n{inside}OUTPUT input.aux\n")
+    runs = texreads.Runs()
+    runs.add(first)
+    runs.add(last)
+    every = runs.outside(readable)
+    lone = texreads.recorded_outside(last, readable)
+    back = texreads.recorded(runs.write(os.path.join(work, "every.fls")))
+    # Lists TeX wrote over, and none.
+    nul = written("nul.fls", b"\0" * 40 + b"OUTPUT nul.fls\n" + inside.encode(), binary=True)
+    no_pwd = written("nopwd.fls", inside)
+    named = written("named.fls", f"PWD {part}\n{inside}OUTPUT named.fls\n")
+    copied = written("copied.fls", f"PWD {part}\n{inside}OUTPUT {part}/input.fls\n")
+    gathered = written("gathered.fls", f"PWD {part}\n{inside}{texreads.NO_RUN_LINE}\n"
+                       f"INPUT {outside}\n")
+    empty = written("empty.fls", "")
+    problems = [texreads.read_list(path)[1] for path in (nul, no_pwd, named, empty)]
+    copy_problem = texreads.read_list(copied, os.path.join(part, "input.fls"))[1]
+    copy_fine = texreads.read_list(copied)[1]
+    gathered_problem = texreads.read_list(gathered)[1]
+    missing = texreads.recorded_outside(os.path.join(work, "none.fls"), readable)
+    spoiled_runs = texreads.Runs()
+    spoiled_runs.add(first)
+    spoiled_runs.add(named)
+    rc = latexbuild.latexmk_runs_rc(os.path.join(work, "runs.rc"))
+    with open(rc, encoding="utf-8") as fh:
+        rc_text = fh.read()
+    return [
+        ("a list longer than the most once read is read whole, the file outside at its end "
+         "caught", lambda: long_caught == [(outside, "which leads out of the project")]
+         or fail(repr(long_caught))),
+        ("a file only a build's first run read is caught over every run's lists, where the "
+         "last run's alone misses it",
+         lambda: every == [(outside, "which leads out of the project")] and lone == []
+         or fail(repr((every, lone)))),
+        ("every run's files written back as one list, each once, in the order first read",
+         lambda: back == [os.path.join(part, "one.tex"), outside] or fail(repr(back))),
+        ("a list with NUL bytes, one with no PWD line first, one an OUTPUT line names, and an "
+         "empty one taken for none",
+         lambda: problems == [texreads.WRITTEN_OVER] * 3 + [texreads.NO_LIST] or fail(repr(problems))),
+        ("a copy of runs' lists that names the original on an OUTPUT line taken for none, and "
+         "one a run left none of",
+         lambda: copy_problem == texreads.WRITTEN_OVER and copy_fine is None
+         and gathered_problem == texreads.NO_RUN_LIST
+         or fail(repr((copy_problem, copy_fine, gathered_problem)))),
+        ("no list, and a build whose runs' lists include one written over, stop with no file "
+         "named", lambda: missing == [(None, texreads.NO_LIST)]
+         and spoiled_runs.outside(readable) == [(None, texreads.WRITTEN_OVER)]
+         or fail(repr(missing))),
+        ("latexmk's rc gathers each run's list by its hook into the file the variable names",
+         lambda: latexbuild.RUNS_VARIABLE in rc_text and "add_hook('after_xlatex'" in rc_text
+         and texreads.NO_RUN_LINE in rc_text or fail(rc_text)),
+    ]
+
+
 def check_texreads_faces():
     """lib/texreads.py's reading of a face's files: fontspec's Path, a
     name with a folder in it, and luaotfload's [file], in fontspec's and
@@ -27739,6 +27829,8 @@ GROUPS = [
     ("\\verbatiminput and \\VerbatimInput scanned as readers, not as \\verb",
      check_texreads_verbatim_input),
     ("a face's files read by the scan of the LaTeX a book supplies", check_texreads_faces),
+    ("LaTeX's lists of what it opened read whole, every run's, and one written over taken "
+     "for none", check_texreads_runs),
     ("verbatim text read as LaTeX, and where TeX ends it", check_texreads_verbatim_read),
     ("lib/texreads.py, the files LaTeX's output says it opened", check_texreads_opened),
     ("lib/sandbox.py, the sandbox a run converts in", check_sandbox),
