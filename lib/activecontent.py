@@ -49,12 +49,14 @@ with a script's scheme; a link with one is its words, a picture its
 alternative text. A picture's data: address is a picture's own, which a
 browser shows as a picture, running nothing in it, and is kept. A
 fragment that declares entities goes whole, and so does one that leaves
-markup open, which a browser reads what follows by (left_open).
+markup open, which a browser reads what follows by (left_open), or that
+can run inside an SVG or a MathML another leaves open (foreign_after).
 
 Each file is read with limits: no more than READ_LIMIT bytes of a page,
 a picture, or a zip's member, and a zip's members counted.
 """
 
+import functools
 import os
 import re
 import zipfile
@@ -893,6 +895,10 @@ NO_BROWSER_PARSER = ("markup this check can't read as a browser does, html5lib n
 # A raw fragment that leaves markup open (_left_open_fragments).
 LEFT_OPEN = ("markup left open that a browser reads what follows as part of: an element's "
              "text, a tag, a comment")
+# A raw fragment a browser reads inside an SVG or a MathML an earlier one
+# left open, where it holds what can run (_left_open_fragments).
+IN_FOREIGN = ("markup that can run as a browser reads it inside an SVG or a MathML an earlier "
+              "fragment left open")
 
 
 def _name_of(name):
@@ -1323,6 +1329,8 @@ DONE = {
     LEFT_OPEN: "the fragment that leaves one open taken out whole, since a browser reads "
                "what follows it as the element's text up to an end that can lie in a later "
                "fragment's markup, which the check reads on its own",
+    IN_FOREIGN: "the fragment taken out whole, since a browser reads it inside the SVG or "
+                "the MathML, where a <style>'s or a <textarea>'s content is markup",
     "declared entities, which can hold markup no tag shows": "the fragment taken out whole",
     "raw Office markup that fetches or runs": "the block taken out whole, since what fetches "
                                               "or runs in it can't be told from the rest: "
@@ -1434,7 +1442,35 @@ def _live(found):
 # (a raw table's tags are fragments too) or a <select>, after which a
 # browser reads what follows as markup, as the check does, or passes it
 # over.
+#
+# But where a fragment leaves an SVG or a MathML open (foreign_after),
+# every raw fragment of the page is read inside it too: there a <style>'s,
+# a <textarea>'s, or a <title>'s content is markup, from which an <img>
+# breaks out live, where the fragment read alone holds it as text. Fenced
+# raw blocks of <math>, then <style><img src=... onerror=...></style>,
+# then </math> were three fragments, each clean alone, and Chrome ran the
+# handler; so did a <textarea> holding one after a line of words with a
+# <math> in it, which Pandoc writes with no <p> to end the MathML
+# (measured, 2026-12-11); an <svg> so is dropped before the check. Which
+# of Pandoc's own elements end the MathML for a browser, and in what order
+# a page's parts are written (a figure's caption after its body), isn't
+# followed: each fragment is read inside each one left open anywhere on
+# the page, which finds only what can run there. A fragment so read and
+# live is a finding of its own (IN_FOREIGN).
 OPEN_PROBE = "<ti-open-probe></ti-open-probe>"
+
+
+@functools.lru_cache(maxsize=2)
+def _probe_reading(source):
+    """html5lib's tree of a fragment with a probe after it, as a browser
+    that runs scripts reads it, or None where it can't be read; the last
+    two kept, since left_open and foreign_after read a fragment the same
+    way, one after the other. The tree is only read."""
+    import htmlparse
+    try:
+        return htmlparse.html5lib_parser().parseFragment(source, scripting=True)
+    except Exception:          # as browser_findings: said, not a traceback
+        return None
 
 
 def left_open(text):
@@ -1452,14 +1488,9 @@ def left_open(text):
         import html5lib  # noqa: F401
     except ImportError:
         return None
-    import htmlparse
 
     def read(after):
-        try:
-            return htmlparse.html5lib_parser().parseFragment(text + after + OPEN_PROBE,
-                                                             scripting=True)
-        except Exception:      # as browser_findings: said, not a traceback
-            return None
+        return _probe_reading(text + after + OPEN_PROBE)
 
     def probe_in(tree):
         return tree is not None and any(
@@ -1475,6 +1506,28 @@ def left_open(text):
             return _name_of(element.tag) if isinstance(element.tag, str) else ""
     # Ended in a tag, whatever part of it: x"'> ends any part of a tag.
     return "" if probe_in(read("x\"'>")) else None
+
+
+def foreign_after(text, inside=None):
+    """The SVG or the MathML a browser that runs scripts is in after an
+    HTML fragment, "svg", "math", or None, the fragment read inside the
+    one named, if any (above): html5lib's reading with a probe after it,
+    an SVG's or a MathML's element where one is open, HTML's where none
+    is. Where the probe is text or lost (an element read as text, a tag, a
+    comment), inside as it was. Without html5lib, None."""
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return None
+    tree = _probe_reading(("<%s>" % inside if inside else "") + text + OPEN_PROBE)
+    if tree is None:
+        return inside
+    for element in tree.iter():
+        tag = element.tag
+        if isinstance(tag, str) and _name_of(tag) == "ti-open-probe":
+            space = tag[1:].split("}", 1)[0] if tag.startswith("{") else ""
+            return {FOREIGN[0]: "svg", FOREIGN[1]: "math"}.get(space)
+    return inside
 
 
 def _raw_html(node):
@@ -1515,13 +1568,14 @@ def _alone(item):
 
 
 def _left_open_fragments(doc):
-    """{id(fragment): what it leaves open} for each raw HTML fragment of a
-    page's JSON that leaves open what a browser reads the rest by (above),
-    but one whose end tag is the next raw HTML in its list, a paragraph
-    holding a fragment alone read as that fragment. Each of a list's items
-    is looked through once (the next fragment ends a look), so a
-    stranger's page costs about its length."""
-    opened, decided, pending = {}, set(), [doc]
+    """({id(fragment): what it leaves open}, the SVG and the MathML left
+    open): each raw HTML fragment of a page's JSON that leaves open what a
+    browser reads the rest by (above), but one whose end tag is the next
+    raw HTML in its list, a paragraph holding a fragment alone read as that
+    fragment; and "svg" and "math", each where a fragment leaves one open.
+    Each of a list's items is looked through once (the next fragment ends
+    a look), so a stranger's page costs about its length."""
+    opened, foreign, decided, pending = {}, set(), set(), [doc]
     while pending:
         node = pending.pop()
         if isinstance(node, dict):
@@ -1536,6 +1590,7 @@ def _left_open_fragments(doc):
                 continue
             decided.add(id(fragment))
             text = _raw_html(fragment)
+            foreign.add(foreign_after(text))
             name = left_open(text)
             if name is None:
                 continue
@@ -1547,19 +1602,20 @@ def _left_open_fragments(doc):
                     r"\s*</%s\s*>\s*" % re.escape(name), after, re.I):
                 continue
             opened[id(fragment)] = "<%s>" % name if name else _cut(text)
-    return opened
+    return opened, sorted(foreign - {None})
 
 
-def _page_walk(node, found, strip, opened=None):
+def _page_walk(node, found, strip, opened=None, foreign=()):
     """node (a page's JSON, or part of it) with its active parts found,
-    and, with strip, taken out; the node to put in its place. opened, the
-    page's fragments that leave open what a browser reads the rest by
-    (_left_open_fragments)."""
+    and, with strip, taken out; the node to put in its place. opened and
+    foreign, the page's fragments that leave open what a browser reads the
+    rest by, and the SVG and the MathML a fragment leaves open, which each
+    is read inside too (_left_open_fragments)."""
     opened = {} if opened is None else opened
     if isinstance(node, list):
         out = []
         for item in node:
-            done = _page_walk(item, found, strip, opened)
+            done = _page_walk(item, found, strip, opened, foreign)
             if isinstance(done, _Spliced):
                 out.extend(done)
             else:
@@ -1586,6 +1642,16 @@ def _page_walk(node, found, strip, opened=None):
             found.add(LEFT_OPEN, opened[id(node)])
             if strip:
                 return _Spliced()
+        for inside in foreign:
+            # What the cleaning leaves, so that what it takes out isn't
+            # counted twice.
+            live = _live(browser_findings("<%s>" % inside + (cleaned if rows else content[1])))
+            if live:
+                _, what, _, example = live.rows()[0]
+                found.add(IN_FOREIGN, f"{what}: {example}" if example else what)
+                if strip:
+                    return _Spliced()
+                break
         if rows and strip:
             if not cleaned.strip():
                 return _Spliced()
@@ -1599,10 +1665,11 @@ def _page_walk(node, found, strip, opened=None):
             found.add("links to a script's address" if kind == "Link"
                       else "pictures at a script's address", _cut(address))
             if strip:
-                return _Spliced(_page_walk(words, found, strip, opened))
-        node = dict(node, c=[attr, _page_walk(words, found, strip, opened), [address, title]])
+                return _Spliced(_page_walk(words, found, strip, opened, foreign))
+        node = dict(node, c=[attr, _page_walk(words, found, strip, opened, foreign),
+                             [address, title]])
         return node
-    node = {k: _page_walk(v, found, strip, opened) for k, v in node.items()}
+    node = {k: _page_walk(v, found, strip, opened, foreign) for k, v in node.items()}
     if isinstance(node.get("c"), list):
         for part in node["c"]:
             if _is_attr(part):
@@ -1709,7 +1776,7 @@ def page_rows(doc):
     """[(what, count, example)] for a page's JSON: what's active in its
     own markup (the module's description)."""
     found = _Finding()
-    _page_walk(doc, found, False, _left_open_fragments(doc))
+    _page_walk(doc, found, False, *_left_open_fragments(doc))
     return [(what, count, example) for _, what, count, example in found.rows()]
 
 
@@ -1717,7 +1784,7 @@ def strip_page(doc):
     """(the page's JSON without its active parts, [(what, count,
     example)] of what was taken out)."""
     found = _Finding()
-    out = _page_walk(doc, found, True, _left_open_fragments(doc))
+    out = _page_walk(doc, found, True, *_left_open_fragments(doc))
     return out, [(what, count, example) for _, what, count, example in found.rows()]
 
 

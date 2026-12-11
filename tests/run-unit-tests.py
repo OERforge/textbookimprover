@@ -27046,6 +27046,86 @@ def check_active_left_open():
     ]
 
 
+def check_active_foreign_open():
+    """lib/activecontent.py's reading of a raw fragment inside an SVG or a
+    MathML a fragment of the page leaves open: foreign_after's answer for
+    an opening, a closing, a breakout, and what stays inside; a <style>
+    holding a handler after a <math> left open, in a list of blocks, a
+    <textarea> in the block after a line of words that leaves one open, a
+    <title> inside a link after it, and a <style> in a figure's body whose
+    caption, written after it, leaves one open, each a finding, the
+    fragment alone or after a <math> closed not; strip_page taking out
+    that fragment alone; a handler the cleaning takes off counted once,
+    and what it leaves read inside; and an SVG's plain style rules after
+    one left open not a finding."""
+    import activecontent
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return [("a fragment read inside an SVG or a MathML",
+                 lambda: print("  skip  no html5lib") or True)]
+
+    def raw(text, kind="RawBlock"):
+        return {"t": kind, "c": ["html", text]}
+
+    def doc(*blocks):
+        return {"pandoc-api-version": [1, 23], "meta": {}, "blocks": list(blocks)}
+    style = "<style><img src=p.png onerror=x(1)></style>"
+    answers = [activecontent.foreign_after(text, inside) for text, inside in (
+        ("<math>", None), ("<svg>", None), ("</math>", "math"), ("<mi>x</mi>", "math"),
+        ("<p>", "math"), ("<a>", "svg"), ("<style>", None), ("<math><mi>x</mi></math>", None))]
+    blocks = doc(raw('<math display="block">'), raw(style), raw("</math>"))
+    words = doc({"t": "Plain", "c": [{"t": "Str", "c": "a"}, raw("<math>", "RawInline")]},
+                raw("<textarea><img src=p.png onerror=x(2)></textarea>"),
+                {"t": "Para", "c": [raw("</math>", "RawInline")]})
+    caption = doc({"t": "Figure", "c": [["", [], []], [None, [{"t": "Plain", "c": [
+        raw("<math>", "RawInline")]}]], [raw(style)]]})
+    linked = doc({"t": "Para", "c": [raw("<math>", "RawInline"), {"t": "Link", "c": [
+        ["", [], []], [raw("<title><img src=p.png onerror=x(3)></title>", "RawInline")],
+        ["https://example.org/", ""]]}]})
+    alone = doc(raw(style))
+    closed = doc(raw("<math><mi>x</mi></math>"), raw(style))
+    plain = doc(raw('<svg width="1" height="1">'), raw("<style>.a { fill: red; }</style>"),
+                raw("</svg>"))
+    stripped, taken = activecontent.strip_page(blocks)
+    what = activecontent.IN_FOREIGN
+    # A handler the cleaning takes off is counted once; what it leaves is
+    # read inside: a link's own <style> still live there.
+    handler = doc(raw("<math>"), raw("<p onclick=x(4)>a</p>"), raw("</math>"))
+    leaves = doc(raw("<math>"), raw("<a onclick=x(5)>a</a>" + style), raw("</math>"))
+    leaves_out, leaves_taken = activecontent.strip_page(leaves)
+    return [
+        ("foreign_after says what's open after an opening, a closing, a breakout, and what "
+         "stays inside",
+         lambda: answers == ["math", "svg", None, "math", None, "svg", None, None]
+         or fail(repr(answers))),
+        ("a <style> holding a handler after a <math> left open is a finding, in a list of "
+         "blocks, a <textarea> after a line of words that leaves one open, a <title> inside a "
+         "link after it, and a <style> in a figure's body whose caption leaves one open",
+         lambda: all(activecontent.page_rows(page) == [(what, 1, "event handlers: onerror on <img>")]
+                     for page in (blocks, words, linked, caption))
+         or fail(repr([activecontent.page_rows(page)
+                       for page in (blocks, words, linked, caption)]))),
+        ("the fragment alone, or after a <math> closed, isn't, nor an SVG's plain style rules",
+         lambda: activecontent.page_rows(alone) == [] and activecontent.page_rows(closed) == []
+         and activecontent.page_rows(plain) == []
+         or fail(repr((activecontent.page_rows(alone), activecontent.page_rows(closed),
+                       activecontent.page_rows(plain))))),
+        ("a handler the cleaning takes off is counted once, and what it leaves is read "
+         "inside, a link's <style> still live there and the fragment taken out",
+         lambda: activecontent.page_rows(handler) == [("event handlers", 1, "onclick on <p>")]
+         and leaves_taken == [("event handlers", 1, "onclick on <a>"),
+                              (what, 1, "event handlers: onerror on <img>")]
+         and leaves_out["blocks"] == [raw("<math>"), raw("</math>")]
+         or fail(repr((activecontent.page_rows(handler), leaves_taken, leaves_out["blocks"])))),
+        ("strip_page takes that fragment out alone, and says what it did",
+         lambda: taken == [(what, 1, "event handlers: onerror on <img>")]
+         and stripped["blocks"] == [raw('<math display="block">'), raw("</math>")]
+         and activecontent.done(what) != "taken out"
+         or fail(repr((taken, stripped["blocks"])))),
+    ]
+
+
 def check_active_markup():
     """lib/activecontent.py's clean_html and strip_page, what
     --active-content strip takes out: a handler, a script and what it
@@ -28013,6 +28093,7 @@ GROUPS = [
     ("lib/activecontent.py, what --active-content strip takes out", check_active_markup),
     ("lib/activecontent.py, markup read as a browser reads it", check_active_browser),
     ("lib/activecontent.py, what a browser reads by what came before", check_active_left_open),
+    ("lib/activecontent.py, a fragment read inside an SVG or a MathML", check_active_foreign_open),
     ("lib/activecontent.py, what --active-content strip takes out of an SVG and a PDF",
      check_active_files),
     ("lib/activecontent.py, a built target's formulas, links, and Office files' SVGs",

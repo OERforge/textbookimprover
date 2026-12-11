@@ -2849,6 +2849,71 @@ def case_active_content_browser(work):
     ]
 
 
+def case_active_content_foreign_open(work):
+    """A page's fenced raw blocks of <math>, a <style> holding a handler,
+    and </math>, each clean alone, which a browser reads together, the
+    <style>'s content as markup from which the <img> breaks out live; and
+    a line whose <math> Pandoc leaves open before a <textarea> holding one:
+    --active-content refuse stops at the page's check, naming it, not at
+    the built page's; strip takes both fragments out, and the page is
+    built with no handler a browser would run, its words kept; and a
+    <math> closed before a <style> of plain rules builds under refuse."""
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return [("a fragment read inside a MathML",
+                 lambda: print("  skip  no html5lib, which reads a page as a browser does")
+                 or True)]
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    with open(os.path.join(sources, "pic.png"), "wb") as fh:
+        fh.write(PIXEL)
+
+    def page(*blocks, line=""):
+        with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nBefore.\n\n![A dot](pic.png)\n\n"
+                     + "".join(f"```{{=html}}\n{block}\n```\n\n" for block in blocks)
+                     + line + "After.\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.foreign\n  title: A Book\n"
+                 "  language: en\n  license: CC-BY-4.0\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+    page('<math display="block">', '<style><img src="pic.png" onerror="mark(1)"></style>',
+         "</math>", line='Words <math> and <textarea><img src="pic.png" onerror="mark(2)">'
+                         "</textarea> then </math> more.\n\n")
+    plain = run()
+    plain_live = _live_handlers(os.path.join(work, "output", "html"))
+    refused = run("--active-content", "refuse")
+    stripped = run("--active-content", "strip")
+    stripped_live = _live_handlers(os.path.join(work, "output", "html"))
+    with open(os.path.join(work, "output", "html", "one.html"), encoding="utf-8") as fh:
+        stripped_page = fh.read()
+    page('<math display="block"><mi>x</mi></math>', "<style>.a { color: red; }</style>")
+    closed = run("--active-content", "refuse")
+    said = refused.stdout + refused.stderr
+    return [
+        ("built without either option, the page holds a handler a browser would run",
+         lambda: plain.returncode == 0 and len(plain_live) == 2
+         or fail(repr(plain_live) + plain.stderr[-800:])),
+        ("--active-content refuse stops at the page's check, naming it, not at the built page's",
+         lambda: refused.returncode != 0 and "inside an SVG or a MathML" in said
+         and "a step of TextbookImprover's" not in said
+         or fail(said[-1500:])),
+        ("--active-content strip takes both fragments out, the page built with no handler and "
+         "its words kept",
+         lambda: stripped.returncode == 0 and stripped_live == []
+         and "Before." in stripped_page and "After." in stripped_page
+         or fail(repr(stripped_live) + stripped.stdout[-1000:] + stripped.stderr[-1000:])),
+        ("a <math> closed before a <style> of plain rules builds under refuse",
+         lambda: closed.returncode == 0 or fail(closed.stdout[-800:] + closed.stderr[-800:])),
+    ]
+
+
 def case_active_content_kinds(work):
     """--active-content refuse and --active-content strip on what reaches a
     target past a page's HTML: raw blocks of Pandoc's slide formats and
@@ -18446,6 +18511,8 @@ CASES = [
      case_active_content_kinds),
     ("markup a browser reads otherwise than the check's parser, refused or stripped",
      case_active_content_browser),
+    ("a fragment a browser reads inside a MathML an earlier one left open",
+     case_active_content_foreign_open),
     ("a Word file's number Python won't read, from a page's raw Office markup",
      case_word_numbers_unread),
     ("a PDF/A-4f note a part's PDF holds, kept or replaced", case_pdfa4f_notes),
