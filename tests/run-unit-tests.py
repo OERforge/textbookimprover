@@ -10353,9 +10353,11 @@ def check_import_files():
     where a page writes them, code passed over, a file outside copied in
     from a --from folder alone, never behind a dot name or of a kind it
     doesn't know, a picture named by URL fetched from an address it may
-    reach alone, and what changed kept in originals/<part>/."""
+    reach alone, and what changed kept in originals/<part>/, a name a
+    spreadsheet would take for a formula guarded in the record."""
     import base64
     import http.server
+    import io
     import threading
     work = scratch("import-files-")
     tool = os.path.join(ROOT, "util", "import-files.py")
@@ -10402,6 +10404,15 @@ def check_import_files():
               encoding="utf-8") as fh:
         record = list(csv.DictReader(fh))
     again = run(slips)
+    # A page's name for a file that begins with =, which a spreadsheet
+    # would take for a formula: guarded in the record.
+    formula = project("formula", {"src/book/one.md": "# One\n\n![x](=a\\Figure.png)\n",
+                                  "src/book/=a/Figure.png": png})
+    formula_run = run(formula)
+    record_path = os.path.join(formula, "originals", "book", "import-record.csv")
+    with open(record_path, encoding="utf-8", newline="") if os.path.exists(record_path) \
+            else io.StringIO() as fh:
+        guarded = list(csv.reader(fh))
 
     # A file outside the part: left without --from; with it, copied in,
     # but not behind a dot name, of a kind it doesn't know, or a program
@@ -10533,6 +10544,11 @@ def check_import_files():
                                              "another kind's extension",
                                              "another case; another kind's extension"}
          and len(record) == 9 or fail(repr(record))),
+        ("a name that begins with = is guarded in the record, as a spreadsheet would take "
+         "it for a formula",
+         lambda: formula_run.returncode == 0 and len(guarded) == 2
+         and guarded[1][2:4] == ["'=a\\Figure.png", "'=a/Figure.png"]
+         or fail(repr(guarded) + formula_run.stdout[-400:] + formula_run.stderr[-400:])),
         ("a sidecar's row keyed by a name that changed is named; a second run finds nothing",
          lambda: "sidecars/book/image-alt.csv has a row keyed assets/DOT, which is assets/dot "
          "now" in done.stdout and "Nothing in src/book/ to bring in." in again.stdout
@@ -14980,7 +14996,9 @@ def check_formula_cells():
     takes it off: lib/sidecars.py's guarded, unguarded, csv_writer,
     csv_rows, and dict_rows, figures-and-tables.lua's unguarded, which
     reads a sidecar itself, and convert.py's write_report and
-    findings.read_csv on what they write."""
+    findings.read_csv on what they write; and no CSV written in bin/,
+    lib/, or util/ but through sidecars' writers, one that writes rows
+    as it read them aside."""
     import io
     import sidecars
     import findings as findings_lib
@@ -15029,7 +15047,7 @@ def check_formula_cells():
     sidecars.plain_writer(own, lineterminator="\n").writerows(
         [["=x", "a\rb", "c"], ["-1", "d"]])
     own_read = list(csv.reader(io.StringIO(own.getvalue(), newline="")))
-    bare = []
+    bare, unguarded = [], []
     for folder in ("bin", "lib", "util"):
         for name in sorted(os.listdir(os.path.join(ROOT, folder))):
             if name.endswith(".py") and name != "sidecars.py":
@@ -15037,7 +15055,13 @@ def check_formula_cells():
                     text = fh.read()
                 bare += [f"{folder}/{name}" for _ in re.finditer(
                     r"csv\.writer\([^)]*lineterminator=\"\\n\"", text)]
+                unguarded += [f"{folder}/{name}" for _ in re.finditer(
+                    r"\bcsv\.(?:writer|DictWriter)\(", text)]
     return [
+        ("every CSV in bin/, lib/, and util/ is written through lib/sidecars.py's writers, "
+         "but util/move-to-src.py's, which writes a sidecar's rows as it read them, guards "
+         "and all",
+         lambda: unguarded == ["util/move-to-src.py"] or fail(repr(unguarded))),
         ("a CSV of TextbookImprover's own: no cell guarded, a row with a carriage return in a "
          "cell quoted whole and read back as written; and no csv.writer with a line feed "
          "alone as its line's end outside lib/sidecars.py",

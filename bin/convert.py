@@ -2831,11 +2831,14 @@ def variant_alt_rows(base, variants, alt_file, work):
     if not added:
         return alt_file
     handle, copy = projectpaths.mkstemp(prefix="image-alt-", suffix=".csv", dir=work)
-    fields = list(rows[0].keys())
+    fields = [name for name in rows[0].keys() if name is not None]
+    # Guarded as the sidecar was: the filter takes the apostrophe off
+    # again as it reads, so a text the rows hold unguarded, one beginning
+    # with an apostrophe before a minus sign say, reads back as it was.
     with os.fdopen(handle, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows + added)
+        writer = sidecars.csv_writer(fh)
+        writer.writerow(fields)
+        writer.writerows([row.get(name) for name in fields] for row in rows + added)
     return copy
 
 

@@ -93,6 +93,7 @@ import fetchnet                                      # noqa: E402
 import filekinds                                     # noqa: E402
 import limits                                        # noqa: E402
 import projectpaths                                  # noqa: E402
+import sidecars                                      # noqa: E402
 from names import by_url, case_match                 # noqa: E402
 
 PAGE_EXTENSIONS = (".md", ".markdown", ".html", ".htm", ".xhtml", ".adoc", ".asciidoc")
@@ -557,12 +558,16 @@ class Import:
             record = os.path.join(self.originals, RECORD)
             new = not os.path.exists(record)
             today = datetime.date.today().isoformat()
+            # A cell a spreadsheet would take for a formula is guarded, as
+            # in every CSV a run writes for a person: a page's name for a
+            # file, as written, can begin with =.
             with open(record, "a", encoding="utf-8", newline="") as fh:
-                writer = csv.DictWriter(fh, RECORD_FIELDS)
+                writer = sidecars.csv_writer(fh)
                 if new:
-                    writer.writeheader()
+                    writer.writerow(RECORD_FIELDS)
                 for row in self.rows:
-                    writer.writerow(dict(row, date=today))
+                    row = dict(row, date=today)
+                    writer.writerow([row.get(name) for name in RECORD_FIELDS])
 
 
 # -- a picture named by URL --------------------------------------------------

@@ -64,7 +64,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
-import csv
 import datetime
 import os
 import shutil
@@ -78,6 +77,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 import decksave                                      # noqa: E402
 import limits                                        # noqa: E402
 import projectpaths                                  # noqa: E402
+import sidecars                                      # noqa: E402
 
 RECORD = "replaced-decks.csv"
 RECORD_FIELDS = ("date", "deck", "sha256", "now", "now_sha256", "from")
@@ -226,15 +226,18 @@ class Swap:
             # original's place, as it reads any beside its original.
             os.rename(path, os.path.join(self.upstream, name))
             new = not os.path.exists(record)
+            row = {"date": datetime.datetime.now(datetime.timezone.utc).strftime(
+                       "%Y-%m-%dT%H:%M:%SZ"),
+                   "deck": name, "sha256": was, "now": target, "now_sha256": now,
+                   "from": "--from" if self.given else self.shown(copy)}
+            # A cell a spreadsheet would take for a formula is guarded, as in
+            # every CSV a run writes for a person: a deck's name can begin
+            # with =.
             with open(record, "a", encoding="utf-8", newline="") as fh:
-                writer = csv.DictWriter(fh, RECORD_FIELDS)
+                writer = sidecars.csv_writer(fh)
                 if new:
-                    writer.writeheader()
-                writer.writerow({
-                    "date": datetime.datetime.now(datetime.timezone.utc).strftime(
-                        "%Y-%m-%dT%H:%M:%SZ"),
-                    "deck": name, "sha256": was, "now": target, "now_sha256": now,
-                    "from": "--from" if self.given else self.shown(copy)})
+                    writer.writerow(RECORD_FIELDS)
+                writer.writerow([row[field] for field in RECORD_FIELDS])
 
 
 def main(argv=None):
