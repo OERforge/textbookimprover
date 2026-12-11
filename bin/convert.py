@@ -621,11 +621,14 @@ def built_pages(target, folder):
     check_pages). Each was written from a page the run had checked, but a
     filter that runs as a target is written can still make markup that
     check never saw. A book's embedded player stops nothing, here as
-    anywhere (activecontent.PLAYERS). A reveal.js target's pages carry its
-    scripts and TextbookImprover's, and aren't read here."""
-    if target.format == "revealjs":
-        return []
+    anywhere (activecontent.PLAYERS). A reveal.js target's pages carry
+    reveal.js's scripts and TextbookImprover's, which the run wrote: each
+    is read with those set aside (revealtarget.own_script), and anything
+    else that can run in it stops the run as in any page."""
     import activecontent
+    if target.format == "revealjs":
+        import revealtarget
+        return activecontent.check_pages(folder, own_script=revealtarget.own_script)
     return activecontent.check_pages(folder)
 
 

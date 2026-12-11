@@ -48,7 +48,8 @@ an animation that sets a link, an event handler, srcdoc, and an address
 with a script's scheme; a link with one is its words, a picture its
 alternative text. A picture's data: address is a picture's own, which a
 browser shows as a picture, running nothing in it, and is kept. A
-fragment that declares entities goes whole.
+fragment that declares entities goes whole, and so does one that leaves
+markup open, which a browser reads what follows by (left_open).
 
 Each file is read with limits: no more than READ_LIMIT bytes of a page,
 a picture, or a zip's member, and a zip's members counted.
@@ -889,6 +890,9 @@ CDATA_OUTSIDE = ("CDATA sections outside SVG or MathML, which a browser reads as
 FOREIGN_STYLE = "markup inside an SVG's or MathML's <style>, which a browser reads as markup"
 NO_BROWSER_PARSER = ("markup this check can't read as a browser does, html5lib not being "
                      "installed (python3-html5lib)")
+# A raw fragment that leaves markup open (_left_open_fragments).
+LEFT_OPEN = ("markup left open that a browser reads what follows as part of: an element's "
+             "text, a tag, a comment")
 
 
 def _name_of(name):
@@ -898,32 +902,61 @@ def _name_of(name):
     return _local(name.split("}", 1)[1] if name.startswith("{") else name)
 
 
-def browser_findings(text, fragment=True, written=False):
+# A browser that runs scripts reads a <noscript>'s content as text, up to
+# </noscript>, as it reads a <noembed>'s; html5lib by default parses as one
+# that runs none, which reads it as markup. So the value of an attribute
+# inside one can hold </noscript> and a handler after it, which html5lib
+# read as the value's text and Chrome ran (measured, 2026-12-11). A text
+# naming noscript is read both ways (scripting), each kind counted as the
+# reading that found more of it; an html5lib that can't read the second
+# way (before 1.0) makes it markup that couldn't be read whole.
+NOSCRIPT = re.compile(r"noscript", re.I)
+
+
+def browser_findings(text, fragment=True, written=False, own_script=None):
     """_Finding of what text holds that can run as a browser reads it, an
     HTML fragment (a page's raw block) or, not fragment, a page: html5lib's
     tree walked with the rules _Markup applies to tags and attributes,
     and two forms a browser reads otherwise than HTMLParser does, each a
     finding of its own: a CDATA section outside SVG or MathML, and markup
-    inside an SVG's or MathML's <style>. Without html5lib, markup is a
-    finding, so that neither option passes what it can't read so. written,
-    a page the run wrote (_tag_findings)."""
+    inside an SVG's or MathML's <style>. A text holding a <noscript> is
+    read as a browser that runs scripts reads it too (NOSCRIPT). Without
+    html5lib, markup is a finding, so that neither option passes what it
+    can't read so. written, a page the run wrote (_tag_findings).
+    own_script, for a page whose own scripts the run wrote (a reveal.js
+    presentation): own_script(attributes, text) names a <script> of
+    HTML's that's one of them, each passed over once, or is None."""
     found = _Finding()
     try:
-        import html5lib
+        import html5lib  # noqa: F401
     except ImportError:
         found.add(NO_BROWSER_PARSER)
         return found
+    for scripting in (False, True) if NOSCRIPT.search(text) else (False,):
+        for what, (count, example) in _browser_reading(text, fragment, written, scripting,
+                                                       own_script).items():
+            if what not in found or found[what][0] < count:
+                found[what] = [count, example]
+    return found
+
+
+def _browser_reading(text, fragment, written, scripting, own_script=None):
+    """browser_findings in one reading: as a browser that runs scripts
+    reads text, or as one that runs none (html5lib's default)."""
     import htmlparse
+    found = _Finding()
     # Its elements held to htmlparse.MAX_DEPTH: html5lib checks each one
     # opened against every one open, so a stranger's tens of thousands
     # nested took a minute and more, page by page. Deeper is markup that
     # couldn't be read whole.
     parser = htmlparse.html5lib_parser()
+    parse = parser.parseFragment if fragment else parser.parse
     try:
-        tree = (parser.parseFragment if fragment else parser.parse)(text)
+        tree = parse(text, scripting=True) if scripting else parse(text)
     except Exception:          # html5lib raises little; anything is said, not a traceback
         found.add("markup that couldn't be read whole")
         return found
+    passed = set()
     for element in tree.iter():
         tag = element.tag
         if not isinstance(tag, str):            # a comment, or a processing instruction
@@ -934,6 +967,12 @@ def browser_findings(text, fragment=True, written=False):
             continue
         name = _name_of(tag)
         space = tag[1:].split("}", 1)[0] if tag.startswith("{") else ""
+        if own_script is not None and name == "script" and not space:
+            own = own_script({_name_of(k): v for k, v in element.attrib.items()},
+                             element.text or "")
+            if own is not None and own not in passed:
+                passed.add(own)
+                continue
         if name == "style" and space in FOREIGN and (
                 len(element) or "<" in "".join(element.itertext())):
             found.add(FOREIGN_STYLE)
@@ -1281,6 +1320,9 @@ DONE = {
     "animations that set a link": "taken out, the element they animated kept",
     "markup that couldn't be read whole": "the fragment taken out whole, since what can run "
                                           "in it couldn't be told from the rest",
+    LEFT_OPEN: "the fragment that leaves one open taken out whole, since a browser reads "
+               "what follows it as the element's text up to an end that can lie in a later "
+               "fragment's markup, which the check reads on its own",
     "declared entities, which can hold markup no tag shows": "the fragment taken out whole",
     "raw Office markup that fetches or runs": "the block taken out whole, since what fetches "
                                               "or runs in it can't be told from the rest: "
@@ -1366,13 +1408,158 @@ def _live(found):
     return kept
 
 
-def _page_walk(node, found, strip):
+# A raw fragment is checked on its own, but a browser reads it where the
+# page puts it. After a fragment that leaves open an element whose content
+# a browser reads as text (an xmp, a noembed, a textarea, a title, a
+# style, a script, an iframe, a noframes, a plaintext, and a noscript in a
+# browser that runs scripts), or a tag or a comment, what follows is read
+# as that element's text, the tag's attributes, or the comment, up to an
+# end that can lie inside a later fragment, an attribute's value say; and
+# what comes after that end is markup the check read as the value. Pandoc's
+# Markdown reader makes a fragment of each tag on a line, so
+# <xmp><p title="</xmp><img onerror=...>"></xmp> was three fragments,
+# each clean, and a reveal.js presentation, whose pages aren't read again,
+# ran the handler in Chrome (measured, 2026-12-11). So a fragment that
+# leaves one open is a finding of its own, but where the next raw HTML
+# after it in its list, past what holds none, is a fragment of the
+# element's end tag alone (<textarea></textarea>, <xmp>code</xmp> on a
+# line, a <noembed> around a paragraph, each tag a paragraph of its own
+# as Pandoc reads it): the writer puts between
+# them only what Pandoc writes, which escapes every < it writes as text or
+# in an attribute's value, so nothing ends the element early. A list's
+# items are written in its order; another list (a figure's caption, put
+# after its body) may not be, so the end tag is looked for in the list
+# alone. An SVG or a MathML left open isn't one, since Pandoc's reader
+# makes a fragment of each of a drawing's tags, and neither is a <table>
+# (a raw table's tags are fragments too) or a <select>, after which a
+# browser reads what follows as markup, as the check does, or passes it
+# over.
+OPEN_PROBE = "<ti-open-probe></ti-open-probe>"
+
+
+def left_open(text):
+    """What an HTML fragment leaves open as a browser that runs scripts
+    reads it (above): the name of an element whose content it reads as
+    text, "" for a tag or a comment, or None for none. html5lib's reading
+    of the fragment with a probe after it: an element where the fragment
+    ended in markup, an SVG's or a MathML's among it; text where it ended
+    in an element read as text or in a comment; and lost where it ended in
+    a tag, which a tag's end before the probe finds, or where what follows
+    is passed over or put elsewhere (a <select>, a <table>), which the
+    check then reads as markup, as much as a browser does or more. Without
+    html5lib, None: browser_findings makes every fragment a finding then."""
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return None
+    import htmlparse
+
+    def read(after):
+        try:
+            return htmlparse.html5lib_parser().parseFragment(text + after + OPEN_PROBE,
+                                                             scripting=True)
+        except Exception:      # as browser_findings: said, not a traceback
+            return None
+
+    def probe_in(tree):
+        return tree is not None and any(
+            isinstance(e.tag, str) and _name_of(e.tag) == "ti-open-probe" for e in tree.iter())
+    tree = read("")
+    if tree is None:
+        return ""
+    if probe_in(tree):
+        return None
+    for element in tree.iter():
+        if OPEN_PROBE in (element.text or ""):
+            # An element read as text, or a comment (no tag of its own).
+            return _name_of(element.tag) if isinstance(element.tag, str) else ""
+    # Ended in a tag, whatever part of it: x"'> ends any part of a tag.
+    return "" if probe_in(read("x\"'>")) else None
+
+
+def _raw_html(node):
+    """A page's raw HTML fragment's text, or None for any other node."""
+    if isinstance(node, dict) and node.get("t") in ("RawBlock", "RawInline"):
+        content = node.get("c")
+        if isinstance(content, list) and len(content) == 2 and _raw_markup(str(content[0])):
+            return str(content[1])
+    return None
+
+
+def _holds_raw_html(node):
+    """Whether node, part of a page's JSON, is or holds a raw HTML
+    fragment."""
+    pending = [node]
+    while pending:
+        node = pending.pop()
+        if _raw_html(node) is not None:
+            return True
+        if isinstance(node, dict):
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return False
+
+
+def _alone(item):
+    """The raw HTML fragment a paragraph holds alone, spaces aside, which
+    Pandoc's Markdown reader makes of a tag it doesn't take for a block's on
+    a line of its own (<noembed>); None for any other item."""
+    if isinstance(item, dict) and item.get("t") in ("Para", "Plain") \
+            and isinstance(item.get("c"), list):
+        inner = [x for x in item["c"]
+                 if not (isinstance(x, dict) and x.get("t") in ("Space", "SoftBreak"))]
+        if len(inner) == 1 and _raw_html(inner[0]) is not None:
+            return inner[0]
+    return None
+
+
+def _left_open_fragments(doc):
+    """{id(fragment): what it leaves open} for each raw HTML fragment of a
+    page's JSON that leaves open what a browser reads the rest by (above),
+    but one whose end tag is the next raw HTML in its list, a paragraph
+    holding a fragment alone read as that fragment. Each of a list's items
+    is looked through once (the next fragment ends a look), so a
+    stranger's page costs about its length."""
+    opened, decided, pending = {}, set(), [doc]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            pending.extend(node.values())
+            continue
+        if not isinstance(node, list):
+            continue
+        pending.extend(node)
+        fragments = [item if _raw_html(item) is not None else _alone(item) for item in node]
+        for i, fragment in enumerate(fragments):
+            if fragment is None or id(fragment) in decided:
+                continue
+            decided.add(id(fragment))
+            text = _raw_html(fragment)
+            name = left_open(text)
+            if name is None:
+                continue
+            after = next((fragments[j] if fragments[j] is not None else node[j]
+                          for j in range(i + 1, len(node))
+                          if fragments[j] is not None or _holds_raw_html(node[j])), None)
+            after = _raw_html(after) if after is not None else None
+            if name and after is not None and re.fullmatch(
+                    r"\s*</%s\s*>\s*" % re.escape(name), after, re.I):
+                continue
+            opened[id(fragment)] = "<%s>" % name if name else _cut(text)
+    return opened
+
+
+def _page_walk(node, found, strip, opened=None):
     """node (a page's JSON, or part of it) with its active parts found,
-    and, with strip, taken out; the node to put in its place."""
+    and, with strip, taken out; the node to put in its place. opened, the
+    page's fragments that leave open what a browser reads the rest by
+    (_left_open_fragments)."""
+    opened = {} if opened is None else opened
     if isinstance(node, list):
         out = []
         for item in node:
-            done = _page_walk(item, found, strip)
+            done = _page_walk(item, found, strip, opened)
             if isinstance(done, _Spliced):
                 out.extend(done)
             else:
@@ -1395,6 +1582,10 @@ def _page_walk(node, found, strip):
         for what, count, example in rows:
             for _ in range(count):
                 found.add(what, example)
+        if id(node) in opened:
+            found.add(LEFT_OPEN, opened[id(node)])
+            if strip:
+                return _Spliced()
         if rows and strip:
             if not cleaned.strip():
                 return _Spliced()
@@ -1408,10 +1599,10 @@ def _page_walk(node, found, strip):
             found.add("links to a script's address" if kind == "Link"
                       else "pictures at a script's address", _cut(address))
             if strip:
-                return _Spliced(_page_walk(words, found, strip))
-        node = dict(node, c=[attr, _page_walk(words, found, strip), [address, title]])
+                return _Spliced(_page_walk(words, found, strip, opened))
+        node = dict(node, c=[attr, _page_walk(words, found, strip, opened), [address, title]])
         return node
-    node = {k: _page_walk(v, found, strip) for k, v in node.items()}
+    node = {k: _page_walk(v, found, strip, opened) for k, v in node.items()}
     if isinstance(node.get("c"), list):
         for part in node["c"]:
             if _is_attr(part):
@@ -1518,7 +1709,7 @@ def page_rows(doc):
     """[(what, count, example)] for a page's JSON: what's active in its
     own markup (the module's description)."""
     found = _Finding()
-    _page_walk(doc, found, False)
+    _page_walk(doc, found, False, _left_open_fragments(doc))
     return [(what, count, example) for _, what, count, example in found.rows()]
 
 
@@ -1526,7 +1717,7 @@ def strip_page(doc):
     """(the page's JSON without its active parts, [(what, count,
     example)] of what was taken out)."""
     found = _Finding()
-    out = _page_walk(doc, found, True)
+    out = _page_walk(doc, found, True, _left_open_fragments(doc))
     return out, [(what, count, example) for _, what, count, example in found.rows()]
 
 
@@ -2028,11 +2219,13 @@ def _epub_page_findings(path, where):
     return rows
 
 
-def check_pages(folder):
+def check_pages(folder, own_script=None):
     """What can run, as a browser reads it, in the pages under folder, as
     files and inside its EPUBs, no link followed: [(the file's path from
     folder, the member or "", what, count, example)], a book's embedded
-    player left out (above)."""
+    player left out (above). own_script, for pages whose own scripts the
+    run wrote (a reveal.js presentation's): each page read as a browser
+    reads it alone (browser_findings), those scripts passed over."""
     rows = []
     for path, where in _pages_under(folder):
         if path.lower().endswith(".epub"):
@@ -2040,8 +2233,23 @@ def check_pages(folder):
             continue
         with open(path, "rb") as fh:
             data = fh.read(READ_LIMIT + 1)
-        rows += [(where, "") + row for row in _page_findings(path, data)]
+        found = _page_findings(path, data) if own_script is None \
+            else _own_scripts_findings(data, own_script)
+        rows += [(where, "") + row for row in found]
     return rows
+
+
+def _own_scripts_findings(data, own_script):
+    """_page_findings for a page whose own scripts the run wrote, read as a
+    browser reads it, those scripts passed over (browser_findings)."""
+    if len(data) > READ_LIMIT:
+        return [("too big to check", 1, "")]
+    text = _markup_text(data)
+    if text is None:
+        return [("markup in an encoding this check can't read", 1, "")]
+    found = browser_findings(text, fragment=False, written=True, own_script=own_script)
+    return [(what, count, example) for _, what, count, example in found.rows()
+            if what not in NOTICES]
 
 
 def strip_pages(folder):

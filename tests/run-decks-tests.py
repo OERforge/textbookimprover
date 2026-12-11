@@ -6336,6 +6336,52 @@ def case_revealjs_settings(work):
     return built + before
 
 
+def case_revealjs_left_open(work):
+    """A deck's raw <xmp> left open, a later fragment's attribute holding
+    its end tag and a handler after it: --active-content refuse stops,
+    naming it, and writes no presentation; strip takes the <xmp> out, and
+    the presentation, read again as a browser reads it with its own
+    scripts set aside, holds no handler. An <xmp> closed on its line and
+    a <noembed> around a paragraph build under refuse."""
+    problem = revealjs_ready()
+    if problem:
+        return [("a copy of reveal.js to build the presentations with: " + problem,
+                 lambda: False)]
+    import activecontent
+    import revealtarget
+
+    def said(text):
+        print("        " + " ".join(text.split())[-400:])
+        return False
+    opened = ("---\ntitle: Left Open\n---\n\n# A Slide\n\nBefore.\n\n<xmp><p title=\"</xmp>"
+              "<b onclick=console.log('success')>x</b>\"></xmp>\n\nAfter.\n")
+    refused_dir = folder(place(work, "refused"), REVEALJS, decks_given={"open.md": opened})
+    refused = convert(refused_dir, "--quick", "--active-content", "refuse")
+    stripped_dir = folder(place(work, "stripped"), REVEALJS, decks_given={"open.md": opened})
+    stripped = convert(stripped_dir, "--quick", "--active-content", "strip")
+    present = place(stripped_dir, "present")
+    page = read(place(present, "open.html")) if stripped.returncode == 0 else ""
+    closed_dir = folder(place(work, "closed"), REVEALJS, decks_given={
+        "closed.md": "---\ntitle: Closed\n---\n\n# A Slide\n\nCode <xmp>a < b</xmp> here.\n\n"
+                     "<noembed>\n\nWords for a browser that shows no embed.\n\n</noembed>\n"})
+    closed = convert(closed_dir, "--quick", "--active-content", "refuse")
+    return [
+        ("refuse stops for the <xmp> left open, naming it, and writes no presentation",
+         lambda: refused.returncode != 0 and "markup left open" in refused.stderr + refused.stdout
+         and not os.path.exists(place(refused_dir, "present", "open.html"))
+         or said(refused.stdout[-600:] + refused.stderr[-600:])),
+        ("strip takes the <xmp> out, and the presentation holds no handler as a browser "
+         "reads it, its own scripts set aside",
+         lambda: stripped.returncode == 0 and "<xmp>" not in page and "success" in page
+         and activecontent.check_pages(present, own_script=revealtarget.own_script) == []
+         or said(stripped.stdout[-600:] + stripped.stderr[-600:])),
+        ("an <xmp> closed on its line and a <noembed> around a paragraph build under refuse",
+         lambda: closed.returncode == 0
+         and os.path.exists(place(closed_dir, "present", "closed.html"))
+         or said(closed.stdout[-600:] + closed.stderr[-600:])),
+    ]
+
+
 CASES = [("the pieces", case_pieces),
          ("a folder of decks", case_folder),
          ("one alt text on a deck's different pictures", case_shared_alt),
@@ -6373,7 +6419,8 @@ CASES = [("the pieces", case_pieces),
           case_pptx_animations_bounded),
          ("a deck's reveal.js presentation", case_revealjs),
          ("a deck in another language", case_languages),
-         ("the presentations' settings", case_revealjs_settings)]
+         ("the presentations' settings", case_revealjs_settings),
+         ("a deck's raw HTML left open", case_revealjs_left_open)]
 SLOW = ("a deck's PDF", "the PDF's settings", "the template's fallbacks")
 
 

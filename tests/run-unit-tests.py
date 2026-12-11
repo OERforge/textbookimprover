@@ -26905,6 +26905,123 @@ def check_active_browser():
     ]
 
 
+def check_active_left_open():
+    """lib/activecontent.py's reading of what a browser reads by what came
+    before: a <noscript> read as a browser that runs scripts reads it too,
+    in a fragment and in a page; left_open's answer for an element read
+    as text, a tag, a comment, an SVG, markup closed, a <select>, and a
+    <table>; a page's raw
+    fragment that leaves an <xmp> open before a fragment whose attribute
+    ends it a finding, which strip_page takes out alone, and an <xmp>
+    closed on its line, a <textarea> closed by the next fragment, and a
+    <noembed> block around a paragraph, as a fragment and as a paragraph
+    of its own, not; one closed only from another
+    list (a figure's caption) or past other raw HTML a finding; and a
+    reveal.js presentation's own scripts set aside (revealtarget.own_script)
+    when a target's pages are read again, each once, and nothing else."""
+    import tempfile
+    import activecontent
+    import revealtarget
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return [("what a browser reads by what came before",
+                 lambda: print("  skip  no html5lib") or True)]
+    hidden = '<noscript><p title="</noscript><img src=p.png onerror=x(1)>">w</p></noscript>'
+    page = ("<!DOCTYPE html><html><body>" + hidden + "</body></html>").encode()
+    fallback = "<noscript><p>Words for a browser that runs no script.</p></noscript>"
+    answers = [activecontent.left_open(f) for f in (
+        "<xmp>", "<noscript>", "<plaintext>", "<p title='", "<p title=", "<!-- a", "<svg>",
+        "<xmp>a</xmp>", "<b>x</b>", "</xmp>", "<select>", "<table>")]
+
+    def raw(text, kind="RawInline"):
+        return {"t": kind, "c": ["html", text]}
+
+    def para(*inlines):
+        return {"t": "Para", "c": list(inlines)}
+
+    def words(text):
+        return {"t": "Str", "c": text}
+
+    def doc(*blocks):
+        return {"pandoc-api-version": [1, 23], "meta": {}, "blocks": list(blocks)}
+    ended = '<p title="</xmp><b onclick=x(2)>y</b>">'
+    opened = doc(para(raw("<xmp>")), raw(ended, "RawBlock"), para(raw("</xmp>")))
+    closed = doc(para(raw("<xmp>"), words("a"), {"t": "Space"}, words("b"), raw("</xmp>")),
+                 para(raw("<textarea>"), raw("</textarea>")),
+                 raw("<noembed>", "RawBlock"), para(words("Words."), {"t": "Emph", "c": [
+                     words("more")]}), raw("</noembed>", "RawBlock"),
+                 para(raw("<noembed>")), para(words("Words.")), para(raw("</noembed>")))
+    other_list = doc({"t": "Figure", "c": [["", [], []], [None, [para(raw("<xmp>"))]],
+                                           [para(raw("</xmp>"))]]})
+    past_raw = doc(raw("<noembed>", "RawBlock"), para(words("a"), raw("<b>"), raw("</b>")),
+                   raw("</noembed>", "RawBlock"))
+    stripped, taken = activecontent.strip_page(opened)
+    folder = tempfile.mkdtemp(prefix="left-open-")
+    with open(revealtarget.SCRIPT, encoding="utf-8") as fh:
+        own = "\n".join("    " + line for line in fh.read().splitlines())
+    start = "Reveal.initialize({\n  controls: true,\n  hash: true,\n});"
+    sources = "".join(f'<script src="{src}"></script>' for src in revealtarget.OWN_SOURCES)
+
+    def presentation(name, body):
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+            fh.write(f"<!DOCTYPE html><html><body>{body}{sources}<script>{start}</script>"
+                     f"<script>\n{own}\n</script></body></html>")
+    presentation("plain.html", "<p>A slide.</p>")
+    presentation("handler.html", "<p onclick=x(3)>A slide.</p>")
+    presentation("twice.html", '<script src="reveal.js/dist/reveal.js"></script>')
+    presentation("coded.html", "<script>Reveal.initialize({ x: (window.pwned = 1) });</script>")
+    found = activecontent.check_pages(folder, own_script=revealtarget.own_script)
+    unaided = activecontent.check_pages(folder)
+    return [
+        ("a <noscript>'s attribute ending it before a handler is found, in a fragment, "
+         "taken out whole, and in a page; a <noscript> of plain words kept",
+         lambda: activecontent.clean_html(hidden)
+         == ("", [("event handlers", 1, "onerror on <img>")])
+         and activecontent.markup_bytes(page, html=True)
+         == [("", "event handlers", 1, "onerror on <img>")]
+         and activecontent.clean_html(fallback) == (fallback, [])
+         or fail(repr((activecontent.clean_html(hidden),
+                       activecontent.markup_bytes(page, html=True))))),
+        ("left_open names an element read as text, says a tag or a comment, and leaves an "
+         "SVG, markup closed, and a <select> and a <table>, which a browser reads what "
+         "follows as markup in or beside",
+         lambda: answers == ["xmp", "noscript", "plaintext", "", "", "", None, None, None, None,
+                             None, None]
+         or fail(repr(answers))),
+        ("an <xmp> left open before a fragment whose attribute ends it is a finding of its "
+         "own, the fragment alone clean",
+         lambda: activecontent.page_rows(opened) == [(activecontent.LEFT_OPEN, 1, "<xmp>")]
+         and activecontent.clean_html(ended) == (ended, [])
+         or fail(repr(activecontent.page_rows(opened)))),
+        ("strip_page takes the fragment that leaves it open out alone, and says what it did",
+         lambda: taken == [(activecontent.LEFT_OPEN, 1, "<xmp>")]
+         and stripped["blocks"] == [para(), raw(ended, "RawBlock"), para(raw("</xmp>"))]
+         and activecontent.done(activecontent.LEFT_OPEN) != "taken out"
+         or fail(repr((taken, stripped["blocks"])))),
+        ("an <xmp> closed on its line, a <textarea> by the next fragment, and a <noembed> "
+         "around a paragraph aren't findings",
+         lambda: activecontent.page_rows(closed) == []
+         or fail(repr(activecontent.page_rows(closed)))),
+        ("one closed only from another list, a figure's caption, or past other raw HTML is",
+         lambda: activecontent.page_rows(other_list) == [(activecontent.LEFT_OPEN, 1,
+                                                          "<xmp>")]
+         and activecontent.page_rows(past_raw) == [(activecontent.LEFT_OPEN, 1,
+                                                    "<noembed>")]
+         or fail(repr((activecontent.page_rows(other_list),
+                       activecontent.page_rows(past_raw))))),
+        ("a presentation's own scripts are set aside, each once, and nothing else: a "
+         "handler, a second copy of reveal.js, and a start holding code are found",
+         lambda: sorted(found) == [
+             ("coded.html", "", "scripts", 1, "written inline"),
+             ("handler.html", "", "event handlers", 1, "onclick on <p>"),
+             ("twice.html", "", "scripts", 1, "reveal.js/dist/reveal.js")]
+         and {where for where, *_ in unaided} == {"coded.html", "handler.html", "plain.html",
+                                                  "twice.html"}
+         or fail(repr(found))),
+    ]
+
+
 def check_active_markup():
     """lib/activecontent.py's clean_html and strip_page, what
     --active-content strip takes out: a handler, a script and what it
@@ -27871,6 +27988,7 @@ GROUPS = [
     ("lib/activecontent.py, what a file can do besides be read", check_activecontent),
     ("lib/activecontent.py, what --active-content strip takes out", check_active_markup),
     ("lib/activecontent.py, markup read as a browser reads it", check_active_browser),
+    ("lib/activecontent.py, what a browser reads by what came before", check_active_left_open),
     ("lib/activecontent.py, what --active-content strip takes out of an SVG and a PDF",
      check_active_files),
     ("lib/activecontent.py, a built target's formulas, links, and Office files' SVGs",

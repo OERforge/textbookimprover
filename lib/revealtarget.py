@@ -84,6 +84,7 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
+import functools
 import html
 import json
 import os
@@ -363,6 +364,41 @@ def start_settings(text):
     if kind() != "end":
         return wrong("after its settings,")
     return settings, None
+
+
+# The scripts a presentation the run writes carries, which convert.py
+# reads its pages again with set aside (activecontent.check_pages): reveal.js's
+# and its plugins', each from its copy beside it (OWN_SOURCES), the start
+# of reveal.js holding settings alone (start_settings), and
+# TextbookImprover's own (SCRIPT), as build writes them.
+OWN_SOURCES = tuple(f"{REVEALJS_URL}/{name}" for name in REVEALJS_FILES if name.endswith(".js"))
+
+
+def _lines(text):
+    """A script's lines but empty ones, each without the space around it:
+    Pandoc's template indents what it includes (measured: four spaces
+    before each line of SCRIPT, 3.14)."""
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+@functools.lru_cache(maxsize=None)
+def _own_lines():
+    with open(SCRIPT, encoding="utf-8") as fh:
+        return _lines(fh.read())
+
+
+def own_script(attributes, text):
+    """Which of a presentation's own scripts (above) a <script> is, by its
+    attributes, {name: value}, and its text: a name for it, or None for
+    any other."""
+    if attributes:
+        if set(attributes) == {"src"} and attributes["src"] in OWN_SOURCES \
+                and not text.strip():
+            return attributes["src"]
+        return None
+    if "Reveal.initialize" in text:
+        return "start" if start_settings(text)[1] is None else None
+    return "oer-reveal.js" if _lines(text) == _own_lines() else None
 
 
 def start_problem(html):
