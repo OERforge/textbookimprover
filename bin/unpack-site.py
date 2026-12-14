@@ -180,17 +180,17 @@ def main():
             sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
     # A web archive the project's upstream/ is given is a copy without what
     # its browser's sign-ins can be in, and the part is unpacked from that
-    # copy, as a run would unpack it again (sitesource.cut_down).
+    # copy, as a run would unpack it again (sitesource.cut_down). Its
+    # resources are written to the same folder as they're read.
     inputs, cut = list(args.inputs), None
+    try:
+        work = projectpaths.mkdtemp(prefix="unpack-site-")
+    except OSError as exc:
+        sys.exit(f"No folder could be made to write in ({exc.strerror or exc}); TMPDIR "
+                 "names where it's made. Nothing was unpacked.")
+    TEMPORARY.append(work)
     if len(inputs) == 1 and not args.from_run and not args.whole_archive \
             and sitesource.is_warc(inputs[0]) and copied_in(out, inputs[0]):
-        try:
-            work = projectpaths.mkdtemp(prefix="unpack-site-")
-        except OSError as exc:
-            sys.exit(f"No folder could be made to write the copy of "
-                     f"{projectpaths.shown(inputs[0])} in ({exc.strerror or exc}); TMPDIR "
-                     "names where it's made. Nothing was unpacked.")
-        TEMPORARY.append(work)
         try:
             cut = sitesource.cut_down(inputs[0], work)
         except sitesource.TooMuch as exc:
@@ -202,13 +202,16 @@ def main():
                      "into the project). Nothing was unpacked.")
         inputs = [cut.path]
     try:
-        site = sitesource.load(inputs)
+        site = sitesource.load(inputs, work)
     except sitesource.TooMuch as exc:
         # A web archive's records are counted as they're read, held to
         # the limits a zip is held to here.
         sys.exit(f"{exc}, more than an unpacker takes. Nothing was unpacked.")
     except sitesource.Unreadable as exc:
         sys.exit(f"{exc}. Nothing was unpacked.")
+    except sitesource.Unwritten as exc:
+        sys.exit(f"{exc} (TMPDIR names the folder a web archive's resources are written "
+                 "in before they're moved into the project). Nothing was unpacked.")
     if not site.pages:
         sys.exit("No saved pages found.")
     for page in site.pages.values():
@@ -434,8 +437,7 @@ def main():
     for key, relative in names.items():
         path = P(out).source(*relative.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as fh:
-            fh.write(site.resources[key][0])
+        site.write_resource(key, path)
     for url, page in site.pages.items():
         with open(P(out).source(page.name + ".html"), "w",
                   encoding="utf-8") as fh:

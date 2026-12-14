@@ -42,19 +42,20 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import atexit
 import base64
 import binascii
 import email
 import glob
 import gzip
 import hashlib
-import io
 import itertools
 import zlib
 import zipfile
 import os
 import posixpath
 import re
+import shutil
 import uuid
 from email import policy
 from urllib.parse import (quote, unquote, unquote_to_bytes, urldefrag, urljoin,
@@ -330,11 +331,31 @@ class Page:
         self.name = None
 
 
+class Spooled:
+    """A resource's bytes in a file rather than in memory: one the site
+    wrote as a web archive was read (own, in its spool folder), or a
+    browser's saved file where it is."""
+
+    def __init__(self, path, size, own):
+        self.path, self.size, self.own = path, size, own
+
+    def head(self, count):
+        with open(self.path, "rb") as fh:
+            return fh.read(count)
+
+    def read(self):
+        with open(self.path, "rb") as fh:
+            return fh.read()
+
+
 class Site:
     """Pages by canonical URL; resources by key (a URL, or a content hash
-    for a browser's local copy), each (bytes, suggested file name)."""
+    for a browser's local copy), each (bytes or a Spooled, suggested file
+    name). spool is the folder a web archive's resources are written to
+    as they're read; one is made, and taken out when the program ends,
+    where none is given."""
 
-    def __init__(self):
+    def __init__(self, spool=None):
         self.pages = {}
         self.resources = {}
         self.by_url = {}            # resource URL -> key
@@ -345,6 +366,8 @@ class Site:
         self.data_pictures = {}     # page name -> pictures written out
         self.kind = ""
         self.held = {}              # a web archive's name -> its Held
+        self.spool = spool
+        self.text_held = 0          # what of a web archive is held as text
 
     def add_resource(self, data, name, url=None):
         key = "sha1:" + hashlib.sha1(data).hexdigest()
@@ -352,6 +375,90 @@ class Site:
         if url:
             self.by_url[resource_address(url)] = key
         return key
+
+    def _spool_folder(self):
+        if self.spool is None:
+            self.spool = projectpaths.mkdtemp(prefix="sitesource-")
+            atexit.register(shutil.rmtree, self.spool, True)
+        return self.spool
+
+    def add_pieces(self, pieces, name, url=None):
+        """add_resource for bytes given in pieces, written to a file in the
+        spool folder as they come and hashed as they're written, never
+        held whole. What reading pieces raises passes on, the file taken
+        out; a file that can't be written is Unwritten."""
+        folder = self._spool_folder()
+        try:
+            handle, path = projectpaths.mkstemp(prefix="resource-", dir=folder)
+        except OSError as exc:
+            raise Unwritten(f"a resource couldn't be written in {folder}: "
+                            f"{exc.strerror or exc}") from None
+        digest, size = hashlib.sha1(), 0
+        try:
+            with os.fdopen(handle, "wb") as fh:
+                for piece in pieces:
+                    try:
+                        fh.write(piece)
+                    except OSError as exc:
+                        raise Unwritten(f"a resource couldn't be written in {folder}: "
+                                        f"{exc.strerror or exc}") from None
+                    digest.update(piece)
+                    size += len(piece)
+                try:
+                    fh.flush()
+                except OSError as exc:
+                    raise Unwritten(f"a resource couldn't be written in {folder}: "
+                                    f"{exc.strerror or exc}") from None
+        except BaseException:
+            os.remove(path)
+            raise
+        key = "sha1:" + digest.hexdigest()
+        if key in self.resources:
+            os.remove(path)
+        else:
+            self.resources[key] = (Spooled(path, size, own=True), name)
+        if url:
+            self.by_url[resource_address(url)] = key
+        return key
+
+    def add_file(self, path, name, url=None):
+        """add_resource for a file on disk, read in pieces to be hashed and
+        read again where it is when it's written out."""
+        digest, size = hashlib.sha1(), 0
+        with open(path, "rb") as fh:
+            for piece in iter(lambda: fh.read(PIECE), b""):
+                digest.update(piece)
+                size += len(piece)
+        key = "sha1:" + digest.hexdigest()
+        self.resources.setdefault(key, (Spooled(path, size, own=False), name))
+        if url:
+            self.by_url[resource_address(url)] = key
+        return key
+
+    def resource_bytes(self, key):
+        """A resource's bytes, read from its file where it's in one."""
+        data = self.resources[key][0]
+        return data.read() if isinstance(data, Spooled) else data
+
+    def resource_head(self, key, count):
+        """A resource's first count bytes."""
+        data = self.resources[key][0]
+        return data.head(count) if isinstance(data, Spooled) else data[:count]
+
+    def write_resource(self, key, path):
+        """Write a resource to path: its bytes, or its file copied there,
+        or moved where the site wrote it, given the mode a file written
+        plainly has."""
+        data = self.resources[key][0]
+        if isinstance(data, Spooled) and data.own:
+            shutil.move(data.path, path)
+            data.path = path
+            projectpaths.as_written(path)
+        elif isinstance(data, Spooled):
+            shutil.copyfile(data.path, path)
+        else:
+            with open(path, "wb") as fh:
+                fh.write(data)
 
 
 # What a browser's archive can keep of its maker's sign-ins
@@ -483,12 +590,11 @@ def load_saved(directory):
                     continue
                 relative = os.path.relpath(resource, directory).replace(
                     os.sep, "/")
-                with open(resource, "rb") as fh:
-                    data = fh.read()
                 name = os.path.basename(resource)
                 if name.endswith(".download"):     # Chrome's name for a script
                     name = name[:-len(".download")]
-                page.local[relative] = site.add_resource(data, name)
+                # Read where it is when it's written out, never held whole.
+                page.local[relative] = site.add_file(resource, name)
         if page.url in site.pages:
             site.notes.append((os.path.basename(path), "duplicate-page",
                                f"saved twice as {page.url}; the first is used"))
@@ -545,18 +651,6 @@ class Unreadable(ValueError):
     """A file taken for a web archive whose records can't be read: its gzip
     cut short or broken, a WACZ member that isn't what its zip says, or a
     record that isn't one. What it says names the file."""
-
-
-def _readable(records, path):
-    """records, a WARC's (_warc_records), with an error reading them raised
-    as Unreadable, naming the file at path; TooMuch passed on as it is."""
-    try:
-        yield from records
-    except TooMuch:
-        raise
-    except (EOFError, OSError, zlib.error, zipfile.BadZipFile, ValueError) as exc:
-        raise Unreadable(f"{os.path.basename(path)} can't be read as a web archive: "
-                         f"{exc}") from None
 
 
 class _Budget:
@@ -634,101 +728,148 @@ class _Counted:
         self._stream.close()
 
 
-def _warc_records(stream):
-    """(headers, block) for each record of a WARC, gzipped per record or
-    not: a version line, headers, a blank line, Content-Length bytes,
-    read from a _Counted stream."""
-    while True:
-        line = stream.readline()
-        if not line:
-            return
-        if not line.strip():
-            continue
-        if not line.startswith(b"WARC/"):
-            raise ValueError(f"not a WARC record: {line[:40]!r}")
-        headers = {}
-        while True:
-            line = stream.readline()
-            if not line or not line.strip():
-                break
-            name, _, value = line.decode("utf-8", "replace").partition(":")
-            headers[name.strip().lower()] = value.strip()
-        length = headers.get("content-length", "0")
-        if not length.isdigit():
-            raise ValueError(f"not a WARC record: a Content-Length of {length[:40]!r}")
-        yield headers, stream.read(int(length))
+def _zlib_header(data):
+    """Whether data starts as zlib's wrapper of deflate's data does."""
+    return len(data) >= 2 and data[0] & 0x0F == 8 and data[0] >> 4 <= 7 \
+        and ((data[0] << 8) | data[1]) % 31 == 0
 
 
-def _inflate(body, wbits, budget, url):
-    """body's gzip content (every member of it, as gzip.decompress
-    takes) or deflate content decoded, no more than _most of its size
-    (_Budget's limits). Read in pieces from a stream, which a body of
-    many small members takes in time its length, and a piece at a time,
-    since a buffered reader makes room for all it's asked for."""
-    most, pieces, total = _most(len(body)), [], 0
-    if wbits > zlib.MAX_WBITS:
-        reader = gzip.GzipFile(fileobj=io.BytesIO(body))
-        try:
-            while total <= most:
-                piece = reader.read(min(most + 1 - total, 1 << 20))
-                if not piece:
+def _inflated(pieces, encoding, budget, url, encoded):
+    """The content of a gzip body (every member of it, zeros after the last
+    let be, as gzip reads them) or a deflate one (zlib's wrapper or bare,
+    as its first two bytes say), given in pieces, decoded in pieces of no
+    more than PIECE: no more than _most of encoded, the body's length, in
+    all (TooMuch past it), each piece counted in budget. zlib.error where
+    it can't be read, or ends before its compressed data does."""
+    most, total = _most(encoded), 0
+
+    def made(data):
+        nonlocal total
+        total += len(data)
+        if total > most:
+            raise TooMuch(f"{budget.label} holds a response for {url} whose content "
+                          f"expands more than {bags.MOST_RATIO} times")
+        budget.add(len(data))
+        return data
+    if encoding in ("gzip", "x-gzip"):
+        inflater, fed = zlib.decompressobj(16 + zlib.MAX_WBITS), False
+        for piece in pieces:
+            data = piece
+            while data:
+                if inflater.eof:
+                    if not data.strip(b"\x00"):
+                        break
+                    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                fed = True
+                out = inflater.decompress(data, PIECE)
+                if out:
+                    yield made(out)
+                data = inflater.unused_data if inflater.eof else inflater.unconsumed_tail
+        if fed and not inflater.eof:
+            raise zlib.error("Compressed file ended before the end-of-stream marker was "
+                             "reached")
+        return
+    inflater, start = None, b""
+    for piece in pieces:
+        data = piece
+        if inflater is None:
+            start += data
+            if len(start) < 2:
+                continue
+            inflater = zlib.decompressobj(zlib.MAX_WBITS if _zlib_header(start)
+                                          else -zlib.MAX_WBITS)
+            data = start
+        while data and not inflater.eof:
+            out = inflater.decompress(data, PIECE)
+            if out:
+                yield made(out)
+            data = inflater.unconsumed_tail
+    if inflater is None and start:
+        inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+        out = inflater.decompress(start, PIECE)
+        if out:
+            yield made(out)
+    if inflater is not None and not inflater.eof:
+        raise zlib.error("its content ends before its compressed data does")
+
+
+def _dechunked(pieces):
+    """A chunked body's content, from its pieces, as a whole one is read:
+    each chunk's size line to its CRLF, the chunks to one of size 0, and a
+    body that ends partway giving what it holds. Read by position within a
+    piece, never by slicing what's left each time, which took a body of
+    many small chunks in time its length squared."""
+    buffer, at, left, state = b"", 0, 0, "size"
+    for piece in pieces:
+        buffer, at = buffer[at:] + piece, 0
+        while at < len(buffer):
+            if state == "size":
+                end = buffer.find(b"\r\n", at)
+                if end < 0:
+                    if len(buffer) - at > LONGEST_LINE:
+                        raise ValueError(f"a chunk's size line longer than {LONGEST_LINE} "
+                                         "bytes")
                     break
-                pieces.append(piece)
-                total += len(piece)
-        except (EOFError, OSError) as exc:
-            raise zlib.error(str(exc))
-    else:
-        inflater = zlib.decompressobj(wbits)
-        pieces.append(inflater.decompress(body, most + 1))
-        total = len(pieces[0])
-        if total <= most and not inflater.eof:
-            raise zlib.error("its content ends before its compressed data does")
-    if total > most:
-        raise TooMuch(f"{budget.label} holds a response for {url} whose content "
-                      f"expands more than {bags.MOST_RATIO} times")
-    data = b"".join(pieces)
-    budget.add(len(data))
-    return data
+                size = int(buffer[at:end].split(b";")[0].strip() or b"0", 16)
+                at = end + 2
+                if size == 0:
+                    return
+                left, state = size, "data"
+            elif state == "data":
+                take = min(left, len(buffer) - at)
+                yield buffer[at:at + take]
+                at, left = at + take, left - take
+                if not left:
+                    state = "end"
+            else:
+                if len(buffer) - at < 2:
+                    break
+                at, state = at + 2, "size"
+    if state == "size" and buffer[at:].strip():
+        int(buffer[at:].split(b";")[0].strip(), 16)
 
 
-def _http_response(block, budget=None, url=""):
-    """(status, headers, body) from an HTTP response as a WARC holds it:
-    chunked transfer undone, gzip or deflate content decoded within the
-    archive's limits (budget, a _Budget)."""
-    budget = budget or _Budget("the archive")
-    head, _, body = block.partition(b"\r\n\r\n")
-    lines = head.decode("iso-8859-1").split("\r\n")
+def _decoded(headers, pieces, budget, url, encoded):
+    """A response's content from its body's pieces: chunked transfer
+    undone, gzip or deflate content decoded within the archive's limits;
+    ValueError for an encoding the standard library can't decode, and
+    zlib.error, as _inflated raises it, as the pieces are read."""
+    if "chunked" in headers.get("transfer-encoding", "").lower():
+        pieces = _dechunked(pieces)
+    encoding = headers.get("content-encoding", "").lower()
+    if encoding in ("gzip", "x-gzip", "deflate"):
+        return _inflated(pieces, encoding, budget, url, encoded)
+    if encoding and encoding != "identity":
+        raise ValueError(f"content encoded as {encoding}, which the standard library can't "
+                         "decode")
+    return pieces
+
+
+def _parsed_head(head):
+    """(status, headers) of an HTTP head, to its blank line: the status a
+    number, 0 where it isn't one; each header by its lowercased name, the
+    last of a name kept."""
+    lines = head.split(b"\r\n\r\n", 1)[0].decode("iso-8859-1").split("\r\n")
     parts = lines[0].split(" ", 2)
     status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
     headers = {}
     for line in lines[1:]:
         name, _, value = line.partition(":")
         headers[name.strip().lower()] = value.strip()
-    if "chunked" in headers.get("transfer-encoding", "").lower():
-        # Read by position, not by slicing what's left each time, which
-        # took a body of many small chunks in time its length squared.
-        pieces, at = [], 0
-        while at < len(body):
-            end = body.find(b"\r\n", at)
-            end = len(body) if end < 0 else end
-            size = int(body[at:end].split(b";")[0].strip() or b"0", 16)
-            if size == 0:
-                break
-            pieces.append(body[end + 2:end + 2 + size])
-            at = end + 2 + size + 2
-        body = b"".join(pieces)
+    return status, headers
+
+
+def _http_response(block, budget=None, url=""):
+    """(status, headers, body) from an HTTP response as a WARC holds it,
+    whole: chunked transfer undone, gzip or deflate content decoded within
+    the archive's limits (budget, a _Budget), as load_warc reads one in
+    pieces."""
+    budget = budget or _Budget("the archive")
+    head, _, body = block.partition(b"\r\n\r\n")
+    status, headers = _parsed_head(head)
     encoding = headers.get("content-encoding", "").lower()
     try:
-        if encoding in ("gzip", "x-gzip"):
-            body = _inflate(body, 16 + zlib.MAX_WBITS, budget, url)
-        elif encoding == "deflate":
-            try:
-                body = _inflate(body, zlib.MAX_WBITS, budget, url)
-            except zlib.error:
-                body = _inflate(body, -zlib.MAX_WBITS, budget, url)
-        elif encoding and encoding != "identity":
-            raise ValueError(f"content encoded as {encoding}, which the "
-                             "standard library can't decode")
+        body = b"".join(_decoded(headers, [body], budget, url, len(body)))
     except zlib.error as exc:
         raise ValueError(f"its {encoding} content can't be read: {exc}")
     return status, headers, body
@@ -759,92 +900,63 @@ def _warc_streams(path, budget):
         yield path, _Counted(open(path, "rb"), budget, label)
 
 
-def load_warc(paths):
+def _text_kind(kind):
+    """Whether a response of this media type is read as a page or as data
+    (HTML, XHTML, JSON, a form's encoding), and so held in memory."""
+    return kind in ("text/html", "application/xhtml+xml",
+                    "application/x-www-form-urlencoded") or "json" in kind
+
+
+def _held_text(site, label, url, pieces):
+    """A response's content read as text, held in memory: None, with a
+    note, past TEXT_MOST; TooMuch where what the archive's text comes to
+    passes TEXT_TOTAL_MOST."""
+    held, size = [], 0
+    for piece in pieces:
+        size += len(piece)
+        if size > TEXT_MOST:
+            most = f"{TEXT_MOST >> 20} MB" if TEXT_MOST >= 1 << 20 else f"{TEXT_MOST} bytes"
+            site.notes.append((url, "response-too-large",
+                               f"more than {most}, more than a page or its data is read "
+                               "for; left out"))
+            return None
+        held.append(piece)
+    site.text_held += size
+    if site.text_held > TEXT_TOTAL_MOST:
+        most = (f"{TEXT_TOTAL_MOST >> 30} GB" if TEXT_TOTAL_MOST >= 1 << 30
+                else f"{TEXT_TOTAL_MOST} bytes")
+        raise TooMuch(f"{label} holds more than {most} of pages and data")
+    return b"".join(held)
+
+
+def load_warc(paths, spool=None):
     """Response records from one or more WARC or WACZ files. An HTML
     response on the host of the first page is a page; anything else a
-    resource. A redirect is followed when a reference is looked up."""
-    site = Site()
+    resource. A redirect is followed when a reference is looked up. Each
+    record is read in pieces: a page or data held in memory to its limits
+    (TEXT_MOST, TEXT_TOTAL_MOST), any other resource written to a file in
+    spool (Site's), never whole."""
+    site = Site(spool)
     site.kind = "WARC"
     htmls, aliases, seeds, parts, edtech = [], [], [], [], []
     for path in sorted(paths):
         seeds += _recorded_pages(path)
-        budget = _Budget(os.path.basename(path))
-        held = site.held.setdefault(os.path.basename(path), Held())
-        for name, stream in _warc_streams(path, budget):
-            with stream:
-                for headers, block in _readable(_warc_records(stream), path):
-                    kind_of_record = headers.get("warc-type")
-                    url = headers.get("warc-target-uri", "").strip("<>")
-                    if kind_of_record in ("request", "response", "revisit"):
-                        _count_held(held, kind_of_record, url, block)
-                    if kind_of_record not in ("response", "revisit"):
-                        continue
-                    budget.record()
-                    if not url.startswith(("http://", "https://")):
-                        continue
-                    if kind_of_record == "revisit":
-                        # A browser's archive stores a redirect, and a
-                        # payload it has already recorded, as a revisit:
-                        # the HTTP headers, and a pointer to the earlier
-                        # record in place of the body.
-                        try:
-                            status, http, _ = _http_response(block, budget, url)
-                        except TooMuch:
-                            raise
-                        except ValueError:
-                            continue
-                        if 300 <= status < 400 and http.get("location"):
-                            site.redirects[urldefrag(url)[0]] = urljoin(
-                                url, http["location"])
-                        elif 200 <= status < 300:
-                            earlier = headers.get("warc-refers-to-target-uri",
-                                                  "").strip("<>")
-                            if earlier and earlier != url:
-                                aliases.append((url, earlier))
-                        continue
-                    try:
-                        status, http, body = _http_response(block, budget, url)
-                    except TooMuch:
-                        raise
-                    except ValueError as exc:
-                        site.notes.append((url, "unreadable-response",
-                                           str(exc)))
-                        continue
-                    if 300 <= status < 400 and http.get("location"):
-                        site.redirects[urldefrag(url)[0]] = urljoin(
-                            url, http["location"])
-                        continue
-                    if status != 200:
-                        continue
-                    kind = http.get("content-type", "").split(";")[0].strip()
-                    _count_body(held, url, kind.lower(), body)
-                    record = _edtech_record(url, body) if "json" in kind else None
-                    if record:
-                        edtech.append(record)
-                        continue
-                    fragment = _html_in_json(body) if "json" in kind else None
-                    if fragment is not None:
-                        parts.append((url, fragment, body))
-                    elif kind in ("text/html", "application/xhtml+xml"):
-                        charset = re.search(r"charset=([\w-]+)",
-                                            http.get("content-type", ""))
-                        text = body.decode(charset.group(1) if charset
-                                           else "utf-8", errors="replace")
-                        inner = apps_script_page(url, text)
-                        if inner:
-                            site.unwrapped[canonical(url)] = "apps-script"
-                            text = inner
-                        elif inner == "":
-                            site.notes.append((url, "apps-script-unread", (
-                                "a Google Apps Script page whose own HTML "
-                                "couldn't be read from its goog.script.init; "
-                                "only the wrapper is here")))
-                        htmls.append((url, text))
-                    else:
-                        # Named as the site names it, not as it was encoded
-                        # for the request: "Exec summary 1.png".
-                        leaf = unquote(posixpath.basename(urlsplit(url).path))
-                        site.add_resource(body, leaf or "file", url)
+        label = os.path.basename(path)
+        budget = _Budget(label)
+        held = site.held.setdefault(label, Held())
+        try:
+            for _, stream in _warc_streams(path, budget):
+                with stream:
+                    for _, _, headers, block in _record_heads(stream):
+                        _read_record(site, label, budget, held, headers, block, htmls,
+                                     aliases, parts, edtech)
+        except (TooMuch, Unwritten):
+            raise
+        except _Broken as exc:
+            raise Unreadable(f"{label} can't be read as a web archive: {exc.args[0]}") \
+                from None
+        except (EOFError, OSError, zlib.error, zipfile.BadZipFile, ValueError) as exc:
+            raise Unreadable(f"{label} can't be read as a web archive: {exc}") from None
     for url, earlier in aliases:
         key = site.by_url.get(resource_address(earlier))
         if key:
@@ -879,6 +991,90 @@ def load_warc(paths):
     return site
 
 
+def _read_record(site, label, budget, held, headers, block, htmls, aliases, parts,
+                 edtech):
+    """Read one record of a web archive into site, as load_warc says."""
+    kind_of_record = headers.get("warc-type")
+    url = headers.get("warc-target-uri", "").strip("<>")
+    if kind_of_record not in ("request", "response", "revisit"):
+        return
+    head, rest = _http_head(block)
+    _count_held(held, kind_of_record, url, head if head is not None else rest)
+    if kind_of_record == "request":
+        return
+    budget.record()
+    if not url.startswith(("http://", "https://")):
+        return
+    if head is None:
+        if kind_of_record == "response":
+            site.notes.append((url, "unreadable-response", "its HTTP head is longer than "
+                               f"{HEAD_MOST >> 20} MB"))
+        return
+    status, http = _parsed_head(head)
+    if kind_of_record == "revisit":
+        # A browser's archive stores a redirect, and a payload it has
+        # already recorded, as a revisit: the HTTP headers, and a pointer
+        # to the earlier record in place of the body.
+        if 300 <= status < 400 and http.get("location"):
+            site.redirects[urldefrag(url)[0]] = urljoin(url, http["location"])
+        elif 200 <= status < 300:
+            earlier = headers.get("warc-refers-to-target-uri", "").strip("<>")
+            if earlier and earlier != url:
+                aliases.append((url, earlier))
+        return
+    if 300 <= status < 400 and http.get("location"):
+        site.redirects[urldefrag(url)[0]] = urljoin(url, http["location"])
+        return
+    if status != 200:
+        return
+    kind = http.get("content-type", "").split(";")[0].strip()
+    encoding = http.get("content-encoding", "").lower()
+    try:
+        pieces = _decoded(http, itertools.chain((rest,) if rest else (), block.pieces()),
+                          budget, url, block.length - len(head))
+        if not _text_kind(kind.lower()):
+            # Named as the site names it, not as it was encoded for the
+            # request: "Exec summary 1.png".
+            leaf = unquote(posixpath.basename(urlsplit(url).path))
+            site.add_pieces(pieces, leaf or "file", url)
+            return
+        body = _held_text(site, label, url, pieces)
+    except (TooMuch, Unwritten):
+        raise
+    except zlib.error as exc:
+        site.notes.append((url, "unreadable-response",
+                           f"its {encoding} content can't be read: {exc}"))
+        return
+    except ValueError as exc:
+        site.notes.append((url, "unreadable-response", str(exc)))
+        return
+    if body is None:
+        return
+    _count_body(held, url, kind.lower(), body)
+    record = _edtech_record(url, body) if "json" in kind else None
+    if record:
+        edtech.append(record)
+        return
+    fragment = _html_in_json(body) if "json" in kind else None
+    if fragment is not None:
+        parts.append((url, fragment, body))
+    elif kind in ("text/html", "application/xhtml+xml"):
+        charset = re.search(r"charset=([\w-]+)", http.get("content-type", ""))
+        text = body.decode(charset.group(1) if charset else "utf-8", errors="replace")
+        inner = apps_script_page(url, text)
+        if inner:
+            site.unwrapped[canonical(url)] = "apps-script"
+            text = inner
+        elif inner == "":
+            site.notes.append((url, "apps-script-unread", (
+                "a Google Apps Script page whose own HTML couldn't be read from its "
+                "goog.script.init; only the wrapper is here")))
+        htmls.append((url, text))
+    else:
+        leaf = unquote(posixpath.basename(urlsplit(url).path))
+        site.add_resource(body, leaf or "file", url)
+
+
 # ---------------------------------------------------------------------------
 # A web archive's copy without its recorder's sign-ins
 
@@ -909,6 +1105,12 @@ DROPPED_HTTP_HEADERS = frozenset((b"set-cookie", b"set-cookie2", b"x-wabac-prese
 # it names; the most header lines one record may have.
 HEAD_MOST = 1 << 20
 TOKEN_READ_MOST = 64 << 20
+# What of a web archive's responses load_warc holds in memory: one read as
+# a page or as data (_text_kind) to TEXT_MOST, and all of those together
+# to TEXT_TOTAL_MOST; any other resource is written to a file as it's
+# read, never held whole.
+TEXT_MOST = 64 << 20
+TEXT_TOTAL_MOST = 2 << 30
 WARCINFO_MOST = 64 << 20
 MOST_HEADER_LINES = 4096
 PIECE = 1 << 20
@@ -925,6 +1127,12 @@ class Unwritten(OSError):
     it and why."""
 
 
+class _Broken(Exception):
+    """What a web archive's own stream raised as a record's block was read
+    in pieces (its gzip, a WACZ's member), told apart from what a
+    response's content raises as it's decoded."""
+
+
 class _Block:
     """A record's block, read in pieces from its stream: no more than its
     Content-Length, short when the stream ends first."""
@@ -936,7 +1144,12 @@ class _Block:
 
     def read(self, most=PIECE):
         count = min(most, self.left)
-        data = self._stream.read(count) if count else b""
+        try:
+            data = self._stream.read(count) if count else b""
+        except TooMuch:
+            raise
+        except (EOFError, OSError, zlib.error, zipfile.BadZipFile, ValueError) as exc:
+            raise _Broken(str(exc)) from None
         self.left -= len(data)
         if len(data) < count:
             self.short, self.left = True, 0
@@ -956,9 +1169,10 @@ class _Block:
 
 def _record_heads(stream):
     """(version line, header lines, headers, block) for each record of a
-    WARC read from a _Counted stream, as _warc_records reads it, but with
-    the block a _Block to read in pieces; what's left of it is skipped
-    before the next record is read."""
+    WARC read from a _Counted stream, gzipped per record or not: a version
+    line, headers, a blank line, and Content-Length bytes, the block a
+    _Block to read in pieces; what's left of it is skipped before the next
+    record is read."""
     while True:
         line = stream.readline()
         if not line:
@@ -1003,7 +1217,7 @@ def _warcinfo_pages(path):
                         if name.strip().lower() == RECORDED_PAGE and value.strip():
                             pages.append(value.strip())
                     return pages
-    except (EOFError, OSError, zlib.error, ValueError):
+    except (EOFError, OSError, zlib.error, ValueError, _Broken):
         return []
     return []
 
@@ -1262,6 +1476,8 @@ def cut_down(path, folder):
                 pass
     except (TooMuch, Unwritten):
         raise
+    except _Broken as exc:
+        raise Unreadable(f"{label} can't be read as a web archive: {exc.args[0]}") from None
     except (EOFError, OSError, zlib.error, zipfile.BadZipFile, ValueError) as exc:
         raise Unreadable(f"{label} can't be read as a web archive: {exc}") from None
     return cut
@@ -1755,11 +1971,12 @@ def is_warc(path):
         return False
 
 
-def load(inputs):
+def load(inputs, spool=None):
     """A directory of saves, a directory of .mhtml, .mhtml files, or WARC
-    and WACZ files, whatever they are called."""
+    and WACZ files, whatever they are called; a web archive's resources
+    written to spool as they're read (load_warc)."""
     if all(is_warc(p) for p in inputs):
-        return load_warc(inputs)
+        return load_warc(inputs, spool)
     if len(inputs) == 1 and os.path.isdir(inputs[0]):
         mhtml = glob.glob(os.path.join(inputs[0], "*.mhtml")) + \
             glob.glob(os.path.join(inputs[0], "*.mht"))
@@ -1833,6 +2050,7 @@ def page_names(site, leaf=False):
 def resource_names(site, used):
     """A file under assets/ for each resource a page uses: its own name,
     unless two different files share it."""
+    import filekinds
     from names import safe_stem
     from epubsource import sniff
     extensions = {"image/png": ".png", "image/jpeg": ".jpg",
@@ -1840,7 +2058,7 @@ def resource_names(site, used):
                   "image/svg+xml": ".svg"}
     names, taken = {}, {}
     for key in sorted(used):
-        data, name = site.resources[key]
+        name = site.resources[key][1]
         stem, ext = os.path.splitext(name)
         # Bytes that came by a redirect to a name with no extension (an
         # image of LibreTexts' at .../files/187981/Figure12.72.png, served
@@ -1854,7 +2072,7 @@ def resource_names(site, used):
         # takes the name its bytes have; a reading system trusts the
         # extension, and epubcheck says so. One with no extension at all
         # takes its bytes' extension too.
-        right = extensions.get(sniff(data) or "")
+        right = extensions.get(sniff(site.resource_head(key, filekinds.HEAD)) or "")
         if right and ext.lower() in extensions.values() and \
                 ext.lower() not in (right, ".jpeg" if right == ".jpg" else ""):
             site.notes.append((name, "extension-corrected",

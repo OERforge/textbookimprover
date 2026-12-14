@@ -372,7 +372,7 @@ class Book:
         """The bytes of the first resource whose address passes test."""
         for address, key in self.site.by_url.items():
             if test(address):
-                return self.site.resources[key][0]
+                return self.site.resource_bytes(key)
         return None
 
     def data(self):

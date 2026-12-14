@@ -1300,6 +1300,140 @@ def fail(said):
     return False
 
 
+def case_read_in_pieces(work):
+    """A web archive's records read in pieces: a response's chunks and its
+    gzip or deflate content decoded however its bytes arrive, a page held
+    to what a page is read for, and a resource of 96 MB unpacked by a
+    process whose memory is held to 64 MB more than it used."""
+    import gzip as gz
+    import hashlib
+    import random
+    import zlib
+    import sitesource
+    os.makedirs(work)
+    text = b"<p>" + b"words and more words " * 3000 + b"</p>"
+    raw = zlib.compressobj(6, zlib.DEFLATED, -zlib.MAX_WBITS)
+    bodies = {
+        "chunked": (b"".join(b"%x;x=1\r\n" % len(text[i:i + 700]) + text[i:i + 700]
+                             + b"\r\n" for i in range(0, len(text), 700)) + b"0\r\n\r\n",
+                    {"transfer-encoding": "chunked"}),
+        "gzip": (gz.compress(text[:30000]) + gz.compress(text[30000:]) + b"\0" * 8,
+                 {"content-encoding": "gzip"}),
+        "deflate": (zlib.compress(text), {"content-encoding": "deflate"}),
+        "raw deflate": (raw.compress(text) + raw.flush(), {"content-encoding": "deflate"}),
+        "both": (b"".join(b"%x\r\n" % len(c) + c + b"\r\n" for c in (
+            lambda z: [z[i:i + 99] for i in range(0, len(z), 99)])(gz.compress(text)))
+            + b"0\r\n\r\n", {"transfer-encoding": "chunked", "content-encoding": "gzip"}),
+    }
+
+    def decoded(body, headers, size):
+        pieces = [body[i:i + size] for i in range(0, len(body), size)]
+        budget = sitesource._Budget("test")
+        return b"".join(sitesource._decoded(headers, iter(pieces), budget, "u", len(body)))
+    splits = {name: {size: decoded(body, headers, size) for size in (1, 3, 4096, len(body))}
+              for name, (body, headers) in bodies.items()}
+    cut = gz.compress(text)[:-20]
+    cut_said = ""
+    try:
+        decoded(cut, {"content-encoding": "gzip"}, 1000)
+    except zlib.error as exc:
+        cut_said = str(exc)
+    # A page past what a page is read for, and pages past what all of
+    # them may come to, the limits lowered for the test.
+    page = SITE + "book/one.html"
+    html = "200 OK\r\nContent-Type: text/html"
+    small = os.path.join(work, "small.warc.gz")
+    with open(small, "wb") as fh:
+        fh.write(warc_record(page, html, b"<html><body><h1>One</h1>" + text + b"</body></html>")
+                 + warc_record(SITE + "book/two.html", html, b"<html><body><h1>Two</h1>"
+                               b"</body></html>")
+                 + warc_record(SITE + "book/cut.html", html + "\r\nContent-Encoding: gzip",
+                               gz.compress(b"<html><body><h1>Cut</h1><p>cut short</p>"
+                                           b"</body></html>")[:-12]))
+    limits = sitesource.TEXT_MOST, sitesource.TEXT_TOTAL_MOST
+    try:
+        sitesource.TEXT_MOST = 1024
+        held = sitesource.load([small])
+        sitesource.TEXT_MOST, sitesource.TEXT_TOTAL_MOST = limits[0], 4096
+        try:
+            sitesource.load([small])
+            total = "read"
+        except sitesource.TooMuch as exc:
+            total = str(exc)
+    finally:
+        sitesource.TEXT_MOST, sitesource.TEXT_TOTAL_MOST = limits
+    # A resource of 96 MB, gzipped and chunked, that a page links to.
+    noise = random.Random(9)
+    unit = noise.randbytes(16384) * 4
+    body = b"".join(unit + noise.randbytes(256) for _ in range(1536))
+    expected = hashlib.sha256(body).hexdigest()
+    packed = gz.compress(body, 6)
+    del body
+    chunks = b"".join(b"%x\r\n" % len(packed[i:i + 65536]) + packed[i:i + 65536] + b"\r\n"
+                      for i in range(0, len(packed), 65536)) + b"0\r\n\r\n"
+    big = os.path.join(work, "big.warc.gz")
+    with open(big, "wb") as fh:
+        fh.write(warc_record(page, html, b'<html><body><main><h1>One</h1><p><a href='
+                             b'"/book/big.bin">data</a></p></main></body></html>'))
+        block = (b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                 b"Content-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n" + chunks)
+        fh.write(gz.compress(b"WARC/1.1\r\nWARC-Type: response\r\nWARC-Target-URI: "
+                             + SITE.encode() + b"book/big.bin\r\nContent-Length: %d\r\n\r\n"
+                             % len(block) + block + b"\r\n\r\n"))
+    del chunks, packed, block
+    out = os.path.join(work, "book")
+    child = subprocess.run([sys.executable, "-c", f"""
+import os, re, resource, runpy, sys
+sys.path.insert(0, {os.path.join(ROOT, "lib")!r})
+import htmlparse, mathjaxtex, pagestyles, sitesource, unpacking, projectpaths, limits
+htmlparse.require()
+with open("/proc/self/status") as fh:
+    used = int(re.search(r"VmData:\\s+(\\d+) kB", fh.read()).group(1)) * 1024
+resource.setrlimit(resource.RLIMIT_DATA, (used + (64 << 20), used + (64 << 20)))
+sys.argv = ["unpack-site.py", {big!r}, "-o", {out!r}, "--part", "book"]
+runpy.run_path({os.path.join(BIN, "unpack-site.py")!r}, run_name="__main__")
+"""], capture_output=True, text=True)
+    written = [n for n in os.listdir(place(out, "assets"))] \
+        if os.path.isdir(place(out, "assets")) else []
+
+    def digest(path):
+        found = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for piece in iter(lambda: fh.read(1 << 20), b""):
+                found.update(piece)
+        return found.hexdigest()
+    checks = [
+        ("a chunked body, gzip in two members with zeros after them, deflate wrapped and "
+         "bare, and gzip chunked, decoded alike however their bytes arrive",
+         lambda: all(set(by.values()) == {text} for by in splits.values())
+         or fail(repr({n: [len(v) for v in by.values()] for n, by in splits.items()}))),
+        ("gzip content cut short can't be read, as a whole one couldn't",
+         lambda: cut_said == "Compressed file ended before the end-of-stream marker was "
+         "reached"),
+        ("a page past what a page is read for is left out, said in the report's notes, and "
+         "the pages after it read; content that can't be read is said too",
+         lambda: sorted(p.split("/")[-1] for p in held.pages) == ["two.html"]
+         and (page, "response-too-large", "more than 1024 bytes, more than a page or its "
+              "data is read for; left out") in held.notes
+         and any(n[0] == SITE + "book/cut.html" and n[1] == "unreadable-response"
+                 and n[2] == "its gzip content can't be read: Compressed file ended before "
+                 "the end-of-stream marker was reached" for n in held.notes)),
+        ("pages past what all of them may come to stop the reading, named",
+         lambda: total == "small.warc.gz holds more than 4096 bytes of pages and data"),
+    ]
+    if os.path.exists("/proc/self/status"):
+        checks += [
+            ("a resource of 96 MB, gzipped and chunked, is unpacked by a process held to 64 "
+             "MB more than it used",
+             lambda: child.returncode == 0 and written == ["big.bin"]
+             or fail(child.stderr[-800:])),
+            ("written whole, byte for byte, and given the mode a file written plainly has",
+             lambda: digest(place(out, "assets", "big.bin")) == expected
+             and os.stat(place(out, "assets", "big.bin")).st_mode & 0o777
+             == 0o666 & ~os.umask(os.umask(0o022)))]
+    return checks
+
+
 def case_data_pictures(work):
     """Pictures a page gives in itself, as data: addresses: each written
     to assets/ as a file, as Brightspace shows none left in a page."""
@@ -1927,6 +2061,7 @@ CASES = [
     ("that copy of an archive cut short, and where it can't be written",
      case_cut_down_edges),
     ("that copy written in pieces", case_cut_down_in_pieces),
+    ("a web archive's records read in pieces", case_read_in_pieces),
     ("the parsers", case_parsers),
     ("EdTech Books", case_edtech_books),
     ("a Google Apps Script web app", case_apps_script),
