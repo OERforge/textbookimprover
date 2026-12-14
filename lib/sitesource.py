@@ -49,17 +49,20 @@ import glob
 import gzip
 import hashlib
 import io
+import itertools
 import zlib
 import zipfile
 import os
 import posixpath
 import re
+import uuid
 from email import policy
 from urllib.parse import (quote, unquote, unquote_to_bytes, urldefrag, urljoin,
                           urlsplit)
 
 import bags
 import htmlparse as hp
+import projectpaths
 import unpacking
 
 REFERENCE_ATTRIBUTES = ("href", "src", "poster", "data",
@@ -877,6 +880,467 @@ def load_warc(paths):
 
 
 # ---------------------------------------------------------------------------
+# A web archive's copy without its recorder's sign-ins
+
+# What the project's upstream/ is given of a web archive (cut_down): its
+# response and revisit records alone, the records an unpacker reads, each
+# as it was but for what the recording browser's sign-ins can be in. A
+# request record holds the cookies the browser sent, its authorization
+# header, and the body of any form it posted, a sign-in's password among
+# them; a response's Set-Cookie, and the x-wabac-preset-cookie that
+# ArchiveWeb.page adds, hold cookies; and a response or an address can
+# carry a token (TOKEN_NAME, TOKEN_BODY). Of a kept record's WARC headers,
+# those the standard names are kept, but WARC-Concurrent-To and
+# WARC-Filename, which name records and files the copy hasn't. A
+# warcinfo, metadata, or resource record, which can name the machine
+# and the person that recorded the archive, isn't copied; the copy's own
+# warcinfo record says what it was made from, and names the pages a WACZ
+# says were recorded (RECORDED_PAGE). Each record is its own gzip member,
+# read and written in pieces, never whole.
+KEPT_WARC_HEADERS = frozenset((
+    "warc-type", "warc-record-id", "warc-date", "warc-target-uri", "content-type",
+    "content-length", "warc-block-digest", "warc-payload-digest", "warc-ip-address",
+    "warc-refers-to", "warc-refers-to-target-uri", "warc-refers-to-date", "warc-profile",
+    "warc-truncated", "warc-identified-payload-type", "warc-segment-number",
+    "warc-segment-origin-id", "warc-segment-total-length", "warc-warcinfo-id"))
+DROPPED_HTTP_HEADERS = frozenset((b"set-cookie", b"set-cookie2", b"x-wabac-preset-cookie"))
+# The most of a record's block read for its HTTP head, of a JSON or form
+# response read for a token, and of a warcinfo record read for the pages
+# it names; the most header lines one record may have.
+HEAD_MOST = 1 << 20
+TOKEN_READ_MOST = 64 << 20
+WARCINFO_MOST = 64 << 20
+MOST_HEADER_LINES = 4096
+PIECE = 1 << 20
+# What of a changed record is held in memory before it's spooled to the
+# copy's folder, and the gzip level each record's member is written at.
+SPOOLED = 8 << 20
+COPY_LEVEL = 6
+RECORDED_PAGE = "recorded-page"
+_WARC_DATE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z\Z")
+
+
+class Unwritten(OSError):
+    """The copy cut_down writes couldn't be written: what it says names
+    it and why."""
+
+
+class _Block:
+    """A record's block, read in pieces from its stream: no more than its
+    Content-Length, short when the stream ends first."""
+
+    def __init__(self, stream, length):
+        self._stream = stream
+        self.length = self.left = length
+        self.short = False
+
+    def read(self, most=PIECE):
+        count = min(most, self.left)
+        data = self._stream.read(count) if count else b""
+        self.left -= len(data)
+        if len(data) < count:
+            self.short, self.left = True, 0
+        return data
+
+    def pieces(self):
+        while self.left:
+            piece = self.read()
+            if not piece:
+                return
+            yield piece
+
+    def skip(self):
+        for _ in self.pieces():
+            pass
+
+
+def _record_heads(stream):
+    """(version line, header lines, headers, block) for each record of a
+    WARC read from a _Counted stream, as _warc_records reads it, but with
+    the block a _Block to read in pieces; what's left of it is skipped
+    before the next record is read."""
+    while True:
+        line = stream.readline()
+        if not line:
+            return
+        if not line.strip():
+            continue
+        if not line.startswith(b"WARC/"):
+            raise ValueError(f"not a WARC record: {line[:40]!r}")
+        lines, headers = [], {}
+        while True:
+            field = stream.readline()
+            if not field or not field.strip():
+                break
+            if len(lines) == MOST_HEADER_LINES:
+                raise ValueError(f"not a WARC record: more than {MOST_HEADER_LINES} "
+                                 "header lines")
+            lines.append(field)
+            name, _, value = field.decode("utf-8", "replace").partition(":")
+            headers[name.strip().lower()] = value.strip()
+        length = headers.get("content-length", "0")
+        if not length.isdigit():
+            raise ValueError(f"not a WARC record: a Content-Length of {length[:40]!r}")
+        block = _Block(stream, int(length))
+        yield line, lines, headers, block
+        block.skip()
+
+
+def _warcinfo_pages(path):
+    """The pages a WARC's first record, a warcinfo record, names in its
+    RECORDED_PAGE fields; none where it has none, or where the file can't
+    be read so far."""
+    try:
+        for _, stream in _warc_streams(path, _Budget(os.path.basename(path))):
+            with stream:
+                for _, _, headers, block in _record_heads(stream):
+                    if headers.get("warc-type") != "warcinfo" or block.length > WARCINFO_MOST:
+                        return []
+                    text = b"".join(block.pieces()).decode("utf-8", "replace")
+                    pages = []
+                    for line in text.splitlines():
+                        name, _, value = line.partition(":")
+                        if name.strip().lower() == RECORDED_PAGE and value.strip():
+                            pages.append(value.strip())
+                    return pages
+    except (EOFError, OSError, zlib.error, ValueError):
+        return []
+    return []
+
+
+def _http_head(block):
+    """(head, rest): the HTTP head at the start of a record's block, to
+    its blank line, and what was read past it. Within HEAD_MOST, or the
+    whole block where it ends first (a revisit's head alone); head is
+    None where neither, rest what was read."""
+    data = block.read(HEAD_MOST)
+    end = data.find(b"\r\n\r\n")
+    if end >= 0:
+        return data[:end + 4], data[end + 4:]
+    if not block.left:
+        return data, b""
+    return None, data
+
+
+def _without_cookies(head):
+    """An HTTP head without DROPPED_HTTP_HEADERS' lines, and a line folded
+    onto one of them; and whether any was taken out."""
+    lines = head.split(b"\r\n")
+    kept, dropping = lines[:1], False
+    for line in lines[1:]:
+        if line[:1] in (b" ", b"\t") and line.strip():
+            if not dropping:
+                kept.append(line)
+            continue
+        name, sep, _ = line.partition(b":")
+        dropping = bool(sep) and name.strip().lower() in DROPPED_HTTP_HEADERS
+        if not dropping:
+            kept.append(line)
+    return b"\r\n".join(kept), len(kept) != len(lines)
+
+
+def _kept_headers(lines, info_id, length=None, digest=None):
+    """A copied record's WARC header lines: those KEPT_WARC_HEADERS names,
+    in their order, ending in CRLF; WARC-Warcinfo-ID the copy's own; and
+    where the block changed, its Content-Length and WARC-Block-Digest
+    given anew."""
+    kept, digested = [], False
+    for line in lines:
+        name, sep, _ = line.partition(b":")
+        key = name.strip().lower().decode("ascii", "replace")
+        if not sep or key not in KEPT_WARC_HEADERS:
+            continue
+        line = line.rstrip(b"\r\n") + b"\r\n"
+        if key == "warc-warcinfo-id":
+            line = b"WARC-Warcinfo-ID: " + info_id + b"\r\n"
+        elif key == "content-length" and length is not None:
+            line = b"Content-Length: %d\r\n" % length
+        elif key == "warc-block-digest" and digest is not None:
+            line, digested = b"WARC-Block-Digest: " + digest + b"\r\n", True
+        kept.append(line)
+    if digest is not None and not digested:
+        kept.append(b"WARC-Block-Digest: " + digest + b"\r\n")
+    return kept
+
+
+def cut_name(name):
+    """The copy's name: the archive's, without .wacz, .warc.gz, .warc,
+    or .gz, as a .warc.gz."""
+    for suffix in (".wacz", ".warc.gz", ".warc", ".gz"):
+        if name.lower().endswith(suffix):
+            name = name[:-len(suffix)]
+            break
+    return (name or "archive") + ".warc.gz"
+
+
+class CutDown:
+    """What cut_down wrote: the copy (path, name) and what it was made
+    from (label, size, sha256); held, what the original held of the
+    recording browser's sign-ins, counted as load_warc counts them; and
+    how many records were copied, taken out, or copied with their cookie
+    headers taken off."""
+
+    def __init__(self, path, folder):
+        self.label = os.path.basename(path)
+        self.name = cut_name(self.label)
+        self.path = os.path.join(folder, self.name)
+        self.size = os.path.getsize(path)
+        self.sha256 = ""
+        self.held = Held()
+        self.kept = self.requests = self.uncookied = self.tokens = self.others = 0
+
+    def row(self):
+        """unpack-report.csv's upstream-copy row: what the copy holds and
+        what it left out."""
+        return (f"a copy of {self.label} ({self.size} bytes, SHA-256 {self.sha256}), its "
+                f"{self.kept} response and revisit record(s) alone, {self.uncookied} of them "
+                f"without their cookie headers; left out: {self.requests} request "
+                f"record(s), {self.tokens} record(s) holding a token, {self.others} other "
+                "record(s)")
+
+
+def _unwritten(cut, exc):
+    return Unwritten(f"the copy of {cut.label} couldn't be written in "
+                     f"{os.path.dirname(cut.path)}: {exc.strerror or exc}")
+
+
+class _Out:
+    """The copy's file, written through; a write that fails is Unwritten."""
+
+    def __init__(self, fh, cut):
+        self._fh, self._cut = fh, cut
+
+    def write(self, data):
+        try:
+            return self._fh.write(data)
+        except OSError as exc:
+            raise _unwritten(self._cut, exc) from None
+
+    def flush(self):
+        try:
+            self._fh.flush()
+        except OSError as exc:
+            raise _unwritten(self._cut, exc) from None
+
+    def tell(self):
+        return self._fh.tell()
+
+    def back_to(self, where):
+        """Take back what was written since where (a record cut short)."""
+        try:
+            self._fh.seek(where)
+            self._fh.truncate()
+        except OSError as exc:
+            raise _unwritten(self._cut, exc) from None
+
+
+def _member(out, pieces):
+    """Write pieces, bytes, to out as one gzip member, the same bytes every
+    time (no time or name in its header)."""
+    with gzip.GzipFile(filename="", mode="wb", fileobj=out, mtime=0,
+                       compresslevel=COPY_LEVEL) as member:
+        for piece in pieces:
+            member.write(piece)
+
+
+def _spooled(cut, pieces):
+    """(spool, length, digest) of pieces, held in memory to SPOOLED and in
+    a file beside the copy past it, read back from its start."""
+    spool = projectpaths.SpooledTemporaryFile(max_size=SPOOLED,
+                                              dir=os.path.dirname(cut.path))
+    digest, length = hashlib.sha256(), 0
+    try:
+        for piece in pieces:
+            try:
+                spool.write(piece)
+            except OSError as exc:
+                raise _unwritten(cut, exc) from None
+            digest.update(piece)
+            length += len(piece)
+        try:
+            spool.seek(0)
+        except OSError as exc:
+            raise _unwritten(cut, exc) from None
+    except BaseException:
+        spool.close()
+        raise
+    return spool, length, b"sha256:" + digest.hexdigest().encode()
+
+
+def _spool_pieces(spool):
+    with spool:
+        while True:
+            piece = spool.read(PIECE)
+            if not piece:
+                return
+            yield piece
+
+
+def _field(value):
+    """A warcinfo field's value, on one line."""
+    return re.sub(r"[\x00-\x1f\x7f]", "?", value)
+
+
+def _warcinfo(cut, date, info_id, pages):
+    """The copy's warcinfo record: what it is, what it was made from, and
+    the pages the original says were recorded."""
+    fields = [("software", "TextbookImprover unpack-site.py"),
+              ("format", "WARC File Format 1.1"),
+              ("description", f"A copy of {_field(cut.label)} ({cut.size} bytes, SHA-256 "
+               f"{cut.sha256}) holding only its response and revisit records, without the "
+               "requests its browser sent, the cookies its responses set or carried, the "
+               "records that hold a token, and its other records.")]
+    fields += [(RECORDED_PAGE, page) for page in pages]
+    block = "".join(f"{name}: {value}\r\n" for name, value in fields).encode("utf-8")
+    head = (f"WARC/1.1\r\nWARC-Type: warcinfo\r\nWARC-Record-ID: {info_id.decode()}\r\n"
+            f"WARC-Date: {date}\r\nWARC-Filename: {_field(cut.name)}\r\n"
+            f"Content-Type: application/warc-fields\r\nContent-Length: {len(block)}\r\n"
+            f"WARC-Block-Digest: sha256:{hashlib.sha256(block).hexdigest()}\r\n\r\n")
+    return [head.encode("utf-8"), block, b"\r\n\r\n"]
+
+
+def _first_date(path):
+    """The WARC-Date of the archive's first record, which the copy's
+    warcinfo record is dated by (the same copy every time), or the
+    epoch's start where it gives none that reads."""
+    date = ""
+    for _, stream in _warc_streams(path, _Budget(os.path.basename(path))):
+        with stream:
+            for _, _, headers, _ in _record_heads(stream):
+                date = headers.get("warc-date", "")
+                break
+        break
+    return date if _WARC_DATE.match(date) else "1970-01-01T00:00:00Z"
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for piece in iter(lambda: fh.read(PIECE), b""):
+            digest.update(piece)
+    return digest.hexdigest()
+
+
+def cut_down(path, folder):
+    """Write into folder, as cut_name names it, a WARC holding what an
+    unpacker reads of the web archive at path, a WARC or a WACZ, without
+    what its recording browser's sign-ins can be in (KEPT_WARC_HEADERS'
+    comment), and return what was written (a CutDown). Read within the
+    limits load_warc reads within: TooMuch past them, Unreadable where its
+    records can't be read, and Unwritten where the copy can't be written."""
+    label = os.path.basename(path)
+    if os.path.getsize(path) > bags.MOST_BYTES:
+        raise TooMuch(f"{label} holds more than {bags.MOST_BYTES >> 30} GB")
+    cut, budget = CutDown(path, folder), _Budget(label)
+    try:
+        pages = [page for page in _recorded_pages(path)
+                 if not TOKEN_NAME.search(page) and page == _field(page)
+                 and len(page) < LONGEST_LINE]
+        date = _first_date(path)
+        cut.sha256 = _sha256(path)
+        info_id = b"<urn:uuid:%s>" % str(uuid.uuid5(
+            uuid.NAMESPACE_URL, "textbookimprover:" + cut.sha256)).encode()
+        try:
+            fh = open(cut.path, "wb")
+        except OSError as exc:
+            raise _unwritten(cut, exc) from None
+        # Closed by hand, not by with: what close writes of the buffer
+        # can fail, and that failure is the copy's, said as Unwritten.
+        try:
+            out = _Out(fh, cut)
+            _member(out, _warcinfo(cut, date, info_id, pages))
+            for _, stream in _warc_streams(path, budget):
+                with stream:
+                    for version, lines, headers, block in _record_heads(stream):
+                        _copy_record(cut, out, budget, info_id, version, lines, headers,
+                                     block)
+            out.flush()
+        finally:
+            try:
+                fh.close()
+            except OSError:
+                pass
+    except (TooMuch, Unwritten):
+        raise
+    except (EOFError, OSError, zlib.error, zipfile.BadZipFile, ValueError) as exc:
+        raise Unreadable(f"{label} can't be read as a web archive: {exc}") from None
+    return cut
+
+
+def _copy_record(cut, out, budget, info_id, version, lines, headers, block):
+    """Copy one record of the original to out, as cut_down says, or count
+    it as left out."""
+    kind = headers.get("warc-type")
+    url = headers.get("warc-target-uri", "").strip("<>")
+    if kind == "request":
+        head, rest = _http_head(block)
+        _count_held(cut.held, kind, url, head if head is not None else rest)
+        cut.requests += 1
+        return
+    if kind not in ("response", "revisit"):
+        cut.others += 1
+        return
+    budget.record()
+    head, rest = _http_head(block)
+    _count_held(cut.held, kind, url, head if head is not None else rest)
+    if head is None or not head.startswith(b"HTTP/") or block.short \
+            or not url.startswith(("http://", "https://")):
+        cut.others += 1
+        return
+    fields = dict(_head_fields(head))
+    if TOKEN_NAME.search(url) or TOKEN_NAME.search(fields.get("location", "")) \
+            or TOKEN_NAME.search(headers.get("warc-refers-to-target-uri", "")):
+        cut.tokens += 1
+        return
+    head, uncookied = _without_cookies(head)
+    media = fields.get("content-type", "").split(";")[0].strip().lower()
+    whole = None
+    if kind == "response" and ("json" in media
+                               or media == "application/x-www-form-urlencoded"):
+        if block.length > TOKEN_READ_MOST:
+            # Too large to read for a token, and no page of a book.
+            cut.others += 1
+            return
+        whole = rest + b"".join(block.pieces())
+        if block.short:
+            cut.others += 1
+            return
+        try:
+            status, _, body = _http_response(head + whole, budget, url)
+        except TooMuch:
+            raise
+        except ValueError:
+            body = None
+        if body is not None:
+            if status == 200:
+                _count_body(cut.held, url, media, body)
+            if TOKEN_BODY.search(body):
+                cut.tokens += 1
+                return
+    pieces = ([head, whole] if whole is not None
+              else itertools.chain((head, rest), block.pieces()))
+    start = out.tell()
+    if uncookied:
+        spool, length, digest = _spooled(cut, pieces)
+        if block.short:
+            spool.close()
+            cut.others += 1
+            return
+        _member(out, itertools.chain(
+            [version], _kept_headers(lines, info_id, length, digest), [b"\r\n"],
+            _spool_pieces(spool), [b"\r\n\r\n"]))
+        cut.uncookied += 1
+    else:
+        _member(out, itertools.chain([version], _kept_headers(lines, info_id), [b"\r\n"],
+                                     pieces, [b"\r\n\r\n"]))
+        if block.short:
+            out.back_to(start)
+            cut.others += 1
+            return
+    cut.kept += 1
+
+
+# ---------------------------------------------------------------------------
 # Google Apps Script
 
 # A web app made with Google Apps Script is served from script.google.com
@@ -1216,9 +1680,11 @@ def _edtech_pages(site, records):
 
 
 def _recorded_pages(path):
-    """The pages a WACZ says were recorded, in order."""
+    """The pages a WACZ says were recorded, in order, or the pages a
+    WARC's first record names as recorded: a warcinfo record's
+    recorded-page fields, as the copy cut_down makes of a WACZ has them."""
     if not zipfile.is_zipfile(path):
-        return []
+        return _warcinfo_pages(path)
     import json
     with zipfile.ZipFile(path) as archive:
         if "pages/pages.jsonl" not in archive.namelist():

@@ -282,11 +282,11 @@ python3 $T/bin/unpack-site.py ~/warcs/dcic/dcic.warc.gz -o dcic
 80 page(s) written to dcic/src/book/, a part of the project dcic/
 ...
 Details in dcic/output/reports/book/unpack-report.csv.
-dcic.warc.gz copied to dcic/upstream/, the part's upstream file.
+dcic.warc.gz written to dcic/upstream/, the part's upstream file: a copy of /home/you/warcs/dcic/dcic.warc.gz without the requests its browser sent, the cookies its responses set or carried, or a record holding a token (unpack-report.csv, upstream-copy).
 40 resource(s) under dcic/src/book/assets/, each once.
 ```
 
-The pages are the book from now on, in `src/book/`, and the archive is kept in `upstream/`, named in `project.yaml` as what the book was unpacked from. Then convert, in the project's folder:
+The pages are the book from now on, in `src/book/`, and a copy of the archive's responses is kept in `upstream/`, named in `project.yaml` as what the book was unpacked from. Then convert, in the project's folder:
 
 ```bash
 cd dcic

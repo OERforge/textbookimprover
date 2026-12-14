@@ -1390,3 +1390,7 @@ def TemporaryDirectory(*args, **kwargs):
 
 def NamedTemporaryFile(*args, **kwargs):
     return tempfile.NamedTemporaryFile(*args, **kwargs)
+
+
+def SpooledTemporaryFile(*args, **kwargs):
+    return tempfile.SpooledTemporaryFile(*args, **kwargs)

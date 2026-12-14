@@ -11,7 +11,7 @@ textbookimprover-unpack-site - unpack a book saved from the web into a project's
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/unpack-site.py** **-o** _OUTPUT_ \[**--whole-pages**\] \[**--third-party** _HOST_\] \[**--profile** **just-the-docs**|**scribble**|**oercommons**|**asciidoctor**|**wordpress**|**libretexts**|**generic**\] \[**--part** _NAME_\] _INPUTS_...
+**bin/unpack-site.py** **-o** _OUTPUT_ \[**--whole-pages**\] \[**--third-party** _HOST_\] \[**--profile** **just-the-docs**|**scribble**|**oercommons**|**asciidoctor**|**wordpress**|**libretexts**|**generic**\] \[**--whole-archive**\] \[**--part** _NAME_\] _INPUTS_...
 <!-- /generated -->
 
 # DESCRIPTION
@@ -21,6 +21,8 @@ textbookimprover-unpack-site - unpack a book saved from the web into a project's
 By default it writes a book: each page's content and nothing around it. The program that generated the site is recognized from what the pages say of themselves, and its profile (`--profile`) says where the content is and what inside it belongs to the site, not the book, such as a page's own table of contents. With `--whole-pages` it writes a copy of the site that works offline, each page whole, with its stylesheets and scripts.
 
 In both, every reference points to what the project holds: a link between pages to the page's file, an image or a stylesheet to its one copy under `assets/`, and anything not held to the address it had. `project.yaml` holds the book's title and language and, as `contents`, the order the site's own menus give.
+
+A web archive given from outside the project is copied into the project's `upstream/` as a WARC of its own, holding its responses and revisits alone, without the requests its browser sent, the cookies its responses set or carried, or a record that holds a token, and the part is unpacked from that copy. With `--whole-archive` the archive is copied whole.
 
 The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) builds. What the unpacking noticed and did not decide is listed in `unpack-report.csv`.
 
@@ -50,6 +52,10 @@ The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-
 - **--profile** **just-the-docs**|**scribble**|**oercommons**|**asciidoctor**|**wordpress**|**libretexts**|**generic**
 
   The generator's profile, when it isn't recognized.
+
+- **--whole-archive**
+
+  Copy a web archive into the project's upstream/ whole, with the requests its browser sent and the cookies and tokens its records hold, rather than a copy of its responses without them.
 
 - **--part** _NAME_
 

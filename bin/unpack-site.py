@@ -41,6 +41,7 @@ import argparse
 import importlib
 import os
 import re
+import shutil
 import sys
 from urllib.parse import urlsplit
 
@@ -54,8 +55,8 @@ try:
     import mathjaxtex
     import pagestyles
     import sitesource
-    from unpacking import (Placed, add_part_option, contents_tree, project_yaml,
-                           write_report, summarize, zip_problem)
+    from unpacking import (Placed, add_part_option, contents_tree, copied_in,
+                           project_yaml, write_report, summarize, zip_problem)
 except ImportError as exc:
     sys.exit(f"Cannot find the library ({exc}). It should be in a lib/ "
              "directory beside bin/.")
@@ -68,6 +69,9 @@ THIRD_PARTY = ("cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com",
                "fonts.gstatic.com", "cdn.mathjax.org", "polyfill.io",
                "www.googletagmanager.com", "www.google-analytics.com")
 SEPARATORS = (" | ", " \u2013 ", " \u2014 ", " - ")
+# The folders the copy of a web archive is written in until it's moved
+# into the project's upstream/, taken out when the program ends.
+TEMPORARY = []
 
 
 def split_titles(titles):
@@ -99,10 +103,11 @@ def meta_properties(root, names=("og:site_name", "og:title")):
     return found
 
 
-def held_warning(held, placed):
+def held_warning(held, placed, cut=None):
     """What to say of web archives that hold the recording browser's
     cookies or tokens ({name: sitesource.Held}): how many of each, the
-    hosts, and where a copy of the archive went. Never a value."""
+    hosts, and where a copy of the archive went, the copy without them
+    (cut, a sitesource.CutDown) or the archive itself. Never a value."""
     names = sorted(held)
     hosts = sorted(set().union(*(held[n].hosts_of() for n in names)))
     shown = ", ".join(projectpaths.shown(h) for h in hosts[:5]) + (
@@ -116,7 +121,11 @@ def held_warning(held, placed):
             f"browser that recorded {it}, which may let whoever has {it} use that "
             f"browser's sign-ins until they end: {counts}, for {len(hosts)} host(s) "
             f"({shown}). The sources get none of the cookies or headers. ")
-    if placed.source:
+    if cut and placed.source:
+        text += (f"The project's copy, {projectpaths.shown(placed.source)}, holds none of "
+                 f"them, nor the requests the browser sent: keep {which} itself to "
+                 "yourself")
+    elif placed.source:
         text += (f"The part is unpacked from {projectpaths.shown(placed.source)}, which "
                  "holds them too: share the project only as an archive packed without "
                  "--with-upstream")
@@ -151,6 +160,11 @@ def main():
                                               sitesource.PROFILES],
                         help="the generator's profile, when it isn't "
                              "recognized")
+    parser.add_argument("--whole-archive", action="store_true",
+                        help="copy a web archive into the project's upstream/ whole, with "
+                             "the requests its browser sent and the cookies and tokens its "
+                             "records hold, rather than a copy of its responses without "
+                             "them")
     add_part_option(parser)
     args = parser.parse_args()
     out = args.output
@@ -164,8 +178,31 @@ def main():
         problem = zip_problem(given) if os.path.isfile(given) else None
         if problem:
             sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
+    # A web archive the project's upstream/ is given is a copy without what
+    # its browser's sign-ins can be in, and the part is unpacked from that
+    # copy, as a run would unpack it again (sitesource.cut_down).
+    inputs, cut = list(args.inputs), None
+    if len(inputs) == 1 and not args.from_run and not args.whole_archive \
+            and sitesource.is_warc(inputs[0]) and copied_in(out, inputs[0]):
+        try:
+            work = projectpaths.mkdtemp(prefix="unpack-site-")
+        except OSError as exc:
+            sys.exit(f"No folder could be made to write the copy of "
+                     f"{projectpaths.shown(inputs[0])} in ({exc.strerror or exc}); TMPDIR "
+                     "names where it's made. Nothing was unpacked.")
+        TEMPORARY.append(work)
+        try:
+            cut = sitesource.cut_down(inputs[0], work)
+        except sitesource.TooMuch as exc:
+            sys.exit(f"{exc}, more than an unpacker takes. Nothing was unpacked.")
+        except sitesource.Unreadable as exc:
+            sys.exit(f"{exc}. Nothing was unpacked.")
+        except sitesource.Unwritten as exc:
+            sys.exit(f"{exc} (TMPDIR names the folder it's written in before it's moved "
+                     "into the project). Nothing was unpacked.")
+        inputs = [cut.path]
     try:
-        site = sitesource.load(args.inputs)
+        site = sitesource.load(inputs)
     except sitesource.TooMuch as exc:
         # A web archive's records are counted as they're read, held to
         # the limits a zip is held to here.
@@ -181,8 +218,14 @@ def main():
             sys.exit(f"{page.url} can't be read: {why}. Nothing was unpacked.")
         # Before a profile or the menus take anything out of the tree.
         page.properties = meta_properties(page.root)
-    placed = Placed(out, args.part, args.inputs[0] if len(args.inputs) == 1 else None,
-                    "site", options, from_run=args.from_run)
+    placed = Placed(out, args.part, inputs[0] if len(inputs) == 1 else None,
+                    "site", options, from_run=args.from_run,
+                    made_from=args.inputs[0] if cut else None)
+    if cut:
+        placed.copy_said = (f"a copy of {projectpaths.shown(args.inputs[0])} without the "
+                            "requests its browser sent, the cookies its responses set or "
+                            "carried, or a record holding a token (unpack-report.csv, "
+                            "upstream-copy)")
     if args.part and len(args.inputs) > 1:
         placed.unrecorded = ("More than one input was given, so the part's from, which "
                              "names one file, isn't written.")
@@ -442,7 +485,11 @@ def main():
         placed.write_project(project_yaml("unpack-site.py", meta, tree, {}, unnamed,
                                           title))
     # A browser's archive may hold its maker's sign-ins: counted, never
-    # copied out (docs/making-warcs.md).
+    # copied out (docs/making-warcs.md), and counted in the archive itself
+    # where the part was unpacked from a copy without them.
+    if cut:
+        site.held[cut.label] = cut.held
+        notes.append(("upstream/" + cut.name, "upstream-copy", cut.row()))
     held = {name: count for name, count in site.held.items() if count}
     for name in sorted(held):
         notes += held[name].notes(name)
@@ -452,7 +499,7 @@ def main():
     if held:
         # On standard error, one line, which a run passes on (convert.py's
         # pass_on) when it unpacks the part on its first run.
-        print(held_warning(held, placed), file=sys.stderr)
+        print(held_warning(held, placed, cut), file=sys.stderr)
     return 0
 
 
@@ -465,3 +512,6 @@ if __name__ == "__main__":
         sys.exit(main())
     except KeyboardInterrupt:
         sys.exit(130)       # stopped by the person: no traceback
+    finally:
+        for folder in TEMPORARY:
+            shutil.rmtree(folder, ignore_errors=True)

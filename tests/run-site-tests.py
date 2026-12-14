@@ -877,15 +877,24 @@ def case_held_sign_ins(work):
         fh.write(warc_record(SITE + "book/one.html", "200 OK\r\nContent-Type: text/html",
                              page))
     out, plain = os.path.join(work, "book"), os.path.join(work, "plain")
+    whole = os.path.join(work, "whole")
     result, quiet = unpack([wacz], out), unpack([clean], plain)
+    kept = unpack([wacz], whole, "--whole-archive")
     rows = report(out) if os.path.exists(place(out, "unpack-report.csv")) else []
     held = {r["Check"]: r["Detail"] for r in rows}
     written = []
     for top, _, files in os.walk(out):
         for name in files:
-            if name != "session.wacz":
-                with open(os.path.join(top, name), "rb") as fh:
-                    written.append(fh.read())
+            path = os.path.join(top, name)
+            if zipfile.is_zipfile(path):
+                # A WACZ, read as what its members hold.
+                with zipfile.ZipFile(path) as z:
+                    data = b"".join(gunzip(z.read(n)) if n.endswith(".gz") else z.read(n)
+                                    for n in z.namelist())
+            else:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            written.append(gunzip(data) if name.endswith(".gz") else data)
     said = result.stdout + result.stderr
     return [
         ("the archive is unpacked as one without them is",
@@ -900,21 +909,395 @@ def case_held_sign_ins(work):
              "holding a token; hosts: accounts.example.com, api.example.net, "
              + urlsplit(SITE).hostname)),
         ("the unpacker warns, naming the archive, the counts, the hosts, and the copy in "
-         "upstream/",
+         "upstream/ that holds none of them",
          lambda: "WARNING: session.wacz holds the cookies or tokens of the browser that "
          "recorded it" in said and "for 3 host(s) (accounts.example.com, "
          "api.example.net, " in said
-         and "The part is unpacked from upstream/session.wacz, which holds them too" in said),
-        ("no value reaches what it says, its report, the sources, or the settings",
+         and "The project's copy, upstream/session.warc.gz, holds none of them, nor the "
+         "requests the browser sent: keep session.wacz itself to yourself" in said),
+        ("no value reaches what it says, its report, the sources, the settings, or the "
+         "copy in upstream/",
          lambda: written and not any(d in said for d in DUMMIES)
          and not any(d.encode() in data for d in DUMMIES for data in written)),
-        ("the copy in upstream/ is the archive byte for byte",
-         lambda: open(os.path.join(out, "upstream", "session.wacz"), "rb").read()
-         == open(wacz, "rb").read()),
+        ("upstream/ holds that copy alone, named as the part's from, and the report says "
+         "what it left out",
+         lambda: os.listdir(os.path.join(out, "upstream")) == ["session.warc.gz"]
+         and 'file: "upstream/session.warc.gz"' in read(out, "project.yaml")
+         and "its 1 response and revisit record(s) alone, 1 of them without their cookie "
+         "headers; left out: 2 request record(s), 3 record(s) holding a token, 0 other "
+         "record(s)" in held.get("upstream-copy", "")),
+        ("with --whole-archive the copy in upstream/ is the archive byte for byte, and the "
+         "warning says it holds them too",
+         lambda: kept.returncode == 0
+         and open(os.path.join(whole, "upstream", "session.wacz"), "rb").read()
+         == open(wacz, "rb").read()
+         and "The part is unpacked from upstream/session.wacz, which holds them too"
+         in kept.stderr),
         ("an archive without them is unpacked with no warning and no such row",
          lambda: quiet.returncode == 0 and "WARNING" not in quiet.stdout + quiet.stderr
          and not any(r["Check"].endswith("-held") for r in report(plain))),
     ]
+
+
+def gunzip(data):
+    """Every member of gzipped data, as gzip.decompress reads them."""
+    import gzip as gz
+    return gz.decompress(data)
+
+
+def gzip_members(data):
+    """How many gzip members data is."""
+    import zlib
+    count = 0
+    while data:
+        inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        inflater.decompress(data)
+        data = inflater.unused_data
+        count += 1
+    return count
+
+
+def warc_raw(kind, url, block, *headers):
+    """A record of any kind, its WARC headers given, gzipped alone."""
+    import gzip as gz
+    record = (f"WARC/1.1\r\nWARC-Type: {kind}\r\n"
+              + (f"WARC-Target-URI: {url}\r\n" if url else "")
+              + "".join(h + "\r\n" for h in headers)
+              + f"Content-Length: {len(block)}\r\n\r\n").encode() + block + b"\r\n\r\n"
+    return gz.compress(record)
+
+
+def warc_parts(data):
+    """[(WARC headers {name: value}, block)] of a WARC's records."""
+    data, records = gunzip(data), []
+    while data.strip():
+        data = data.lstrip(b"\r\n")
+        head, _, data = data.partition(b"\r\n\r\n")
+        fields = {}
+        for line in head.split(b"\r\n")[1:]:
+            name, _, value = line.decode().partition(":")
+            fields[name.strip().lower()] = value.strip()
+        length = int(fields["content-length"])
+        records.append((fields, data[:length]))
+        data = data[length:]
+    return records
+
+
+# Dummy values standing for what a browser's archive can hold of the
+# person and the machine that recorded it.
+CUT_DUMMIES = DUMMIES + ("dummyoperator444", "dummyhost555", "dummypassword666",
+                         "dummyrefresh777", "dummypreset888")
+
+
+def case_cut_down_copy(work):
+    """The copy of a browser's archive that the project's upstream/ is
+    given: its responses and revisits alone, without what the recording
+    browser's sign-ins can be in, the same sources made from it as from
+    the archive, and the same copy each time."""
+    import hashlib
+    import json
+    import zipfile
+    os.makedirs(work)
+    page = ("<html><head><title>{t}</title></head><body><nav><ul>"
+            '<li><a href="/book/one.html">One</a></li><li><a href="/book/two.html">Two'
+            '</a></li></ul></nav><main><h1>{t}</h1><p>Words <img src="/book/pic.png" '
+            'alt="p"></p></main></body></html>')
+    one = page.format(t="One").encode()
+    cooked = ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+              "Set-Cookie: s=dummyset789; Secure;\r\n Path=/\r\n"
+              "x-wabac-preset-cookie: SID=dummypreset888\r\nContent-Encoding: gzip\r\n"
+              "\r\n").encode()
+    import gzip as gz
+    one_body = gz.compress(one, mtime=0)
+    png_block = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n" + PNG
+    dated = "WARC-Date: 2026-12-04T10:00:00Z"
+    records = [
+        warc_raw("warcinfo", None, b"software: Example\r\noperator: dummyoperator444\r\n"
+                 b"hostname: dummyhost555\r\n", dated, "WARC-Record-ID: <urn:uuid:1>",
+                 "Content-Type: application/warc-fields"),
+        warc_record("https://accounts.example.com/relay", "200 OK\r\nContent-Type: "
+                    "text/html", b"<html><body>relay</body></html>"),
+        warc_request(SITE + "book/one.html", "Cookie: SID=dummycookie123"),
+        warc_raw("request", "https://accounts.example.com/signin",
+                 b"POST /signin HTTP/1.1\r\nHost: accounts.example.com\r\nContent-Type: "
+                 b"application/x-www-form-urlencoded\r\n\r\nuser=me&password="
+                 b"dummypassword666", dated),
+        warc_raw("response", SITE + "book/one.html", cooked + one_body, dated,
+                 "WARC-Record-ID: <urn:uuid:2>", "WARC-Concurrent-To: <urn:uuid:3>",
+                 "WARC-Warcinfo-ID: <urn:uuid:1>",
+                 "WARC-Payload-Digest: sha256:" + hashlib.sha256(one_body).hexdigest(),
+                 "WARC-JSON-Metadata: {\"note\": \"dummyoperator444\"}",
+                 "Content-Type: application/http; msgtype=response"),
+        warc_raw("response", SITE + "book/pic.png", png_block, dated,
+                 "WARC-Block-Digest: sha256:" + hashlib.sha256(png_block).hexdigest()),
+        warc_record(SITE + "book/two.html", "200 OK\r\nContent-Type: text/html",
+                    page.format(t="Two").encode(), chunked=True),
+        warc_revisit(SITE + "book/old.html", "301 Moved\r\nLocation: /book/two.html"),
+        warc_record("https://accounts.example.com/o/token", "200 OK\r\nContent-Type: "
+                    "application/json; charset=utf-8",
+                    json.dumps({"refresh_token": "dummyrefresh777"}).encode(), gzipped=True),
+        warc_raw("metadata", SITE + "book/one.html", b"outlink: dummyhost555\r\n", dated),
+        warc_raw("resource", "urn:pageinfo:" + SITE + "book/one.html",
+                 b'{"ip": "dummyhost555"}', dated),
+        warc_record("urn:text:" + SITE + "book/one.html", "200 OK\r\nContent-Type: "
+                    "text/plain", b"dummyoperator444"),
+    ]
+    wacz = os.path.join(work, "session.wacz")
+    with zipfile.ZipFile(wacz, "w") as z:
+        z.writestr("archive/data.warc.gz", b"".join(records))
+        z.writestr("pages/pages.jsonl", '{"format": "json-pages-1.0"}\n'
+                   + json.dumps({"url": SITE + "book/one.html", "title": "One"}) + "\n"
+                   + json.dumps({"url": "https://api.example.net/me?access_token="
+                                        "dummyquery222"}) + "\n"
+                   + json.dumps({"url": SITE + "book/two.html"}) + "\n")
+        z.writestr("datapackage.json", "{}")
+    out, whole = os.path.join(work, "book"), os.path.join(work, "whole")
+    twice, again = os.path.join(work, "twice"), os.path.join(work, "again")
+    result = unpack([wacz], out)
+    unpack([wacz], whole, "--whole-archive")
+    unpack([wacz], twice)
+    copied = os.path.join(out, "upstream", "session.warc.gz")
+    data = open(copied, "rb").read() if os.path.exists(copied) else b""
+    # The copy given again, from outside a project: the same sources.
+    shutil.copy(copied, os.path.join(work, "copy.warc.gz"))
+    unpack([os.path.join(work, "copy.warc.gz")], again, "--whole-archive")
+    # Unpacking again into the project, its sources taken out, finds the
+    # copy it would write there already.
+    shutil.rmtree(place(twice))
+    redone = unpack([wacz], twice)
+    parts = warc_parts(data) if data else []
+    info = parts[0] if parts else ({}, b"")
+    original = {fields.get("warc-target-uri"): block
+                for fields, block in warc_parts(b"".join(records))
+                if fields["warc-type"] in ("response", "revisit")}
+
+    def sources(project):
+        found = {}
+        for top, _, files in os.walk(place(project)):
+            for name in files:
+                path = os.path.join(top, name)
+                with open(path, "rb") as fh:
+                    found[os.path.relpath(path, place(project))] = fh.read()
+        return found
+
+    def payload(block):
+        return block.partition(b"\r\n\r\n")[2]
+    text = gunzip(data) if data else b""
+    return [
+        ("the archive is unpacked from the copy, and upstream/ holds it alone",
+         lambda: result.returncode == 0
+         and os.listdir(os.path.join(out, "upstream")) == ["session.warc.gz"]
+         or fail(result.stderr[-600:])),
+        ("the copy holds its own warcinfo record, then the http(s) responses and revisits "
+         "alone, each its own gzip member",
+         lambda: [(f["warc-type"], f.get("warc-target-uri")) for f, _ in parts] == [
+             ("warcinfo", None), ("response", "https://accounts.example.com/relay"),
+             ("response", SITE + "book/one.html"), ("response", SITE + "book/pic.png"),
+             ("response", SITE + "book/two.html"), ("revisit", SITE + "book/old.html")]
+         and gzip_members(data) == len(parts)),
+        ("its warcinfo record names the archive, its size, and its SHA-256, and the pages "
+         "the WACZ says were recorded, but the one whose address holds a token",
+         lambda: ("A copy of session.wacz (%d bytes, SHA-256 %s)" % (
+             os.path.getsize(wacz), hashlib.sha256(open(wacz, "rb").read()).hexdigest()))
+         .encode() in info[1]
+         and [line for line in info[1].split(b"\r\n") if line.startswith(b"recorded-page")]
+         == [b"recorded-page: " + (SITE + p).encode()
+             for p in ("book/one.html", "book/two.html")]
+         and info[0].get("warc-date") == "2026-12-04T10:00:00Z"),
+        ("none of what the archive holds of its maker is in the copy: no request, no "
+         "cookie header, no token, no other record, no header the standard doesn't name",
+         lambda: text and not any(d.encode() in text for d in CUT_DUMMIES)
+         and b"set-cookie" not in text.lower() and b"x-wabac" not in text.lower()
+         and b"WARC-Concurrent-To" not in text and b"WARC-JSON-Metadata" not in text),
+        ("a response without its cookie headers keeps its payload byte for byte, its "
+         "payload digest, and the rest of its head; its length and block digest are "
+         "its own anew",
+         lambda: [(f, b) for f, b in parts if f.get("warc-target-uri") == SITE
+                  + "book/one.html"] and all(
+             payload(b) == one_body
+             and b.startswith(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; "
+                              b"charset=utf-8\r\nContent-Encoding: gzip\r\n\r\n")
+             and f["warc-payload-digest"] == "sha256:" + hashlib.sha256(one_body).hexdigest()
+             and int(f["content-length"]) == len(b)
+             and f["warc-block-digest"] == "sha256:" + hashlib.sha256(b).hexdigest()
+             and f["warc-warcinfo-id"] == info[0]["warc-record-id"]
+             for f, b in parts if f.get("warc-target-uri") == SITE + "book/one.html")),
+        ("a record with nothing taken off is copied as it was, its block digest kept",
+         lambda: all(b == original[f["warc-target-uri"]] for f, b in parts[1:]
+                     if f["warc-target-uri"] != SITE + "book/one.html")
+         and len(parts) == 6
+         and [f.get("warc-block-digest") for f, _ in parts
+              if f.get("warc-target-uri") == SITE + "book/pic.png"]
+         == ["sha256:" + hashlib.sha256(png_block).hexdigest()]
+         if parts else False),
+        ("the sources made from the copy are those made from the archive whole, and from "
+         "the copy given again: the book's site still the one the WACZ names",
+         lambda: sources(out) and sources(out) == sources(whole) == sources(again)
+         and sorted(n for n in sources(out) if n.endswith(".html"))
+         == ["one.html", "two.html"]),
+        ("the same archive gives the same copy, byte for byte, and unpacking again takes "
+         "the copy already there",
+         lambda: data == open(os.path.join(twice, "upstream", "session.warc.gz"), "rb")
+         .read() and redone.returncode == 0
+         and "session.warc.gz written to" not in redone.stdout
+         or fail(redone.stdout[-300:] + redone.stderr[-300:])),
+        ("a copy already there that isn't this one stops the unpacking, naming the archive",
+         lambda: cut_refused(work, wacz)),
+    ]
+
+
+def cut_refused(work, wacz):
+    other = os.path.join(work, "other")
+    os.makedirs(os.path.join(other, "upstream"))
+    with open(os.path.join(other, "upstream", "session.warc.gz"), "wb") as fh:
+        fh.write(b"something else")
+    refused = unpack([wacz], other)
+    return refused.returncode != 0 and (
+        "upstream/session.warc.gz is there already and isn't the copy of "
+        in refused.stderr and "session.wacz unpacking writes there" in refused.stderr
+        and "Nothing was unpacked." in refused.stderr) \
+        and open(os.path.join(other, "upstream", "session.warc.gz"), "rb").read() \
+        == b"something else"
+
+
+def case_cut_down_edges(work):
+    """The copy of an archive whose last record is cut short, and of one
+    that can't be written."""
+    os.makedirs(work)
+    page = (b"<html><head><title>One</title></head><body><main><h1>One</h1>"
+            b"<p>Words.</p></main></body></html>")
+    whole = gunzip(warc_record(SITE + "book/one.html", "200 OK\r\nContent-Type: text/html",
+                               page))
+    short = gunzip(warc_record(SITE + "book/two.html", "200 OK\r\nContent-Type: text/html",
+                               page.replace(b"One", b"Two")))
+    plain = os.path.join(work, "short.warc")
+    with open(plain, "wb") as fh:
+        fh.write(whole + short[:-60])
+    out, kept = os.path.join(work, "book"), os.path.join(work, "kept")
+    result = unpack([plain], out)
+    unpack([plain], kept, "--whole-archive")
+    copied = os.path.join(out, "upstream", "short.warc.gz")
+    parts = warc_parts(open(copied, "rb").read()) if os.path.exists(copied) else []
+    # A copy that can't be written: the files the unpacker writes held to
+    # 100 bytes, less than the copy's first record.
+    import resource
+
+    def small_files():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (100, 100))
+    refused = subprocess.run(["python3", os.path.join(BIN, "unpack-site.py"), plain, "-o",
+                              os.path.join(work, "none"), "--part", "book"],
+                             capture_output=True, text=True, preexec_fn=small_files)
+    rows = report(out) if os.path.exists(place(out, "unpack-report.csv")) else []
+    checks = [
+        ("a record cut short at the archive's end is left out of the copy, which holds "
+         "the records before it whole",
+         lambda: result.returncode == 0
+         and [f.get("warc-target-uri") for f, _ in parts] == [None, SITE + "book/one.html"]
+         and any("left out: 0 request record(s), 0 record(s) holding a token, 1 other "
+                 "record(s)" in r["Detail"] for r in rows if r["Check"] == "upstream-copy")
+         or fail(result.stderr[-600:])),
+        ("so the part is the pages the copy holds; whole, the archive gives the cut page "
+         "too",
+         lambda: sorted(n for n in os.listdir(place(out)) if n.endswith(".html"))
+         == ["one.html"] and os.path.exists(place(kept, "two.html"))),
+        ("where the copy can't be written, the unpacker says why and where, naming "
+         "TMPDIR, and unpacks nothing",
+         lambda: refused.returncode == 1
+         and "the copy of short.warc couldn't be written in " in refused.stderr
+         and "File too large (TMPDIR names the folder it's written in before it's moved "
+         "into the project). Nothing was unpacked." in refused.stderr
+         and not os.path.exists(os.path.join(work, "none"))
+         or fail(refused.stderr[-600:])),
+    ]
+    return checks
+
+
+def case_cut_down_in_pieces(work):
+    """The copy written a record at a time and each record in pieces: a
+    response of 96 MB, whose cookie header is taken off, copied by a
+    process whose memory is held to 64 MB more than it used before."""
+    import random
+    import zlib
+    os.makedirs(work)
+    if not os.path.exists("/proc/self/status"):
+        print("  skip  no /proc/self/status here to hold a process's memory to")
+        return []
+    # 96 MB that gzip makes about 200 times smaller, within the 1,000
+    # times a web archive may expand: 64 KB again and again, each time
+    # with 256 bytes of its own.
+    noise = random.Random(7)
+    unit = noise.randbytes(16384) * 4
+    body = b"".join(unit + noise.randbytes(256) for _ in range(1536))
+    head = (b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+            b"Set-Cookie: s=dummyset789\r\n\r\n")
+    archive = os.path.join(work, "big.warc.gz")
+    with open(archive, "wb") as fh:
+        record = (b"WARC/1.1\r\nWARC-Type: response\r\nWARC-Target-URI: " + SITE.encode()
+                  + b"big.bin\r\nContent-Length: %d\r\n\r\n" % (len(head) + len(body)))
+        member = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+        fh.write(member.compress(record) + member.compress(head) + member.compress(body)
+                 + member.compress(b"\r\n\r\n") + member.flush())
+    import hashlib
+    expected = hashlib.sha256(body).hexdigest()
+    del body
+    folder = os.path.join(work, "copy")
+    os.makedirs(folder)
+    child = subprocess.run([sys.executable, "-c", f"""
+import os, re, resource, sys
+sys.path.insert(0, {os.path.join(ROOT, "lib")!r})
+import sitesource
+with open("/proc/self/status") as fh:
+    used = int(re.search(r"VmData:\\s+(\\d+) kB", fh.read()).group(1)) * 1024
+resource.setrlimit(resource.RLIMIT_DATA, (used + (64 << 20), used + (64 << 20)))
+cut = sitesource.cut_down({archive!r}, {folder!r})
+print(cut.kept, cut.uncookied)
+"""], capture_output=True, text=True)
+    copied = os.path.join(folder, "big.warc.gz")
+    return [
+        ("a response of 96 MB is copied without its cookie header by a process held to "
+         "64 MB more than it used",
+         lambda: child.returncode == 0 and child.stdout.split() == ["1", "1"]
+         or fail(child.stderr[-600:])),
+        ("and its payload is the same, byte for byte",
+         lambda: response_payload_digest(copied) == expected),
+    ]
+
+
+def response_payload_digest(path):
+    """The SHA-256 of the payload of a copy's one response, after its
+    warcinfo record, read in pieces."""
+    import gzip as gz
+    import hashlib
+    if not os.path.exists(path):
+        return None
+
+    def head(fh):
+        size, fields = 0, {}
+        while True:
+            line = fh.readline()
+            size += len(line)
+            if not line.strip():
+                return size, fields
+            name, _, value = line.decode().partition(":")
+            fields[name.strip().lower()] = value.strip()
+    with gz.open(path) as fh:
+        _, info = head(fh)
+        fh.read(int(info["content-length"]) + 4)
+        _, response = head(fh)
+        left = int(response["content-length"]) - head(fh)[0]
+        digest = hashlib.sha256()
+        while left:
+            piece = fh.read(min(left, 1 << 20))
+            if not piece:
+                break
+            digest.update(piece)
+            left -= len(piece)
+    return digest.hexdigest()
+
+
+def fail(said):
+    print("        " + said.replace("\n", "\n        "))
+    return False
 
 
 def case_data_pictures(work):
@@ -1540,6 +1923,10 @@ CASES = [
     ("a WARC held to an unpacker's limits", case_warc_limits),
     ("a browser's archive of a lesson", case_browser_archive),
     ("a browser's archive holding its maker's sign-ins", case_held_sign_ins),
+    ("the copy of a browser's archive that upstream/ is given", case_cut_down_copy),
+    ("that copy of an archive cut short, and where it can't be written",
+     case_cut_down_edges),
+    ("that copy written in pieces", case_cut_down_in_pieces),
     ("the parsers", case_parsers),
     ("EdTech Books", case_edtech_books),
     ("a Google Apps Script web app", case_apps_script),

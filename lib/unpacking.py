@@ -243,6 +243,19 @@ def add_part_option(parser):
 # A version-control folder isn't the book's: Git's can hold a token
 # (.git/config), and its objects are the book's files again.
 NOT_COPIED = (".git", ".hg", ".svn")
+# A name the project's upstream/ takes for a file or folder copied there.
+UPSTREAM_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ ()+-]*\Z")
+
+
+def copied_in(out, path):
+    """Whether Placed copies the file at path into the upstream/ of the
+    project whose folder is out: a file outside that folder, with a name
+    upstream/ takes."""
+    root, real = os.path.realpath(out), os.path.realpath(path)
+    if not os.path.isfile(real) or os.path.commonpath([root, real]) == root:
+        return False
+    name = os.path.basename(real)
+    return not name.startswith(".") and bool(UPSTREAM_NAME.match(name))
 
 
 def copy_folder(source, dest):
@@ -287,12 +300,17 @@ class Placed:
     part's from's, options the options given that change what's written.
     A file or a folder from outside the project is copied into upstream/
     once the unpacking is done, so the project holds what it was made
-    from, and every path it was read by is inside it."""
+    from, and every path it was read by is inside it. Where the unpacker
+    made upstream itself, a copy of the file made_from names (a web
+    archive without its browser's sign-ins), it's moved there rather than
+    copied, said to be that copy (copy_said), and made_from is named in
+    place of its own path, which is a temporary one."""
 
     def __init__(self, out, part, upstream=None, unpacker=None, options=(),
-                 from_run=False):
+                 from_run=False, made_from=None):
         self.out, self.part, self.from_run = out, part, from_run
         self.unpacker, self.options = unpacker, list(options)
+        self.made_from, self.copy_said = made_from, None
         self.kept, self.copy, self.source, self.unrecorded = [], None, None, None
         # What the record names as read, where it isn't the part's from:
         # a folder in output/, such as a repository a fetch wrote there.
@@ -375,7 +393,7 @@ class Placed:
                                "copied to the project's upstream/ and the part's from isn't "
                                "written.")
             return
-        if name.startswith(".") or not re.match(r"[A-Za-z0-9][A-Za-z0-9._ ()+-]*\Z", name):
+        if name.startswith(".") or not UPSTREAM_NAME.match(name):
             self.unrecorded = (f"{upstream} has a name the project's upstream/ doesn't take, "
                                "so it isn't copied there and the part's from isn't written.")
             return
@@ -395,7 +413,9 @@ class Placed:
         elif os.path.lexists(dest):
             if os.path.islink(dest) or not os.path.isfile(dest) \
                     or not filecmp.cmp(real, dest, shallow=False):
-                sys.exit(f"{dest} is there already and isn't {upstream}: a part's upstream "
+                what = (f"the copy of {self.made_from} unpacking writes there"
+                        if self.made_from else upstream)
+                sys.exit(f"{dest} is there already and isn't {what}: a part's upstream "
                          "file is never replaced. Move or rename one of them. Nothing was "
                          "unpacked.")
         else:
@@ -465,6 +485,12 @@ class Placed:
                   f"{os.path.dirname(self.copy[1])}/, the part's upstream folder: "
                   f"{files} file(s)"
                   + (f"; left out: {', '.join(left)}" if left else "") + ".")
+        elif self.copy and self.made_from:
+            os.makedirs(os.path.dirname(self.copy[1]), exist_ok=True)
+            shutil.move(*self.copy)
+            print(f"{os.path.basename(self.copy[1])} written to "
+                  f"{os.path.dirname(self.copy[1])}/, the part's upstream file: "
+                  + (self.copy_said or f"a copy of {self.made_from}") + ".")
         elif self.copy:
             os.makedirs(os.path.dirname(self.copy[1]), exist_ok=True)
             shutil.copyfile(*self.copy)
