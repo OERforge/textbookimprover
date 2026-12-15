@@ -1347,7 +1347,9 @@ class CutDown:
         self.body_hosts = set()
         # A blanked response's new payload digest and length, by its
         # record's id and its old payload digest (_digest_key), for a
-        # revisit after it.
+        # revisit after it. A revisit before it, written before its
+        # response is read, keeps the old: the copy is written in the
+        # archive's order, and nothing but a replay reads the digest.
         self.blanked = {}
 
     def row(self):

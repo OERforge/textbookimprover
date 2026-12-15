@@ -191,7 +191,9 @@ def main():
                              "given, overwrite with x's the value of any of the archive's "
                              "cookies found in a page's, a script's, or data's own content, "
                              "as a site's script can repeat a session's id, rather than "
-                             "count it and keep it; that content is written as decoded")
+                             "count it and keep it; that content is written as decoded, "
+                             "and a revisit of it is given its new digest unless the revisit "
+                             "comes first in the archive")
     add_part_option(parser)
     args = parser.parse_args()
     out = args.output
