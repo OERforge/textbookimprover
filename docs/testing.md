@@ -75,6 +75,8 @@ Nothing caught it, and nothing could: a syntax error is invisible to an interpre
 
 It compiles with Python 3.9 when one is installed, which is the authority, and scans for the known-newer constructs otherwise; any interpreter newer than 3.9 accepts some of them, so only 3.9 itself will do. Either way it reads each file's syntax tree for an annotation written `X | Y`, which 3.9 compiles and then fails on when the definition runs.
 
+The scan reads an f-string's replacement fields by the rules of every Python before 3.12, which read such a string to its first closing quote and parsed its fields after: a field may hold the delimiting quote only where it's three characters, and span lines only in a triple-quoted string, and may hold no comment, nor a backslash outside its format spec. The unit suite holds it to those rules on sources Python 3.11, which reads f-strings by 3.9's rules, compiled or refused (`check_portability_scan`).
+
 ### Running as Pandoc 3.9 would
 
 ```bash

@@ -32,8 +32,10 @@ accepts what 3.10 and 3.11 added, so it can't vouch for 3.9. Otherwise it
 falls back to scanning for the constructs that a newer interpreter
 accepts silently:
 
-  - f-string replacement fields spanning lines, reusing the delimiting
-    quote, or containing a backslash    (3.12, PEP 701; by the tokenizer)
+  - f-string replacement fields reusing the delimiting quote (all three
+    characters of a triple quote), spanning lines in a single-quoted
+    string, or holding a comment or a backslash outside a format spec
+                                         (3.12, PEP 701; by the tokenizer)
   - match statements                     (3.10; in the syntax tree)
   - str.removeprefix / removesuffix      (3.9)
 
@@ -146,53 +148,85 @@ def older_interpreter():
 def fstring_problems(path):
     """f-string constructs that need 3.12.
 
-    Inside an f-string, 3.12's tokenizer emits the replacement field as
-    ordinary tokens between FSTRING_START and FSTRING_END. That makes the
-    three lifted restrictions detectable: a token on a later line than the
-    brace that opened its field, a nested string reusing the delimiting
-    quote, or a backslash.
+    Before 3.12 an f-string was read as a string first, to its first
+    closing quote, and its replacement fields were parsed from that, an
+    expression in one holding no backslash and no comment. So a field
+    could hold the delimiting quote only where it is three characters, in
+    a triple-quoted string, the only kind a field could span lines in
+    too; and a format spec's own text, not being an expression, could hold
+    a backslash. 3.12's tokenizer emits a field as ordinary tokens between
+    FSTRING_START and FSTRING_END, which gives each field's braces, so its
+    text in the source, nested strings and f-strings among it, held to the
+    quote and the lines; and its tokens, held to the backslash and the
+    comment.
     """
     problems = []
     if not hasattr(tokenize, "FSTRING_START"):
         return problems                      # too old to tell us anything
 
-    with open(path, "rb") as handle:
-        try:
-            tokens = list(tokenize.tokenize(handle.readline))
-        except tokenize.TokenError as exc:
-            return [(0, f"could not be tokenized: {exc}")]
+    try:
+        with tokenize.open(path) as handle:
+            text = handle.read()
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (SyntaxError, tokenize.TokenError) as exc:
+        return [(0, f"could not be tokenized: {exc}")]
+    # Where each line begins in the text, which the tokenizer read with
+    # its line ends made "\n", as tokenize.open does.
+    starts = [0]
+    for line in text.split("\n"):
+        starts.append(starts[-1] + len(line) + 1)
 
-    quote, start_row, depth, field_row = None, 0, 0, 0
+    def offset(place):
+        return starts[place[0] - 1] + place[1]
+
+    # The f-strings a token is inside, innermost last: each one's quote,
+    # how many of its braces are open, and where its open field begins.
+    inside = []
     for token in tokens:
         if token.type == tokenize.FSTRING_START:
-            quote = token.string.lstrip("fFrRbB")
-            start_row, depth = token.start[0], 0
-        elif token.type == tokenize.FSTRING_END:
-            quote = None
-        elif quote is not None:
-            if token.type == tokenize.OP and token.string == "{":
-                depth += 1
-                field_row = token.start[0]
-            elif token.type == tokenize.OP and token.string == "}":
-                depth = max(0, depth - 1)
-            elif depth > 0:
-                if token.start[0] != field_row:
+            inside.append([token.string.lstrip("fFrRbB"), 0, None])
+            continue
+        if token.type == tokenize.FSTRING_END:
+            inside.pop()
+            continue
+        if not inside:
+            continue
+        current = inside[-1]
+        quote, depth = current[0], current[1]
+        if token.type == tokenize.OP and token.string == "{":
+            current[1] += 1
+            if not depth:
+                current[2] = token.end
+        elif token.type == tokenize.OP and token.string == "}" and depth:
+            current[1] -= 1
+            if depth == 1:
+                begun = current[2]
+                field = text[offset(begun):offset(token.start)]
+                if quote in field:
                     problems.append((
-                        field_row,
-                        "an f-string replacement field spans lines, which "
-                        "needs Python 3.12 (PEP 701)"))
-                    field_row = token.start[0]
-                if token.type == tokenize.STRING and token.string[:1] in quote:
-                    problems.append((
-                        token.start[0],
+                        begun[0],
                         "an f-string replacement field reuses the "
                         f"delimiting quote {quote}, which needs Python 3.12"))
-                if "\\" in token.string:
+                if len(quote) == 1 and "\n" in field:
                     problems.append((
-                        token.start[0],
-                        "an f-string replacement field contains a "
-                        "backslash, which needs Python 3.12"))
-    return problems
+                        begun[0],
+                        "an f-string replacement field spans lines, which "
+                        "needs Python 3.12 (PEP 701)"))
+        elif token.type == tokenize.COMMENT:
+            problems.append((
+                token.start[0],
+                "an f-string replacement field contains a comment, which "
+                "needs Python 3.12"))
+        elif "\\" in token.string and (
+                len(inside) > 1 or depth and token.type != tokenize.FSTRING_MIDDLE):
+            # Inside a nested f-string, its text too is the expression of
+            # the field it's in; otherwise, only a format spec's text is
+            # an FSTRING_MIDDLE inside a field.
+            problems.append((
+                token.start[0],
+                "an f-string replacement field contains a "
+                "backslash, which needs Python 3.12"))
+    return list(dict.fromkeys(problems))
 
 
 def later_syntax(path):

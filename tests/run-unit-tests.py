@@ -26567,6 +26567,112 @@ def check_run_all():
     ]
 
 
+def check_portability_scan():
+    """The portability test's scan of f-strings, which it uses where no
+    Python 3.9 is installed, on sources Python 3.11 compiled or refused,
+    since 3.11 reads f-strings by 3.9's rules: a replacement field may hold
+    a triple quote's character, and span lines in a triple-quoted string,
+    and its format spec may hold a backslash; but it may hold no single
+    quote's character, in a raw string, another kind of string, or a
+    nested f-string, nor a comment, nor a backslash elsewhere."""
+    portability = load(os.path.join(HERE, "run-portability-test.py"), "portability")
+    if not hasattr(portability.tokenize, "FSTRING_START"):
+        return [("the scan of f-strings",
+                 lambda: print("  skip  the scan needs Python 3.12's tokenizer") or True)]
+    work = scratch()
+    quote, lines = "reuses the delimiting quote", "spans lines"
+    comment, backslash = "contains a comment", "contains a backslash"
+    # Each source, and the reason the scan is to give, once, where Python
+    # 3.11 refused it, or None where 3.11 compiled it.
+    cases = [
+        ("a triple quote's character in a nested string",
+         'x = f"""{d["a"]}"""\n', None),
+        ("a triple single quote's character in a nested string",
+         "x = f'''{d['a']}'''\n", None),
+        ("a triple quote's character in a raw f-string",
+         'x = rf"""{d["a"]}"""\n', None),
+        ("a triple quote's character in an empty string",
+         'x = f"""{""}"""\n', None),
+        ("a triple quote's character before the field's end",
+         'x = f"""{y + "a"}"""\n', None),
+        ("a triple quote's character, a conversion, and a nested spec",
+         "x = f'''{d['a']!r:>{w}}'''\n", None),
+        ("a triple quote's character after doubled braces",
+         'x = f"""a{{b}}{d["a"]}"""\n', None),
+        ("a field across lines, the site tests' kind",
+         'x = f"""\nimport sys\nsys.path.insert(0, {os.path.join(ROOT, "lib")!r})\n"""\n',
+         None),
+        ("a field across lines in a triple-quoted string",
+         'x = f"""{1 +\n 2}"""\n', None),
+        ("a field across lines with a nested string",
+         'x = f"""{d[\n"a"]}"""\n', None),
+        ("a # in a nested string",
+         "x = f\"\"\"{'#'}\"\"\"\n", None),
+        ("a nested f-string with the other quote",
+         "x = f\"{f'{y}'}\"\n", None),
+        ("a nested f-string with one of a triple quote's characters",
+         'x = f"""{f"{y}"}"""\n', None),
+        ("quotes in the literal text before a field",
+         'x = f"""a""{y}"""\n', None),
+        ("a field in a format spec", 'x = f"{y:{w}}"\n', None),
+        ("a backslash in a format spec", 'x = f"{y:\\x3e5}"\n', None),
+        ("a backslash in the literal text", 'x = f"a\\n{y}"\n', None),
+        ("an escaped quote in the literal text", 'x = f"a\\"{y}"\n', None),
+        ("a dict literal in a field", "x = f\"{ {'a': 1}['a'] }\"\n", None),
+        ("a comparison in a field", 'x = f"{a != b}"\n', None),
+        ("doubled braces between fields", 'x = f"{y}{{}}{z}"\n', None),
+        ("a single quote's character in a nested string", 'x = f"{d["a"]}"\n', quote),
+        ("a single quote's character in a raw string", "x = f'{r'x'}'\n", quote),
+        ("a single quote's character in another kind of string",
+         "x = f'{\"it's\"}'\n", quote),
+        ("a triple quote in a nested string", "x = f\"\"\"{'\"\"\"'}\"\"\"\n", quote),
+        ("a nested f-string with the same quote", 'x = f"{f"{y}"}"\n', quote),
+        ("a nested f-string's field with its quote",
+         'x = f"""{f"{d["a"]}"}"""\n', quote),
+        ("a quote's character after a nested f-string",
+         "x = f\"{f'{y}'} {d[\"a\"]}\"\n", quote),
+        ("a quote's character in the second of two f-strings",
+         'x = f"{y!r}" f"{d["a"]}"\n', quote),
+        ("a quote's character after doubled braces", 'x = f"a{{b}}{d["a"]}"\n', quote),
+        ("a quote's character in each of two fields on a line",
+         'x = f"{d["a"]}{d["b"]}"\n', quote),
+        ("a field across lines in a single-quoted string", 'x = f"{(1 +\n 2)}"\n', lines),
+        ("a comment", 'x = f"""{1 # c\n}"""\n', comment),
+        ("a comment after a nested string", "x = f\"\"\"{'a' # c\n}\"\"\"\n", comment),
+        ("a backslash in a nested string", "x = f\"\"\"{'\\n'}\"\"\"\n", backslash),
+        ("a backslash in a nested f-string's text", "x = f\"{f'a\\n'}\"\n", backslash),
+        ("a backslash in a nested f-string's format spec",
+         "x = f\"\"\"{f'{y:\\x3e5}'}\"\"\"\n", backslash),
+    ]
+
+    def scanned(source):
+        path = os.path.join(work, "case.py")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(source)
+        return portability.fstring_problems(path)
+
+    found = [(name, reason, scanned(source)) for name, source, reason in cases]
+    passed = [(name, got) for name, reason, got in found if reason is None and got]
+    refused = [(name, got) for name, reason, got in found if reason is not None
+               and not (len(got) == 1 and reason in got[0][1])]
+    rows = (scanned('x = 1\ny = f"{d["a"]}"\n'), scanned('x = f"""{\n1 # c\n}"""\n'),
+            scanned("x = f\"\"\"{\n'\\n'}\"\"\"\n"))
+    return [
+        ("what Python 3.11 compiles, the scan passes: a triple quote's character in a "
+         "field, a field across lines in a triple-quoted string, a backslash in a format "
+         "spec, and a field of the kind the site tests have",
+         lambda: not passed or fail(f"got: {passed}")),
+        ("what 3.11 refuses, the scan finds once and says why: a single quote's character "
+         "in a field, in any kind of string or after a nested f-string, a triple quote, a "
+         "single-quoted field across lines, a comment, or a backslash outside a format spec",
+         lambda: not refused or fail(f"got: {refused}")),
+        ("a problem is given the line its field begins on, or its comment's or its "
+         "backslash's",
+         lambda: [[row for row, _ in got] for got in rows] == [[2], [2], [2]]
+         or fail(f"got: {rows}")),
+    ]
+
+
 def check_own_writes():
     """The files a run writes outside the sandbox, through no link a
     program in it could have left in output/: the lock, the sandbox's
@@ -28428,6 +28534,7 @@ GROUPS = [
     ("the workers a run's suites share", check_shared_workers),
     ("the manual pages' sources and the pages built from them", check_man_pages),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
+    ("the portability test's scan of f-strings", check_portability_scan),
 ]
 
 
