@@ -148,10 +148,13 @@ keys:
     type: path
     default: "."
     description: >
-      Not acted on yet: setting it changes nothing a package holds,
-      whose pages are those of an html target (includes, above). It's
-      for a directory of files to package that no conversion target
-      listed in includes produced.
+      A directory of files to package that no conversion target listed in
+      includes produced. Never acted on: a package's pages are those of an
+      html target (includes, above).
+    deprecated: >
+      it does nothing, never having been acted on, and a later version
+      will refuse it, as it refuses any setting it doesn't know: take the
+      line out.
 
   version:
     type: string

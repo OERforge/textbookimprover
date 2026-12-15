@@ -26673,6 +26673,75 @@ def check_portability_scan():
     ]
 
 
+def check_deprecated_settings():
+    """A deprecated setting, packaging.yaml's source_dir: read, so a file
+    that gives it doesn't stop a run, and warned of under each block that
+    gives it, the package settled and every package when none is; left
+    out of the sample build-cartridge.py --init writes, which keeps the
+    rest; and marked on the settings page."""
+    import laidout
+    import yaml
+    schema = oerconfig.load_schema(os.path.join(ROOT, "bin", "schema-packaging.yaml"))
+    project_schema = oerconfig.load_schema(os.path.join(ROOT, "lib", "schema-project.yaml"))
+    work = scratch("deprecated-")
+    laidout.project(work)
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.deprecated\n  title: Deprecated\n")
+    with open(os.path.join(work, "packaging.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("defaults:\n  source_dir: pages\ntargets:\n  cartridge:\n"
+                 "    format: common-cartridge\n    source_dir: other\n  zipped:\n"
+                 "    format: zip\n")
+    document = oerconfig.load_document(os.path.join(work, "packaging.yaml"))
+    settled = {}
+    for target in ("cartridge", "zipped", None):
+        try:
+            settled[target] = oerconfig.resolve(schema, project_schema, [document],
+                                                target=target).warnings
+        except oerconfig.ConfigError as exc:
+            settled[target] = f"refused: {exc}"
+
+    def under(warnings):
+        """The blocks the warnings name, each warning naming the file and
+        saying what to do."""
+        return [m.group(1) for w in warnings for m in [re.search(
+            r"packaging\.yaml: source_dir, under (\S+), is deprecated: it does nothing, "
+            r"never having been acted on.*: take the line out\.$", w)] if m]
+    init = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "build-cartridge.py"),
+                           "--no-sandbox", "-d", work, "--init"],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    sample_path = os.path.join(work, "output", "reports", "book", "packaging-sample.yaml")
+    sample_text = ""
+    if os.path.isfile(sample_path):
+        with open(sample_path, encoding="utf-8") as fh:
+            sample_text = fh.read()
+    sample = (yaml.safe_load(sample_text) or {}) if sample_text else {}
+    with open(os.path.join(ROOT, "docs", "packaging-settings.md"), encoding="utf-8") as fh:
+        page = fh.read()
+    return [
+        ("the schema marks source_dir deprecated, and no other setting",
+         lambda: [n for n, c in schema.keys.items() if c.deprecated] == ["source_dir"]
+         or fail(f"got: {[n for n, c in schema.keys.items() if c.deprecated]}")),
+        ("a packaging.yaml that gives it is read, warned of under defaults and the package "
+         "settled, or every package when none is, and nowhere for a package that doesn't",
+         lambda: all(isinstance(w, list) for w in settled.values())
+         and under(settled["cartridge"]) == ["defaults", "targets.cartridge"]
+         and under(settled["zipped"]) == ["defaults"] and len(settled["zipped"]) == 1
+         and under(settled[None]) == ["defaults", "targets.cartridge"]
+         or fail(f"got: {settled}")),
+        ("build-cartridge.py --init says so, and its sample leaves it out and keeps the rest",
+         lambda: init.returncode == 0
+         and init.stderr.count("source_dir, under ") == 2
+         and "source_dir" not in sample_text
+         and sample.get("targets", {}).get("cartridge", {}).get("format") == "common-cartridge"
+         and "every packaging setting but a deprecated one" in init.stdout
+         or fail(f"got: {init.returncode}, " + init.stderr[-500:] + sample_text[:300])),
+        ("the settings page marks it deprecated, and says what to do",
+         lambda: "**`source_dir`**—`path`; default `.`; **deprecated**" in page
+         and "*Deprecated:* it does nothing" in page and "take the line out." in page
+         or fail(page[page.find("source_dir") - 50:][:500])),
+    ]
+
+
 def check_own_writes():
     """The files a run writes outside the sandbox, through no link a
     program in it could have left in output/: the lock, the sandbox's
@@ -28535,6 +28604,7 @@ GROUPS = [
     ("the manual pages' sources and the pages built from them", check_man_pages),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
     ("the portability test's scan of f-strings", check_portability_scan),
+    ("a deprecated setting, packaging.yaml's source_dir", check_deprecated_settings),
 ]
 
 

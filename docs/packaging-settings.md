@@ -1,6 +1,6 @@
 # Packaging settings
 
-Settings that describe one package of the book, in `packaging.yaml`: under `defaults:` for every package, and per package under `targets:`. `python3 $T/bin/build-cartridge.py -d . --init` writes `packaging-sample.yaml` with every one and its description, at the value `packaging.yaml` gives it or else its default; rename it to `packaging.yaml` to use it (`T` is the directory you cloned the tools into). A setting marked *target only* can appear only inside a target. Generated from `bin/schema-packaging.yaml` by `util/settings-reference.py`; edit the schema, not this page.
+Settings that describe one package of the book, in `packaging.yaml`: under `defaults:` for every package, and per package under `targets:`. `python3 $T/bin/build-cartridge.py -d . --init` writes `packaging-sample.yaml` with every one but a *deprecated* one, and its description, at the value `packaging.yaml` gives it or else its default; rename it to `packaging.yaml` to use it (`T` is the directory you cloned the tools into). A setting marked *target only* can appear only inside a target. Generated from `bin/schema-packaging.yaml` by `util/settings-reference.py`; edit the schema, not this page.
 
 How converted files are assembled into a distributable package.
 
@@ -40,9 +40,11 @@ Put every file in the package inside one directory, so two books can't share a p
 
 The directory name to use. Left empty it's derived from the book's title and identifier: a readable portion from the title so the folder means something in a file manager, and a short digest of the identifier for uniqueness, which is where the uniqueness has to come from since two books can share a title. The version is deliberately not part of it—a prefix that changed between releases would make every update a fresh import rather than an update. Set this explicitly if you expect to edit the title, since the title is part of the derivation and changing it relocates everything.
 
-**`source_dir`**—`path`; default `.`
+**`source_dir`**—`path`; default `.`; **deprecated**
 
-Not acted on yet: setting it changes nothing a package holds, whose pages are those of an html target (includes, above). It's for a directory of files to package that no conversion target listed in includes produced.
+A directory of files to package that no conversion target listed in includes produced. Never acted on: a package's pages are those of an html target (includes, above).
+
+*Deprecated:* it does nothing, never having been acted on, and a later version will refuse it, as it refuses any setting it doesn't know: take the line out. A run that finds it set says so, and a sample leaves it out.
 
 **`version`**—`string`; default `""` (empty)
 

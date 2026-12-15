@@ -16,7 +16,9 @@ Rather than checking for those three keys, this walks the schema, sets
 every declared setting to a value that is not its default, writes the
 file, reads it back, and compares. A setting the writer forgets fails
 here whether or not anyone remembered to test for it, and a setting added
-later is covered the day it is declared.
+later is covered the day it is declared. A deprecated setting is the
+one exception, by design: it's read, and the writer leaves it out, so it
+reads back as its default.
 
 Copyright 2026 Robert Szarka
 
@@ -35,6 +37,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import os
+import re
 import sys
 import tempfile
 
@@ -176,6 +179,17 @@ def populate(node, target_only):
     return out
 
 
+def deprecated(node, prefix=""):
+    """Each deprecated setting's dotted path, and its default."""
+    found = {}
+    for name, child in node.keys.items():
+        if child.is_section:
+            found.update(deprecated(child, f"{prefix}{name}."))
+        elif child.deprecated:
+            found[f"{prefix}{name}"] = child.default
+    return found
+
+
 def flatten(values, prefix=""):
     flat = {}
     for key, value in (values or {}).items():
@@ -214,11 +228,23 @@ def check(schema_path):
 
         after = oc.resolve(schema, project_schema,
                            [oc.load_document(second)], target="awkward")
+        with open(second, encoding="utf-8") as handle:
+            written = handle.read()
 
+    left_out = deprecated(schema.root)
+    for key, default in left_out.items():
+        last = key.rsplit(".", 1)[-1]
+        if re.search(rf"(?m)^\s*{re.escape(last)}:", written):
+            problems.append(f"settings.{key} is deprecated, and the writer wrote it")
+        if flatten(after.settings).get(key) != default:
+            problems.append(f"settings.{key} is deprecated, and didn't read back as "
+                            f"its default, {default!r}")
     for layer in ("project", "settings"):
         was = flatten(getattr(before, layer))
         now = flatten(getattr(after, layer))
         for key in sorted(set(was) | set(now)):
+            if layer == "settings" and key in left_out:
+                continue
             if key not in now:
                 problems.append(f"{layer}.{key} was dropped by the writer")
             elif key not in was:
@@ -227,14 +253,14 @@ def check(schema_path):
                 problems.append(
                     f"{layer}.{key}: {was[key]!r} became {now[key]!r}")
 
-    declared = len(flatten(before.settings)) + len(flatten(before.project))
-    return name, declared, problems
+    declared = len(flatten(before.settings)) + len(flatten(before.project)) - len(left_out)
+    return name, declared, len(left_out), problems
 
 
 def main():
     failed = 0
     for schema_path in TOOL_SCHEMAS:
-        name, declared, problems = check(schema_path)
+        name, declared, left_out, problems = check(schema_path)
         if problems:
             failed += 1
             print(f"FAIL  {name} ({declared} settings)")
@@ -242,7 +268,8 @@ def main():
                 print(f"      {problem}")
         else:
             print(f"ok    {name}: {declared} settings survived the "
-                  "round trip unchanged")
+                  "round trip unchanged"
+                  + (f", and {left_out} deprecated one(s) were left out" if left_out else ""))
     return 1 if failed else 0
 
 

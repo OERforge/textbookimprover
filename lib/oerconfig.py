@@ -274,7 +274,7 @@ class Node:
 
     __slots__ = ("name", "path", "description", "type", "default", "values",
                  "item", "target_only", "book_level", "default_from_target", "keys",
-                 "stage", "minimum", "maximum")
+                 "stage", "minimum", "maximum", "deprecated")
 
     def __init__(self, name, path, raw, stage=None):
         self.name = name
@@ -291,6 +291,10 @@ class Node:
         self.target_only = bool(raw.get("target_only", False))
         self.book_level = bool(raw.get("book_level", False))
         self.default_from_target = bool(raw.get("default_from_target", False))
+        # A setting on its way out says why and what to do: it's still
+        # read, so a file that gives it doesn't stop a run, and the run
+        # says so (resolve); a sample leaves it out (write_config).
+        self.deprecated = " ".join(str(raw.get("deprecated") or "").split()) or None
         # Which step of a run a setting changes: filter (the intermediate
         # the filter writes), render (how a target writes its pages),
         # package (a whole-book output), or report. A section's stage is
@@ -518,6 +522,23 @@ def _merge(node, base, override, source, problems, warnings=None, block=""):
         else:
             out[key] = value
     return out
+
+
+def _deprecated_given(node, values, prefix=""):
+    """Each (dotted path, schema node) of a deprecated setting that values,
+    one block of a file as read, gives, whatever its value."""
+    found = []
+    if not isinstance(values, dict) or not node.is_section:
+        return found
+    for name, value in values.items():
+        child = node.keys.get(name)
+        if child is None:
+            continue
+        if child.deprecated:
+            found.append((f"{prefix}{name}", child))
+        elif child.is_section:
+            found += _deprecated_given(child, value, f"{prefix}{name}.")
+    return found
 
 
 # Settings an earlier version had, and where each went, so a configuration
@@ -1010,6 +1031,20 @@ def resolve(schema, project_schema, documents, target=None,
     if problems:
         raise ConfigError("\n".join(problems))
 
+    # A deprecated setting is read and does nothing, so a file that gives
+    # one is said to, wherever it's given: under defaults, and in the
+    # target being settled, or in every target where none is.
+    for doc in documents:
+        blocks = [("defaults", doc.defaults)]
+        if target is None:
+            blocks += [(f"targets.{name}", block) for name, block in doc.targets.items()]
+        elif target in doc.targets:
+            blocks.append((f"targets.{target}", doc.targets[target]))
+        for block_name, block in blocks:
+            for dotted, node in _deprecated_given(schema.root, block):
+                warnings.append(f"{doc.source}: {dotted}, under {block_name}, is "
+                                f"deprecated: {node.deprecated}")
+
     # A problem names the file that gave the value, not the last read.
     where = documents[-1].source if documents else "configuration"
     project = _coerce_tree(project_schema.root, project_raw, where, problems, _origin(
@@ -1487,6 +1522,8 @@ def _write_tree(node, values, lines, depth, skip_target_only, only=None):
             continue
         if only is not None and name not in only:
             continue
+        if child.deprecated:
+            continue
         lines.append("")
         if child.description:
             lines += _wrap_comment(child.description, indent)
@@ -1536,7 +1573,7 @@ def _write_target(node, overrides, target_name, lines, depth):
     """
     indent = "  " * depth
     for name, child in node.keys.items():
-        if not child.target_only:
+        if not child.target_only or child.deprecated:
             continue
         # The declared default, never the value resolving would derive
         # from it. Writing a derived value pins it: a filename worked out
@@ -1551,7 +1588,8 @@ def _write_target(node, overrides, target_name, lines, depth):
         lines.append(f"{indent}{name}: {_scalar(value)}")
 
     rest = {k: v for k, v in overrides.items()
-            if k in node.keys and not node.keys[k].target_only}
+            if k in node.keys and not node.keys[k].target_only
+            and not node.keys[k].deprecated}
     if rest:
         lines.append("")
         lines += _wrap_comment(
@@ -1569,9 +1607,9 @@ def _sample_header(schema, notes):
         f"# Configuration for {os.path.basename(schema.source)}"
         .replace("schema-", "").replace(".yaml", ""),
         "#",
-        "# Written from the schema, so every setting the tools read is",
-        "# below with its description. Values are your own where you set",
-        "# one and the documented default otherwise.",
+        "# Written from the schema, so every setting the tools read, but a",
+        "# deprecated one, is below with its description. Values are your",
+        "# own where you set one and the documented default otherwise.",
     ]
     return lines + [f"# {note}" for note in notes]
 
@@ -1711,7 +1749,8 @@ def write_config(schema, project_schema, resolved_defaults, targets, path,
     """Write a complete configuration file.
 
     Complete is the point: every declared setting appears, at its resolved
-    value, with its description above it. A generated file that omits
+    value, with its description above it, but a deprecated one, which a
+    sample put to use would only have the run warn of. A generated file that omits
     settings is how the old sample writer silently dropped three of them,
     and a web front end that has to round-trip a config cannot work from
     anything less.
@@ -1794,7 +1833,7 @@ def _emit_overrides(node, values, lines, depth):
     indent = "  " * depth
     for name, value in (values or {}).items():
         child = node.keys.get(name)
-        if child is None:
+        if child is None or child.deprecated:
             continue
         if child.is_section:
             inner = _flatten(child, value)

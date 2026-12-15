@@ -2034,7 +2034,7 @@ def main():
             dump_sample(sample, sample_path, notes, unknown_roles,
                         schema, project_schema, settled, sample_targets,
                         include_project=inline or False)
-            print(f"Wrote {sample_path}: every packaging setting with its "
+            print(f"Wrote {sample_path}: every packaging setting but a deprecated one, with its "
                   f"description, your own where you set one. {use_packaging} "
                   "to use it.")
             if not has_project_file and not inline:

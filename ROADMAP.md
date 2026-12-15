@@ -101,7 +101,7 @@ Two pieces are already in place for it: the schema carries a description per set
 
 ## 6. Splitting into separate repositories
 
-Eventually the two halves may be separate projects with a small shared library between them. Both standalone cases are already close: packaging is read-only with respect to page content and runs against any directory of HTML, and conversion has no packaging logic. v0.2 removed the last coupling, which was the config.
+Eventually the two halves may be separate projects with a small shared library between them. Conversion is close to standing alone already: it has no packaging logic, and v0.2 removed the coupling that was the config. Packaging is read-only with respect to page content, but it reads its pages from a project, those of the `html` target its `includes` names, in `output/<target>/`, since no path into or out of a project comes from the command line. A packager on its own would need another way to be given its pages, a folder of HTML no conversion made, read within the same rules as any path a setting names. `packaging.yaml`'s `source_dir` was declared for that in v0.2 and never acted on; it's deprecated, so that whatever takes its place starts clean.
 
 When that time comes, we'll need the library versioned and released on its own, and the conformance fixtures promoted from tests to a compatibility contract, ensuring that a conversion repo pinned to one version still resolves configs the same way as a packaging repo on another.
 
