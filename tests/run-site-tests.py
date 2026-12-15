@@ -1182,6 +1182,8 @@ def case_cookie_in_content(work):
             '<p>Words.</p></main></body></html>' % SESSION).encode()
     page_body = gz.compress(page, mtime=0)
     page_digest = "sha256:" + hashlib.sha256(page_body).hexdigest()
+    revisit_head = (b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                    b"Content-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(page_body))
     head = ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
             f"Set-Cookie: auth={SET_VALUE}; Path=/; Secure\r\n"
             f"x-wabac-preset-cookie: dekisession={SESSION}; lang=en\r\n"
@@ -1202,11 +1204,14 @@ def case_cookie_in_content(work):
         warc_record(SITE + "book/pic.png", "200 OK\r\nContent-Type: image/png", picture),
         warc_record(SITE + "book/site.css", "200 OK\r\nContent-Type: text/css\r\n"
                     "Content-Encoding: br", b"not brotli"),
-        warc_raw("revisit", SITE + "book/one-again.html",
-                 b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                 b"Content-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(page_body),
+        warc_raw("revisit", SITE + "book/one-again.html", revisit_head,
                  "WARC-Refers-To-Target-URI: " + SITE + "book/one.html",
                  "WARC-Refers-To: <urn:uuid:11>", "WARC-Payload-Digest: " + page_digest),
+        # As ArchiveWeb.page writes a revisit: its digest sha-256, where
+        # the response's is sha256, and no WARC-Refers-To.
+        warc_raw("revisit", SITE + "book/one-later.html", revisit_head,
+                 "WARC-Refers-To-Target-URI: " + SITE + "book/one.html",
+                 "WARC-Payload-Digest: sha-256:" + page_digest.partition(":")[2]),
     ]
     wacz = os.path.join(work, "session.wacz")
     with zipfile.ZipFile(wacz, "w") as z:
@@ -1246,7 +1251,8 @@ def case_cookie_in_content(work):
         return block.partition(b"\r\n\r\n")[2]
     one_fields, one_block = blank_copy.get(SITE + "book/one.html", ({}, b""))
     one_head, _, one_payload = one_block.partition(b"\r\n\r\n")
-    again_fields, again_block = blank_copy.get(SITE + "book/one-again.html", ({}, b""))
+    revisits = [blank_copy.get(SITE + "book/" + name, ({}, b""))
+                for name in ("one-again.html", "one-later.html")]
     values = (SESSION.encode(), SET_VALUE.encode())
     host = urlsplit(SITE).hostname
     return [
@@ -1290,13 +1296,15 @@ def case_cookie_in_content(work):
          and one_fields.get("warc-block-digest")
          == "sha256:" + hashlib.sha256(one_block).hexdigest()
          and content(blank_copy, "app.js") == b'var s = "%s";' % (b"x" * len(SESSION))),
-        ("a revisit of it after it is given its new payload digest, and a head that says "
-         "what's written there now",
-         lambda: again_fields.get("warc-payload-digest")
-         == one_fields.get("warc-payload-digest")
-         and b"content-encoding" not in again_block.lower()
-         and b"Content-Length: %d" % len(one_payload) in again_block
-         and int(again_fields.get("content-length", -1)) == len(again_block)),
+        ("a revisit of it after it, by its record's id or by its payload digest however "
+         "the digest's algorithm is written (sha-256 for sha256), is given its new payload "
+         "digest, and a head that says what's written there now",
+         lambda: all(fields.get("warc-payload-digest") == one_fields.get("warc-payload-digest")
+                     and b"content-encoding" not in block.lower()
+                     and b"Content-Length: %d" % len(one_payload) in block
+                     and int(fields.get("content-length", -1)) == len(block)
+                     for fields, block in revisits)
+         or fail(str([f.get("warc-payload-digest") for f, _ in revisits]))),
         ("the warning and the row say the values were overwritten; the sources are those "
          "the kept copy makes, holding none",
          lambda: "the value of one of those cookies overwritten in the content of 3 of its "

@@ -1346,7 +1346,8 @@ class CutDown:
         self.in_bodies = self.unsearched = 0
         self.body_hosts = set()
         # A blanked response's new payload digest and length, by its
-        # record's id and its old payload digest, for a revisit after it.
+        # record's id and its old payload digest (_digest_key), for a
+        # revisit after it.
         self.blanked = {}
 
     def row(self):
@@ -1597,6 +1598,26 @@ def _cookie_spans(content, values):
     return spans
 
 
+def _digest_key(given):
+    """A WARC digest as compared: its algorithm's name lowercased without
+    hyphens or underscores, so that sha256 and sha-256 are one, as
+    ArchiveWeb.page writes a response's and a revisit's; and its value
+    decoded from hex or base32 where it's either, else as written. None
+    where there's none."""
+    algorithm, sep, value = (given or "").strip().partition(":")
+    value = value.strip()
+    if not sep or not value:
+        return None
+    algorithm = algorithm.strip().lower().replace("-", "").replace("_", "")
+    for decode in (bytes.fromhex,
+                   lambda v: base64.b32decode(v.upper() + "=" * (-len(v) % 8))):
+        try:
+            return ("digest", algorithm, decode(value))
+        except ValueError:
+            continue
+    return ("digest", algorithm, value)
+
+
 def _blanked(content, spans):
     """content with each span overwritten with x's, its length kept."""
     out = bytearray(content)
@@ -1692,8 +1713,8 @@ def _copy_record(cut, out, budget, info_id, version, lines, headers, block):
     changed, payload = uncookied, None
     media = fields.get("content-type", "").split(";")[0].strip().lower()
     if kind == "revisit" and cut.blank:
-        given = (cut.blanked.get(headers.get("warc-payload-digest", ""))
-                 or cut.blanked.get(headers.get("warc-refers-to", "")))
+        given = (cut.blanked.get(_digest_key(headers.get("warc-payload-digest")))
+                 or cut.blanked.get(("id", headers.get("warc-refers-to"))))
         if given:
             # A revisit of a response whose content was blanked: its head
             # says what's written there now.
@@ -1735,9 +1756,9 @@ def _copy_record(cut, out, budget, info_id, version, lines, headers, block):
             if cut.blank:
                 whole = _blanked(content, spans)
                 payload = b"sha256:" + hashlib.sha256(whole).hexdigest().encode()
-                for key in (headers.get("warc-record-id"),
-                            headers.get("warc-payload-digest")):
-                    if key:
+                for key in (("id", headers.get("warc-record-id")),
+                            _digest_key(headers.get("warc-payload-digest"))):
+                    if key and key[-1]:
                         cut.blanked[key] = (payload, len(whole))
                 head, changed = _identity_head(head, len(whole)), True
     pieces = ([head, whole] if whole is not None
