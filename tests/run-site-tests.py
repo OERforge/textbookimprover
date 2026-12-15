@@ -1160,6 +1160,167 @@ def cut_refused(work, wacz):
         == b"something else"
 
 
+# Dummy cookie values a site's own pages, data, and script repeat, as
+# LibreTexts' pages do their session's id: each of twelve or more letters
+# and digits in a row, and two short ones that aren't looked for.
+SESSION, SET_VALUE = "dummysession0123456789", "dummysetcookie4567890"
+
+
+def case_cookie_in_content(work):
+    """A cookie's value that a site's pages, data, and script repeat in
+    their content: counted in the copy upstream/ is given and kept, and
+    with --blank-cookies overwritten with x's, the content written as
+    decoded and a revisit of it given its new digest."""
+    import gzip as gz
+    import hashlib
+    import json
+    import zipfile
+    import sitesource
+    os.makedirs(work)
+    page = ('<html><head><title>One</title><script>var cfg = {"sessionId":"%s",'
+            '"theme":"darkmode"};</script></head><body class="darkmode"><main><h1>One</h1>'
+            '<p>Words.</p></main></body></html>' % SESSION).encode()
+    page_body = gz.compress(page, mtime=0)
+    page_digest = "sha256:" + hashlib.sha256(page_body).hexdigest()
+    head = ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+            f"Set-Cookie: auth={SET_VALUE}; Path=/; Secure\r\n"
+            f"x-wabac-preset-cookie: dekisession={SESSION}; lang=en\r\n"
+            "Content-Encoding: gzip\r\n\r\n").encode()
+    picture = PNG + SESSION.encode()
+    records = [
+        warc_request(SITE + "book/one.html",
+                     f"Cookie: dekisession={SESSION}; lang=en; theme=darkmode"),
+        warc_raw("response", SITE + "book/one.html", head + page_body,
+                 "WARC-Record-ID: <urn:uuid:11>", "WARC-Payload-Digest: " + page_digest),
+        warc_record(SITE + "book/two.html", "200 OK\r\nContent-Type: text/html",
+                    b"<html><head><title>Two</title></head><body><main><h1>Two</h1>"
+                    b"<p>More words.</p></main></body></html>", chunked=True),
+        warc_record(SITE + "book/cfg.json", "200 OK\r\nContent-Type: application/json",
+                    json.dumps({"user": {"auth": SET_VALUE}}).encode()),
+        warc_record(SITE + "book/app.js", "200 OK\r\nContent-Type: application/javascript",
+                    f'var s = "{SESSION}";'.encode(), gzipped=True),
+        warc_record(SITE + "book/pic.png", "200 OK\r\nContent-Type: image/png", picture),
+        warc_record(SITE + "book/site.css", "200 OK\r\nContent-Type: text/css\r\n"
+                    "Content-Encoding: br", b"not brotli"),
+        warc_raw("revisit", SITE + "book/one-again.html",
+                 b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                 b"Content-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(page_body),
+                 "WARC-Refers-To-Target-URI: " + SITE + "book/one.html",
+                 "WARC-Refers-To: <urn:uuid:11>", "WARC-Payload-Digest: " + page_digest),
+    ]
+    wacz = os.path.join(work, "session.wacz")
+    with zipfile.ZipFile(wacz, "w") as z:
+        z.writestr("archive/data.warc.gz", b"".join(records))
+        z.writestr("pages/pages.jsonl", '{"format": "json-pages-1.0"}\n'
+                   + json.dumps({"url": SITE + "book/one.html", "title": "One"}) + "\n"
+                   + json.dumps({"url": SITE + "book/two.html"}) + "\n")
+        z.writestr("datapackage.json", "{}")
+    out, blanked = os.path.join(work, "book"), os.path.join(work, "blanked")
+    kept, blank = unpack([wacz], out), unpack([wacz], blanked, "--blank-cookies")
+    whole = unpack([wacz], os.path.join(work, "whole"), "--whole-archive",
+                   "--blank-cookies")
+    two = unpack([wacz, os.path.join(work, "book", "upstream", "session.warc.gz")],
+                 os.path.join(work, "two"), "--blank-cookies")
+
+    def copy_of(project):
+        path = os.path.join(project, "upstream", "session.warc.gz")
+        return {f.get("warc-target-uri"): (f, b) for f, b in
+                warc_parts(open(path, "rb").read())} if os.path.exists(path) else {}
+    kept_copy, blank_copy = copy_of(out), copy_of(blanked)
+
+    def row(project):
+        if not os.path.exists(place(project, "unpack-report.csv")):
+            return ""
+        return "".join(r["Detail"] for r in report(project) if r["Check"] == "upstream-copy")
+
+    def sources(project):
+        found = {}
+        for top, _, files in os.walk(place(project)):
+            for name in files:
+                with open(os.path.join(top, name), "rb") as fh:
+                    found[os.path.relpath(os.path.join(top, name), place(project))] = fh.read()
+        return found
+
+    def content(copy, name):
+        fields, block = copy.get(SITE + "book/" + name, ({}, b""))
+        return block.partition(b"\r\n\r\n")[2]
+    one_fields, one_block = blank_copy.get(SITE + "book/one.html", ({}, b""))
+    one_head, _, one_payload = one_block.partition(b"\r\n\r\n")
+    again_fields, again_block = blank_copy.get(SITE + "book/one-again.html", ({}, b""))
+    values = (SESSION.encode(), SET_VALUE.encode())
+    host = urlsplit(SITE).hostname
+    return [
+        ("by default the copy keeps the values, each payload as recorded, and its row "
+         "counts the responses repeating one, by host, and what wasn't searched",
+         lambda: kept.returncode == 0
+         and content(kept_copy, "one.html") == page_body
+         and SESSION.encode() in gunzip(content(kept_copy, "app.js"))
+         and f"; 3 response(s) kept repeat the value of one of its cookies in their own "
+         f"content, kept as it was, for 1 host(s): {host}; 1 page(s), script(s), style "
+         "sheet(s), or data not searched for its cookies' values" in row(out)
+         or fail(kept.stderr[-600:] + row(out))),
+        ("the warning says so, with the count and the host, names --blank-cookies, and "
+         "gives no value",
+         lambda: "The project's copy, upstream/session.warc.gz, holds none of their "
+         "headers, nor the requests the browser sent, but 3 of its responses repeat the "
+         f"value of one of those cookies in their own content (a site's script can hold a "
+         f"session's id), for 1 host(s) ({host}) (1 of its pages, scripts, style sheets, "
+         "or data not searched for their values: unpack-report.csv): keep the copy and "
+         "session.wacz to yourself, or take the copy out of upstream/ and unpack again "
+         "with --blank-cookies" in kept.stderr
+         and not any(v.decode() in kept.stdout + kept.stderr for v in values)
+         or fail(kept.stderr[-900:])),
+        ("with --blank-cookies no page, data, or script of the copy holds a value, and "
+         "the picture, which isn't searched, is copied as it was",
+         lambda: blank.returncode == 0 and blank_copy
+         and not any(v in gunzip(c) if c[:2] == b"\x1f\x8b" else v in c
+                     for v in values for c in (content(blank_copy, n) for n in
+                                               ("one.html", "cfg.json", "app.js")))
+         and content(blank_copy, "pic.png") == picture
+         or fail(blank.stderr[-600:])),
+        ("a blanked response is written as decoded, each value overwritten with as many "
+         "x's, the short values left; its head without its encoding, with its length; "
+         "its payload digest, length, and block digest its own",
+         lambda: one_payload == page.replace(SESSION.encode(), b"x" * len(SESSION))
+         and b"darkmode" in one_payload and b"content-encoding" not in one_head.lower()
+         and b"\r\nContent-Length: %d" % len(one_payload) in one_head
+         and one_fields.get("warc-payload-digest")
+         == "sha256:" + hashlib.sha256(one_payload).hexdigest()
+         and int(one_fields.get("content-length", -1)) == len(one_block)
+         and one_fields.get("warc-block-digest")
+         == "sha256:" + hashlib.sha256(one_block).hexdigest()
+         and content(blank_copy, "app.js") == b'var s = "%s";' % (b"x" * len(SESSION))),
+        ("a revisit of it after it is given its new payload digest, and a head that says "
+         "what's written there now",
+         lambda: again_fields.get("warc-payload-digest")
+         == one_fields.get("warc-payload-digest")
+         and b"content-encoding" not in again_block.lower()
+         and b"Content-Length: %d" % len(one_payload) in again_block
+         and int(again_fields.get("content-length", -1)) == len(again_block)),
+        ("the warning and the row say the values were overwritten; the sources are those "
+         "the kept copy makes, holding none",
+         lambda: "the value of one of those cookies overwritten in the content of 3 of its "
+         "responses (--blank-cookies)" in blank.stderr
+         and "each value overwritten with x's" in row(blanked)
+         and sources(out) and sources(out) == sources(blanked)
+         and not any(v in s for v in values for s in sources(out).values())),
+        ("--blank-cookies where no copy is made, with --whole-archive or two archives, "
+         "is refused, and nothing is unpacked",
+         lambda: whole.returncode != 0 and two.returncode != 0
+         and "--blank-cookies is for the copy of one web archive" in whole.stderr
+         and "(--whole-archive copies the archive whole). Nothing was unpacked."
+         in whole.stderr and "Nothing was unpacked." in two.stderr
+         and not os.path.exists(os.path.join(work, "whole", "upstream"))
+         and not os.path.exists(os.path.join(work, "two"))),
+        ("a value is found by a run of twelve or more letters and digits: whole where "
+         "it's there whole, the run alone where it's written otherwise",
+         lambda: sitesource._cookie_spans(
+             b'a "dummy/abcdefghijkl99" b "dummy\\/abcdefghijkl99" c abcdefghijkl99x',
+             {b"abcdefghijkl99": [(b"dummy/abcdefghijkl99", 6)]})
+         == [(3, 23), (35, 49)]),
+    ]
+
+
 def case_cut_down_edges(work):
     """The copy of an archive whose last record is cut short, and of one
     that can't be written."""
@@ -1215,7 +1376,9 @@ def case_cut_down_edges(work):
 def case_cut_down_in_pieces(work):
     """The copy written a record at a time and each record in pieces: a
     response of 96 MB, whose cookie header is taken off, copied by a
-    process whose memory is held to 64 MB more than it used before."""
+    process whose memory is held to 64 MB more than it used before; and
+    the same 96 MB as a JSON response's gzipped content, read for a token
+    no further than what's read to, and left out."""
     import random
     import zlib
     os.makedirs(work)
@@ -1228,38 +1391,55 @@ def case_cut_down_in_pieces(work):
     noise = random.Random(7)
     unit = noise.randbytes(16384) * 4
     body = b"".join(unit + noise.randbytes(256) for _ in range(1536))
-    head = (b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
-            b"Set-Cookie: s=dummyset789\r\n\r\n")
-    archive = os.path.join(work, "big.warc.gz")
-    with open(archive, "wb") as fh:
-        record = (b"WARC/1.1\r\nWARC-Type: response\r\nWARC-Target-URI: " + SITE.encode()
-                  + b"big.bin\r\nContent-Length: %d\r\n\r\n" % (len(head) + len(body)))
-        member = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
-        fh.write(member.compress(record) + member.compress(head) + member.compress(body)
-                 + member.compress(b"\r\n\r\n") + member.flush())
+
+    def archive(name, head, content):
+        path = os.path.join(work, name)
+        with open(path, "wb") as fh:
+            record = (b"WARC/1.1\r\nWARC-Type: response\r\nWARC-Target-URI: "
+                      + SITE.encode() + name.encode() + b"\r\nContent-Length: %d\r\n\r\n"
+                      % (len(head) + len(content)))
+            member = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+            fh.write(member.compress(record) + member.compress(head)
+                     + member.compress(content) + member.compress(b"\r\n\r\n")
+                     + member.flush())
+        return path
+    big = archive("big.warc.gz", b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream"
+                  b"\r\nSet-Cookie: s=dummyset789\r\n\r\n", body)
+    gzipped = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    data = archive("data.warc.gz", b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                   b"Content-Encoding: gzip\r\n\r\n", gzipped.compress(body) + gzipped.flush())
     import hashlib
     expected = hashlib.sha256(body).hexdigest()
     del body
-    folder = os.path.join(work, "copy")
-    os.makedirs(folder)
-    child = subprocess.run([sys.executable, "-c", f"""
+
+    def held(path, *before):
+        folder = os.path.join(work, os.path.basename(path) + "-copy")
+        os.makedirs(folder)
+        return folder, subprocess.run([sys.executable, "-c", f"""
 import os, re, resource, sys
 sys.path.insert(0, {os.path.join(ROOT, "lib")!r})
 import sitesource
+{chr(10).join(before)}
 with open("/proc/self/status") as fh:
     used = int(re.search(r"VmData:\\s+(\\d+) kB", fh.read()).group(1)) * 1024
 resource.setrlimit(resource.RLIMIT_DATA, (used + (64 << 20), used + (64 << 20)))
-cut = sitesource.cut_down({archive!r}, {folder!r})
-print(cut.kept, cut.uncookied)
+cut = sitesource.cut_down({path!r}, {folder!r})
+print(cut.kept, cut.uncookied, cut.others)
 """], capture_output=True, text=True)
+    folder, child = held(big)
+    _, json_child = held(data, "sitesource.TEXT_MOST = 32 << 20")
     copied = os.path.join(folder, "big.warc.gz")
     return [
         ("a response of 96 MB is copied without its cookie header by a process held to "
          "64 MB more than it used",
-         lambda: child.returncode == 0 and child.stdout.split() == ["1", "1"]
+         lambda: child.returncode == 0 and child.stdout.split() == ["1", "1", "0"]
          or fail(child.stderr[-600:])),
         ("and its payload is the same, byte for byte",
          lambda: response_payload_digest(copied) == expected),
+        ("a JSON response whose gzipped content is 96 MB is read for a token no further "
+         "than what's read to, and left out, by a process held to 64 MB more",
+         lambda: json_child.returncode == 0 and json_child.stdout.split() == ["0", "0", "1"]
+         or fail(json_child.stderr[-600:])),
     ]
 
 
@@ -2061,6 +2241,7 @@ CASES = [
     ("that copy of an archive cut short, and where it can't be written",
      case_cut_down_edges),
     ("that copy written in pieces", case_cut_down_in_pieces),
+    ("a cookie's value a site's pages repeat, in that copy", case_cookie_in_content),
     ("a web archive's records read in pieces", case_read_in_pieces),
     ("the parsers", case_parsers),
     ("EdTech Books", case_edtech_books),

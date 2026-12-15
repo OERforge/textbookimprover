@@ -11,7 +11,7 @@ textbookimprover-unpack-site - unpack a book saved from the web into a project's
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/unpack-site.py** **-o** _OUTPUT_ \[**--whole-pages**\] \[**--third-party** _HOST_\] \[**--profile** **just-the-docs**|**scribble**|**oercommons**|**asciidoctor**|**wordpress**|**libretexts**|**generic**\] \[**--whole-archive**\] \[**--part** _NAME_\] _INPUTS_...
+**bin/unpack-site.py** **-o** _OUTPUT_ \[**--whole-pages**\] \[**--third-party** _HOST_\] \[**--profile** **just-the-docs**|**scribble**|**oercommons**|**asciidoctor**|**wordpress**|**libretexts**|**generic**\] \[**--whole-archive**\] \[**--blank-cookies**\] \[**--part** _NAME_\] _INPUTS_...
 <!-- /generated -->
 
 # DESCRIPTION
@@ -22,7 +22,7 @@ By default it writes a book: each page's content and nothing around it. The prog
 
 In both, every reference points to what the project holds: a link between pages to the page's file, an image or a stylesheet to its one copy under `assets/`, and anything not held to the address it had. `project.yaml` holds the book's title and language and, as `contents`, the order the site's own menus give.
 
-A web archive given from outside the project is copied into the project's `upstream/` as a WARC of its own, holding its responses and revisits alone, without the requests its browser sent, the cookies its responses set or carried, or a record that holds a token, and the part is unpacked from that copy. With `--whole-archive` the archive is copied whole.
+A web archive given from outside the project is copied into the project's `upstream/` as a WARC of its own, holding its responses and revisits alone, without the requests its browser sent, the cookies its responses set or carried, or a record that holds a token, and the part is unpacked from that copy. A cookie's value that a page's, a script's, or data's own content repeats is counted and kept, or with `--blank-cookies` overwritten with x's. With `--whole-archive` the archive is copied whole.
 
 The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) builds. What the unpacking noticed and did not decide is listed in `unpack-report.csv`.
 
@@ -56,6 +56,10 @@ The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-
 - **--whole-archive**
 
   Copy a web archive into the project's upstream/ whole, with the requests its browser sent and the cookies and tokens its records hold, rather than a copy of its responses without them.
+
+- **--blank-cookies**
+
+  In the copy of a web archive the project's upstream/ is given, overwrite with x's the value of any of the archive's cookies found in a page's, a script's, or data's own content, as a site's script can repeat a session's id, rather than count it and keep it; that content is written as decoded.
 
 - **--part** _NAME_
 

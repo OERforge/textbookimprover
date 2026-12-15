@@ -107,11 +107,15 @@ def held_warning(held, placed, cut=None):
     """What to say of web archives that hold the recording browser's
     cookies or tokens ({name: sitesource.Held}): how many of each, the
     hosts, and where a copy of the archive went, the copy without them
-    (cut, a sitesource.CutDown) or the archive itself. Never a value."""
+    (cut, a sitesource.CutDown) or the archive itself, and what of a
+    cookie's value the copy's responses repeat in their content. Never a
+    value."""
+    def listed(hosts):
+        return ", ".join(projectpaths.shown(h) for h in hosts[:5]) + (
+            ", and others" if len(hosts) > 5 else "")
     names = sorted(held)
     hosts = sorted(set().union(*(held[n].hosts_of() for n in names)))
-    shown = ", ".join(projectpaths.shown(h) for h in hosts[:5]) + (
-        ", and others" if len(hosts) > 5 else "")
+    shown = listed(hosts)
     counts = "; ".join((f"{projectpaths.shown(n)}, " if len(names) > 1 else "")
                        + held[n].said() for n in names)
     which = " and ".join(projectpaths.shown(n) for n in names)
@@ -120,11 +124,28 @@ def held_warning(held, placed, cut=None):
     text = (f"WARNING: {which} {'hold' if many else 'holds'} the cookies or tokens of the "
             f"browser that recorded {it}, which may let whoever has {it} use that "
             f"browser's sign-ins until they end: {counts}, for {len(hosts)} host(s) "
-            f"({shown}). The sources get none of the cookies or headers. ")
+            f"({shown}). The sources get none of the headers that carry them. ")
     if cut and placed.source:
-        text += (f"The project's copy, {projectpaths.shown(placed.source)}, holds none of "
-                 f"them, nor the requests the browser sent: keep {which} itself to "
-                 "yourself")
+        copy = projectpaths.shown(placed.source)
+        if cut.in_bodies and not cut.blank:
+            text += (f"The project's copy, {copy}, holds none of their headers, nor the "
+                     f"requests the browser sent, but {cut.in_bodies} of its responses "
+                     "repeat the value of one of those cookies in their own content (a "
+                     "site's script can hold a session's id), for "
+                     f"{len(cut.body_hosts)} host(s) ({listed(sorted(cut.body_hosts))})")
+        else:
+            text += (f"The project's copy, {copy}, holds none of them, nor the requests "
+                     "the browser sent"
+                     + (", the value of one of those cookies overwritten in the content of "
+                        f"{cut.in_bodies} of its responses (--blank-cookies)"
+                        if cut.in_bodies else ""))
+        if cut.unsearched:
+            text += (f" ({cut.unsearched} of its pages, scripts, style sheets, or data not "
+                     "searched for their values: unpack-report.csv)")
+        text += (f": keep the copy and {which} to yourself, or take the copy out of "
+                 "upstream/ and unpack again with --blank-cookies"
+                 if cut.in_bodies and not cut.blank
+                 else f": keep {which} itself to yourself")
     elif placed.source:
         text += (f"The part is unpacked from {projectpaths.shown(placed.source)}, which "
                  "holds them too: share the project only as an archive packed without "
@@ -165,6 +186,12 @@ def main():
                              "the requests its browser sent and the cookies and tokens its "
                              "records hold, rather than a copy of its responses without "
                              "them")
+    parser.add_argument("--blank-cookies", action="store_true",
+                        help="in the copy of a web archive the project's upstream/ is "
+                             "given, overwrite with x's the value of any of the archive's "
+                             "cookies found in a page's, a script's, or data's own content, "
+                             "as a site's script can repeat a session's id, rather than "
+                             "count it and keep it; that content is written as decoded")
     add_part_option(parser)
     args = parser.parse_args()
     out = args.output
@@ -183,16 +210,22 @@ def main():
     # copy, as a run would unpack it again (sitesource.cut_down). Its
     # resources are written to the same folder as they're read.
     inputs, cut = list(args.inputs), None
+    copying = (len(inputs) == 1 and not args.from_run and not args.whole_archive
+               and sitesource.is_warc(inputs[0]) and copied_in(out, inputs[0]))
+    if args.blank_cookies and not copying:
+        sys.exit("--blank-cookies is for the copy of one web archive, given from outside "
+                 "the project, that its upstream/ is given, and no such copy is made here"
+                 + (" (--whole-archive copies the archive whole)" if args.whole_archive
+                    else "") + ". Nothing was unpacked.")
     try:
         work = projectpaths.mkdtemp(prefix="unpack-site-")
     except OSError as exc:
         sys.exit(f"No folder could be made to write in ({exc.strerror or exc}); TMPDIR "
                  "names where it's made. Nothing was unpacked.")
     TEMPORARY.append(work)
-    if len(inputs) == 1 and not args.from_run and not args.whole_archive \
-            and sitesource.is_warc(inputs[0]) and copied_in(out, inputs[0]):
+    if copying:
         try:
-            cut = sitesource.cut_down(inputs[0], work)
+            cut = sitesource.cut_down(inputs[0], work, blank=args.blank_cookies)
         except sitesource.TooMuch as exc:
             sys.exit(f"{exc}, more than an unpacker takes. Nothing was unpacked.")
         except sitesource.Unreadable as exc:
@@ -227,8 +260,11 @@ def main():
     if cut:
         placed.copy_said = (f"a copy of {projectpaths.shown(args.inputs[0])} without the "
                             "requests its browser sent, the cookies its responses set or "
-                            "carried, or a record holding a token (unpack-report.csv, "
-                            "upstream-copy)")
+                            "carried, or a record holding a token"
+                            + (", the value of one of its cookies overwritten in the "
+                               f"content of {cut.in_bodies} response(s)"
+                               if cut.blank and cut.in_bodies else "")
+                            + " (unpack-report.csv, upstream-copy)")
     if args.part and len(args.inputs) > 1:
         placed.unrecorded = ("More than one input was given, so the part's from, which "
                              "names one file, isn't written.")

@@ -1100,9 +1100,29 @@ KEPT_WARC_HEADERS = frozenset((
     "warc-truncated", "warc-identified-payload-type", "warc-segment-number",
     "warc-segment-origin-id", "warc-segment-total-length", "warc-warcinfo-id"))
 DROPPED_HTTP_HEADERS = frozenset((b"set-cookie", b"set-cookie2", b"x-wabac-preset-cookie"))
+# A site's own text can repeat a cookie's value: LibreTexts' MindTouch
+# writes its session cookie's into every page's script as "sessionId". So
+# each value the archive's records carry in their headers (a request's
+# Cookie, a response's Set-Cookie, Set-Cookie2, and x-wabac-preset-cookie)
+# is looked for in the content of each page, script, style sheet, and data
+# the copy keeps (_searched_kind), to TEXT_MOST, by each of its runs of
+# COOKIE_RUN_SHORTEST or more letters and digits, and so no short value (a
+# flag, a language) is: counted where found (CutDown.in_bodies), and
+# overwritten with x's, the value whole where it's there whole, where
+# cut_down is asked to blank them. No more than MOST_COOKIE_VALUES values,
+# nor COOKIE_VALUES_MOST bytes of them, are looked for (TooMuch).
+COOKIE_RUN_SHORTEST = 12
+MOST_COOKIE_VALUES = 100000
+COOKIE_VALUES_MOST = 64 << 20
+_COOKIE_RUN = re.compile(rb"[A-Za-z0-9]{%d,}" % COOKIE_RUN_SHORTEST)
+# What a blanked response's head loses, its content written as decoded,
+# and given anew: its length.
+IDENTITY_HTTP_HEADERS = frozenset((b"content-encoding", b"transfer-encoding",
+                                   b"content-length"))
 # The most of a record's block read for its HTTP head, of a JSON or form
-# response read for a token, and of a warcinfo record read for the pages
-# it names; the most header lines one record may have.
+# response read for a token, as it's held and as it's decoded, and of a
+# warcinfo record read for the pages it names; the most header lines one
+# record may have.
 HEAD_MOST = 1 << 20
 TOKEN_READ_MOST = 64 << 20
 # What of a web archive's responses load_warc holds in memory: one read as
@@ -1236,9 +1256,9 @@ def _http_head(block):
     return None, data
 
 
-def _without_cookies(head):
-    """An HTTP head without DROPPED_HTTP_HEADERS' lines, and a line folded
-    onto one of them; and whether any was taken out."""
+def _without(head, names):
+    """An HTTP head without the lines of the headers names names, and a
+    line folded onto one of them; and whether any was taken out."""
     lines = head.split(b"\r\n")
     kept, dropping = lines[:1], False
     for line in lines[1:]:
@@ -1247,18 +1267,31 @@ def _without_cookies(head):
                 kept.append(line)
             continue
         name, sep, _ = line.partition(b":")
-        dropping = bool(sep) and name.strip().lower() in DROPPED_HTTP_HEADERS
+        dropping = bool(sep) and name.strip().lower() in names
         if not dropping:
             kept.append(line)
     return b"\r\n".join(kept), len(kept) != len(lines)
 
 
-def _kept_headers(lines, info_id, length=None, digest=None):
+def _without_cookies(head):
+    """An HTTP head without DROPPED_HTTP_HEADERS' lines, and a line folded
+    onto one of them; and whether any was taken out."""
+    return _without(head, DROPPED_HTTP_HEADERS)
+
+
+def _identity_head(head, length):
+    """An HTTP head for content written as it was decoded: no
+    Content-Encoding or Transfer-Encoding, and its Content-Length given."""
+    head = _without(head, IDENTITY_HTTP_HEADERS)[0].rstrip(b"\r\n")
+    return head + b"\r\nContent-Length: %d\r\n\r\n" % length
+
+
+def _kept_headers(lines, info_id, length=None, digest=None, payload=None):
     """A copied record's WARC header lines: those KEPT_WARC_HEADERS names,
-    in their order, ending in CRLF; WARC-Warcinfo-ID the copy's own; and
-    where the block changed, its Content-Length and WARC-Block-Digest
-    given anew."""
-    kept, digested = [], False
+    in their order, ending in CRLF; WARC-Warcinfo-ID the copy's own; where
+    the block changed, its Content-Length and WARC-Block-Digest given
+    anew; and where its payload changed, WARC-Payload-Digest."""
+    kept, digested, payload_given = [], False, False
     for line in lines:
         name, sep, _ = line.partition(b":")
         key = name.strip().lower().decode("ascii", "replace")
@@ -1271,9 +1304,13 @@ def _kept_headers(lines, info_id, length=None, digest=None):
             line = b"Content-Length: %d\r\n" % length
         elif key == "warc-block-digest" and digest is not None:
             line, digested = b"WARC-Block-Digest: " + digest + b"\r\n", True
+        elif key == "warc-payload-digest" and payload is not None:
+            line, payload_given = b"WARC-Payload-Digest: " + payload + b"\r\n", True
         kept.append(line)
     if digest is not None and not digested:
         kept.append(b"WARC-Block-Digest: " + digest + b"\r\n")
+    if payload is not None and not payload_given:
+        kept.append(b"WARC-Payload-Digest: " + payload + b"\r\n")
     return kept
 
 
@@ -1290,11 +1327,13 @@ def cut_name(name):
 class CutDown:
     """What cut_down wrote: the copy (path, name) and what it was made
     from (label, size, sha256); held, what the original held of the
-    recording browser's sign-ins, counted as load_warc counts them; and
-    how many records were copied, taken out, or copied with their cookie
-    headers taken off."""
+    recording browser's sign-ins, counted as load_warc counts them; how
+    many records were copied, taken out, or copied with their cookie
+    headers taken off; and of the responses kept, how many hold a cookie's
+    value in their content (in_bodies, by host), overwritten where blank,
+    and how many of the kinds searched weren't (unsearched)."""
 
-    def __init__(self, path, folder):
+    def __init__(self, path, folder, blank=False):
         self.label = os.path.basename(path)
         self.name = cut_name(self.label)
         self.path = os.path.join(folder, self.name)
@@ -1302,15 +1341,33 @@ class CutDown:
         self.sha256 = ""
         self.held = Held()
         self.kept = self.requests = self.uncookied = self.tokens = self.others = 0
+        self.blank = blank
+        self.values = {}
+        self.in_bodies = self.unsearched = 0
+        self.body_hosts = set()
+        # A blanked response's new payload digest and length, by its
+        # record's id and its old payload digest, for a revisit after it.
+        self.blanked = {}
 
     def row(self):
         """unpack-report.csv's upstream-copy row: what the copy holds and
         what it left out."""
-        return (f"a copy of {self.label} ({self.size} bytes, SHA-256 {self.sha256}), its "
+        said = (f"a copy of {self.label} ({self.size} bytes, SHA-256 {self.sha256}), its "
                 f"{self.kept} response and revisit record(s) alone, {self.uncookied} of them "
                 f"without their cookie headers; left out: {self.requests} request "
                 f"record(s), {self.tokens} record(s) holding a token, {self.others} other "
                 "record(s)")
+        if self.in_bodies:
+            said += (f"; {self.in_bodies} response(s) kept repeat the value of one of its "
+                     "cookies in their own content, "
+                     + ("each value overwritten with x's" if self.blank else "kept as it was")
+                     + f", for {len(self.body_hosts)} host(s): "
+                     + ", ".join(sorted(self.body_hosts)))
+        if self.unsearched:
+            said += (f"; {self.unsearched} page(s), script(s), style sheet(s), or data not "
+                     f"searched for its cookies' values (more than {TEXT_MOST >> 20} MB, or "
+                     "content that can't be decoded)")
+        return said
 
 
 def _unwritten(cut, exc):
@@ -1403,7 +1460,10 @@ def _warcinfo(cut, date, info_id, pages):
               ("description", f"A copy of {_field(cut.label)} ({cut.size} bytes, SHA-256 "
                f"{cut.sha256}) holding only its response and revisit records, without the "
                "requests its browser sent, the cookies its responses set or carried, the "
-               "records that hold a token, and its other records.")]
+               "records that hold a token, and its other records"
+               + ("; the value of any of its cookies in a response's own content "
+                  "overwritten with x's, that content written as decoded."
+                  if cut.blank else "."))]
     fields += [(RECORDED_PAGE, page) for page in pages]
     block = "".join(f"{name}: {value}\r\n" for name, value in fields).encode("utf-8")
     head = (f"WARC/1.1\r\nWARC-Type: warcinfo\r\nWARC-Record-ID: {info_id.decode()}\r\n"
@@ -1435,23 +1495,136 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def cut_down(path, folder):
+def _cookie_strings(name, value):
+    """The values a cookie header gives: each name=value pair's of a
+    Cookie or an x-wabac-preset-cookie, the first pair's of a Set-Cookie
+    or Set-Cookie2, quotes taken off."""
+    pairs = value.split(";")
+    if name in ("set-cookie", "set-cookie2"):
+        pairs = pairs[:1]
+    for pair in pairs:
+        _, sep, given = pair.partition("=")
+        given = (given if sep else pair).strip()
+        if len(given) > 1 and given[0] == given[-1] == '"':
+            given = given[1:-1]
+        if given:
+            yield given
+
+
+def _cookie_values(path):
+    """{run: [(value, where the run starts in it)]}: each value the web
+    archive at path's records carry in a cookie header, and the same
+    percent-decoded where that differs, by each of its runs of
+    COOKIE_RUN_SHORTEST or more letters and digits (_COOKIE_RUN), a value
+    without one left out. Read within the limits load_warc reads within;
+    TooMuch past MOST_COOKIE_VALUES or COOKIE_VALUES_MOST."""
+    label = os.path.basename(path)
+    found, values, size = {}, set(), 0
+    for _, stream in _warc_streams(path, _Budget(label)):
+        with stream:
+            for _, _, headers, block in _record_heads(stream):
+                if headers.get("warc-type") not in ("request", "response", "revisit"):
+                    continue
+                head, rest = _http_head(block)
+                for name, value in _head_fields(head if head is not None else rest):
+                    if name not in ("cookie", "set-cookie", "set-cookie2",
+                                    "x-wabac-preset-cookie"):
+                        continue
+                    for given in _cookie_strings(name, value):
+                        for form in {given.encode("iso-8859-1"),
+                                     unquote(given).encode("utf-8", "replace")}:
+                            if form in values or not _COOKIE_RUN.search(form):
+                                continue
+                            values.add(form)
+                            size += len(form)
+                            if len(values) > MOST_COOKIE_VALUES or size > COOKIE_VALUES_MOST:
+                                raise TooMuch(
+                                    f"{label}'s records carry more than "
+                                    f"{MOST_COOKIE_VALUES} cookie values, or more than "
+                                    f"{COOKIE_VALUES_MOST >> 20} MB of them, more than its "
+                                    "copy is searched for")
+                            for run in _COOKIE_RUN.finditer(form):
+                                found.setdefault(run.group(), []).append(
+                                    (form, run.start()))
+    return found
+
+
+def _searched_kind(kind):
+    """Whether a response of this media type is text a site can repeat a
+    cookie's value in: a page, a script, a style sheet, or data."""
+    return (kind.startswith("text/") or "json" in kind or "javascript" in kind
+            or "ecmascript" in kind or kind.endswith("xml")
+            or kind == "application/x-www-form-urlencoded")
+
+
+def _content_within(head, body, budget, url):
+    """(content, why): a response's content, from its head and its body as
+    the archive holds it, decoded within budget, held to TEXT_MOST; None
+    and why ("large", or "unreadable" where it can't be decoded) where
+    not."""
+    _, http = _parsed_head(head)
+    held, size = [], 0
+    try:
+        for piece in _decoded(http, [body] if body else [], budget, url, len(body)):
+            size += len(piece)
+            if size > TEXT_MOST:
+                return None, "large"
+            held.append(piece)
+    except TooMuch:
+        raise
+    except (zlib.error, ValueError):
+        return None, "unreadable"
+    return b"".join(held), None
+
+
+def _cookie_spans(content, values):
+    """[(start, end)] of each cookie value found in content (values as
+    _cookie_values gives them): where one of a value's runs is a run of
+    letters and digits there whole, the value itself where it's there in
+    full, else that run alone."""
+    spans = []
+    for match in _COOKIE_RUN.finditer(content):
+        given = values.get(match.group())
+        if not given:
+            continue
+        for value, at in given:
+            start = match.start() - at
+            if start >= 0 and content[start:start + len(value)] == value:
+                spans.append((start, start + len(value)))
+                break
+        else:
+            spans.append(match.span())
+    return spans
+
+
+def _blanked(content, spans):
+    """content with each span overwritten with x's, its length kept."""
+    out = bytearray(content)
+    for start, end in spans:
+        out[start:end] = b"x" * (end - start)
+    return bytes(out)
+
+
+def cut_down(path, folder, blank=False):
     """Write into folder, as cut_name names it, a WARC holding what an
     unpacker reads of the web archive at path, a WARC or a WACZ, without
     what its recording browser's sign-ins can be in (KEPT_WARC_HEADERS'
-    comment), and return what was written (a CutDown). Read within the
-    limits load_warc reads within: TooMuch past them, Unreadable where its
+    comment), and return what was written (a CutDown). A cookie's value
+    found in a kept response's content is counted, and with blank
+    overwritten (COOKIE_RUN_SHORTEST's comment). Read within the limits
+    load_warc reads within: TooMuch past them, Unreadable where its
     records can't be read, and Unwritten where the copy can't be written."""
     label = os.path.basename(path)
     if os.path.getsize(path) > bags.MOST_BYTES:
         raise TooMuch(f"{label} holds more than {bags.MOST_BYTES >> 30} GB")
-    cut, budget = CutDown(path, folder), _Budget(label)
+    cut, budget = CutDown(path, folder, blank), _Budget(label)
     try:
         pages = [page for page in _recorded_pages(path)
                  if not TOKEN_NAME.search(page) and page == _field(page)
                  and len(page) < LONGEST_LINE]
         date = _first_date(path)
         cut.sha256 = _sha256(path)
+        cut.values = _cookie_values(path)
         info_id = b"<urn:uuid:%s>" % str(uuid.uuid5(
             uuid.NAMESPACE_URL, "textbookimprover:" + cut.sha256)).encode()
         try:
@@ -1483,6 +1656,13 @@ def cut_down(path, folder):
     return cut
 
 
+def _host(url):
+    try:
+        return urlsplit(url).hostname or "(no host)"
+    except ValueError:
+        return "(no host)"
+
+
 def _copy_record(cut, out, budget, info_id, version, lines, headers, block):
     """Copy one record of the original to out, as cut_down says, or count
     it as left out."""
@@ -1509,43 +1689,70 @@ def _copy_record(cut, out, budget, info_id, version, lines, headers, block):
         cut.tokens += 1
         return
     head, uncookied = _without_cookies(head)
+    changed, payload = uncookied, None
     media = fields.get("content-type", "").split(";")[0].strip().lower()
-    whole = None
-    if kind == "response" and ("json" in media
-                               or media == "application/x-www-form-urlencoded"):
-        if block.length > TOKEN_READ_MOST:
-            # Too large to read for a token, and no page of a book.
-            cut.others += 1
-            return
-        whole = rest + b"".join(block.pieces())
-        if block.short:
-            cut.others += 1
-            return
-        try:
-            status, _, body = _http_response(head + whole, budget, url)
-        except TooMuch:
-            raise
-        except ValueError:
-            body = None
-        if body is not None:
-            if status == 200:
-                _count_body(cut.held, url, media, body)
-            if TOKEN_BODY.search(body):
-                cut.tokens += 1
+    if kind == "revisit" and cut.blank:
+        given = (cut.blanked.get(headers.get("warc-payload-digest", ""))
+                 or cut.blanked.get(headers.get("warc-refers-to", "")))
+        if given:
+            # A revisit of a response whose content was blanked: its head
+            # says what's written there now.
+            payload, length = given
+            head, changed = _identity_head(head, length), True
+    token_kind = kind == "response" and ("json" in media
+                                         or media == "application/x-www-form-urlencoded")
+    searched = kind == "response" and bool(cut.values) and _searched_kind(media)
+    whole = content = None
+    if token_kind or searched:
+        if block.length > (TOKEN_READ_MOST if token_kind else TEXT_MOST):
+            if token_kind:
+                # Too large to read for a token, and no page of a book.
+                cut.others += 1
                 return
+            cut.unsearched += 1
+        else:
+            whole = rest + b"".join(block.pieces())
+            if block.short:
+                cut.others += 1
+                return
+            content, why = _content_within(head, whole, budget, url)
+            if token_kind and why == "large":
+                cut.others += 1
+                return
+            if token_kind and content is not None:
+                if _parsed_head(head)[0] == 200:
+                    _count_body(cut.held, url, media, content)
+                if TOKEN_BODY.search(content):
+                    cut.tokens += 1
+                    return
+            if searched and content is None:
+                cut.unsearched += 1
+    if searched and content is not None:
+        spans = _cookie_spans(content, cut.values)
+        if spans:
+            cut.in_bodies += 1
+            cut.body_hosts.add(_host(url))
+            if cut.blank:
+                whole = _blanked(content, spans)
+                payload = b"sha256:" + hashlib.sha256(whole).hexdigest().encode()
+                for key in (headers.get("warc-record-id"),
+                            headers.get("warc-payload-digest")):
+                    if key:
+                        cut.blanked[key] = (payload, len(whole))
+                head, changed = _identity_head(head, len(whole)), True
     pieces = ([head, whole] if whole is not None
               else itertools.chain((head, rest), block.pieces()))
     start = out.tell()
-    if uncookied:
+    if changed:
         spool, length, digest = _spooled(cut, pieces)
         if block.short:
             spool.close()
             cut.others += 1
             return
         _member(out, itertools.chain(
-            [version], _kept_headers(lines, info_id, length, digest), [b"\r\n"],
+            [version], _kept_headers(lines, info_id, length, digest, payload), [b"\r\n"],
             _spool_pieces(spool), [b"\r\n\r\n"]))
-        cut.uncookied += 1
+        cut.uncookied += uncookied
     else:
         _member(out, itertools.chain([version], _kept_headers(lines, info_id), [b"\r\n"],
                                      pieces, [b"\r\n\r\n"]))
