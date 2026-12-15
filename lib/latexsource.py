@@ -58,7 +58,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import bisect
-import difflib
 import functools
 import glob
 import hashlib
@@ -70,10 +69,12 @@ import shutil
 import struct
 import subprocess
 
+import linematch
 from names import case_match
 import pandocversion
 import pandocrun
 import projectpaths
+import texreads
 
 P = projectpaths.of
 
@@ -131,6 +132,27 @@ LANGUAGE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 RENDERED = "rendered"
 
 
+# A command's argument as the patterns here read it, each in one pass from
+# where it opens: [^]]* and [^}]* read past every later opener to the
+# closer, so each of a stranger's thousands of \usepackage[ or \input{
+# never closed was read to the text's end, the square of their number
+# (8,000 \bibliographystyle{, 25 seconds). An optional argument holds no
+# bracket but inside braces, which pair two deep (OPTION); a braced one
+# holds braces one deep (GROUP, GROUP_FILLED where it isn't empty), as
+# LaTeX pairs them; GROUP_TRIMMED is one's text without the white space at
+# either end, as a group, one piece of it at a time (TRIMMED_PIECE), so
+# that a run of spaces is read once.
+OPTION_PIECE = r"(?:[^][{}]|\{(?:[^{}]|\{[^{}]*\})*\})"
+OPTION = OPTION_PIECE + r"*"
+GROUP = r"(?:[^{}]|\{[^{}]*\})*"
+GROUP_FILLED = r"(?:[^{}]|\{[^{}]*\})+"
+TRIMMED_PIECE = r"(?:[^{}\s]|\{[^{}]*\}|\s+(?=[^\s}]))"
+GROUP_TRIMMED = r"\s*(" + TRIMMED_PIECE + r"+)\s*"
+GROUP_TRIMMED_ANY = r"\s*(" + TRIMMED_PIECE + r"*)\s*"
+# An optional argument where a command's name ends, its text group 1.
+OPTIONS_AT = re.compile(r"\s*\[(" + OPTION + r")\]")
+
+
 # --------------------------------------------------------------------------
 # reading the text: what is code, and what is comment or verbatim
 # --------------------------------------------------------------------------
@@ -142,9 +164,9 @@ RENDERED = "rendered"
 # \Verb, as \verb (doverb), its options too, which the reader takes for the
 # character. Not a } or a #, which a definition's code may have after the
 # command's name (\newcommand{\code}{\lstinline}). Group 1: the character.
-INLINE_CODE = re.compile(r"\\(?:lstinline\s*(?:\[[^]]*\])?"
-                         r"|mintinline\s*(?:\[[^]]*\])?\s*\{[^{}]*\}"
-                         r"|Verb\*?\s*(?:\[[^]]*\])?)\s*([^\sA-Za-z0-9\\%}#])")
+INLINE_CODE = re.compile(r"\\(?:lstinline\s*(?:\[" + OPTION + r"\])?"
+                         r"|mintinline\s*(?:\[" + OPTION + r"\])?\s*\{[^{}]*\}"
+                         r"|Verb\*?\s*(?:\[" + OPTION + r"\])?)\s*([^\sA-Za-z0-9\\%}#])")
 
 
 def closing_on_line(text, start, close):
@@ -182,15 +204,45 @@ def inline_code_end(text, m):
     return closing_on_line(text, m.end(), "}" if m.group(1) == "{" else m.group(1))
 
 
+# What skip_spans passes over: a character that isn't a backslash or a
+# %, and a backslash with the character after it where no span it reads
+# can begin (\begin, \verb, \lstinline, \mintinline, \Verb, \url,
+# \nolinkurl, \path, \href), as it passes over each. A thousand runs at a
+# time: a pattern keeps a record of each time round a group it repeats,
+# and without a bound, 10 million backslashes each before a letter held
+# 1.2 GB.
+NO_SPAN = re.compile(r"(?:[^\\%]+|\\[^bvlmVunph]){1,1000}")
+
+# skip_spans' last answer for a text of SKIP_HELD characters or more, the
+# text kept with it, by inline_code: a copy of a book reads its whole
+# text some hundred times, nine in ten of them as the reading before left
+# it.
+_SKIP_HELD = {}
+SKIP_HELD = 4096
+
+
 def skip_spans(text, inline_code=True):
     """Spans of text no rewrite may touch, as (start, end) pairs, in
     order: comments, verbatim environments, \\verb, and inline code
     (INLINE_CODE), each on its line (closing_on_line), and an address's
     argument (ADDRESS_ARGUMENT), braced or on its line, a % in it none;
-    without inline code where inline_code is false."""
+    without inline code where inline_code is false. What can't begin one
+    is passed over by a pattern (NO_SPAN), where each character had been
+    read one by one in Python, and the answer for a long text kept for
+    the next asked of the same text (_SKIP_HELD): a copy of a book reads
+    its text whole some hundred times, and a book of 1 MB took 8.6
+    seconds to copy."""
+    held = _SKIP_HELD.get(inline_code)
+    if held is not None and held[0] is text:
+        return Spans(held[1])
     spans = []
     i, n = 0, len(text)
     while i < n:
+        m = NO_SPAN.match(text, i)
+        if m:
+            i = m.end()
+            if i >= n:
+                break
         c = text[i]
         if c == "\\":
             m = VERBATIM_BEGIN.match(text, i)
@@ -224,16 +276,136 @@ def skip_spans(text, inline_code=True):
             i = end
             continue
         i += 1
-    return spans
+    if n >= SKIP_HELD:
+        _SKIP_HELD[inline_code] = (text, tuple(spans))
+    return Spans(spans)
 
 
-def in_spans(pos, spans):
+def _scan(pos, spans):
+    """in_spans by reading spans from the start."""
     for start, end in spans:
         if start <= pos < end:
             return True
         if start > pos:
             return False
     return False
+
+
+def _ordered(spans):
+    """(starts, reach) for spans in order of their starts, reach[k] the
+    furthest end among the first k + 1; or None where they aren't."""
+    starts = [start for start, _ in spans]
+    if starts != sorted(starts):
+        return None
+    reach, most = [], None
+    for _, end in spans:
+        most = end if most is None else max(most, end)
+        reach.append(most)
+    return starts, reach
+
+
+def _held(order, pos):
+    starts, reach = order
+    k = bisect.bisect_right(starts, pos)
+    return k > 0 and reach[k - 1] > pos
+
+
+class Spans(list):
+    """A list of (start, end) spans, as skip_spans and its kin give them,
+    that answers in_spans by bisection over its starts and the furthest end
+    so far where they're in order: worked out on the first question and
+    again after any change through a list method, so a caller that tests
+    many places, or calls a function that does for each of many items,
+    reads the list once rather than from its start for each place. Where
+    they aren't in order it reads them as in_spans always has. A slice, a
+    sum, or a sorted copy is a plain list. It keeps what a caller works out
+    from them and their text too (memo), forgotten after any change."""
+
+    __slots__ = ("_order", "_memo")
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._order = None
+        self._memo = None
+
+    def holds(self, pos):
+        """Whether in_spans(pos, self)."""
+        if self._order is None:
+            self._order = _ordered(self) or False
+        return _held(self._order, pos) if self._order else _scan(pos, self)
+
+    def test(self):
+        """A test of a place against the spans as they are now, kept as they
+        are whatever the list does after."""
+        if self._order is None:
+            self._order = _ordered(self) or False
+        order = self._order
+        if order:
+            return lambda pos: _held(order, pos)
+        items = list(self)
+        return lambda pos: _scan(pos, items)
+
+    def comment_before(self, text, end):
+        """The start of the first comment in text among the spans that end
+        is in, past its start and up to its end (start < end <= stop), or
+        None: by bisection where they're in order and none before the
+        last to start before end reaches it."""
+        if self._order is None:
+            self._order = _ordered(self) or False
+        if self._order:
+            starts, reach = self._order
+            k = bisect.bisect_left(starts, end) - 1
+            if k < 0:
+                return None
+            if k == 0 or reach[k - 1] < end:
+                start, stop = self[k]
+                return start if end <= stop and text.startswith("%", start) else None
+        return next((start for start, stop in self
+                     if start < end <= stop and text.startswith("%", start)), None)
+
+    def comment_at(self, text, start):
+        """The end of the first comment in text among the spans that starts
+        at start, or None: by bisection where they're in order."""
+        if self._order is None:
+            self._order = _ordered(self) or False
+        if self._order:
+            k = bisect.bisect_left(self._order[0], start)
+            found = k < len(self) and self[k][0] == start and text.startswith("%", start)
+            return self[k][1] if found else None
+        return next((e for s, e in self if s == start and text.startswith("%", s)), None)
+
+    def memo(self, text):
+        """A dict kept with the spans for what's worked out from them and
+        text, a new one for another text."""
+        if self._memo is None or self._memo[0] is not text:
+            self._memo = (text, {})
+        return self._memo[1]
+
+
+def _forgetting(name):
+    method = getattr(list, name)
+
+    def changed(self, *args, **keywords):
+        result = method(self, *args, **keywords)
+        self._order = self._memo = None
+        return self if name in ("__iadd__", "__imul__") else result
+    changed.__name__ = name
+    changed.__doc__ = method.__doc__
+    return changed
+
+
+for _name in ("append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse",
+              "__setitem__", "__delitem__", "__iadd__", "__imul__"):
+    setattr(Spans, _name, _forgetting(_name))
+del _name
+
+
+def in_spans(pos, spans):
+    """Whether pos is in one of spans, read in order: the first span that
+    holds it, or one that starts past it, answers."""
+    if isinstance(spans, Spans):
+        return spans.holds(pos)
+    return _scan(pos, spans)
 
 
 def in_sorted_spans(pos, spans, starts):
@@ -243,10 +415,24 @@ def in_sorted_spans(pos, spans, starts):
     return k >= 0 and pos < spans[k][1]
 
 
+def within(spans):
+    """A test of whether a place is in one of spans, answering as in_spans
+    does, which reads the list from its start for each place: by bisection
+    over the starts and the furthest end so far where the spans are in
+    order of their starts, as skip_spans gives them, and by in_spans
+    itself where they aren't; a Spans list's own, worked out once."""
+    if isinstance(spans, Spans):
+        return spans.test()
+    order = _ordered(spans)
+    if order is None:
+        return lambda pos: _scan(pos, spans)
+    return lambda pos: _held(order, pos)
+
+
 def code_matches(pattern, text, spans=None):
     """pattern's matches that begin in code, not in a comment or verbatim."""
-    spans = skip_spans(text) if spans is None else spans
-    return [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
+    held = within(skip_spans(text) if spans is None else spans)
+    return [m for m in pattern.finditer(text) if not held(m.start())]
 
 
 def math_spans(text, spans=None, pattern=None):
@@ -261,7 +447,7 @@ def math_spans(text, spans=None, pattern=None):
         last = end
     pieces.append(text[last:])
     pattern = MATH_SPANS if pattern is None else pattern
-    return [(m.start(), m.end()) for m in pattern.finditer("".join(pieces))]
+    return Spans((m.start(), m.end()) for m in pattern.finditer("".join(pieces)))
 
 
 def escaped(text, pos):
@@ -309,9 +495,10 @@ def stop_place(base, copy, said):
     """(name, line) of the author's file and line that the reader's error
     in said names a line of the reading's copy for, where the two differ:
     the copy's line matched to the author's by the lines they have in
-    common (difflib), one the copy changed or added the author's line it
-    stands for, or the next. None where they're the same, or the error
-    names no file of the book's."""
+    common (difflib's matching, within a bound: linematch), one the copy
+    changed or added the author's line it stands for, or the next. None
+    where they're the same, where the error names no file of the book's,
+    or where its line is among those left unmatched for time."""
     m = READER_ERROR.search(said)
     if not m:
         return None
@@ -321,11 +508,16 @@ def stop_place(base, copy, said):
         theirs = read_text(P(base).source(name)).splitlines()
     except OSError:
         return None
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
-            None, theirs, ours, autojunk=False).get_opcodes():
-        if j1 <= line - 1 < j2:
-            found = (i1 + line - 1 - j1 if tag == "equal"
-                     else min(i1 + line - 1 - j1, max(i1, i2 - 1))) + 1
+    # Matched within a bound (linematch): difflib weighing every line, a
+    # stranger's lines alike had cost up to the cube of their number.
+    matcher = linematch.Matcher(theirs, ours, autojunk=False)
+    at = line - 1
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if j1 <= at < j2:
+            if tag != "equal" and any(u1 <= at < u2 for _, _, u1, u2 in matcher.unmatched):
+                return None
+            found = (i1 + at - j1 if tag == "equal"
+                     else min(i1 + at - j1, max(i1, i2 - 1))) + 1
             return None if found == line else (name, found)
     return None
 
@@ -370,7 +562,22 @@ def package_names(value):
 
 
 def matching_brace(text, start):
-    """The index just past the group that opens at text[start] == '{'."""
+    """The index just past the group that opens at text[start] == '{'.
+    A long text read again and again has its braces counted once and the
+    answer looked up (_asked_braces), as the scan gives it where the brace
+    isn't escaped; elsewhere the scan's."""
+    asked = _asked_braces(text)
+    if asked is not None and asked.index is not None and start >= 0 \
+            and text.startswith("{", start) and not escaped(text, start):
+        return asked.index.matching_brace(start)
+    end = _scanned_brace(text, start)
+    if asked is not None:
+        asked.read((end if end > 0 else len(text)) - start)
+    return end
+
+
+def _scanned_brace(text, start):
+    """matching_brace's answer, read from start."""
     depth, i = 0, start
     while i < len(text):
         c = text[i]
@@ -387,6 +594,102 @@ def matching_brace(text, start):
     return -1
 
 
+# What matching_brace and closing_bracket count, a character a backslash
+# escapes passed over with it.
+BRACKET_TOKEN = re.compile(r"\\.|[{}\]]", re.S)
+
+
+# How long a text is before matching_brace, closing_bracket, and
+# code_brace keep count of how much of it they read, and the texts they
+# keep count for, by id, the last 8 asked of.
+BRACES_LONG = 4096
+_ASKED_BRACES = {}
+
+
+class _AskedBraces:
+    """What matching_brace and closing_bracket have read of one long text,
+    and its BraceIndex once that's twice its length, and the same of
+    code_brace and its CodeBraces: each scan of a stranger's thousands of
+    groups never closed, or nested, read on to the text's end or the close
+    of all, and a reader asking of each paid the square of their number.
+    Where groups close near where they open, as a book's do, the reading
+    stays short and no index is built."""
+
+    def __init__(self, text):
+        self.text, self.spent, self.index = text, 0, None
+        self.code_spent, self.code = 0, None
+
+    def read(self, length):
+        self.spent += length
+        if self.index is None and self.spent > 2 * len(self.text):
+            self.index = BraceIndex(self.text)
+
+    def read_code(self, length):
+        """read() for code_brace, whose index is a CodeBraces."""
+        self.code_spent += length
+        if self.code is None and self.code_spent > 2 * len(self.text):
+            self.code = CodeBraces(self.text)
+
+
+def _asked_braces(text):
+    """The _AskedBraces kept for text, made if need be; None for a short
+    text."""
+    if len(text) < BRACES_LONG:
+        return None
+    asked = _ASKED_BRACES.get(id(text))
+    if asked is None or asked.text is not text:
+        if len(_ASKED_BRACES) >= 8:
+            _ASKED_BRACES.clear()
+        asked = _ASKED_BRACES[id(text)] = _AskedBraces(text)
+    return asked
+
+
+class BraceIndex:
+    """matching_brace and closing_bracket for one text, the braces counted
+    once: a scan of the text from any place pairs a backslash with what it
+    escapes as the scan from its start does from there, so each answer is
+    the first brace, or ], after start at the depth the scan from the start
+    has there, found by bisection. Where a stranger's groups nest, a scan
+    from each to its end is the square of their number."""
+
+    def __init__(self, text):
+        self.text = text
+        self.places, self.depths = [], []
+        closes, brackets, depth = {}, {}, 0
+        for m in BRACKET_TOKEN.finditer(text):
+            c, pos = m.group(0), m.start()
+            if c == "]":
+                brackets.setdefault(depth, []).append(pos)
+                continue
+            if c == "}":
+                closes.setdefault(depth, []).append(pos)
+            elif c != "{":
+                continue
+            depth += 1 if c == "{" else -1
+            self.places.append(pos)
+            self.depths.append(depth)
+        self.closes, self.brackets = closes, brackets
+
+    def depth(self, pos):
+        """The depth the scan from the start has before pos."""
+        k = bisect.bisect_left(self.places, pos)
+        return self.depths[k - 1] if k else 0
+
+    def _first_after(self, lists, depth, start):
+        found = lists.get(depth, ())
+        k = bisect.bisect_right(found, start)
+        return found[k] if k < len(found) else -1
+
+    def matching_brace(self, start):
+        """matching_brace(text, start)."""
+        close = self._first_after(self.closes, self.depth(start + 1), start)
+        return close + 1 if close >= 0 else -1
+
+    def closing_bracket(self, start):
+        """closing_bracket(text, start)."""
+        return self._first_after(self.brackets, self.depth(start + 1), start)
+
+
 VERBATIM_BEGIN = re.compile(r"\\begin\s*\{(" + "|".join(re.escape(v) for v in VERBATIM) + r")\}")
 VERB = re.compile(r"\\verb\*?([^a-zA-Z\s*])")
 
@@ -395,7 +698,20 @@ def code_brace(text, start):
     """matching_brace in code: the index just past the group that opens
     at text[start] == '{', a brace in a comment, \\verb, verbatim, or
     inline code not counted, nor a % in an address's argument a comment,
-    as skip_spans takes them; -1 where none closes it."""
+    as skip_spans takes them; -1 where none closes it. Looked up, as
+    matching_brace's answer is, in a long text read again and again
+    (_asked_braces, CodeBraces)."""
+    asked = _asked_braces(text)
+    if asked is not None and asked.code is not None and start >= 0:
+        return asked.code.code_brace(start)
+    end = _scanned_code_brace(text, start)
+    if asked is not None:
+        asked.read_code((end if end > 0 else len(text)) - start)
+    return end
+
+
+def _scanned_code_brace(text, start):
+    """code_brace's answer, read from start."""
     depth, i, n = 0, start, len(text)
     while i < n:
         c = text[i]
@@ -432,6 +748,99 @@ def code_brace(text, start):
     return -1
 
 
+# What code_brace reads a token at: a backslash, a comment's %, or a brace.
+CODE_TOKEN = re.compile(r"[\\%{}]")
+
+
+def _code_token_end(text, i):
+    """Where code_brace's scan goes on after the token at text[i], a
+    backslash or a %, as it reads it."""
+    n = len(text)
+    if text[i] == "%":
+        end = text.find("\n", i)
+        return n if end < 0 else end
+    m = VERBATIM_BEGIN.match(text, i)
+    if m:
+        end = text.find("\\end{" + m.group(1) + "}", m.end())
+        return n if end < 0 else end + len("\\end{" + m.group(1) + "}")
+    m = VERB.match(text, i)
+    end = closing_on_line(text, m.end(), m.group(1)) if m else -1
+    if end < 0:
+        m = INLINE_CODE.match(text, i)
+        end = inline_code_end(text, m) if m else -1
+    if end < 0:
+        m = ADDRESS_ARGUMENT.match(text, i)
+        end = address_end(text, m) if m else -1
+    return end if end > 0 else i + 2
+
+
+class CodeBraces:
+    """code_brace for one text, read once: its scan from any place reads
+    tokens as the scan from the text's start does once it comes to a place
+    that scan comes to too (one not inside a token of that scan's, a
+    comment, a verbatim, or a backslash's pair), its depth from there
+    differing by what it was there, so each answer is the first } after
+    that place at the depth that makes it, found by bisection; the scan
+    from a place inside such a token reads its own tokens up to there.
+    Where a stranger's groups nest, a scan from each to its end is the
+    square of their number."""
+
+    def __init__(self, text):
+        self.text = text
+        self.inside, self.after = [], []        # tokens past one character
+        self.places, self.depths = [], []       # each brace, the depth after it
+        closes, depth, i, n = {}, 0, 0, len(text)
+        while i < n:
+            found = CODE_TOKEN.search(text, i)
+            if not found:
+                break
+            i = found.start()
+            c = text[i]
+            if c in "\\%":
+                end = _code_token_end(text, i)
+                self.inside.append(i)
+                self.after.append(end)
+                i = end
+                continue
+            if c == "}":
+                closes.setdefault(depth, []).append(i)
+            depth += 1 if c == "{" else -1
+            self.places.append(i)
+            self.depths.append(depth)
+            i += 1
+        self.closes = closes
+
+    def _read(self, pos):
+        """Whether the scan from the start comes to pos."""
+        k = bisect.bisect_right(self.inside, pos) - 1
+        return k < 0 or not self.inside[k] < pos < self.after[k]
+
+    def code_brace(self, start):
+        """code_brace(text, start)."""
+        text, n = self.text, len(self.text)
+        depth, i = 0, start
+        while i < n:
+            found = CODE_TOKEN.search(text, i)
+            if not found:
+                return -1
+            i = found.start()
+            if self._read(i):
+                k = bisect.bisect_left(self.places, i)
+                there = self.depths[k - 1] if k else 0
+                closing = self.closes.get(there - depth + 1, ())
+                k = bisect.bisect_left(closing, i)
+                return closing[k] + 1 if k < len(closing) else -1
+            c = text[i]
+            if c in "\\%":
+                i = _code_token_end(text, i)
+                continue
+            depth += 1 if c == "{" else -1
+            if c == "}" and depth == 0:
+                return i + 1
+            i += 1
+        return -1
+
+
 # --------------------------------------------------------------------------
 # the master and the files it reaches
 # --------------------------------------------------------------------------
@@ -439,8 +848,8 @@ def code_brace(text, start):
 DOCUMENTCLASS = re.compile(r"\\documentclass\b")
 BEGIN_DOCUMENT = re.compile(r"\\begin\s*\{document\}")
 END_DOCUMENT = re.compile(r"\\end\s*\{document\}")
-INCLUDE = re.compile(r"\\include\s*\{\s*([^}]+?)\s*\}")
-INPUT = re.compile(r"\\(input|include|subfile)\s*\{\s*([^}]+?)\s*\}"
+INCLUDE = re.compile(r"\\include\s*\{" + GROUP_TRIMMED + r"\}")
+INPUT = re.compile(r"\\(input|include|subfile)\s*\{" + GROUP_TRIMMED + r"\}"
                    r"|\\input\s+([^\s{}%\\]+)")
 UNBRACED_INPUT = re.compile(r"\\input\s+([^\s{}%\\]+)")
 
@@ -464,8 +873,8 @@ def names_main(text):
     is held by its indent, each nested in the one before, so a line closes
     those it isn't indented past. The pattern read a line of spaces
     either as blank or as indented, so a block of 40 such lines with no
-    `main:` was 2 ** 40 readings (26 lines added 11 seconds to a run; 40,
-    some two days by extrapolation)."""
+    `main:` was 2 ** 40 readings (40 lines, 2,000 seconds by
+    extrapolation; 26, 17)."""
     open_blocks = []
     for line in text.split("\n"):
         words = line.lstrip(" \t")
@@ -538,7 +947,47 @@ def chosen_masters(base, main):
     return chosen, None
 
 
-INCLUDEPDF = re.compile(r"\\includepdf\s*(?:\[[^]]*\])?\s*\{\s*([^}]+?)\s*\}")
+INCLUDEPDF = re.compile(r"\\includepdf\s*(?:\[" + OPTION + r"\])?\s*\{" + GROUP_TRIMMED + r"\}")
+INCLUDEPDF_START = re.compile(r"\\includepdf(\s*)")
+# INCLUDEPDF's matches, its file's name taken from the whole argument
+# (includepdf_name): the pattern's lazy name, with a run of space on each
+# side, read the space after it again for each character the name grew.
+INCLUDEPDF_WHOLE = re.compile(r"\\includepdf\s*(?:\[" + OPTION + r"\])?\s*\{(" + GROUP_FILLED
+                              + r")\}")
+
+
+def includepdf_name(argument):
+    """INCLUDEPDF's group(1) for the argument its match holds: the argument
+    without its space at each end, or its last character where it's all
+    space."""
+    return argument.strip() or argument[-1:]
+
+
+def includepdf_matches(text):
+    """INCLUDEPDF.finditer(text)'s matches, as INCLUDEPDF_WHOLE's, the
+    name includepdf_name of group(1), each \\includepdf tried only where a
+    "}" is still to come, and one whose options open with "[" only where a
+    "]" closes them, once for each "]": one that fails there fails for
+    every other whose options close at the same "]". The pattern read on to
+    the text's end from each in a run of them with none."""
+    last = text.rfind("}")
+    found, after, failed = [], 0, set()
+    for m in INCLUDEPDF_START.finditer(text):
+        start = m.start()
+        if start < after or start >= last:
+            continue
+        closed = None
+        if text.startswith("[", m.end()):
+            closed = text.find("]", m.end() + 1)
+            if closed < 0 or closed in failed:
+                continue
+        match = INCLUDEPDF_WHOLE.match(text, start)
+        if match:
+            found.append(match)
+            after = match.end()
+        elif closed is not None:
+            failed.add(closed)
+    return found
 
 
 def binder(base, master):
@@ -549,7 +998,10 @@ def binder(base, master):
     text = read_text(P(base).source(master))
     if not is_master(text):
         return []
-    found = [m.group(1) for m in code_matches(INCLUDEPDF, split_master(text)[1])]
+    code = split_master(text)[1]
+    held = within(skip_spans(code))
+    found = [includepdf_name(m.group(1)) for m in includepdf_matches(code)
+             if not held(m.start())]
     if not found or len(reached(base, master)[0]) > 1:
         return []
     return found
@@ -581,6 +1033,31 @@ def binder_sources(base, pdfs, skip=()):
     return found, missing
 
 
+def readable(base, path, named, picture=False, text=False):
+    """path, a file the book names (named, as the book names it), when its
+    part may read it; otherwise the run stops, naming it: a part reads its
+    own sources and nothing else, so an \\input, a picture, or a database
+    named outside them, behind a link that leads out, or under a dot name
+    isn't read (projectpaths' unreadable). A file of LaTeX's own, a
+    bibliography say, in a folder --allow-read gave is read (texreads);
+    not a picture, and not the book's text (text), which the conversion
+    reads from the part alone."""
+    project = P(base)
+    if not (picture or text) and texreads.allowed_elsewhere(os.path.realpath(path),
+                                                            fonts=False):
+        return path
+    why = project.unreadable(path) if hasattr(project, "unreadable") else None
+    if why:
+        raise projectpaths.Refused(
+            f"The LaTeX book names {named}, {why}. A part reads only its own sources "
+            f"(src/{project.part()}/): copy the file there, keeping no link to where it was, "
+            "and name it there."
+            + (" --allow-read lets LaTeX's own runs read such a file, but a page's text is "
+               "read from the part alone." if text and texreads.ALLOWED else "")
+            + " Nothing was converted.")
+    return path
+
+
 def resolve(base, name, folder=""):
     """A name \\input or \\include gives, as a path relative to base, or
     None when no such file is there. TeX tries the name as written and
@@ -592,6 +1069,7 @@ def resolve(base, name, folder=""):
         for candidate in (name, name + ".tex"):
             path = os.path.normpath(os.path.join(where, candidate))
             if os.path.isfile(P(base).source(path)):
+                readable(base, P(base).source(path), name, text=True)
                 return path
     return None
 
@@ -599,7 +1077,7 @@ def resolve(base, name, folder=""):
 # A file the book writes itself as LaTeX builds it, its name the group,
 # which the reader reads an \\input of from the environment, as LaTeX reads
 # it (readFileFromTexinputs, Readers/LaTeX.hs, 3.12.1 and 3.13).
-FILECONTENTS = re.compile(r"\\begin\s*\{\s*filecontents\*?\s*\}\s*(?:\[[^]]*\])?\s*"
+FILECONTENTS = re.compile(r"\\begin\s*\{\s*filecontents\*?\s*\}\s*(?:\[" + OPTION + r"\])?\s*"
                           r"\{\s*([^{}]+?)\s*\}")
 
 
@@ -641,8 +1119,8 @@ def reached(base, master):
         # master, defined in a file the master \include-s later.
         macros = include_macros([(name, texts[name]) for name in files])
         for name in files:
-            skip = sorted(skip_spans(texts[name])
-                          + [(d[0], d[1]) for d in definitions_in(texts[name], ())])
+            skip = Spans(sorted(skip_spans(texts[name])
+                                + [(d[0], d[1]) for d in definitions_in(texts[name], ())]))
             for _, _, targets in include_calls(texts[name], macros, skip):
                 for target in targets:
                     add(target, queue)
@@ -721,7 +1199,7 @@ def book_outline(body):
 # the options makes the language babel's main one as it's read, in place
 # of the one babel's options gave (\\main@language, read in babel.sty
 # 26.13); import= gives its locale's tag.
-BABEL_PROVIDE = re.compile(r"\\babelprovide\s*\[([^]]*)\]\s*\{\s*([^{}\s]+)\s*\}")
+BABEL_PROVIDE = re.compile(r"\\babelprovide\s*\[(" + OPTION + r")\]\s*\{\s*([^{}\s]+)\s*\}")
 LANGUAGE_TAG = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*")
 
 
@@ -744,7 +1222,7 @@ def provided_main(preamble):
 # begindocument, its /before and /end too, each with its own label or none.
 BEGIN_DOCUMENT_HOOK = re.compile(r"\\AtBeginDocument\s*(?=\{)"
                                  r"|\\AddToHook\s*\{\s*begindocument(?:/before|/end)?\s*\}"
-                                 r"\s*(?:\[[^]]*\])?\s*(?=\{)")
+                                 r"\s*(?:\[" + OPTION + r"\])?\s*(?=\{)")
 
 
 def opening_language(preamble):
@@ -756,14 +1234,22 @@ def opening_language(preamble):
     with babel's [english,french] sets english, and csquotes still takes
     French's marks, its main language's); "" where there's none."""
     found = ""
-    for m in code_matches(BEGIN_DOCUMENT_HOOK, preamble):
+    spans = skip_spans(preamble)
+    hooks = code_matches(BEGIN_DOCUMENT_HOOK, preamble, spans)
+    # Each \selectlanguage in the preamble's code, read once, and those in
+    # each hook's body found among them, where the body was read again for
+    # each hook, the square of a stranger's thousands nested.
+    selected = code_matches(SELECT_LANGUAGE, preamble, spans) if hooks else []
+    starts = [s.start() for s in selected]
+    for m in hooks:
         end = code_brace(preamble, m.end())
         if end < 0:
             continue
-        body = preamble[m.end():end]
-        selected = code_matches(SELECT_LANGUAGE, body)
-        if selected:
-            found = selected[-1].group(1)
+        k = bisect.bisect_right(starts, end) - 1
+        while k >= 0 and starts[k] >= m.end() and selected[k].end() > end:
+            k -= 1
+        if k >= 0 and starts[k] >= m.end():
+            found = selected[k].group(1)
     return found
 
 
@@ -777,21 +1263,21 @@ def preamble_language(preamble):
     whole, finds no such language, and sets the last it loaded, as
     measured with babel 26.13), else the last, its modifiers taken off,
     as babel takes them off."""
-    m = re.search(r"\\DocumentMetadata\s*\{[^}]*?\blang\s*=\s*([A-Za-z-]+)",
+    m = re.search(r"\\DocumentMetadata\s*\{(?:[^{}]|\{[^{}]*\})*?\blang\s*=\s*([A-Za-z-]+)",
                   preamble)
     if m:
         return m.group(1)
     opening = opening_language(preamble)
     if opening in BABEL:
         return BABEL[opening]
-    m = re.search(r"\\set(?:default|main)language\s*(?:\[[^]]*\])?\s*\{(\w+)\}",
+    m = re.search(r"\\set(?:default|main)language\s*(?:\[" + OPTION + r"\])?\s*\{(\w+)\}",
                   preamble)
     if m and m.group(1) in BABEL:
         return BABEL[m.group(1)]
     provided = provided_main(preamble)
     if provided:
         return provided[1] or BABEL.get(provided[0], "")
-    for m in re.finditer(r"\\usepackage\s*\[([^]]*)\]\s*\{babel\}", preamble):
+    for m in re.finditer(r"\\usepackage\s*\[(" + OPTION + r")\]\s*\{babel\}", preamble):
         options = [o.strip() for o in m.group(1).split(",") if o.strip()]
         main = [o.partition("=")[2].strip() for o in options
                 if o.partition("=")[0].strip() == "main"]
@@ -807,7 +1293,8 @@ def preamble_language(preamble):
 # babel's options as a preamble gives them: \usepackage's or
 # \RequirePackage's, the packages the second group, and
 # \PassOptionsToPackage's, its packages the fourth.
-BABEL_GIVEN = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[([^]]*)\])?\s*\{([^{}]*)\}"
+BABEL_GIVEN = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[(" + OPTION
+                         + r")\])?\s*\{([^{}]*)\}"
                          r"|\\PassOptionsToPackage\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
 
 
@@ -843,7 +1330,8 @@ def babel_main_unloaded(preamble, with_file=False):
 
 
 # A package's loading, its names the group.
-PACKAGE_LOAD = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^]]*\])?\s*\{([^{}]*)\}")
+PACKAGE_LOAD = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[" + OPTION
+                          + r"\])?\s*\{([^{}]*)\}")
 
 
 def preamble_pieces(base, master, preamble):
@@ -909,11 +1397,18 @@ def babel_main(options, class_options=()):
     return ""
 
 
+# A comment between a command and its arguments: to its line's end, in one
+# way only (COMMENT_TO_END), since (?:\s|%[^\n]*)* could end a comment at
+# any % in it and took twice as long for each % more in a stranger's line
+# of them (24, 18 seconds).
+COMMENT_TO_END = r"%[^\n]*(?![^\n])"
 LAYOUT_COMMAND = re.compile(
-    r"\\documentclass(?:\s|%[^\n]*)*(?:\[(?P<class_options>[^]]*)\])?(?:\s|%[^\n]*)*"
-    r"\{\s*(?P<cls>[^}]*?)\s*\}"
-    r"|\\usepackage(?:\s|%[^\n]*)*(?:\[(?P<package_options>[^]]*)\])?(?:\s|%[^\n]*)*"
-    r"\{(?P<packages>[^}]*)\}"
+    r"\\documentclass(?:\s|" + COMMENT_TO_END + r")*(?:\[(?P<class_options>" + OPTION + r")\])?"
+    r"(?:\s|" + COMMENT_TO_END + r")*"
+    r"\{\s*(?P<cls>" + TRIMMED_PIECE + r"*)\s*\}"
+    r"|\\usepackage(?:\s|" + COMMENT_TO_END + r")*(?:\[(?P<package_options>" + OPTION + r")\])?"
+    r"(?:\s|" + COMMENT_TO_END + r")*"
+    r"\{(?P<packages>" + GROUP + r")\}"
     r"|\\PassOptionsToPackage\s*\{(?P<passed>[^{}]*)\}\s*\{\s*xcolor\s*\}"
     r"|\\geometry\s*\{(?P<geometry>(?:[^{}]|\{[^{}]*\})*)\}"
     r"|\\(?:setstretch|linespread)\s*\{\s*(?P<stretch>\d*\.?\d+)\s*\}"
@@ -957,31 +1452,45 @@ LOCAL_CODE = re.compile(
     r"|pretocmd|patchcmd|(?:re)?newcommand|providecommand|DeclareRobustCommand|[gex]?def)"
     r"(?![A-Za-z@])\*?")
 COMMENT = re.compile(r"(?<!\\)%[^\n]*")
+SPACES = re.compile(r"\s*")
+# A control word or symbol, a line's end a symbol's too (TeX's \^^M).
+CONTROL_SEQUENCE = re.compile(r"\\(?:[A-Za-z@]+|.)", re.S)
 
 
 def local_code_spans(text):
     """(start, end) of each LOCAL_CODE command with its arguments, braced,
     bracketed, or a control sequence named; a hook run at
-    \\begin{document} left out."""
-    spans = []
+    \\begin{document} left out. Each argument is read where it is, not
+    from a copy of the rest of the text, and groups' and brackets' ends
+    are found once (BraceIndex, the ]s' places)."""
+    spans, found = [], []
+
+    def braces():
+        if not found:
+            found.append((BraceIndex(text), [m.start() for m in re.finditer(r"\]", text)]))
+        return found[0]
     for m in LOCAL_CODE.finditer(text):
         at, arguments, first = m.end(), 0, None
         while at < len(text) and arguments < 8:
-            space = re.match(r"\s*", text[at:]).end()
+            space = SPACES.match(text, at).end() - at
             ch = text[at + space:at + space + 1]
             if ch == "{":
-                end = matching_brace(text, at + space)
+                end = braces()[0].matching_brace(at + space)
                 if end < 0:
                     break
                 if first is None:
                     first = text[at + space + 1:end - 1].strip()
             elif ch == "[":
-                end = text.find("]", at + space)
-                if end < 0:
+                closes = braces()[1]
+                k = bisect.bisect_left(closes, at + space)
+                if k == len(closes):
                     break
-                end += 1
+                end = closes[k] + 1
             elif ch == "\\" and arguments == 0:
-                name = re.match(r"\\(?:[A-Za-z@]+|.)", text[at + space:])
+                name = CONTROL_SEQUENCE.match(text, at + space)
+                if not name:
+                    # A backslash that ends the text names nothing.
+                    break
                 end = at + space + len(name.group(0))
             elif ch == "#":
                 end = at + space + 2
@@ -1084,8 +1593,8 @@ BOOLEAN_NEW = re.compile(r"\\newboolean\s*\{\s*([A-Za-z@]+)\s*\}")
 BOOLEAN_SET = re.compile(r"\\setboolean\s*\{\s*([A-Za-z@]+)\s*\}\s*"
                          r"\{\s*(true|false)\s*\}")
 ANY_IFTHENELSE = re.compile(r"\\ifthenelse\b")
-PARTIAL_RULE = re.compile(r"\\(cline|cmidrule)\s*(?:\([^)]*\))?\s*\{[^}]*\}")
-GRAPHICS = re.compile(r"\\includegraphics\s*(\*)?\s*(\[([^]]*)\])?\s*\{")
+PARTIAL_RULE = re.compile(r"\\(cline|cmidrule)\s*(?:\([^)]*\))?\s*\{" + GROUP + r"\}")
+GRAPHICS = re.compile(r"\\includegraphics\s*(\*)?\s*(\[(" + OPTION + r")\])?\s*\{")
 # Where one begins, its options read by graphics_calls.
 GRAPHICS_START = re.compile(r"\\includegraphics(?![A-Za-z@])\s*\*?\s*")
 
@@ -1122,7 +1631,7 @@ def one_row_head(body):
         r"\\\\", re.sub(r"%[^\n]*", "", body[:head.start()]))) == 1
 
 
-DESCRIPTION_BEGIN = re.compile(r"\\begin\s*\{description\}(?:\s*\[[^\]]*\])?")
+DESCRIPTION_BEGIN = re.compile(r"\\begin\s*\{description\}(?:\s*\[" + OPTION + r"\])?")
 
 
 def description_items(text, counter):
@@ -1199,6 +1708,23 @@ def deferred_notes(text, counter):
     return "".join(out)
 
 
+def _headers_before(text, at):
+    """Whether text before at ends in \\begin{TextbookImproverHeaders...}
+    and spaces, read back from at, where a search of all before it for
+    each longtable had cost their number times the text's length."""
+    end = at
+    while end > 0 and text[end - 1].isspace():
+        end -= 1
+    if not text.startswith("}", end - 1):
+        return False
+    start = end - 1
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        start -= 1
+    name = text[start:end - 1]
+    return name.startswith("TextbookImproverHeaders") and len(name) > len(
+        "TextbookImproverHeaders") and text.endswith("\\begin{", 0, start)
+
+
 def longtable_heads(text, counter):
     """A longtable whose head is one row, the rows before \\endhead or
     \\endfirsthead, wrapped as a table declared to have a header row: the
@@ -1222,7 +1748,7 @@ def longtable_heads(text, counter):
             body = body[:repeated.start(1)] + body[repeated.end(1) + len("\\endhead"):]
             counter["repeated_head"] = counter.get("repeated_head", 0) + 1
         head = re.search(r"\\end(?:first)?head\b", body)
-        declared = re.search(r"\\begin\{TextbookImproverHeaders\w+\}\s*$", text[:m.start()])
+        declared = _headers_before(text, m.start())
         rows = len(re.findall(r"\\\\", re.sub(r"%[^\n]*", "", body[:head.start()]))) \
             if head else 0
         if head and rows == 1 and not declared:
@@ -1244,64 +1770,285 @@ def longtable_heads(text, counter):
 MULTICOLUMN_EDGE = re.compile(r"(\\multicolumn\s*\{\d+\}\s*\{)([^{}]*@\{[^{}]*\}[^{}]*)\}")
 
 
+# How deep a \\vtop inside others is read: each is read in the text as
+# those inside it leave it, so each level reads all inside it again.
+STACK_DEPTH = 16
+
+
 def stacked_lines(text, counter):
     """\\vtop{\\hbox{\\strut A}\\hbox{\\strut B}}, which Pandoc's LaTeX writer
     gives a table cell's line breaks, as A\\newline B: the reader drops
-    the boxes and every line in them (formulas too)."""
-    spans = skip_spans(text)
-    pattern = re.compile(r"\\vtop\s*\{")
-    for m in reversed(list(pattern.finditer(text))):
+    the boxes and every line in them (formulas too). Each \\vtop inside
+    another written first, and the other read as it leaves it; the text
+    written in one join, its braces paired once, where each had made a copy
+    of the whole text and read to its close, and one nested more than
+    STACK_DEPTH deep left as it is. \\\\vtop, a line break and a word,
+    isn't one."""
+    found = [m for m in re.finditer(r"\\vtop\s*\{", text) if not escaped(text, m.start())]
+    if not found:
+        return text
+    spans, braces = skip_spans(text), BraceIndex(text)
+    # Each \vtop as (its match, its close, those inside it), under the one
+    # it's inside; around, those open at the next.
+    roots, around = [], []
+    for m in found:
+        close = braces.matching_brace(m.end() - 1)
+        while around and around[-1][1] <= m.start():
+            around.pop()
+        node = (m, close, [])
+        (around[-1][2] if around else roots).append(node)
+        if close > 0:
+            around.append(node)
+
+    def made(node, depth):
+        # The edit that writes node's \vtop, or its inside as those inside
+        # it are written; None for none.
+        m, close, inside = node
+        if close < 0 or depth > STACK_DEPTH:
+            return None
+        edits = [e for e in (made(n, depth + 1) for n in inside) if e is not None]
+        region = _joined(text, edits, m.start(), close)
         if in_spans(m.start(), spans):
-            continue
-        close = matching_brace(text, m.end() - 1)
-        if close < 0:
-            continue
-        inner, lines, at = text[m.end():close - 1], [], 0
-        while True:
-            box = re.compile(r"\s*\\hbox\s*\{").match(inner, at)
-            if not box:
-                break
-            end = matching_brace(inner, box.end() - 1)
-            if end < 0:
-                break
-            lines.append(re.sub(r"^\s*\\strut\b\s*", "", inner[box.end():end - 1]))
-            at = end
-        if not lines or inner[at:].strip():
-            continue
-        text = text[:m.start()] + " \\newline ".join(lines) + text[close:]
+            return (m.start(), close, region) if edits else None
+        lines = _stack_lines(region, len(m.group(0)))
+        if lines is None:
+            return (m.start(), close, region) if edits else None
         counter["stacked_lines"] = counter.get("stacked_lines", 0) + 1
-    return text
+        return m.start(), close, lines
+
+    edits = [e for e in (made(n, 1) for n in roots) if e is not None]
+    return _joined(text, edits) if edits else text
+
+
+def _stack_lines(region, opening):
+    """The \\vtop region holds, whose group opens at region[opening - 1],
+    as its lines joined by \\newline; None where it isn't a stack of
+    boxes alone."""
+    close = matching_brace(region, opening - 1)
+    if close != len(region):
+        return None
+    inner, lines, at = region[opening:close - 1], [], 0
+    while True:
+        box = re.compile(r"\s*\\hbox\s*\{").match(inner, at)
+        if not box:
+            break
+        end = matching_brace(inner, box.end() - 1)
+        if end < 0:
+            break
+        lines.append(re.sub(r"^\s*\\strut\b\s*", "", inner[box.end():end - 1]))
+        at = end
+    if not lines or inner[at:].strip():
+        return None
+    return " \\newline ".join(lines)
+
+
+MINIPAGE_TOKEN = re.compile(r"\\begin\s*\{" + GROUP + r"\}|\\end\s*\{" + GROUP + r"\}|\\\\(?!\[)")
+LINE_BREAK = re.compile(r"\\\\(?!\[)")
+
+
+def minipage_tokens(text, start, stop):
+    """MINIPAGE_TOKEN's matches in text[start:stop], as finditer over that
+    slice gave them, at their places in text: an environment's name read
+    only before the last "}" there, after which no name can close, where
+    the pattern read on to the slice's end from each \\begin{ in a run."""
+    cut = text.rfind("}", start, stop) + 1
+    found = list(MINIPAGE_TOKEN.finditer(text, start, cut)) if cut else []
+    return found + list(LINE_BREAK.finditer(text, max(start, cut), stop))
+
+
+def replaced_at(text, places, new, width):
+    """text with new put at each of places in place of the width
+    characters there, one place after another from the last, as
+    text[:at] + new + text[at + width:] for each did, the text copied
+    once rather than for each."""
+    rest, after = [], len(text)
+    for at in sorted(places, reverse=True):
+        rest.append(text[at:after])
+        need = width
+        while need and rest:
+            if len(rest[-1]) <= need:
+                need -= len(rest.pop())
+            else:
+                rest[-1] = rest[-1][need:]
+                need = 0
+        rest.append(new)
+        after = at
+    return text[:after] + "".join(reversed(rest))
 
 
 def minipage_breaks(text, counter):
     """\\\\ in a minipage, not in an environment inside it, as \\newline,
     which in a minipage it is: Pandoc's LaTeX writer breaks a table cell's
-    lines that way, and in a cell the reader takes \\\\ for the row's end."""
-    spans = skip_spans(text)
-    edits = []
+    lines that way, and in a cell the reader takes \\\\ for the row's end.
+    Each minipage's tokens are read as minipage_tokens reads them, from
+    where it begins; the tokens of the text, its environments' depths, and
+    each minipage's end are worked out once (_MinipageReading), so a
+    minipage in thousands of others isn't read again at each level. A \\\\
+    two minipages would each take, where an \\end without its \\begin
+    brings one's depth back, is taken once."""
+    skipped = within(skip_spans(text))
+    reading, edits = None, set()
     for m in re.finditer(r"\\begin\s*\{minipage\}", text):
-        if in_spans(m.start(), spans):
+        if skipped(m.start()):
             continue
-        end = environment_end(text, "minipage", m.start())
+        reading = reading or _MinipageReading(text)
+        end = reading.environment_end(m.start())
         if end < 0:
             continue
-        depth = 0
-        for tok in re.finditer(r"\\begin\s*\{[^}]*\}|\\end\s*\{[^}]*\}|\\\\(?!\[)",
-                               text[m.end():end - len("\\end{minipage}")]):
-            word = tok.group(0)
-            if word.startswith("\\begin"):
-                depth += 1
-            elif word.startswith("\\end"):
-                depth -= 1
-            elif depth == 0:
-                at = m.end() + tok.start()
-                if not in_spans(at, spans):
-                    edits.append(at)
-    for at in sorted(edits, reverse=True):
-        text = text[:at] + "\\newline " + text[at + 2:]
+        edits.update(reading.breaks(m.end(), end - len("\\end{minipage}"), skipped))
+    text = replaced_at(text, edits, "\\newline ", 2)
     if edits:
         counter["minipage_breaks"] = counter.get("minipage_breaks", 0) + len(edits)
     return text
+
+
+class _MinipageReading:
+    """What minipage_breaks asks of a text, worked out once.
+
+    A minipage's tokens are MINIPAGE_TOKEN's from where it begins to the
+    last "}" before its end, then LINE_BREAK's to its end (minipage_tokens).
+    A scan from any place finds, once it finds a token the scan from the
+    text's start finds, that scan's tokens from there on, so a minipage's
+    are its own first few and then a run of the whole text's (a chain,
+    _chain); the depth each of those is at is the whole text's less what
+    it was where the run began, and the \\\\ at a depth are found by
+    bisection, each taken once. A minipage's end is found as
+    environment_end finds it, by depth, from the text's \\begin{minipage}
+    and \\end{minipage} counted once."""
+
+    EDGE = re.compile(r"\\(begin|end)\s*\{minipage\}")
+
+    def __init__(self, text):
+        self.text = text
+        tokens = list(MINIPAGE_TOKEN.finditer(text))
+        self.starts = [t.start() for t in tokens]
+        self.spans = {(t.start(), t.end()) for t in tokens}
+        self.kinds = [_token_kind(t.group(0)) for t in tokens]
+        self.depths, depth = [], 0
+        for kind in self.kinds:
+            self.depths.append(depth)
+            depth += kind
+        self.depths.append(depth)
+        # The \\ tokens at each depth, by index, and the next one not yet
+        # taken (or passed over) at or after each place in its list.
+        self.at_depth = {}
+        for k, kind in enumerate(self.kinds):
+            if kind == 0:
+                self.at_depth.setdefault(self.depths[k], []).append(k)
+        self.untaken = {d: list(range(len(found) + 1)) for d, found in self.at_depth.items()}
+        lines = list(LINE_BREAK.finditer(text))
+        self.line_starts = [t.start() for t in lines]
+        self.line_ends = [t.end() for t in lines]
+        self.line_spans = {(t.start(), t.end()) for t in lines}
+        self.closes = [c.start() for c in re.finditer(r"\}", text)]
+        edges = list(self.EDGE.finditer(text))
+        self.edge_at = {e.start(): k for k, e in enumerate(edges)}
+        self.edge_ends = [e.end() for e in edges]
+        self.edge_depth, depth, self.edge_closes = [], 0, {}
+        for k, e in enumerate(edges):
+            self.edge_depth.append(depth)
+            if e.group(1) == "end":
+                self.edge_closes.setdefault(depth, []).append(k)
+            depth += 1 if e.group(1) == "begin" else -1
+
+    def environment_end(self, start):
+        """environment_end(text, "minipage", start) for a \\begin{minipage}
+        at start: the first \\end{minipage} after it that brings the depth
+        back to where it was."""
+        k = self.edge_at.get(start)
+        if k is None:
+            return environment_end(self.text, "minipage", start)
+        closes = self.edge_closes.get(self.edge_depth[k] + 1, ())
+        j = bisect.bisect_right(closes, k)
+        return self.edge_ends[closes[j]] if j < len(closes) else -1
+
+    def _next_untaken(self, depth, at):
+        """The first place at or after at in breaks[depth] not yet taken."""
+        parent = self.untaken[depth]
+        root = at
+        while parent[root] != root:
+            root = parent[root]
+        while parent[at] != root:
+            parent[at], at = root, parent[at]
+        return root
+
+    def _take(self, depth, at):
+        self.untaken[depth][at] = at + 1
+
+    def breaks_at(self, low, high, depth, skipped):
+        """The \\ tokens, by index, from low to high at depth, not taken
+        before, each taken now; those in a skipped span passed over."""
+        found = self.at_depth.get(depth)
+        if not found:
+            return []
+        out, at = [], self._next_untaken(depth, bisect.bisect_left(found, low))
+        while at < len(found) and found[at] < high:
+            k = found[at]
+            self._take(depth, at)
+            if not skipped(self.starts[k]):
+                out.append(self.starts[k])
+            at = self._next_untaken(depth, at + 1)
+        return out
+
+    def breaks(self, start, stop, skipped):
+        """Where each \\ minipage_tokens(text, start, stop) gives at depth
+        0 is, not in a skipped span."""
+        text = self.text
+        k = bisect.bisect_left(self.closes, stop)
+        cut = self.closes[k - 1] + 1 if k and self.closes[k - 1] >= start else 0
+        found, depth = [], 0
+        if cut:
+            # MINIPAGE_TOKEN's from start to cut: none starting before cut
+            # ends past it, the last "}" there, nor looks past it.
+            pos, merged = start, None
+            while True:
+                t = MINIPAGE_TOKEN.search(text, pos, cut)
+                if not t:
+                    break
+                if (t.start(), t.end()) in self.spans:
+                    merged = bisect.bisect_left(self.starts, t.start())
+                    break
+                kind = _token_kind(t.group(0))
+                if kind == 0 and depth == 0 and not skipped(t.start()):
+                    found.append(t.start())
+                depth += kind
+                pos = t.end()
+            if merged is not None:
+                last = bisect.bisect_left(self.starts, cut)
+                level = self.depths[merged] - depth
+                found += self.breaks_at(merged, last, level, skipped)
+                depth += self.depths[last] - self.depths[merged]
+        if depth:
+            return found
+        # LINE_BREAK's from there to stop, as finditer with stop for its end
+        # gives them: a \\ just before stop is one, whatever follows. Each
+        # search reads to one past stop, where one that ends by stop looks.
+        pos = max(start, cut)
+        while True:
+            t = LINE_BREAK.search(text, pos, stop + 1)
+            if t and (t.start(), t.end()) in self.line_spans:
+                j = bisect.bisect_left(self.line_starts, t.start())
+                last = bisect.bisect_right(self.line_ends, stop)
+                for at in range(j, last):
+                    if not skipped(self.line_starts[at]):
+                        found.append(self.line_starts[at])
+                pos = self.line_ends[last - 1] if last > j else t.start()
+                break
+            if not t or t.end() > stop:
+                break
+            if not skipped(t.start()):
+                found.append(t.start())
+            pos = t.end()
+        if pos <= stop - 2 and text.startswith("\\\\", stop - 2) \
+                and text.startswith("[", stop) and not skipped(stop - 2):
+            found.append(stop - 2)
+        return found
+
+
+def _token_kind(word):
+    """+1 for a MINIPAGE_TOKEN that begins an environment, -1 for one that
+    ends one, 0 for a \\\\."""
+    return 1 if word.startswith("\\begin") else -1 if word.startswith("\\end") else 0
 
 
 def drop(text, command, counter, key):
@@ -1310,17 +2057,15 @@ def drop(text, command, counter, key):
     \\NewDocumentCommand would print as text; the link holds its text."""
     spans = skip_spans(text)
     pattern = re.compile(r"\\%s(?![A-Za-z@])\s*\{" % re.escape(command))
-    while True:
-        found = [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
-        if not found:
-            return text
-        m = found[-1]
-        close = matching_brace(text, m.end() - 1)
+    found = [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
+    braces, cuts = BraceIndex(text) if found else None, []
+    for m in reversed(found):
+        close = braces.matching_brace(m.end() - 1)
         if close < 0:
-            return text
-        text = text[:m.start()] + text[close:]
+            break
+        cuts.append((m.start(), close))
         counter[key] = counter.get(key, 0) + 1
-        spans = skip_spans(text)
+    return _deleted(text, cuts)
 
 
 def drop_command(text, command, signature, counter, key):
@@ -1335,7 +2080,9 @@ def drop_command(text, command, signature, counter, key):
     spans = skip_spans(text)
     edits = []
     for m in pattern.finditer(text):
-        if in_spans(m.start(), spans):
+        # One in another's arguments goes with them, as subfigures passes
+        # one over: their edits had overlapped and mangled the text.
+        if in_spans(m.start(), spans) or (edits and m.start() < edits[-1][1]):
             continue
         pos = m.end()
         for kind in signature:
@@ -1355,9 +2102,9 @@ def drop_command(text, command, signature, counter, key):
             pos = close
         else:
             edits.append((m.start(), pos))
-    for start, end in reversed(edits):
-        text = text[:start] + text[end:]
-        counter[key] = counter.get(key, 0) + 1
+    text = _deleted(text, edits)
+    if edits:
+        counter[key] = counter.get(key, 0) + len(edits)
     return text
 
 
@@ -1412,16 +2159,18 @@ def subfigures(text, counter):
     reader makes a figure of its own, the label its id and the caption,
     when there is one, its caption."""
     spans = skip_spans(text)
-    edits = []
+    edits, braces = [], None
     for m in SUBFIGURE_COMMAND.finditer(text):
         if in_spans(m.start(), spans) or (edits and m.start() < edits[-1][1]):
             continue
-        pos, options = m.end(), []
+        # The braces paired once: each of thousands never closed had read
+        # on to the text's end.
+        pos, options, braces = m.end(), [], braces or BraceIndex(text)
         while len(options) < 2:
             at = argument_space(text, pos)
             if not text.startswith("[", at):
                 break
-            close = closing_bracket(text, at)
+            close = braces.closing_bracket(at)
             if close < 0:
                 break
             options.append(text[at + 1:close])
@@ -1429,7 +2178,7 @@ def subfigures(text, counter):
         at = argument_space(text, pos)
         if not text.startswith("{", at):
             continue
-        close = matching_brace(text, at)
+        close = braces.matching_brace(at)
         if close < 0:
             continue
         caption = options[-1].strip() if options else ""
@@ -1459,9 +2208,9 @@ def subfigures(text, counter):
         if len(groups) == 2:
             edits.append((m.start(), pos, "\\begin{subfigure}{\\linewidth}%s\\caption%s{%s}"
                           "\\end{subfigure}" % (groups[1], m.group(1), groups[0])))
-    for start, end, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[end:]
-        counter["subfigures"] = counter.get("subfigures", 0) + 1
+    text = _in_turn(text, sorted(edits, reverse=True))
+    if edits:
+        counter["subfigures"] = counter.get("subfigures", 0) + len(edits)
     return text
 
 
@@ -1477,14 +2226,15 @@ FLOATROW_EDGE = re.compile(r"\\(begin|end)\s*\{floatrow\}")
 def floatrow_boxes(text, counter):
     """Each of floatrow's boxes outside a subfloatrow written as a minipage
     of what it holds, and a floatrow's edges left out, so split_floats
-    makes a float of each box with a caption."""
+    makes a float of each box with a caption. A box in another's words is
+    written in the minipage written for that one (_nested_edits), and the
+    text read once: each subfloatrow's end (environment_ends) and each
+    box's arguments' (BraceIndex) found from the text's counted once."""
     spans = skip_spans(text)
-    inner = []
-    for m in re.finditer(r"\\begin\s*\{subfloatrow\}", text):
-        stop = environment_end(text, "subfloatrow", m.start())
-        if stop > 0 and not in_spans(m.start(), spans):
-            inner.append((m.start(), stop))
-    skip = sorted(spans + inner)
+    inner = [(start, stop) for start, stop in environment_ends(text, "subfloatrow").items()
+             if stop > 0 and not in_spans(start, spans)]
+    skip = Spans(sorted(spans + inner))
+    index = BraceIndex(text)
     edits = []
     for m in FLOATROW_BOX.finditer(text):
         if in_spans(m.start(), skip) or escaped(text, m.start()):
@@ -1494,7 +2244,7 @@ def floatrow_boxes(text, counter):
             at = argument_space(text, pos)
             if not text.startswith("[", at):
                 break
-            close = closing_bracket(text, at)
+            close = index.closing_bracket(at)
             if close < 0:
                 break
             pos = close + 1
@@ -1502,14 +2252,14 @@ def floatrow_boxes(text, counter):
             at = argument_space(text, pos)
             if not text.startswith("{", at):
                 break
-            close = matching_brace(text, at)
+            close = index.matching_brace(at)
             if close < 0:
                 break
-            args.append(text[at + 1:close - 1])
+            args.append((at + 1, close - 1))
             pos = close
         if len(args) == 2:
-            edits.append((m.start(), pos, "\\begin{minipage}{\\linewidth}%s\n%s\\end{minipage}"
-                          % tuple(args)))
+            edits.append((m.start(), pos, ["\\begin{minipage}{\\linewidth}", args[0], "\n",
+                                           args[1], "\\end{minipage}"]))
     boxes = len(edits)
     if edits:
         for m in FLOATROW_EDGE.finditer(text):
@@ -1518,14 +2268,54 @@ def floatrow_boxes(text, counter):
             pos = m.end()
             at = argument_space(text, pos)
             if m.group(1) == "begin" and text.startswith("[", at):
-                close = closing_bracket(text, at)
+                close = index.closing_bracket(at)
                 pos = close + 1 if close > 0 else pos
-            edits.append((m.start(), pos, ""))
-    for start, end, words in sorted(edits, reverse=True):
-        text = text[:start] + words + text[end:]
+            edits.append((m.start(), pos, []))
+        text = _nested_edits(text, edits)
     if boxes:
         counter["floatrow_boxes"] = counter.get("floatrow_boxes", 0) + boxes
     return text
+
+
+def _nested_edits(text, edits):
+    """text with each of edits, (start, end, parts), put in place of
+    text[start:end]: its parts joined, each a string, or a (start, end) of
+    the text written with the edits inside it, as an edit in another's
+    words is written in what's put for it; an edit that begins where
+    nothing of the text is written (another's options, which its parts
+    leave out), or inside another and ends past it, is left out. The text
+    is joined once, from a stack of its own. They had been put in from the
+    last, each over the text as it stood with the positions found before,
+    so one inside another's words put the other's words over the text
+    after it, garbled, and each copied the whole text."""
+    edits = sorted(edits, key=lambda e: (e[0], -e[1]))
+    out, k, pos, stop, stack = [], 0, 0, len(text), []
+    while True:
+        while k < len(edits) and edits[k][0] < pos:
+            k += 1
+        if k < len(edits) and edits[k][0] < stop:
+            begin, end, parts = edits[k]
+            k += 1
+            if end > stop:
+                continue
+            out.append(text[pos:begin])
+            stack += [("text", end, stop), ("parts", parts, 0)]
+        else:
+            out.append(text[pos:stop])
+        while stack:
+            kind, a, b = stack.pop()
+            if kind == "text":
+                pos, stop = a, b
+                break
+            while b < len(a) and isinstance(a[b], str):
+                out.append(a[b])
+                b += 1
+            if b < len(a):
+                stack.append(("parts", a, b + 1))
+                pos, stop = a[b]
+                break
+        else:
+            return "".join(out)
 
 
 WRAP_EDGE = re.compile(r"\\(begin|end)\s*\{(wrapfigure|wraptable)\}")
@@ -1537,31 +2327,32 @@ def wrapped_floats(text, counter):
     and label dropped: written as a figure and a table, which the reader
     takes whole. That the text flows around it is the page's layout."""
     spans = skip_spans(text)
-    edits = []
+    edits, braces = [], None
     for m in WRAP_EDGE.finditer(text):
-        if in_spans(m.start(), spans):
+        # One in another's arguments is passed over with them, as
+        # subfigures passes one over: their edits had overlapped.
+        if in_spans(m.start(), spans) or (edits and m.start() < edits[-1][1]):
             continue
         kind = "figure" if m.group(2) == "wrapfigure" else "table"
         if m.group(1) == "end":
             edits.append((m.start(), m.end(), "\\end{%s}" % kind))
             continue
-        # [lines]{placement}[overhang]{width}
-        pos = m.end()
+        # [lines]{placement}[overhang]{width}, the braces paired once: one
+        # begun in another's argument had read on to the close of all.
+        pos, braces = m.end(), braces or BraceIndex(text)
         for opener in "[{[{":
             at = argument_space(text, pos)
             if not text.startswith(opener, at):
                 if opener == "{":
                     break
                 continue
-            close = closing_bracket(text, at) + 1 if opener == "[" else matching_brace(text, at)
+            close = braces.closing_bracket(at) + 1 if opener == "[" else braces.matching_brace(at)
             if close <= 0:
                 break
             pos = close
         edits.append((m.start(), pos, "\\begin{%s}" % kind))
         counter["wrapped_floats"] = counter.get("wrapped_floats", 0) + 1
-    for start, end, replacement in reversed(edits):
-        text = text[:start] + replacement + text[end:]
-    return text
+    return _in_turn(text, list(reversed(edits)))
 
 
 TABLE_FLOAT = re.compile(r"\\begin\s*\{(table\*?)\}")
@@ -1585,10 +2376,11 @@ CUT_WRAPPERS = ("center", "flushleft", "flushright")
 # A tabular's text but for the minipages it lays out in a row, when it holds
 # nothing else: its arguments, then cells' and rows' ends, rules, and
 # spaces.
-_GRID_CELLS = r"(?:\s|&|\\\\(?:\[[^\]]*\])?|\\(?:hline|centering|hfill|quad|qquad|noindent)" \
-    r"(?![A-Za-z@])|%[^\n]*)*"
+_GRID_CELLS = (r"(?:\s|&|\\\\(?:\[" + OPTION + r"\])?"
+               r"|\\(?:hline|centering|hfill|quad|qquad|noindent)(?![A-Za-z@])|"
+               + COMMENT_TO_END + r")*")
 _GRID_GROUP = r"\s*\{(?:[^{}]|\{[^{}]*\})*\}"
-_GRID_OPTION = r"(?:\s*\[[^\]]*\])?"
+_GRID_OPTION = r"(?:\s*\[" + OPTION + r"\])?"
 GRID_REST = {"tabular": re.compile(_GRID_OPTION + _GRID_GROUP + _GRID_CELLS),
              "tabular*": re.compile(_GRID_GROUP + _GRID_OPTION + _GRID_GROUP + _GRID_CELLS),
              "tabularx": re.compile(_GRID_GROUP + _GRID_GROUP + _GRID_CELLS)}
@@ -1614,7 +2406,115 @@ def nesting_at(text, start, pos, spans):
     return stack, depth
 
 
-def split_floats(text, counter):
+PARBOX = re.compile(r"\\parbox(?![A-Za-z@])")
+# A caption's \label after it, which the float it's cut into keeps.
+LABEL_AFTER = re.compile(r"(?:\s|%[^\n]*\n)*\\label\s*\{[^{}]*\}")
+
+
+# How much split_floats may read of a book's floats, in all: FLOAT_WORK
+# times each file's length, and FLOAT_WORK_MORE characters more for a
+# book's files together, what one leaves the next's (prepare). A float is
+# read whole, with the floats inside it, which are read again for
+# themselves, so a stranger's floats nested thousands deep cost the
+# square of their depth (4,000 figures, 4.3 seconds to copy); and a cut
+# writes again each wrapper around its caption, so thousands of captions
+# in as many nested centers write their product. A book's floats are
+# read about once, and their wrappers are few.
+FLOAT_WORK = 8
+FLOAT_WORK_MORE = 1000000
+
+
+class _Spent(Exception):
+    """split_floats' reading past its allowance (FLOAT_WORK)."""
+
+
+def _end_match(text, name, end, start):
+    """The \\end{name} (\\end\\s*\\{name\\}) that ends at end and begins at
+    start or after it, its span as a match gives it (_Found), or None:
+    read back from end, where a pattern had searched from start to end,
+    the square of environments nested in thousands."""
+    head = end - len(name) - 2
+    if head < start or text[head:end] != "{" + name + "}":
+        return None
+    at = head
+    while at > start and text[at - 1].isspace():
+        at -= 1
+    return _Found(at - 4, end) if at - 4 >= start and text.startswith("\\end", at - 4) \
+        else None
+
+
+class _Nesting:
+    """nesting_at(text, start, pos, spans) for each pos of a run, from one
+    reading of text from start up to limit while each pos is at or past
+    the last; from start again where one isn't. Each had been read from
+    start, so a float's thousands of captions cost their square (8,000
+    in one, 60 seconds to split). spend(n) is told what each reading and
+    each answer costs."""
+
+    def __init__(self, text, start, limit, spans, spend):
+        self.text, self.start, self.limit = text, start, limit
+        self.spans, self.spend = spans, spend
+        self._again()
+
+    def _again(self):
+        self.found = NESTING.finditer(self.text, self.start, self.limit)
+        self.reached = self.start
+        self.ahead = self._next()
+        self.stack, self.depth, self.pos = [], 0, self.start
+
+    def _next(self):
+        e = next(self.found, None)
+        reached = e.end() if e is not None else self.limit
+        self.spend(reached - self.reached)
+        self.reached = reached
+        return e
+
+    def _after(self, e, stack, depth):
+        """The brace depth after e, with stack, the environments open,
+        changed as nesting_at changes it, or None where they don't nest."""
+        if in_spans(e.start(), self.spans) or escaped(self.text, e.start()):
+            return depth
+        if e.group(1) == "begin":
+            stack.append(e)
+        elif e.group(1) == "end":
+            if not stack or stack[-1].group(2) != e.group(2):
+                return None
+            stack.pop()
+        else:
+            depth += 1 if e.group(0) == "{" else -1
+            if depth < 0:
+                return None
+        return depth
+
+    def at(self, pos):
+        """nesting_at(text, start, pos, spans)."""
+        if pos > self.limit:
+            self.spend(pos - self.start)
+            found = nesting_at(self.text, self.start, pos, self.spans)
+            self.spend(len(found[0]) if found else 0)
+            return found
+        if pos < self.pos:
+            self._again()
+        self.pos = pos
+        while self.depth is not None and self.ahead is not None and self.ahead.end() <= pos:
+            self.depth = self._after(self.ahead, self.stack, self.depth)
+            self.ahead = self._next()
+        if self.depth is None:
+            return None
+        self.spend(len(self.stack))
+        stack, depth = list(self.stack), self.depth
+        if self.ahead is not None and self.ahead.start() < pos:
+            # A \begin or \end that holds pos, which nesting_at, reading the
+            # text up to pos, doesn't read whole: what it reads there.
+            self.spend(pos - self.ahead.start())
+            for e in NESTING.finditer(self.text, self.ahead.start(), pos):
+                depth = self._after(e, stack, depth)
+                if depth is None:
+                    return None
+        return stack, depth
+
+
+def split_floats(text, counter, work=None):
     """A figure or table float holding two captions or more of its own (two
     figures side by side, each in a minipage with its caption), which LaTeX
     numbers apart and the reader makes one float of, the last caption's
@@ -1626,201 +2526,272 @@ def split_floats(text, counter):
     again there. A layout of any other kind is left as it is. A
     subfigure's or a subtable's caption is the float's part's, not its
     own; the float's own above its parts goes after them, where the reader
-    gives the float the last caption it meets."""
+    gives the float the last caption it meets. work, a list of one number,
+    what the book's files may still spend past their lengths' share of
+    FLOAT_WORK, which a file's reading spends and leaves the next's: past
+    it, the float being read and those after it are left as they are,
+    and counted (floats_left)."""
     spans = skip_spans(text)
     edits = []
+    shared = work if work is not None else [FLOAT_WORK_MORE]
+    budget = [FLOAT_WORK * len(text) + shared[0]]
+
+    def spend(n):
+        budget[0] -= n
+        if budget[0] < 0:
+            raise _Spent
+
+    # The text's braces counted once, for each float's arguments and
+    # boxes, which had each been read from where it opens to where it
+    # closes, or the text's end, though nested in each other.
+    braces = None
     for m in FLOAT_BEGIN.finditer(text):
         if in_spans(m.start(), spans):
             continue
-        kind = m.group(1)
-        end = environment_end(text, kind, m.start())
-        close = re.compile(r"\\end\s*\{" + re.escape(kind) + r"\}\Z").search(
-            text, m.end(), end) if end > 0 else None
-        if not close:
-            continue
-        # Its parts' spans: subcaption's environments, and \subfloat's and
-        # \subfigure's arguments.
-        parts = []
-        for p in SUBFLOAT_ENVIRONMENT.finditer(text, m.end(), close.start()):
-            stop = environment_end(text, p.group(1), p.start())
-            if stop > 0:
-                parts.append((p.start(), stop))
-        for p in SUBFIGURE_COMMAND.finditer(text, m.end(), close.start()):
-            parts.append((p.start(), _arguments_span(text, p.end())))
-        for p in SUBCAPTIONBOX.finditer(text, m.end(), close.start()):
-            parts.append((p.start(), _arguments_span(text, p.end())))
-        skip = sorted(spans + parts)
-        captions = [c for c in CAPTION_COMMAND.finditer(text, m.end(), close.start())
-                    if not in_spans(c.start(), skip) and not escaped(text, c.start())]
+        braces = braces or BraceIndex(text)
+        try:
+            _split_float(text, m, spans, braces, spend, edits, counter)
+        except _Spent:
+            counter["floats_left"] = counter.get("floats_left", 0) + 1 + sum(
+                1 for f in FLOAT_BEGIN.finditer(text, m.end()) if not in_spans(f.start(), spans))
+            break
+    shared[0] = max(budget[0], 0)
+    # In one join, where each had made a new copy of the text, from the
+    # last; edits that overlap, as a float's inside another's may, as
+    # before.
+    edits.sort()
+    if any(edits[k][0] < edits[k - 1][1] for k in range(1, len(edits))):
+        for start, stop, replacement in reversed(edits):
+            text = text[:start] + replacement + text[stop:]
+        return text
+    return _joined(text, edits)
 
-        def caption_end(c):
-            stop = _arguments_span(text, c.end())
-            label = re.compile(r"(?:\s|%[^\n]*\n)*\\label\s*\{[^{}]*\}").match(text, stop)
-            return label.end() if label else stop
-        if len(captions) == 1 and parts and captions[0].start() < min(a for a, _ in parts):
-            stop = caption_end(captions[0])
-            found = nesting_at(text, m.end(), captions[0].start(), spans)
-            if found and not found[0] and not found[1] and stop <= min(a for a, _ in parts):
-                edits.append((captions[0].start(), stop, ""))
-                edits.append((close.start(), close.start(), text[captions[0].start():stop]))
-                counter["captions_moved"] = counter.get("captions_moved", 0) + 1
-            continue
-        if len(captions) < 2:
-            continue
-        nest = [nesting_at(text, m.end(), c.start(), spans) for c in captions]
-        if any(n is None for n in nest):
-            continue
-        # Each caption in a minipage of the float's own, one each.
-        boxes = [n[0][0] if len(n[0]) == 1 and n[0][0].group(2) == "minipage" else None
-                 for n in nest]
-        if all(boxes) and len({b.start() for b in boxes}) == len(boxes) \
-                and all(nesting_at(text, b.end(), c.start(), spans) == ([], 0)
-                        for b, c in zip(boxes, captions)):
-            at = argument_space(text, m.end())
-            bracket = closing_bracket(text, at) if text.startswith("[", at) else -1
-            mine = [(m.start(), bracket + 1 if bracket > 0 else m.end(), ""),
-                    (close.start(), close.end(), "")]
-            for box in boxes:
-                stop = environment_end(text, "minipage", box.start())
-                inner = re.compile(r"\\end\s*\{minipage\}\Z").search(text, box.end(), stop) \
-                    if stop > 0 else None
-                # \begin{minipage}[pos][height][inner]{width}
-                pos = box.end()
-                for _ in range(3):
-                    at = argument_space(text, pos)
-                    bracket = closing_bracket(text, at) if text.startswith("[", at) else -1
-                    if bracket < 0:
-                        break
-                    pos = bracket + 1
-                at = argument_space(text, pos)
-                width = matching_brace(text, at) if text.startswith("{", at) else -1
-                if not inner or width < 0:
-                    break
-                mine += [(box.start(), width, "\\begin{%s}" % kind),
-                         (inner.start(), stop, "\\end{%s}" % kind)]
-            else:
-                edits += mine
-                counter["split_floats"] = counter.get("split_floats", 0) + 1
-            continue
-        # Each caption in a minipage of one tabular of the float's own that
-        # holds nothing else, a row of figures: each minipage a float of its
-        # own, the tabular left out.
-        rows = [n[0] for n in nest]
-        if all(len(r) == 2 and r[0].group(2) in GRID_REST and r[1].group(2) == "minipage"
-               for r in rows) and len({r[0].start() for r in rows}) == 1 \
-                and len({r[1].start() for r in rows}) == len(rows) \
-                and nesting_at(text, m.end(), rows[0][0].start(), spans) == ([], 0) \
-                and all(nesting_at(text, r[1].end(), c.start(), spans) == ([], 0)
-                        for r, c in zip(rows, captions)):
-            grid = rows[0][0]
-            stop = environment_end(text, grid.group(2), grid.start())
-            last = re.compile(r"\\end\s*\{" + re.escape(grid.group(2)) + r"\}\Z").search(
-                text, grid.end(), stop) if stop > 0 else None
-            made, rest, pos = [], [], grid.end()
-            for box in [r[1] for r in rows] if last else []:
-                end = environment_end(text, "minipage", box.start())
-                inner = re.compile(r"\\end\s*\{minipage\}\Z").search(text, box.end(), end) \
-                    if end > 0 else None
-                at = box.end()
-                for _ in range(3):
-                    skip_to = argument_space(text, at)
-                    bracket = closing_bracket(text, skip_to) if text.startswith("[", skip_to) \
-                        else -1
-                    if bracket < 0:
-                        break
-                    at = bracket + 1
-                at = argument_space(text, at)
-                width = matching_brace(text, at) if text.startswith("{", at) else -1
-                if not inner or width < 0:
-                    break
-                rest.append(text[pos:box.start()])
-                made.append("\\begin{%s}%s\\end{%s}" % (kind, text[width:inner.start()], kind))
-                pos = end
-            else:
-                if last and GRID_REST[grid.group(2)].fullmatch(
-                        "".join(rest) + text[pos:last.start()]):
-                    at = argument_space(text, m.end())
-                    bracket = closing_bracket(text, at) if text.startswith("[", at) else -1
-                    edits += [(m.start(), bracket + 1 if bracket > 0 else m.end(), ""),
-                              (close.start(), close.end(), ""),
-                              (grid.start(), stop, "\n".join(made))]
-                    counter["split_floats"] = counter.get("split_floats", 0) + 1
-                    continue
-        # Each caption in a \\parbox of the float's own, one each: the box's
-        # text a float of its own.
-        boxed = []
-        for box in re.finditer(r"\\parbox(?![A-Za-z@])", text[:close.start()]):
-            if box.start() < m.end() or in_spans(box.start(), spans):
-                continue
-            # \\parbox[pos][height][inner]{width}{text}
-            pos, groups = box.end(), []
-            while len(groups) < 2:
-                at = argument_space(text, pos)
-                if text.startswith("[", at) and not groups:
-                    bracket = closing_bracket(text, at)
-                    if bracket < 0:
-                        break
-                    pos = bracket + 1
-                elif text.startswith("{", at):
-                    stop = matching_brace(text, at)
-                    if stop < 0:
-                        break
-                    groups.append((at, stop))
-                    pos = stop
-                else:
-                    break
-            if len(groups) == 2:
-                boxed.append((box, groups[1][0], groups[1][1]))
-        holders = []
-        for c in captions:
-            holder = next((b for b in boxed if b[1] < c.start() < b[2]), None)
-            if holder is None or nesting_at(text, m.end(), holder[0].start(), spans) != ([], 0) \
-                    or nesting_at(text, holder[1] + 1, c.start(), spans) != ([], 0):
+
+def _split_float(text, m, spans, braces, spend, edits, counter):
+    """split_floats' reading of the float whose \\begin is m, its edits put
+    in edits: each reading told to spend, which raises _Spent past the
+    allowance, before any edit is put in; braces, the text's BraceIndex."""
+    kind = m.group(1)
+    end = environment_end(text, kind, m.start())
+    close = _end_match(text, kind, end, m.end()) if end > 0 else None
+    if not close:
+        return
+    # The float read whole, for its captions, parts, and boxes, and again
+    # for each float inside it.
+    spend(close.start() - m.end())
+
+    def nest(start, pos):
+        spend(max(pos - start, 0))
+        found = nesting_at(text, start, pos, spans)
+        spend(len(found[0]) if found else 0)
+        return found
+
+    def ends(name, start):
+        # environment_end, which reads from start where it isn't a
+        # \begin{name} as environment_ends reads them, as NESTING's
+        # \begin{ center } isn't.
+        if not re.compile(r"\\begin\s*\{" + re.escape(name) + r"\}").match(text, start):
+            spend(len(text) - start)
+        return environment_end(text, name, start)
+    # Its parts' spans: subcaption's environments, and \subfloat's and
+    # \subfigure's arguments.
+    parts = []
+    for p in SUBFLOAT_ENVIRONMENT.finditer(text, m.end(), close.start()):
+        stop = environment_end(text, p.group(1), p.start())
+        if stop > 0:
+            parts.append((p.start(), stop))
+    for p in SUBFIGURE_COMMAND.finditer(text, m.end(), close.start()):
+        parts.append((p.start(), _arguments_span(text, p.end(), braces)))
+    for p in SUBCAPTIONBOX.finditer(text, m.end(), close.start()):
+        parts.append((p.start(), _arguments_span(text, p.end(), braces)))
+    # The float's parts beside the text's own spans, rather than both
+    # sorted again for each float: in_spans of a sorted list asks only
+    # whether one of its spans holds the place.
+    inside = Spans(sorted(parts))
+    captions = [c for c in CAPTION_COMMAND.finditer(text, m.end(), close.start())
+                if not in_spans(c.start(), spans) and not in_spans(c.start(), inside)
+                and not escaped(text, c.start())]
+
+    def caption_end(c):
+        stop = _arguments_span(text, c.end(), braces)
+        label = LABEL_AFTER.match(text, stop)
+        return label.end() if label else stop
+
+    def option_end():
+        # Past the float's [placement], if it has one.
+        at = argument_space(text, m.end())
+        bracket = braces.closing_bracket(at) if text.startswith("[", at) else -1
+        return bracket + 1 if bracket > 0 else m.end()
+    if len(captions) == 1 and parts and captions[0].start() < min(a for a, _ in parts):
+        stop = caption_end(captions[0])
+        found = nest(m.end(), captions[0].start())
+        if found and not found[0] and not found[1] and stop <= min(a for a, _ in parts):
+            edits.append((captions[0].start(), stop, ""))
+            edits.append((close.start(), close.start(), text[captions[0].start():stop]))
+            counter["captions_moved"] = counter.get("captions_moved", 0) + 1
+        return
+    if len(captions) < 2:
+        return
+    # Each caption's nesting from the float's start, read once for them
+    # all, as they come.
+    reach = _Nesting(text, m.end(), close.start(), spans, spend)
+    nesting = []
+    for c in captions:
+        nesting.append(reach.at(c.start()))
+        if nesting[-1] is None:
+            return
+    # Each caption in a minipage of the float's own, one each.
+    boxes = [n[0][0] if len(n[0]) == 1 and n[0][0].group(2) == "minipage" else None
+             for n in nesting]
+    if all(boxes) and len({b.start() for b in boxes}) == len(boxes) \
+            and all(nest(b.end(), c.start()) == ([], 0) for b, c in zip(boxes, captions)):
+        mine = [(m.start(), option_end(), ""), (close.start(), close.end(), "")]
+        for box in boxes:
+            stop = ends("minipage", box.start())
+            inner = _end_match(text, "minipage", stop, box.end()) if stop > 0 else None
+            width = _minipage_width(text, box.end(), braces)
+            if not inner or width < 0:
                 break
-            holders.append(holder)
+            mine += [(box.start(), width, "\\begin{%s}" % kind),
+                     (inner.start(), stop, "\\end{%s}" % kind)]
         else:
-            if len({h[0].start() for h in holders}) == len(holders):
-                at = argument_space(text, m.end())
-                bracket = closing_bracket(text, at) if text.startswith("[", at) else -1
-                edits.append((m.start(), bracket + 1 if bracket > 0 else m.end(), ""))
-                edits.append((close.start(), close.end(), ""))
-                for box, content, arguments in holders:
-                    edits.append((box.start(), content + 1, "\\begin{%s}" % kind))
-                    edits.append((arguments - 1, arguments, "\\end{%s}" % kind))
-                counter["split_floats"] = counter.get("split_floats", 0) + 1
-                continue
-        # Outside any box: cut, a wrapper around the captions closed and
-        # opened again at each cut.
-        above = not (TABLE_EDGE.search(text, m.end(), captions[0].start())
-                     or HOLDS_IMAGE.search(text, m.end(), captions[0].start()))
-        cuts = []
-        for at, c in enumerate(captions[:-1]):
-            stop = captions[at + 1].start() if above else caption_end(c)
-            found = nesting_at(text, m.end(), stop, spans)
-            if found is None or found[1] or any(e.group(2) not in CUT_WRAPPERS
-                                                for e in found[0]):
-                break
-            wrappers = list(found[0])
-            # A wrapper with nothing left in it ends where it does, not
-            # opened again empty.
-            while wrappers:
-                end = environment_end(text, wrappers[-1].group(2), wrappers[-1].start())
-                tail = re.compile(r"\\end\s*\{" + re.escape(wrappers[-1].group(2))
-                                  + r"\}\Z").search(text, stop, end) if end > 0 else None
-                if not tail or text[stop:tail.start()].strip():
-                    break
-                stop = end
-                wrappers.pop()
-            cuts.append((stop, stop, "".join("\\end{%s}" % e.group(2)
-                                             for e in reversed(wrappers))
-                         + "\\end{%s}\\begin{%s}" % (kind, kind)
-                         + "".join(text[e.start():e.end()] for e in wrappers)))
-        else:
-            edits += cuts
+            edits += mine
             counter["split_floats"] = counter.get("split_floats", 0) + 1
-    for start, stop, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[stop:]
-    return text
+        return
+    # Each caption in a minipage of one tabular of the float's own that
+    # holds nothing else, a row of figures: each minipage a float of its
+    # own, the tabular left out.
+    rows = [n[0] for n in nesting]
+    if all(len(r) == 2 and r[0].group(2) in GRID_REST and r[1].group(2) == "minipage"
+           for r in rows) and len({r[0].start() for r in rows}) == 1 \
+            and len({r[1].start() for r in rows}) == len(rows) \
+            and nest(m.end(), rows[0][0].start()) == ([], 0) \
+            and all(nest(r[1].end(), c.start()) == ([], 0) for r, c in zip(rows, captions)):
+        grid = rows[0][0]
+        stop = ends(grid.group(2), grid.start())
+        last = _end_match(text, grid.group(2), stop, grid.end()) if stop > 0 else None
+        made, rest, pos = [], [], grid.end()
+        for box in [r[1] for r in rows] if last else []:
+            end = ends("minipage", box.start())
+            inner = _end_match(text, "minipage", end, box.end()) if end > 0 else None
+            width = _minipage_width(text, box.end(), braces)
+            if not inner or width < 0:
+                break
+            rest.append(text[pos:box.start()])
+            made.append("\\begin{%s}%s\\end{%s}" % (kind, text[width:inner.start()], kind))
+            pos = end
+        else:
+            if last:
+                spend(last.start() - grid.end())
+            if last and GRID_REST[grid.group(2)].fullmatch(
+                    "".join(rest) + text[pos:last.start()]):
+                edits += [(m.start(), option_end(), ""), (close.start(), close.end(), ""),
+                          (grid.start(), stop, "\n".join(made))]
+                counter["split_floats"] = counter.get("split_floats", 0) + 1
+                return
+    # Each caption in a \\parbox of the float's own, one each: the box's
+    # text a float of its own.
+    boxed = []
+    # In the float's own text, which had been read from the file's start
+    # for each float.
+    for box in PARBOX.finditer(text, m.end(), close.start()):
+        if in_spans(box.start(), spans):
+            continue
+        # \\parbox[pos][height][inner]{width}{text}
+        pos, groups = box.end(), []
+        while len(groups) < 2:
+            at = argument_space(text, pos)
+            if text.startswith("[", at) and not groups:
+                bracket = braces.closing_bracket(at)
+                if bracket < 0:
+                    break
+                pos = bracket + 1
+            elif text.startswith("{", at):
+                stop = braces.matching_brace(at)
+                if stop < 0:
+                    break
+                groups.append((at, stop))
+                pos = stop
+            else:
+                break
+        if len(groups) == 2:
+            boxed.append((box, groups[1][0], groups[1][1]))
+    # Each caption's box, the first by where it starts whose text holds
+    # it, where each had been looked for among them all: the boxes taken
+    # in by where their text begins as the captions reach it, and let go
+    # once the captions are past their end.
+    order = sorted(range(len(boxed)), key=lambda k: boxed[k][1])
+    held, taken, holders, seen = [], 0, [], set()
+    reach = _Nesting(text, m.end(), close.start(), spans, spend)
+    for c in captions:
+        while taken < len(order) and boxed[order[taken]][1] < c.start():
+            heapq.heappush(held, order[taken])
+            taken += 1
+        while held and boxed[held[0]][2] <= c.start():
+            heapq.heappop(held)
+        holder = boxed[held[0]] if held else None
+        # One box holding two captions is no split.
+        if holder is None or holder[0].start() in seen \
+                or reach.at(holder[0].start()) != ([], 0) \
+                or nest(holder[1] + 1, c.start()) != ([], 0):
+            break
+        seen.add(holder[0].start())
+        holders.append(holder)
+    else:
+        edits.append((m.start(), option_end(), ""))
+        edits.append((close.start(), close.end(), ""))
+        for box, content, arguments in holders:
+            edits.append((box.start(), content + 1, "\\begin{%s}" % kind))
+            edits.append((arguments - 1, arguments, "\\end{%s}" % kind))
+        counter["split_floats"] = counter.get("split_floats", 0) + 1
+        return
+    # Outside any box: cut, a wrapper around the captions closed and
+    # opened again at each cut.
+    above = not (TABLE_EDGE.search(text, m.end(), captions[0].start())
+                 or HOLDS_IMAGE.search(text, m.end(), captions[0].start()))
+    cuts, wrapper_ends = [], {}
+    reach = _Nesting(text, m.end(), close.start(), spans, spend)
+    for at, c in enumerate(captions[:-1]):
+        stop = captions[at + 1].start() if above else caption_end(c)
+        found = reach.at(stop)
+        if found is None or found[1] or any(e.group(2) not in CUT_WRAPPERS for e in found[0]):
+            break
+        wrappers = found[0]
+        # A wrapper with nothing left in it ends where it does, not
+        # opened again empty: read from the cut, where it had been looked
+        # for from the cut to the wrapper's end, for each caption in it.
+        while wrappers:
+            e = wrappers[-1]
+            if e.start() not in wrapper_ends:
+                wrapper_ends[e.start()] = ends(e.group(2), e.start())
+            end = wrapper_ends[e.start()]
+            tail = re.compile(r"\s*\\end\s*\{" + re.escape(e.group(2)) + r"\}").match(
+                text, stop) if end > 0 else None
+            if not tail or tail.end() != end:
+                break
+            stop = end
+            wrappers.pop()
+        # What the cut writes, worked out before it's written.
+        spend(sum(len(e.group(2)) + 6 + e.end() - e.start() for e in wrappers))
+        cuts.append((stop, stop, "".join("\\end{%s}" % e.group(2) for e in reversed(wrappers))
+                     + "\\end{%s}\\begin{%s}" % (kind, kind)
+                     + "".join(text[e.start():e.end()] for e in wrappers)))
+    else:
+        edits += cuts
+        counter["split_floats"] = counter.get("split_floats", 0) + 1
+
+
+def _minipage_width(text, pos, braces):
+    """The end of a minipage's {width}, after up to three [options] read
+    from pos, just past its \\begin, or -1; braces, text's BraceIndex."""
+    for _ in range(3):
+        at = argument_space(text, pos)
+        bracket = braces.closing_bracket(at) if text.startswith("[", at) else -1
+        if bracket < 0:
+            break
+        pos = bracket + 1
+    at = argument_space(text, pos)
+    return braces.matching_brace(at) if text.startswith("{", at) else -1
 
 
 def top_tables(body, spans=()):
@@ -1847,16 +2818,20 @@ def table_floats(text, counter):
     that the counting numbers it as the table it is, and its subtables by
     letter (1.2a)."""
     spans = skip_spans(text)
-    edits = []
+    edits, reach = [], 0
     for m in TABLE_FLOAT.finditer(text):
-        if in_spans(m.start(), spans):
+        # One in another, a float in a float, which LaTeX refuses ("Not in
+        # outer par mode"), is passed over: each had read the rest of the
+        # other's body again, the square of their depth.
+        if in_spans(m.start(), spans) or m.start() < reach:
             continue
         end = environment_end(text, m.group(1), m.start())
         if end < 0:
             continue
+        reach = end
         body = text[m.end():end]
         body_spans = skip_spans(body)
-        body_spans = sorted(body_spans + math_spans(body, body_spans))
+        body_spans = Spans(sorted(body_spans + math_spans(body, body_spans)))
         if not re.search(r"\\caption(?![A-Za-z@])", body):
             continue
         tables = top_tables(body, body_spans)
@@ -1885,9 +2860,7 @@ def table_floats(text, counter):
         edits.append((after, after, counter_mark("tablefloat")))
         edits.append((m.start(), m.end(), "\\begin{figure}"))
         counter["table_floats"] = counter.get("table_floats", 0) + 1
-    for start, stop, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[stop:]
-    return text
+    return _in_turn(text, sorted(edits, reverse=True))
 
 
 CAPTIONOF = re.compile(r"\\captionof\s*(\*?)\s*\{\s*(figure|table)\s*\}")
@@ -1917,22 +2890,22 @@ def captionof_floats(text, counter):
     environment of that kind right before the caption, nothing but space
     between, is what it captions, and so is one right before that. One in
     a macro's definition is read inside the definition's body, as the
-    macro sets it where it's used."""
+    macro sets it where it's used. What each caption needs is worked out
+    once for the text (_CaptionPlaces), not read again from the start for
+    each."""
     spans = skip_spans(text)
     found = [m for m in CAPTIONOF.finditer(text) if not in_spans(m.start(), spans)]
     if not found:
         return text
     # Each definition's body, a region of its own.
-    bodies = [(d[1] - 1 - len(d[5]), d[1] - 1) for d in definitions_in(text, spans)]
-
-    def region(pos):
-        return next(((a, b) for a, b in bodies if a <= pos < b), None)
+    bodies = [d[5] for d in definitions_in(text, spans)]
+    braces = BraceIndex(text)
 
     def options_end(pos):
         """Past the [options] at pos, if any."""
         at = argument_space(text, pos)
         while text.startswith("[", at):
-            close = closing_bracket(text, at)
+            close = braces.closing_bracket(at)
             if close < 0:
                 break
             pos, at = close + 1, argument_space(text, close + 1)
@@ -1950,43 +2923,27 @@ def captionof_floats(text, counter):
         elif name == "item":
             end = options_end(e.end())
         else:
-            end = _arguments_span(text, e.end())
+            end = _arguments_span(text, e.end(), braces)
             label = re.compile(r"\s*\\label\s*\{[^{}]*\}").match(text, end)
             end = label.end() if label else end
         bounds.append((e.start(), end))
-
-    def matching_begin(close):
-        """The \\begin an \\end edge closes, or None."""
-        depth = 0
-        for e in reversed([e for e in edges if e.start() < close.start()]):
-            if e.group(2) != close.group(2):
-                continue
-            if e.group(1) == "end":
-                depth += 1
-            elif depth:
-                depth -= 1
-            else:
-                return e
-        return None
+    places_of = _CaptionPlaces(text, bodies, edges, bounds)
 
     def paragraph(m, low, high):
         """The paragraph m is in, within low and high."""
         pos = m.start()
         while True:
             # An environment ending right before what's taken so far.
-            before = len(text[low:pos].rstrip()) + low
-            close = next((e for e in edges if e.group(1) == "end" and e.end() == before
-                          and e.group(2) not in INLINE_BOXES), None)
-            begin = matching_begin(close) if close else None
+            before = pos
+            while before > low and text[before - 1].isspace():
+                before -= 1
+            close = places_of.ending_at(before)
+            begin = places_of.matching_begin(close) if close else None
             if begin is None or begin.start() < low:
                 break
             pos = begin.start()
-        breaks = [b.end() for b in PARAGRAPH_BREAK.finditer(text, low, pos)]
-        start = max([low] + breaks[-1:] + [stop for begin, stop in bounds
-                                           if low <= stop <= pos])
-        after = PARAGRAPH_BREAK.search(text, m.end(), high)
-        end = min([after.start() if after else high]
-                  + [begin for begin, _ in bounds if m.end() <= begin < high])
+        start = max(low, places_of.last_break(low, high, pos), places_of.last_stop(low, pos))
+        end = min(places_of.next_break(m.end(), high), places_of.next_begin(m.end(), high))
         return start, end
 
     def own(m):
@@ -1995,26 +2952,14 @@ def captionof_floats(text, counter):
         for opener in "[{":
             pos = argument_space(text, at)
             if text.startswith(opener, pos):
-                close = closing_bracket(text, pos) + 1 if opener == "[" \
-                    else matching_brace(text, pos)
+                close = braces.closing_bracket(pos) + 1 if opener == "[" \
+                    else braces.matching_brace(pos)
                 if close > 0:
                     at = close
         label = re.compile(r"\s*\\label\s*\{[^{}]*\}").match(text, at)
         return m.start(), label.end() if label else at
     places, edits = {}, []
-    for m in found:
-        low, high = region(m.start()) or (0, len(text))
-        stack = []
-        for e in edges:
-            if e.start() >= m.start():
-                break
-            if not low <= e.start() < high:
-                continue
-            if e.group(1) == "begin":
-                stack.append(e)
-            elif stack and stack[-1].group(2) == e.group(2):
-                stack.pop()
-        env = stack[-1] if stack else None
+    for m, (low, high), env in places_of.open_at(found):
         if env is not None and env.group(2) in ("figure", "figure*", "table", "table*"):
             # In a float already: its caption.
             edits.append((m.start(), m.end(), 1, "\\caption" + m.group(1)))
@@ -2022,7 +2967,7 @@ def captionof_floats(text, counter):
         if env is None or env.group(2) not in CAPTION_BOXES:
             place = paragraph(m, low, high)
         else:
-            end = environment_end(text, env.group(2), env.start())
+            end = places_of.box_end(env)
             if end < 0 or end > high:
                 continue
             place = (env.start(), end)
@@ -2042,10 +2987,157 @@ def captionof_floats(text, counter):
                 wrap(*own(m), m)
         else:
             wrap(start, end, held[0])
-    for start, end, _, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[end:]
+    text = _edited(text, sorted(edits, reverse=True))
     counter["captionof"] = counter.get("captionof", 0) + len(found)
     return text
+
+
+def _in_turn(text, edits):
+    """text with each of edits, (start, end, replacement), made in turn in
+    the order given, each at its places in text as it was, as _edited()
+    makes them: joined once where each ends at or before the start of the
+    one before it, where a copy of the whole text for each had cost their
+    number times its length."""
+    return _edited(text, [(start, end, None, replacement) for start, end, replacement in edits])
+
+
+def _edited(text, edits):
+    """text with each of edits, (start, end, rank, replacement) in the order
+    given, made in turn, each at its places in text as it was: joined once
+    where each ends at or before the start of the one before it, as making
+    them in turn does, and made in turn where one doesn't."""
+    if any(later[1] > earlier[0] for earlier, later in zip(edits, edits[1:])):
+        for start, end, _, replacement in edits:
+            text = text[:start] + replacement + text[end:]
+        return text
+    pieces, last = [], len(text)
+    for start, end, _, replacement in edits:
+        pieces += [text[end:last], replacement]
+        last = start
+    pieces.append(text[:last])
+    return "".join(reversed(pieces))
+
+
+class _CaptionPlaces:
+    """What captionof_floats asks of a text about each caption, worked out
+    once: it had read each definition's body, every environment before a
+    caption, the paragraph breaks from its region's start, and every
+    bound, for each caption, the square of a stranger's many captions."""
+
+    def __init__(self, text, bodies, edges, bounds):
+        self.text, self.edges, self.bodies = text, edges, bodies
+        self.edge_starts = [e.start() for e in edges]
+        # The first end edge, of an environment that ends a paragraph, at
+        # each place it ends; and the \begin each end edge closes, of its
+        # own name, walked back as matching_begin did: one stack a name.
+        self.ends = {}
+        for e in edges:
+            if e.group(1) == "end" and e.group(2) not in INLINE_BOXES:
+                self.ends.setdefault(e.end(), e)
+        self.begins, stacks = {}, {}
+        for e in edges:
+            stack = stacks.setdefault(e.group(2), [])
+            if e.group(1) == "begin":
+                stack.append(e)
+            else:
+                self.begins[e.start()] = stack.pop() if stack else None
+        self.stops = sorted(stop for _, stop in bounds)
+        self.starts = sorted(start for start, _ in bounds)
+        # The paragraph breaks a scan from the start finds, and every place
+        # one starts with where it ends: a break's run of spaces and tabs
+        # is all there is to match, so each place has one or none.
+        chain = [(m.start(), m.end()) for m in PARAGRAPH_BREAK.finditer(text)]
+        self.chain_starts = [start for start, _ in chain]
+        self.chain_ends = [end for _, end in chain]
+        self.from_low = {}
+        self.break_at = [(m.start(), m.end(1)) for m in
+                         re.finditer(r"(?=(\n[ \t]*\n))", text)]
+        self.break_starts = [start for start, _ in self.break_at]
+        self.box_ends = {}
+
+    def regions(self, found):
+        """The first body, in bodies' order, that holds each of found, or
+        None: the bodies taken up in order of their starts, the open one
+        first in order on top, as each of found is reached."""
+        order = sorted(range(len(self.bodies)), key=lambda k: self.bodies[k][0])
+        heap, k = [], 0
+        for m in found:
+            pos = m.start()
+            while k < len(order) and self.bodies[order[k]][0] <= pos:
+                heapq.heappush(heap, (order[k], self.bodies[order[k]]))
+                k += 1
+            while heap and heap[0][1][1] <= pos:
+                heapq.heappop(heap)
+            yield heap[0][1] if heap else None
+
+    def open_at(self, found):
+        """(m, its region, the innermost environment open at m within it,
+        or None) for each of found, in order: each region's edges walked
+        once, as they were for each caption from the region's start."""
+        walks = {}
+        for m, region in zip(found, self.regions(found)):
+            low, high = region or (0, len(self.text))
+            walk = walks.get((low, high))
+            if walk is None:
+                walk = walks[(low, high)] = [bisect.bisect_left(self.edge_starts, low), []]
+            k, stack = walk
+            while k < len(self.edges) and self.edges[k].start() < m.start():
+                e = self.edges[k]
+                k += 1
+                if not low <= e.start() < high:
+                    continue
+                if e.group(1) == "begin":
+                    stack.append(e)
+                elif stack and stack[-1].group(2) == e.group(2):
+                    stack.pop()
+            walk[0] = k
+            yield m, (low, high), stack[-1] if stack else None
+
+    def ending_at(self, pos):
+        return self.ends.get(pos)
+
+    def matching_begin(self, close):
+        return self.begins.get(close.start())
+
+    def box_end(self, env):
+        """environment_end of env, once for each."""
+        if env.start() not in self.box_ends:
+            self.box_ends[env.start()] = environment_end(self.text, env.group(2), env.start())
+        return self.box_ends[env.start()]
+
+    def last_break(self, low, high, pos):
+        """The end of the last of PARAGRAPH_BREAK.finditer(text, low, pos),
+        or low, for pos within low and high. Where nothing before low but
+        the start of text is a break's space or newline, the scan from low
+        finds what the scan from the start does from there, none of whose
+        breaks runs past low; else the scan from low is made once."""
+        if low == 0 or self.text[low - 1] not in "\n \t":
+            k = bisect.bisect_right(self.chain_ends, pos)
+            return self.chain_ends[k - 1] if k and self.chain_starts[k - 1] >= low else low
+        ends = self.from_low.get((low, high))
+        if ends is None:
+            ends = self.from_low[(low, high)] = [
+                m.end() for m in PARAGRAPH_BREAK.finditer(self.text, low, high)]
+        k = bisect.bisect_right(ends, pos)
+        return ends[k - 1] if k else low
+
+    def next_break(self, pos, high):
+        """PARAGRAPH_BREAK.search(text, pos, high)'s start, or high: the
+        first place at or after pos where one starts, if it ends by high."""
+        k = bisect.bisect_left(self.break_starts, pos)
+        if k < len(self.break_at) and self.break_at[k][1] <= high:
+            return self.break_at[k][0]
+        return high
+
+    def last_stop(self, low, pos):
+        """The last bound's stop within low and pos, or low."""
+        k = bisect.bisect_right(self.stops, pos)
+        return self.stops[k - 1] if k and self.stops[k - 1] >= low else low
+
+    def next_begin(self, pos, high):
+        """The first bound's begin at or after pos and before high, or high."""
+        k = bisect.bisect_left(self.starts, pos)
+        return self.starts[k] if k < len(self.starts) and self.starts[k] < high else high
 
 
 # hyperref's \autoref and cleveref's commands, which print a name before
@@ -2062,24 +3154,30 @@ REFERENCE_COMMAND = re.compile(r"\\(autoref|cref|Cref|crefrange|Crefrange|labelc
 def reference_commands(text, counter):
     # One in a formula is the counting's math_refs's, which texmath reads.
     spans = skip_spans(text)
-    spans = sorted(spans + math_spans(text, spans))
-    edits = []
+    spans = Spans(sorted(spans + math_spans(text, spans)))
+    edits, braces = [], None
     for m in REFERENCE_COMMAND.finditer(text):
-        if in_spans(m.start(), spans) or escaped(text, m.start()):
+        # One in another's keys is passed over with them, as subfigures
+        # passes one over: its edit and the other's had overlapped, the
+        # text mangled and kept whole in each, its square in all.
+        if in_spans(m.start(), spans) or escaped(text, m.start()) or (
+                edits and m.start() < edits[-1][1]):
             continue
-        close = matching_brace(text, m.end() - 1)
+        # The braces paired once: one inside another's keys had read on
+        # to the close of all, for each.
+        braces = braces or BraceIndex(text)
+        close = braces.matching_brace(m.end() - 1)
         if close < 0:
             continue
         keys, end = text[m.end():close - 1], close
         if m.group(1) in ("crefrange", "Crefrange"):
             at = argument_space(text, close)
-            second = matching_brace(text, at) if text.startswith("{", at) else -1
+            second = braces.matching_brace(at) if text.startswith("{", at) else -1
             if second < 0:
                 continue
             keys, end = keys + "," + text[at + 1:second - 1], second
         edits.append((m.start(), end, "\\ref{%s:%s:%s}" % (REF_PREFIX, m.group(1), keys)))
-    for start, end, replacement in reversed(edits):
-        text = text[:start] + replacement + text[end:]
+    text = _in_turn(text, list(reversed(edits)))
     if edits:
         counter["named_refs"] = counter.get("named_refs", 0) + len(edits)
     return text
@@ -2225,7 +3323,7 @@ def group_commands(text, counter, math_macros=()):
     # One the walk stepped over follows a backslash (\\begingroup is a
     # line break and a word); one in a formula is texmath's, which doesn't
     # read \/.
-    math = sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros))
+    math = Spans(sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros)))
     found = [m for m in found if m.start() in group_at and not in_spans(m.start(), math)]
     pairs, stack = [], []
     for m in found:
@@ -2237,8 +3335,7 @@ def group_commands(text, counter, math_macros=()):
             stack = []
     edits = sorted([(o.start(), o.end(), "\\/{") for o, _ in pairs]
                    + [(c.start(), c.end(), "}") for _, c in pairs], reverse=True)
-    for start, end, brace in edits:
-        text = text[:start] + brace + text[end:]
+    text = _in_turn(text, edits)
     if pairs:
         counter["group_commands"] = counter.get("group_commands", 0) + len(pairs)
     return text
@@ -2261,16 +3358,22 @@ def environment_arguments(text, counter):
     """Each of ENVIRONMENT_ARGUMENTS begun without the arguments the reader
     would print, a preface written before it, as LaTeX prints it."""
     spans = skip_spans(text)
-    edits = []
+    edits, braces = [], None
     for m in ENVIRONMENT_BEGIN.finditer(text):
-        if in_spans(m.start(), spans) or escaped(text, m.start()):
+        # One in another's arguments is passed over with them, as
+        # subfigures passes one over: their edits had overlapped, the text
+        # mangled and a preface holding it kept whole in each.
+        if in_spans(m.start(), spans) or escaped(text, m.start()) or (
+                edits and m.start() < edits[-1][1]):
             continue
-        pos, preface = m.end(), ""
+        # The braces paired once: one begun in another's argument had read
+        # on to the close of all.
+        pos, preface, braces = m.end(), "", braces or BraceIndex(text)
         for kind in ENVIRONMENT_ARGUMENTS[m.group(1)]:
             at = argument_space(text, pos)
             if kind in "op":
                 if text.startswith("[", at):
-                    close = closing_bracket(text, at)
+                    close = braces.closing_bracket(at)
                     if close < 0:
                         break
                     preface = text[at + 1:close] if kind == "p" else preface
@@ -2278,14 +3381,13 @@ def environment_arguments(text, counter):
                 continue
             if not text.startswith("{", at):
                 break
-            close = matching_brace(text, at)
+            close = braces.matching_brace(at)
             if close < 0:
                 break
             pos = close
         edits.append((m.start(), pos, ("\n\n" + preface.strip() + "\n\n" if preface.strip()
                                        else "") + "\\begin{%s}" % m.group(1)))
-    for start, end, words in reversed(edits):
-        text = text[:start] + words + text[end:]
+    text = _in_turn(text, list(reversed(edits)))
     if edits:
         counter["environment_arguments"] = counter.get("environment_arguments", 0) + len(edits)
     return text
@@ -2315,7 +3417,7 @@ def word_spaces(text, counter, math_macros=()):
     the words apart; not in a formula, nor in the definition of a macro a
     formula uses (math_macros' names), which is left as the book wrote it."""
     spans = skip_spans(text)
-    math = sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros))
+    math = Spans(sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros)))
     edits = []
     for m in WORD_SPACING.finditer(text):
         if in_spans(m.start(), spans) or in_spans(m.start(), math) or escaped(text, m.start()) \
@@ -2327,13 +3429,14 @@ def word_spaces(text, counter, math_macros=()):
             if close < 0:
                 continue
             length = text[at + 1:close - 1].strip()
-            size = re.fullmatch(r"([0-9]*\.?[0-9]+)\s*([a-z]{2})", length)
+            # A number in one way only ([0-9]*\.?[0-9]+ took the square of a
+            # stranger's run of digits).
+            size = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?|\.[0-9]+)\s*([a-z]{2})", length)
             if length.startswith("-") or size and float(size.group(1)) * POINTS.get(
                     size.group(2), 0) < 2:
                 continue
         edits.append(m.start())
-    for pos in reversed(edits):
-        text = text[:pos] + " " + text[pos:]
+    text = _in_turn(text, [(pos, pos, " ") for pos in reversed(edits)])
     if edits:
         counter["word_spaces"] = counter.get("word_spaces", 0) + len(edits)
     return text
@@ -2354,45 +3457,55 @@ BOX = re.compile(r"\\(%s)(?![A-Za-z@])" % "|".join(
 def unwrap_boxes(text, counter, math_macros=()):
     """Each of BOXES outside formulas, and the definitions of macros
     formulas use, written as a group of what it holds, which the reader
-    reads; the box itself, a frame or a size, is the page's layout. The
-    innermost first, so a box in a box is read too."""
-    while True:
-        spans = skip_spans(text)
-        math = sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros))
-        found = None
-        for m in BOX.finditer(text):
-            if in_spans(m.start(), spans) or in_spans(m.start(), math) \
-                    or escaped(text, m.start()):
+    reads; the box itself, a frame or a size, is the page's layout. Each
+    is found and read in the text as it is, a box in a box too, and what
+    each takes out taken out at once (_deleted)."""
+    spans = skip_spans(text)
+    math = Spans(sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros)))
+    braces, cuts = None, []
+    for m in BOX.finditer(text):
+        if in_spans(m.start(), spans) or in_spans(m.start(), math) \
+                or escaped(text, m.start()):
+            continue
+        braces = braces or BraceIndex(text)
+        pos, content = m.end(), None
+        for kind in BOXES[m.group(1)]:
+            if kind == "s":
+                star = re.compile(r"[ \t]*\*").match(text, pos)
+                if star:
+                    pos = star.end()
                 continue
-            pos, content = m.end(), None
-            for kind in BOXES[m.group(1)]:
-                if kind == "s":
-                    star = re.compile(r"[ \t]*\*").match(text, pos)
-                    if star:
-                        pos = star.end()
-                    continue
-                at = argument_space(text, pos)
-                if kind == "o":
-                    if text.startswith("[", at):
-                        close = closing_bracket(text, at)
-                        if close < 0:
-                            break
-                        pos = close + 1
-                    continue
-                if not text.startswith("{", at):
-                    break
-                close = matching_brace(text, at)
-                if close < 0:
-                    break
-                content, pos = (at, close), close
-            else:
-                if content:
-                    found = (m.start(), pos, content)
-        if not found:
-            return text
-        start, end, (at, close) = found
-        text = text[:start] + text[at:close] + text[end:]
-        counter["boxes_unwrapped"] = counter.get("boxes_unwrapped", 0) + 1
+            at = argument_space(text, pos)
+            if kind == "o":
+                if text.startswith("[", at):
+                    close = braces.closing_bracket(at)
+                    if close < 0:
+                        break
+                    pos = close + 1
+                continue
+            if not text.startswith("{", at):
+                break
+            close = braces.matching_brace(at)
+            if close < 0:
+                break
+            content, pos = (at, close), close
+        else:
+            if content:
+                cuts += [(m.start(), content[0]), (content[1], pos)]
+                counter["boxes_unwrapped"] = counter.get("boxes_unwrapped", 0) + 1
+    return _deleted(text, cuts)
+
+
+def _deleted(text, cuts):
+    """text without each (start, end) of cuts, which may nest or overlap,
+    joined once."""
+    pieces, last = [], 0
+    for start, end in sorted(cuts):
+        if start > last:
+            pieces.append(text[last:start])
+        last = max(last, end)
+    pieces.append(text[last:])
+    return "".join(pieces)
 
 
 # Commands Pandoc's reader (3.12) doesn't know, or knows only to skip, and
@@ -2423,8 +3536,10 @@ RAW_COMMAND = re.compile(r"\\(%s)(?![A-Za-z@])" % "|".join(
     re.escape(n) for n in sorted(RAW_COMMANDS, key=len, reverse=True)))
 # What the reader takes for a dimension after such a command before any
 # braced group (dimenarg, Readers/LaTeX/Parsing.hs): past spaces, comments,
-# and one line end, a number, a unit or not.
-NUMBER_AFTER = re.compile(r"(?:[ \t]|%[^\n]*)*(?:\n(?![ \t]*\n)(?:[ \t]|%[^\n]*)*)?"
+# and one line end, a number, a unit or not. Blanks, then a comment to the
+# line's end, in one way only: (?:[ \t]|%[^\n]*)*, the same strings, took
+# twice as long for each % more in a stranger's line of them.
+NUMBER_AFTER = re.compile(r"[ \t]*(?:%[^\n]*)?(?:\n(?![ \t]*\n)[ \t]*(?:%[^\n]*)?)?"
                           r"(?==?-?(?:\d|\.\d))")
 
 
@@ -2444,7 +3559,7 @@ def keep_groups(text, counter, math_macros=()):
     the definition of a macro in math_macros, which texmath reads in a
     formula, and it doesn't read \\/."""
     spans = skip_spans(text)
-    math = sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros))
+    math = Spans(sorted(math_spans(text, spans) + math_definitions(text, spans, math_macros)))
     inserts = []
     for m in RAW_COMMAND.finditer(text):
         if in_spans(m.start(), spans) or in_spans(m.start(), math) \
@@ -2483,8 +3598,10 @@ def keep_groups(text, counter, math_macros=()):
             number = NUMBER_AFTER.match(text, pos)
             if number:
                 inserts.append(number.end())
-    for at in reversed(inserts):
-        text = text[:at] + "\\/" + text[at:]
+    # Each at its place, joined once: one in another's arguments came after
+    # it here, and put in turn from the last had left the other's two
+    # characters early.
+    text = _in_turn(text, [(at, at, "\\/") for at in sorted(inserts, reverse=True)])
     if inserts:
         counter["kept_groups"] = counter.get("kept_groups", 0) + len(inserts)
     return text
@@ -2502,6 +3619,8 @@ TITLESEC_COMMANDS = (("titleformat*", "mm"), ("titleformat", "mommmmo"),
 # latexbuild's \oerlang and oerlanguage), whose definitions the reader
 # would print as text where a passage is marked.
 LANGUAGE_MARK = re.compile(r"\\oerlang\s*\{")
+# A second argument's brace, after the first's group.
+SECOND_GROUP = re.compile(r"\s*\{")
 LANGUAGE_PASSAGE = re.compile(r"^[ \t]*\\begin\s*\{oerlanguage\}\s*\{[^{}\n]*\}[ \t]*\n?",
                               re.M)
 LANGUAGE_PASSAGE_END = re.compile(r"^[ \t]*\\end\s*\{oerlanguage\}[ \t]*\n?", re.M)
@@ -2511,23 +3630,21 @@ def language_marks(text, counter):
     """The PDF target's tags for a passage in another language taken out,
     in code: \\oerlang{lang}{X} as X, where braces would be a span to the
     reader, and oerlanguage's \\begin and \\end; babel's own command,
-    inside each, gives the reader the language."""
+    inside each, gives the reader the language. Each \\oerlang is found
+    in the text as it is, and what each takes out taken out at once."""
     spans = skip_spans(text)
-    while True:
-        found = [m for m in LANGUAGE_MARK.finditer(text) if not in_spans(m.start(), spans)]
-        if not found:
-            break
-        m = found[-1]
-        first = matching_brace(text, m.end() - 1)
-        second = re.compile(r"\s*\{").match(text, first) if first >= 0 else None
-        close = matching_brace(text, second.end() - 1) if second else -1
+    found = [m for m in LANGUAGE_MARK.finditer(text) if not in_spans(m.start(), spans)]
+    braces, cuts = BraceIndex(text) if found else None, []
+    for m in reversed(found):
+        first = braces.matching_brace(m.end() - 1)
+        second = SECOND_GROUP.match(text, first) if first >= 0 else None
+        close = braces.matching_brace(second.end() - 1) if second else -1
         if close < 0:
             # Not as the target writes it: left for the reader.
-            spans = sorted(spans + [(m.start(), m.end())])
             continue
-        text = text[:m.start()] + text[second.end():close - 1] + text[close:]
+        cuts += [(m.start(), second.end()), (close - 1, close)]
         counter["language_spans"] = counter.get("language_spans", 0) + 1
-        spans = skip_spans(text)
+    text = _deleted(text, cuts)
     text = substitute(LANGUAGE_PASSAGE, text, lambda m: "", counter, "language_passages")
     return substitute(LANGUAGE_PASSAGE_END, text, lambda m: "", counter, "language_passages_end")
 
@@ -2649,7 +3766,8 @@ PASSAGE_BREAK = re.compile(r"\n[ \t]*\n\s*|\\par(?![A-Za-z@])\s*")
 # and \addvspace, which it doesn't know (each measured), with blanks and
 # comments.
 NOTHING_READ = re.compile(
-    r"(?:\s|%[^\n]*|\\(?:(?:add)?vspace\*?\s*\{[^{}]*\}|(?:no)?pagebreak\s*(?:\[[^]]*\])?"
+    r"(?:\s|" + COMMENT_TO_END + r"|\\(?:(?:add)?vspace\*?\s*\{[^{}]*\}"
+    r"|(?:no)?pagebreak\s*(?:\[" + OPTION + r"\])?"
     r"|(?:big|med|small)(?:skip|break)(?![A-Za-z@])"
     r"|(?:noindent|newpage|clearpage)(?![A-Za-z@])))*")
 BEGIN_ENVIRONMENT = re.compile(r"\\begin\s*\{([^{}]*)\}")
@@ -2660,9 +3778,131 @@ BEGIN_ENVIRONMENT = re.compile(r"\\begin\s*\{([^{}]*)\}")
 INLINE_ENVIRONMENTS = frozenset("""displaymath math equation equation* gather gather*
     multline multline* eqnarray eqnarray* align align* alignat alignat* flalign flalign*
     dmath dmath* dgroup dgroup* darray darray* subequations""".split())
+
+
+class _Found:
+    """A span, a formula's or an environment's end, as a pattern's match
+    gives it: start() and end()."""
+    __slots__ = ("span_",)
+
+    def __init__(self, start, end):
+        self.span_ = (start, end)
+
+    def start(self):
+        return self.span_[0]
+
+    def end(self):
+        return self.span_[1]
+
+
+def _closers(text, pattern, key):
+    """{key(match): [start, ...]} of pattern's matches in text, each list
+    in order, with {(key, start): end} for each."""
+    starts, ends = {}, {}
+    for m in pattern.finditer(text):
+        starts.setdefault(key(m), []).append(m.start())
+        ends[(key(m), m.start())] = m.end()
+    return starts, ends
+
+
+def _first(starts, at):
+    """The first of starts, in order, at or after at, or None."""
+    k = bisect.bisect_left(starts, at)
+    return starts[k] if k < len(starts) else None
+
+
+class _EnvironmentFormulas:
+    r"""finditer, as a pattern's, of what \\begin\s*\{(names)\}.*?\\end\s*\{\1\}
+    (re.S) matches: each environment of names begun, to the first end of
+    one of its name after it, the next looked for past it. The pattern read
+    the rest of the text for each one begun and never ended, the square of
+    their number: 20,000 equations begun in 380 KB took 52 seconds, for
+    each of the readings a copy makes. Each end is found by bisection over
+    the ends, found once."""
+    BEGIN = re.compile(r"\\begin\s*\{([^{}]*)\}")
+    END = re.compile(r"\\end\s*\{([^{}]*)\}")
+
+    def __init__(self, names):
+        self.names = frozenset(names)
+
+    def finditer(self, text):
+        starts, ends = _closers(text, self.END, lambda m: m.group(1))
+        pos = 0
+        while True:
+            m = self.BEGIN.search(text, pos)
+            if m is None:
+                return
+            name = m.group(1)
+            close = _first(starts.get(name, ()), m.end()) if name in self.names else None
+            if close is None:
+                pos = m.start() + 1
+                continue
+            end = ends[(name, close)]
+            yield _Found(m.start(), end)
+            pos = end
+
+
+class _MathFormulas:
+    r"""finditer, as a pattern's, of what
+    (?<!\\)\$\$(.+?)(?<!\\)\$\$|(?<!\\)\$(.+?)(?<!\\)\$|(?<!\\)\\\((.+?)\\\)
+    |(?<!\\)\\\[(.+?)\\\]|\\begin\{(MATH_NAMES)(\*?)\}(.+?)\\end\{\5\6\} (re.S)
+    matches, each tried in turn where a formula may open: its delimiters,
+    not after a backslash, to the first of its closing ones after a
+    character at least, the next looked for past it. The pattern read the
+    rest of the text for each one opened and never closed, the square of
+    their number: 20,000 \[ in 100 KB took 7 seconds, for each of the
+    readings a copy makes. Each closing one is found by bisection over
+    them, found once."""
+    OPENING = re.compile(r"\$|\\[(\[]|\\begin\{")
+    BEGIN = re.compile(r"\\begin\{(equation|align|alignat|flalign|gather|multline"
+                       r"|eqnarray|displaymath|math)(\*?)\}")
+    END = re.compile(r"\\end\{(equation|alignat|align|flalign|gather|multline"
+                     r"|eqnarray|displaymath|math)(\*?)\}")
+
+    def finditer(self, text):
+        def at(sub, pred):
+            found, k = [], text.find(sub)
+            while k >= 0:
+                if pred(k):
+                    found.append(k)
+                k = text.find(sub, k + 1)
+            return found
+
+        def plain(k):
+            return k == 0 or text[k - 1] != "\\"
+        doubles, singles = at("$$", plain), at("$", plain)
+        rounds, squares = at("\\)", lambda k: True), at("\\]", lambda k: True)
+        starts, ends = _closers(text, self.END, lambda m: m.group(1) + m.group(2))
+        pos = 0
+        while True:
+            m = self.OPENING.search(text, pos)
+            if m is None:
+                return
+            p, found = m.start(), None
+            if plain(p) and text.startswith("$$", p):
+                close = _first(doubles, p + 3)
+                found = None if close is None else close + 2
+            if found is None and plain(p) and text[p] == "$":
+                close = _first(singles, p + 2)
+                found = None if close is None else close + 1
+            if found is None and plain(p) and text.startswith(("\\(", "\\["), p):
+                close = _first(rounds if text[p + 1] == "(" else squares, p + 3)
+                found = None if close is None else close + 2
+            if found is None and text.startswith("\\begin{", p):
+                b = self.BEGIN.match(text, p)
+                if b:
+                    key = b.group(1) + b.group(2)
+                    close = _first(starts.get(key, ()), b.end() + 1)
+                    found = None if close is None else ends[(key, close)]
+            if found is None:
+                pos = p + 1
+                continue
+            yield _Found(p, found)
+            pos = found
+
+
 # Each of them whole, as a formula: breqn's aren't among MATH_SPANS'.
-INLINE_SPANS = re.compile(r"\\begin\s*\{(%s)\}.*?\\end\s*\{\1\}" % "|".join(
-    re.escape(e) for e in sorted(INLINE_ENVIRONMENTS, key=len, reverse=True)), re.S)
+INLINE_SPANS = _EnvironmentFormulas(INLINE_ENVIRONMENTS)
 # A definition of a command, in each form the reader reads one
 # (Readers/LaTeX/Macro.hs), the command's name its first, second, or third
 # group: \NewCommandCopy's and its kin's only where the command copied
@@ -2729,7 +3969,7 @@ def language_aliases(texts):
     before it: such an environment is otherlanguage* in that language,
     where the reader expanded it to one, printing its language's name and
     giving the passage none."""
-    found = {}
+    found, reading = {}, _CodeReading(texts)
     for text in texts:
         for m in sorted(code_matches(BOOK_ENVIRONMENT, text)
                         + code_matches(ENVIRONMENT_COPY, text), key=lambda m: m.start()):
@@ -2739,7 +3979,10 @@ def language_aliases(texts):
                 if m.group(2) in found:
                     found[name] = found[m.group(2)]
                 continue
-            parts = [COMMENT.sub("", part) for part in environment_code(text, m)]
+            codes = reading.codes(text, m)
+            if codes is None:
+                continue
+            parts = [COMMENT.sub("", part) for part in codes]
             if "Document" in m.group(0):
                 if len(parts) != 3 or parts[0].strip() not in ("", "m"):
                     continue
@@ -2757,16 +4000,18 @@ def language_aliases(texts):
     return found
 
 
-def environment_code(text, m):
+def environment_code(text, m, braces=None):
     """What a BOOK_ENVIRONMENT match defines its environment with: the
-    text of each braced argument after the name, \\newenvironment's
-    [n][default] passed over."""
+    place in text, (start, end), of each braced argument after the name,
+    inside its braces, \\newenvironment's [n][default] passed over; each
+    group's end found by braces, a BraceIndex of text, where given."""
+    braces = braces or BraceIndex(text)
     pos, count = m.end(), 3 if "Document" in m.group(0) else 2
     for _ in range(2 if count == 2 else 0):
         at = argument_space(text, pos)
         if not text.startswith("[", at):
             break
-        close = closing_bracket(text, at)
+        close = braces.closing_bracket(at)
         if close < 0:
             break
         pos = close + 1
@@ -2775,12 +4020,36 @@ def environment_code(text, m):
         at = argument_space(text, pos)
         if not text.startswith("{", at):
             break
-        close = matching_brace(text, at)
+        close = braces.matching_brace(at)
         if close < 0:
             break
-        parts.append(text[at + 1:close - 1])
+        parts.append((at + 1, close - 1))
         pos = close
     return parts
+
+
+class _CodeReading:
+    """What a reader of the book's environments' codes may copy and read
+    of them, for the texts it reads: DEFINITION_WORK times their length and
+    DEFINITION_WORK_MORE characters more, as macro_walk's. An environment
+    defined in another's code is read with it, so a stranger's each in the
+    one before cost the square of their depth. codes(text, m), the codes
+    of a match, or None past it."""
+
+    def __init__(self, texts):
+        self.left = DEFINITION_WORK * sum(len(t) for t in texts) + DEFINITION_WORK_MORE
+        self.braces = {}
+
+    def codes(self, text, m):
+        braces = self.braces.get(id(text))
+        if braces is None:
+            braces = self.braces[id(text)] = (text, BraceIndex(text))
+        places = environment_code(text, m, braces[1])
+        size = sum(end - start for start, end in places)
+        if size > self.left:
+            return None
+        self.left -= size
+        return [text[start:end] for start, end in places]
 
 
 def book_environments(texts, macros=()):
@@ -2794,15 +4063,40 @@ def book_environments(texts, macros=()):
     (block_macros), or an environment it doesn't take there, a list's or
     another of the book's that does, nor a copy of one the book doesn't
     define, such as itemize. Definitions and copies are read in order,
-    each replacing what came before it."""
-    codes, formulas = {}, set()
+    each replacing what came before it. Each code is read once, and which
+    of the book's hold one another found by a walk over them (walked):
+    rounds had read every code again until no more were found, the cube
+    of a chain of them each holding the one before."""
+    codes, copies = environment_codes(texts)
+    readings = environment_readings(codes, copies)
+    own = {name: read[0] or any(call in macros for call in read[2])
+           for name, read in readings.items()}
+    blocks = set(walked(list(codes), own, {name: read[1] for name, read in readings.items()}))
+    return formula_kinds(codes, copies, blocks)
+
+
+def environment_codes(texts, counter=None):
+    """(codes, copies): {name: [code, ...]} for the environments the book
+    defines, or copies of them, with the code each argument after the
+    name gives (environment_code), and the names of its copies of a
+    formula's environment, as book_environments reads them. Past what the
+    codes may cost to read (_CodeReading), an environment is read as one
+    the book doesn't define, and counter, where given, counts it
+    (definitions_unread, as macro_walk's)."""
+    codes, formulas, reading = {}, set(), _CodeReading(texts)
+    unread = 0
     for text in texts:
         found = sorted(code_matches(BOOK_ENVIRONMENT, text)
                        + code_matches(ENVIRONMENT_COPY, text), key=lambda m: m.start())
         for m in found:
             name = m.group(1)
             if m.re is BOOK_ENVIRONMENT:
-                codes[name] = environment_code(text, m)
+                read = reading.codes(text, m)
+                if read is None:
+                    codes.pop(name, None)
+                    unread += 1
+                else:
+                    codes[name] = read
                 formulas.discard(name)
                 continue
             codes.pop(name, None)
@@ -2812,60 +4106,119 @@ def book_environments(texts, macros=()):
                 codes[name] = codes[source]
             elif source in INLINE_ENVIRONMENTS or source in formulas:
                 formulas.add(name)
-    blocks = set()
+    if counter is not None and unread:
+        counter["definitions_unread"] = max(counter.get("definitions_unread", 0), unread)
+    return codes, formulas
 
-    def block(part):
-        """Whether code holds what the reader doesn't take in a paragraph,
-        a command it reads only as a block among it (BLOCK_COMMAND), but in
-        a note's text, which it reads inline (note_spans)."""
-        spans = skip_spans(part)
-        notes = note_spans(part, spans)
-        inner = [b.group(1).strip() for b in code_matches(BEGIN_ENVIRONMENT, part, spans)
-                 if not in_spans(b.start(), notes)]
-        return any(passage_break(part, b, spans)
-                   for b in code_matches(PASSAGE_BREAK, part, spans)
-                   if not in_spans(b.start(), notes)) or any(
-            name not in INLINE_ENVIRONMENTS and name not in formulas
-            and (name not in codes or name in blocks) for name in inner) or any(
-            not in_spans(m.start(), notes) for m in code_matches(BLOCK_COMMAND, part, spans)) \
-            or bool(macros) and any(not in_spans(m.start(), notes)
-                                    for m in code_matches(calls, part, spans))
-    calls = macro_pattern(macros) if macros else None
 
-    # Until no more are found, since one of the book's may hold another.
-    while True:
-        found = {name for name, parts in codes.items()
-                 if name not in blocks and any(block(part) for part in parts)}
-        if not found:
-            break
-        blocks |= found
+def environment_readings(codes, copies):
+    """{name: (own, environments, calls)} for each environment of codes:
+    whether its code holds of its own what the reader doesn't take in a
+    paragraph, a paragraph break, a command it reads only as a block
+    (BLOCK_COMMAND), or an environment it doesn't take there that the
+    book doesn't define, as a list's; the book's environments it begins,
+    which make it one where one of them is; and the commands it calls,
+    which make it one where one of them is a block macro. Each in code,
+    but in a note's text, which the reader reads inline (note_spans). A
+    copy is read with what it copies, once."""
+    readings, by_code = {}, {}
+    for name, parts in codes.items():
+        if id(parts) not in by_code:
+            own, environments, calls = False, [], []
+            for part in parts:
+                spans = skip_spans(part)
+                notes = note_spans(part, spans)
+                inner = [b.group(1).strip()
+                         for b in code_matches(BEGIN_ENVIRONMENT, part, spans)
+                         if not in_spans(b.start(), notes)]
+                inner = [n for n in inner if n not in INLINE_ENVIRONMENTS and n not in copies]
+                own = own or any(passage_break(part, b, spans)
+                                 for b in code_matches(PASSAGE_BREAK, part, spans)
+                                 if not in_spans(b.start(), notes)) \
+                    or any(n not in codes for n in inner) \
+                    or any(not in_spans(m.start(), notes)
+                           for m in code_matches(BLOCK_COMMAND, part, spans))
+                environments += [n for n in inner if n in codes]
+                calls += [m.group(1) for m in code_matches(COMMAND_NAME, part, spans)
+                          if not in_spans(m.start(), notes)]
+            by_code[id(parts)] = (own, environments, calls)
+        readings[name] = by_code[id(parts)]
+    return readings
+
+
+def formula_kinds(codes, copies, blocks):
+    """book_environments' {name: kind} once blocks, the environments of
+    codes that the reader doesn't take in a paragraph, are known: "text"
+    for the rest of codes, "formula" for copies of a formula's, and for
+    one whose opening code leaves a formula open (opening_reading), as
+    one of the book's may open another's, found by a walk over which
+    opens which (walked), each opening read once."""
     kinds = {name: "text" for name in codes if name not in blocks}
-    kinds.update((name, "formula") for name in formulas)
-    # One whose opening code leaves a formula open holds a formula, as one
-    # of the book's may open another's.
-    while True:
-        opened = {name for name, kind in kinds.items() if kind == "text"
-                  and len(codes[name]) >= 2 and opens_formula(
-                      codes[name][-2], {n for n, k in kinds.items() if k == "formula"})}
-        if not opened:
-            return kinds
-        kinds.update((name, "formula") for name in opened)
+    kinds.update((name, "formula") for name in copies)
+    order = [name for name, kind in kinds.items() if kind == "text" and len(codes[name]) >= 2]
+    opened, by_code = {}, {}
+    for name in order:
+        code = codes[name][-2]
+        if id(code) not in by_code:
+            by_code[id(code)] = opening_reading(code)
+        opened[name] = by_code[id(code)]
+    own = {name: opened[name][0] for name in order}
+    own.update((name, True) for name in copies)
+    refs = {name: opened[name][1] for name in order}
+    found = walked(order + [name for name in copies if name not in opened], own, refs)
+    kinds.update((name, "formula") for name in order if name in found)
+    return kinds
+
+
+def walked(order, own, refs):
+    """{name: round} for each name of order that holds what's looked for
+    of its own (own: {name: bool}), round 0, or reads, by refs ({name:
+    names}), one found in an earlier round, as rounds that each read
+    every name not yet found give them, but by a walk once over who reads
+    whom, so a chain of them costs its length and not its square."""
+    readers = {}
+    for name in order:
+        for ref in refs.get(name, ()):
+            readers.setdefault(ref, []).append(name)
+    found = {name: 0 for name in order if own.get(name)}
+    frontier, step = list(found), 0
+    while frontier:
+        step += 1
+        nearer = []
+        for ref in frontier:
+            for name in readers.get(ref, ()):
+                if name not in found:
+                    found[name] = step
+                    nearer.append(name)
+        frontier = nearer
+    return found
 
 
 def opens_formula(code, formulas):
     """Whether code, an environment's opening code, leaves a formula open:
     a $, \\(, or \\[, or a formula's environment begun (INLINE_ENVIRONMENTS,
     or the book's, formulas), that code doesn't close itself."""
+    own, begun = opening_reading(code)
+    return own or any(name in formulas for name in begun)
+
+
+def opening_reading(code):
+    """(own, begun): whether code, an environment's opening code, leaves a
+    formula open of its own, a $, \\(, or \\[, or a formula's environment
+    begun (INLINE_ENVIRONMENTS), that it doesn't close itself; and the
+    other environments it begins so, which leave one open where they're
+    the book's formulas (opens_formula)."""
     spans = skip_spans(code)
-    closed = sorted(math_spans(code, spans) + math_spans(code, spans, INLINE_SPANS))
+    closed = Spans(sorted(math_spans(code, spans) + math_spans(code, spans, INLINE_SPANS)))
+    begun = []
     for m in code_matches(FORMULA_OPENING, code, spans):
         if escaped(code, m.start()) or in_spans(m.start(), closed):
             continue
         name = (m.group(1) or "").strip()
-        if not m.group(0).startswith("\\begin") or name in INLINE_ENVIRONMENTS \
-                or name in formulas:
-            return True
-    return False
+        if not m.group(0).startswith("\\begin") or name in INLINE_ENVIRONMENTS:
+            return True, []
+        begun.append(name)
+    return False, begun
 
 
 def after_line_break(text, pos, spans):
@@ -2873,18 +4226,41 @@ def after_line_break(text, pos, spans):
     nothing between but spaces, line ends, and comments, which Pandoc's
     reader takes with it (Readers/LaTeX/Inline.hs, its spaces), a blank
     line among them: there a blank line is no paragraph break to it.
-    spans: skip_spans(text)."""
+    spans: skip_spans(text). Read back from pos only to the code before
+    it, by a character at a time, the comments read back past each
+    remembered with spans (Spans.memo) for the code they come after, and
+    the [ before a ] found by bisection, so a stranger's breaks one after
+    another, each after a run of comments or a ], aren't each read back
+    to the text's start."""
+    kept = isinstance(spans, Spans)
+    memo = spans.memo(text) if kept else {}
+    passed, end = [], pos
     while True:
-        end = len(text[:pos].rstrip(" \t\n"))
-        comment = next((start for start, stop in spans
-                        if start < end <= stop and text.startswith("%", start)), None)
+        while end and text[end - 1] in " \t\n":
+            end -= 1
+        comment = (spans.comment_before(text, end) if kept
+                   else next((start for start, stop in spans
+                              if start < end <= stop and text.startswith("%", start)), None))
         if comment is None:
             break
-        pos = comment
-    before = text[:end]
-    if before.endswith("]") and "[" in before:
-        before = before[:before.rfind("[")].rstrip(" \t\n")
-    run = len(before) - len(before.rstrip("\\"))
+        if ("comment", comment) in memo:
+            end = memo[("comment", comment)]
+            break
+        passed.append(comment)
+        end = comment
+    for comment in passed:
+        memo[("comment", comment)] = end
+    if end and text[end - 1] == "]":
+        if "brackets" not in memo:
+            memo["brackets"] = [m.start() for m in re.finditer(r"\[", text)]
+        k = bisect.bisect_left(memo["brackets"], end) - 1
+        if k >= 0:
+            end = memo["brackets"][k]
+            while end and text[end - 1] in " \t\n":
+                end -= 1
+    run = 0
+    while run < end and text[end - run - 1] == "\\":
+        run += 1
     return run >= 2 and run % 2 == 0
 
 
@@ -2906,20 +4282,36 @@ def formula_spans(text, names=()):
     spans = skip_spans(text)
     found = math_spans(text, spans) + math_spans(text, spans, INLINE_SPANS)
     if names:
-        book = re.compile(r"\\begin\s*\{(%s)\}.*?\\end\s*\{\1\}" % "|".join(
-            re.escape(n) for n in sorted(names, key=len, reverse=True)), re.S)
-        found += math_spans(text, spans, book)
+        found += math_spans(text, spans, _book_formulas(
+            names if isinstance(names, frozenset) else frozenset(names)))
     return sorted(found)
 
 
+def _book_formulas(names):
+    """What formula_spans finds the book's formulas' environments by, for
+    names, a frozenset (_EnvironmentFormulas)."""
+    return _EnvironmentFormulas(names)
+
+
 def top_level(pattern, text):
-    """pattern's matches in text's code outside every group text holds."""
+    """pattern's matches in text's code outside every group text holds.
+    The text is read from one backslash or brace, or one span's start, to
+    the next, the span a place is in found by bisection: it had been read
+    a character at a time, and each span looked for from the first."""
     spans = skip_spans(text)
-    groups, depth, opened, i = [], 0, 0, 0
-    while i < len(text):
-        if in_spans(i, spans):
-            i = next(end for start, end in spans if start <= i < end)
+    starts = [start for start, _ in spans]
+    groups, depth, opened, i, n = [], 0, 0, 0, len(text)
+    while i < n:
+        k = bisect.bisect_right(starts, i) - 1
+        if k >= 0 and spans[k][1] > i:
+            i = spans[k][1]
             continue
+        after = starts[k + 1] if k + 1 < len(starts) else n
+        found = GROUP_TOKEN.search(text, i, after)
+        if not found:
+            i = after
+            continue
+        i = found.start()
         c = text[i]
         if c == "\\":
             i += 2
@@ -2933,11 +4325,17 @@ def top_level(pattern, text):
             if depth == 0:
                 groups.append((opened, i + 1))
         i += 1
+    groups = Spans(groups)
     return [m for m in pattern.finditer(text)
             if not in_spans(m.start(), spans) and not in_spans(m.start(), groups)]
 
 
-def command_words(text, m):
+# What top_level reads between: a backslash, which takes the character
+# after it, or a brace.
+GROUP_TOKEN = re.compile(r"[\\{}]")
+
+
+def command_words(text, m, index=None, braces=None):
     """(head, language, start, close) for a FOREIGN_LANGUAGE,
     POLYGLOSSIA_TEXT, TEXTLANG, QUOTATION, SOUL, LINE_BOX, FORMATTING, or
     TEXTCOLOR match in text: the command as it's written again around a
@@ -2948,15 +4346,19 @@ def command_words(text, m):
     for its language, which the reader knows, or \\foreignlanguage, for
     one it doesn't; the language it names, or None; and its words,
     text[start:close - 1], close past their brace. None where they aren't
-    braced, or a brace isn't matched."""
+    braced, or a brace isn't matched. index and braces: text's BraceIndex
+    and CodeBraces, for a caller that reads many of its commands, the
+    braces otherwise counted from each."""
+    matching = index.matching_brace if index else functools.partial(matching_brace, text)
+    bracketed = index.closing_bracket if index else functools.partial(closing_bracket, text)
     if m.re is TEXTCOLOR:
         at = argument_space(text, m.end())
         if text.startswith("[", at):
-            bracket = closing_bracket(text, at)
+            bracket = bracketed(at)
             if bracket < 0:
                 return None
             at = argument_space(text, bracket + 1)
-        named = matching_brace(text, at) if text.startswith("{", at) else -1
+        named = matching(at) if text.startswith("{", at) else -1
         start = argument_space(text, named) if named > 0 else -1
         if start < 0 or not text.startswith("{", start):
             return None
@@ -2974,7 +4376,7 @@ def command_words(text, m):
             head = "\\text%s%s" % (language, options or "")
         start = at + 1
     elif m.re is FOREIGN_LANGUAGE:
-        named = matching_brace(text, m.end() - 1)
+        named = matching(m.end() - 1)
         opening = re.compile(r"\s*\{").match(text, named) if named >= 0 else None
         if not opening:
             return None
@@ -2986,7 +4388,7 @@ def command_words(text, m):
             head = SOUL_READ.get(m.group(1), head)
         if m.group(1) == "href":
             at = argument_space(text, pos)
-            address = matching_brace(text, at) if text.startswith("{", at) else -1
+            address = matching(at) if text.startswith("{", at) else -1
             if address < 0:
                 return None
             head += text[at:address]
@@ -2995,7 +4397,7 @@ def command_words(text, m):
             head += m.group(2)
             if m.group(1) != "enquote":
                 at = argument_space(text, pos)
-                named = matching_brace(text, at) if text.startswith("{", at) else -1
+                named = matching(at) if text.startswith("{", at) else -1
                 if named < 0:
                     return None
                 language = text[at + 1:named - 1]
@@ -3003,7 +4405,7 @@ def command_words(text, m):
                 pos = named
             at = argument_space(text, pos)
             if text.startswith("[", at):        # skipped by the reader
-                bracket = closing_bracket(text, at)
+                bracket = bracketed(at)
                 if bracket < 0:
                     return None
                 pos = bracket + 1
@@ -3011,19 +4413,23 @@ def command_words(text, m):
         if not text.startswith("{", at):
             return None
         start = at + 1
-    close = code_brace(text, start - 1)
+    close = braces.code_brace(start - 1) if braces else code_brace(text, start - 1)
     return None if close < 0 else (head, language, start, close)
 
 
 def comment_tail(words, last, stop, skipped):
     """Where the comments that end words[last:stop] begin, with the spaces
     and line ends between them, past the piece's last words; stop where
-    none do. skipped: skip_spans(words)."""
+    none do. skipped: skip_spans(words). Read back a character at a time,
+    the comment found by bisection where skipped is Spans, so a piece
+    ending in thousands of comments isn't read again for each."""
     tail = end = stop
     while True:
-        end = last + len(words[last:end].rstrip())
-        start = next((s for s, e in skipped
-                      if s < end <= e and words.startswith("%", s)), None)
+        while end > last and words[end - 1].isspace():
+            end -= 1
+        start = (skipped.comment_before(words, end) if isinstance(skipped, Spans)
+                 else next((s for s, e in skipped
+                            if s < end <= e and words.startswith("%", s)), None))
         if start is None or start < last:
             return tail
         tail = end = start
@@ -3032,11 +4438,16 @@ def comment_tail(words, last, stop, skipped):
 def comment_head(words, last, stop, skipped):
     """Where the comments that begin words[last:stop] end, with the spaces
     and line ends before and between them, before the piece's first words;
-    last where none do. skipped: skip_spans(words)."""
+    last where none do. skipped: skip_spans(words). Read on a character at
+    a time, the comment found by bisection where skipped is Spans, so a
+    piece beginning with thousands of comments isn't read again for each."""
     head = at = last
     while True:
-        at += len(words[at:stop]) - len(words[at:stop].lstrip())
-        end = next((e for s, e in skipped if s == at and words.startswith("%", s)), None)
+        while at < stop and words[at].isspace():
+            at += 1
+        end = (skipped.comment_at(words, at) if isinstance(skipped, Spans)
+               else next((e for s, e in skipped
+                          if s == at and words.startswith("%", s)), None))
         if end is None or end > stop:
             return head
         head = at = end
@@ -3055,7 +4466,9 @@ def passage_pieces(words, cuts, skipped, wrap, box=False):
     piece between them, but one of nothing but space, wrap(piece), the
     spaces at its ends outside, or for a box (box_line) inside, as they're
     the box's: the comments that begin a piece before its command
-    (comment_head), and those that end it after its brace (comment_tail),
+    (comment_head), and for a box the line end that ends them, before the
+    command, which LaTeX takes with the comment, or the command would be
+    in the comment; those that end it after its brace (comment_tail),
     which the last would take, and a piece ending in a backslash of its
     own, a control space with the line's end, keeping its line end, or the
     backslash would take the brace. skipped: skip_spans(words)."""
@@ -3064,7 +4477,7 @@ def passage_pieces(words, cuts, skipped, wrap, box=False):
         stop = cut[0] if cut else len(words)
         head = comment_head(words, last, stop, skipped)
         pieces.append(words[last:head])
-        last = head
+        commented, last = head > last, head
         comment = comment_tail(words, last, stop, skipped)
         piece, tail = words[last:comment], words[comment:stop]
         if box:
@@ -3073,8 +4486,12 @@ def passage_pieces(words, cuts, skipped, wrap, box=False):
         if piece.strip():
             if (len(core) - len(core.rstrip("\\"))) % 2:
                 core += "\n"
-            piece = (wrap(core) if box else piece[:len(piece) - len(piece.lstrip())]
-                     + wrap(core) + piece[len(piece.rstrip()):])
+            if box:
+                ended = "\n" if commented and core.startswith("\n") else ""
+                piece = ended + wrap(core[len(ended):])
+            else:
+                piece = (piece[:len(piece) - len(piece.lstrip())] + wrap(core)
+                         + piece[len(piece.rstrip()):])
         pieces.append(piece + tail)
         if cut:
             pieces.append(cut[2])
@@ -3133,7 +4550,7 @@ BLOCK_COMMAND = re.compile(r"\\(%s)(?![A-Za-z@])" % "|".join(
 # marginnote's \marginnote, sidenotes' \sidenote, todonotes' \todo, and
 # endnotes' \endnote; each's options before its text, two of sidenotes'.
 NOTE_COMMAND = re.compile(r"\\(?:footnote|footnotetext|thanks|marginpar|marginnote|sidenote"
-                          r"|todo|endnote)(?![A-Za-z@])\s*(?:\[[^]]*\]\s*){0,2}\{")
+                          r"|todo|endnote)(?![A-Za-z@])\s*(?:\[" + OPTION + r"\]\s*){0,2}\{")
 
 
 def note_spans(text, skipped):
@@ -3152,13 +4569,31 @@ def note_spans(text, skipped):
 
 
 def macro_pattern(macros):
-    """A call of one of macros (their names): the command's name whole."""
-    return _macro_pattern(tuple(sorted(macros, key=lambda n: (-len(n), n))))
+    """A call of one of macros (their names, TeX's letters and @, as the
+    book's definitions give them): the command's name whole. A command
+    is found by its name among macros, where a pattern of all their names
+    had been sorted for each text asked of and tried name by name at each
+    backslash, the product of the macros and the backslashes."""
+    return _MacroCalls(macros if isinstance(macros, (dict, set, frozenset)) else set(macros))
 
 
-@functools.lru_cache(maxsize=64)
-def _macro_pattern(names):
-    return re.compile(r"\\(%s)(?![A-Za-z@])" % "|".join(re.escape(n) for n in names))
+# A command's name, TeX's letters and @, group 1.
+COMMAND_NAME = re.compile(r"\\([A-Za-z@]+)")
+
+
+class _MacroCalls:
+    """What macro_pattern gives: finditer as a compiled pattern's, each
+    command whose whole name is one of names."""
+    __slots__ = ("names",)
+
+    def __init__(self, names):
+        self.names = names
+
+    def finditer(self, text, pos=0, endpos=None):
+        names = self.names
+        found = COMMAND_NAME.finditer(text, pos) if endpos is None \
+            else COMMAND_NAME.finditer(text, pos, endpos)
+        return (m for m in found if m.group(1) in names)
 
 
 def holds_block(words, environments=(), macros=()):
@@ -3168,9 +4603,9 @@ def holds_block(words, environments=(), macros=()):
     (passage_break), verbatim, an environment it doesn't take in a
     paragraph (not a formula's, nor one of environments, {name: kind}, the
     book's own it takes), or a call of one of macros."""
+    kinds = environments if isinstance(environments, dict) else dict(environments)
     skipped = skip_spans(words)
-    formulas = formula_spans(words, [n for n, k in dict(environments).items()
-                                     if k == "formula"])
+    formulas = formula_spans(words, [n for n, k in kinds.items() if k == "formula"])
     notes = note_spans(words, skipped)
 
     def code(pos):
@@ -3181,10 +4616,36 @@ def holds_block(words, environments=(), macros=()):
                    for b in PASSAGE_BREAK.finditer(words))
             or any(words.startswith("\\begin", start) for start, _ in skipped)
             or any(code(b.start()) and b.group(1).strip() not in INLINE_ENVIRONMENTS
-                   and b.group(1).strip() not in dict(environments)
+                   and b.group(1).strip() not in kinds
                    for b in BEGIN_ENVIRONMENT.finditer(words))
             or bool(macros) and any(code(m.start())
                                     for m in macro_pattern(macros).finditer(words)))
+
+
+def body_reading(words, formula_names=frozenset()):
+    """(own, begun, calls): whether words, a macro's body, hold of their own
+    what the reader reads only as a block, as holds_block reads them, a
+    command it reads only so (BLOCK_COMMAND), a paragraph break, or
+    verbatim; the environments they begin that the reader doesn't take as
+    formulas (INLINE_ENVIRONMENTS), which make them one where it doesn't
+    take one in a paragraph; and the commands they call, which make them
+    one where one of them is a block macro. Each in code outside formulas
+    (formula_spans, by formula_names, the book's) and a note's text."""
+    skipped = skip_spans(words)
+    formulas = formula_spans(words, formula_names)
+    notes = note_spans(words, skipped)
+
+    def code(pos):
+        return (not in_spans(pos, skipped) and not in_spans(pos, formulas)
+                and not in_spans(pos, notes))
+    own = (any(code(m.start()) for m in BLOCK_COMMAND.finditer(words))
+           or any(code(b.start()) and passage_break(words, b, skipped)
+                  for b in PASSAGE_BREAK.finditer(words))
+           or any(words.startswith("\\begin", start) for start, _ in skipped))
+    begun = [b.group(1).strip() for b in BEGIN_ENVIRONMENT.finditer(words) if code(b.start())]
+    begun = [name for name in begun if name not in INLINE_ENVIRONMENTS]
+    calls = [m.group(1) for m in COMMAND_NAME.finditer(words) if code(m.start())]
+    return own, begun, calls
 
 
 def block_macros(texts, environments=()):
@@ -3196,21 +4657,87 @@ def block_macros(texts, environments=()):
     holds what the reader reads only as a block (holds_block), a call of
     another such macro among it, so a call of one in an inline command's
     words is set between them as the environment it makes is. texts:
-    [(name, text)], the master first; environments: book_environments'."""
-    defined = macro_walk(texts, lambda body, arguments, default: {
-        "arguments": arguments, "default": default, "body": body})[0]
-    found = {}
-    while True:
-        more = {name: {"arguments": m["arguments"], "default": m["default"],
-                       "delimiters": m.get("delimiters"), "body": m["body"]}
-                for name, m in defined.items()
-                if name not in found and holds_block(m["body"], environments, found)}
-        if not more:
-            return found
-        found.update(more)
+    [(name, text)], the master first; environments: book_environments'.
+    Each body is read once (body_reading), and which call one that makes
+    a block found by a walk over them (walked), in the order rounds that
+    read every body again had found them."""
+    kinds = environments if isinstance(environments, dict) else dict(environments)
+    defined = macro_walk(texts, _macro_entry)[0]
+    names = frozenset(n for n, k in kinds.items() if k == "formula")
+    readings = {name: body_reading(m["body"], names) for name, m in defined.items()}
+    return _block_macros(defined, {name: read[0] or any(n not in kinds for n in read[1])
+                                   for name, read in readings.items()}, readings)
 
 
-def inline_blocks(words, skipped, formulas, environments, macros=()):
+def _macro_entry(body, arguments, default):
+    return {"arguments": arguments, "default": default, "body": body}
+
+
+def _block_macros(defined, own, readings):
+    """block_macros' answer from each macro's own (whether its body makes
+    a block of its own) and its readings (body_reading's), in the order
+    of the rounds that find them, then of their definitions."""
+    found = walked(list(defined), own,
+                    {name: [c for c in read[2] if c in defined] for name, read in readings.items()})
+    order = {name: i for i, name in enumerate(defined)}
+    return {name: {"arguments": defined[name]["arguments"], "default": defined[name]["default"],
+                   "delimiters": defined[name].get("delimiters"), "body": defined[name]["body"]}
+            for name in sorted(found, key=lambda n: (found[n], order[n]))}
+
+
+# How many times block_kinds reads the book's macros again for the
+# environments that hold formulas, which a block among them changes.
+BLOCK_KIND_ROUNDS = 8
+
+
+def block_kinds(texts, counter=None):
+    """(environments, macros): book_environments' kinds and block_macros'
+    macros for the book, each answering the other, as an environment whose
+    code calls one of the book's commands that makes a block makes one,
+    and so does a command whose code holds that environment. Read together
+    by a walk over the environments and macros, each code and body read
+    once (environment_readings, body_reading), where each had been found
+    again with the other's answer until neither changed. A body is read
+    again only where an environment the book makes a formula's is found to
+    make a block, and so no formula's, since a formula hides what's in it
+    from the reading; that, at most BLOCK_KIND_ROUNDS times, which a book
+    that isn't made to defeat it never comes near. texts: [(name, text)],
+    the master first; counter, macro_walk's."""
+    codes, copies = environment_codes([t for _, t in texts], counter)
+    env_read = environment_readings(codes, copies)
+    defined = macro_walk(texts, _macro_entry, counter=counter)[0]
+    env_own = {name: read[0] for name, read in env_read.items()}
+    blocks = set(walked(list(codes), env_own, {n: r[1] for n, r in env_read.items()}))
+    kinds = formula_kinds(codes, copies, blocks)
+    names = readings = None
+    for _ in range(BLOCK_KIND_ROUNDS):
+        now = frozenset(n for n, k in kinds.items() if k == "formula")
+        if now == names:
+            break
+        names = now
+        readings = {name: body_reading(m["body"], names) for name, m in defined.items()}
+        order = [("e", name) for name in codes] + [("m", name) for name in defined]
+        own = {("e", name): read[0] for name, read in env_read.items()}
+        own.update((("m", name), read[0] or any(n not in codes and n not in copies
+                                                for n in read[1]))
+                   for name, read in readings.items())
+        refs = {("e", name): [("e", n) for n in read[1]]
+                + [("m", c) for c in read[2] if c in defined]
+                for name, read in env_read.items()}
+        refs.update((("m", name), [("e", n) for n in read[1] if n in codes]
+                     + [("m", c) for c in read[2] if c in defined])
+                    for name, read in readings.items())
+        blocks = {name for kind, name in walked(order, own, refs) if kind == "e"}
+        kinds = formula_kinds(codes, copies, blocks)
+    now = frozenset(n for n, k in kinds.items() if k == "formula")
+    if now != names:
+        readings = {name: body_reading(m["body"], now) for name, m in defined.items()}
+    macros = _block_macros(defined, {name: read[0] or any(n not in kinds for n in read[1])
+                                     for name, read in readings.items()}, readings)
+    return kinds, macros
+
+
+def inline_blocks(words, skipped, formulas, environments, macros=(), asked=None):
     """The (start, end) of each outermost environment in words' code,
     outside every group in them, that the reader doesn't take inside a
     paragraph: one not a formula's or in one (formulas: formula_spans) and
@@ -3218,7 +4745,39 @@ def inline_blocks(words, skipped, formulas, environments, macros=()):
     holding such an environment; of each call there of one of macros,
     the book's that make one (block_macros), its arguments with it; and
     of each \\textcolor there whose words hold one (TEXTCOLOR). None where
-    an environment isn't closed."""
+    an environment isn't closed. Whether a \\textcolor's words hold one is
+    asked of them as of words, once for words alike (asked, which a caller
+    may share across calls: {their digest: the answer}), the innermost
+    first, without a call for each level, so that \\textcolor nested
+    thousands deep is neither read again at each level for each level
+    nor past Python's limit of calls."""
+    asked = {} if asked is None else asked
+    names = [n for n, kind in dict(environments).items() if kind == "formula"]
+    frames = [(_inline_block_steps(words, skipped, formulas, environments, macros), None)]
+    answer = None
+    while True:
+        steps, key = frames[-1]
+        try:
+            inner = steps.send(answer)
+        except StopIteration as done:
+            frames.pop()
+            if not frames:
+                return done.value
+            asked[key] = answer = bool(done.value)
+            continue
+        key = hashlib.sha256(inner.encode("utf-8", "surrogatepass")).digest()
+        if key in asked:
+            answer = asked[key]
+            continue
+        frames.append((_inline_block_steps(inner, skip_spans(inner), formula_spans(inner, names),
+                                           environments, macros), key))
+        answer = None
+
+
+def _inline_block_steps(words, skipped, formulas, environments, macros):
+    """inline_blocks for words, as a generator that yields a \\textcolor's
+    words where it asks whether they hold such a block, and is sent the
+    answer; it returns what inline_blocks gives."""
     found, past = [], 0
     for b in top_level(BEGIN_ENVIRONMENT, words):
         if b.start() < past or in_spans(b.start(), formulas):
@@ -3235,22 +4794,26 @@ def inline_blocks(words, skipped, formulas, environments, macros=()):
         past = end
     if macros:
         tops = {m.start() for m in top_level(macro_pattern(macros), words)}
+        blocks = Spans(found[:])
         found += [(start, end) for start, end, _, _ in macro_calls(words, macros, skipped)
                   if start in tops and not in_spans(start, formulas)
-                  and not any(s <= start < e for s, e in found)]
+                  and not in_spans(start, blocks)]
     # \textcolor around such a block, which the reader reads as a colored
     # division, in another command's words (\textbf{a \textcolor{red}{b
     # \begin{itemize}...}}), where it stopped it: whole, its words cut at
-    # the block already (inline_passages, the inner command first).
-    names = [n for n, kind in dict(environments).items() if kind == "formula"]
+    # the block already (inline_passages, the inner command first). One
+    # inside a span found here isn't asked of: the spans so far, by
+    # bisection, and those found for a \textcolor, which begin before the
+    # next and so hold it where it's before the furthest end among them.
+    before, reach = Spans(sorted(found)), -1
     for m in top_level(TEXTCOLOR, words):
-        if in_spans(m.start(), formulas) or any(s <= m.start() < e for s, e in found):
+        if in_spans(m.start(), formulas) or in_spans(m.start(), before) or m.start() < reach:
             continue
         parsed = command_words(words, m)
         inner = words[parsed[2]:parsed[3] - 1] if parsed else ""
-        if inner and inline_blocks(inner, skip_spans(inner), formula_spans(inner, names),
-                                   environments, macros):
+        if inner and (yield inner):
             found.append((m.start(), parsed[3]))
+            reach = max(reach, parsed[3])
     return sorted(found)
 
 
@@ -3299,8 +4862,9 @@ ITEM = re.compile(r"\\item(?![A-Za-z@])")
 # another's), group 1, which only a definition's code holds, of whatever
 # kind, \newcommand, \DeclareRobustCommand, xparse's, or \def, LaTeX taking
 # a # in running text for an error; and a control symbol, so an escaped #
-# (\#1) isn't one.
-PARAMETER = re.compile(r"\\.|(#+[1-9])", re.S)
+# (\#1) isn't one. A run of # with no digit after it is taken whole, group
+# 1 empty, so a long one is read once rather than from each of its places.
+PARAMETER = re.compile(r"\\.|(#+[1-9])|#+", re.S)
 # A command whose argument is an address, where a # is a character.
 ADDRESS = re.compile(r"\\(?:url|nolinkurl|path|href)(?![A-Za-z@])\s*\{")
 
@@ -3314,8 +4878,9 @@ def holds_parameter(words):
         close = code_brace(words, m.end() - 1) if not in_spans(m.start(), skipped) else -1
         if close > 0:
             addresses.append((m.end() - 1, close))
+    addresses = Spans(sorted(addresses))
     return any(m.group(1) and not in_spans(m.start(), skipped)
-               and not any(s <= m.start() < e for s, e in addresses)
+               and not in_spans(m.start(), addresses)
                for m in PARAMETER.finditer(words))
 
 
@@ -3349,10 +4914,11 @@ def block_content(words, formula_names=(), environments=(), macros=()):
     if blocks is None:
         return None
     notes = note_spans(words, skipped)
+    held = Spans(sorted(blocks))
 
     def outside(pos):
         return (not in_spans(pos, formulas) and not in_spans(pos, notes)
-                and not any(s <= pos < e for s, e in blocks))
+                and not in_spans(pos, held))
     return any(outside(m.start()) for m in BLOCK_COMMAND.finditer(words)
                if not in_spans(m.start(), skipped)) or any(
         outside(start) for start, _ in skipped if words.startswith("\\begin", start)) or (
@@ -3360,41 +4926,68 @@ def block_content(words, formula_names=(), environments=(), macros=()):
                              if not in_spans(m.start(), skipped)))
 
 
-def item_macro_calls(text, macros):
+def item_macro_calls(text, macros, work=None, counter=None):
     """(text, n): text with each call in its code of one of macros
     (block_macros') whose body makes a list's item, an \\item outside its
     groups and environments, or calls another that does, written out, its
     arguments in it, as TeX expands it, and how many were; a body with a
     parameter of a definition inside it (##1) left."""
-    items, defined = {}, {name: m for name, m in dict(macros).items()
-                          if "##" not in m.get("body", "##")}
-    while True:
-        more = {}
-        for name, m in defined.items():
-            if name in items:
-                continue
-            body = m["body"]
-            nested = outermost_environments(body, skip_spans(body)) or []
-            outside = [i.start() for i in top_level(ITEM, body)
-                       + (top_level(macro_pattern(items), body) if items else [])]
-            if any(not any(s <= at < e for s, e in nested) for at in outside):
-                more[name] = m
-        if not more:
-            break
-        items.update(more)
+    items = item_macros(macros)
+    work = macro_work([text]) if work is None else work
+    counter = {} if counter is None else counter
     written = 0
-    # One call's body may hold another's: as TeX expands them, a few deep.
+
+    def write(start, name, args):
+        body = items[name]["body"]
+        return written_size(body, args), lambda: with_arguments(body, args)
+    # One call's body may hold another's: as TeX expands them, a few deep,
+    # each level written in one join, and in all no more than work allows,
+    # since a level calling the one below many times multiplies them.
     for _ in range(8):
-        calls = macro_calls(text, items, skip_spans(text)) if items else []
+        left = counter.get("macro_calls_left", 0)
+        calls = macro_calls(text, items, skip_spans(text), counter) if items else []
         if not calls:
             break
-        for start, end, name, args in reversed(calls):
-            text = text[:start] + with_arguments(items[name]["body"], args) + text[end:]
-        written += len(calls)
+        text, done = written_calls(text, calls, write, work, counter)
+        written += done
+        if counter.get("macro_calls_left", 0) > left:
+            break
     return text, written
 
 
-def language_environments(text, counter, tags=None, environments=(), macros=(), aliases=()):
+def item_macros(macros):
+    """{name: macro} of macros (block_macros') whose body makes a list's
+    item, an \\item outside its groups and environments, or calls another
+    that does there, in the order rounds that read every body again had
+    found them, a body with ##1 left out (item_macro_calls). Each body is
+    read once, and which call another found by a walk over them (walked);
+    the answer kept for the macros, which each passage of a book asks of."""
+    held = _ITEM_MACROS.get(id(macros))
+    if held is not None and held[0] is macros:
+        return held[1]
+    defined = {name: m for name, m in dict(macros).items() if "##" not in m.get("body", "##")}
+    own, refs = {}, {}
+    calls = macro_pattern(defined)
+    for name, m in defined.items():
+        body = m["body"]
+        nested = Spans(outermost_environments(body, skip_spans(body)) or [])
+        own[name] = any(not in_spans(i.start(), nested) for i in top_level(ITEM, body))
+        refs[name] = [c.group(1) for c in top_level(calls, body) if not in_spans(c.start(), nested)]
+    found = walked(list(defined), own, refs)
+    order = {name: i for i, name in enumerate(defined)}
+    items = {name: defined[name] for name in sorted(found, key=lambda n: (found[n], order[n]))}
+    if len(_ITEM_MACROS) >= 8:
+        _ITEM_MACROS.clear()
+    _ITEM_MACROS[id(macros)] = (macros, items)
+    return items
+
+
+# item_macros' answers, by the macros' id, the macros kept with each.
+_ITEM_MACROS = {}
+
+
+def language_environments(text, counter, tags=None, environments=(), macros=(), aliases=(),
+                          work=None):
     """otherlanguage* (OTHERLANGUAGE_STAR), and babeltags' environment, by
     tags ({tag: language}, babel_tags' environments), and the book's own
     for otherlanguage*, aliases (language_aliases), among tags too, each
@@ -3417,7 +5010,8 @@ def language_environments(text, counter, tags=None, environments=(), macros=(), 
     the spaces and comments at a piece's ends outside (passage_pieces).
     Not one whose end isn't in its group, as in a definition, nor one
     holding an environment it doesn't close. environments: {name: kind},
-    book_environments. Each found in the text as it was, one inside
+    book_environments; work, what writing out item macros may add
+    (item_macro_calls, macro_work). Each found in the text as it was, one inside
     another's read first."""
     spans = skip_spans(text)
     found = [m for m in OTHERLANGUAGE_STAR.finditer(text) if not in_spans(m.start(), spans)]
@@ -3470,7 +5064,7 @@ def language_environments(text, counter, tags=None, environments=(), macros=(), 
         start, opened, closing, end, language = p
         body = region(opened, closing, inside)
         # The items one of the book's commands makes, so they're cut at.
-        body, written = item_macro_calls(body, macros)
+        body, written = item_macro_calls(body, macros, work, counter)
         if written:
             counter["item_macro_calls"] = counter.get("item_macro_calls", 0) + written
         skipped = skip_spans(body)
@@ -3478,9 +5072,9 @@ def language_environments(text, counter, tags=None, environments=(), macros=(), 
         nested = outermost_environments(body, skipped)
         if nested is None:
             return text[start:opened] + body + text[closing:end]
-        cuts = []
+        cuts, nested = [], Spans(sorted(nested))
         for i in top_level(ITEM, body):
-            if in_spans(i.start(), formulas) or any(s <= i.start() < e for s, e in nested):
+            if in_spans(i.start(), formulas) or in_spans(i.start(), nested):
                 continue
             past, label, item = i.end(), argument_space(body, i.end()), body[i.start():i.end()]
             if body.startswith("[", label) and closing_bracket(body, label) >= 0:
@@ -3510,8 +5104,62 @@ def language_environments(text, counter, tags=None, environments=(), macros=(), 
         return new
     return region(0, len(text), passages)
 
+
+# How much inline_passages may read of its commands' words, and write
+# again, in all: PASSAGE_WORK times each file's length, and
+# PASSAGE_WORK_MORE characters more for a book's files together, what one
+# leaves the next's (prepare). Each command's words are read with those of the
+# commands inside them as they're written again, and a paragraph in the
+# words of passages nested in each other is written again in each of
+# them, so a stranger's passages nested hundreds deep cost the square of
+# the depth to read and write: \textbf nested 1,000 deep around a list,
+# a file of 9 KB, took 7.2 seconds, \textcolor 36, and \foreignlanguage
+# 64 deep around short paragraphs, 51 KB, 11.5, writing 460 KB. A book's
+# commands are read a fraction of its length (under a hundredth in the
+# PDF suite's books); a passage around a whole file reads and writes it
+# about twice, so four nested around one fit.
+PASSAGE_WORK = 8
+PASSAGE_WORK_MORE = 1000000
+
+
+class _Moved:
+    """A match, as read in a copy of its text that begins where it does:
+    what command_words asks of it."""
+
+    def __init__(self, m):
+        self.re, self._m, self._at = m.re, m, m.start()
+
+    def start(self):
+        return 0
+
+    def end(self):
+        return self._m.end() - self._at
+
+    def group(self, *numbers):
+        return self._m.group(*numbers)
+
+
+def _merged(spans):
+    """Spans in order of their starts, those that overlap made one: the
+    places strictly inside one of them, as strictly inside one of these."""
+    merged = []
+    for start, end in spans:
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _in_merged(pos, merged, starts):
+    """Whether pos is strictly inside one of merged (_merged), starts their
+    starts."""
+    k = bisect.bisect_left(starts, pos) - 1
+    return k >= 0 and pos < merged[k][1]
+
+
 def inline_passages(text, counter, tags=None, environments=(), places=None,
-                    tag_environments=None, macros=(), aliases=()):
+                    tag_environments=None, macros=(), aliases=(), work=None, macro_work=None):
     """The commands whose words the reader reads as inlines, in code, as
     it can read them, where they hold what it stops on, or are dropped.
     babel's for a passage in another language (FOREIGN_LANGUAGE):
@@ -3553,46 +5201,69 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
     (TEXTCOLOR), \\textcolor around the environment too, which the reader
     reads as a colored division, where it made the words before it a
     paragraph of their own. Not in a formula, but
-    \\foreignlanguage. From the last, so one inside another's words is
-    read first, and the places before it stay where they are."""
+    \\foreignlanguage, nor after an odd run of backslashes (escaped:
+    \\\\so is a line break and a word). From the last, so one inside
+    another's words is read first, and the places before it stay where
+    they are. Each command's words, and each box's, end where the author's
+    text ends them, found in it once (BraceIndex, CodeBraces): a \\verb,
+    inline code, or address between two of a character that its line
+    doesn't close is read on the author's line, though a box's words
+    written again after it join that line with the next; a command whose
+    words end elsewhere once those inside them are written again, or
+    hold the start of a passage written again that goes on past them, is
+    left as it is. And past PASSAGE_WORK, read and written again in all,
+    the commands not yet read, those before, are left as they are,
+    counted (passages_left); work, a list of one number, what the book's
+    files may still spend past their lengths' share, PASSAGE_WORK_MORE
+    for the first, given what this one leaves (a new allowance for the
+    text alone without it); macro_work, what writing out the book's item
+    macros may add (language_environments, macro_work)."""
     if tags:
         command = re.compile(r"\\text(%s)(?![A-Za-z@])(?=\s*\{)" % "|".join(
             re.escape(t) for t in sorted(tags, key=len, reverse=True)))
         text = substitute(command, text, lambda m: "\\foreignlanguage{%s}" % tags[m.group(1)],
                           counter, "babel_tags")
     text = language_environments(text, counter, dict(tag_environments or {}, **dict(aliases)),
-                                 environments, macros, aliases)
+                                 environments, macros, aliases, macro_work)
     spans = skip_spans(text)
     formula_names = [name for name, kind in dict(environments).items() if kind == "formula"]
-    math = formula_spans(text, formula_names)
+    math = Spans(formula_spans(text, formula_names))
     found = sorted((m for pattern in (FOREIGN_LANGUAGE, POLYGLOSSIA_TEXT, TEXTLANG, QUOTATION,
                                       SOUL, LINE_BOX, FORMATTING, TEXTCOLOR)
                     for m in pattern.finditer(text) if not in_spans(m.start(), spans)
+                    and not escaped(text, m.start())
                     and (pattern is FOREIGN_LANGUAGE or not in_spans(m.start(), math))),
                    key=lambda m: m.start())
-    for m in reversed(found):
-        parsed = command_words(text, m)
-        if not parsed:
-            continue
-        head, language, start, close = parsed
-        words = text[start:close - 1]
+    # Each command's words, and the boxes, where the author's text has them,
+    # read once (BraceIndex, CodeBraces); a line by the line ends before it.
+    index, braces = BraceIndex(text), CodeBraces(text)
+    extents = [command_words(text, m, index, braces) for m in found]
+    boxes = _merged(sorted((b.start(), parsed[3]) for b, parsed in zip(found, extents)
+                           if b.re is LINE_BOX and parsed))
+    box_starts = [s for s, _ in boxes]
+    line_ends = [e.start() for e in re.finditer("\n", text)]
+    # Whether a \textcolor's words hold a block, for each words alike, by
+    # inline_blocks, whose words are those of the commands in turn.
+    asked = {}
+
+    def rewritten(m, head, language, words):
+        """(the command m written again, its keys) for its words as they are
+        now, or None where it stays as it is."""
         skipped = skip_spans(words)
         keys = []
         # In a box's words, a paragraph break in a passage's or a
         # quotation's is the box's, on its one line.
         if m.re in (FOREIGN_LANGUAGE, TEXTLANG, QUOTATION, SOUL) \
-                and box_line(words) != words and any(
-                b.re is LINE_BOX and b.start() < m.start()
-                and m.start() < (command_words(text, b) or (0, 0, 0, -1))[3] for b in found):
+                and box_line(words) != words and _in_merged(m.start(), boxes, box_starts):
             words, keys = box_line(words), ["box_breaks"]
             skipped = skip_spans(words)
         blocks = inline_blocks(words, skipped, formula_spans(words, formula_names),
-                               environments, macros)
+                               environments, macros, asked)
         if blocks is None:
-            continue
+            return None
+        held = Spans(sorted(blocks))
         breaks = [(b.start(), b.end(), b.group(0)) for b in top_level(PASSAGE_BREAK, words)
-                  if passage_break(words, b, skipped)
-                  and not any(s <= b.start() < e for s, e in blocks)]
+                  if passage_break(words, b, skipped) and not in_spans(b.start(), held)]
         if language is not None:
             def block(code, language=language):
                 return "\\begin{otherlanguage}{%s}%s\\end{otherlanguage}" % (language, code)
@@ -3634,7 +5305,7 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
                     and places is not None:
                 # The words before the environment up to a command, which
                 # a rewrite inside them may have made.
-                places.append((text.count("\n", 0, m.start()) + 1, m.group(1), " ".join(
+                places.append((bisect.bisect_left(line_ends, m.start()) + 1, m.group(1), " ".join(
                     re.split(r"[\\{}$%]", words[:blocks[0][0]])[0].split())[:40]))
         renamed = ("textlang_passages" if m.re is TEXTLANG
                    else "soul_words" if m.re is SOUL and m.group(1) in SOUL_READ else None)
@@ -3648,11 +5319,70 @@ def inline_passages(text, counter, tags=None, environments=(), places=None,
         elif renamed:
             new, keys = "%s{%s}" % (head, words), [renamed]
         else:
+            return None
+        return new, keys
+
+    # The rewrites so far, in the author's text's places, each (start, end,
+    # what's written there now), none inside another, the first last: the
+    # text is copied once, at the end, and a command's words with the
+    # rewrites inside them are put together from those alone.
+    edits = []
+    # What the commands may come to, read and written again, in all
+    # (PASSAGE_WORK): past it, those not yet read are left as they are.
+    shared = work if work is not None else [PASSAGE_WORK_MORE]
+    work = PASSAGE_WORK * len(text) + shared[0]
+    for k, (m, parsed) in enumerate(zip(reversed(found), reversed(extents))):
+        if not parsed:
             continue
-        text = text[:m.start()] + new + text[close:]
-        for key in keys:
-            counter[key] = counter.get(key, 0) + 1
-    return text
+        at, close = m.start(), parsed[3]
+        inside = []
+        while edits and edits[-1][1] <= close:
+            inside.append(edits.pop())
+        if edits and edits[-1][0] < close:
+            # A rewrite that began in its words and goes on past them: as
+            # it is.
+            edits.extend(reversed(inside))
+            continue
+        size = close - at + sum(len(piece) - (e - s) for s, e, piece in inside)
+        if size > work:
+            edits.extend(reversed(inside))
+            counter["passages_left"] = counter.get("passages_left", 0) + sum(
+                1 for extent in extents[:len(found) - k] if extent)
+            break
+        work -= size
+        if inside:
+            pieces, pos = [], at
+            for s, e, piece in inside:
+                pieces += [text[pos:s], piece]
+                pos = e
+            local = "".join(pieces + [text[pos:close]])
+            parsed = command_words(local, _Moved(m))
+            if not parsed or parsed[3] != len(local):
+                # Words that end elsewhere once those inside them are
+                # rewritten: as they are now.
+                edits.append((at, close, local))
+                continue
+            head, language, start, end = parsed
+            words = local[start:end - 1]
+        else:
+            local = None
+            head, language, start, end = parsed
+            words = text[start:end - 1]
+        done = rewritten(m, head, language, words)
+        if done:
+            new, keys = done
+            work -= len(new)
+            edits.append((at, close, new))
+            for key in keys:
+                counter[key] = counter.get(key, 0) + 1
+        elif local is not None:
+            edits.append((at, close, local))
+    shared[0] = max(work, 0)
+    pieces, pos = [], 0
+    for s, e, piece in reversed(edits):
+        pieces += [text[pos:s], piece]
+        pos = e
+    return "".join(pieces + [text[pos:]])
 
 
 # csquotes' quotation marks, as csquotes.def (v5.2p, TeX Live 2026)
@@ -3782,12 +5512,12 @@ QUOTE_NAMES = {"francais": "french", "acadian": "french", "canadien": "french",
                "portuguese/brazilian": "brazilian", "spanish/mexican": "mexican"}
 # Pandoc's writers' marks, which a quotation csquotes sets so keeps.
 PANDOC_QUOTES = QUOTE_STYLES[("english", "american")]
-CSQUOTES_OPTIONS = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[([^]]*)\])?\s*"
+CSQUOTES_OPTIONS = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[(" + OPTION + r")\])?\s*"
                               r"\{([^{}]*)\}|\\PassOptionsToPackage\s*\{([^{}]*)\}\s*"
                               r"\{\s*csquotes\s*\}")
-SET_QUOTE_STYLE = re.compile(r"\\setquotestyle\s*(?:(\*)|(?:\[([^]]*)\])?\s*"
+SET_QUOTE_STYLE = re.compile(r"\\setquotestyle\s*(?:(\*)|(?:\[(" + OPTION + r")\])?\s*"
                              r"\{\s*([A-Za-z]+)\s*\})")
-SET_MAIN_LANGUAGE = re.compile(r"\\set(?:main|default)language\s*(?:\[([^]]*)\])?\s*"
+SET_MAIN_LANGUAGE = re.compile(r"\\set(?:main|default)language\s*(?:\[(" + OPTION + r")\])?\s*"
                                r"\{\s*([A-Za-z]+)\s*\}")
 
 
@@ -3915,7 +5645,7 @@ def quote_setup(preamble):
     elif provided:
         main = quote_name(provided[0])
     else:
-        cls = re.search(r"\\documentclass\s*\[([^]]*)\]", preamble)
+        cls = re.search(r"\\documentclass\s*\[(" + OPTION + r")\]", preamble)
         name = babel_main(babel, option_list(COMMENT.sub("", cls.group(1))) if cls else [])
         main = quote_name(name) if name else None
     reset, default, variants = AUTOSTYLE["tryonce"], "english/american", {}
@@ -3951,7 +5681,7 @@ def quote_setup(preamble):
 SELECT_LANGUAGE = re.compile(r"\\selectlanguage\s*\{\s*([A-Za-z]+)\s*\}")
 # A brace, or a character a backslash escapes, as a group's end is found.
 BRACE_TOKEN = re.compile(r"\\.|[{}]", re.S)
-OTHERLANGUAGE = re.compile(r"\\begin\s*\{\s*otherlanguage\s*\}\s*(?:\[[^]]*\])?\s*"
+OTHERLANGUAGE = re.compile(r"\\begin\s*\{\s*otherlanguage\s*\}\s*(?:\[" + OPTION + r"\])?\s*"
                            r"\{\s*([A-Za-z]+)\s*\}")
 
 
@@ -4141,18 +5871,57 @@ def quotation_marks(text, counter, style, context=None):
 
 
 def author_line(text, line, command, words):
-    """The line of the author's file, text, that a command inline_passages
-    named at line of the text it read starts on: the nearest one where the
-    command's words, read as it reads them (command_words), begin with
+    """author_lines for one place."""
+    return author_lines(text, [(line, command, words)])[0]
+
+
+def author_lines(text, places):
+    """For each of places, (line, command, words) as inline_passages names
+    them at line of the text it read, the line of the author's file, text,
+    that the command starts on: the nearest one where the command, in
+    code, has words, read as it reads them (command_words), that begin with
     words (whitespace run together), as the rewrites before it may have
-    moved lines; line where none does."""
-    found = []
+    moved lines; line where none does, and of two as near, the first
+    found. The text is read once: each command's words, from its braces
+    counted once (BraceIndex, CodeBraces), and for each command and words
+    the lines where they begin; it had been read again for each place, each
+    command's words from its brace, and a command in a comment taken."""
+    wanted = {command for _, command, _ in places}
+    spans, index, braces = skip_spans(text), BraceIndex(text), CodeBraces(text)
+    ends = [m.start() for m in re.finditer("\n", text)]
+    said = {}           # command: [(its words, the order found, its line)]
+    order = 0
     for pattern in (QUOTATION, SOUL, LINE_BOX, FORMATTING):
         for m in pattern.finditer(text):
-            parsed = command_words(text, m) if m.group(1) == command else None
-            if parsed and " ".join(text[parsed[2]:parsed[2] + 400].split()).startswith(words):
-                found.append(text.count("\n", 0, m.start()) + 1)
-    return min(found, key=lambda n: abs(n - line)) if found else line
+            if m.group(1) not in wanted or in_spans(m.start(), spans):
+                continue
+            parsed = command_words(text, m, index, braces)
+            if parsed:
+                said.setdefault(m.group(1), []).append(
+                    (" ".join(text[parsed[2]:parsed[2] + 400].split()), order,
+                     bisect.bisect_left(ends, m.start()) + 1))
+                order += 1
+    for found in said.values():
+        found.sort()
+    nearest = {}        # (command, words): sorted lines, each's first order
+    out = []
+    for line, command, words in places:
+        if (command, words) not in nearest:
+            found = said.get(command, [])
+            k, first = bisect.bisect_left(found, (words,)), {}
+            while k < len(found) and found[k][0].startswith(words):
+                first[found[k][2]] = min(first.get(found[k][2], order), found[k][1])
+                k += 1
+            nearest[command, words] = (sorted(first), first)
+        lines, first = nearest[command, words]
+        if not lines:
+            out.append(line)
+            continue
+        k = bisect.bisect_left(lines, line)
+        near = [n for n in lines[max(k - 1, 0):k + 1]]
+        best = min(abs(n - line) for n in near)
+        out.append(min((n for n in near if abs(n - line) == best), key=lambda n: first[n]))
+    return out
 
 
 # The PDF target's group around a table or a formula for latexbuild's
@@ -4181,16 +5950,83 @@ def inline_code_marks(text, counter):
     """The PDF target's group around inline code (INLINE_CODE_MARK) taken
     out, in code, the code left. Before highlighted_code: the code is
     \\texttt or Pandoc's \\VERB, whose braces are escaped, where a
-    \\verb made of it holds them as written, which may not pair."""
+    \\verb made of it holds them as written, which may not pair. Each
+    group's opening and close cut in one join, its braces counted once,
+    where each had been read to its close in a new copy of the text, the
+    square of a stranger's thousands nested; \\{\\OERInlineCode{},
+    whose brace is escaped, isn't one."""
     spans = skip_spans(text)
-    found = [m for m in INLINE_CODE_MARK.finditer(text) if not in_spans(m.start(), spans)]
-    for m in reversed(found):
-        close = matching_brace(text, m.start())
+    found = [m for m in INLINE_CODE_MARK.finditer(text)
+             if not in_spans(m.start(), spans) and not escaped(text, m.start())]
+    braces, cuts = BraceIndex(text) if found else None, []
+    for m in found:
+        close = braces.matching_brace(m.start())
         if close < 0:
             continue
-        text = text[:m.start()] + text[m.end():close - 1] + text[close:]
+        cuts += [(m.start(), m.end()), (close - 1, close)]
         counter["inline_code_marks"] = counter.get("inline_code_marks", 0) + 1
-    return text
+    return _deleted(text, cuts)
+
+
+# How deep a fit mark inside others has its text read as those inside it
+# leave it; one deeper has a table's end found in its text as written.
+FIT_DEPTH = 16
+
+
+def _fits_cut(text, found, counter):
+    """text with each of found, FIT_MARK's matches, taken out with its
+    group's close, and a table's \\OERFitTableEnd{n} and the spaces after
+    it at the group's end, as fit_marks had taken each out in turn from
+    the last: the marks inside one first, and its text read as they leave
+    it, to FIT_DEPTH. \\\\OERFitTableEnd, a line break and a word, isn't
+    a table's end."""
+    braces = BraceIndex(text)
+    # Each mark as [its match, its close, its depth, the marks inside it];
+    # around, those open at the next.
+    roots, around, deep = [], [], []
+    for m in found:
+        close = braces.matching_brace(m.start())
+        while around and around[-1][1] <= m.start():
+            around.pop()
+        node = [m, close, len(around) + 1, []]
+        (around[-1][3] if around else roots).append(node)
+        if close > 0:
+            around.append(node)
+            counter["fit_marks"] = counter.get("fit_marks", 0) + 1
+            if node[2] > FIT_DEPTH:
+                deep.append(node)
+
+    def table_end(m, inner):
+        # inner without a table's end and the spaces after it, if it ends so.
+        if m.group(1) == "Formula":
+            return inner
+        kept = inner.rstrip()
+        mark = "\\OERFitTableEnd{%s}" % m.group(2)
+        return kept[:-len(mark)] if kept.endswith(mark) and not escaped(
+            kept, len(kept) - len(mark)) else inner
+
+    # One past FIT_DEPTH: its opening and close cut, and its end as written.
+    cuts = []
+    for m, close, _, _ in deep:
+        end = kept = close - 1
+        while kept > m.end() and text[kept - 1].isspace():
+            kept -= 1
+        mark = "\\OERFitTableEnd{%s}" % m.group(2)
+        tail = kept - len(mark) if m.group(1) != "Formula" and text.endswith(
+            mark, m.end(), kept) and not escaped(text, kept - len(mark)) else end
+        cuts += [(m.start(), m.end(), ""), (tail, close, "")]
+    cuts.sort()
+    starts = [c[0] for c in cuts]
+
+    def made(node):
+        m, close, depth, inside = node
+        if depth == FIT_DEPTH:
+            edits = cuts[bisect.bisect_left(starts, m.end()):bisect.bisect_left(starts, close)]
+        else:
+            edits = [made(n) for n in inside if n[1] > 0]
+        return m.start(), close, table_end(m, _joined(text, edits, m.end(), close - 1))
+
+    return _joined(text, [made(n) for n in roots if n[1] > 0])
 
 
 def fit_marks(text, counter):
@@ -4200,43 +6036,38 @@ def fit_marks(text, counter):
     it, and a block of code between \\OERFitCode and \\OERFitCodeEnd; what
     each holds is left. Pandoc's reader would expand them as the preamble
     defines them, in expl3 around Lua, and stop reading the book
-    ("unexpected ()")."""
+    ("unexpected ()"). The groups written in one join, their braces
+    counted once (_fits_cut), where each had been read to its close in a
+    new copy of the text, the square of a stranger's thousands nested; one
+    whose brace is escaped isn't one."""
     spans = skip_spans(text)
-    found = [m for m in FIT_MARK.finditer(text) if not in_spans(m.start(), spans)]
-    for m in reversed(found):
-        close = matching_brace(text, m.start())
-        if close < 0:
-            continue
-        inner = text[m.end():close - 1]
-        if m.group(1) != "Formula":
-            inner = re.sub(r"\\OERFitTableEnd\{%s\}\s*$" % m.group(2), "", inner)
-        text = text[:m.start()] + inner + text[close:]
-        counter["fit_marks"] = counter.get("fit_marks", 0) + 1
+    found = [m for m in FIT_MARK.finditer(text)
+             if not in_spans(m.start(), spans) and not escaped(text, m.start())]
+    text = _fits_cut(text, found, counter) if found else text
     spans = skip_spans(text)
     found = [m for m in FIT_CODE_MARK.finditer(text) if not in_spans(m.start(), spans)]
-    for m in reversed(found):
-        text = text[:m.start()] + text[m.end():]
-        counter["fit_marks"] = counter.get("fit_marks", 0) + 1
-    return text
+    if found:
+        counter["fit_marks"] = counter.get("fit_marks", 0) + len(found)
+    return _joined(text, [(m.start(), m.end(), "") for m in found])
 
 
 def unwrap(text, command, counter, key):
     """\\command{X} as X, in code: for a wrapper the reader doesn't know
     and drops with what it holds, as Pandoc's LaTeX writer's
-    \\pandocbounded around an image is."""
+    \\pandocbounded around an image is. Each is found in the text as it
+    is, the last first, and none after one whose group doesn't close;
+    what each takes out is taken out at once (_deleted)."""
     spans = skip_spans(text)
     pattern = re.compile(r"\\%s\s*\{" % re.escape(command))
-    while True:
-        found = [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
-        if not found:
-            return text
-        m = found[-1]
-        close = matching_brace(text, m.end() - 1)
+    found = [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
+    braces, cuts = BraceIndex(text) if found else None, []
+    for m in reversed(found):
+        close = braces.matching_brace(m.end() - 1)
         if close < 0:
-            return text
-        text = text[:m.start()] + text[m.end():close - 1] + text[close:]
+            break
+        cuts += [(m.start(), m.end()), (close - 1, close)]
         counter[key] = counter.get(key, 0) + 1
-        spans = skip_spans(text)
+    return _deleted(text, cuts)
 
 
 def declare_headers(text, counter):
@@ -4286,7 +6117,8 @@ def declare_headers(text, counter):
     return "".join(out)
 
 
-RULE_ANY = re.compile(r"\\rule\s*(?:\[[^]]*\])?\s*\{([^}]*)\}\s*\{([^}]*)\}")
+RULE_ANY = re.compile(r"\\rule\s*(?:\[" + OPTION + r"\])?\s*\{(" + GROUP + r")\}\s*\{(" + GROUP
+                      + r")\}")
 
 
 def invisible_rule(m):
@@ -4315,14 +6147,19 @@ def invisible_rule(m):
 # with the language and the id the latex target writes beside it
 # (latex-target.lua, the label the writer puts before a block with an
 # id), which latex-source.lua makes the block's own; inline code \verb.
+# A block's options and body hold no \begin{Highlighting}, which Pandoc's
+# writer writes as \textbackslash{}: each of a stranger's thousands never
+# closed had been read to its line's end or the text's.
 CODE_MARK = "TextbookImproverCode"
 CODE_KEY = "textbookimprovercode"
 HIGHLIGHTED_BLOCK = re.compile(
     r"(?:^[ \t]*%[ \t]*" + CODE_MARK + r"[ \t]+(?P<language>[^\s%]+)[ \t]*\n\s*)?"
     r"(?:\\protect\\phantomsection\\label\{(?P<label>[^{}\n]*)\}%?[ \t]*\n\s*)?"
     r"(?P<shaded>\\begin\{Shaded\}\s*)?"
-    r"(?P<begin>\\begin\{Highlighting\})(?:\[(?P<options>[^\]\n]*)\])?[ \t]*\n?"
-    r"(?P<body>.*?)\n?[ \t]*\\end\{Highlighting\}(?(shaded)\s*\\end\{Shaded\})",
+    r"(?P<begin>\\begin\{Highlighting\})"
+    r"(?:\[(?P<options>(?:(?!\\begin\{Highlighting\})[^\]\n])*)\])?[ \t]*\n?"
+    r"(?P<body>(?:(?!\\begin\{Highlighting\}).)*?)\n?[ \t]*\\end\{Highlighting\}"
+    r"(?(shaded)\s*\\end\{Shaded\})",
     re.M | re.S)
 HIGHLIGHTED_INLINE = re.compile(r"\\VERB\|((?:[^|\n])*)\|")
 TOKEN = re.compile(r"\\[A-Z][A-Za-z]*Tok\{")
@@ -4432,10 +6269,9 @@ def address_forms(text, counter):
             continue
         edits.append((m.start(), end, "\\%s{%s}" % (name, address),
                       "path_addresses" if m.group(1) == "path" else "address_forms"))
-    for start, end, new, key in reversed(edits):
-        text = text[:start] + new + text[end:]
+    for _, _, _, key in edits:
         counter[key] = counter.get(key, 0) + 1
-    return text
+    return _in_turn(text, [(start, end, new) for start, end, new, _ in reversed(edits)])
 
 
 # A box's size, \hbox to 3cm{...} or spread 1em{...}, which the reader
@@ -4454,31 +6290,62 @@ def box_specs(text, counter):
 VBOX = re.compile(r"\\vbox(?![A-Za-z@])\s*\{")
 
 
+# How deep a \vbox inside others is read: each is read as those inside
+# it leave it, so each level reads all inside it again.
+VBOX_DEPTH = 16
+
+
 def vbox_paragraphs(text, counter, environments=(), macros=()):
     """A \\vbox holding a paragraph break or an environment the reader
     doesn't take in a paragraph, which LaTeX sets as a box of paragraphs
     the line's width, and the reader stopped on, reading \\vbox's words
     as inlines: a minipage of the line's width, which it reads as a
-    division of paragraphs (3.12.1, measured); the others as they are."""
+    division of paragraphs (3.12.1, measured); the others as they are.
+    Each \\vbox inside another written first, and the other read as it
+    leaves it; the text written in one join, its braces counted once,
+    where each had been read to its close in a new copy of the text, and
+    one nested more than VBOX_DEPTH deep left as it is. \\\\vbox, a line
+    break and a word, isn't one."""
     spans = skip_spans(text)
-    found = [m for m in VBOX.finditer(text) if not in_spans(m.start(), spans)]
-    for m in reversed(found):
-        close = code_brace(text, m.end() - 1)
-        if close < 0:
-            continue
-        words = text[m.end():close - 1]
+    found = [m for m in VBOX.finditer(text)
+             if not in_spans(m.start(), spans) and not escaped(text, m.start())]
+    if not found:
+        return text
+    braces = CodeBraces(text)
+    # Each \vbox as (its match, its close, those inside it), under the one
+    # it's inside; around, those open at the next.
+    roots, around = [], []
+    for m in found:
+        close = braces.code_brace(m.end() - 1)
+        while around and around[-1][1] <= m.start():
+            around.pop()
+        node = (m, close, [])
+        (around[-1][2] if around else roots).append(node)
+        if close > 0:
+            around.append(node)
+    names = [name for name, kind in dict(environments).items() if kind == "formula"]
+    asked = {}
+
+    def made(node, depth):
+        # The edit that writes node's \vbox, or its words as those inside
+        # it are written; None for none.
+        m, close, inside = node
+        if close < 0 or depth > VBOX_DEPTH:
+            return None
+        edits = [e for e in (made(n, depth + 1) for n in inside) if e is not None]
+        words = _joined(text, edits, m.end(), close - 1)
         skipped = skip_spans(words)
-        names = [name for name, kind in dict(environments).items() if kind == "formula"]
         blocks = inline_blocks(words, skipped, formula_spans(words, names), environments,
-                               macros)
+                               macros, asked)
         breaks = [b for b in top_level(PASSAGE_BREAK, words)
                   if passage_break(words, b, skipped)]
         if not (blocks or breaks):
-            continue
-        text = (text[:m.start()] + "\\begin{minipage}{\\linewidth}" + words
-                + "\\end{minipage}" + text[close:])
+            return (m.start(), close, text[m.start():m.end()] + words + "}") if edits else None
         counter["vbox_paragraphs"] = counter.get("vbox_paragraphs", 0) + 1
-    return text
+        return m.start(), close, "\\begin{minipage}{\\linewidth}" + words + "\\end{minipage}"
+
+    edits = [e for e in (made(n, 1) for n in roots) if e is not None]
+    return _joined(text, edits) if edits else text
 
 
 INLINE_CODE_NAMES = ("Verb", "lstinline", "mintinline")
@@ -4495,7 +6362,7 @@ INLINE_CODE_PACKAGES = {"Verb": ("fancyvrb", "fvextra", "minted"), "lstinline": 
 TCOLORBOX_LIBRARIES = {"listings": ("listings",), "listingsutf8": ("listings",),
                        "documentation": ("listings",), "most": ("listings",),
                        "minted": ("minted",), "all": ("listings", "minted")}
-TCOLORBOX_LIBRARY = re.compile(r"\\(?:usepackage|RequirePackage)\s*\[([^]]*)\]\s*"
+TCOLORBOX_LIBRARY = re.compile(r"\\(?:usepackage|RequirePackage)\s*\[(" + OPTION + r")\]\s*"
                                r"\{\s*tcolorbox\s*\}|\\tcbuselibrary\s*\{([^{}]*)\}")
 
 
@@ -4546,8 +6413,7 @@ def own_code_renamed(text, names, provided=(), counter=None):
     spans = skip_spans(text, False)
     if provided:
         cut = [d for d in definitions_in(text, spans) if d[2] in provided and d[6]]
-        for d in reversed(cut):
-            text = text[:d[0]] + text[d[1]:]
+        text = _in_turn(text, [(d[0], d[1], "") for d in reversed(cut)])
         if cut:
             counter["provided_inline_code"] = counter.get("provided_inline_code", 0) + len(cut)
             spans = skip_spans(text, False)
@@ -4562,8 +6428,7 @@ def substitute_in_code(pattern, text, spans, make, counter, key):
     """text with each of pattern's matches outside spans made make(m),
     counted under key."""
     found = [m for m in pattern.finditer(text) if not in_spans(m.start(), spans)]
-    for m in reversed(found):
-        text = text[:m.start()] + make(m) + text[m.end():]
+    text = _joined(text, [(m.start(), m.end(), make(m)) for m in found])
     if found:
         counter[key] = counter.get(key, 0) + len(found)
     return text
@@ -4571,7 +6436,8 @@ def substitute_in_code(pattern, text, spans, make, counter, key):
 
 def repair_text(text, counter, math_macros=(), counters=(), tags=None, environments=(),
                 places=None, tag_environments=None, block_macros=(), language_aliases=(),
-                quotes=None, quote_text=None):
+                quotes=None, quote_text=None, passage_work=None, macro_work=None,
+                float_work=None):
     """The rewrites every file of the copy gets: booleans as toggles,
     \\input braced, artifact images marked, and the rest. math_macros: the
     names of the macros formulas use (math_macros); counters, the book's
@@ -4582,7 +6448,11 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
     make a block (block_macros); language_aliases, its environments for
     otherlanguage* (language_aliases); quotes, how csquotes sets its
     quotations (quote_style), and quote_text, what a \\setquotestyle in the
-    text needs (quote_context)."""
+    text needs (quote_context); passage_work, what the book's files'
+    passages may still cost (inline_passages' work); macro_work, what
+    writing out the book's item macros may still add (macro_work);
+    float_work, what reading the book's floats may still cost
+    (split_floats' work)."""
     # First, so no rewrite after takes the code for LaTeX: an lstlisting
     # and \verb are verbatim to them all.
     text = inline_code_marks(text, counter)
@@ -4615,7 +6485,8 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
     text = language_marks(text, counter)
     text = vbox_paragraphs(text, counter, environments, block_macros)
     text = inline_passages(text, counter, tags, environments, places, tag_environments,
-                           macros=block_macros, aliases=language_aliases)
+                           macros=block_macros, aliases=language_aliases, work=passage_work,
+                           macro_work=macro_work)
     # After them, which write a passage's command with its name as written.
     text = babel_names(text, counter)
     text = quotation_marks(text, counter, quotes, quote_text)
@@ -4638,7 +6509,7 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
     # what numbers them.
     text = wrapped_floats(text, counter)
     text = captionof_floats(text, counter)
-    text = split_floats(text, counter)
+    text = split_floats(text, counter, float_work)
     text = table_floats(text, counter)
     text = reference_commands(text, counter)
     text = unwrap_boxes(text, counter, math_macros)
@@ -4681,14 +6552,14 @@ def repair_text(text, counter, math_macros=(), counters=(), tags=None, environme
 # roman, Alph) after the \p@ prefixes (1, 1b, 1(b)iii, 1(b)iiiA), or a
 # label enumitem sets (label=, ref=), which LaTeX's \ref gives without them.
 LIST_TOKEN = re.compile(
-    r"\\begin\s*\{(enumerate|itemize|description)\}(\s*\[(?:[^][]|\[[^]]*\])*\])?"
+    r"\\begin\s*\{(enumerate|itemize|description)\}(\s*\[(?:[^][]|\[" + OPTION + r"\])*\])?"
     r"|\\end\s*\{(enumerate|itemize|description)\}"
     r"|\\item(?![A-Za-z@])(\s*\[)?"
-    r"|\\label\s*\{([^}]*)\}"
+    r"|\\label\s*\{(" + GROUP + r")\}"
     r"|\\(?:part|chapter|section|subsection|subsubsection|paragraph|caption)\*?(?![A-Za-z@])"
     r"|\\begin\s*\{(?:equation|align|gather|multline|figure|table)\*?\}")
 COUNTER_MACRO = re.compile(r"\\(arabic|alph|Alph|roman|Roman)\*")
-ITEM_REF = re.compile(r"\\ref\*?\s*\{([^}]*)\}")
+ITEM_REF = re.compile(r"\\ref\*?\s*\{(" + GROUP + r")\}")
 
 
 def counter_text(style, n):
@@ -4839,7 +6710,8 @@ def write_out_item_refs(texts, counter, names=None):
 # and the table falls apart (FINC 308's R{2.3in}, a right-aligned p
 # column), and it stops on a \newcolumntype in the body ("unexpected #1").
 NEWCOLUMNTYPE = re.compile(r"\\newcolumntype\s*\{\s*(\S)\s*\}\s*(?:\[(\d)\])?\s*\{")
-SPEC_BEGIN = re.compile(r"\\begin\s*\{(tabular\*?|tabularx|longtable|array)\}\s*(?:\[[^]]*\]\s*)?")
+SPEC_BEGIN = re.compile(r"\\begin\s*\{(tabular\*?|tabularx|longtable|array)\}\s*(?:\[" + OPTION
+                        + r"\]\s*)?")
 
 
 def column_types(texts):
@@ -4878,7 +6750,7 @@ def expand_columns(spec, types):
                 i = close
             elif c == "*":
                 # *{3}{R{1in}}: the repeated columns written out too.
-                m = re.compile(r"\*\s*\{[^}]*\}\s*\{").match(spec, i)
+                m = re.compile(r"\*\s*\{" + GROUP + r"\}\s*\{").match(spec, i)
                 close = matching_brace(spec, m.end() - 1) if m else -1
                 if close < 0:
                     out.append(c)
@@ -4927,9 +6799,8 @@ def write_out_columns(texts, counter):
     if not types:
         return texts
     for index, name in enumerate(names):
-        text = texts[name]
-        for start, end in reversed(places.get(index, [])):
-            text = text[:start] + text[end:]
+        text = _in_turn(texts[name], [(start, end, "") for start, end
+                                      in reversed(places.get(index, []))])
         spans = skip_spans(text)
         edits = []
         for m in SPEC_BEGIN.finditer(text):
@@ -4951,8 +6822,7 @@ def write_out_columns(texts, counter):
             expanded = expand_columns(spec, types)
             if expanded != spec:
                 edits.append((pos + 1, close - 1, expanded))
-        for start, end, new in reversed(edits):
-            text = text[:start] + new + text[end:]
+        text = _in_turn(text, list(reversed(edits)))
         counter["column_types"] = counter.get("column_types", 0) + len(edits)
         texts[name] = text
     return texts
@@ -4962,14 +6832,28 @@ def write_out_columns(texts, counter):
 # drawings
 # --------------------------------------------------------------------------
 
-UNITLENGTH = re.compile(r"\\setlength\s*\{\\unitlength\}\s*\{[^}]*\}")
-GLUE = re.compile(r"(?:\s|%[^\n]*\n|\\setlength\s*\{\\unitlength\}\s*\{[^}]*\}"
+UNITLENGTH = re.compile(r"\\setlength\s*\{\\unitlength\}\s*\{" + GROUP + r"\}")
+GLUE = re.compile(r"(?:\s|%[^\n]*\n|\\setlength\s*\{\\unitlength\}\s*\{" + GROUP + r"\}"
                   r"|\\begingroup\\makeatletter.*?\\endgroup)*", re.S)
 
 
 def environment_end(text, name, start):
     """The index just past the \\end{name} that closes the environment
-    whose \\begin{name} is at start, counting nested ones."""
+    whose \\begin{name} is at start, counting nested ones. Where a
+    \\begin{name} is at start, it's environment_ends' answer, the text read
+    once for every one of them and kept for the next asked of it
+    (_ENVIRONMENT_ENDS): each had been read from its start to its end, so
+    environments of a name nested in thousands, figures in a float's
+    split (split_floats) and the rest of the twenty readers' each, cost
+    the square of their depth, 4,000 figures 4.3 seconds to copy."""
+    held = _ENVIRONMENT_ENDS.get((id(text), name))
+    if held is None or held[0] is not text:
+        if len(_ENVIRONMENT_ENDS) >= 64:
+            _ENVIRONMENT_ENDS.clear()
+        held = _ENVIRONMENT_ENDS[(id(text), name)] = (text, environment_ends(text, name))
+    end = held[1].get(start)
+    if end is not None:
+        return end
     pattern = re.compile(r"\\(begin|end)\s*\{" + re.escape(name) + r"\}")
     depth = 0
     for m in pattern.finditer(text, start):
@@ -4977,6 +6861,26 @@ def environment_end(text, name, start):
         if depth == 0:
             return m.end()
     return -1
+
+
+# environment_ends' answers, by the text's id and the name, the text kept
+# with each, the last 64.
+_ENVIRONMENT_ENDS = {}
+
+
+def environment_ends(text, name):
+    """environment_end(text, name, start) for each \\begin{name} in text,
+    {its start: that end}, the text read once: each \\end{name} closes the
+    latest \\begin{name} not yet closed, as counting from each finds, one
+    with none open closing none; -1 for one never closed."""
+    ends, opened = {}, []
+    for m in re.finditer(r"\\(begin|end)\s*\{" + re.escape(name) + r"\}", text):
+        if m.group(1) == "begin":
+            ends[m.start()] = -1
+            opened.append(m.start())
+        elif opened:
+            ends[opened.pop()] = m.end()
+    return ends
 
 
 def drawings(text):
@@ -5000,14 +6904,14 @@ def drawings(text):
         if end < 0:
             break
         alt = None
-        options = re.match(r"\s*\[([^]]*)\]", text[m.end():])
+        options = OPTIONS_AT.match(text, m.end())
         if options and re.search(r"\boverlay\b", options.group(1)):
             # Drawn on the page, not in the text: a rule down every page
             # from \AddToShipoutPictureBG, say.
             pos = end
             continue
         if options:
-            a = re.search(r"\balt\s*=\s*\{([^}]*)\}", options.group(1))
+            a = re.search(r"\balt\s*=\s*\{(" + GROUP + r")\}", options.group(1))
             alt = a.group(1) if a else None
         start = m.start()
         before = list(UNITLENGTH.finditer(text, max(0, start - 200), start))
@@ -5033,7 +6937,7 @@ def drawing_name(path, index, whole):
 
 def pick_engine(preamble):
     """pdflatex unless the preamble needs LuaLaTeX or XeTeX's fonts."""
-    if re.search(r"\\usepackage\s*(\[[^]]*\])?\s*\{[^}]*\b(fontspec|"
+    if re.search(r"\\usepackage\s*(\[" + OPTION + r"\])?\s*\{[^{}]*\b(fontspec|"
                  r"unicode-math|polyglossia|luacode|luatexbase)\b", preamble) \
             or "\\directlua" in preamble or "\\DocumentMetadata" in preamble:
         return "lualatex"
@@ -5129,14 +7033,39 @@ def render(base, work, preamble, items, say, counter=None):
         write_text(os.path.join(rdir, job + ".tex"),
                    head + "\\usepackage[active,tightpage]{preview}\n"
                    "\\begin{document}\n" + body + "\\end{document}\n")
+        # -recorder: LaTeX's list of the files it opened, checked after
+        # (texreads), the book's preamble being the book's.
         result = subprocess.run(
-            [engine, "-interaction=nonstopmode", "-halt-on-error",
+            [engine, texreads.RECORDER, "-interaction=nonstopmode", "-halt-on-error",
              "-output-directory", rdir, os.path.join(rdir, job + ".tex")],
-            cwd=P(base).run_dir(), capture_output=True, text=True, errors="replace",
-            stdin=subprocess.DEVNULL)
+            cwd=P(base).run_dir(), env=P(base).tex_env(), capture_output=True, text=True,
+            errors="replace", stdin=subprocess.DEVNULL)
         pdf = os.path.join(rdir, job + ".pdf")
         if result.returncode != 0 or not os.path.isfile(pdf):
             return None, result.stdout[-800:]
+        outside = texreads.recorded_outside(os.path.join(rdir, job + ".fls"),
+                                            texreads.rule(P(base), also=[rdir, work]))
+        if outside:
+            raise projectpaths.Refused(texreads.recorder_stop(
+                outside, lambda path: texreads.shown(P(base).top(), path),
+                "a drawing of the book's", "Nothing was converted.",
+                texreads.part_of(P(base))))
+        # What LaTeX made the drawings with, for the build record: the last
+        # run that made any, for the part (lib/texrecord.py).
+        if projectpaths.builds_beside():
+            import texrecord
+            key = f"{texrecord.DRAWINGS} ({texreads.part_of(P(base)) or 'book'})"
+            log_path = os.path.join(rdir, job + ".log")
+            try:
+                with open(log_path, encoding="utf-8", errors="replace") as fh:
+                    log = fh.read()
+            except OSError:
+                log = result.stdout
+            try:
+                texrecord.write(base, key, os.path.join(rdir, job + ".fls"), pdf, log, engine)
+            except OSError as exc:
+                say(f"NOTE: the build record won't say what LaTeX made the drawings with: "
+                    f"{exc}.")
         return pdf, ""
 
     # Each page the drawing's PDF by pdfseparate, poppler's, which copies
@@ -5231,8 +7160,8 @@ CONVERT = (".pdf", ".eps", ".ps")
 
 def graphics_paths(preamble):
     """The directories \\graphicspath names, as relative paths."""
-    m = re.search(r"\\graphicspath\s*\{((?:\s*\{[^}]*\})*)\s*\}", preamble)
-    return [d for d in re.findall(r"\{([^}]*)\}", m.group(1))] if m else []
+    m = re.search(r"\\graphicspath\s*\{((?:\s*\{" + GROUP + r"\})*)\s*\}", preamble)
+    return [d for d in re.findall(r"\{(" + GROUP + r")\}", m.group(1))] if m else []
 
 
 def resolve_graphic(base, name, dirs, counter=None):
@@ -5243,6 +7172,11 @@ def resolve_graphic(base, name, dirs, counter=None):
     gre_intro.pdf); LaTeX on Linux finds it only where kpathsea folds
     case (texmf_casefold_search, on in TeX Live 2026), so it's counted."""
     name = name.strip()
+    # A name longer than any path a system opens (PATH_MAX, 4,096 bytes on
+    # Linux) names no file LaTeX finds: a stranger's thousands nested in
+    # each other's names had each been tried, extension by extension.
+    if len(name) > 4096:
+        return None
     for exact in (True, False):
         for d in [""] + dirs:
             for ext in ("",) + GRAPHICS_EXTENSIONS:
@@ -5250,10 +7184,12 @@ def resolve_graphic(base, name, dirs, counter=None):
                 if not (ext or os.path.splitext(name)[1]):
                     continue
                 if exact and os.path.isfile(P(base).source(candidate)):
+                    readable(base, P(base).source(candidate), name, picture=True)
                     return candidate
                 if not exact:
-                    found = case_match(base, candidate)
+                    found = case_match(P(base).sources(), candidate)
                     if found:
+                        readable(base, P(base).source(found), name, picture=True)
                         if counter is not None:
                             counter["graphics_case"] = counter.get("graphics_case", 0) + 1
                         return found
@@ -5784,7 +7720,7 @@ DOCUMENT_COMMAND = re.compile(
     r"\\(New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand\s*"
     r"(?:\{\s*\\([A-Za-z@]+)\s*\}|\\([A-Za-z@]+))\s*\{")
 DOCUMENT_SPEC = re.compile(r"\s*(?:\+?\s*O\s*\{([^{}]*)\}\s*)?((?:\+?\s*m\s*)*)")
-BODY_GRAPHICS = re.compile(r"\\includegraphics\s*(\*)?\s*(\[[^]]*\])?\s*\{")
+BODY_GRAPHICS = re.compile(r"\\includegraphics\s*(\*)?\s*(\[" + OPTION + r"\])?\s*\{")
 ALT_ARGUMENT = re.compile(r"(?:^\[|,)\s*alt\s*=\s*(?:\{\s*#(\d)\s*\}|#(\d))\s*(?=[,\]])")
 OWN_KEY = re.compile(r"(?:^\[|,)\s*(?:alt\s*=|artifact\s*(?:=|(?=[,\]])))")
 TABLE_OR_DRAWING = re.compile(r"\\begin\s*\{(?:tabular\*?|tabularx|longtable|picture"
@@ -5792,7 +7728,21 @@ TABLE_OR_DRAWING = re.compile(r"\\begin\s*\{(?:tabular\*?|tabularx|longtable|pic
 
 
 def closing_bracket(text, start):
-    """The index of the ] closing the [ at text[start], braces kept whole."""
+    """The index of the ] closing the [ at text[start], braces kept whole;
+    looked up, as matching_brace's answer is, in a long text read again
+    and again."""
+    asked = _asked_braces(text)
+    if asked is not None and asked.index is not None and start >= 0 \
+            and text.startswith("[", start):
+        return asked.index.closing_bracket(start)
+    end = _scanned_bracket(text, start)
+    if asked is not None:
+        asked.read((end if end >= 0 else len(text)) - start)
+    return end
+
+
+def _scanned_bracket(text, start):
+    """closing_bracket's answer, read from start."""
     depth, i = 0, start + 1
     while i < len(text):
         c = text[i]
@@ -5866,56 +7816,73 @@ def definitions_in(text, skip):
     its kin, \\DeclareRobustCommand, xparse's with a spec \\newcommand's
     could be (DOCUMENT_SPEC), or \\def, in order: (start, end, name,
     arguments, default, body, provide, delimiters), end just past the
-    body's closing brace, default the first argument's when it's optional,
-    else None, provide whether it's \\providecommand or
-    \\ProvideDocumentCommand, and delimiters a \\def's parameter text's
-    (parameter_delimiters), or None."""
-    found = []
+    body's closing brace, default the place in text of the first
+    argument's when it's optional, (start, end), else None, body the
+    place of the body inside its braces, provide whether it's
+    \\providecommand or \\ProvideDocumentCommand, and delimiters a
+    \\def's parameter text's (parameter_delimiters), or None. Each group's
+    end is found by one BraceIndex, made when the first definition is.
+    The places, where each body had been copied: definitions each in the
+    one before held the square of their length, 370 MB for a file of
+    95 KB, in each of the fifteen calls a copy makes (read them with
+    definition_text)."""
+    found, index = [], []
+
+    def braces():
+        if not index:
+            index.append(BraceIndex(text))
+        return index[0]
     for m in DOCUMENT_COMMAND.finditer(text):
         if in_spans(m.start(), skip):
             continue
-        close = matching_brace(text, m.end() - 1)
+        close = braces().matching_brace(m.end() - 1)
         spec = DOCUMENT_SPEC.fullmatch(text, m.end(), close - 1) if close > 0 else None
         if not spec:
             continue
         at = argument_space(text, close)
-        body = matching_brace(text, at) if text.startswith("{", at) else -1
+        body = braces().matching_brace(at) if text.startswith("{", at) else -1
         if body < 0:
             continue
-        default = spec.group(1)
+        default = (spec.start(1), spec.end(1)) if spec.group(1) is not None else None
         arguments = spec.group(2).count("m") + (default is not None)
         found.append((m.start(), body, m.group(2) or m.group(3), arguments, default,
-                      text[at + 1:body - 1], m.group(1) == "Provide", None))
+                      (at + 1, body - 1), m.group(1) == "Provide", None))
     for m in MACRO_DEFINITION.finditer(text):
         if in_spans(m.start(), skip):
             continue
         pos, default = m.end(), None
         if text.startswith("[", pos):
-            close = closing_bracket(text, pos)
+            close = braces().closing_bracket(pos)
             if close < 0:
                 continue
-            default = text[pos + 1:close]
+            default = (pos + 1, close)
             pos = close + 1
             while pos < len(text) and text[pos].isspace():
                 pos += 1
         if not text.startswith("{", pos):
             continue
-        close = matching_brace(text, pos)
+        close = braces().matching_brace(pos)
         if close < 0:
             continue
         found.append((m.start(), close, m.group(1) or m.group(2), int(m.group(3) or 0),
-                      default, text[pos + 1:close - 1],
+                      default, (pos + 1, close - 1),
                       text.startswith("\\providecommand", m.start()), None))
     for m in PLAIN_DEFINITION.finditer(text):
         if in_spans(m.start(), skip):
             continue
         arguments, delimiters = parameter_delimiters(m.group(2))
-        close = matching_brace(text, m.end() - 1)
+        close = braces().matching_brace(m.end() - 1)
         if close < 0 or arguments is None:
             continue
-        found.append((m.start(), close, m.group(1), arguments, None, text[m.end():close - 1],
+        found.append((m.start(), close, m.group(1), arguments, None, (m.end(), close - 1),
                       False, delimiters))
     return sorted(found)
+
+
+def definition_text(text, place):
+    """The text at a place definitions_in gives, a body or a default, or
+    None for none."""
+    return None if place is None else text[place[0]:place[1]]
 
 
 def _input_target(by_name, name, target):
@@ -5951,7 +7918,7 @@ def reading_order(texts, includes=None, after_preamble=None, at=None, watch=None
         skip = skip_spans(text)
         found = definitions_in(text, skip)
         yield "spans", name, [(d[0], d[1]) for d in found]
-        inside = sorted(skip + [(d[0], d[1]) for d in found])
+        inside = Spans(sorted(skip + [(d[0], d[1]) for d in found]))
         events = [(d[0], 1, "define", d) for d in found]
         events += [(m.start(), 0, "input", m.group(2) or m.group(3) or "")
                    for m in INPUT.finditer(text) if not in_spans(m.start(), inside)]
@@ -5978,48 +7945,98 @@ def reading_order(texts, includes=None, after_preamble=None, at=None, watch=None
         yield from walk(name)
 
 
-def macro_walk(texts, describe, includes=None, after_preamble=None, at=None, macros=None):
+# What macro_walk may read of the bodies and defaults of the book's
+# definitions, for each walk: DEFINITION_WORK times the length of the
+# book's files and DEFINITION_WORK_MORE characters more. A definition in
+# another's body is read with it, so a stranger's definitions each in
+# the one before cost the square of their depth: 2,000 in a file of
+# 21 KB took 18 seconds to copy, each walk reading every body whole. A
+# book's bodies come to a fraction of its length.
+DEFINITION_WORK = 8
+DEFINITION_WORK_MORE = 1000000
+
+
+def macro_walk(texts, describe, includes=None, after_preamble=None, at=None, macros=None,
+               counter=None):
     """The book's definitions, read as LaTeX reads them (reading_order, which
     takes texts, includes, after_preamble, and at), so a later definition
     replaces an earlier one, and \\providecommand defines only a name
     nothing has defined yet. describe(body, arguments, default) is what a
-    definition makes of its macro, or None for one of no interest.
+    definition makes of its macro, or None for one of no interest; with
+    describe None, no body is read, for the values alone.
 
     Returns (macros, spans, values): {name: description}; {text's name:
     [(start, end)]}, the span of every definition in each text; and for
     each (text's name, position) in at, a list of positions by text, the
-    value there of each macro defined without arguments, {name: body}, as
-    \\chapterfolder is set at each chapter's start (OpenIntro Statistics).
-    macros: the dict the descriptions are kept in as they're read, where
-    describe reads the ones before (image_macros), a new one if None."""
+    value there of each macro defined without arguments, a mapping that
+    gives {name: body}'s get, as \\chapterfolder is set at each chapter's
+    start (OpenIntro Statistics), each body read when it's asked for, where
+    a dict of them all had been copied for each position. macros: the dict
+    the descriptions are kept in as they're read, where describe reads the
+    ones before (image_macros), a new one if None. What's read of the
+    bodies and defaults is held to DEFINITION_WORK: past it, a definition
+    is one of no interest, and counter, where given, counts them
+    (definitions_unread, the most any walk left)."""
     macros = {} if macros is None else macros
-    defined, values, spans_by_text, snapshots = set(), {}, {}, {}
+    by_name = dict(texts)
+    left = DEFINITION_WORK * sum(len(t) for _, t in texts) + DEFINITION_WORK_MORE
+    defined, spans_by_text, snapshots, history = set(), {}, {}, {}
+    clock = unread = 0
 
-    def define(found, arguments, default, body, provide, delimiters=None):
+    def define(text_name, found, arguments, default, body, provide, delimiters=None):
+        nonlocal left, clock, unread
         if provide and found in defined:
             return
         defined.add(found)
-        macro = describe(body, arguments, default)
+        text = by_name[text_name]
+        macro = None
+        if describe is not None:
+            size = body[1] - body[0] + (default[1] - default[0] if default else 0)
+            if size > left:
+                unread += 1
+            else:
+                left -= size
+                macro = describe(text[body[0]:body[1]], arguments, definition_text(text, default))
         if macro:
             # A \\def's delimiters, which its calls are read by.
             macros[found] = dict(macro, delimiters=delimiters) if delimiters else macro
         else:
             macros.pop(found, None)
-        if arguments == 0 and default is None and not delimiters:
-            values[found] = body
-        else:
-            values.pop(found, None)
+        clock += 1
+        times, kept = history.setdefault(found, ([], []))
+        times.append(clock)
+        kept.append((text, body[0], body[1])
+                    if arguments == 0 and default is None and not delimiters else None)
     for kind, name, value in reading_order(texts, includes, after_preamble, at):
         if kind == "spans":
             spans_by_text[name] = value
         elif kind == "define":
-            define(*value[2:])
+            define(name, *value[2:])
         elif kind == "at":
-            snapshots[(name, value)] = dict(values)
+            snapshots[(name, value)] = _ValuesAt(history, clock)
+    if counter is not None and unread:
+        counter["definitions_unread"] = max(counter.get("definitions_unread", 0), unread)
     return macros, spans_by_text, snapshots
 
 
-def image_macros(texts, includes=None, after_preamble=None):
+class _ValuesAt:
+    """macro_walk's values at a place: get(name), the body of the macro
+    without arguments defined last before it, read from its text."""
+    __slots__ = ("history", "clock")
+
+    def __init__(self, history, clock):
+        self.history, self.clock = history, clock
+
+    def get(self, name, default=None):
+        times, kept = self.history.get(name, ((), ()))
+        k = bisect.bisect_right(times, self.clock) - 1
+        if k < 0 or kept[k] is None:
+            return default
+        text, start, end = kept[k]
+        return text[start:end]
+
+
+def image_macros(texts, includes=None, after_preamble=None, counter=None):
     """({name: macro}, {text's name: [(start, end)]}): each macro the book
     defines, with \\newcommand and its kin or \\def with plain arguments,
     whose body holds one \\includegraphics with its file made from one of
@@ -6031,7 +8048,7 @@ def image_macros(texts, includes=None, after_preamble=None):
     of another's written out; alt, the argument the body's own alt key
     takes, or None; keyed, whether the body gives alt text or artifact of
     its own. texts, includes, and after_preamble are as macro_walk reads
-    them."""
+    them; counter, macro_walk's."""
     known = {}
 
     def describe(body, arguments, default):
@@ -6041,7 +8058,8 @@ def image_macros(texts, includes=None, after_preamble=None):
             if found is not None:
                 found["composed"] = True
         return found
-    return macro_walk(texts, describe, includes, after_preamble, macros=known)[:2]
+    return macro_walk(texts, describe, includes, after_preamble, macros=known,
+                      counter=counter)[:2]
 
 
 def composed(body, macros):
@@ -6059,6 +8077,8 @@ def composed(body, macros):
     if len(calls) != 1:
         return body
     start, end, name, args = calls[0]
+    if written_size(macros[name]["body"], args) > MACRO_WORK * len(body) + LONGEST_NAME:
+        return body
     return body[:start] + with_arguments(macros[name]["body"], args) + body[end:]
 
 
@@ -6079,24 +8099,106 @@ def include_macro(body, arguments, default):
     return {"arguments": arguments, "default": default, "body": body, "targets": targets}
 
 
-def include_macros(texts):
+def include_macros(texts, counter=None):
     """{name: macro}: each macro the book defines that \\include-s or
     \\input-s a file named by its arguments (include_macro). texts is as
     macro_walk reads it."""
-    return macro_walk(texts, include_macro)[0]
+    return macro_walk(texts, include_macro, counter=counter)[0]
 
 
 def with_arguments(body, args):
-    """body with each #n the call's nth argument, as TeX expands it."""
+    """body with each #n the call's nth argument, as TeX expands it; #0,
+    which TeX refuses, and one past the call's arguments as written. (#0
+    had been read as the last argument, and with none had ended the copy
+    in a traceback.)"""
     return re.sub(r"#(\d)", lambda m: args[int(m.group(1)) - 1][0]
-                  if int(m.group(1)) <= len(args) else m.group(0), body)
+                  if 1 <= int(m.group(1)) <= len(args) else m.group(0), body)
+
+
+def written_size(body, args):
+    """The length of with_arguments(body, args), worked out before it's
+    written: a body that names an argument thousands of times, given a
+    long one, would write their product."""
+    size = len(body)
+    for number, count in _parameter_counts(body):
+        if 1 <= number <= len(args):
+            size += count * (len(args[number - 1][0]) - 2)
+    return size
+
+
+@functools.lru_cache(maxsize=256)
+def _parameter_counts(body):
+    """((n, how many times body names #n), ...)."""
+    counts = {}
+    for m in re.finditer(r"#(\d)", body):
+        counts[int(m.group(1))] = counts.get(int(m.group(1)), 0) + 1
+    return tuple(sorted(counts.items()))
+
+
+# What writing out the calls of the book's own macros may add to the
+# copy, in all: MACRO_WORK times the book's length and MACRO_WORK_MORE
+# characters more, the include, citation, image, and item macros' calls
+# together (prepare). A call is written as its macro's body with its
+# arguments, so a body that names an argument thousands of times, given
+# a long one, writes their product, and a list's item macros, each
+# calling the one below many times, written out a few levels deep, the
+# product of the levels: a file of 478 bytes, four calls a level,
+# written out as 137 KB, and at ten calls a level, hundreds of MB. A
+# book's calls add a fraction of its length.
+MACRO_WORK = 8
+MACRO_WORK_MORE = 1000000
+# The longest file name a call's arguments may make, as Linux's PATH_MAX:
+# past it, no file.
+LONGEST_NAME = 4096
+
+
+def macro_work(texts):
+    """The allowance for writing out the calls of the book's own macros
+    (MACRO_WORK), a list of one number that each writing takes from, for
+    the book's texts."""
+    return [MACRO_WORK * sum(len(t) for t in texts) + MACRO_WORK_MORE]
+
+
+def written_calls(text, calls, write, work, counter):
+    """(text, written): text with each of calls, (start, end, name,
+    arguments) in order (macro_calls'), written as write(start, name,
+    arguments) gives it, (size, writer), the length it will be and what
+    writes it, or None for one left as it is; in one join, where each had
+    been written into a new copy of the whole text, from the last. A call
+    holding another in its arguments is left as the book wrote it, the
+    one inside it written, as written from the last its end had been read
+    after what it holds had changed, the text after it written twice.
+    work, macro_work's list, what writing may still add: past it, the
+    calls not yet written are left as they are, and counted
+    (macro_calls_left)."""
+    keep, last = [], len(text) + 1
+    for k in range(len(calls) - 1, -1, -1):
+        if calls[k][1] <= last:
+            keep.append(k)
+            last = calls[k][0]
+    pieces, pos, written = [], 0, 0
+    for n, k in enumerate(reversed(keep)):
+        start, end, name, args = calls[k]
+        planned = write(start, name, args)
+        if planned is None:
+            continue
+        size, writer = planned
+        grows = size - (end - start)
+        if grows > work[0]:
+            counter["macro_calls_left"] = counter.get("macro_calls_left", 0) + len(keep) - n
+            break
+        work[0] -= max(grows, 0)
+        pieces += [text[pos:start], writer()]
+        pos, written = end, written + 1
+    return "".join(pieces + [text[pos:]]), written
 
 
 def include_calls(text, macros, skip):
     """(start, end, targets) for each call in text, outside skip, of one
     of macros (include_macros): the names the call \\include-s or
     \\input-s, as it makes them."""
-    return [(start, end, [with_arguments(t, args).strip() for t in macros[name]["targets"]])
+    return [(start, end, [with_arguments(t, args).strip() for t in macros[name]["targets"]
+                          if written_size(t, args) <= LONGEST_NAME])
             for start, end, name, args in macro_calls(text, macros, skip)]
 
 
@@ -6187,46 +8289,81 @@ def delimited_arguments(text, pos, delimiters):
     return args, pos
 
 
-def macro_calls(text, macros, skip):
+def macro_calls(text, macros, skip, counter=None):
     """(start, end, name, arguments) for each call in text of one of
     macros, outside the spans in skip; each argument (text, start, end)
     as written, an optional one not given its default with no place. A
     call whose arguments aren't each braced is left out, but a \\def's
-    delimited ones (delimited_arguments)."""
+    delimited ones (delimited_arguments). The text's braces are counted
+    once for the arguments (BraceIndex), where each had been read from
+    its brace to its close; and what the arguments copied come to is held
+    to MACRO_WORK times the text's length and MACRO_WORK_MORE characters,
+    past which the calls not yet read are left out, counted
+    (macro_calls_left, in counter if given): calls nested in each other's
+    arguments had cost the square of their depth to read, image macros
+    4,000 deep 20 seconds in each of the readers that find them, and held
+    it, 16,000 deep, a file of 432 KB, 3.4 GB."""
     if not macros:
         return []
-    calls = []
-    for m in macro_pattern(macros).finditer(text):
+    calls, braces = [], None
+    left = MACRO_WORK * len(text) + MACRO_WORK_MORE
+    found = macro_pattern(macros).finditer(text)
+    for m in found:
         if in_spans(m.start(), skip):
             continue
-        macro, pos, args = macros[m.group(1)], m.end(), []
+        macro = macros[m.group(1)]
         if macro.get("delimiters"):
-            read = delimited_arguments(text, pos, macro["delimiters"])
-            if read:
-                calls.append((m.start(), read[1], m.group(1), read[0]))
-            continue
-        if macro["default"] is not None:
-            p = argument_space(text, pos)
-            if text.startswith("[", p):
-                close = closing_bracket(text, p)
-                if close < 0:
-                    continue
-                args.append((text[p + 1:close], p + 1, close))
-                pos = close + 1
-            else:
-                args.append((macro["default"], None, None))
-        while len(args) < macro["arguments"]:
-            p = argument_space(text, pos)
-            if not text.startswith("{", p):
-                break
-            close = matching_brace(text, p)
-            if close < 0:
-                break
-            args.append((text[p + 1:close - 1], p + 1, close - 1))
-            pos = close
-        if len(args) == macro["arguments"]:
-            calls.append((m.start(), pos, m.group(1), args))
+            # Read and copied as TeX reads them, and counted after.
+            read = delimited_arguments(text, m.end(), macro["delimiters"])
+            copied = sum(stop - start for _, start, stop in read[0]) if read else 0
+        else:
+            braces = braces or BraceIndex(text)
+            places = _argument_places(text, m.end(), macro, braces)
+            copied = sum(stop - start for start, stop in places[0] if start is not None) \
+                if places else 0
+        if copied > left:
+            if counter is not None:
+                counter["macro_calls_left"] = counter.get("macro_calls_left", 0) + 1 + sum(
+                    1 for r in found if not in_spans(r.start(), skip))
+            break
+        left -= copied
+        if not macro.get("delimiters"):
+            read = ([(text[start:stop], start, stop) if start is not None
+                     else (macro["default"], None, None) for start, stop in places[0]],
+                    places[1]) if places else None
+        if read:
+            calls.append((m.start(), read[1], m.group(1), read[0]))
     return calls
+
+
+def _argument_places(text, pos, macro, braces):
+    """([(start, end)], end): where each of a call's arguments is, as
+    macro_calls copies them, read from pos, just past its name, an
+    optional one first where macro has a default ((None, None) where it
+    isn't given); or None where one isn't braced. braces, text's
+    BraceIndex."""
+    places = []
+    if macro["default"] is not None:
+        p = argument_space(text, pos)
+        if text.startswith("[", p):
+            close = braces.closing_bracket(p)
+            if close < 0:
+                return None
+            places.append((p + 1, close))
+            pos = close + 1
+        else:
+            places.append((None, None))
+    while len(places) < macro["arguments"]:
+        p = argument_space(text, pos)
+        if not text.startswith("{", p):
+            return None
+        close = braces.matching_brace(p)
+        if close < 0:
+            return None
+        places.append((p + 1, close - 1))
+        pos = close
+    return places, pos
+
 
 
 NEWENVIRONMENT = re.compile(r"\\(re)?newenvironment\s*\{\s*([A-Za-z@]+)\s*\}")
@@ -6242,35 +8379,49 @@ def environment_definitions_in(text, spans=None):
     """(start, stop, renew, name, spec, bodies) for each \\newenvironment and
     \\renewenvironment in text's code whose codes are both braced, spec its
     [n][default] as written and bodies its two codes, braces and all, and
-    none made inside another's codes."""
+    none made inside another's codes. Each group's end is found by one
+    BraceIndex, and only the outermost's spec and codes are copied, where
+    each had been read from its brace and copied, definitions each in the
+    one before the square of their depth."""
     spans = skip_spans(text) if spans is None else spans
-    found = []
+    found, index = [], []
     for m in NEWENVIRONMENT.finditer(text):
         if in_spans(m.start(), spans):
             continue
-        pos, spec = m.end(), ""
+        if not index:
+            index.append(BraceIndex(text))
+        braces = index[0]
+        pos, spec = m.end(), []
         for _ in range(2):          # [n] and [default]
             at = argument_space(text, pos)
             if not text.startswith("[", at):
                 break
-            close = closing_bracket(text, at)
+            close = braces.closing_bracket(at)
             if close < 0:
                 break
-            spec += text[at:close + 1]
+            spec.append((at, close + 1))
             pos = close + 1
         bodies = []
         for _ in range(2):          # {opening} and {closing}
             at = argument_space(text, pos)
             if not text.startswith("{", at):
                 break
-            close = matching_brace(text, at)
+            close = braces.matching_brace(at)
             if close < 0:
                 break
-            bodies.append(text[at:close])
+            bodies.append((at, close))
             pos = close
         if len(bodies) == 2:
             found.append((m.start(), pos, bool(m.group(1)), m.group(2), spec, bodies))
-    return [d for d in found if not any(o[0] < d[0] < o[1] for o in found)]
+    # One made inside another's codes: one before it ends past its start,
+    # the furthest end so far kept, where each had asked every other.
+    outermost, furthest = [], -1
+    for d in found:
+        if furthest <= d[0]:
+            outermost.append(d[:4] + ("".join(text[a:b] for a, b in d[4]),
+                                      [text[a:b] for a, b in d[5]]))
+        furthest = max(furthest, d[1])
+    return outermost
 
 
 def environment_definitions(texts, files, counter, environments=(), math_macros=()):
@@ -6327,8 +8478,9 @@ def environment_definitions(texts, files, counter, environments=(), math_macros=
         spans = skip_spans(text)
         math = formula_spans(text, formula_names)
         if math_macros:
-            math = sorted(math + [(d[1] - 1 - len(d[5]), d[1] - 1)
-                                  for d in definitions_in(text, spans) if d[2] in math_macros])
+            math = Spans(sorted(math + [d[5]
+                                        for d in definitions_in(text, spans)
+                                        if d[2] in math_macros]))
         edges = []
         for m in ENVIRONMENT_EDGE.finditer(text):
             if m.group(2) in defined and not in_spans(m.start(), spans):
@@ -6340,8 +8492,7 @@ def environment_definitions(texts, files, counter, environments=(), math_macros=
                 edges.append((m.start(), m.end(), "\\%s%s%s" % (
                     "" if begin else "end", env,
                     "{}" if spaced and not taken and not in_spans(m.start(), math) else " ")))
-        for start, stop, replacement in reversed(edges):
-            text = text[:start] + replacement + text[stop:]
+        text = _joined(text, edges)
         edits = []                      # (start, stop, replacement)
         for start, stop, renew, env, spec, bodies in environment_definitions_in(text):
             if env not in defined:
@@ -6350,15 +8501,27 @@ def environment_definitions(texts, files, counter, environments=(), math_macros=
             edits.append((start, stop, "%s{\\%s}%s%s%s{\\end%s}%s" % (
                 command, env, spec, bodies[0], command, env, bodies[1])))
             counter["environment_definitions"] = counter.get("environment_definitions", 0) + 1
-        for start, stop, replacement in reversed(edits):
-            text = text[:start] + replacement + text[stop:]
+        text = _joined(text, edits)
         counter["environment_edges"] = counter.get("environment_edges", 0) + len(edges)
         texts[name] = text
 
 
-DEFINECOLOR = re.compile(r"\\(definecolor|providecolor)\s*(?:\[[^]]*\])?\s*\{\s*([^{}]+?)\s*\}"
+def _joined(text, edits, begin=0, end=None):
+    """text, or text[begin:end], with each of edits, (start, stop,
+    replacement) in order, apart, and inside it, made in one join, where
+    each had made a new copy of the whole text."""
+    pieces, pos = [], begin
+    for start, stop, replacement in edits:
+        pieces += [text[pos:start], replacement]
+        pos = stop
+    return "".join(pieces + [text[pos:end]])
+
+
+DEFINECOLOR = re.compile(r"\\(definecolor|providecolor)\s*(?:\[" + OPTION
+                         + r"\])?\s*\{\s*([^{}]+?)\s*\}"
                          r"\s*\{\s*([A-Za-z]+)\s*\}\s*\{\s*([^{}]*?)\s*\}")
-COLORLET = re.compile(r"\\colorlet\s*(?:\[[^]]*\])?\s*\{\s*([^{}]+?)\s*\}\s*(?:\[[^]]*\])?"
+COLORLET = re.compile(r"\\colorlet\s*(?:\[" + OPTION + r"\])?\s*\{\s*([^{}]+?)\s*\}\s*(?:\["
+                      + OPTION + r"\])?"
                       r"\s*\{\s*([^{}]*?)\s*\}")
 COLOR_STATEMENT = re.compile("(?:%s)|(?:%s)" % (DEFINECOLOR.pattern, COLORLET.pattern))
 COLOR_USE = re.compile(r"\\(textcolor|colorbox)\s*(?:\[\s*([A-Za-z]+)\s*\])?\s*\{\s*([^{}]*?)\s*\}")
@@ -6487,8 +8650,9 @@ def xcolor_sets(options):
                 text = read_text(path) if path else ""
             except OSError:
                 text = ""
-            body = re.search(r"\\preparecolorset\s*\{(\w+)\}\s*\{[^}]*\}\s*\{[^}]*\}\s*\{"
-                             r"([^}]*)\}", text)
+            body = re.search(r"\\preparecolorset\s*\{(\w+)\}\s*\{" + GROUP + r"\}\s*\{" + GROUP
+                             + r"\}\s*\{"
+                             r"(" + GROUP + r")\}", text)
             if body:
                 for entry in re.sub(r"%[^\n]*", "", body.group(2)).split(";"):
                     name, _, spec = entry.strip().partition(",")
@@ -6582,8 +8746,8 @@ def resolve_colors(texts, files, counter):
     for name in files:
         text = texts[name]
         spans = skip_spans(text)
-        latex = sorted(math_spans(text, spans) + environment_spans(text, DRAWINGS, spans)
-                       + [(d[0], d[1]) for d in definitions_in(text, spans)])
+        latex = Spans(sorted(math_spans(text, spans) + environment_spans(text, DRAWINGS, spans)
+                             + [(d[0], d[1]) for d in definitions_in(text, spans)]))
 
         def write(m):
             if not m.group(2) or in_spans(m.start(), latex):
@@ -6659,22 +8823,34 @@ def color_spans(node, values, sets=None):
     return changed
 
 
-def expand_include_macros(texts, files, counter):
+def expand_include_macros(texts, files, counter, work=None):
     """Each call of one of the book's macros that \\include-s a file
     (include_macros), outside any definition, replaced in the reading copy
     by the macro's body with its arguments, as Pandoc expands it, so the
     \\include in it is where the pages are cut and the book's order read.
-    texts: {name: text}, changed in place."""
-    macros = include_macros([(name, texts[name]) for name in files])
+    texts: {name: text}, changed in place; work, macro_work's (written_calls),
+    the texts' own if None."""
+    macros = include_macros([(name, texts[name]) for name in files], counter)
     if not macros:
         return
+    _expand_calls(texts, files, counter, work, macros, "include_macro_calls")
+
+
+def _expand_calls(texts, files, counter, work, macros, key):
+    """Each call of one of macros, outside any definition, in each file of
+    texts written out (written_calls), counted under key."""
+    work = macro_work([texts[name] for name in files]) if work is None else work
+
+    def write(start, name, args):
+        body = macros[name]["body"]
+        return written_size(body, args), lambda: with_arguments(body, args)
     for name in files:
         text = texts[name]
-        skip = sorted(skip_spans(text) + [(d[0], d[1]) for d in definitions_in(text, ())])
-        for start, end, macro_name, args in reversed(macro_calls(text, macros, skip)):
-            text = text[:start] + with_arguments(macros[macro_name]["body"], args) + text[end:]
-            counter["include_macro_calls"] = counter.get("include_macro_calls", 0) + 1
-        texts[name] = text
+        skip = Spans(sorted(skip_spans(text) + [(d[0], d[1]) for d in definitions_in(text, ())]))
+        texts[name], written = written_calls(text, macro_calls(text, macros, skip, counter),
+                                             write, work, counter)
+        if written:
+            counter[key] = counter.get(key, 0) + written
 
 
 def cite_macro(body, arguments, default):
@@ -6689,47 +8865,49 @@ def cite_macro(body, arguments, default):
     return None
 
 
-def expand_cite_macros(texts, files, counter):
+def expand_cite_macros(texts, files, counter, work=None):
     """Each call of one of the book's macros that cites
     (\\newcommand{\\see}[1]{see \\cite{#1}}), outside any definition,
     replaced in the reading copy by the macro's body with its arguments, as
     Pandoc expands it, so its citation is among the book's for BibTeX, in
     LaTeX's order, and written out as the others are. texts: {name: text},
-    changed in place."""
-    macros = macro_walk([(name, texts[name]) for name in files], cite_macro)[0]
+    changed in place; work, as expand_include_macros takes it."""
+    macros = macro_walk([(name, texts[name]) for name in files], cite_macro, counter=counter)[0]
     if not macros:
         return
-    for name in files:
-        text = texts[name]
-        skip = sorted(skip_spans(text) + [(d[0], d[1]) for d in definitions_in(text, ())])
-        for start, end, macro_name, args in reversed(macro_calls(text, macros, skip)):
-            text = text[:start] + with_arguments(macros[macro_name]["body"], args) + text[end:]
-            counter["cite_macro_calls"] = counter.get("cite_macro_calls", 0) + 1
-        texts[name] = text
+    _expand_calls(texts, files, counter, work, macros, "cite_macro_calls")
 
 
 SIMPLE_VALUE = re.compile(r"[^\\#{}%]*")
 
 
-def with_values(text, values):
+def with_values(text, values, most=None):
     """text with each macro of values, the book's macros without arguments
     as they're defined there (macro_walk), written as its value, when that
     is plain text: \\chapterfolder/figures/#3/#3 as
-    ch_intro_to_data/figures/#3/#3."""
+    ch_intro_to_data/figures/#3/#3. None where it would come to more than
+    most characters, as a file's name naming a long value thousands of
+    times would, worked out before it's written."""
     def value(m):
         found = values.get(m.group(1))
         if found is not None and SIMPLE_VALUE.fullmatch(found):
             return found.strip()
         return m.group(0)
     for _ in range(3):
-        changed = re.sub(r"\\([A-Za-z@]+)(?![A-Za-z@])(?:\{\})?", value, text)
+        if most is not None and len(text) + sum(
+                len(value(m)) - len(m.group(0)) for m in VALUE_NAME.finditer(text)) > most:
+            return None
+        changed = VALUE_NAME.sub(value, text)
         if changed == text:
             break
         text = changed
     return text
 
 
-def expand_image_macros(texts, files, counter, definitions_file=None):
+VALUE_NAME = re.compile(r"\\([A-Za-z@]+)(?![A-Za-z@])(?:\{\})?")
+
+
+def expand_image_macros(texts, files, counter, definitions_file=None, work=None):
     """Each call of one of the book's macros for an image, outside any
     definition, replaced in the reading copy by the macro's body with its
     arguments, as Pandoc expands it, so the \\includegraphics in it is
@@ -6739,39 +8917,44 @@ def expand_image_macros(texts, files, counter, definitions_file=None):
     is, since its file's tables and drawings are counted in the author's
     text. texts: {name: text}, changed in place; definitions_file, (name,
     text) of a person's definitions, read after the preamble, so they win
-    over the book's (macro_walk's after_preamble)."""
+    over the book's (macro_walk's after_preamble); work, as
+    expand_include_macros takes it. A file's name its macros' values make
+    past LONGEST_NAME leaves the call as it is."""
+    work = macro_work([texts[name] for name in files]) if work is None else work
     order = [(name, texts[name]) for name in files]
     after = None
     if definitions_file:
         order.append(definitions_file)
         after = definitions_file[0]
-    macros, spans = image_macros(order, after_preamble=after)
+    macros, spans = image_macros(order, after_preamble=after, counter=counter)
     macros = {n: m for n, m in macros.items() if not TABLE_OR_DRAWING.search(m["body"])}
     if not macros:
         return
+    # The comments, verbatim text, and definitions a call isn't read in,
+    # asked of by bisection, where each call had read the list from its
+    # start: a book of 16,000 such macros, each called once, took 38
+    # seconds to copy, 17 now.
     calls = {name: macro_calls(texts[name], macros,
-                               sorted(skip_spans(texts[name]) + spans.get(name, [])))
+                               Spans(sorted(skip_spans(texts[name]) + spans.get(name, []))),
+                               counter)
              for name in files}
-    values = macro_walk(order, lambda *_: None, after_preamble=after,
+    values = macro_walk(order, None, after_preamble=after,
                         at={name: [c[0] for c in found] for name, found in calls.items()})[2]
     for name in files:
-        text = texts[name]
-        last = len(text) + 1
-        for start, end, macro_name, args in reversed(calls[name]):
-            if end > last:              # one call inside another's arguments
-                continue
-            macro = macros[macro_name]
-            body = macro["body"]
+        def write(start, macro_name, args, name=name):
+            body = macros[macro_name]["body"]
             # The file's name with the values its macros have at the call.
             m = BODY_GRAPHICS.search(body)
             close = matching_brace(body, m.end() - 1)
-            body = (body[:m.end()] + with_values(body[m.end():close - 1],
-                                                 values.get((name, start), {}))
-                    + body[close - 1:])
-            text = text[:start] + with_arguments(body, args) + text[end:]
-            last = start
-            counter["image_macro_calls"] = counter.get("image_macro_calls", 0) + 1
-        texts[name] = text
+            valued = with_values(body[m.end():close - 1], values.get((name, start), {}),
+                                 LONGEST_NAME)
+            if valued is None:
+                return None
+            body = body[:m.end()] + valued + body[close - 1:]
+            return written_size(body, args), lambda: with_arguments(body, args)
+        texts[name], written = written_calls(texts[name], calls[name], write, work, counter)
+        if written:
+            counter["image_macro_calls"] = counter.get("image_macro_calls", 0) + written
 
 
 # --------------------------------------------------------------------------
@@ -6785,8 +8968,8 @@ TITLE_COMMAND = re.compile(r"\\title\s*[\[{]")
 DIVISION_COMMAND = re.compile(r"\\(?:part|chapter)\*?(?![A-Za-z@])")
 TITLE_BLOCK = re.compile(r"\\begin\s*\{(center|titlepage)\}")
 BEFORE_TITLE = re.compile(
-    r"(?:\s+|%[^\n]*|\\(?:vspace|hspace)\*?\s*\{[^}]*\}"
-    r"|\\(?:thispagestyle|pagestyle)\s*\{[^}]*\}"
+    r"(?:\s|" + COMMENT_TO_END + r"|\\(?:vspace|hspace)\*?\s*\{" + GROUP + r"\}"
+    r"|\\(?:thispagestyle|pagestyle)\s*\{" + GROUP + r"\}"
     r"|\\(?:noindent|bigskip|medskip|smallskip|par|null|centering)(?![A-Za-z@]))*")
 FONT_SWITCH = re.compile(r"\\(" + "|".join(SIZES) + r"|bfseries|mdseries|itshape|scshape"
                          r"|upshape|slshape|sffamily|rmfamily|ttfamily|normalfont|centering)"
@@ -6918,8 +9101,8 @@ def numbered_title(blocks):
 
 PDF_TITLE_VALUE = r"(\{(?:[^{}]|\{[^{}]*\})*\}|[^,{}\]]*)"
 PDF_TITLE = re.compile(r"\\hypersetup\s*\{(?:[^{}]|\{[^{}]*\})*?\bpdftitle\s*=\s*"
-                       + PDF_TITLE_VALUE + r"|\\usepackage\s*\[[^]]*?\bpdftitle\s*=\s*"
-                       + PDF_TITLE_VALUE, re.S)
+                       + PDF_TITLE_VALUE + r"|\\usepackage\s*\[" + OPTION_PIECE
+                       + r"*?\bpdftitle\s*=\s*" + PDF_TITLE_VALUE, re.S)
 
 
 def pdf_title(preamble):
@@ -7042,8 +9225,9 @@ CAPTION_STAR = re.compile(r"\\caption\s*\*")
 SECTION_LEVELS = (("part", -1), ("chapter", 0), ("section", 1), ("subsection", 2),
                   ("subsubsection", 3), ("paragraph", 4), ("subparagraph", 5))
 DEPTHS = dict(SECTION_LEVELS)
-DOCUMENT_CLASS = re.compile(r"\\documentclass(?:\s|%[^\n]*)*(?:\[[^]]*\])?(?:\s|%[^\n]*)*"
-                            r"\{\s*([^}\s]+)\s*\}")
+DOCUMENT_CLASS = re.compile(r"\\documentclass(?:\s|" + COMMENT_TO_END + r")*(?:\[" + OPTION
+                            + r"\])?"
+                            r"(?:\s|" + COMMENT_TO_END + r")*\{\s*([^{}\s]+)\s*\}")
 # memoir's depth, by a division's name.
 SETSECNUMDEPTH = re.compile(r"\\(?:setsecnumdepth|maxsecnumdepth)\s*\{\s*([A-Za-z]+)\s*\}")
 # LaTeX's own counters a book may show, and what the standard classes make
@@ -7054,19 +9238,19 @@ STANDARD_COUNTERS = ("part", "chapter", "section", "subsection", "subsubsection"
                      "footnote", "enumi", "enumii", "enumiii", "enumiv")
 
 
-def _arguments_span(text, start):
+def _arguments_span(text, start, braces=None):
     """The end of the [optional] and {mandatory} arguments that begin at
-    start, as far as they go."""
+    start, as far as they go; braces, text's BraceIndex, if there is one."""
     pos = start
     while True:
         at = argument_space(text, pos)
         if text.startswith("[", at):
-            close = closing_bracket(text, at)
+            close = braces.closing_bracket(at) if braces else closing_bracket(text, at)
             if close < 0:
                 return pos
             pos = close + 1
         elif text.startswith("{", at):
-            close = matching_brace(text, at)
+            close = braces.matching_brace(at) if braces else matching_brace(text, at)
             if close < 0:
                 return pos
             pos = close
@@ -7090,13 +9274,14 @@ def counter_marks(text, counter, math_macros=(), counters=()):
     label's or a reference's key, which is counted as written, after the
     reading."""
     spans = skip_spans(text)
-    keep = sorted(spans + math_spans(text, spans) + math_definitions(text, spans, math_macros)
-                  + environment_spans(text, DRAWINGS, spans)
-                  + [(m.start(), _arguments_span(text, m.end() - 1))
-                     for m in KEY_COMMAND.finditer(text)]
-                  + [(m.start(), _arguments_span(text, m.end())) for m in
-                     re.finditer(r"\\(?:(?:re)?newcommand\*?\s*\{?\s*|def\s*)\\the[A-Za-z@]+"
-                                 r"\s*\}?", text)])
+    keep = Spans(sorted(
+        spans + math_spans(text, spans) + math_definitions(text, spans, math_macros)
+        + environment_spans(text, DRAWINGS, spans)
+        + [(m.start(), _arguments_span(text, m.end() - 1))
+           for m in KEY_COMMAND.finditer(text)]
+        + [(m.start(), _arguments_span(text, m.end())) for m in
+           re.finditer(r"\\(?:(?:re)?newcommand\*?\s*\{?\s*|def\s*)\\the[A-Za-z@]+"
+                       r"\s*\}?", text)]))
     edits = []                          # (start, end, replacement)
     for m in COUNTER_COMMAND.finditer(text):
         if in_spans(m.start(), keep) or escaped(text, m.start()):
@@ -7168,8 +9353,7 @@ def counter_marks(text, counter, math_macros=(), counters=()):
             edits.append((m.start(), m.end(), counter_mark("the", m.group(3))))
         else:
             edits.append((m.start(), m.end(), counter_mark("show", m.group(1), m.group(2))))
-    for start, end, replacement in sorted(edits, reverse=True):
-        text = text[:start] + replacement + text[end:]
+    text = _in_turn(text, sorted(edits, reverse=True))
     if edits:
         counter["counter_marks"] = counter.get("counter_marks", 0) + len(edits)
     return text
@@ -7248,7 +9432,8 @@ def book_counters(texts, master_text):
                     resets[name] = within
                     formats[name] = r"\the%s.\arabic{%s}" % (within, name)
     subfigure_package = any(code_matches(re.compile(
-        r"\\usepackage\s*(?:\[[^]]*\])?\s*\{[^}]*\bsubfigure\b[^}]*\}"), t) for t in code)
+        r"\\usepackage\s*(?:\[" + OPTION + r"\])?\s*\{[^{}]*\bsubfigure\b[^{}]*\}"), t)
+        for t in code)
     # Within, without, and \the definitions in LaTeX's order, the last
     # winning; and the values the preamble sets.
     begin = code_matches(BEGIN_DOCUMENT, master_text)
@@ -7261,20 +9446,32 @@ def book_counters(texts, master_text):
         for m in code_matches(CREFNAME, t):
             ref_names["cref" if m.group(1) == "c" else "Cref"][m.group(2)] = (
                 m.group(3).strip(), m.group(4).strip())
-        for m in code_matches(re.compile(r"\\usepackage\s*\[([^]]*)\]\s*\{[^}]*\bcleveref\b"), t):
+        for m in code_matches(re.compile(r"\\usepackage\s*\[(" + OPTION
+                                         + r")\]\s*\{[^{}]*\bcleveref\b"), t):
             options = option_list(m.group(1))
             ref_names["capitalise"] = ref_names.get("capitalise") or bool(
                 {"capitalise", "capitalize"} & set(options))
             ref_names["noabbrev"] = ref_names.get("noabbrev") or "noabbrev" in options
-    for kind, _, item in reading_order(texts, at=at, watch=pattern):
+    by_name = dict(texts)
+    # The bodies read, as macro_walk's, no more than DEFINITION_WORK: only
+    # those of a \\the or a name without arguments.
+    left = DEFINITION_WORK * sum(len(t) for _, t in texts) + DEFINITION_WORK_MORE
+    for kind, where, item in reading_order(texts, at=at, watch=pattern):
         if kind == "at":
             in_body = True
         elif kind == "define":
-            if item[2].startswith("the") and len(item[2]) > 3 and item[3] == 0:
-                formats[item[2][3:]] = item[5].strip()
-            words = re.sub(r"\\S(?![A-Za-z@])\s*", "\u00a7", item[5]).replace("~", "\u00a0")
+            if item[3] != 0 or not ((item[2].startswith("the") and len(item[2]) > 3)
+                                    or item[2].endswith("name")):
+                continue
+            left -= item[5][1] - item[5][0]
+            if left < 0:
+                continue
+            body = definition_text(by_name[where], item[5])
+            if item[2].startswith("the") and len(item[2]) > 3:
+                formats[item[2][3:]] = body.strip()
+            words = re.sub(r"\\S(?![A-Za-z@])\s*", "\u00a7", body).replace("~", "\u00a0")
             words = re.sub(r"[{}]", "", words).strip()
-            if item[3] == 0 and "\\" not in words and words:
+            if "\\" not in words and words:
                 if item[2].endswith("autorefname") and len(item[2]) > 11:
                     ref_names["autoref"][item[2][:-11]] = words
                 elif item[2].endswith("name") and len(item[2]) > 4:
@@ -7335,7 +9532,8 @@ DISPLAY_NUMBERED = {"equation": False, "multline": False, "dmath": False,
 DISPLAY_BEGIN = re.compile(r"\\begin\s*\{(%s)(\*?)\}" % "|".join(DISPLAY_NUMBERED))
 ANY_EDGE = re.compile(r"\\(begin|end)\s*\{[^{}]*\}")
 ROW_COMMAND = re.compile(r"\\(nonumber|notag|tag\*?|label)(?![A-Za-z@])")
-DISPLAY_ROW_END = re.compile(r"\*?\s*(?:\[[^]]*\])?")
+# After a row's \\\\, its * and the spaces before a [length].
+ROW_STAR_SPACE = re.compile(r"\*?\s*")
 MATH_REF = re.compile(r"\\(eqref|ref|autoref|cref|Cref)\*?\s*\{([^{}]*)\}")
 
 
@@ -7356,6 +9554,10 @@ def display_rows(tex, at=0):
         if columns:
             start = i = columns.end()
     rows, row_start, depth, n = [], start, 0, len(tex)
+    # The first ] after the last [ looked at, or -1 where there's none,
+    # so each is looked for once: a stranger's thousands of \\\\[ never
+    # closed would each read on to the formula's end.
+    bracket = -2
     while i < n:
         ch = tex[i]
         if ch == "%":
@@ -7372,7 +9574,14 @@ def display_rows(tex, at=0):
                 i = edge.end()
             elif tex.startswith("\\\\", i) and depth == 0:
                 rows.append((row_start, i))
-                i = row_start = DISPLAY_ROW_END.match(tex, i + 2).end()
+                # Past its * and its [length], to the first ] after the [.
+                i = ROW_STAR_SPACE.match(tex, i + 2).end()
+                if tex.startswith("[", i):
+                    if bracket != -1 and bracket < i:
+                        bracket = tex.find("]", i + 1)
+                    if bracket >= 0:
+                        i = bracket + 1
+                row_start = i
             else:
                 i += 2
         else:
@@ -7381,22 +9590,55 @@ def display_rows(tex, at=0):
     return None
 
 
+def _row_closes(tex, start, end):
+    """{i: j} for each { at i in tex[start:end] whose group closes before
+    end, j just past its }, as matching_brace(tex, i) gives it where that's
+    at most end: a character a backslash escapes passed over with it. Read
+    from start, the same characters are passed over as from any { after a
+    command's name and the spaces after it, since neither ends in a
+    backslash."""
+    closes, opened, i = {}, [], start
+    while i < end:
+        c = tex[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "{":
+            opened.append(i)
+        elif c == "}" and opened:
+            closes[opened.pop()] = i + 1
+        i += 1
+    return closes
+
+
 def row_commands(tex, start, end):
     """What tex[start:end], a row of a display formula, says of its number:
     [(command, argument, start, end)] for \\nonumber, \\notag, \\tag,
-    \\tag*, and \\label, outside comments, an argument's span its braces'."""
-    found, spans = [], skip_spans(tex[start:end])
+    \\tag*, and \\label, outside comments, an argument's span its braces'.
+    The row's groups are matched in one pass and its spans bisected, so a
+    stranger's row of thousands of \\label{ never closed, or of thousands
+    of \\verb, costs no more than its length."""
+    found, spans, closes, past = [], Spans(skip_spans(tex[start:end])), None, start
     for m in ROW_COMMAND.finditer(tex, start, end):
-        if in_spans(m.start() - start, spans) or escaped(tex, m.start()):
+        # One inside another's argument is part of it, as \\label{\\label{a}}
+        # is a label named \\label{a}; read apart, thousands nested would
+        # each hold the rest of the row.
+        if m.start() < past or in_spans(m.start() - start, spans) \
+                or escaped(tex, m.start()):
             continue
         name, argument, stop = m.group(1), None, m.end()
         if name not in ("nonumber", "notag"):
             at = argument_space(tex, m.end())
-            close = matching_brace(tex, at) if tex.startswith("{", at) else -1
+            if closes is None:
+                closes = _row_closes(tex, start, end)
+            # A group closing past the row's end is no argument, as one
+            # never closing isn't.
+            close = closes.get(at, -1) if tex.startswith("{", at) else -1
             if close < 0 or close > end:
                 continue
             argument, stop = tex[at + 1:close - 1], close
         found.append((name, argument, m.start(), stop))
+        past = stop
     return found
 
 
@@ -7600,8 +9842,14 @@ def resolve_counters(blocks, setup, counts=None):
                 number_rows(None, True, [(0, len(tex))])
             else:
                 return
-        for start, stop, replacement in sorted(edits, reverse=True):
-            tex = tex[:start] + replacement + tex[stop:]
+        # Made in one join, as they're apart: one by one, each copied the
+        # whole formula, the square of a stranger's thousands of rows.
+        edits.sort()
+        if all(a[1] <= b[0] for a, b in zip(edits, edits[1:])):
+            tex = _joined(tex, edits)
+        else:
+            for start, stop, replacement in reversed(edits):
+                tex = tex[:start] + replacement + tex[stop:]
         node["c"][1] = tex
         if keys or any(s is not None for s in shown) or sub:
             node["equation"] = {"labels": keys, "shown": shown, "sub": sub,
@@ -8033,15 +10281,15 @@ def resolve_counters(blocks, setup, counts=None):
 # has the bibliography written out as LaTeX sets it, from BibTeX's .bbl
 # with the book's own style, and each citation as the label it prints,
 # linked to its entry.
-BIBLIOGRAPHY = re.compile(r"\\bibliography\s*\{([^}]*)\}")
-BIBLIOGRAPHYSTYLE = re.compile(r"\\bibliographystyle\s*\{\s*([^}]*?)\s*\}")
+BIBLIOGRAPHY = re.compile(r"\\bibliography\s*\{(" + GROUP + r")\}")
+BIBLIOGRAPHYSTYLE = re.compile(r"\\bibliographystyle\s*\{" + GROUP_TRIMMED_ANY + r"\}")
 THEBIBLIOGRAPHY = re.compile(r"\\begin\s*\{thebibliography\}\s*\{[^{}]*\}")
 CITE_COMMAND = re.compile(r"\\(cite|citep|citet|Citet|Citep|citealt|Citealt|citealp|Citealp|"
                           r"citeauthor|Citeauthor|citeyear|citeyearpar|citenum|nocite)(\*?)"
                           r"(?![A-Za-z@])")
 BIBITEM = re.compile(r"\\bibitem(?![A-Za-z@])\s*")
-BIBLATEX = re.compile(r"\\usepackage\s*(?:\[[^]]*\])?\s*\{[^}]*\bbiblatex\b")
-NATBIB = re.compile(r"\\usepackage\s*(?:\[([^]]*)\])?\s*\{[^}]*\bnatbib\b")
+BIBLATEX = re.compile(r"\\usepackage\s*(?:\[" + OPTION + r"\])?\s*\{[^{}]*\bbiblatex\b")
+NATBIB = re.compile(r"\\usepackage\s*(?:\[(" + OPTION + r")\])?\s*\{[^{}]*\bnatbib\b")
 BIB_ID = "bib-"
 AUTHOR_YEAR = re.compile(r"^(?P<short>.*?)\((?P<year>[^()]*)\)(?P<long>.*)$", re.S)
 
@@ -8176,7 +10424,7 @@ def run_bibtex(base, work, folder, keys, style, databases):
         for candidate in (P(base).source(folder, name), P(base).source(name)):
             for path in (candidate, candidate + extension):
                 if path.endswith(extension) and os.path.isfile(path):
-                    return path
+                    return readable(base, path, name)
         return None
     names = []
     for index, database in enumerate(databases, start=1):
@@ -8271,7 +10519,7 @@ NATBIB_BRACKETS = {"round": ("(", ")"), "square": ("[", "]"), "angle": ("<", ">"
 NATBIB_COMMAND = re.compile(r"\\(bibpunct|setcitestyle|citestyle)(?![A-Za-z@])")
 LATEX_CITE = {"open": "[", "close": "]", "sep": ",", "mode": "n", "aysep": "", "yysep": ",",
               "cmt": ", ", "sort": False, "compress": False, "natbib": False}
-CITE_PACKAGE = re.compile(r"\\usepackage\s*(?:\[([^]]*)\])?\s*\{[^}]*\bcite\b[^}]*\}")
+CITE_PACKAGE = re.compile(r"\\usepackage\s*(?:\[(" + OPTION + r")\])?\s*\{[^{}]*\bcite\b[^{}]*\}")
 NDASH = "\u2013"
 
 
@@ -8757,8 +11005,9 @@ def resolve_citations(blocks, setup):
 
 BIB_MARKER = "TextbookImproverBibliography"
 BIB_HEADING = "TEXTBOOKIMPROVERBIBLIOGRAPHY"
-ADDBIBRESOURCE = re.compile(r"\\addbibresource\s*(?:\[[^]]*\])?\s*\{\s*([^}]*?)\s*\}")
-PRINTBIBLIOGRAPHY = re.compile(r"\\printbibliography(?![A-Za-z@])\s*(?:\[[^]]*\])?")
+ADDBIBRESOURCE = re.compile(r"\\addbibresource\s*(?:\[" + OPTION + r"\])?\s*\{" + GROUP_TRIMMED_ANY
+                            + r"\}")
+PRINTBIBLIOGRAPHY = re.compile(r"\\printbibliography(?![A-Za-z@])\s*(?:\[" + OPTION + r"\])?")
 # biblatex's full citations, which Pandoc's reader drops with their keys:
 # OpenIntro gives each data set's source so, 111 times.
 FULLCITE = re.compile(r"\\((?:foot)?fullcite)(\*?)(?![A-Za-z@])")
@@ -8775,7 +11024,7 @@ def database_paths(base, master, resources):
                           os.path.join(os.path.dirname(master), resource),
                           os.path.join(os.path.dirname(master), resource + ".bib")):
             if os.path.isfile(P(base).source(candidate)):
-                found.append(P(base).source(candidate))
+                found.append(readable(base, P(base).source(candidate), resource))
                 break
     return found
 
@@ -8843,7 +11092,7 @@ def full_citations(base, work, texts, files, master, originals, resources, count
     for name in files:
         text = texts[name]
         spans = skip_spans(text)
-        skip = sorted(spans + [(d[0], d[1]) for d in definitions_in(text, spans)])
+        skip = Spans(sorted(spans + [(d[0], d[1]) for d in definitions_in(text, spans)]))
         edits = []
         for m in FULLCITE.finditer(text):
             if in_spans(m.start(), skip) or escaped(text, m.start()):
@@ -8867,9 +11116,7 @@ def full_citations(base, work, texts, files, master, originals, resources, count
                 words += "\\nocite{%s}" % ",".join(cited_keys)
             edits.append((m.start(), end, words))
             written += 1
-        for start, stop, words in reversed(edits):
-            text = text[:start] + words + text[stop:]
-        texts[name] = text
+        texts[name] = _in_turn(text, list(reversed(edits)))
     if entries is None:
         say(("BibTeX couldn't write out biblatex's full citations (\\fullcite, "
              "\\footfullcite): %s. So " % BIBTEX_PROBLEM[0] if BIBTEX_PROBLEM[0] and databases
@@ -9060,7 +11307,7 @@ def bibliographies(base, work, texts, files, master, originals, counts, say):
         spans = skip_spans(text)
         # A citation in a definition is the reader's, which resolve_citations
         # writes once the macro's made it.
-        skip = sorted(spans + [(d[0], d[1]) for d in definitions_in(text, spans)])
+        skip = Spans(sorted(spans + [(d[0], d[1]) for d in definitions_in(text, spans)]))
         edits = []
         for m in CITE_COMMAND.finditer(text):
             if in_spans(m.start(), skip) or escaped(text, m.start()):
@@ -9073,9 +11320,7 @@ def bibliographies(base, work, texts, files, master, originals, counts, say):
                 else m.start()
             edits.append((start, cited[4], citation_latex(pieces)))
             written += cited[0] != "nocite"
-        for start, end, words in reversed(edits):
-            text = text[:start] + words + text[end:]
-        texts[name] = text
+        texts[name] = _in_turn(text, list(reversed(edits)))
     if written:
         counts["citations"] = counts.get("citations", 0) + written
     if entries:
@@ -9183,32 +11428,35 @@ def prepare(base, work, master, say, macros=""):
     aliases = language_aliases([t for _, t in originals])
     quotes = quote_style("".join(t for _, t in preamble_parts)) if begin else None
     quote_text = quote_context("".join(t for _, t in preamble_parts)) if begin else None
-    environments = book_environments([t for _, t in originals])
-    macros_blocks = block_macros(originals, environments)
     # An environment whose code calls one of the book's commands that
     # makes a block makes one, and so does a command whose code holds
-    # that environment: until no more are found.
-    while True:
-        more = book_environments([t for _, t in originals], macros_blocks)
-        if more == environments:
-            break
-        environments = more
-        macros_blocks = block_macros(originals, environments)
+    # that environment: both read at once.
+    environments, macros_blocks = block_kinds(originals, counts)
     dropped = []
+    # What the files' passages may cost past their lengths' share, for all
+    # of them (inline_passages).
+    passage_work = [PASSAGE_WORK_MORE]
+    # And their floats (split_floats).
+    float_work = [FLOAT_WORK_MORE]
+    # What writing out the calls of the book's own macros may add to the
+    # copy, for all of them (written_calls).
+    calls_work = macro_work([t for _, t in originals])
     for name, text in originals:
         places = []
         texts[name] = repair_text(text, counts, in_math, counting["counters"], tags,
                                   environments, places, tag_environments,
                                   block_macros=macros_blocks, language_aliases=aliases,
-                                  quotes=quotes, quote_text=quote_text)
-        dropped += sorted((name, author_line(text, line, command, words), command, words)
-                          for line, command, words in places)
+                                  quotes=quotes, quote_text=quote_text,
+                                  passage_work=passage_work, macro_work=calls_work,
+                                  float_work=float_work)
+        dropped += sorted((name, found, command, words) for (_, command, words), found
+                          in zip(places, author_lines(text, places)))
     # A chapter \include-d by the book's own macro, written out, so the
     # pages are cut where it begins; the book's environments as the
     # commands LaTeX makes of them, which Pandoc's reader can balance; its
     # colors as CSS.
-    expand_include_macros(texts, files, counts)
-    expand_cite_macros(texts, files, counts)
+    expand_include_macros(texts, files, counts, calls_work)
+    expand_cite_macros(texts, files, counts, calls_work)
     environment_definitions(texts, files, counts, environments, in_math)
     resolve_colors(texts, files, counts)
     write_out_columns(texts, counts)
@@ -9264,9 +11512,9 @@ def prepare(base, work, master, say, macros=""):
     # given the extension, PDF and EPS made SVG. A person's definitions
     # win over the book's, as they do in the reading.
     definitions_file = None
-    if macros and os.path.isfile(P(base).named(macros)):
-        definitions_file = (macros, read_text(P(base).named(macros)))
-    expand_image_macros(texts, files, counts, definitions_file)
+    if macros and os.path.isfile(P(base).named(macros, setting="latex.macros")):
+        definitions_file = (macros, read_text(P(base).named(macros, setting="latex.macros")))
+    expand_image_macros(texts, files, counts, definitions_file, calls_work)
     record_path = P(base).media(RENDERED, ".rendered.json")
     try:
         with open(record_path, encoding="utf-8") as fh:
@@ -9310,8 +11558,8 @@ def prepare(base, work, master, say, macros=""):
     # A person's definitions for reading, after the book's own, so they
     # win: \suchthat as \mid, say, where the book draws a bar with a rule.
     extra = ""
-    if macros and os.path.isfile(P(base).named(macros)):
-        extra = read_text(P(base).named(macros)) + "\n"
+    if macros and os.path.isfile(P(base).named(macros, setting="latex.macros")):
+        extra = read_text(P(base).named(macros, setting="latex.macros")) + "\n"
         counts["macros_file"] = 1
     preamble_copy = re.sub(
         r"(\\begin\s*\{document\})$",
@@ -9351,10 +11599,10 @@ def table_spans(text):
     \\begin, nested ones too; none inside a drawing, which becomes an
     image. The order a remediated copy finds the same tables in."""
     spans = skip_spans(text)
-    inside = [(s, e) for s, e, _ in drawings(text)]
+    inside = Spans(sorted((s, e) for s, e, _ in drawings(text)))
     found = []
     for m in TABLE_BEGIN.finditer(text):
-        if in_spans(m.start(), spans) or any(s <= m.start() < e for s, e in inside):
+        if in_spans(m.start(), spans) or in_spans(m.start(), inside):
             continue
         end = environment_end(text, m.group(1), m.start())
         if end > 0:
@@ -9372,16 +11620,18 @@ def table_place(file_index, ordinal):
 # would hear announced as a table of one column.
 BOX_WORDS = 12
 RULES = re.compile(r"\\(?:toprule|midrule|bottomrule|hline|addlinespace|morecmidrules)"
-                   r"(?![A-Za-z@])\s*(?:\[[^]]*\])?|\\(?:cmidrule|cline)\s*(?:\([^)]*\))?"
-                   r"\s*\{[^}]*\}|\\specialrule\s*\{[^}]*\}\s*\{[^}]*\}\s*\{[^}]*\}")
-ROW_END = re.compile(r"\\\\\*?\s*(?:\[[^]]*\])?|\\tabularnewline(?![A-Za-z@])")
+                   r"(?![A-Za-z@])\s*(?:\[" + OPTION + r"\])?|\\(?:cmidrule|cline)\s*(?:\([^)]*\))?"
+                   r"\s*\{" + GROUP + r"\}|\\specialrule\s*\{" + GROUP + r"\}\s*\{" + GROUP
+                   + r"\}\s*\{" + GROUP + r"\}")
+ROW_END = re.compile(r"\\\\\*?\s*(?:\[" + OPTION + r"\])?|\\tabularnewline(?![A-Za-z@])")
 
 
 def column_spec(text, start):
     """(spec, end): a tabular's column specification, the group after
     \\begin{tabular} at start (after its width, for tabular* and
     tabularx), and the index past it; None for longtable and the rest."""
-    m = re.compile(r"\\begin\s*\{(tabular\*?|tabularx)\}\s*(?:\[[^]]*\]\s*)?").match(text, start)
+    m = re.compile(r"\\begin\s*\{(tabular\*?|tabularx)\}\s*(?:\[" + OPTION
+                   + r"\]\s*)?").match(text, start)
     if not m:
         return None
     pos = m.end()
@@ -9423,7 +11673,7 @@ def one_paragraph_column(spec):
     return len(columns) == 1
 
 
-BEGIN_ANY = re.compile(r"\\begin\s*\{([^}]+)\}")
+BEGIN_ANY = re.compile(r"\\begin\s*\{(" + GROUP_FILLED + r")\}")
 
 
 def box_rows(body):
@@ -9456,12 +11706,12 @@ def box_rows(body):
     out = []
     for row in rows:
         row = RULES.sub("", row)
-        m = re.match(r"\s*\\multicolumn\s*\{\s*1\s*\}\s*\{[^}]*\}\s*\{", row)
+        m = re.match(r"\s*\\multicolumn\s*\{\s*1\s*\}\s*\{" + GROUP + r"\}\s*\{", row)
         if m:
             close = matching_brace(row, m.end() - 1)
             if close > 0:
                 row = row[m.end():close - 1] + row[close:]
-        row = re.sub(r"^\s*\\hspace\*?\s*\{[^}]*\}", "", row)
+        row = re.sub(r"^\s*\\hspace\*?\s*\{" + GROUP + r"\}", "", row)
         if row.strip():
             out.append(row.strip())
     return out
@@ -9514,9 +11764,8 @@ def mark_tables(text, file_index):
         edits.append((start, 1, "\\begin{%s}" % name))
     # Where one table ends and the next begins (\end{tabular}\begin{tabular}),
     # the end goes first: of two pieces put at one place, the later is first.
-    for at, _, piece in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
-        text = text[:at] + piece + text[at:]
-    return text
+    return _in_turn(text, [(at, at, piece) for at, _, piece
+                           in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True)])
 
 
 def stringify(inlines):
@@ -9691,16 +11940,23 @@ def cut_pages(doc, order, master_stem, front_role, split_levels=(), indices=None
     taken = {master_stem} | {include_stem(p) for p, _ in order}
     pages = [[master_stem, front_role, [], True, None]]
     role, before_appendices, own, count = "main", "main", True, 0
-    queue, at = lift_markers(doc["blocks"]), 0
-    while at < len(queue):
+    # The blocks still to read, as lists and the place reached in each,
+    # where a division's blocks had been put back in one list in its place,
+    # moving the rest along for each (the square of a stranger's thousands).
+    pending = [[lift_markers(doc["blocks"]), 0]]
+    while pending:
+        queue, at = pending[-1]
+        if at >= len(queue):
+            pending.pop()
+            continue
         block = queue[at]
-        at += 1
+        pending[-1][1] = at + 1
         if own and order and block.get("t") == "Div" and _holds_split(block["c"][1],
                                                                       split_levels):
             # A part or a chapter the master sets inside an environment
             # the reader keeps as a division (the appendix package's
             # appendices): the division given up, its blocks in its place.
-            queue[at:at] = block["c"][1]
+            pending.append([block["c"][1], 0])
             continue
         found = []
         block = take_divisions(block, found)
@@ -9783,10 +12039,25 @@ def hoist_headings(blocks, keep=()):
                     current.append(item)
         part()
         return out
+
+    def hoists(div):
+        # Whether split takes a heading out of div: one in it, or in a
+        # division in it, with none of keep's classes on the way; read
+        # without a copy of the division, which split changes.
+        found = [div]
+        while found:
+            attr, content = found.pop()["c"]
+            if keep & set(attr[1]):
+                continue
+            for block in content:
+                if block.get("t") == "Header":
+                    return True
+                if block.get("t") == "Div":
+                    found.append(block)
+        return False
     out = []
     for block in blocks:
-        if block.get("t") == "Div" and any(b.get("t") == "Header" for b in split(
-                json.loads(json.dumps(block)), 1)):
+        if block.get("t") == "Div" and hoists(block):
             out.extend(split(block, 0))
         else:
             out.append(block)
@@ -9827,13 +12098,11 @@ def promote_headings(blocks):
 
 SAMPLE = "latex-conversion-macros-sample.tex"
 NEWCOMMAND = re.compile(r"\\(?:(?:re)?newcommand|providecommand)\*?\s*\{?\s*\\([A-Za-z@]+)"
-                        r"\s*\}?\s*(?:\[(\d)\])?\s*(?:\[[^]]*\])?\s*\{")
+                        r"\s*\}?\s*(?:\[(\d)\])?\s*(?:\[" + OPTION + r"\])?\s*\{")
 # A formula's delimiters; \\[6mm], a line break with its space, isn't \[.
-MATH_SPANS = re.compile(
-    r"(?<!\\)\$\$(.+?)(?<!\\)\$\$|(?<!\\)\$(.+?)(?<!\\)\$|(?<!\\)\\\((.+?)\\\)"
-    r"|(?<!\\)\\\[(.+?)\\\]|\\begin\{(equation|align|alignat|flalign|gather|multline"
-    r"|eqnarray|displaymath|math)(\*?)\}(.+?)\\end\{\5\6\}", re.S)
-RULE = re.compile(r"\\rule\s*(?:\[[^]]*\])?\s*\{([^}]*)\}\s*\{([^}]*)\}")
+MATH_SPANS = _MathFormulas()
+RULE = re.compile(r"\\rule\s*(?:\[" + OPTION + r"\])?\s*\{(" + GROUP + r")\}\s*\{(" + GROUP
+                  + r")\}")
 
 
 def points(length):
@@ -9850,19 +12119,60 @@ def points(length):
 
 def definitions(texts):
     """{name: (arguments, body, definition as written)} for every macro
-    the book's files define with \\newcommand and its kin, in code."""
+    the book's files define with \\newcommand and its kin, in code, the
+    body and the definition read from the text when they're asked for
+    (_Definition), where each had been copied: definitions each in the
+    one before held the square of their length."""
     found = {}
     for text in texts:
-        spans = skip_spans(text)
+        spans, braces = skip_spans(text), None
         for m in NEWCOMMAND.finditer(text):
             if in_spans(m.start(), spans):
                 continue
-            close = matching_brace(text, m.end() - 1)
+            braces = braces or BraceIndex(text)
+            close = braces.matching_brace(m.end() - 1)
             if close < 0:
                 continue
-            found[m.group(1)] = (int(m.group(2) or 0), text[m.end():close - 1],
-                                 text[m.start():close])
+            found[m.group(1)] = _Definition(text, int(m.group(2) or 0), m.start(), m.end(),
+                                            close)
     return found
+
+
+class _Definition:
+    """definitions' (arguments, body, definition as written), the last two
+    read from the text when they're asked for."""
+    __slots__ = ("text", "arguments", "start", "opened", "close")
+
+    def __init__(self, text, arguments, start, opened, close):
+        self.text, self.arguments = text, arguments
+        self.start, self.opened, self.close = start, opened, close
+
+    @property
+    def size(self):
+        """The body's length."""
+        return self.close - 1 - self.opened
+
+    def __len__(self):
+        return 3
+
+    def __getitem__(self, k):
+        if isinstance(k, slice):
+            return tuple(self)[k]
+        k = range(3)[k]
+        if k == 0:
+            return self.arguments
+        if k == 1:
+            return self.text[self.opened:self.close - 1]
+        return self.text[self.start:self.close]
+
+    def __iter__(self):
+        return iter((self[0], self[1], self[2]))
+
+    def __eq__(self, other):
+        return tuple(self) == tuple(other) if isinstance(other, (tuple, _Definition)) \
+            else NotImplemented
+
+    __hash__ = None
 
 
 def math_macros(texts):
@@ -9873,8 +12183,14 @@ def math_macros(texts):
     uses = math_uses(texts, sorted(found_defs))
     found = {n for n, k in uses.items() if k}
     queue = sorted(found)
+    # The bodies read, as macro_walk's, no more than DEFINITION_WORK.
+    left = DEFINITION_WORK * sum(len(t) for t in texts) + DEFINITION_WORK_MORE
     while queue:
-        for m in re.finditer(r"\\([A-Za-z@]+)", found_defs[queue.pop()][1]):
+        definition = found_defs[queue.pop()]
+        left -= definition.size
+        if left < 0:
+            break
+        for m in COMMAND_NAME.finditer(definition[1]):
             if m.group(1) in found_defs and m.group(1) not in found:
                 found.add(m.group(1))
                 queue.append(m.group(1))
@@ -9886,14 +12202,15 @@ def math_uses(texts, names):
     uses = dict.fromkeys(names, 0)
     if not names:
         return uses
-    pattern = re.compile(r"\\(" + "|".join(re.escape(n) for n in names)
-                         + r")(?![A-Za-z@])")
     for text in texts:
         # math_spans, so a $ in a comment pairs with nothing: OpenIntro's
         # sample listed \section and three others as used in formulas.
+        # Each command looked up by its name, where a pattern of them all
+        # was tried name by name at each backslash.
         for start, end in math_spans(text):
-            for u in pattern.finditer(text, start, end):
-                uses[u.group(1)] += 1
+            for u in COMMAND_NAME.finditer(text, start, end):
+                if u.group(1) in uses:
+                    uses[u.group(1)] += 1
     return uses
 
 
@@ -9926,9 +12243,8 @@ def suggest(body):
     if set(kinds) <= {"nothing", "bar"} and kinds.count("bar") == 1:
         if spacing:
             return "\\mid"
-        out = body
-        for r, kind in reversed(list(zip(rules, kinds))):
-            out = out[:r.start()] + ("|" if kind == "bar" else "") + out[r.end():]
+        out = _joined(body, [(r.start(), r.end(), "|" if kind == "bar" else "")
+                             for r, kind in zip(rules, kinds)])
         return " ".join(out.replace("\\,", " ").split())
     return None
 
@@ -9965,6 +12281,11 @@ def probe(copy, preamble, macros, filter_path, extra=""):
     return {name for i, (name, _) in enumerate(macros) if "<math" not in after.get(i, "")}
 
 
+# Each \renewcommand's name: every one read, the second of
+# \renewcommand\renewcommand\x too.
+RENEWED = re.compile(r"\\renewcommand(?=\s*\{?\s*\\([A-Za-z@]+))")
+
+
 def alt_arguments(texts, definitions_text=""):
     """[(name, argument, given, calls, example, definition)]: each of the
     book's macros for an image (image_macros) taking an argument its body
@@ -9975,22 +12296,36 @@ def alt_arguments(texts, definitions_text=""):
     of its 318 calls. definition passes the argument on as the image's alt
     text; it's a person's to adopt, since only a person can say that the
     phrase is that. A macro definitions_text, a person's definitions file,
-    redefines already is left out."""
+    redefines already is left out. Each text's comments and verbatim
+    text, and its calls of the macros asked of, are read once for them
+    all, where each had been read again for each macro: a book's 1,000
+    macros for an image, each with an argument it doesn't use, took 8.5
+    seconds."""
     macros, spans = image_macros(texts)
-    found = []
+    # The macros the person's file redefines, read once for them all.
+    renewed = {m.group(1) for m in RENEWED.finditer(definitions_text)}
+    asked = {}
     for name, macro in sorted(macros.items()):
         # One that calls another's for its image (composed) is that one's
         # to pass an argument on, which its definition would hold.
-        if macro.get("composed") or macro["alt"] is not None or macro["keyed"] or re.search(
-                r"\\renewcommand\s*\{?\s*\\%s(?![A-Za-z@])" % re.escape(name), definitions_text):
+        if macro.get("composed") or macro["alt"] is not None or macro["keyed"] \
+                or name in renewed:
             continue
-        body = macro["body"]
         unused = [k for k in range(1, macro["arguments"] + 1)
-                  if not re.search(r"#%d(?!\d)" % k, body)]
-        calls = []
-        for text_name, text in texts if unused else ():
-            calls += macro_calls(text, {name: macro},
-                                 sorted(skip_spans(text) + spans.get(text_name, [])))
+                  if not re.search(r"#%d(?!\d)" % k, macro["body"])]
+        if unused:
+            asked[name] = unused
+    # Each macro's calls in the texts' order, each text's in its own.
+    calls_of = {name: [] for name in asked}
+    wanted = {name: macros[name] for name in asked}
+    for text_name, text in texts if asked else ():
+        for call in macro_calls(text, wanted,
+                                Spans(sorted(skip_spans(text) + spans.get(text_name, [])))):
+            calls_of[call[2]].append(call)
+    found = []
+    for name, unused in asked.items():
+        macro, calls = macros[name], calls_of[name]
+        body = macro["body"]
         for k in unused if calls else ():
             given = [args[k - 1][0].strip() for _, _, _, args in calls
                      if args[k - 1][1] is not None and len(args[k - 1][0].strip()) >= 10
@@ -10010,6 +12345,72 @@ def alt_arguments(texts, definitions_text=""):
     return found
 
 
+def saved_as(base, macros_file):
+    """The definitions' file as a message names it: by its name alone
+    where the sample is written beside it, and otherwise as the file in
+    the project's folder, since the sample is among the run's reports."""
+    beside = os.path.dirname(os.path.abspath(P(base).report(SAMPLE))) == os.path.dirname(
+        os.path.abspath(P(base).top(macros_file)))
+    return macros_file if beside else f"{macros_file} in the project's folder"
+
+
+# Each backslash, and the name of the command it begins: its letters, or
+# the one character after it that isn't one. Every backslash is read, the
+# second of \\x too.
+COMMAND_AT = re.compile(r"\\(?=([A-Za-z@]+|[\s\S]))")
+
+
+def not_in_preamble(preamble, asked, left):
+    """The names of asked [(name, definition)], in order, whose
+    definitions as written aren't in preamble, as `written not in
+    preamble` finds, the definitions read and compared within left, the
+    allowance: past it, the rest not asked of. Each looked for where its
+    own command's name is in the preamble, those places found once for
+    them all, and compared there, where each had been searched for through
+    the whole preamble: 16,000 macros defined outside a preamble of 4 MB,
+    35 seconds."""
+    places = {}
+    wanted = {name for name, _ in asked}
+    for m in COMMAND_AT.finditer(preamble):
+        if m.group(1) in wanted:
+            places.setdefault(m.group(1), []).append(m.start())
+    lacking = []
+    for name, definition in asked:
+        left -= definition.close - definition.start
+        if left < 0:
+            break
+        written = definition[2]
+        # The name as written in the definition, where a character not a
+        # letter follows it there, so that it ends there in the preamble
+        # too: a copy of the definition in the preamble has its backslash
+        # among the name's places, at that distance after the copy's start.
+        at = next((m.start() for m in re.finditer(r"\\%s(?![A-Za-z@])" % re.escape(name), written)
+                   if m.end() < len(written)), None)
+        if at is None:
+            left -= len(preamble)
+            found = left >= 0 and written in preamble
+        else:
+            found = False
+            for place in places.get(name, ()):
+                # Compared only where its first and last characters are
+                # the definition's, each comparison counted at its length.
+                start, end = place - at, place - at + len(written)
+                if start < 0 or end > len(preamble) or preamble[start] != written[0] \
+                        or preamble[end - 1] != written[-1]:
+                    continue
+                left -= len(written)
+                if left < 0:
+                    break
+                if preamble.startswith(written, start):
+                    found = True
+                    break
+        if left < 0:
+            break
+        if not found:
+            lacking.append(name)
+    return lacking
+
+
 def macro_sample(base, preps, filter_path, macros_file, say):
     """Write latex-conversion-macros-sample.tex: the book's macros whose
     formulas texmath still can't read, a definition for each whose drawing
@@ -10022,8 +12423,8 @@ def macro_sample(base, preps, filter_path, macros_file, say):
     if isinstance(preps, dict):
         preps = [preps]
     defined, uses, failing, suggestions = {}, {}, set(), {}
-    person = read_text(P(base).named(macros_file)) \
-        if macros_file and os.path.isfile(P(base).named(macros_file)) else ""
+    person = read_text(P(base).named(macros_file, setting="latex.macros")) \
+        if macros_file and os.path.isfile(P(base).named(macros_file, setting="latex.macros")) else ""
     alt = {}
     for prep in preps:
         for found in alt_arguments([(n, read_text(P(base).source(n)))
@@ -10047,7 +12448,10 @@ def macro_sample(base, preps, filter_path, macros_file, say):
         # sets \actmean to 21 in the section that uses it): the probe, which
         # has only the preamble, gets the definition too, or its formula
         # would fail for the macro being unknown.
-        in_text = "".join(own[n][2] + "\n" for n, _ in used if own[n][2] not in copy_preamble)
+        # As written, the definitions read no more than DEFINITION_WORK.
+        in_text = "".join(own[n][2] + "\n" for n in not_in_preamble(
+            copy_preamble, [(n, own[n]) for n, _ in used],
+            DEFINITION_WORK * sum(len(t) for t in texts) + DEFINITION_WORK_MORE))
         own_failing = probe(copy, copy_preamble, used, filter_path, in_text)
         for name in own_failing:
             defined.setdefault(name, own[name][:2] + (authors.get(name, own[name])[2],))
@@ -10076,7 +12480,8 @@ def macro_sample(base, preps, filter_path, macros_file, say):
         "% Written by convert.py: the book's macros whose formulas texmath",
         "% can't make MathML of, so they reach the pages as TeX, and its",
         "% macros for an image with an argument that may be alt text. Check",
-        "% it, then save it as " + macros_file + " (or merge it into yours).",
+        "% it, then save it as " + saved_as(base, macros_file),
+        "% (or merge it into yours).",
         "% Definitions there are read after the book's preamble, so they",
         "% win; the book's own files never change, and a source target",
         "% writes them into its copy unless its latex_definitions is off.", ""]

@@ -40,6 +40,18 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ]]
 
+-- A style without its last semicolon and the white space around it, as
+-- gsub('%s*;%s*$', '') takes them, found from the end: that pattern,
+-- tried at each place in a stranger's run of spaces, costs its square.
+local function without_semicolon(text)
+  local k = #text
+  while k > 0 and text:find('^%s', k) do k = k - 1 end
+  if k == 0 or text:sub(k, k) ~= ';' then return text end
+  k = k - 1
+  while k > 0 and text:find('^%s', k) do k = k - 1 end
+  return text:sub(1, k)
+end
+
 local dropped = {}
 
 local function raw_tag(text)
@@ -54,18 +66,23 @@ end
 -- The attributes of an opening tag, in order, as pairs. A bare attribute
 -- (allowfullscreen) has its own name as its value.
 local function tag_attributes(text)
-  local body = text:match('^%s*<%s*[%w:-]+(.-)/?>%s*$') or ''
+  -- The name found alone: '^%s*<%s*[%w:-]+(.-)/?>%s*$' read the rest
+  -- again for each shorter name, the square of a stranger's long one.
+  local after = text:match('^%s*<%s*[%w:-]+()')
+  local body = after and text:sub(after):match('^(.-)/?>%s*$') or ''
   local pairs_ = {}
-  local rest = body
+  -- Read from a place in the body, not a copy of the rest of it for each
+  -- attribute, which cost the square of a stranger's tag of thousands.
+  local at = 1
   while true do
-    local name, after = rest:match('^%s*([%w:_.-]+)()')
+    local name, after = body:match('^%s*([%w:_.-]+)()', at)
     if name == nil then break end
-    rest = rest:sub(after)
+    at = after
     local value
-    local quoted, after2 = rest:match('^%s*=%s*"([^"]*)"()')
-    if quoted == nil then quoted, after2 = rest:match("^%s*=%s*'([^']*)'()") end
-    if quoted == nil then quoted, after2 = rest:match('^%s*=%s*([^%s>]+)()') end
-    if quoted then value, rest = unescape(quoted), rest:sub(after2)
+    local quoted, after2 = body:match('^%s*=%s*"([^"]*)"()', at)
+    if quoted == nil then quoted, after2 = body:match("^%s*=%s*'([^']*)'()", at) end
+    if quoted == nil then quoted, after2 = body:match('^%s*=%s*([^%s>]+)()', at) end
+    if quoted then value, at = unescape(quoted), after2
     else value = name end
     pairs_[#pairs_ + 1] = { name:lower(), value }
   end
@@ -135,7 +152,7 @@ local function framed(text, block)
   end
   for _, pair in ipairs(attributes) do
     if pair[1] == 'style' and pair[2]:match('%S') then
-      table.insert(style, 1, (pair[2]:gsub('%s*;%s*$', '')))
+      table.insert(style, 1, without_semicolon(pair[2]))
     end
   end
   if #style > 0 then kept[#kept + 1] = { 'style', table.concat(style, '; ') } end

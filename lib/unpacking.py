@@ -1,7 +1,8 @@
 """
-unpacking -- what unpack-epub.py and unpack-site.py both write: a
-project.yaml holding a book's metadata and its outline as contents, and
-unpack-report.csv. Standard library only.
+unpacking -- what the unpackers share: where each writes (a part of a
+project, book unless --part names another), a project.yaml holding a book's
+metadata and its outline as contents, and unpack-report.csv. Standard
+library only.
 
 Copyright 2026 Robert Szarka
 
@@ -19,13 +20,509 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import filecmp
+import hashlib
 import os
 import re
+import shutil
+import sys
 
+import bags
+import licenses
+import people as people_module
 import sidecars
 import projectpaths
 
 P = projectpaths.of
+
+# What a book kept in one folder has at its top, by which a folder is
+# known not to be a project.
+FLAT_SOURCES = (".docx", ".md", ".html", ".adoc", ".asciidoc", ".tex", ".pptx", ".odp",
+                ".ppt", ".key")
+
+
+def record_path(out, part):
+    """Where the record of what a part was unpacked to is kept."""
+    return P(out).top("output", "work", "unpacked", part + ".txt")
+
+
+def hashes(folder):
+    """{path from folder: SHA-256} of every file under it, but what
+    Windows leaves beside a file saved into WSL (name:Zone.Identifier),
+    which is no file of the book's."""
+    found = {}
+    for directory, dirs, names in os.walk(folder):
+        dirs.sort()
+        for name in sorted(names):
+            if name.endswith(":Zone.Identifier"):
+                continue
+            path = os.path.join(directory, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            digest = hashlib.sha256()
+            with open(path, "rb") as fh:
+                for block in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(block)
+            found[os.path.relpath(path, folder).replace(os.sep, "/")] = digest.hexdigest()
+    return found
+
+
+def part_folders(folder, nothing="Nothing was converted."):
+    """Make the folder of each part project.yaml names with a from, in a
+    project that has no src/ yet: a project of settings and an upstream
+    file or a repository's address alone is laid out by the first run,
+    or the first fetch, so that it's a project whose output/ is the
+    run's own (projectpaths.claim_output) and which one run at a time
+    writes (projectpaths.lock). Nothing where the folder holds a book's
+    sources itself, as a book kept in one folder does. Returns the
+    parts' names, none where nothing was made. A folder that can't be
+    made (a project folder that can't be written) stops the program
+    (projectpaths.Refused, ending with nothing), the folders made before
+    it taken away again, so a later run finds the project as it was."""
+    import oerconfig
+    import yaml
+    project = projectpaths.of(folder)
+    if os.path.lexists(project.top("src")):
+        return []
+    try:
+        with open(project.project_file(), encoding="utf-8") as fh:
+            parts = (oerconfig.safe_load(fh) or {})["project"]["parts"]
+        named = [str(name) for name, value in parts.items()
+                 if isinstance(value, dict) and value.get("from")
+                 and projectpaths.PART_NAME.match(str(name))]
+    except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError):
+        return []
+    try:
+        flat = any(n.lower().endswith(FLAT_SOURCES)
+                   for n in os.listdir(project.top()) if os.path.isfile(project.top(n)))
+    except OSError:
+        flat = False
+    if not named or flat:
+        return []
+    made = []
+    try:
+        for wanted in [project.top("src")] + [project.top("src", name) for name in named]:
+            os.mkdir(wanted)
+            made.append(wanted)
+    except OSError as error:
+        for path in reversed(made):
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+        raise projectpaths.Refused(
+            f"{wanted} couldn't be made ({error.strerror or error}), where a project keeps the "
+            f"part's sources: is the project's folder one you can write? {nothing}") from None
+    projectpaths.forget(folder)
+    return named
+
+
+def write_record(out, part, unpacker, options, source, folder=None):
+    """Record what a part's upstream file was unpacked to: each file of
+    the part's sources (or of folder, a fresh unpacking elsewhere) and
+    its hash, under the unpacker, its options, and the file it read."""
+    path = record_path(out, part)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    found = hashes(folder or P(out).sources(part))
+    lines = ["# What " + (source or "the part's upstream file") + " was unpacked to, for "
+             "telling later what has changed in src/" + part + "/. Written by a run; "
+             "deleting it is safe.",
+             "# unpacker: " + str(unpacker or ""),
+             "# options: " + " ".join(options or ()),
+             "# from: " + str(source or "")]
+    lines += [f"{digest}  {name}" for name, digest in sorted(found.items())]
+    with projectpaths.open_below(P(out).top(), path, encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return path
+
+
+def read_record(out, part):
+    """({key: value} of the record's head, {path: hash}), or None when
+    there is no record."""
+    try:
+        with open(record_path(out, part), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    head, found = {}, {}
+    for line in lines:
+        if line.startswith("# ") and ": " in line:
+            key, value = line[2:].split(": ", 1)
+            head.setdefault(key, value)
+        elif not line.startswith("#") and "  " in line:
+            digest, name = line.split("  ", 1)
+            found[name] = digest
+    return head, found
+
+
+def changed(recorded, now):
+    """(added, changed, removed), each a sorted list of paths: what the
+    part's sources hold now against what was unpacked."""
+    return (sorted(set(now) - set(recorded)),
+            sorted(n for n in now if n in recorded and now[n] != recorded[n]),
+            sorted(set(recorded) - set(now)))
+
+
+def outside_part(relative):
+    """True where relative, a path below a part's sources made from an
+    archive's own names (an EPUB's manifest, a cartridge's resources),
+    would land outside that folder: an absolute path, a drive, or a ..
+    among its parts, a backslash read as a slash as Windows reads one.
+    The rule convert.py's extract_zip refuses an entry by."""
+    name = str(relative).replace("\\", "/")
+    return (not name or name.startswith("/") or "\0" in name
+            or re.match(r"^[A-Za-z]:", name) is not None
+            or ".." in name.split("/"))
+
+
+def write_file(out, relative, data):
+    """data, bytes, written to relative below the part's sources, through
+    no link (projectpaths.open_below); returns the file's path. A path
+    outside_part refuses raises ValueError, so an unpacker that didn't ask
+    first writes nothing outside the part."""
+    if outside_part(relative):
+        raise ValueError(f"{relative} would land outside the part's folder")
+    dest = P(out).source(*str(relative).split("/"))
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with projectpaths.open_below(P(out).top(), dest, "wb") as fh:
+        fh.write(data)
+    return dest
+
+
+def over_limits(label, files, total):
+    """Why an archive of files files and total bytes in all is more than
+    an unpacker takes, or None: the limits a project archive is held to
+    (bags.MOST_FILES, bags.MOST_BYTES)."""
+    if files > bags.MOST_FILES:
+        return f"{label} holds more than {bags.MOST_FILES} files"
+    if total > bags.MOST_BYTES:
+        return f"{label} holds more than {bags.MOST_BYTES >> 30} GB"
+    return None
+
+
+def zip_problem(path):
+    """Why the zip at path is refused before an unpacker reads a member,
+    or None: more files or bytes than over_limits takes, or a member that
+    expands more than a project archive's may (bags.MOST_RATIO times, past
+    bags.RATIO_FROM). These are what the zip says of its members,
+    checked before any is read; bags.read_member then holds each member
+    to the size its entry gives as it's read (ZipFile.read decompresses
+    up to 2 GB before it does). A file that isn't a zip that can be read
+    is None, left for the unpacker to say so."""
+    import zipfile
+    label = os.path.basename(path)
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = [info for info in archive.infolist() if not info.is_dir()]
+    except (OSError, zipfile.BadZipFile):
+        return None
+    problem = over_limits(label, len(members), sum(info.file_size for info in members))
+    if problem:
+        return problem
+    for info in members:
+        if info.file_size > bags.RATIO_FROM \
+                and info.file_size > bags.MOST_RATIO * max(info.compress_size, 1):
+            return (f"{label} holds {info.filename}, which expands more than "
+                    f"{bags.MOST_RATIO} times")
+    return None
+
+
+def add_part_option(parser):
+    import argparse
+    # convert.py's own way of starting an unpacker, in a project it holds
+    # the lock of, or in a folder of its own for making the record again.
+    parser.add_argument("--from-run", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--part", metavar="NAME", default="book",
+        help="the part of the project to write (default: book). -o names the project's "
+             "folder: the sources go to src/NAME/, a drafted sidecar to sidecars/NAME/, "
+             "the report to output/reports/NAME/, and project.yaml to the top, with the "
+             "file this was unpacked from as the part's from")
+
+
+# A version-control folder isn't the book's: Git's can hold a token
+# (.git/config), and its objects are the book's files again.
+NOT_COPIED = (".git", ".hg", ".svn")
+# A name the project's upstream/ takes for a file or folder copied there.
+UPSTREAM_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ ()+-]*\Z")
+
+
+def copied_in(out, path):
+    """Whether Placed copies the file at path into the upstream/ of the
+    project whose folder is out: a file outside that folder, with a name
+    upstream/ takes."""
+    root, real = os.path.realpath(out), os.path.realpath(path)
+    if not os.path.isfile(real) or os.path.commonpath([root, real]) == root:
+        return False
+    name = os.path.basename(real)
+    return not name.startswith(".") and bool(UPSTREAM_NAME.match(name))
+
+
+def copy_folder(source, dest):
+    """Copy a folder of sources to dest, which isn't there: its files and
+    folders, without a version-control folder, a link (which could lead
+    anywhere, and would lead there from the copy), or anything that is
+    neither file nor folder. Returns how many files were copied and what
+    was left out, as phrases."""
+    files, links, others, kept_out = 0, 0, 0, set()
+    for directory, dirs, names in os.walk(source):
+        kept_out |= {d for d in dirs if d in NOT_COPIED}
+        links += sum(1 for d in dirs if os.path.islink(os.path.join(directory, d)))
+        dirs[:] = sorted(d for d in dirs if d not in NOT_COPIED
+                         and not os.path.islink(os.path.join(directory, d)))
+        to = os.path.join(dest, os.path.relpath(directory, source))
+        os.makedirs(to, exist_ok=True)
+        for name in sorted(names):
+            path = os.path.join(directory, name)
+            if os.path.islink(path):
+                links += 1
+            elif not os.path.isfile(path):
+                others += 1
+            else:
+                shutil.copyfile(path, os.path.join(to, name))
+                files += 1
+    left = [f"{name}/" for name in sorted(kept_out)]
+    if links:
+        left.append(f"{links} link(s)")
+    if others:
+        left.append(f"{others} thing(s) that are neither file nor folder")
+    return files, left
+
+
+class Placed:
+    """Where an unpacker writes: a part of a project, whose folder out
+    is. The sources go to a missing or empty src/<part>/ and nothing
+    else of the project's is replaced. A settings file goes to the top
+    when there is none of its name, and beside the report as a sample
+    when there is; a sidecar is written only where there is none.
+
+    upstream is the file or folder unpacked, unpacker its name among a
+    part's from's, options the options given that change what's written.
+    A file or a folder from outside the project is copied into upstream/
+    once the unpacking is done, so the project holds what it was made
+    from, and every path it was read by is inside it. Where the unpacker
+    made upstream itself, a copy of the file made_from names (a web
+    archive without its browser's sign-ins), it's moved there rather than
+    copied, said to be that copy (copy_said), and made_from is named in
+    place of its own path, which is a temporary one."""
+
+    def __init__(self, out, part, upstream=None, unpacker=None, options=(),
+                 from_run=False, made_from=None):
+        self.out, self.part, self.from_run = out, part, from_run
+        self.unpacker, self.options = unpacker, list(options)
+        self.made_from, self.copy_said = made_from, None
+        self.kept, self.copy, self.source, self.unrecorded = [], None, None, None
+        # What the record names as read, where it isn't the part's from:
+        # a folder in output/, such as a repository a fetch wrote there.
+        self.read_from = None
+        if not part or not projectpaths.PART_NAME.match(part):
+            sys.exit(f"--part {part}: a part's name is a lowercase letter, then lowercase "
+                     "letters, digits, - and _ (book, for a book).")
+        why = None if from_run else projectpaths.refused_root(out)
+        above = None if from_run else projectpaths.inside_project(out)
+        if why or above:
+            sys.exit(f"{out} can't be a project's folder: "
+                     + (why or f"it's among the sources or outputs of the project {above}")
+                     + ". Nothing was unpacked.")
+        why = projectpaths.refused_link(out, [part])
+        if why:
+            sys.exit(f"{why}. Nothing was unpacked.")
+        if os.path.lexists(out) and not os.path.isdir(out):
+            sys.exit(f"{out} is a file; -o names the project's folder. Nothing was unpacked.")
+        held = sorted(os.listdir(out)) if os.path.isdir(out) else []
+        if os.path.lexists(os.path.join(out, "src")):
+            if not projectpaths.is_tree(out) and any(
+                    not n.startswith(".") for n in os.listdir(os.path.join(out, "src"))):
+                sys.exit(f"{out}/src holds files of its own, so {out} isn't a project laid "
+                         "out with a folder for each part under src/. Name a new folder "
+                         "with -o, or move the book there into the layout first with "
+                         "util/move-to-src.py. Nothing was unpacked.")
+        else:
+            flat = [n for n in held if n.lower().endswith(FLAT_SOURCES)
+                    and os.path.isfile(os.path.join(out, n))]
+            if flat:
+                sys.exit(f"{out} holds sources at its top ({', '.join(flat[:3])}"
+                         + (", ..." if len(flat) > 3 else "") + "), as a book kept in one "
+                         "folder does. Name a new folder with -o, or move the book there "
+                         "into the layout first with util/move-to-src.py. Nothing was "
+                         "unpacked.")
+        sources = os.path.join(out, "src", part)
+        if os.path.isdir(sources) and os.listdir(sources):
+            sys.exit(f"{sources} exists and is not empty; unpacking would mix two sets of "
+                     "sources. Move or empty the folder to unpack again, or name another "
+                     "part with --part. Nothing was unpacked.")
+        if upstream:
+            self._upstream(upstream)
+        if from_run:
+            # The run names the file itself and copies nothing.
+            self.copy, self.unrecorded = None, None
+        os.makedirs(sources, exist_ok=True)
+        projectpaths.set_part(part, out)
+        try:
+            projectpaths.claim_output(out)
+            if not from_run:
+                projectpaths.lock(out)
+        except projectpaths.Refused as exc:
+            if not os.listdir(sources):
+                os.rmdir(sources)
+            sys.exit(str(exc).replace("Nothing was converted.", "Nothing was unpacked."))
+        # What's written is named from the project's folder: the one a
+        # run named, when a run started the unpacker.
+        projectpaths.name_from_project(None if from_run else out, stdout=True)
+
+    def _upstream(self, upstream):
+        """Settle where the part's upstream file is in the project,
+        before anything is written."""
+        root = os.path.realpath(self.out)
+        real = os.path.realpath(upstream)
+        if real != root and os.path.commonpath([root, real]) == root:
+            inside = os.path.relpath(real, root).replace(os.sep, "/")
+            if inside.split("/")[0].lower() == "output":
+                # What a run wrote, or holds for the moment (an archive's
+                # pages extracted to be unpacked), is no part's upstream.
+                self.unrecorded = (f"{upstream} is in the project's output/, which a "
+                                   "part's from can't name, so the part's from isn't "
+                                   "written.")
+                self.read_from = inside
+                return
+            self.source = inside
+            return
+        name = os.path.basename(real)
+        if not os.path.isfile(real) and not os.path.isdir(real):
+            self.unrecorded = (f"{upstream} is neither a file nor a folder, so it isn't "
+                               "copied to the project's upstream/ and the part's from isn't "
+                               "written.")
+            return
+        if name.startswith(".") or not UPSTREAM_NAME.match(name):
+            self.unrecorded = (f"{upstream} has a name the project's upstream/ doesn't take, "
+                               "so it isn't copied there and the part's from isn't written.")
+            return
+        dest = os.path.join(self.out, "upstream", name)
+        if os.path.isdir(real):
+            # A folder is copied whole or not at all: one of its name
+            # there already is another copy, whose files may have changed.
+            if os.path.commonpath([real, root]) == real:
+                sys.exit(f"{upstream} holds the project's folder, {self.out}, so it can't "
+                         "be copied into it. Name a project's folder outside it with -o. "
+                         "Nothing was unpacked.")
+            if os.path.lexists(dest):
+                sys.exit(f"{dest} is there already: a part's upstream folder is never "
+                         f"replaced or added to. Unpack from {dest} itself, or move or "
+                         "rename it. Nothing was unpacked.")
+            self.copy = (real, dest)
+        elif os.path.lexists(dest):
+            if os.path.islink(dest) or not os.path.isfile(dest) \
+                    or not filecmp.cmp(real, dest, shallow=False):
+                what = (f"the copy of {self.made_from} unpacking writes there"
+                        if self.made_from else upstream)
+                sys.exit(f"{dest} is there already and isn't {what}: a part's upstream "
+                         "file is never replaced. Move or rename one of them. Nothing was "
+                         "unpacked.")
+        else:
+            self.copy = (real, dest)
+        self.source = "upstream/" + name
+
+    @property
+    def where(self):
+        """The folder the sources went to, for a message."""
+        return P(self.out).sources()
+
+    def settings(self, name):
+        """The path to write a settings file of this name to: the top,
+        or beside the report as a sample when the project has one."""
+        top = P(self.out).top(name)
+        if not os.path.lexists(top):
+            return top
+        stem, ext = os.path.splitext(name)
+        # Not -sample: the run writes a project-sample.yaml of its own there.
+        sample = P(self.out).report(f"{stem}-unpacked{ext}")
+        self.kept.append((name, sample))
+        return sample
+
+    def sidecar(self, name):
+        """The path to write a drafted sidecar to, or None when the part
+        has one of that name, which is left as it is."""
+        path = P(self.out).sidecar(name)
+        if os.path.lexists(path):
+            self.kept.append((os.path.join("sidecars", self.part, name), None))
+            return None
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        return path
+
+    def from_lines(self, indent=2):
+        """project.yaml's lines that declare the part and what it was
+        unpacked from, under project:."""
+        pad = " " * indent
+        lines = [f"{pad}parts:", f"{pad}  {self.part}:", f"{pad}    kind: book"]
+        if self.source:
+            lines += [f"{pad}    from:", f"{pad}      file: {yaml_string(self.source)}",
+                      f"{pad}      unpacker: {self.unpacker}"]
+            if self.options:
+                lines.append(f"{pad}      options: ["
+                             + ", ".join(yaml_string(o) for o in self.options) + "]")
+        return lines
+
+    def write_project(self, text):
+        """Write project.yaml's text, with the part declared in it."""
+        block = "\n".join(self.from_lines()) + "\n"
+        if "\n  contents:" in text:
+            text = text.replace("\n  contents:", "\n" + block + "  contents:", 1)
+        elif "\nproject:\n" in "\n" + text:
+            text = ("\n" + text).replace("\nproject:\n", "\nproject:\n" + block, 1)[1:]
+        else:
+            text += "project:\n" + block
+        with open(self.settings(projectpaths.PROJECT_NAME), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def finish(self):
+        """Copy the upstream file in, record what was unpacked, and say
+        what was left as it was."""
+        write_record(self.out, self.part, self.unpacker, self.options,
+                     self.source or self.read_from)
+        if self.copy and os.path.isdir(self.copy[0]):
+            files, left = copy_folder(*self.copy)
+            print(f"{os.path.basename(self.copy[1])}/ copied to "
+                  f"{os.path.dirname(self.copy[1])}/, the part's upstream folder: "
+                  f"{files} file(s)"
+                  + (f"; left out: {', '.join(left)}" if left else "") + ".")
+        elif self.copy and self.made_from:
+            os.makedirs(os.path.dirname(self.copy[1]), exist_ok=True)
+            shutil.move(*self.copy)
+            print(f"{os.path.basename(self.copy[1])} written to "
+                  f"{os.path.dirname(self.copy[1])}/, the part's upstream file: "
+                  + (self.copy_said or f"a copy of {self.made_from}") + ".")
+        elif self.copy:
+            os.makedirs(os.path.dirname(self.copy[1]), exist_ok=True)
+            shutil.copyfile(*self.copy)
+            print(f"{os.path.basename(self.copy[1])} copied to "
+                  f"{os.path.dirname(self.copy[1])}/, the part's upstream file.")
+        if self.unrecorded:
+            print(self.unrecorded)
+        self.say_kept()
+
+    def say_kept(self):
+        """Say what of the project's was left as it was, and the lines
+        that add the part where its project.yaml was. A run that started
+        the unpacker has the part in its project.yaml already, and passes
+        on only notes: it's told where the settings it kept its own in
+        place of were written, which is all it would otherwise hear of
+        an outline the upstream file gave."""
+        if self.from_run:
+            for name, sample in self.kept:
+                if sample:
+                    print(f"NOTE: {name} is left as it is; the settings unpacking would "
+                          f"have written there are in {sample}, to copy from.",
+                          file=sys.stderr)
+            return
+        for name, sample in self.kept:
+            if sample:
+                print(f"{name} is there already and is left as it is; what this would have "
+                      f"written is {sample}.")
+            else:
+                print(f"{name} is there already and is left as it is.")
+        if any(name == projectpaths.PROJECT_NAME for name, _ in self.kept):
+            print(f"Add the part to {projectpaths.PROJECT_NAME}, under project:\n"
+                  + "\n".join(self.from_lines()))
 
 
 def xml_name(text):
@@ -40,14 +537,26 @@ def yaml_string(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+# How deep a book's contents may nest as an unpacker writes them. A
+# stranger's menus, navigation, or listings nest as deep as they like, the
+# readers and writers of contents call themselves at each level, and
+# project.yaml takes two levels of YAML for each (oerconfig.MAX_NESTING).
+# A book's nest five or six.
+CONTENTS_DEPTH = 16
+
+
 def contents_tree(outline, names, notes):
     """The navigation's entries as a contents tree. An entry that names a
     page is that page; one with entries beneath it is a group, opened by
     its own page when it has one. An entry that points inside a page
     (a fragment, after the page has already been named) is not a page
-    and is reported: that is the split's work."""
-    tree, stack, seen, inside = [], [], set(), 0
+    and is reported: that is the split's work. An entry deeper than
+    CONTENTS_DEPTH is kept at that depth, after the entry above it, and
+    said."""
+    tree, stack, seen, inside, deep = [], [], set(), 0, 0
     for depth, title, path, fragment in outline:
+        if depth >= CONTENTS_DEPTH:
+            depth, deep = CONTENTS_DEPTH - 1, deep + 1
         page = names.get(path)
         if page is None or page in seen:
             if page is not None:
@@ -59,6 +568,11 @@ def contents_tree(outline, names, notes):
         del stack[depth:]
         (stack[-1]["items"] if stack else tree).append(node)
         stack.append(node)
+    if deep:
+        notes.append(("navigation", "contents-too-deep",
+                      f"{deep} navigation entries nest more than {CONTENTS_DEPTH} "
+                      f"levels deep; each is kept at the {CONTENTS_DEPTH}th, after the "
+                      "entry above it"))
     if inside:
         notes.append(("navigation", "entries-inside-pages",
                       f"{inside} navigation entries point inside a page "
@@ -109,9 +623,47 @@ def write_contents(nodes, lines, indent, flagged, top=True):
             lines += extra
 
 
+# Where a role puts a person in the settings (lib/schema-project.yaml).
+# Any other relator makes a contributor in that role.
+ROLE_SETTINGS = {"aut": "authors", "adp": "adapters", "edt": "editors", "fnd": "funding"}
+
+
+def sort_people(found, notes):
+    """The settings a package's people go under, {setting: [entry]}, from
+    (element, name, role) as lib/epubsource.py reads them: a role that
+    is a MARC relator, by its code or its term, puts its person where
+    ROLE_SETTINGS says, or among the contributors in that role. A creator
+    with no role is an author and a contributor with none is a
+    contributor (ctb), as EPUB has it; a role that is no relator is
+    reported and taken as no role. A name holding a control character,
+    which a setting refuses, is reported and left out."""
+    sorted_people = {}
+    for element, name, role in found:
+        if people_module.CONTROL.search(name):
+            notes.append(("package", "name-not-kept",
+                          f"a {element}'s name holds a control character: "
+                          + repr(name[:60])))
+            continue
+        code = people_module.relator(role)
+        if role and code is None:
+            notes.append(("package", "role-not-a-relator",
+                          f"{name}, a {element}, has the role {role[:40]!r}, which isn't a "
+                          "MARC relator; taken as "
+                          + ("an author" if element == "creator" else "a contributor (ctb)")))
+        code = code or ("aut" if element == "creator" else "ctb")
+        setting = ROLE_SETTINGS.get(code, "contributors")
+        entry = {"name": name, "role": code} if setting == "contributors" else name
+        if entry not in sorted_people.setdefault(setting, []):
+            sorted_people[setting].append(entry)
+    return sorted_people
+
+
 def project_yaml(source, meta, tree, flagged, unnamed, title):
     """project.yaml's text. meta holds lists under title, language,
-    creator, identifier, publisher, description."""
+    identifier, publisher, description, and rights, whose first Creative
+    Commons deed's address is the license's (lib/licenses.py); the
+    authors' names under creator; or, in place of creator, people: the
+    settings sort_people gives."""
     lines = ["# Written by " + source + "; yours to edit.", "project:",
              "  identifier: " + xml_name((meta.get("identifier") or [title])[0]),
              "  title: " + yaml_string(title),
@@ -119,9 +671,20 @@ def project_yaml(source, meta, tree, flagged, unnamed, title):
     for key in ("description", "publisher"):
         if meta.get(key):
             lines.append(f"  {key}: " + yaml_string(meta[key][0]))
-    if meta.get("creator"):
-        lines.append("  authors:")
-        lines += ["    - " + yaml_string(a) for a in meta["creator"]]
+    spdx = next((s for s in map(licenses.from_address, meta.get("rights") or []) if s), None)
+    if spdx:
+        lines.append(f"  license: {spdx}")
+    found = meta["people"] if "people" in meta else {"authors": meta.get("creator") or []}
+    for setting in ("authors", "adapters", "editors", "contributors", "funding"):
+        if not found.get(setting):
+            continue
+        lines.append(f"  {setting}:")
+        for entry in found[setting]:
+            if isinstance(entry, dict):
+                lines += ["    - name: " + yaml_string(entry["name"]),
+                          "      role: " + entry["role"]]
+            else:
+                lines.append("    - " + yaml_string(entry))
     lines += ["  contents:"]
     write_contents(tree, lines, 4, flagged)
     for page in unnamed:
@@ -130,88 +693,22 @@ def project_yaml(source, meta, tree, flagged, unnamed, title):
     return "\n".join(lines) + "\n"
 
 
-def outside_folder(relative):
-    """True where relative, a path below the book's folder made from an
-    archive's own names (an EPUB's manifest, a cartridge's resources),
-    would land outside that folder: an absolute path, a drive, a NUL, or
-    a .. among its parts, a backslash read as a slash as Windows reads
-    one. The rule convert.py's extract_zip refuses an entry by."""
-    name = str(relative).replace("\\", "/")
-    return (not name or name.startswith("/") or "\0" in name
-            or re.match(r"^[A-Za-z]:", name) is not None
-            or ".." in name.split("/"))
-
-
-def write_file(out, relative, data):
-    """data, bytes, written to relative below the book's folder out, the
-    file itself opened through no link; returns its path. A path
-    outside_folder refuses raises ValueError, so an unpacker that didn't
-    ask first writes nothing outside the folder."""
-    if outside_folder(relative):
-        raise ValueError(f"{relative} would land outside the book's folder")
-    dest = P(out).source(*str(relative).split("/"))
-    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-    flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-    with os.fdopen(os.open(dest, flags, 0o666), "wb") as fh:
-        fh.write(data)
-    return dest
-
-
-# What an unpacker takes from an archive: generous for a book, and short
-# of filling a disk or the memory. A zip's member may expand MOST_RATIO
-# times its stored size, once it's past RATIO_FROM.
-MOST_FILES = 200000
-MOST_BYTES = 16 << 30
-MOST_RATIO = 1000
-RATIO_FROM = 1 << 20
-
-
-def over_limits(label, files, total):
-    """Why an archive of files files and total bytes in all is more than
-    an unpacker takes (MOST_FILES, MOST_BYTES), or None."""
-    if files > MOST_FILES:
-        return f"{label} holds more than {MOST_FILES} files"
-    if total > MOST_BYTES:
-        return f"{label} holds more than {MOST_BYTES >> 30} GB"
-    return None
-
-
-def zip_problem(path):
-    """Why the zip at path is refused before an unpacker reads a member,
-    or None: more files or bytes than over_limits takes, or a member that
-    expands more than MOST_RATIO times, past RATIO_FROM. Python's zipfile
-    reads no more of a member than the size its entry gives, so these are
-    what the zip says of its members, checked before any is read. A file
-    that isn't a zip that can be read is None, left for the unpacker to
-    say so."""
-    import zipfile
-    label = os.path.basename(path)
-    try:
-        with zipfile.ZipFile(path) as archive:
-            members = [info for info in archive.infolist() if not info.is_dir()]
-    except (OSError, zipfile.BadZipFile):
-        return None
-    problem = over_limits(label, len(members), sum(info.file_size for info in members))
-    if problem:
-        return problem
-    for info in members:
-        if info.file_size > RATIO_FROM \
-                and info.file_size > MOST_RATIO * max(info.compress_size, 1):
-            return (f"{label} holds {info.filename}, which expands more than "
-                    f"{MOST_RATIO} times")
-    return None
-
-
-def write_report(path, notes):
-    with open(path, "w", newline="", encoding=sidecars.CSV_ENCODING) as fh:
+def write_report(path, notes, top):
+    """unpack-report.csv at path, in output/ under the project's folder
+    top, written through no link (projectpaths.open_below): a program a
+    run started in the sandbox may have left one there."""
+    with projectpaths.open_below(top, path, newline="",
+                                 encoding=sidecars.CSV_ENCODING) as fh:
         writer = sidecars.csv_writer(fh)
         writer.writerow(["Where", "Check", "Detail"])
         writer.writerows(notes)
 
 
-def summarize(notes, out, pages):
-    print(f"{pages} page(s) and project.yaml written to {out}/")
+def summarize(notes, out, pages, placed=None):
+    if placed is not None and placed.part:
+        print(f"{pages} page(s) written to {placed.where}/, a part of the project {out}/")
+    else:
+        print(f"{pages} page(s) and project.yaml written to {out}/")
     counts = {}
     for _where, check, _detail in notes:
         counts[check] = counts.get(check, 0) + 1
@@ -219,3 +716,5 @@ def summarize(notes, out, pages):
         print(f"  {count:5d}  {check}")
     if notes:
         print(f"Details in {P(out).report('unpack-report.csv')}.")
+    if placed is not None:
+        placed.finish()

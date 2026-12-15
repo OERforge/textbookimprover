@@ -144,6 +144,17 @@
 -- You should have received a copy of the GNU General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+-- Text without the white space at its ends, or at its end, each end
+-- found once: '^%s*(.-)%s*$' and gsub('%s+$', '') try the rest at each
+-- character they take, the square of a stranger's run of spaces.
+local function trim(text)
+  local i = text:find('%S')
+  if not i then return '' end
+  local j = #text
+  while text:find('^%s', j) do j = j - 1 end
+  return text:sub(i, j)
+end
+
 local stringify = pandoc.utils.stringify
 
 
@@ -175,7 +186,7 @@ end
 local function label_words(name, fallback)
   local list = {}
   for word in (os.getenv(name) or fallback):gmatch('[^,]+') do
-    word = word:match('^%s*(.-)%s*$')
+    word = trim(word)
     if word ~= '' then list[#list + 1] = word:lower() end
   end
   return list
@@ -390,7 +401,7 @@ local function cell_latex(cell, notes)
     LineBreak = function() return pandoc.Space() end,
   })
   local text = pandoc.write(pandoc.Pandoc(contents), 'latex')
-  text = text:gsub('%s+$', ''):gsub('^%s+', ''):gsub('\n%s*\n', ' ')
+  text = trim(text):gsub('\n%s*\n', ' ')
   if cell.col_span > 1 then
     text = '\\multicolumn{' .. cell.col_span .. '}{c}{' .. text .. '}'
   end
@@ -929,7 +940,7 @@ local function width_of(tex, size, script, display)
           local over, under
           over, i = argument(tex, i)
           under, i = argument(tex, i)
-          local base = under:match('^%s*(.-)%s*$')
+          local base = trim(under)
           local command = base:match('^\\(%a+)$')
           add(math.max(width_of(over, 0.8 * size, true, display),
                        width_of(under, size, script, display)),
@@ -2472,7 +2483,12 @@ local function picture_of(block)
 end
 
 local function narrower(width, share)
-  local number, unit = (width or ''):match('^%s*([%d.]+)%s*(%a*%%?)%s*$')
+  -- As '^%s*([%d.]+)%s*(%a*%%?)%s*$' reads them, each part found once:
+  -- that pattern's two runs of spaces split a stranger's run every way.
+  local text = trim(width or '')
+  local after = text:match('^[%d.]+()')
+  local unit = after and text:match('^(%a*%%?)$', text:match('^%s*()', after))
+  local number = unit and text:sub(1, after - 1)
   number = tonumber(number)
   if not number then return false end
   if unit == '%' then return number <= share end
@@ -2881,7 +2897,7 @@ local function bookmark_text(math_)
   local text, warned = mathtext.text(math_)
   for _, tex in ipairs(warned) do table.insert(bookmark_warned, tex) end
   if not text then
-    table.insert(bookmark_tex, math_.text:match('^%s*(.-)%s*$'))
+    table.insert(bookmark_tex, trim(math_.text))
   end
   return text
 end

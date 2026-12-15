@@ -8,7 +8,8 @@ with no alt attribute, a heading level that skips, an id used twice, a
 table with neither header cells nor a caption, a page with no language
 or no title, an EPUB whose manifest and archive disagree. Each is
 something a validator would report and no one notices by looking at a
-page.
+page. And, as a note for a person to judge, media set to start by
+itself, which may play sound over a screen reader's speech.
 
 This is not epubcheck, the Nu HTML checker, or Ace, all of which know
 their specifications in full and two of which need Java. It is what can
@@ -42,9 +43,11 @@ import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from html.parser import HTMLParser
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
+import bags
 import alttext
+import limits
 import projectpaths
 
 # What a link names that isn't a file of the set, a scheme in any case
@@ -107,7 +110,50 @@ class Page:
         self.formula_headers = []   # (table number, TeX) of a th holding
                                     # only formulas
         self.presentation = False   # a reveal.js presentation (its div)
+        self.autoplays = []         # media set to start by itself (plays_itself)
         self.parse_error = None
+
+
+# A player's address asking it to start by itself: autoplay=1 as
+# YouTube's, Vimeo's, and Dailymotion's take it, autoPlay=true as Wistia's,
+# Kaltura's flashvars[autoPlay], and JW Player's autostart. Unless it asks
+# to start muted too (mute=1, muted=1, or Vimeo's background=1), which
+# plays no sound.
+AUTOPLAY_NAMES = ("autoplay", "autostart")
+MUTED_NAMES = ("mute", "muted", "background")
+TRUE_VALUES = ("1", "true", "yes", "on")
+
+
+def _asks_to_play(src):
+    """Whether a frame's address asks its player to start by itself, with
+    sound (AUTOPLAY_NAMES)."""
+    try:
+        query = urlsplit(src or "").query
+    except ValueError:
+        return False
+    plays = muted = False
+    for name, value in parse_qsl(query, keep_blank_values=True):
+        name = name.lower().rstrip("]").rsplit("[", 1)[-1]
+        if value.strip().lower() in TRUE_VALUES:
+            plays = plays or name in AUTOPLAY_NAMES
+            muted = muted or name in MUTED_NAMES
+    return plays and not muted
+
+
+def plays_itself(tag, attributes):
+    """What a start tag sets to start by itself, sound and all, as a
+    finding's detail, or None: a <video> or <audio> with autoplay, a video
+    with muted aside, or a frame whose address asks its player to
+    (_asks_to_play). WCAG 1.4.2 asks for a way to stop such a sound, which
+    a player's own controls may be; a reader hears it over a screen
+    reader's speech before finding them, so it's a note, for a person."""
+    if tag in ("video", "audio") and "autoplay" in attributes \
+            and not (tag == "video" and "muted" in attributes):
+        src = attributes.get("src") or ""
+        return f"<{tag}>" + (f" {src[:80]}" if src else "")
+    if tag == "iframe" and _asks_to_play(attributes.get("src")):
+        return attributes["src"][:120]
+    return None
 
 
 def is_math_span(classes):
@@ -238,6 +284,9 @@ class _Collector(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         self._read_header(tag, a)
+        played = plays_itself(tag, a)
+        if played:
+            self.page.autoplays.append(played)
         if a.get("id"):
             self.page.ids.append(a["id"])
         if tag == "span" and self._math is not None:
@@ -370,6 +419,9 @@ def read_xhtml(name, markup):
         tag = el.tag.replace(XHTML, "")
         if el.get("id"):
             page.ids.append(el.get("id"))
+        played = plays_itself(tag, el.attrib)
+        if played:
+            page.autoplays.append(played)
         if tag == "title" and page.title is None:
             page.title = " ".join("".join(el.itertext()).split())
         elif tag == "a" and el.get("href") is not None:
@@ -435,6 +487,8 @@ def check_page(page, findings):
                                     text if len(text) <= 80 else text[:79] + "\u2026"))
     if page.parse_error:
         findings.append(Finding(where, "not-well-formed", page.parse_error))
+    for played in page.autoplays:
+        findings.append(Finding(where, "media-autoplay", played))
     if not page.lang:
         findings.append(Finding(where, "no-lang",
                                 "the html element declares no language"))
@@ -644,13 +698,13 @@ def epub_documents(path):
     try:
         with zipfile.ZipFile(path) as archive:
             names = set(archive.namelist())
-            container = ET.fromstring(archive.read("META-INF/container.xml"))
+            container = ET.fromstring(bags.read_member(archive, "META-INF/container.xml"))
             rootfile = container.find(
                 ".//{urn:oasis:names:tc:opendocument:xmlns:container}rootfile")
             opf_name = rootfile.get("full-path") if rootfile is not None else None
             if not opf_name or opf_name not in names:
                 return []
-            opf = ET.fromstring(archive.read(opf_name))
+            opf = ET.fromstring(bags.read_member(archive, opf_name))
     except (OSError, KeyError, ET.ParseError, zipfile.BadZipFile, ValueError):
         return []
     opf_dir = posixpath.dirname(opf_name)
@@ -680,12 +734,12 @@ def check_epub(path):
                                     "the first entry must be mimetype"))
         elif infos[0].compress_type != zipfile.ZIP_STORED:
             findings.append(Finding(where, "mimetype-compressed", ""))
-        elif archive.read("mimetype") != b"application/epub+zip":
+        elif bags.read_member(archive, "mimetype") != b"application/epub+zip":
             findings.append(Finding(where, "mimetype-wrong",
-                                    archive.read("mimetype")[:40].decode(
+                                    bags.read_member(archive, "mimetype")[:40].decode(
                                         "ascii", "replace")))
         try:
-            container = ET.fromstring(archive.read("META-INF/container.xml"))
+            container = ET.fromstring(bags.read_member(archive, "META-INF/container.xml"))
         except (KeyError, ET.ParseError) as exc:
             return findings + [Finding(where, "no-container", str(exc))]
         rootfile = container.find(
@@ -695,7 +749,7 @@ def check_epub(path):
             return findings + [Finding(where, "no-package-document",
                                        str(opf_name))]
         try:
-            opf = ET.fromstring(archive.read(opf_name))
+            opf = ET.fromstring(bags.read_member(archive, opf_name))
         except ET.ParseError as exc:
             return findings + [Finding(opf_name, "not-well-formed", str(exc))]
         opf_dir = posixpath.dirname(opf_name)
@@ -741,7 +795,7 @@ def check_epub(path):
         pages = {}
         for name, media, _ in manifest.values():
             if media == "application/xhtml+xml" and name in names:
-                pages[name] = read_xhtml(name, archive.read(name).decode(
+                pages[name] = read_xhtml(name, bags.read_member(archive, name).decode(
                     "utf-8", "replace"))
         for page in pages.values():
             check_page(page, findings)
@@ -756,7 +810,7 @@ def check_epub(path):
             if key not in members:
                 return key
             try:
-                return hashlib.sha256(archive.read(key)).hexdigest()
+                return hashlib.sha256(bags.read_member(archive, key)).hexdigest()
             except Exception:       # a damaged member; the archive's checks name it
                 return key
         check_shared_alt(
@@ -874,7 +928,8 @@ def find_validator(name):
         if not os.path.isfile(named):
             return None
         if named.lower().endswith(".jar"):
-            return ["java", "-jar", named] if shutil.which("java") else None
+            return (["java"] + limits.java_options() + ["-jar", named]
+                    if shutil.which("java") else None)
         return [named]
     found = shutil.which(command)
     return [found] if found else None
@@ -887,7 +942,8 @@ def run_epubcheck(command, path):
         report = os.path.join(work, "epubcheck.json")
         try:
             subprocess.run(command + ["--json", report, path],
-                           capture_output=True, text=True, timeout=600)
+                           capture_output=True, text=True, timeout=600,
+                           env=limits.java_environment())
             with open(report, encoding="utf-8") as fh:
                 result = json.load(fh)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -910,7 +966,9 @@ def run_epubcheck(command, path):
 
 
 def run_vnu(command, paths):
-    """The Nu HTML checker's errors and warnings as findings.
+    """The Nu HTML checker's errors and warnings as findings, in order of
+    page, line, and column, since it checks pages side by side and gives
+    their messages in whatever order they're found.
 
     Its "info" messages -- Pandoc's trailing slashes on void elements,
     mostly -- are counted, not listed; they change nothing for a reader.
@@ -923,7 +981,8 @@ def run_vnu(command, paths):
         # too. The report is the first { onward, whatever precedes it.
         result = subprocess.run(
             command + ["--format", "json", "--stdout", "--exit-zero-always"]
-            + paths, capture_output=True, text=True, timeout=600)
+            + paths, capture_output=True, text=True, timeout=600,
+            env=limits.java_environment())
         text = result.stdout if "{" in result.stdout else result.stderr
         parsed = json.loads(text[text.index("{"):])
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -938,7 +997,7 @@ def run_vnu(command, paths):
             detail = ("the checker produced no report; it said: "
                       + (crash.strip() or repr(output[:200])))
         return [Finding("", "vnu:failed", detail)], 0
-    findings, infos = [], 0
+    found, infos = [], 0
     for message in parsed.get("messages", []):
         kind = message.get("type")
         if kind == "error":
@@ -953,8 +1012,12 @@ def run_vnu(command, paths):
         detail = message.get("message", "")
         if line:
             detail = f"line {line}: {detail}"
-        findings.append(Finding(where, check, detail))
-    return findings, infos
+        place = tuple(value if isinstance(value, int) else 0 for value in (
+            line, message.get("lastColumn"), message.get("firstLine", line),
+            message.get("firstColumn")))
+        found.append(((where,) + place + (check, detail), Finding(where, check, detail)))
+    found.sort(key=lambda item: item[0])
+    return [finding for _key, finding in found], infos
 
 
 def run_validators(pages, epubs):

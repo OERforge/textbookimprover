@@ -20,7 +20,7 @@ to nothing, images with no alt attribute, headings that skip a level,
 duplicate ids, tables with neither header cells nor a caption, pages
 with no language or title, and an EPUB whose manifest, spine, and
 archive disagree or whose package document lacks the metadata every
-EPUB needs; and a PowerPoint file a deck's pptx target wrote as a
+EPUB needs; media set to start by itself, as a note; and a PowerPoint file a deck's pptx target wrote as a
 PowerPoint deck is checked (lib/pptxcheck.py). They are not epubcheck,
 the Nu HTML checker, or Ace, which know their specifications in full.
 epubcheck and the Nu checker are run as well when they are installed --
@@ -90,16 +90,16 @@ import acecheck  # noqa: E402
 import axecheck  # noqa: E402
 import outputcheck  # noqa: E402
 import pdfcheck  # noqa: E402
+import projectpaths  # noqa: E402
 import pptxcheck  # noqa: E402
 import pptxparse  # noqa: E402
-import projectpaths  # noqa: E402
 import findings as findings_lib  # noqa: E402
 import wcag  # noqa: E402
 
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Check the pages, EPUBs, PDFs, and PowerPoint files a run wrote.")
     parser.add_argument("pages", nargs="*", help="HTML pages to check")
@@ -136,6 +136,7 @@ def main():
                              "page or the PDF has there (an element's markup, a link's "
                              "address), where each rule's are otherwise counted in one")
     args = parser.parse_args()
+    projectpaths.name_from_project()
 
     pages = list(args.pages)
     if args.pages_file:
@@ -191,6 +192,8 @@ def main():
         notes.append(wcag.CHOICES_ALONE)
     if args.ace_unsafe_zip and not args.wcag:
         notes.append(acecheck.UNSAFE_ALONE)
+    if args.ace_no_sandbox and not args.wcag:
+        notes.append(acecheck.NO_SANDBOX_ALONE)
     if args.wcag:
         version, level, best_practice, experimental = wcag.chosen(args)
         named = bool(args.pages or args.pages_file or args.epub or args.pdf or args.pptx)
@@ -215,7 +218,8 @@ def main():
         elif not ace:
             wcag_lines.append(why)
         else:
-            found, lines = acecheck.check(ace, epubs, unsafe_zip=args.ace_unsafe_zip)
+            found, lines = acecheck.check(ace, epubs, unsafe_zip=args.ace_unsafe_zip,
+                                          no_sandbox=args.ace_no_sandbox)
             wcag_findings += found
             wcag_lines += lines
         command = None if args.quick else outputcheck.find_validator("verapdf")
@@ -312,4 +316,11 @@ def pdf_summary(pdf_findings, by_file=False):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Started by a run: the programs it starts get the run's processor
+    # time (lib/limits.py).
+    import limits
+    limits.inherit()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

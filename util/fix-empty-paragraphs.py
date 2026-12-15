@@ -31,17 +31,24 @@ import sys
 from collections import defaultdict
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import limits  # noqa: E402
+import projectpaths  # noqa: E402
 import pdfparagraphs  # noqa: E402
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(description="Remove content-free paragraph "
                                  "structure elements from a tagged PDF.")
-    ap.add_argument("input")
-    ap.add_argument("output", nargs="?")
+    ap.add_argument("input", help="the tagged PDF to read")
+    ap.add_argument("output", nargs="?",
+                    help="the PDF to write; needed unless --list is given")
     ap.add_argument("--list", action="store_true",
                     help="report what would be removed and exit")
     args = ap.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     if not args.list and not args.output:
         ap.error("give an output path, or use --list")
     if pdfparagraphs.pikepdf is None:

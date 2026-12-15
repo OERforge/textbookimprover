@@ -53,7 +53,9 @@ import re
 EMPTY = re.compile(r"<th\b((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>"
                    r"((?:\s|\u00a0|&nbsp;|&#160;|&#x0*a0;)*)</th\s*>", re.I)
 # The attributes a <td> doesn't take.
-HEADER_ONLY = re.compile(r"""\s+(?:scope|abbr)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""",
+# From the start of a run of white space only (each space of a stranger's
+# long run tried it, the run's square).
+HEADER_ONLY = re.compile(r"""(?<!\s)\s+(?:scope|abbr)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""",
                          re.I)
 CLASS = re.compile(r"""(\sclass\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.I)
 MARK = "empty-header"

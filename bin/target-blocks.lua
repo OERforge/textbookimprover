@@ -1,11 +1,23 @@
 -- target-blocks.lua -- a passage for some editions, and the title block
 -- switch. Runs at render time, once per target, with TARGET_NAME set to
--- the target's name and TITLE_BLOCK to "on" or "off".
+-- the target's name and TITLE_BLOCK to "on" or "off", and
+-- TARGET_AUDIENCE to the readers of the edition the target builds
+-- (lib/editions.py), unset for a target that builds none.
 --
 -- A Div or Span with a targets attribute names the targets it is for:
 --   ::: {targets="epub print"}   kept for epub and print, dropped elsewhere
 --   ::: {targets="!epub"}        kept for every target but epub
 -- A kept passage is unwrapped; the attribute never reaches the output.
+--
+-- A Div or Span with an audience attribute names the readers it is for,
+-- as a page's audience in the book's contents does:
+--   ::: {audience="instructors"}
+-- An edition keeps it where its audience shares a reader with the
+-- edition's, unwrapped, and drops it elsewhere. A target that builds no
+-- edition keeps it: unwrapped, or for a Markdown or AsciiDoc target,
+-- whose files are sources again, as it is, attribute and all, so that it
+-- reads back to the passage. convert.py has stopped the run where an
+-- audience isn't learners, instructors, or mentors.
 --
 -- A Markdown or AsciiDoc target's file ends with the footer setting, in
 -- a div of class oer-footer (FOOTER_JSON, which convert.py sets).
@@ -15,9 +27,10 @@
 --
 -- A Div or Span with class embed is an <iframe> html-source.lua read,
 -- its attributes the frame's and its content a link to what it framed.
--- An HTML writer gets the <iframe> back; every other writer gets the
--- link, since an EPUB reading system can't be relied on to load a remote
--- frame and a printed page can't at all. The Markdown writer is the
+-- An HTML writer gets the <iframe> back, and the link after it too where
+-- --active-content strip held the frame's allow (class allow-held); every
+-- other writer gets the link, since an EPUB reading system can't be relied
+-- on to load a remote frame and a printed page can't at all. The Markdown writer is the
 -- exception: it keeps the Div, attributes and all, so a Markdown source
 -- holds the decision and reads back to it.
 --
@@ -35,6 +48,10 @@
 --
 -- A code block on a page or in an EPUB takes keyboard focus, so it can be
 -- scrolled by the keys when it scrolls.
+--
+-- A div that opens with a heading styled in its own right stays the div,
+-- on a page and in an EPUB, its style its own: the writers made it the
+-- heading's section with the heading's style in place of its own.
 --
 -- Copyright 2026 Robert Szarka
 --
@@ -66,6 +83,15 @@ local function lost(kind, detail)
 end
 
 local TARGET = os.getenv('TARGET_NAME') or ''
+-- The edition's readers, or nil for a target that builds no edition.
+local AUDIENCE = nil
+do
+  local given = os.getenv('TARGET_AUDIENCE')
+  if given and given ~= '' then
+    AUDIENCE = {}
+    for word in given:gmatch('[^%s,]+') do AUDIENCE[word] = true end
+  end
+end
 local TITLE_BLOCK = (os.getenv('TITLE_BLOCK') or 'on') ~= 'off'
 local TITLE_WRITER = os.getenv('TITLE_WRITER') or ''
 -- convert.py's LANGUAGE_KEY, and the writers whose files are sources again.
@@ -331,20 +357,91 @@ local function escape(value)
   return (value:gsub('&', '&amp;'):gsub('"', '&quot;'):gsub('<', '&lt;'))
 end
 
+-- What a frame's <iframe> is written with of what its source gave it:
+-- no event handler (on...), whose value is a script, no srcdoc, which is
+-- a whole page of its own, and no name HTML wouldn't read as one
+-- attribute. Its address is an https: one, or one with no scheme (the
+-- book's own); a frame with another (javascript:, data:, http:) isn't
+-- written, only its link's text, since the page it shows would run in the
+-- book's.
+local function frame_attribute(name)
+  local lower = name:lower()
+  return name:match('^[%a_][%w_.:-]*$') ~= nil and not lower:match('^on')
+    and lower ~= 'srcdoc'
+end
+
+-- An address's scheme as a browser reads it, lowercased, or nil, and the
+-- address so read: the URL standard takes out every tab and line break,
+-- and any control character or space at the start, before it reads the
+-- scheme, so "java\tscript:" is javascript:. A DEL at the start, which it
+-- keeps, is taken out too, reading more addresses as having a scheme.
+local function scheme_of(address)
+  local text = (address or ''):gsub('[\t\n\r]', ''):gsub('^[%c ]+', ''):lower()
+  return text:match('^([%a][%w+.-]*):'), text
+end
+
+local function frame_address(src)
+  local scheme = scheme_of(src)
+  return src ~= nil and src:match('%S') ~= nil
+    and (scheme == nil or scheme == 'https')
+end
+
+-- Whether an address runs a script (javascript:, vbscript:, livescript:)
+-- or is a page or a drawing made of its own text (data: as HTML, XHTML,
+-- or SVG), the schemes lib/activecontent.py reports: a frame's so
+-- addressed is its link's text in a Word file and an EPUB, as in a page.
+local SCRIPT_SCHEMES = { javascript = true, vbscript = true, livescript = true }
+local SCRIPT_DATA = { 'text/html', 'application/xhtml', 'image/svg+xml' }
+
+local function script_address(address)
+  local scheme, text = scheme_of(address)
+  if scheme == nil then return false end
+  if SCRIPT_SCHEMES[scheme] then return true end
+  if scheme ~= 'data' then return false end
+  local kind = text:match('^data:%s*([^;,]*)') or ''
+  for _, one in ipairs(SCRIPT_DATA) do
+    if kind:sub(1, #one) == one then return true end
+  end
+  return false
+end
+
 local function embed(el, block)
   -- A source target keeps the frame, for its own filter to write.
   if FORMAT:match('markdown') or FORMAT:match('asciidoc') then return nil end
   if not FORMAT:match('html') or FORMAT:match('epub') then
     lost('frame', el.attributes['title'] or el.attributes['src'] or '')
-    return el.content
+    return el.content:walk({ Link = function(link)
+      if script_address(link.target) then return link.content end
+    end })
+  end
+  if not frame_address(el.attributes['src']) then
+    lost('frame', el.attributes['title'] or '')
+    return el.content:walk({ Link = function(link) return link.content end })
   end
   local parts = { '<iframe' }
   for _, pair in ipairs(el.attributes) do
-    parts[#parts + 1] = (' %s="%s"'):format(pair[1], escape(pair[2]))
+    if frame_attribute(pair[1]) then
+      parts[#parts + 1] = (' %s="%s"'):format(pair[1], escape(pair[2]))
+    end
   end
   local markup = table.concat(parts) .. '></iframe>'
-  if block then return pandoc.RawBlock('html', markup) end
-  return pandoc.RawInline('html', markup)
+  -- A frame whose allow --active-content strip held (lib/activecontent.py's
+  -- HELD_CLASS) keeps its link after it, as the EPUB has in its place: an
+  -- activity that wanted the camera or the microphone works at its own
+  -- address, where the browser asks in that site's name.
+  local held = el.classes:includes('allow-held')
+  if block then
+    local frame = pandoc.RawBlock('html', markup)
+    if not held then return frame end
+    local blocks = pandoc.Blocks({ frame })
+    blocks:extend(el.content)
+    return blocks
+  end
+  local frame = pandoc.RawInline('html', markup)
+  if not held then return frame end
+  local inlines = pandoc.Inlines({ frame, pandoc.Space() })
+  inlines:extend(el.content)
+  return inlines
 end
 
 -- A formula in display style, its TeX opening with \displaystyle (as
@@ -551,6 +648,30 @@ local function own_colors(doc)
   return owncolors.dark_partners(doc)
 end
 
+-- A div of the source's own whose first block is a heading with
+-- attributes of its own (a style, a tabindex) is kept as the div, the
+-- heading inside it, on a page and in an EPUB. Pandoc's writers make such
+-- a div the heading's section (makeSections, Text/Pandoc/Shared.hs) and
+-- merge the two's attributes with the heading's first (combineAttr), so
+-- the div's style went where the heading had one: a navy box holding a
+-- white heading and white text came out as a section styled as the
+-- heading, the text white on the white page, or, without an id, as no
+-- section and no div at all. The heading and what follows it go in a div
+-- of no attributes, which the writer makes the heading's section and
+-- writes as nothing, and the div keeps its own.
+local function kept_div(div)
+  if not (FORMAT:match('html') or FORMAT:match('epub')) then return nil end
+  local first = div.content[1]
+  if not (first and first.t == 'Header' and #first.attributes > 0) then
+    return nil
+  end
+  if div.identifier == '' and #div.classes == 0 and #div.attributes == 0 then
+    return nil
+  end
+  div.content = { pandoc.Div(div.content) }
+  return div
+end
+
 local function hidden_captions(doc)
   if not (FORMAT:match('html') or FORMAT:match('epub') or FORMAT == 'revealjs') then
     return nil
@@ -576,16 +697,170 @@ local function display_styles(doc)
   return doc
 end
 
+-- Whether the edition keeps a passage for readers (an audience
+-- attribute): one with no edition keeps every passage.
+local function for_readers(spec)
+  if AUDIENCE == nil then return true end
+  for word in spec:gmatch('[^%s,]+') do
+    if AUDIENCE[word] then return true end
+  end
+  return false
+end
+
 local function resolve(el)
   local spec = el.attributes['targets']
-  if spec == nil then
+  local readers = el.attributes['audience']
+  if spec == nil and readers == nil then
     if el.classes:includes('embed') then
       return embed(el, el.t == 'Div')
     end
     return nil
   end
-  if not wanted(spec) then return {} end
+  if spec ~= nil and not wanted(spec) then return {} end
+  if readers ~= nil and not for_readers(readers) then return {} end
+  if readers ~= nil and AUDIENCE == nil and SOURCE_WRITERS[FORMAT] then
+    -- A source again keeps the passage as the author wrote it, less a
+    -- targets attribute this target has answered.
+    el.attributes['targets'] = nil
+    return el
+  end
   return el.content
+end
+
+-- Text written twice, once for the eye and once for a screen reader: an
+-- element hidden from a screen reader (aria-hidden), beside one hidden
+-- from the eye, by a class (sr-only and its kin) or a style that sets it
+-- absolutely and clips it, or shrinks it, to nothing: "~4 hrs" beside
+-- "About 4 hours", a lesson's number beside "Lesson 1: Introduction".
+-- A page and an EPUB hide each as the author meant; a writer with neither
+-- styles nor ARIA, Word's, LaTeX's, PowerPoint's, sets both for every
+-- reader ("~4 hrsAbout 4 hours"). There the screen reader's words are
+-- kept, which say the most, and the other's go, a loss the fidelity
+-- report names: where an element hidden from a screen reader has, beside
+-- it in the same paragraph or list of blocks, past spaces and line breaks
+-- (html-source.lua puts one between two spans each set on a line of its
+-- own, a lesson's number over its sr-only "Lesson 1: "), one hidden from
+-- the eye, or
+-- something that opens with one (after it) or ends with one (before it),
+-- through a link, a span, emphasis, a heading, or a div. Not for Pandoc's
+-- Markdown, a source again, whose file keeps both, as the author wrote
+-- them, with their attributes; AsciiDoc's keeps a class and not
+-- aria-hidden, so the pair is shown there too. An element hidden from one
+-- reader alone, with no partner, is kept.
+local EYE_HIDDEN_CLASSES = { ['sr-only'] = true, ['visually-hidden'] = true,
+                             visuallyhidden = true, ['screen-reader-text'] = true,
+                             ['screen-reader-only'] = true, ['element-invisible'] = true }
+local EDGE_HOLDERS = { Span = true, Strong = true, Emph = true, Link = true, Underline = true,
+                       SmallCaps = true, Strikeout = true, Div = true, Para = true,
+                       Plain = true, Header = true }
+local MAX_EDGE_DEPTH = 32
+
+-- A style's declarations, {property = value}, in small letters, each
+-- found once, at its semicolon.
+local function declarations(style)
+  local found = {}
+  for declaration in ((style or '') .. ';'):gmatch('([^;]*);') do
+    local property, value = declaration:match('^%s*([%w-]+)%s*:(.*)$')
+    if property then found[property:lower()] = value:lower() end
+  end
+  return found
+end
+
+local function hidden_from_eye(el)
+  if not el or (el.t ~= 'Span' and el.t ~= 'Div') then return false end
+  for _, class in ipairs(el.classes) do
+    if EYE_HIDDEN_CLASSES[class:lower()] then return true end
+  end
+  local style = el.attributes.style
+  if not style then return false end
+  local found = declarations(style)
+  local position = (found.position or ''):match('^%s*(%a+)')
+  if position ~= 'absolute' and position ~= 'fixed' then return false end
+  if found.clip or found['clip-path'] then return true end
+  local function tiny(value)
+    return value and (value:match('^%s*0') or value:match('^%s*1px')) ~= nil
+  end
+  return tiny(found.width) and tiny(found.height)
+end
+
+local function hidden_from_reader(el)
+  return (el.t == 'Span' or el.t == 'Div')
+    and (el.attributes['aria-hidden'] or ''):lower():match('^%s*true%s*$') ~= nil
+end
+
+local function is_blank(el)
+  return el and (el.t == 'Space' or el.t == 'SoftBreak' or el.t == 'LineBreak')
+end
+
+-- The element of list beside index i, step 1 after it or -1 before, past
+-- spaces and line breaks.
+local function beside(list, i, step)
+  local j = i + step
+  while is_blank(list[j]) do j = j + step end
+  return list[j]
+end
+
+-- Whether el is hidden from the eye, or opens with (first) or ends with
+-- such an element, through what holds it.
+local function edge_hidden(el, first, depth)
+  if el == nil or depth > MAX_EDGE_DEPTH then return false end
+  if hidden_from_eye(el) then return true end
+  if not EDGE_HOLDERS[el.t] then return false end
+  local content = el.content
+  return edge_hidden(beside(content, first and 0 or #content + 1, first and 1 or -1),
+                     first, depth + 1)
+end
+
+-- A block hidden from a screen reader: a div so, or a paragraph that
+-- holds nothing but a span so.
+local function block_hidden_from_reader(block)
+  if block.t == 'Div' then return hidden_from_reader(block) end
+  if block.t ~= 'Para' and block.t ~= 'Plain' then return false end
+  local only = nil
+  for _, inline in ipairs(block.content) do
+    if not is_blank(inline) then
+      if only then return false end
+      only = inline
+    end
+  end
+  return only ~= nil and hidden_from_reader(only)
+end
+
+-- list without each element hidden_here says is hidden from a screen
+-- reader that has a partner hidden from the eye beside it, and a space
+-- the element leaves at an edge or doubled, of the two it stood between a
+-- line break kept; nil where none goes.
+local function partners_dropped(list, hidden_here)
+  local out, changed, skip_space, dropped = pandoc.List(), false, false, false
+  for i, el in ipairs(list) do
+    dropped = false
+    if skip_space and is_blank(el) then
+      skip_space = false
+      if el.t == 'LineBreak' and #out > 0 then out[#out] = el end
+    elseif hidden_here(el) and (edge_hidden(beside(list, i, 1), true, 0)
+                                or edge_hidden(beside(list, i, -1), false, 0)) then
+      lost('screen-reader-pair', pandoc.utils.stringify(el))
+      changed, dropped = true, true
+      skip_space = #out == 0 or is_blank(out[#out])
+    else
+      skip_space = false
+      out:insert(el)
+    end
+  end
+  if not changed then return nil end
+  if dropped and is_blank(out[#out]) then out:remove(#out) end
+  return out
+end
+
+local function screen_reader_pairs(doc)
+  if FORMAT == 'markdown' or FORMAT:match('html') or FORMAT:match('epub')
+      or FORMAT == 'revealjs' then
+    return nil
+  end
+  return doc:walk({
+    Inlines = function(inlines) return partners_dropped(inlines, hidden_from_reader) end,
+    Blocks = function(blocks) return partners_dropped(blocks, block_hidden_from_reader) end,
+  })
 end
 
 -- A page with no title is named by its own name in <title>, not by
@@ -619,10 +894,85 @@ local function holds_formula(title)
   return found
 end
 
+-- The mark a page's only H1 left in the box with a background it was
+-- lifted out of (html-source.lua's take_h1), so that the title could be
+-- taken from it: a navy banner holding a label over the H1 held the label
+-- alone, under the page's title. Found through divs from the page's top,
+-- as the lift went, where the page puts the heading back in a div of no
+-- attributes, which the writer makes the heading's section and writes as
+-- nothing, so that a box the heading opens keeps its own (kept_div). A
+-- book (EPUB, PDF) starts a chapter at a heading at the top, and Word,
+-- Markdown, and AsciiDoc write the title's heading first: the mark is
+-- dropped there, as it is wherever it's left, and a box that held the
+-- heading alone with it, which drew an empty band under the title.
+local TITLE_PLACE = 'own-title-place'
+
+local function title_place(blocks)
+  for _, block in ipairs(blocks) do
+    if block.t == 'Div' then
+      if block.classes:includes(TITLE_PLACE) and #block.content == 0 then
+        return block
+      end
+      local found = title_place(block.content)
+      if found then return found end
+    end
+  end
+  return nil
+end
+
+local function empty_place(block)
+  return block.t == 'Div' and block.classes:includes(TITLE_PLACE) and #block.content == 0
+end
+
+-- A div that holds nothing but marks left empty, and no id a link may
+-- lead to, is one itself, from the inside out: each div is read once,
+-- however deep a stranger's page nests them.
+local function emptied(div)
+  if div.identifier ~= '' or #div.content == 0 or div.classes:includes(TITLE_PLACE) then
+    return nil
+  end
+  for _, block in ipairs(div.content) do
+    if not empty_place(block) then return nil end
+  end
+  return pandoc.Div({}, pandoc.Attr('', { TITLE_PLACE }))
+end
+
+local function put_back(place, heading)
+  place.content = { heading }
+  place.attr = pandoc.Attr()
+end
+
+-- A page's H1 that stayed a heading of its own (promote_h1_to_title left
+-- the page its declared title) stands before the box it was lifted out
+-- of, which holds the mark, and goes back there on the page.
+local function title_places(doc)
+  if TITLE_WRITER == 'html' then
+    for i = 2, #doc.blocks do
+      local place = doc.blocks[i].t == 'Div' and title_place({ doc.blocks[i] })
+      if place then
+        local heading = doc.blocks[i - 1]
+        if heading.t == 'Header' and heading.level == 1 then
+          doc.blocks:remove(i - 1)
+          put_back(place, heading)
+        end
+        break
+      end
+    end
+  end
+  return doc:walk({ Div = emptied }):walk({ Div = function(div)
+    if empty_place(div) then return {} end
+    if div.classes:includes(TITLE_PLACE) then
+      div.classes = div.classes:filter(function(class) return class ~= TITLE_PLACE end)
+      return div
+    end
+  end })
+end
+
 -- A page whose title is its own H1 (the filter marked it title-heading,
 -- having taken the heading out of the body so the split, the contents,
 -- and the numbering find the title in one place) gets the heading back as
--- its first block, its id with it. HTML then names the page with
+-- its first block, its id with it, or on the page in the box it was
+-- lifted out of (title_place). HTML then names the page with
 -- pagetitle, for <title>, and has no title block to say it twice; Word
 -- gets a Heading 1 rather than a Title paragraph (docxtarget.py puts the
 -- title in the file's properties); Markdown and AsciiDoc keep the title in
@@ -655,6 +1005,16 @@ local function title_heading(doc)
   meta[LANGUAGE_KEY] = nil
   if language ~= '' and not SOURCE_WRITERS[FORMAT] then
     meta.lang = pandoc.MetaString(language)
+  end
+  -- The page's author, which the filter keeps apart where only its byline
+  -- is hidden (author_byline: meta, figures-and-tables.lua): a Markdown
+  -- or an AsciiDoc file's own metadata, which a run reading the file back
+  -- takes for the page's author; a Word file's properties have it from
+  -- docxtarget.py; and an HTML page has it in its head already.
+  local author = meta['byline-author']
+  meta['byline-author'] = nil
+  if author ~= nil and SOURCE_WRITERS[FORMAT] and meta.author == nil then
+    meta.author = author
   end
   -- A declared title with a formula, which Pandoc's writers give the
   -- formula's TeX where they make the title text ("The x^2 law"): its
@@ -698,7 +1058,13 @@ local function title_heading(doc)
   if TITLE_WRITER == 'markdown' and page_type ~= '' then
     attributes = { ['epub:type'] = page_type }
   end
-  doc.blocks:insert(1, pandoc.Header(1, content, pandoc.Attr(id, {}, attributes)))
+  local heading = pandoc.Header(1, content, pandoc.Attr(id, {}, attributes))
+  local place = TITLE_WRITER == 'html' and title_place(doc.blocks)
+  if place then
+    put_back(place, heading)
+  else
+    doc.blocks:insert(1, heading)
+  end
   if TITLE_WRITER == 'html' then
     meta.pagetitle = pandoc.MetaString(title_text(meta.title, texts))
     meta.title = nil
@@ -723,7 +1089,14 @@ end
 
 local function drop_title_block(meta)
   link_color(meta)
-  if meta.title == nil and meta.pagetitle == nil and own_name() ~= '' then
+  -- A page with no title is named in <title> by title-meta, the title for
+  -- its metadata, where it has one (a deck with no title slide, from its
+  -- properties or its first slide's title: pptxsource.py), else by its
+  -- file's name, which Pandoc would give it anyway, saying so.
+  local named = meta['title-meta'] and pandoc.utils.stringify(meta['title-meta']) or ''
+  if meta.title == nil and meta.pagetitle == nil and named:match('%S') then
+    meta.pagetitle = pandoc.MetaString(named)
+  elseif meta.title == nil and meta.pagetitle == nil and own_name() ~= '' then
     meta.pagetitle = pandoc.MetaString(own_name())
     if TITLE_BLOCK then return meta end
   end
@@ -759,6 +1132,7 @@ return {
   -- function before the div or span around it, and an EPUB reported a
   -- picture on another server and a link to a file it left out.
   { Div = resolve, Span = resolve },
+  { Pandoc = screen_reader_pairs },
   -- A formula in a picture's description is its text before an EPUB names
   -- a link by the description, and a caption is compared with the alt
   -- text, or with that link's text, once the link is made, and before a
@@ -770,7 +1144,9 @@ return {
   separate_notes,
   { Pandoc = display_styles },
   { Pandoc = own_colors },
+  { Div = kept_div },
   { CodeBlock = focusable_code },
   { Pandoc = title_heading },
+  { Pandoc = title_places },
   { Meta = drop_title_block },
 }

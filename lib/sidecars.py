@@ -104,12 +104,13 @@ class _GuardedWriter:
     line feed alone, an older Python's writer (3.9.25, measured) leaves a
     cell's carriage return unquoted, and no reader takes the row back."""
 
-    def __init__(self, fh, options):
+    def __init__(self, fh, options, guard=True):
         self._writer = csv.writer(fh, **options)
         self._quoted = csv.writer(fh, **dict(options, quoting=csv.QUOTE_ALL))
+        self._guard = guard
 
     def writerow(self, row):
-        row = [guarded(cell) for cell in row]
+        row = [guarded(cell) for cell in row] if self._guard else list(row)
         if any(isinstance(cell, str) and ("\r" in cell or "\n" in cell) for cell in row):
             return self._quoted.writerow(row)
         return self._writer.writerow(row)
@@ -128,6 +129,13 @@ def csv_writer(fh, **options):
     spreadsheet: a report, a sample, or a sidecar a tool writes, each
     cell guarded() against being taken for a formula."""
     return _GuardedWriter(fh, options)
+
+
+def plain_writer(fh, **options):
+    """csv.writer(fh, **options) for a CSV TextbookImprover reads back
+    itself, a file of its work folder: no cell guarded, but a row holding
+    a line's end in a cell quoted whole, as csv_writer's is."""
+    return _GuardedWriter(fh, options, guard=False)
 
 
 def csv_lines(fh):

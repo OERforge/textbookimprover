@@ -26,10 +26,34 @@ dark page's light text, each read well in light mode and at 1.05:1 to
 - A background of its own and no text color: the class own-background,
   for page.css to keep its text in the light mode's color in dark mode, as
   the source made it to be read on that background; and what's inside it
-  is left as the source colored it, for the same background.
+  is left as the source colored it, for the same background. But a
+  background the light mode's text doesn't read on, under 4.5:1, a navy
+  banner say, was made for light text the reader didn't keep: an HTML
+  source's text color on a paragraph inside it, which Pandoc's reader
+  drops with the paragraph's other attributes, or one a stylesheet gave.
+  So it gets the dark mode's text, #fdfdfd, in both modes, where that
+  reads better on it, and the class own-dark-background, for page.css to
+  print its background with it.
 - Both, or a background that isn't one color (a picture, a gradient, one
   partly transparent): left as it is, and what's inside it too, since what
   it sits on can't be told.
+
+An element the reader keeps as raw tags, as html-raw.lua keeps <details>
+and <summary>, is read the same way from its opening tag's style, the
+tag's class and style rewritten, and what stands between it and its
+closing tag is what's inside it: a light <details> box's answer, its
+paragraphs and its table's caption, kept the light mode's text in dark
+mode, where it had the dark mode's light text on its light background.
+Only those two tags are read, and only as Pandoc's HTML reader writes a
+tag back, each attribute a name alone or a value in double quotes that
+holds none; any other raw tag is left as it was written. The page's
+check of what can run in a browser (lib/activecontent.py) reads a raw
+tag before this filter runs, so a rewrite here must leave the tag's
+attributes as the check found them: a <textarea> kept whole from a
+Markdown page, written with single quotes, had its class written into
+another attribute's value, which made a word inside that value an
+attribute of its own, an event handler that passed
+--active-content refuse.
 
 A value that isn't a color, or not one known here (`inherit`,
 `currentColor`, `transparent`, a color partly transparent, a name CSS
@@ -64,6 +88,10 @@ M.RATIO = 4.6
 M.TEXT = { 0x1a, 0x1a, 0x1a }
 M.DARK_TEXT = { 0xfd, 0xfd, 0xfd }
 M.CLASS = 'own-background'
+M.DARK_CLASS = 'own-dark-background'
+-- WCAG's least contrast for text (1.4.3), under which a background is one
+-- the light mode's text doesn't read on.
+M.LEGIBLE = 4.5
 
 -- CSS Color 4's named colors (https://www.w3.org/TR/css-color-4/#named-colors).
 local NAMED = {
@@ -145,10 +173,32 @@ local function hsl_to_rgb(h, s, l)
   return f(0) * 255, f(8) * 255, f(4) * 255
 end
 
+-- Text without the white space at either end, and a style without what
+-- ends it (white space, a semicolon, white space again), each found from
+-- its ends. The patterns these stand for, '^%s*(.-)%s*$' and
+-- '%s*;?%s*$', try the rest at each character they take, so a run of
+-- spaces in a stranger's style costs the square or the cube of its
+-- length; these cost no more than the length.
+local function trim(text)
+  local i = text:find('%S')
+  if not i then return '' end
+  local j = #text
+  while text:find('^%s', j) do j = j - 1 end
+  return text:sub(i, j)
+end
+
+local function without_end(style)
+  local j = #style
+  while j > 0 and style:find('^%s', j) do j = j - 1 end
+  if j > 0 and style:sub(j, j) == ';' then j = j - 1 end
+  while j > 0 and style:find('^%s', j) do j = j - 1 end
+  return style:sub(1, j)
+end
+
 -- A CSS color as { r, g, b }, 0 to 255, when it's one known here and opaque;
 -- false for a value that says no color of its own; nil for anything else.
 function M.parse(value)
-  local v = value:lower():gsub('^%s+', ''):gsub('%s+$', '')
+  local v = trim(value:lower())
   if NONE[v] then return false end
   local hex = v:match('^#(%x+)$')
   if hex then
@@ -283,11 +333,11 @@ function M.declarations(style)
   local out, depth, quote, start = {}, 0, nil, 1
   local function take(stop)
     local text = style:sub(start, stop)
-    local prop, value = text:match('^%s*([%w%-]+)%s*:%s*(.-)%s*$')
+    local prop, after = text:match('^%s*([%w%-]+)%s*:()')
     if prop then
-      local important = false
-      local bare = value:match('^(.-)%s*!%s*[Ii][Mm][Pp][Oo][Rr][Tt][Aa][Nn][Tt]$')
-      if bare then value, important = bare, true end
+      local value, important = trim(text:sub(after)), false
+      local bang = value:match('()!%s*[Ii][Mm][Pp][Oo][Rr][Tt][Aa][Nn][Tt]$')
+      if bang then value, important = trim(value:sub(1, bang - 1)), true end
       out[#out + 1] = { prop:lower(), value, important }
     end
   end
@@ -311,22 +361,20 @@ end
 -- color (false for none, nil for one not known here), and its background:
 -- 'none', 'color' (one opaque color), or 'other'.
 local function colors(style)
-  local text, background = nil, 'none'
+  local text, background, ground = nil, 'none', nil
   for _, d in ipairs(M.declarations(style)) do
     local prop, value = d[1], d[2]
     if prop == 'color' then
       text = { value = value, rgb = M.parse(value), important = d[3] }
-    elseif prop == 'background-color' then
+    elseif prop == 'background-color' or prop == 'background' then
       local rgb = M.parse(value)
       background = rgb and 'color' or (rgb == false and 'none' or 'other')
-    elseif prop == 'background' then
-      local rgb = M.parse(value)
-      background = rgb and 'color' or (rgb == false and 'none' or 'other')
+      ground = rgb or nil
     elseif prop == 'background-image' then
       if M.parse(value) ~= false then background = 'other' end
     end
   end
-  return text, background
+  return text, background, ground
 end
 
 -- An element's, a row's, or a cell's attributes made over as its style
@@ -337,11 +385,18 @@ local function own(holder)
   local attr = holder.attr
   local style = attr.attributes.style
   if style == nil or style == '' then return false end
-  local text, background = colors(style)
+  local text, background, ground = colors(style)
   if background == 'other' then return true end
   if background == 'color' then
     if not (text and text.rgb ~= false) then
-      attr.classes:insert(M.CLASS)
+      if M.contrast(ground, M.TEXT) < M.LEGIBLE
+          and M.contrast(ground, M.DARK_TEXT) > M.contrast(ground, M.TEXT) then
+        attr.attributes.style = without_end(style) .. '; color: ' ..
+          M.hex(M.DARK_TEXT)
+        attr.classes:insert(M.DARK_CLASS)
+      elseif not attr.classes:includes(M.CLASS) then
+        attr.classes:insert(M.CLASS)
+      end
       holder.attr = attr
     end
     return true
@@ -349,7 +404,7 @@ local function own(holder)
   if text and text.rgb then
     local partner = M.partner(text.rgb)
     if M.hex(partner) ~= M.hex(text.rgb) then
-      attr.attributes.style = style:gsub('%s*;?%s*$', '') .. '; color: light-dark(' ..
+      attr.attributes.style = without_end(style) .. '; color: light-dark(' ..
         text.value .. ', ' .. M.hex(partner) .. ')' .. (text.important and ' !important' or '')
       holder.attr = attr
     end
@@ -399,9 +454,142 @@ local function table_cells(tbl)
   return tbl, false
 end
 
+-- What stands between a raw opening tag whose element is to be left as
+-- it is and its closing tag goes in a div with this attribute while the
+-- filter runs, which it passes over, and comes out again after.
+local LEFT = 'data-own-colors-left'
+
 local function element(el)
+  if el.t == 'Div' and el.attributes[LEFT] then return el, false end
   if own(el) then return el, false end
   return el
+end
+
+-- The raw tags read here, the two html-raw.lua keeps (its KEEP).
+local RAW_READ = { details = true, summary = true }
+
+-- A raw block that is one opening tag of RAW_READ: its name and what
+-- follows the name.
+local function raw_open(block)
+  if block.t ~= 'RawBlock' or block.format ~= 'html' then return nil end
+  local name, rest = block.text:match('^%s*<([%a][%w-]*)(%s[^<>]*)>%s*$')
+  if not name or rest:match('/%s*$') or not RAW_READ[name:lower()] then return nil end
+  return name:lower(), rest
+end
+
+local function raw_close(block, name)
+  return block.t == 'RawBlock' and block.format == 'html'
+    and block.text:lower():match('^%s*</' .. name .. '%s*>%s*$') ~= nil
+end
+
+-- A tag's attributes as Pandoc's HTML reader writes a tag back, each
+-- after white space, a name alone or a name and a value in double quotes
+-- that holds none: for each, its name in lower case, its value, and where
+-- the value stands. Nil for a tag written any other way (single quotes,
+-- a value with no quotes), which is left as it is: a value found by a
+-- looser reading can lie across another attribute's quotes.
+local function attributes_of(rest)
+  local out, i, n = {}, 1, #rest
+  while i <= n do
+    local _, gap = rest:find('^%s+', i)
+    if not gap then return nil end
+    if gap == n then break end
+    local name = rest:match('^[%a_:][%w_:%.%-]*', gap + 1)
+    if not name then return nil end
+    i = gap + 1 + #name
+    local value, from, to
+    if rest:sub(i, i + 1) == '="' then
+      local close = rest:find('"', i + 2, true)
+      if not close then return nil end
+      from, to = i + 2, close - 1
+      value = rest:sub(from, to)
+      i = close + 1
+    end
+    out[#out + 1] = { name = name:lower(), value = value, from = from, to = to }
+  end
+  return out
+end
+
+local function attribute(attributes, name)
+  for _, found in ipairs(attributes) do
+    if found.name == name then return found end
+  end
+  return nil
+end
+
+-- An opening tag's attributes made over as own() makes an element's;
+-- the new text, and true where what's inside is to be left. Each value
+-- is written back in its own quotes, and a class added as an attribute
+-- of its own, so no attribute is made or lost.
+local function own_tag(name, rest)
+  local attributes = attributes_of(rest)
+  if not attributes then return nil end
+  local style_at, class_at = attribute(attributes, 'style'), attribute(attributes, 'class')
+  if not (style_at and style_at.value) or (class_at and not class_at.value) then
+    return nil
+  end
+  local style, class = style_at.value, class_at and class_at.value or ''
+  local classes = pandoc.List({})
+  for word in class:gmatch('%S+') do classes:insert(word) end
+  local holder = { attr = pandoc.Attr('', classes, { style = style }) }
+  local left = own(holder)
+  local new_style = holder.attr.attributes.style or ''
+  local new_class = table.concat(holder.attr.classes, ' ')
+  if new_style:find('"', 1, true) or new_class:find('"', 1, true) then return nil end
+  local edits = {}
+  if new_style ~= style then edits[#edits + 1] = { style_at.from, style_at.to, new_style } end
+  if new_class ~= class and class_at then
+    edits[#edits + 1] = { class_at.from, class_at.to, new_class }
+  end
+  table.sort(edits, function(a, b) return a[1] > b[1] end)
+  for _, edit in ipairs(edits) do
+    rest = rest:sub(1, edit[1] - 1) .. edit[3] .. rest:sub(edit[2] + 1)
+  end
+  if new_class ~= class and not class_at then
+    rest = rest .. ' class="' .. new_class .. '"'
+  end
+  return '<' .. name .. rest .. '>', left
+end
+
+-- Each raw opening tag with a style made over, and what stands between
+-- one to be left and its closing tag put in a LEFT div.
+local function raw_elements(blocks)
+  local out, changed, i = pandoc.Blocks({}), false, 1
+  while i <= #blocks do
+    local block = blocks[i]
+    local name, rest = raw_open(block)
+    local text, left
+    if name then text, left = own_tag(name, rest) end
+    if text then
+      out:insert(pandoc.RawBlock('html', text))
+      changed = true
+      local close
+      if left then
+        local depth = 0
+        for j = i + 1, #blocks do
+          if raw_open(blocks[j]) == name then
+            depth = depth + 1
+          elseif raw_close(blocks[j], name) then
+            if depth == 0 then close = j; break end
+            depth = depth - 1
+          end
+        end
+      end
+      if close then
+        local inside = pandoc.Blocks({})
+        for j = i + 1, close - 1 do inside:insert(blocks[j]) end
+        out:insert(pandoc.Div(inside, pandoc.Attr('', {}, { [LEFT] = '1' })))
+        out:insert(blocks[close])
+        i = close + 1
+      else
+        i = i + 1
+      end
+    else
+      out:insert(block)
+      i = i + 1
+    end
+  end
+  return changed and out or nil
 end
 
 filter = {
@@ -413,7 +601,11 @@ filter = {
 -- A page's or an EPUB's document, each element's own colors given what dark
 -- mode needs.
 function M.dark_partners(doc)
-  return doc:walk(filter)
+  doc = doc:walk({ Blocks = raw_elements })
+  doc = doc:walk(filter)
+  return doc:walk({ Div = function(div)
+    if div.attributes[LEFT] then return div.content end
+  end })
 end
 
 return M

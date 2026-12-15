@@ -462,11 +462,16 @@ def _family(rendering):
     return None, None
 
 
-def _replace(parent, old, new):
-    index = list(parent).index(old)
-    new.tail = old.tail
-    parent.remove(old)
-    parent.insert(index, new)
+
+
+def _math_in(markup):
+    """The first <math> in markup, read as a page's body; None where there's
+    none, or where it can't be read whole (htmlparse.Unread)."""
+    try:
+        body = hp.parse("<body>" + markup + "</body>")
+    except hp.Unread:
+        return None
+    return _find(body, lambda e: hp.local(e.tag) == "math")
 
 
 def rebuilt(markup):
@@ -478,18 +483,35 @@ def rebuilt(markup):
               "rebuilt": 0, "lost": 0}
     if "MathJax" not in markup and "mjx-" not in markup:
         return markup, counts
+    # A page that can't be read whole raises htmlparse.Unread, for the
+    # run to say, the page read as it is.
     root = hp.parse(markup)
     parent_of = hp.parents(root)
+    # Whether an element is inside a rendering, read in the document's
+    # order, a parent before its children: climbing from each would cost
+    # a stranger's nesting depth times its renderings.
+    inside, renderings = {}, []
+    for e in root.iter():
+        parent = parent_of.get(e)
+        inside[e] = parent is not None and (inside[parent] or _is_rendering(parent))
+        if _is_rendering(e) and "MathJax_Preview" not in _classes(e) and not inside[e]:
+            renderings.append(e)
+    # The element after each, found once: listing a rendering's siblings
+    # for each would cost the square of thousands in one paragraph. What
+    # takes a child's place is laid out once at the end (changes), which
+    # nothing read before then sees: each step reads only its rendering
+    # and the element after it, which no other step changes.
+    after = {}
+    for parent in {id(parent_of[r]): parent_of[r] for r in renderings
+                   if parent_of.get(r) is not None}.values():
+        elements = [c for c in parent if isinstance(c.tag, str)]
+        for this, following in zip(elements, elements[1:] + [None]):
+            after[this] = following
+    changes = {}
 
-    def inside_another(element):
-        parent = parent_of.get(element)
-        while parent is not None:
-            if _is_rendering(parent):
-                return True
-            parent = parent_of.get(parent)
-        return False
-    renderings = [e for e in root.iter() if _is_rendering(e)
-                  and "MathJax_Preview" not in _classes(e) and not inside_another(e)]
+    def _replace(parent, old, new):
+        changes.setdefault(parent, {})[old] = new
+
     for rendering in renderings:
         parent = parent_of.get(rendering)
         if parent is None:
@@ -497,36 +519,32 @@ def rebuilt(markup):
         maker = rendering.makeelement
         display = (rendering.get("display") == "true"
                    or bool(DISPLAY_CLASSES & set(_classes(rendering))))
-        siblings = [s for s in parent if isinstance(s.tag, str)]
-        at = siblings.index(rendering)
-        following = siblings[at + 1] if at + 1 < len(siblings) else None
+        following = after.get(rendering)
         script = (following.get("type") or "") \
             if following is not None and hp.local(following.tag) == "script" else ""
         # A script Pandoc reads, as its reader takes one: a type that
         # begins math/tex (pScriptMath, Readers/HTML.hs).
         if script.startswith("math/tex"):
-            hp.drop(rendering, parent_of)
+            _replace(parent, rendering, None)
             counts["tex-follows"] += 1
             continue
         # MathJax 2 keeps a formula written in MathML as its source, in a
         # <script type="math/mml">, which Pandoc doesn't read, so the
         # MathML takes the script's place.
         mml = script.split(";")[0].strip().lower() == "math/mml"
-        source = _find(hp.parse("<body>" + (following.text or "") + "</body>"),
-                       lambda e: hp.local(e.tag) == "math") if mml else None
+        source = _math_in(following.text or "") if mml else None
         if source is not None:
             if display and not source.get("display"):
                 source.set("display", "block")
             _replace(parent, following, source)
-            hp.drop(rendering, parent_of)
+            _replace(parent, rendering, None)
             counts["mml-follows"] += 1
             continue
         holder, hidden = _hidden_mathml(rendering)
         if hidden is None:
             framed = _find(rendering, lambda e: e.get("data-mathml"))
             if framed is not None:
-                found = _find(hp.parse("<body>" + framed.get("data-mathml") + "</body>"),
-                              lambda e: hp.local(e.tag) == "math")
+                found = _math_in(framed.get("data-mathml"))
                 if found is not None:
                     holder, hidden = None, found
         if hidden is not None:
@@ -570,6 +588,8 @@ def rebuilt(markup):
         lost.text = "[formula]"
         _replace(parent, rendering, lost)
         counts["lost"] += 1
+    for parent, changed in changes.items():
+        hp.lay_out(parent, changed)
     if not any(counts.values()):
         return markup, counts
     doctype = "<!DOCTYPE html>\n" if markup.lstrip()[:9].lower() == "<!doctype" else ""

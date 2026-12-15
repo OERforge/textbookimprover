@@ -32,16 +32,19 @@ P = projectpaths.of
 
 DATA = "latex-tagging-status.ltx"
 PAGE = "https://latex3.github.io/tagging-project/tagging-status/"
-ENTRY = re.compile(r"\\@kernel@tagging@status\{([^}]*)\}\{([^}]*)\}\{(\d+)\}")
+ENTRY = re.compile(r"\\@kernel@tagging@status\{(" + latexsource.GROUP + r")\}\{("
+                   + latexsource.GROUP + r")\}\{(\d+)\}")
 DATE = re.compile(r"\\ProvidesFile\{latex-tagging-status\.ltx\}\[(\d{4}-\d{2}-\d{2})")
 KERNEL_DATE = re.compile(r"\\edef\\fmtversion\s*\{(\d{4}-\d{2}-\d{2})\}")
 # The codes the data file uses (its own header): 100 is a package another
 # one includes, listed under it, so it says nothing of its own.
 STATUS = {4: "compatible", 3: "partially compatible", 2: "currently incompatible",
           1: "never to be supported", 0: "unchecked"}
-PACKAGE = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
-CLASS = re.compile(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
-INPUT = re.compile(r"\\(?:input|include)\s*\{([^}]*)\}")
+PACKAGE = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{("
+                     + latexsource.GROUP + r")\}")
+CLASS = re.compile(r"\\documentclass\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{("
+                   + latexsource.GROUP + r")\}")
+INPUT = re.compile(r"\\(?:input|include)\s*\{(" + latexsource.GROUP + r")\}")
 
 
 def installed(name):

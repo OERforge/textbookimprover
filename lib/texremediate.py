@@ -64,6 +64,7 @@ paths and with the same file modes, ready to be laid over the author's
 tree.
 """
 
+import bisect
 import os
 import re
 import shutil
@@ -77,7 +78,8 @@ import projectpaths
 P = projectpaths.of
 
 GENERATED_FROM = (".fig", ".xfig")
-INCLUDEGRAPHICS = re.compile(r"\\includegraphics\s*(\[[^]]*\])?\s*\{([^}]*)\}")
+INCLUDEGRAPHICS = re.compile(r"\\includegraphics\s*(\[" + latexsource.OPTION + r"\])?\s*\{("
+                             + latexsource.GROUP + r")\}")
 BEGIN_DRAWING = re.compile(r"\\begin\s*\{(picture|tikzpicture|pspicture)\}")
 
 
@@ -206,7 +208,7 @@ def _moving_spans(text, skip):
 
 
 # A paragraph break in an argument: a blank line, or \par.
-PARAGRAPH_BREAK = re.compile(r"[ \t]*\n[ \t]*\n\s*|\s*\\par(?![A-Za-z@])\s*")
+PARAGRAPH_BREAK = re.compile(r"(?<![ \t])[ \t]*\n[ \t]*\n\s*|(?:(?<!\s)\s*)?\\par(?![A-Za-z@])\s*")
 
 
 def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
@@ -253,9 +255,9 @@ def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
                 accounted.add(key)
                 first = False
                 continue
-            options = re.match(r"\s*\[[^]]*\]", text[m.end():])
+            options = latexsource.OPTIONS_AT.match(text, m.end())
             had = options.group(0).strip() if options else None
-            stop = m.end() + (options.end() if options else 0)
+            stop = options.end() if options else m.end()
             key_here = _key(alt) if first else "artifact"
             edits.append((m.end(), stop, with_key(had, key_here), False))
             if first:
@@ -265,9 +267,9 @@ def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
         if generated(base, name):
             counts["generated"] += 1
     spans = latexsource.skip_spans(text)
+    drawn = latexsource.Spans(sorted(inside))
     for m in INCLUDEGRAPHICS.finditer(text):
-        if latexsource.in_spans(m.start(), spans) or \
-                any(s <= m.start() < e for s, e in inside):
+        if latexsource.in_spans(m.start(), spans) or latexsource.in_spans(m.start(), drawn):
             continue
         key = _image_key(base, name, m.group(2), dirs)
         if key is None or key not in alts:
@@ -283,8 +285,8 @@ def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
     moving = None
     flat = {}
     for start, end, macro_name, args in latexsource.macro_calls(
-            text, macros or {}, sorted(spans + list(definitions))):
-        if any(s <= start < e for s, e in inside):
+            text, macros or {}, latexsource.Spans(sorted(spans + list(definitions)))):
+        if latexsource.in_spans(start, drawn):
             continue
         macro = macros[macro_name]
         if macro["alt"] is not None and macro["alt"] <= len(args):
@@ -300,9 +302,13 @@ def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
         # The file as the call makes it: its arguments, and a macro without
         # arguments as it's defined there (\chapterfolder, set at each
         # chapter's start).
-        path = latexsource.with_arguments(
-            latexsource.with_values(macro["file"], (values or {}).get(start, {})),
-            [(a[0].strip(),) for a in args])
+        valued = latexsource.with_values(macro["file"], (values or {}).get(start, {}),
+                                         latexsource.LONGEST_NAME)
+        named = [(a[0].strip(),) for a in args]
+        # Past the longest name a file can have, none, worked out first.
+        if valued is None or latexsource.written_size(valued, named) > latexsource.LONGEST_NAME:
+            continue
+        path = latexsource.with_arguments(valued, named)
         if "\\" in path or "#" in path:
             continue
         key = _image_key(base, name, path, dirs)
@@ -310,8 +316,8 @@ def remediate_file(base, name, text, alts, dirs, is_master=False, macros=None,
             continue
         alt = alts[key]
         if moving is None:
-            moving = _moving_spans(text, spans)
-        if macro["keyed"] or any(s <= start < e for s, e in moving) or (
+            moving = latexsource.Spans(sorted(_moving_spans(text, spans)))
+        if macro["keyed"] or latexsource.in_spans(start, moving) or (
                 macro["alt"] is not None and (alt is None or macro.get("alt_shared"))):
             # The body's own key wins over one set before the call; a
             # moving argument would expand \setkeys; an alt argument
@@ -534,6 +540,18 @@ BOOK_LANGUAGE = "\\TIQbooklanguage{%s}\n"
 DOCUMENT_LANGUAGE = "\\AddToHook{begindocument/end}[TIQ/language]{\\TIQpagelanguage{%s}}\n"
 LANGUAGES_BLOCK = re.compile(re.escape(LANGUAGES_BEGIN) + r".*?" + re.escape(LANGUAGES_END),
                              re.S)
+
+
+def without_block(pattern, end, text):
+    """pattern.sub("", text), for a block the copy writes that ends with
+    end, read only to the text's last end: the pattern read on from each
+    beginning to the text's end where no end follows, so a stranger's
+    thousands of a block's first line cost their square."""
+    at = text.rfind(end)
+    cut = at + len(end) if at >= 0 else 0
+    return pattern.sub("", text[:cut]) + text[cut:]
+
+
 # What an \include's name can't hold for the copy to name the file as
 # LaTeX's hooks see it: a macro, which LaTeX expands, or a brace, a
 # comment, or a parameter, which TeX reads otherwise.
@@ -1055,9 +1073,9 @@ BABEL_BLOCK = re.compile(re.escape(BABEL_BEGIN) + r".*?" + re.escape(BABEL_END),
 # otherlanguage, otherlanguage*, and selectlanguage as environments, each
 # with its language's name, after an option where it has one ([date]).
 BABEL_COMMAND = re.compile(
-    r"\\(?:foreignlanguage\*?|selectlanguage)(?![A-Za-z@])\s*(?:\[[^]]*\]\s*)?"
-    r"\{\s*([^{}\\%\s#]+)\s*\}"
-    r"|\\begin\s*\{(?:otherlanguage\*?|selectlanguage)\}\s*(?:\[[^]]*\]\s*)?"
+    r"\\(?:foreignlanguage\*?|selectlanguage)(?![A-Za-z@])\s*(?:\["
+    + latexsource.OPTION + r"\]\s*)?\{\s*([^{}\\%\s#]+)\s*\}"
+    r"|\\begin\s*\{(?:otherlanguage\*?|selectlanguage)\}\s*(?:\[" + latexsource.OPTION + r"\]\s*)?"
     r"\{\s*([^{}\\%\s#]+)\s*\}")
 # babeltags' names, each for a language (\babeltags{fr = french}), which
 # give it a command for its \foreignlanguage (\textfr) and one for its
@@ -1161,11 +1179,14 @@ def remediate(base, out_dir, master, files, alts, tagging=False, language=None,
         order.append((after, definitions))
     includes = latexsource.include_macros(order)
     macros, definition_spans = latexsource.image_macros(order, includes, after)
+    # The comments, verbatim text, and definitions a call isn't read in,
+    # asked of by bisection, where each call had read the list from its
+    # start.
     calls = {name: [c[0] for c in latexsource.macro_calls(
-        originals[name], macros, sorted(latexsource.skip_spans(originals[name])
-                                        + definition_spans.get(name, [])))]
+        originals[name], macros, latexsource.Spans(sorted(
+            latexsource.skip_spans(originals[name]) + definition_spans.get(name, []))))]
         for name in files}
-    values = latexsource.macro_walk(order, lambda *_: None, includes, after, calls)[2] \
+    values = latexsource.macro_walk(order, None, includes, after, calls)[2] \
         if macros else {}
     accounted, unplaced = set(), set()
     keyed = False
@@ -1225,7 +1246,7 @@ def remediate(base, out_dir, master, files, alts, tagging=False, language=None,
     # applicable). Against the copy's own language, its \DocumentMetadata's
     # or its preamble's, which a page's elements take where the block
     # gives them none.
-    texts[master] = LANGUAGES_BLOCK.sub("", texts[master])
+    texts[master] = without_block(LANGUAGES_BLOCK, LANGUAGES_END, texts[master])
     begin = latexsource.code_matches(latexsource.BEGIN_DOCUMENT, texts[master])
     reference = languages.tag(latexsource.preamble_language(
         latexsource.split_master(texts[master])[0])) or languages.tag(book_language) or "en"
@@ -1283,7 +1304,7 @@ def remediate(base, out_dir, master, files, alts, tagging=False, language=None,
     # are all in it. In a page marked in another, a passage in the copy's
     # language is in another than the page's. A file another master's copy
     # wrote is counted there.
-    texts[master] = BABEL_BLOCK.sub("", texts[master])
+    texts[master] = without_block(BABEL_BLOCK, BABEL_END, texts[master])
     if master not in written and "babel" in preamble_packages(texts, master, base)[0]:
         begin = latexsource.code_matches(latexsource.BEGIN_DOCUMENT, texts[master])
         found = babel_passages(texts, files)
@@ -1319,7 +1340,8 @@ def remediate(base, out_dir, master, files, alts, tagging=False, language=None,
 
 DOCUMENTCLASS = re.compile(r"\\documentclass\b")
 DOCUMENT_METADATA = re.compile(r"\\DocumentMetadata\b")
-OPTIONED = re.compile(r"(\\(?:documentclass|usepackage|RequirePackage)\s*)\[([^]]*)\]")
+OPTIONED = re.compile(r"(\\(?:documentclass|usepackage|RequirePackage)\s*)\[(" + latexsource.OPTION
+                      + r")\]")
 PDFTEX_SETTING = re.compile(
     r"\\pdf(?:compresslevel|objcompresslevel|minorversion|output)\s*=?\s*\d+[ \t]*\n?")
 # pdfTeX's own commands, which LuaTeX doesn't have, and \pdfoutput, by whose
@@ -1362,9 +1384,10 @@ LUATEX85 = ("% Written for LaTeX's tagging, built with LuaLaTeX: pdfTeX's comman
 BABEL_MAIN = ("%% Written for LaTeX's tagging: babel's main language the book's own,\n"
               "%% which babel would otherwise take from \\DocumentMetadata's lang.\n"
               "\\PassOptionsToPackage{main=%s}{babel}\n")
-PROVIDE_MAIN = re.compile(r"\\babelprovide\s*\[[^]]*\bmain\b")
+PROVIDE_MAIN = re.compile(r"\\babelprovide\s*\[" + latexsource.OPTION_PIECE + r"*?\bmain\b")
 PASSED_OPTIONS = re.compile(r"\\PassOptionsToPackage\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
-CLASS_OPTIONS = re.compile(r"\\documentclass(?:\s|%[^\n]*)*\[([^]]*)\]")
+CLASS_OPTIONS = re.compile(r"\\documentclass(?:\s|" + latexsource.COMMENT_TO_END
+                           + r")*\[(" + latexsource.OPTION + r")\]")
 # A face with a STAT table that isn't a variable font embedded from its own
 # file by LuaLaTeX, not as luaotfload embeds a variable face, which Acrobat
 # said it couldn't extract (latexbuild.STATIC_FONTS): just after
@@ -1380,7 +1403,7 @@ STATIC_FONTS = ("% Written for LuaLaTeX, which builds this copy: a face with a S
                 "% face is embedded as before, and pdfLaTeX builds as before.\n"
                 + latexbuild.STATIC_FONTS)
 NEWTHEOREM = re.compile(r"\\newtheorem\s*\{(\w+)\}")
-STARRED_THEOREM = re.compile(r"\\newtheorem\*\s*\{(\w+)\*\}\s*\{[^}]*\}")
+STARRED_THEOREM = re.compile(r"\\newtheorem\*\s*\{(\w+)\*\}\s*\{" + latexsource.GROUP + r"\}")
 CENTERLINE = re.compile(r"\\centerline(?![A-Za-z@])")
 # A display formula that opens a paragraph in a center, flushleft, or
 # flushright environment: right after its \begin (GIAM's), or after a blank
@@ -1392,6 +1415,14 @@ BLOCK_FORMULA = re.compile(
     r"(\\begin\s*\{(?:center|flushleft|flushright)\}\s*|\n[ \t]*\n\s*)"
     r"(?=\\\[|\\begin\s*\{(?:equation|align|alignat|flalign|gather|multline"
     r"|displaymath|eqnarray)\*?\})")
+# BLOCK_FORMULA's two ways in, read apart: its blank line's match takes
+# the white space after it to the run's end, where the formula must start,
+# so each run is read once rather than from each of its line breaks.
+CENTER_OPENING = re.compile(r"\\begin\s*\{(?:center|flushleft|flushright)\}\s*")
+DISPLAY_OPENING = re.compile(r"\\\[|\\begin\s*\{(?:equation|align|alignat|flalign|gather|multline"
+                             r"|displaymath|eqnarray)\*?\}")
+BLANK_LINE = re.compile(r"\n[ \t]*\n")
+WHITE_RUN = re.compile(r"\s+")
 CENTERLINE_DEFINITION = (
     "% Written for LaTeX's tagging: \\centerline on a line of its own is a\n"
     "% centered paragraph, which tagging takes; in a paragraph it's as before.\n"
@@ -1406,8 +1437,10 @@ CENTERLINE_DEFINITION = (
 # unicode-math's. unicode-math's Latin Modern is TeX's own design; the
 # fallback gives a character the fonts lack a glyph (GIAM's \vdots in a
 # typewriter label), which PDF/UA-2 requires (.notdef, 8.4.5.9).
-PACKAGE = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^]]*\])?\s*\{([^}]*)\}")
-PACKAGE_OPTIONS = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[([^]]*)\])?\s*\{([^}]*)\}")
+PACKAGE = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{("
+                     + latexsource.GROUP + r")\}")
+PACKAGE_OPTIONS = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[(" + latexsource.OPTION
+                             + r")\])?\s*\{(" + latexsource.GROUP + r")\}")
 
 
 def package_options(pieces, name):
@@ -1417,7 +1450,7 @@ def package_options(pieces, name):
             for m in latexsource.code_matches(PACKAGE_OPTIONS, piece)
             if name in latexsource.package_names(m.group(2))
             for o in (m.group(1) or "").split(",") if o.strip()]
-PREAMBLE_INPUT = re.compile(r"\\input\s*\{\s*([^}]+?)\s*\}")
+PREAMBLE_INPUT = re.compile(r"\\input\s*\{" + latexsource.GROUP_TRIMMED + r"\}")
 MATH_SETUP_KEY = re.compile(r"math/setup")
 UNICODE_MATH = ("unicode-math", "lua-unicode-math")
 # Packages that set the book's fonts, or math symbols unicode-math clashes
@@ -1438,7 +1471,7 @@ MATH_SETUP_LINE = "  \\ifdefined\\tagpdfsetup\\tagpdfsetup{math/setup={mathml-SE
 # GIAM's 195 figures in floats were there. float/here tags each where the text has it; where
 # it's printed doesn't change.
 FLOAT = re.compile(r"\\begin\s*\{(?:figure|table)\*?\}")
-FLOAT_KEY = re.compile(r"\\tagpdfsetup\s*\{[^}]*float/")
+FLOAT_KEY = re.compile(r"\\tagpdfsetup\s*\{(?:[^{}]|\{[^{}]*\})*?float/")
 # The key came in latex-lab-float 0.81m (2025-12-04), after LaTeX 2025-11-01.
 # The run builds only with a LaTeX that has it (MINIMUM_LATEX); a copy its
 # author builds with an older one skips it.
@@ -1624,7 +1657,7 @@ HYPERREF_NOTE = (
     "% links drawn as the text around them (hidelinks).\n"
     "\\usepackage[hidelinks]{hyperref}\n")
 LIST_OPTIONS = re.compile(r"\\begin\s*\{(?:itemize|enumerate|description)\*?\}\s*\[|"
-                          r"\\setlist\*?\s*(?:\[[^]]*\])?\s*\{")
+                          r"\\setlist\*?\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{")
 # The settings the emulation lacks, as the run names them: laid out by its
 # defaults, numbering continued, or left out; and those LaTeX 2026-06-01's
 # lacked, which 2026-11-01's lays out itself (ENUMITEM_KEYS).
@@ -2192,8 +2225,10 @@ def gyre_families(texts):
                       % (GYRE[f], f, GYRE[f], f) for f in used)), used
 
 
-CLASS = re.compile(r"\\documentclass\s*(?:\[[^]]*\])?\s*\{([^}]*)\}")
-LOAD_CLASS = re.compile(r"\\LoadClass(?:WithOptions)?\s*(?:\[[^]]*\])?\s*\{([^}]*)\}")
+CLASS = re.compile(r"\\documentclass\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{("
+                   + latexsource.GROUP + r")\}")
+LOAD_CLASS = re.compile(r"\\LoadClass(?:WithOptions)?\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{("
+                        + latexsource.GROUP + r")\}")
 
 
 def preamble_packages(texts, master, base=None):
@@ -2330,19 +2365,42 @@ def _opening_formulas(text):
     a paragraph inside a center, flushleft, or flushright environment
     (BLOCK_FORMULA), in code."""
     skip = latexsource.skip_spans(text)
+    skipped = latexsource.within(skip)
     inside = []
     for m in CENTERED.finditer(text):
-        if latexsource.in_spans(m.start(), skip) or any(s <= m.start() < e for s, e in inside):
+        # The environments are found in order and none in another, so
+        # only the last can hold this one.
+        if skipped(m.start()) or (inside and inside[-1][0] <= m.start() < inside[-1][1]):
             continue
         end = latexsource.environment_end(text, m.group(1), m.start())
         if end > 0:
             inside.append((m.start(), end))
-    at = [m.end(1) for m in BLOCK_FORMULA.finditer(text)
-          if not latexsource.in_spans(m.start(), skip)
-          and any(s <= m.start() < e for s, e in inside)]
-    for pos in reversed(at):
-        text = text[:pos] + "\\leavevmode" + text[pos:]
-    return text, len(at)
+    centered = latexsource.within(inside)
+    at = [end for start, end in _block_formulas(text)
+          if not skipped(start) and centered(start)]
+    pieces, last = [], 0
+    for pos in at:
+        pieces += [text[last:pos], "\\leavevmode"]
+        last = pos
+    return "".join(pieces) + text[last:], len(at)
+
+
+def _block_formulas(text):
+    """(start, end of group 1) of each match of BLOCK_FORMULA, in order,
+    each run of white space read once: a center's opening and the space
+    after it where a display formula follows; and, in any other run that
+    one follows, from its first blank line to its end."""
+    found, opened = [], set()
+    for m in CENTER_OPENING.finditer(text):
+        if DISPLAY_OPENING.match(text, m.end()):
+            found.append((m.start(), m.end()))
+            opened.add(m.end())
+    for run in WHITE_RUN.finditer(text):
+        if run.end() not in opened and DISPLAY_OPENING.match(text, run.end()):
+            blank = BLANK_LINE.search(text, run.start(), run.end())
+            if blank:
+                found.append((blank.start(), run.end()))
+    return sorted(found)
 
 
 # The packages that load fancyvrb, whose lists a tagged copy has keep an
@@ -2399,7 +2457,7 @@ VERTICAL_BEFORE = re.compile(r"\\(?:vfill|vfil|vss|par|newpage|clearpage|cleardo
 # call, with its title in braces, not a definition of the command
 # (\renewcommand\chapter{...}) or a starred one; in those classes alone,
 # since memoir's and KOMA-Script's headings aren't tagged so.
-NUMBERED_HEADING = re.compile(r"\\(?:part|chapter)\s*(?:\[[^\]]*\]\s*)?\{")
+NUMBERED_HEADING = re.compile(r"\\(?:part|chapter)\s*(?:\[" + latexsource.OPTION + r"\]\s*)?\{")
 DEFINING = re.compile(r"\\(?:renewcommand|newcommand|providecommand|def|gdef|edef|xdef|let|"
                       r"DeclareRobustCommand|NewDocumentCommand|RenewDocumentCommand|"
                       r"DeclareDocumentCommand|ProvideDocumentCommand)\*?\s*$")
@@ -2428,6 +2486,7 @@ OWN_CONTENTS_CLASSES = ("amsart", "amsbook", "amsproc", "memoir", "scrartcl", "s
 # numbered twice, setting the caption twice (latexbuild.LINE_BREAK_SPACE).
 CAPTION = re.compile(r"\\caption(of|box)?(?![A-Za-z@])\s*\*?\s*")
 NOTE_MARK = re.compile(r"\\footnote(?:mark)?(?![A-Za-z@])")
+SPACES = re.compile(r"\s*")
 ENSPACE = re.compile(r"\\enspace(?![A-Za-z@])")
 # Environments whose \\ ends a table's row or a formula's line, not a
 # paragraph's line (paragraph_breaks).
@@ -2460,6 +2519,7 @@ def paragraph_breaks(text):
                 rows.append((start, m.end()))
     if depth > 0:
         rows.append((start, len(text)))
+    rows = latexsource.Spans(rows)
     maths = latexsource.math_spans(text, spans)
     return [m for m in latexsource.code_matches(LINE_BREAK, text, spans)
             if not latexsource.in_spans(m.start(), rows)
@@ -2492,21 +2552,10 @@ def text_enspaces(text):
 
 def bracket_end(text, start):
     """The index just past the optional argument that opens at text[start]
-    == '[': its first ] outside braces, or -1."""
-    depth, i = 0, start + 1
-    while i < len(text):
-        c = text[i]
-        if c == "\\":
-            i += 2
-            continue
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-        elif c == "]" and depth == 0:
-            return i + 1
-        i += 1
-    return -1
+    == '[': its first ] outside braces, or -1; latexsource.closing_bracket's
+    answer, looked up in a long text read again and again."""
+    close = latexsource.closing_bracket(text, start)
+    return close + 1 if close >= 0 else -1
 
 
 def loaded_class(name, master, base):
@@ -2546,6 +2595,10 @@ def caption_notes(text):
         last = end
     pieces.append(text[last:])
     text = "".join(pieces)
+    # Each note's mark found once, and the spaces after a caption's parts
+    # passed by a pattern, where a copy of the rest of the text was made at
+    # each caption and each caption's argument read again for a mark.
+    marks = [(n.start(), n.end()) for n in NOTE_MARK.finditer(text)]
     count = 0
     for m in CAPTION.finditer(text):
         if DEFINING.search(text[max(0, m.start() - 40):m.start()]):
@@ -2557,16 +2610,17 @@ def caption_notes(text):
             at = latexsource.matching_brace(text, at)
             if at < 0:
                 continue
-        at = len(text) - len(text[at:].lstrip())
+        at = SPACES.match(text, at).end()
         if text.startswith("[", at):
             at = bracket_end(text, at)
             if at < 0:
                 continue
-            at = len(text) - len(text[at:].lstrip())
+            at = SPACES.match(text, at).end()
         if not text.startswith("{", at):
             continue
         end = latexsource.matching_brace(text, at)
-        if end > 0 and NOTE_MARK.search(text, at, end):
+        k = bisect.bisect_left(marks, (at, 0))
+        if end > 0 and k < len(marks) and marks[k][1] <= end:
             count += 1
     return count
 

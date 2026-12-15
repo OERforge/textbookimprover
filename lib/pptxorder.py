@@ -73,12 +73,21 @@ ALTERNATE = "mc:AlternateContent"
 # drawing in loose pieces more than a page to read, and its order is the
 # author's to set.
 DRAFT_LIMIT = 200
+# How many shapes to read the check compares at most, each with every other:
+# a slide of 4,000 took a slides run 19 seconds and 382 MB, the square of
+# their number, which a stranger's slide can make as large as its zip
+# allows. Past it the order isn't compared or drafted, and the check says
+# it's the author's to check (pptxcheck.order_unchecked).
+CHECK_LIMIT = 500
 # How far past its box a shape counts as drawn, at least, in EMU: four
 # points, for an outline, an arrowhead, and the smoothing of edges, which
 # reach past the box; a wider outline counts at its own width. Measured: at
 # one point or two, LibreOffice drew a few reordered slides of real decks a
 # few pixels differently; at four, none.
 MARGIN = 50800
+# How far past its text area a shape that paints only its text counts as
+# drawn: two points, for a glyph's overhang and the smoothing of its edges.
+TEXT_MARGIN = 25400
 
 
 class Child:
@@ -235,6 +244,26 @@ def envelope(shape):
                          int(round(y1 - y0 + 2 * pad)))
 
 
+def region(shape):
+    """Where a shape paints, for telling what's drawn over what: a shape
+    that paints nothing but its text (pptxparse's paints and insets), at
+    the top of the tree, upright, and of a plain box, paints only in its
+    text area, its box less its insets, widened by TEXT_MARGIN; nothing
+    where it holds no text. Any other shape, its envelope(). None when
+    that can't be known."""
+    if shape.paints or shape.insets is None or shape.children or shape.rotation \
+            or shape.depth or shape.extent != (0.0, 0.0, 1.0, 1.0) or shape.box is None:
+        return envelope(shape)
+    if not shape.text.strip():
+        return False
+    box, (left, top, right, bottom) = shape.box, shape.insets
+    if left + right >= box.cx or top + bottom >= box.cy:
+        return envelope(shape)
+    return pptxparse.Box(box.x + left - TEXT_MARGIN, box.y + top - TEXT_MARGIN,
+                         box.cx - left - right + 2 * TEXT_MARGIN,
+                         box.cy - top - bottom + 2 * TEXT_MARGIN)
+
+
 def draws(shape):
     """Whether a shape puts anything on the slide: not when it's hidden,
     or a placeholder with nothing in it, which shows only while editing.
@@ -249,11 +278,14 @@ def draws(shape):
 
 def overlap(a, b):
     """Whether two of the tree's shapes are drawn one over the other, or
-    may be: a shape whose box isn't known overlaps everything."""
+    may be: where both paint (region()), so that which is drawn first can
+    change what's seen. A shape whose box isn't known overlaps everything."""
     if not draws(a.shape) or not draws(b.shape):
         return False
-    first = envelope(a.shape) if a.shape is not None else None
-    second = envelope(b.shape) if b.shape is not None else None
+    first = region(a.shape) if a.shape is not None else None
+    second = region(b.shape) if b.shape is not None else None
+    if first is False or second is False:
+        return False
     if first is None or second is None:
         return True
     return first.overlaps(second)
@@ -344,13 +376,22 @@ def violations(kids, arrangement):
     new order."""
     place = {child: n for n, child in enumerate(arrangement)}
     movable = [i for i, kid in enumerate(kids) if kid.movable]
-    out = []
-    for x in range(len(movable)):
-        for y in range(x + 1, len(movable)):
-            a, b = movable[x], movable[y]
+    # Only a pair with a shape that moves can change its order, so each
+    # moved shape is paired with the others, not every shape with every
+    # other: a row naming two shapes on a slide of 4,000 had asked of 8
+    # million pairs.
+    moved = [i for i in movable if place[i] != i]
+    shifted = set(moved)
+    pairs = []
+    for m in moved:
+        for other in movable:
+            if other == m or (other in shifted and other < m):
+                continue
+            a, b = (m, other) if m < other else (other, m)
             if place[a] > place[b] and overlap(kids[a], kids[b]):
-                out.append((kids[a], kids[b]))
-    return out
+                pairs.append((a, b))
+    pairs.sort()
+    return [(kids[a], kids[b]) for a, b in pairs]
 
 
 def arrange(kids, ids):
@@ -453,7 +494,7 @@ def draft(kids, read):
     boxes = {}
     for i in movable:
         shape = kids[i].shape
-        boxes[i] = (envelope(shape) if shape is not None else None) if draws(shape) else False
+        boxes[i] = (region(shape) if shape is not None else None) if draws(shape) else False
 
     def over(a, b):         # overlap(), each box worked out once
         if boxes[a] is False or boxes[b] is False:

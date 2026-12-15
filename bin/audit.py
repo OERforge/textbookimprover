@@ -68,7 +68,9 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 
 import acecheck  # noqa: E402
 import axecheck  # noqa: E402
+import bags  # noqa: E402
 import findings as fl  # noqa: E402
+import limits  # noqa: E402
 import outputcheck  # noqa: E402
 import pdfcheck  # noqa: E402
 import pptxcheck  # noqa: E402
@@ -76,9 +78,10 @@ import pptxparse  # noqa: E402
 import projectpaths  # noqa: E402
 import sourcecheck  # noqa: E402
 import tablecensus  # noqa: E402
+import unpacking  # noqa: E402
 import wcag as wcag_lib  # noqa: E402
 
-VERSION = "0.11"
+from tiversion import VERSION  # noqa: E402
 KIND_OF = {".docx": "source-docx", ".md": "source-md", ".html": "html",
            ".xhtml": "html", ".epub": "epub", ".pdf": "pdf", ".pptx": "source-pptx"}
 # The report's three forms, by their names in the folder the audit writes
@@ -87,6 +90,9 @@ KIND_OF = {".docx": "source-docx", ".md": "source-md", ".html": "html",
 # written them since the audit came in (0.6). The CSV opens with the
 # columns every findings file shares (fl.read_csv).
 REPORTS = ("audit.md", "audit.html", "audit.docx")
+# The kinds of file that are zips, each held to a bag's limits before it's
+# read (unpacking.zip_problem).
+ZIPPED = ("source-docx", "source-pptx", "epub")
 REPORT_OPENING = re.compile(r"(?:#\s*)?Accessibility audit\s+Produced\s")
 CSV_OPENING = ",".join(fl.COLUMNS[:3])
 
@@ -97,8 +103,10 @@ def opening(path):
     stylesheet is in its head); "" when it can't be read."""
     try:
         if path.lower().endswith(".docx"):
+            if unpacking.zip_problem(path):
+                return ""
             with zipfile.ZipFile(path) as z:
-                text = z.read("word/document.xml").decode("utf-8", "replace")
+                text = bags.read_member(z, "word/document.xml").decode("utf-8", "replace")
         else:
             with open(path, encoding="utf-8-sig", errors="replace") as fh:
                 text = fh.read()
@@ -187,6 +195,14 @@ def audit_one(path, kind, validators, wcag=False, verbose=False,
     name = os.path.basename(path)
     if tally is None:
         tally = Tally()
+    # A zip is held to a bag's limits before anything reads it, by the
+    # sizes it gives its members. A member that holds more than it gives
+    # gets past this to its readers; bags.read_member refuses it as it's
+    # read.
+    problem = unpacking.zip_problem(path) if kind in ZIPPED else None
+    if problem:
+        return [fl.Finding(name, "zip-too-large", problem, file=name, kind=kind,
+                           severity="error", fix="manual")], [], 1
     if kind in ("source-docx", "source-md"):
         found = sourcecheck.check(path, kind)
         if kind == "source-docx":
@@ -262,14 +278,16 @@ def audit_one(path, kind, validators, wcag=False, verbose=False,
     return [], [], 1
 
 
-def audit_ace(files, validators, cache=None, reuse=True, tally=None, unsafe_zip=False):
+def audit_ace(files, validators, cache=None, reuse=True, tally=None, unsafe_zip=False,
+              no_sandbox=False):
     """(findings, sections) of DAISY's Ace on the EPUBs among the files,
     when it's installed, its section saying whether it ran; for --wcag.
     cache: the audit cache's part for it, each EPUB's result kept by where
     the EPUB is, with its SHA-256, and, with reuse, used again while it
     and Ace are the same (acecheck.check). tally: a Tally, given what
     Ace did. unsafe_zip: an EPUB whose ZIP holds what could take Ace
-    outside its folder is given to it all the same (acecheck.zip_problems)."""
+    outside its folder is given to it all the same (acecheck.zip_problems).
+    no_sandbox: Ace is run with no sandbox where none can be had."""
     epubs = [path for path, kind in files if kind == "epub"]
     if not epubs:
         return [], []
@@ -279,7 +297,8 @@ def audit_ace(files, validators, cache=None, reuse=True, tally=None, unsafe_zip=
         lines = [why]
         if command:
             found, lines = acecheck.check(command, epubs, by_epub=True, cache=cache,
-                                          reuse=reuse, tally=part, unsafe_zip=unsafe_zip)
+                                          reuse=reuse, tally=part, unsafe_zip=unsafe_zip,
+                                          no_sandbox=no_sandbox)
     if tally is not None:
         tally.add("ace", part, lines)
     for line in lines:
@@ -317,9 +336,10 @@ def audit_pages(files, validators, verbose, version, level, best_practice, exper
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("paths", nargs="+")
+    parser.add_argument("paths", nargs="+",
+                        help="a file to audit, or a directory whose files are audited")
     parser.add_argument("-o", "--output", help="directory for audit.csv, "
                         "audit.md, and the cache (default: the first "
                         "directory given, else the current one)")
@@ -348,7 +368,29 @@ def main():
                         help="also write the report as audit.docx, in the "
                              "current Word format so Word's own checker "
                              "runs on it")
+    parser.add_argument("--max-memory", metavar="SIZE",
+                        help="the memory this program and each program it starts may use "
+                             "(6G, 6000M; 0 for no limit); by default three quarters of the "
+                             "machine's")
+    parser.add_argument("--max-time", metavar="TIME",
+                        help="the processor time each program it starts may use (7200, 90m, "
+                             "2h; 0 for no limit); by default 2h")
+    parser.add_argument("--max-file-size", metavar="SIZE",
+                        help="the largest file each program it starts may write (8G, 500M; "
+                             "0 for no limit); by default 8G")
+    parser.add_argument("--max-processes", metavar="N",
+                        help="how many more processes and threads than you have now its "
+                             "programs may start (0 for no limit); by default 2048")
     args = parser.parse_args()
+    # The limits first, so that reading files from anyone, here and in
+    # every program the audit starts (Pandoc, the validators, a browser),
+    # is held to them, as a run's is (lib/limits.py).
+    try:
+        limits.Limits.given(args.max_memory, args.max_time, None, args.max_file_size,
+                            args.max_processes).apply()
+    except ValueError as error:
+        print(f"{error}. Nothing was audited.", file=sys.stderr)
+        return 2
 
     out_dir = args.output or next(
         (p for p in args.paths if os.path.isdir(p)), ".")
@@ -385,6 +427,8 @@ def main():
         print(wcag_lib.CHOICES_ALONE, file=sys.stderr)
     if args.ace_unsafe_zip and not args.wcag:
         print(acecheck.UNSAFE_ALONE, file=sys.stderr)
+    if args.ace_no_sandbox and not args.wcag:
+        print(acecheck.NO_SANDBOX_ALONE, file=sys.stderr)
     version, level, best_practice, experimental = wcag_lib.chosen(args)
     # What the report says turns on, besides its files: --quick, and
     # --wcag with what it's asked to check against, which a page's and a
@@ -421,7 +465,10 @@ def main():
     if args.wcag:
         # After the cache has each file's own findings: axe-core's turn on
         # what's installed too, and on every file a page loads, so they're
-        # kept apart, with what they turn on.
+        # kept apart, with what they turn on. A zip refused for its size
+        # (audit_one) isn't opened for them either.
+        files = [(path, kind) for path, kind in files
+                 if kind not in ZIPPED or not unpacking.zip_problem(path)]
         found, extra = audit_pages(files, not args.quick, args.verbose, version, level,
                                    best_practice, experimental,
                                    None if cache is None else cache.part("axe"),
@@ -430,7 +477,7 @@ def main():
         sections += extra
         found, extra = audit_ace(files, not args.quick,
                                  None if cache is None else cache.part("ace"), not args.force,
-                                 tally, args.ace_unsafe_zip)
+                                 tally, args.ace_unsafe_zip, args.ace_no_sandbox)
         all_found += found
         sections += extra
     # Nothing read again, nor checked, and what the checks found turning
@@ -464,4 +511,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

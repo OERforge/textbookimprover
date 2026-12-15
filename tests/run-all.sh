@@ -4,6 +4,7 @@
 #
 #     bash tests/run-all.sh          # side by side, on half the processors
 #     bash tests/run-all.sh -j 4     # four things at a time; -j 1, one at a time
+#     bash tests/run-all.sh --verbose  # a line for every check, not a letter
 #     PATH="$PWD/tests/pandoc39:$PATH" bash tests/run-all.sh
 #                                    # as Pandoc 3.9 would (tests/pandoc39/pandoc)
 #
@@ -18,9 +19,15 @@
 # can run side by side (convert, EPUB, LaTeX, decks) and the PDF suite,
 # which builds its books so: a case or a book holds one of the other
 # workers while it runs (tests/parallel.py), and of them all once the
-# suites run in turn are done. Each suite's output is printed whole, in
-# the order below, the suite being waited for as it comes. With -j 1
-# every suite runs in turn, each printing as it goes.
+# suites run in turn are done. Each suite's output is printed in the
+# order below, the suite being waited for as it comes. With -j 1 every
+# suite runs in turn, each printing as it goes.
+#
+# Under a suite's heading is a letter for each of its checks as it ends,
+# P for one that passed, S for one skipped, F for one that failed, and
+# then the lines of any check that failed and the count, in one form for
+# every suite: "60 passed, 0 failed, 0 skipped" (tests/progress.py). --verbose prints every line the suite does. Either
+# way the run ends with the failed and skipped checks listed.
 #
 # WHAT EACH ONE COVERS (docs/testing.md says more)
 #
@@ -30,6 +37,8 @@
 #                          meaningless on someone else's machine.
 #   settings-reference.py  the docs/*-settings.md pages are current with
 #                          the schemas they're written from.
+#   man-pages.py           the manual pages' sources in man/ are current
+#                          with the options each program takes.
 #   run-spelling-tests.py  US spelling in every tracked text file.
 #   run-config-tests.py    the configuration cascade, a fixture a decision.
 #   run-roundtrip-test.py  writing a configuration and reading it back
@@ -57,6 +66,16 @@
 #   With Pandoc 3.9 or later:
 #   run-filter-tests.py    the Lua filters on six .docx fixtures.
 #   run-split-tests.py     split-pages.py, and what reads its pieces.
+#   run-archive-tests.py   pack-project.py and unpack-project.py: what an
+#                          archive holds and refuses, its bag and crate
+#                          (bagit-python and rocrate-validator where
+#                          installed, skipped without), what extracting
+#                          refuses, and an extracted project built;
+#                          replicating, comparing, and merging; thin
+#                          archives, fetch-project.py, and convert.py
+#                          given an archive (its fetches from an HTTPS
+#                          server of its own, skipped without openssl,
+#                          and a repository's without Git).
 #   run-audit-tests.py     the audit, and convert.py --check-only.
 #   run-convert-tests.py   convert.py, every source and target.
 #   run-epub-tests.py      build-epub.py: the book's shape and claims.
@@ -111,16 +130,26 @@ set -u
 # it's run by itself.
 unset PANDOC_DATA_DIRS
 
+# No run fetches the ISBN agency's range message: the suites read their
+# own, whose ranges are invented (lib/isbnranges.py). The convert and EPUB
+# suites set it too, for when they're run by themselves.
+TEXTBOOKIMPROVER_ISBN_RANGES="$(cd "$(dirname "$0")" && pwd)/fixtures/isbn-ranges.xml"
+export TEXTBOOKIMPROVER_ISBN_RANGES
+
 usage () {
-  echo "usage: bash tests/run-all.sh [-j N]   (N things at once; default half the processors)"
+  echo "usage: bash tests/run-all.sh [-j N] [-v|--verbose]"
+  echo "  -j N           N things at once (default: half the processors)"
+  echo "  -v, --verbose  a line for every check, where there's a letter (P, S, or F) without it"
 }
 
 jobs=""
+verbose=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -j|--jobs) [ $# -gt 1 ] || { usage >&2; exit 2; }; jobs="$2"; shift 2 ;;
     -j*) jobs="${1#-j}"; shift ;;
     --jobs=*) jobs="${1#--jobs=}"; shift ;;
+    -v|--verbose) verbose=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -185,6 +214,10 @@ suite run-portability-test.py
 # The three settings reference pages under docs/ are written from the
 # schemas; this fails when a schema changed and nobody regenerated them.
 suite settings-reference.py
+# Each program's manual page has its SYNOPSIS and OPTIONS written from
+# the program's own parser; this fails when a program's options changed
+# and nobody regenerated its page.
+suite man-pages.py
 suite run-spelling-tests.py
 suite run-config-tests.py
 suite run-roundtrip-test.py
@@ -201,7 +234,7 @@ suite run-mathjax-tests.py
 # These convert real documents, so they need Pandoc. Skipping is
 # reported rather than silent: a suite that quietly does not run is worse
 # than one that fails.
-needs_pandoc="run-filter-tests.py, run-split-tests.py, run-audit-tests.py, run-convert-tests.py, run-epub-tests.py, run-latex-tests.py, run-decks-tests.py, and run-pdf-tests.py"
+needs_pandoc="run-filter-tests.py, run-split-tests.py, run-archive-tests.py, run-audit-tests.py, run-convert-tests.py, run-epub-tests.py, run-latex-tests.py, run-decks-tests.py, and run-pdf-tests.py"
 if ! command -v pandoc >/dev/null 2>&1; then
   skipped="$needs_pandoc (pandoc not found)"
 elif [ "$(printf '%s\n3.9\n' \
@@ -212,6 +245,7 @@ elif [ "$(printf '%s\n3.9\n' \
 else
   suite run-filter-tests.py
   suite run-split-tests.py
+  suite run-archive-tests.py
   suite run-audit-tests.py
   suite run-convert-tests.py cases
   suite run-epub-tests.py cases
@@ -220,31 +254,62 @@ else
   suite run-pdf-tests.py cases
 fi
 
-# A suite's command, in the array `command`: the settings pages' check is
-# a utility's, the rest are this folder's. What follows the suite's kind
+# Whether a suite is a utility's own check of what it writes, run from
+# util/ with --check: the settings pages', and the manual pages'.
+written () { [ "$1" = settings-reference.py ] || [ "$1" = man-pages.py ]; }
+
+# A suite's command, in the array `command`: a check of what a utility
+# writes is the utility's, the rest are this folder's. What follows the suite's kind
 # goes before its script: parallel.py, side by side.
 command_of () {
   local script="$1" kind="$2"
   shift 2
-  if [ "$script" = settings-reference.py ]; then
-    command=(python3 "$@" "$here/../util/settings-reference.py" --check)
+  if written "$script"; then
+    command=(python3 -u "$@" "$here/../util/$script" --check)
   elif [ "$kind" = cases ]; then
-    command=(python3 "$@" "$here/$script" -j "$jobs")
+    command=(python3 -u "$@" "$here/$script" -j "$jobs")
   else
-    command=(python3 "$@" "$here/$script")
+    command=(python3 -u "$@" "$here/$script")
+  fi
+}
+
+# Run what command_of set. A check of what a utility writes prints
+# nothing when it's current, so it's given a check's line here, to be
+# counted and listed as any suite's is.
+run_command () {
+  local script="$1" status=0
+  "${command[@]}" || status=$?
+  if [ "$script" = settings-reference.py ]; then
+    if [ "$status" -eq 0 ]; then
+      echo "  ok    the settings pages are current"
+    else
+      echo "  FAIL  the settings pages aren't current (python3 util/settings-reference.py writes them)"
+    fi
+  elif [ "$script" = man-pages.py ]; then
+    if [ "$status" -eq 0 ]; then
+      echo "  ok    the manual pages' sources are current"
+    else
+      echo "  FAIL  the manual pages' sources aren't current (python3 util/man-pages.py writes what's generated in them)"
+    fi
+  fi
+  return "$status"
+}
+
+# How a suite's output is shown: every line with --verbose, and without
+# it a letter a check and the lines worth keeping (progress.py). The -u
+# above is for this: a suite's lines come as it prints them, not when its
+# buffer fills.
+show () {
+  if [ -n "$verbose" ]; then
+    cat
+  else
+    python3 "$here/progress.py"
   fi
 }
 
 # What a suite's output and exit status add to the summary at the end.
 account () {
   local script="$1" status="$2" output="$3"
-  if [ "$script" = settings-reference.py ]; then
-    if [ "$status" -ne 0 ]; then
-      failures=$((failures + 1))
-      failed="$failed $script"
-    fi
-    return
-  fi
   # A check skipped for want of a tool or a library passes, and a summary
   # that says only "passed" hides it, so the skips are listed at the end.
   grep -E '^ *skip\b|\bskip: ' "$output" \
@@ -260,7 +325,7 @@ account () {
 }
 
 heading () {
-  if [ "$1" = settings-reference.py ]; then
+  if written "$1"; then
     printf '\n=== %s --check\n' "$1"
   else
     printf '\n=== %s\n' "$1"
@@ -272,7 +337,7 @@ if [ "$jobs" -eq 1 ]; then
   for i in "${!names[@]}"; do
     heading "${names[$i]}"
     command_of "${names[$i]}" "${kinds[$i]}"
-    "${command[@]}" 2>&1 | tee "$outs/output"
+    run_command "${names[$i]}" 2>&1 | tee "$outs/output" | show
     account "${names[$i]}" "${PIPESTATUS[0]}" "$outs/output"
   done
 else
@@ -295,7 +360,7 @@ else
   # and leaves its exit status beside it when it ends.
   start () {
     command_of "${names[$1]}" "${kinds[$1]}" "$here/parallel.py"
-    "${command[@]}" > "$outs/$1.output" 2>&1
+    run_command "${names[$1]}" > "$outs/$1.output" 2>&1
     # Said to no one once the run is stopped and its folder gone.
     { echo "$?" > "$outs/$1.status"; } 2>/dev/null
   }
@@ -327,24 +392,26 @@ else
   # written so far, as it comes, and the rest of it once it ends.
   for i in "${!names[@]}"; do
     heading "${names[$i]}"
-    shown=0
-    # Until it says how it ended, or what was running it is gone.
-    until [ -s "$outs/$i.status" ] || ! kill -0 "${running[$i]}" 2>/dev/null; do
-      if [ -f "$outs/$i.output" ]; then
-        size="$(wc -c < "$outs/$i.output")"
-        if [ "$size" -gt "$shown" ]; then
-          tail -c "+$((shown + 1))" "$outs/$i.output" | head -c "$((size - shown))"
-          shown="$size"
+    {
+      shown=0
+      # Until it says how it ended, or what was running it is gone.
+      until [ -s "$outs/$i.status" ] || ! kill -0 "${running[$i]}" 2>/dev/null; do
+        if [ -f "$outs/$i.output" ]; then
+          size="$(wc -c < "$outs/$i.output")"
+          if [ "$size" -gt "$shown" ]; then
+            tail -c "+$((shown + 1))" "$outs/$i.output" | head -c "$((size - shown))"
+            shown="$size"
+          fi
         fi
+        sleep 0.5
+      done
+      if [ ! -s "$outs/$i.status" ]; then
+        # Stopped from outside before it could say how it ended.
+        echo "  ERROR ${names[$i]} was stopped before it ended" >> "$outs/$i.output"
+        echo 1 > "$outs/$i.status"
       fi
-      sleep 0.5
-    done
-    if [ ! -s "$outs/$i.status" ]; then
-      # Stopped from outside before it could say how it ended.
-      echo "  ERROR ${names[$i]} was stopped before it ended" >> "$outs/$i.output"
-      echo 1 > "$outs/$i.status"
-    fi
-    tail -c "+$((shown + 1))" "$outs/$i.output"
+      tail -c "+$((shown + 1))" "$outs/$i.output"
+    } | show
     account "${names[$i]}" "$(cat "$outs/$i.status")" "$outs/$i.output"
   done
   wait

@@ -138,12 +138,14 @@ def group_pieces(tree, pieces, titles, roles=None):
     headings above them."""
     out = []
     for node in tree:
-        explicit = explicit_type = None
+        explicit = explicit_type = explicit_audience = None
         if isinstance(node, dict) and "items" not in node:
             # A page entry with a role or a type. If it is a split source,
             # its pieces still belong under it.
             if node.get("page") in pieces:
-                explicit, explicit_type, node = node.get("role"), node.get("type"), node["page"]
+                explicit, explicit_type, explicit_audience = (
+                    node.get("role"), node.get("type"), node.get("audience"))
+                node = node["page"]
             else:
                 out.append(node)
                 continue
@@ -178,6 +180,9 @@ def group_pieces(tree, pieces, titles, roles=None):
             # page and its pieces, as the glossary they make up.
             if explicit_type:
                 group["type"] = explicit_type
+            # And who it's for: every piece of it.
+            if explicit_audience is not None:
+                group["audience"] = explicit_audience
             out.append(group)
         else:
             out.append(node)
@@ -441,7 +446,7 @@ TITLE_TYPES = {
     "acknowledgements": "acknowledgments", "prologue": "prologue",
     "epilogue": "epilogue", "afterword": "afterword", "abstract": "abstract",
     "colophon": "colophon", "copyright": "copyright-page",
-    "copyright page": "copyright-page", "glossary": "glossary",
+    "copyright page": "copyright-page", "title page": "titlepage", "glossary": "glossary",
     "key terms": "glossary", "bibliography": "bibliography",
     "references": "bibliography", "works cited": "bibliography",
     "index": "index",
@@ -589,6 +594,9 @@ def _guessed_order(stems, back_matter=None, titles=None, parts=None,
 
 
 ROLES = ("front", "main", "appendix", "back")
+# Who a page or group is for, where it isn't everyone, as the cartridge's
+# roles name them; a group's is its pages', a page's own replacing it.
+AUDIENCES = ("learners", "instructors", "mentors")
 # What a page or group can say it is (type in contents, or its heading's
 # epub:type or class), as EPUB's structural semantics name it: the part of
 # the book a top-level entry with no role of its own is in, and the
@@ -600,13 +608,20 @@ PAGE_TYPES = {
     "acknowledgments": ("front", "doc-acknowledgments"),
     "prologue": ("front", "doc-prologue"), "abstract": ("front", "doc-abstract"),
     "introduction": ("front", "doc-introduction"), "copyright-page": ("front", None),
+    "titlepage": ("front", None),
     "part": ("main", "doc-part"), "chapter": ("main", "doc-chapter"),
     "conclusion": ("main", "doc-conclusion"), "epilogue": ("main", "doc-epilogue"),
     "afterword": ("back", "doc-afterword"), "appendix": ("appendix", "doc-appendix"),
     "bibliography": ("back", "doc-bibliography"), "glossary": ("back", "doc-glossary"),
     "index": ("back", "doc-index"), "colophon": ("back", "doc-colophon"),
 }
-GENERATED = {"toc": ("toc", "Contents")}       # kind -> (default name, title)
+# kind -> (default name, title, the page type it is); a title page and a
+# verso are front matter and a colophon back matter, as an author's page
+# typed titlepage, copyright-page, or colophon is (lib/colophon.py).
+GENERATED = {"toc": ("toc", "Contents", None),
+             "title": ("title-page", "Title Page", "titlepage"),
+             "verso": ("verso", "Copyright", "copyright-page"),
+             "colophon": ("colophon", "Colophon", "colophon")}
 
 
 class Entry(tuple):
@@ -615,12 +630,19 @@ class Entry(tuple):
     number once numbering has run, and what generates it. Unpacking as
     kind, a, b still works everywhere."""
 
-    def __new__(cls, record, role=None, generate=None, kind=None):
+    def __new__(cls, record, role=None, generate=None, kind=None, audience=None,
+                own_audience=None, review=False):
         self = tuple.__new__(cls, record)
         self.role = role
         self.generate = generate
+        # A generated page's entry asking for the review counts.
+        self.review = review
         self.type = kind
         self.number = None
+        # Who it's for, as a tuple in AUDIENCES' order, or None for
+        # everyone; own_audience is what its own entry says.
+        self.audience = audience
+        self.own_audience = own_audience
         return self
 
 
@@ -645,8 +667,59 @@ def _say_too_deep(problems):
         "some LMSs flatten this")
 
 
+def audience_of(value):
+    """An entry's audience as a tuple in AUDIENCES' order, from one name or
+    a list of them; None for none given. Raises ValueError, saying why,
+    for a value that isn't one (audience_problems)."""
+    if value is None:
+        return None
+    names = [value] if isinstance(value, str) else value
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+        raise ValueError(f"audience {value!r} isn't one of " + ", ".join(AUDIENCES)
+                         + " or a list of them")
+    wrong = [n for n in names if n not in AUDIENCES]
+    if wrong:
+        raise ValueError(f"audience {wrong[0]!r} isn't one of " + ", ".join(AUDIENCES))
+    return tuple(a for a in AUDIENCES if a in names)
+
+
+def audience_problems(nodes, where="contents"):
+    """What's wrong with each audience in a contents list, a message for
+    each: a run stops on any, since a page meant for instructors alone
+    that a typing slip left for everyone would be shown to learners."""
+    out = []
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        name = node.get("page") or node.get("title") or node.get("generate") or "an entry"
+        try:
+            audience_of(node.get("audience"))
+        except ValueError as error:
+            out.append(f"{where}: {name}: {error}")
+        if isinstance(node.get("items"), list):
+            out += audience_problems(node["items"], where)
+    return out
+
+
+def hidden_from_learners(audience):
+    """Whether an audience leaves learners out: one that names others and
+    not them."""
+    return bool(audience) and "learners" not in audience
+
+
+def page_audiences(tree):
+    """{stem: audience} for every page of a tree, None for everyone."""
+    out = {}
+    for entry in tree:
+        if entry[0] == "group":
+            out.update(page_audiences(entry[2]))
+        else:
+            out[entry[1]] = getattr(entry, "audience", None)
+    return out
+
+
 def walk_contents(nodes, available, used, problems, depth=0,
-                  suffix=".html", inherited=None):
+                  suffix=".html", inherited=None, inherited_audience=None):
     """Normalize the configured tree into (kind, ...) records.
 
     available is the set of page stems that exist; suffix is only used to
@@ -668,6 +741,11 @@ def walk_contents(nodes, available, used, problems, depth=0,
                             + ", ".join(ROLES))
             role = None
         role = role or inherited          # a page under a front group is front
+        try:
+            own_audience = audience_of(node.get("audience"))
+        except ValueError:
+            own_audience = None           # audience_problems says so, and the run stops
+        audience = own_audience if own_audience is not None else inherited_audience
         kind = node.get("type")
         if kind is not None and (not isinstance(kind, str) or kind not in PAGE_TYPES):
             problems.append(f"type {kind!r} is not one of " + ", ".join(sorted(PAGE_TYPES)))
@@ -686,17 +764,27 @@ def walk_contents(nodes, available, used, problems, depth=0,
                 problems.append(f"page listed more than once: {name}")
                 continue
             used.add(name)
+            review = node.get("review", False)
+            if review not in (True, False):
+                problems.append(f"review on {name} is true or false, not {review!r}")
+                review = False
+            elif review and kind not in ("colophon", "verso"):
+                problems.append(f"review is for the page that holds the production "
+                                f"statement, a colophon or a verso, not {kind}")
+                review = False
             out.append(Entry(("page", name,
                               node.get("title") or GENERATED[kind][1]),
-                             role=role, generate=kind))
+                             role=role, generate=kind, kind=GENERATED[kind][2],
+                             audience=audience, own_audience=own_audience, review=review))
             continue
         if "items" in node:
             children = walk_contents(node["items"], available, used,
-                                     problems, depth + 1, suffix, role)
+                                     problems, depth + 1, suffix, role, audience)
             if depth >= 2:
                 problems.append(_TooDeep(node.get("title", "")))
             out.append(Entry(("group", node.get("title", ""), children),
-                             role=role, kind=kind))
+                             role=role, kind=kind, audience=audience,
+                             own_audience=own_audience))
             continue
 
         stem = str(node.get("page", "")).strip()
@@ -713,7 +801,8 @@ def walk_contents(nodes, available, used, problems, depth=0,
             problems.append(f"page listed more than once: {stem}{suffix}")
             continue
         used.add(stem)
-        out.append(Entry(("page", stem, node.get("title")), role=role, kind=kind))
+        out.append(Entry(("page", stem, node.get("title")), role=role, kind=kind,
+                         audience=audience, own_audience=own_audience))
     if depth == 0:
         _say_too_deep(problems)
     return out
@@ -733,6 +822,249 @@ def role_of(entry):
 
 def is_generated(entry):
     return getattr(entry, "generate", None)
+
+
+def generates(tree, kind):
+    """Whether the tree has a page generate: kind makes."""
+    return any(is_generated(entry) == kind or (entry[0] == "group" and generates(entry[2], kind))
+               for entry in tree)
+
+
+def generated_kinds(tree):
+    """The kinds of the pages generate: makes in the tree, as a set."""
+    return {is_generated(entry) for entry in generated_entries(tree)}
+
+
+def review_asked(tree):
+    """The kinds of the generated pages whose entry asks for the review
+    counts (review: true), as a set."""
+    return {is_generated(entry) for entry in generated_entries(tree)
+            if getattr(entry, "review", False)}
+
+
+def generated_entries(tree):
+    """Every entry in the tree that a run generates, in reading order."""
+    out = []
+    for entry in tree:
+        if is_generated(entry):
+            out.append(entry)
+        elif entry[0] == "group":
+            out += generated_entries(entry[2])
+    return out
+
+
+def leave_out(tree, kind):
+    """The tree without the pages generate: kind makes, a group's entry
+    kept with what it carries (its role, number, and type)."""
+    out = []
+    for entry in tree:
+        if is_generated(entry) == kind:
+            continue
+        if entry[0] == "group":
+            kept = Entry((entry[0], entry[1], leave_out(entry[2], kind)))
+            kept.__dict__.update(entry.__dict__)
+            entry = kept
+        out.append(entry)
+    return out
+
+
+def passage_audience(spec):
+    """A passage's audience attribute (::: {audience="instructors"}), its
+    readers separated by spaces or commas, as audience_of gives them.
+    Raises ValueError as audience_of does, the attribute named."""
+    words = [w for w in re.split(r"[\s,]+", str(spec)) if w]
+    try:
+        return audience_of(words or str(spec))
+    except ValueError as exc:
+        raise ValueError(f"a passage's {exc}") from None
+
+
+def _attribute(item, key):
+    attr = item.get("c", [[None, [], []]])[0]
+    pairs = attr[2] if isinstance(attr, list) and len(attr) > 2 else []
+    return next((v for k, v in pairs if k == key), None)
+
+
+def passage_problems(node):
+    """Each passage audience in a page's Pandoc JSON that isn't one, as
+    passage_audience says, once each."""
+    found = []
+
+    def walk(item):
+        if isinstance(item, dict):
+            if item.get("t") in ("Div", "Span"):
+                spec = _attribute(item, "audience")
+                if spec is not None:
+                    try:
+                        passage_audience(spec)
+                    except ValueError as exc:
+                        if str(exc) not in found:
+                            found.append(str(exc))
+            for value in item.values():
+                walk(value)
+        elif isinstance(item, list):
+            for value in item:
+                walk(value)
+    walk(node)
+    return found
+
+
+def joined(names):
+    """Names as a phrase: "a", "a and b", "a, b, and c"."""
+    names = [str(n) for n in names or ()]
+    if len(names) < 3:
+        return " and ".join(names)
+    return ", ".join(names[:-1]) + ", and " + names[-1]
+
+
+def audience_words(audience):
+    """An audience as a phrase: "instructors", "learners and instructors",
+    "learners, instructors, and mentors"."""
+    return joined(audience)
+
+
+def kept_in(audience, edition):
+    """Whether an edition for edition keeps an entry for audience: one for
+    everyone, or for a reader the edition is for."""
+    return not audience or not edition or bool(set(audience) & set(edition))
+
+
+def edition_of(tree, edition):
+    """The tree an edition for an audience holds, and the entries it leaves
+    out, as (tree, left): each page whose audience shares no reader with
+    the edition's, and a group with them once none of its entries is
+    left, the group then standing in left for its pages. Entries keep
+    what they carry, their numbers too, so an edition is cut from a
+    tree already numbered and each page keeps its number in every
+    edition. No audience, the tree as it is."""
+    if not edition:
+        return tree, []
+    left = []
+
+    def walk(nodes):
+        out = []
+        for entry in nodes:
+            if entry[0] != "group":
+                if kept_in(getattr(entry, "audience", None), edition):
+                    out.append(entry)
+                else:
+                    left.append(entry)
+                continue
+            mark = len(left)
+            children = walk(entry[2])
+            if not children and (entry[2] or not kept_in(
+                    getattr(entry, "audience", None), edition)):
+                del left[mark:]
+                left.append(entry)
+                continue
+            kept = Entry((entry[0], entry[1], children))
+            kept.__dict__.update(entry.__dict__)
+            out.append(kept)
+        return out
+    return walk(tree), left
+
+
+def number_value(number):
+    """The count a number's last part stands for: "3" 3, "3.4" 4, "B" 2,
+    "AA" 27; what a LaTeX counter holds once it has counted it."""
+    last = str(number).rsplit(".", 1)[-1]
+    if last.isdigit():
+        return int(last)
+    value = 0
+    for char in last.upper():
+        value = value * 26 + ord(char) - 64
+    return value
+
+
+def passage_wants(spec, target):
+    """Whether a passage whose targets attribute is spec is kept for the
+    target named, as target-blocks.lua's wanted() decides: a name keeps,
+    "!name" leaves out, and a list of exclusions alone keeps the rest."""
+    keep, plain = False, False
+    for word in spec.split():
+        if word.startswith("!"):
+            if word[1:] == target:
+                return False
+        else:
+            plain = True
+            if word == target:
+                keep = True
+    return keep if plain else True
+
+
+def links_to(node, stems, target, edition=None):
+    """The pages of stems a page links to, as its Pandoc JSON has them
+    (<stem>.html or <stem>.html#id), in the order its links first name
+    them: a passage the target leaves out (its targets attribute), or the
+    edition for edition does (its audience attribute), is passed over, as
+    target-blocks.lua drops it."""
+    found = []
+
+    def walk(item):
+        if isinstance(item, dict):
+            kind = item.get("t")
+            if kind in ("Div", "Span"):
+                spec = _attribute(item, "targets")
+                if spec is not None and not passage_wants(str(spec), target):
+                    return
+                readers = _attribute(item, "audience")
+                if readers is not None and edition:
+                    try:
+                        if not kept_in(passage_audience(readers), edition):
+                            return
+                    except ValueError:
+                        pass
+            if kind == "Link":
+                url = str(item["c"][2][0])
+                stem = url.split("#", 1)[0]
+                if stem.endswith(".html") and stem[:-5] in stems and stem[:-5] not in found:
+                    found.append(stem[:-5])
+            for value in item.values():
+                walk(value)
+        elif isinstance(item, list):
+            for value in item:
+                walk(value)
+    walk(node)
+    return found
+
+
+def edition_notes(left, titles, name, described):
+    """What the target named says it leaves out of the edition it builds
+    (described, as editions.described names it; left, edition_of's): one
+    line naming the pages, and where any had a number, that its numbering
+    skips them, every other page keeping its own."""
+    if not left:
+        return []
+    titles = titles or {}
+
+    def shown(entry):
+        title = entry[1] if entry[0] == "group" else (entry[2] or titles.get(entry[1]) or entry[1])
+        return numbered_title(entry, title)
+    named = [shown(e) for e in left]
+    listed = joined(named[:5] + ([f"{len(named) - 5} more"] if len(named) > 5 else []))
+    pages = len(list(flatten_pages(left)))
+    out = [f"{name}: {described}, leaves out {pages} page(s) the contents give to "
+           f"other readers: {listed}."]
+    numbers = [e.number for e in left if getattr(e, "number", None)]
+    if numbers:
+        out.append(f"{name}: its numbering skips {joined(numbers)}, so every "
+                   "other page keeps the number it has in the book.")
+    return out
+
+
+def edition_link_note(name, described, page, target_page, titles=None, readers=None):
+    """The warning for a link from a page an edition keeps to one it
+    leaves out: the link stays as written, and leads to no page of this
+    edition. A passage for the linked page's readers (readers, its
+    audience) would leave it out of every edition that leaves the page
+    out."""
+    titles = titles or {}
+    passage = " ".join(readers) if readers else "instructors"
+    return (f"{name}: {page} links to {target_page} "
+            f"({titles.get(target_page) or target_page}), which {described}, leaves out, "
+            "so the link leads to no page of it. A passage for that page's readers "
+            f"around the link, ::: {{audience=\"{passage}\"}}, leaves it out of every "
+            "edition that leaves the page out.")
 
 
 def letter(n):
@@ -770,8 +1102,10 @@ def number_tree(tree, titles=None):
     Top-level groups and pages with the main role count 1, 2, 3 and
     appendices A, B; front and back matter and generated pages get none.
     Inside a numbered group its pages count N.1, N.2, except the group's
-    own opening page (titled as the group is), which takes the group's
-    number. Numbers are set on the entries; nothing else changes."""
+    own opening page (titled as the group is, or as the group is with its
+    number before it, as the packager reads a numbered page's <title>),
+    which takes the group's number. Numbers are set on the entries;
+    nothing else changes."""
     titles = titles or {}
     main = appendix = 0
     for entry in tree:
@@ -791,7 +1125,7 @@ def number_tree(tree, titles=None):
                 if child[0] != "page" or is_generated(child):
                     continue
                 own = (child[2] or titles.get(child[1]))
-                if count == 0 and own and own == entry[1]:
+                if count == 0 and own and own in (entry[1], f"{entry.number} {entry[1]}"):
                     child.number = entry.number      # the opening page
                     continue
                 count += 1
@@ -807,6 +1141,21 @@ def numbered_title(entry, title):
     if not (number and title) or title.startswith(number + " "):
         return title
     return f"{number} {title}"
+
+
+def titled_pages(tree, titles):
+    """[(stem, title)]: the book's own pages in the tree, in order, each
+    titled as the contents page titles it (numbered_title); a page the run
+    writes (generate:) is none of them."""
+    out = []
+    for entry in tree:
+        kind, a, b = entry
+        if kind == "page":
+            if not is_generated(entry):
+                out.append((a, numbered_title(entry, b or titles.get(a) or a)))
+        else:
+            out += titled_pages(b, titles)
+    return out
 
 
 def opening_page(entry, titles):
@@ -926,10 +1275,15 @@ def contents_from_tree(tree):
             if not isinstance(node, dict):
                 node = {"page": node}
             node["role"] = role
-        if getattr(entry, "type", None):
+        if getattr(entry, "type", None) and not generate:
             if not isinstance(node, dict):
                 node = {"page": node}
             node["type"] = entry.type
+        own = getattr(entry, "own_audience", None)
+        if own:
+            if not isinstance(node, dict):
+                node = {"page": node}
+            node["audience"] = own[0] if len(own) == 1 else list(own)
         out.append(node)
     return out
 

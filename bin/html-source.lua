@@ -66,7 +66,13 @@ nothing, which is the test.
     stand before them, where promote_h1_to_title can see it. Left where
     it was, the page's <title> became the title ("1.3. Information
     Systems Components -- Information Systems for Business and Beyond")
-    and the chapter's own h1 a second one, on 166 of 168 pages.
+    and the chapter's own h1 a second one, on 166 of 168 pages. Lifted
+    out of a box with a background of its own, it leaves behind the
+    colors its style gave it for that background, which on the page
+    left it white on white where it stayed a heading of its own; and it
+    leaves a mark where it was, where the page's writer puts it back
+    (target-blocks.lua): a navy banner holding a label over the h1 held
+    the label alone, under the page's title.
   - HTML's obsolete presentational attributes (align, valign, bgcolor,
     cellpadding, hspace, and their kind) are dropped from what keeps its
     attributes: a div, a span, an image, a link, a heading, a table.
@@ -82,7 +88,24 @@ nothing, which is the test.
   - Bold and italic written as a style (<span style="font-weight:
     bold">, as Scribble and many editors' exports write them) are Strong
     and Emph, which is what the reader makes of <b> and <i>: a header
-    row bold that way is a header row the census can see.
+    row bold that way is a header row the census can see. The rest of
+    the span's style stays on it, a label's own color and size, which
+    had gone with the weight.
+  - A span whose style sets it on a line of its own (display: block,
+    flex, grid, table, list-item, or flow-root) keeps the line: the
+    reader drops the display with the rest of the style, and a label
+    so set ("<span style="display:block">Part I</span>Lesson Overview",
+    "Key Idea" over its paragraph's first words) ran into the text
+    beside it, in every target. A line break stands on each side of it
+    in its paragraph, where something on that side is there to be
+    separated, any space beside it taken into the break. In a heading,
+    whose words a table of contents and an EPUB's navigation read, a
+    label so set ("Part I" over "Lesson Overview") is set apart by a
+    colon and a space ("Part I: Lesson Overview"), or a space alone
+    where it already ends in punctuation. The display goes from what's
+    left of its style, the break doing its work. lib/pagestyles.py
+    gives the same display to what a page's own <style> sets so, as an
+    unpacked page arrives.
   - A formula in a span of class displaystyle is set in display style:
     \displaystyle opens its TeX, and the span goes, where it had nothing
     else of its own. MathML says so with an <mstyle
@@ -163,6 +186,25 @@ local function lift_body_head(tbl)
   return true
 end
 
+-- A style without its declarations of the properties drop names (in
+-- small letters), the rest as written; nil where nothing is left. Each
+-- declaration is found once, at its semicolon.
+local function without_properties(style, drop)
+  local kept = {}
+  for declaration in (style .. ';'):gmatch('([^;]*);') do
+    local property = declaration:match('^%s*([%w-]+)%s*:')
+    if declaration:match('%S') and not (property and drop[property:lower()]) then
+      kept[#kept + 1] = declaration
+    end
+  end
+  if #kept == 0 then return nil end
+  return table.concat(kept, ';')
+end
+
+-- A span whose style makes it bold or italic is Strong or Emph, and keeps
+-- the rest of its style: a label's own color and size, which went with
+-- the weight (a course's blue "Part I" over its lesson's heading).
+local FONT_FACE = { ['font-weight'] = true, ['font-style'] = true }
 local function styled(span)
   local style = (span.attributes.style or ''):lower()
   local bold = style:match('font%-weight%s*:%s*bold') or
@@ -174,7 +216,7 @@ local function styled(span)
   local content = span.content
   if italic then content = { pandoc.Emph(content) } end
   if bold then content = { pandoc.Strong(content) } end
-  span.attributes.style = nil
+  span.attributes.style = without_properties(span.attributes.style, FONT_FACE)
   local others = false
   for _ in pairs(span.attributes) do others = true; break end
   if span.identifier == '' and #span.classes == 0 and not others then
@@ -398,17 +440,30 @@ function Table(tbl)
   return tbl
 end
 
+-- What stands between the first open and the first close after it, as
+-- text:match(open .. '(.-)' .. close) gives with each escaped, found with
+-- two plain searches: that pattern scans to the end of a stranger's page
+-- from every open it meets, the square of the page's length where no close
+-- follows.
+local function between(text, open, close)
+  local _, stop = text:find(open, 1, true)
+  if not stop then return nil end
+  local finish = text:find(close, stop + 1, true)
+  if not finish then return nil end
+  return text:sub(stop + 1, finish - 1)
+end
+
 local function title_block_fields()
   local name = PANDOC_STATE.input_files[1]
   local handle = name and io.open(name, 'r')
   if handle == nil then return {} end
   local markup = handle:read('a')
   handle:close()
-  local block = markup:match('<header id="title%-block%-header">(.-)</header>')
+  local block = between(markup, '<header id="title-block-header">', '</header>')
   if block == nil then return {} end
   local fields = {}
   for _, class in ipairs({ 'subtitle', 'date' }) do
-    local inner = block:match('<p class="' .. class .. '">(.-)</p>')
+    local inner = between(block, '<p class="' .. class .. '">', '</p>')
     if inner then
       local blocks = pandoc.read(inner, 'html').blocks
       if blocks[1] and blocks[1].content then
@@ -493,6 +548,139 @@ function Link(link)
   if drop_obsolete(link) then return link end
 end
 
+-- A span set on a line of its own, by the last display its style gives:
+-- the display, where it is one, taken out of the style.
+local BLOCK_DISPLAY = { block = true, flex = true, grid = true, table = true,
+                        ['list-item'] = true, ['flow-root'] = true }
+local function own_line(span)
+  local style = span.attributes.style
+  if not style then return false end
+  local value
+  for found in (';' .. style:lower()):gmatch(';%s*display%s*:%s*([%a-]+)') do
+    value = found
+  end
+  if not (value and BLOCK_DISPLAY[value]) then return false end
+  local kept = (';' .. style):gsub(';%s*[Dd][Ii][Ss][Pp][Ll][Aa][Yy]%s*:[^;]*', '')
+  kept = kept:gsub('^;%s*', '')
+  span.attributes.style = kept:match('%S') and kept or nil
+  return true
+end
+
+-- The mark a span set on its own line leaves on each side of it, until it
+-- is known whether it's in a heading: an empty span of this class, which
+-- nothing else makes.
+local BREAK_CLASS = 'own-line-break'
+local function break_mark()
+  return pandoc.Span({}, pandoc.Attr('', { BREAK_CLASS }))
+end
+local function is_mark(inline)
+  return inline and inline.t == 'Span' and #inline.content == 0
+    and inline.identifier == '' and #inline.classes == 1
+    and inline.classes[1] == BREAK_CLASS
+end
+local function is_space(inline)
+  return inline and (inline.t == 'Space' or inline.t == 'SoftBreak')
+end
+
+-- Marks brought out of what holds them, emphasis or a link, to the list
+-- they separate things in; spaces beside a mark, and a second mark, taken
+-- into it. A mark against a line break is dropped.
+local HOLDERS = { Strong = true, Emph = true, Underline = true, SmallCaps = true,
+                  Strikeout = true, Span = true, Link = true }
+function Inlines(inlines)
+  local seen = false
+  for _, inline in ipairs(inlines) do
+    if is_mark(inline) or (HOLDERS[inline.t] and #inline.content > 0
+        and (is_mark(inline.content[1]) or is_mark(inline.content[#inline.content]))) then
+      seen = true
+      break
+    end
+  end
+  if not seen then return nil end
+  local out = pandoc.Inlines({})
+  local function add(inline)
+    if is_mark(inline) then
+      while is_space(out[#out]) do out:remove(#out) end
+      local last = out[#out]
+      if is_mark(last) or (last and last.t == 'LineBreak') then return end
+      out:insert(inline)
+    elseif is_space(inline) and is_mark(out[#out]) then
+      return
+    elseif inline.t == 'LineBreak' and is_mark(out[#out]) then
+      out[#out] = inline
+    else
+      out:insert(inline)
+    end
+  end
+  for _, inline in ipairs(inlines) do
+    if HOLDERS[inline.t] and #inline.content > 0
+        and not is_mark(inline) then
+      local content = pandoc.Inlines(inline.content)
+      local lead, trail = false, false
+      while is_mark(content[1]) do content:remove(1); lead = true end
+      while #content > 0 and is_mark(content[#content]) do
+        content:remove(#content); trail = true
+      end
+      if lead then add(break_mark()) end
+      if #content > 0 then
+        inline.content = content
+        add(inline)
+      end
+      if trail then add(break_mark()) end
+    else
+      add(inline)
+    end
+  end
+  return out
+end
+
+-- Whether an inline shows anything: words, a picture, or a formula. An
+-- empty span (a bar of a chart, a swatch of color) doesn't.
+local function shows(inline)
+  if pandoc.utils.stringify(inline):match('%S') then return true end
+  local found = false
+  pandoc.Inlines({ inline }):walk({
+    Image = function() found = true end,
+    Math = function() found = true end,
+  })
+  return found
+end
+
+-- What's left of the marks in a list, each made by make (given what
+-- comes before it) where something shows on both sides of it since the
+-- last one made, and dropped where it doesn't: at the list's ends, and
+-- between empty spans.
+local function marks_made(inlines, make)
+  local after = {}
+  after[#inlines + 1] = false
+  for i = #inlines, 1, -1 do
+    after[i] = after[i + 1] or (not is_mark(inlines[i]) and shows(inlines[i]))
+  end
+  local out, since = pandoc.Inlines({}), false
+  for i, inline in ipairs(inlines) do
+    if not is_mark(inline) then
+      out:insert(inline)
+      since = since or shows(inline)
+    elseif since and after[i + 1] then
+      out:extend(make(out))
+      since = false
+    end
+  end
+  return out
+end
+
+-- A heading's mark: a colon and a space between the label and the
+-- words, or a space alone where what comes before already ends in a
+-- mark of punctuation ("Step 1:", "Part I.").
+local function heading_mark(before)
+  local text = pandoc.utils.stringify(before)
+  if text:match('[%.:;,!%?%-]%s*$') or text:match('\u{2013}%s*$')
+      or text:match('\u{2014}%s*$') then
+    return { pandoc.Space() }
+  end
+  return { pandoc.Str(':'), pandoc.Space() }
+end
+
 -- A heading with no text in it (an editor's leftover <h3>&nbsp;</h3>)
 -- names nothing and every checker flags it; it goes, its id kept as an
 -- anchor for anything that links to it. One holding an image stays.
@@ -516,6 +704,16 @@ local function empty_anchor(inline)
 end
 
 function Header(h)
+  -- A span set on a line of its own is set apart from what's beside it
+  -- in a heading by a colon and a space (heading_mark), not a line
+  -- break, since its words are its entry in a table of contents.
+  local marked = false
+  for _, inline in ipairs(h.content) do
+    if is_mark(inline) then marked = true; break end
+  end
+  if marked then
+    h.content = marks_made(h.content, heading_mark)
+  end
   if blank_heading(h) then
     -- "section", "section-1": the reader's own id for a heading with no
     -- text, which nothing outside the page can have linked to.
@@ -530,7 +728,7 @@ function Header(h)
     if empty_anchor(inline) then ids[#ids + 1] = inline.identifier
     else kept:insert(inline) end
   end
-  if #ids == 0 then return nil end
+  if #ids == 0 then return marked and h or nil end
   h.content = kept
   local before = {}
   for _, id in ipairs(ids) do
@@ -563,7 +761,7 @@ end
 -- An href on something that isn't a link: RDFa on a license statement
 -- (<span href="http://purl.org/dc/dcmitype/Text" rel="dct:type">). The
 -- HTML writer passes it through, and XHTML allows it on no such element.
-function Span(span)
+local function span_itself(span)
   local displayed = display_style(span)
   if displayed and span.identifier == '' and #span.classes == 0
       and #span.attributes == 0 then
@@ -577,6 +775,29 @@ function Span(span)
     changed = true
   end
   return changed and span or nil
+end
+
+-- A span as span_itself makes it, and one set on a line of its own with a
+-- mark on each side, which Inlines tidies, Header makes a space, and
+-- Pandoc, last, a line break.
+function Span(span)
+  if is_mark(span) then return nil end
+  local lined = own_line(span)
+  local made = span_itself(span)
+  if not lined then return made end
+  if made == nil then made = span end
+  local out = pandoc.Inlines({ break_mark() })
+  if made.t == 'Span' then
+    if made.identifier == '' and #made.classes == 0 and #made.attributes == 0 then
+      out:extend(made.content)
+    else
+      out:insert(made)
+    end
+  else
+    out:extend(made)
+  end
+  out:insert(break_mark())
+  return out
 end
 
 function Div(div)
@@ -615,14 +836,71 @@ local function count_h1(blocks)
   return n
 end
 
+-- Text without the white space at either end, each end found once: the
+-- pattern '^%s*(.-)%s*$' tries the rest at each character it takes, so a
+-- run of spaces inside a stranger's value costs the square of its length.
+local function trim(text)
+  local i = text:find('%S')
+  if not i then return '' end
+  local j = #text
+  while text:find('^%s', j) do j = j - 1 end
+  return text:sub(i, j)
+end
+
+-- Whether a style gives its element a background of its own.
+local function has_background(style)
+  for value in (';' .. (style or '')):gmatch(';%s*[Bb][Aa][Cc][Kk][Gg][Rr][Oo][Uu][Nn][Dd][%w-]*%s*:([^;]*)') do
+    local v = trim((value:lower():gsub('!%s*important', '')))
+    if v ~= '' and v ~= 'none' and v ~= 'transparent' and v ~= 'initial'
+        and v ~= 'inherit' and v ~= 'unset' then
+      return true
+    end
+  end
+  return false
+end
+
+-- A style without its colors: color, and background and its kind.
+local function without_colors(style)
+  local kept = {}
+  for declaration in (style .. ';'):gmatch('([^;]*);') do
+    local property = declaration:match('^%s*([%w-]+)%s*:')
+    property = property and property:lower()
+    if declaration:match('%S') and property ~= 'color'
+        and not (property and property:match('^background')) then
+      kept[#kept + 1] = trim(declaration)
+    end
+  end
+  return table.concat(kept, '; ')
+end
+
+-- The mark a page's only h1 leaves where it was in a box with a
+-- background of its own (take_h1): an empty div of this class, where the
+-- page's writer puts the heading back (target-blocks.lua's title_place),
+-- and every other writer drops. A div of the page's own of the class
+-- loses it, so that only the lift makes one.
+local TITLE_PLACE = 'own-title-place'
+
 -- Remove the first level-1 Header inside a Div, however deep; return it.
-local function take_h1(div)
+-- Taken out of a box with a background of its own, it leaves the colors
+-- it was given for that background behind: a white heading on a navy
+-- banner stood white on the white page where it wasn't made the title.
+-- And it leaves the mark of its place there: a banner holding a label
+-- over the page's h1 held only the label, under the page's title.
+local function take_h1(div, boxed)
+  boxed = boxed or has_background(div.attributes.style)
   for i, block in ipairs(div.content) do
     if block.t == 'Header' and block.level == 1 then
       table.remove(div.content, i)
+      if boxed then
+        table.insert(div.content, i, pandoc.Div({}, pandoc.Attr('', { TITLE_PLACE })))
+      end
+      if boxed and block.attributes.style then
+        local style = without_colors(block.attributes.style)
+        block.attributes.style = style ~= '' and style or nil
+      end
       return block
     elseif block.t == 'Div' then
-      local found = take_h1(block)
+      local found = take_h1(block, boxed)
       if found then return found end
     end
   end
@@ -714,7 +992,21 @@ local function repair_attributes(el)
 end
 
 function Pandoc(doc)
+  -- What marks are left, outside a heading, are line breaks.
+  doc = doc:walk({ Inlines = function(inlines)
+    for _, inline in ipairs(inlines) do
+      if is_mark(inline) then
+        return marks_made(inlines, function() return { pandoc.LineBreak() } end)
+      end
+    end
+  end })
   doc = doc:walk({ Inline = repair_attributes, Block = repair_attributes })
+  doc = doc:walk({ Div = function(div)
+    if div.classes:includes(TITLE_PLACE) then
+      div.classes = div.classes:filter(function(class) return class ~= TITLE_PLACE end)
+      return div
+    end
+  end })
   lift_h1(doc)
   local ids = {}
   doc:walk(with_attr(function(el)

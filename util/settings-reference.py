@@ -35,6 +35,9 @@ import argparse
 import os
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import projectpaths  # noqa: E402
+
 try:
     import yaml
 except ImportError:
@@ -53,7 +56,7 @@ PAGES = [
             "both halves of the pipeline read. A run writes "
             "`project-sample.yaml` with every one and its description when "
             "nothing names the book, and so does `python3 "
-            "$T/bin/build-cartridge.py -d . --pages html --init` when "
+            "$T/bin/build-cartridge.py -d . --init` when "
             "nothing names the book and no run has written one: edit it and "
             "rename it to "
             "`project.yaml` (`T` is the directory you cloned the tools into). "
@@ -87,10 +90,10 @@ PAGES = [
             "Settings that describe one package of the book, in "
             "`packaging.yaml`: under `defaults:` for every package, and per "
             "package under `targets:`. `python3 $T/bin/build-cartridge.py -d "
-            ". --init` writes `packaging-sample.yaml` with every one and its "
-            "description, at the value `packaging.yaml` gives it or else its "
-            "default; rename it to `packaging.yaml` to use it (`T` is the "
-            "directory you cloned the tools into). A setting "
+            ". --init` writes `packaging-sample.yaml` with every one but a "
+            "*deprecated* one, and its description, at the value `packaging.yaml` "
+            "gives it or else its default; rename it to `packaging.yaml` to use it "
+            "(`T` is the directory you cloned the tools into). A setting "
             "marked *target only* can appear only inside a target. Generated "
             "from `bin/schema-packaging.yaml` by `util/settings-reference.py`; "
             "edit the schema, not this page."),
@@ -148,11 +151,17 @@ def render_keys(keys, path, depth, out):
             bits.append("*book level: in defaults, never a target*")
         if spec.get("required"):
             bits.append("**required**")
+        if spec.get("deprecated"):
+            bits.append("**deprecated**")
         out.append("**`%s`**—%s" % (full, "; ".join(bits)) if bits
                    else "**`%s`**" % full)
         out.append("")
         if spec.get("description"):
             out.append(one_line(spec["description"]))
+            out.append("")
+        if spec.get("deprecated"):
+            out.append("*Deprecated:* " + one_line(spec["deprecated"]) + " A run that "
+                       "finds it set says so, and a sample leaves it out.")
             out.append("")
 
 
@@ -168,6 +177,8 @@ def render(page):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true",
                     help="exit 1 if any page differs from the schema")

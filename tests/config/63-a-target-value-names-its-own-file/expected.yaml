@@ -1,0 +1,3 @@
+# A target's own value over a default is named as the target's file's.
+target: site
+error: "conversion.yaml: author_byline is 'hidden'"

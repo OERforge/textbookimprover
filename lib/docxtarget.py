@@ -55,6 +55,7 @@ import re
 import shutil
 import zipfile
 
+import bags
 import pandocversion
 import projectpaths
 
@@ -341,6 +342,115 @@ def _lone_image(figure):
     return None
 
 
+# A figure holding more than pictures. Pandoc's writer sets every figure
+# that isn't one picture as a table of one row, each block in a cell of its
+# own, centered (toFigureTable, Writers/Docx/OpenXML.hs, 3.9 to 3.14):
+# right for pictures set side by side, but a figure holding a list, a
+# table, or a paragraph had each beside the next, a course's map of two
+# lists and a table a row of nine cells, and a figure of one such block
+# was a table of one cell around it, which reading took for a data table,
+# a table in it a table in a table. Such a figure is written as what it
+# holds, one block after another, an anchor for its id before them, and
+# its caption after them in Image Caption, as the writer captions a
+# picture. Word has no figure but a picture's, so the figure is lost
+# (losses). A figure holding only a table with no caption of its own is
+# the table, the figure's caption and id the table's, as the AsciiDoc and
+# PDF targets write one (markdown-source.lua's and pdf-target.lua's
+# figure_table): its caption is then a table's, before it, which reading
+# pairs with it.
+FIGURE_CAPTION_STYLE = "Image Caption"
+
+
+def _picture_block(block):
+    """Whether a block is pictures alone: a paragraph of nothing but
+    pictures, a figure, or a div of nothing but those."""
+    t = block.get("t")
+    if t in ("Plain", "Para"):
+        inlines = [i for i in block["c"] if i.get("t") not in ("Space", "SoftBreak", "LineBreak")]
+        return bool(inlines) and all(i.get("t") == "Image" for i in inlines)
+    if t == "Figure":
+        return True
+    if t == "Div":
+        return bool(block["c"][1]) and all(_picture_block(b) for b in block["c"][1])
+    return False
+
+
+def not_pictures(figure):
+    """Whether the writer would set a figure as a table though it holds
+    more than pictures (FIGURE_CAPTION_STYLE)."""
+    body = figure["c"][2]
+    return bool(body) and not all(_picture_block(b) for b in body)
+
+
+def lone_table(figure):
+    """The table a figure holds and nothing else but empty paragraphs, as
+    markdown-source.lua's figure_table finds it, through divs of one block,
+    where it has no caption of its own; None otherwise."""
+    found = None
+    for block in figure["c"][2]:
+        inner = block
+        while inner.get("t") == "Div" and len(inner["c"][1]) == 1:
+            inner = inner["c"][1][0]
+        if inner.get("t") == "Table":
+            if found is not None:
+                return None
+            found = inner
+        elif not (block.get("t") in ("Plain", "Para") and not block["c"]):
+            return None
+    if found is None or found["c"][1][1]:
+        return None
+    return found
+
+
+def _unfolded(figure):
+    """A figure not_pictures says the writer would set as a table, as its
+    blocks: its lone table, given its caption and id, or an anchor for its
+    id, what it holds, and its caption in Image Caption."""
+    (ident, _, _), (_, caption), body = figure["c"]
+    table = lone_table(figure)
+    if table is not None:
+        table["c"][1][1] = caption
+        if ident and not table["c"][0][0]:
+            table["c"][0][0] = ident
+            ident = ""
+        return ([{"t": "Div", "c": [[ident, ["anchor"], []], []]}] if ident else []) + [table]
+    out = [{"t": "Div", "c": [[ident, ["anchor"], []], []]}] if ident else []
+    out.extend(body)
+    if caption:
+        paragraphs = [{"t": "Para", "c": b["c"]} if b.get("t") == "Plain" else b for b in caption]
+        out.append({"t": "Div", "c": [["", [], [["custom-style", FIGURE_CAPTION_STYLE]]],
+                                      paragraphs]})
+    return out
+
+
+def unfold_figures(value):
+    """value with each figure not_pictures says the writer would set as a
+    table written as its blocks (_unfolded), at any depth; returns (value,
+    how many)."""
+    count = 0
+
+    def walk(node):
+        nonlocal count
+        if isinstance(node, dict):
+            if "c" in node:
+                node["c"] = walk(node["c"])
+            return node
+        if not isinstance(node, list):
+            return node
+        if not _elements(node):
+            return [walk(v) for v in node]
+        out = []
+        for item in node:
+            item = walk(item)
+            if item.get("t") == "Figure" and not_pictures(item):
+                count += 1
+                out.extend(_unfolded(item))
+            else:
+                out.append(item)
+        return out
+    return walk(value), count
+
+
 def _separator(prefix, n):
     """A paragraph Pandoc's reader keeps, to keep two blocks apart: a
     zero-width space and a bookmark. A bookmark alone was kept in one place
@@ -446,7 +556,8 @@ def mark_blocks(doc):
             out.append(item)
         return out
 
-    doc["blocks"] = visit(doc.get("blocks", []))
+    doc["blocks"], counts["figures"] = unfold_figures(doc.get("blocks", []))
+    doc["blocks"] = visit(doc["blocks"])
     counts["math"] = _mark_list_math(doc["blocks"], -1)
     counts["quote_tables"] = _mark_quote_tables(doc["blocks"])
     return doc, sum(counts.values())
@@ -1273,7 +1384,8 @@ def own_alignments(xml):
 # a Word file, docxrepair.bar_accents gives the accent the overline again,
 # so the file reads back as \bar. Office's overbar, which Pandoc writes
 # for \overline, isn't an accent, and is left.
-OVERLINE_ACCENT = re.compile(r'(<m:accPr>(?:(?!</m:accPr>).)*?<m:chr m:val=")\u203e(")', re.S)
+OVERLINE_ACCENT = re.compile(r'(<m:accPr>(?:(?!</m:accPr>|<m:accPr>).)*?<m:chr m:val=")\u203e(")',
+                             re.S)
 
 
 def bar_accents(xml):
@@ -1285,7 +1397,10 @@ def bar_accents(xml):
 # What a page has that a Word file can't carry, known before writing.
 LOSSES = {
     "uncaptioned-figure": "a figure with no caption comes back as an image",
-    "figure-table": "a figure holding a table comes back as the table, its caption the table's description",
+    "figure-table": "a figure holding only a table is written as the table, the figure's caption and id "
+                    "its own: read back, it's a table",
+    "figure-blocks": "a figure holding more than pictures is written as what it holds, one block "
+                     "after another, its caption after them, and comes back so",
     "code-language": "a code block's language (its highlighting) is lost; "
                      "only letters and digits fit in the bookmark that carries one",
     "layout-table": "a layout table comes back as a data table",
@@ -1332,13 +1447,14 @@ def losses(doc):
                 return
             if t == "CodeBlock" and code_language(node) and not _bookmarkable(code_language(node)):
                 found.append(("code-language", code_language(node)))
+            elif t == "Figure" and not_pictures(node):
+                found.append(("figure-table" if lone_table(node) is not None else "figure-blocks",
+                              words([i for b in c[1][1] for i in (b.get("c") or [])])
+                              if c[1][1] else ""))
             elif t == "Figure" and not c[1][1]:
                 alts = []
                 walk_alts(c[2], alts)
                 found.append(("uncaptioned-figure", alts[0] if alts else ""))
-            elif t == "Figure" and any(_held(b) == "t" for b in c[2]):
-                found.append(("figure-table", words(
-                    [i for b in c[1][1] for i in (b.get("c") or [])])))
             elif t == "Table":
                 attr = dict(c[0][2])
                 if attr.get("role") == "presentation":
@@ -1742,6 +1858,95 @@ def bookmark_names(ident):
     return (older, newer)
 
 
+# The Pandoc from which the writer names bookmarks as bookmark_names'
+# second (#11845).
+HIDDEN_BOOKMARKS_PANDOC = (3, 12)
+
+
+def bookmark_name(ident):
+    """The bookmark name the Pandoc on the path gives an id."""
+    return bookmark_names(ident)[pandoc_version() >= HIDDEN_BOOKMARKS_PANDOC]
+
+
+# Links between pages. A page links another as <page>.html or
+# <page>.html#id, the page the run writes, which no Word file has beside
+# it: a link in a Word file to another of the target's files names that
+# file and the bookmark the writer gave the id there, as Word itself
+# links a place in another file.
+PAGE_LINK = re.compile(r"([^/\\#?:]+)\.html(?:#(.*))?\Z", re.S)
+
+
+def page_links(doc, files):
+    """Each link in the page's AST to a page whose Word file is one of
+    files (the stems the target writes), <stem>.html or <stem>.html#id,
+    made a link to that file, <stem>.docx, and the id's bookmark, as the
+    writer names it there; changed in place. Returns how many."""
+    newer = pandoc_version() >= HIDDEN_BOOKMARKS_PANDOC
+    changed = 0
+    stack = [doc.get("blocks", [])]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            c = node.get("c")
+            if node.get("t") == "Link" and isinstance(c, list) and len(c) == 3:
+                target = c[2]
+                m = PAGE_LINK.match(target[0]) if isinstance(target[0], str) else None
+                if m and m.group(1) in files:
+                    fragment = m.group(2)
+                    target[0] = m.group(1) + ".docx" + (
+                        "#" + bookmark_names(fragment)[newer] if fragment else "")
+                    changed += 1
+            if isinstance(c, (list, dict)):
+                stack.append(c)
+    return changed
+
+
+HYPERLINK_RELATIONSHIP = re.compile(r"<Relationship\b[^<>]*>")
+HYPERLINK_OPENING = re.compile(r"<w:hyperlink\b([^<>]*?)(/?)>")
+
+
+def file_anchors(xml, rels, files):
+    """A hyperlink to a place in another of the target's Word files
+    (files, their stems), whose address Pandoc's writer gives as the file
+    and the place after a "#" (b.docx#_name), written as Word writes
+    one: the relationship's address the file alone, and the place the
+    hyperlink's w:anchor, which Word adds to the address
+    (MS-OI29500 2.1.521). Returns (xml, rels, how many hyperlinks)."""
+    places = {}
+
+    def relationship(m):
+        tag = m.group(0)
+        rid = re.search(r'\bId="([^"]*)"', tag)
+        target = re.search(r'\bTarget="([^"]*)"', tag)
+        if not (rid and target and 'TargetMode="External"' in tag
+                and "/relationships/hyperlink\"" in tag):
+            return tag
+        name, mark, place = html.unescape(target.group(1)).partition("#")
+        if not (mark and place and name.endswith(".docx") and name[:-5] in files):
+            return tag
+        places[rid.group(1)] = place
+        return tag[:target.start(1)] + html.escape(name, quote=True) + tag[target.end(1):]
+
+    rels = HYPERLINK_RELATIONSHIP.sub(relationship, rels)
+    if not places:
+        return xml, rels, 0
+    count = 0
+
+    def hyperlink(m):
+        nonlocal count
+        attrs = m.group(1)
+        rid = re.search(r'\br:id="([^"]*)"', attrs)
+        if not rid or rid.group(1) not in places or "w:anchor=" in attrs:
+            return m.group(0)
+        count += 1
+        return '<w:hyperlink%s w:anchor="%s"%s>' % (
+            attrs, html.escape(places[rid.group(1)], quote=True), m.group(2))
+
+    return HYPERLINK_OPENING.sub(hyperlink, xml), rels, count
+
+
 def id_map(doc):
     """{bookmark name: id} for every id on the page, and every link to one
     within it, whose bookmark name isn't the id."""
@@ -1787,6 +1992,11 @@ def _id_map_xml(mapping, listed_tables=()):
 # links there are: JAWS's table header names, and a code block's language.
 OWN_BOOKMARKS = re.compile(r"(?:Title|ColumnTitle|RowTitle)_\d+$|" + re.escape(CODE_BOOKMARK))
 BOOKMARK_START = re.compile(r'<w:bookmarkStart w:id="(\d+)" w:name="([^"]*)"\s*/>')
+# Either end of a bookmark and the white space before it, read in one pass:
+# a pass for each bookmark dropped read the document again each time, and
+# the space before each from each place in a run of it.
+BOOKMARK_TAG = re.compile(r'(?<!\s)\s*(?:<w:bookmarkStart w:id="(\d+)" w:name="[^"]*"'
+                          r'|<w:bookmarkEnd w:id="(\d+)")\s*/>')
 
 
 def linked_ids(docs):
@@ -1820,9 +2030,8 @@ def prune_bookmarks(xml, keep):
     not, so one that nothing uses is only noise to a screen reader."""
     drop = [ident for ident, name in BOOKMARK_START.findall(xml)
             if name not in keep and not OWN_BOOKMARKS.match(name)]
-    for ident in drop:
-        xml = re.sub(r'\s*<w:bookmarkStart w:id="%s" w:name="[^"]*"\s*/>' % ident, "", xml)
-        xml = re.sub(r'\s*<w:bookmarkEnd w:id="%s"\s*/>' % ident, "", xml)
+    gone = set(drop)
+    xml = BOOKMARK_TAG.sub(lambda m: "" if (m.group(1) or m.group(2)) in gone else m.group(0), xml)
     return xml, len(drop)
 
 
@@ -1845,38 +2054,67 @@ def holds_formula(node):
     return False
 
 
+def _meta_text(node, texts):
+    """A metadata value as plain text, a formula as the text
+    title-formulas.lua noted for it (texts), else its TeX."""
+    if isinstance(node, list):
+        return "".join(_meta_text(n, texts) for n in node)
+    if isinstance(node, dict):
+        kind = node.get("t")
+        if kind == "Str":
+            return node["c"]
+        if kind in ("Space", "SoftBreak", "LineBreak"):
+            return " "
+        if kind == "MetaString":
+            return node["c"]
+        if kind == "Math":
+            return texts.get(node["c"][1], node["c"][1])
+        return _meta_text(node.get("c"), texts)
+    return ""
+
+
 def page_title_text(doc):
     """The page's title as plain text, from its metadata, a formula as the
     text title-formulas.lua noted for it, x² + y₁, a/b, else its TeX, where
     a formula had been left out ("The  law")."""
     meta = doc.get("meta") or {}
+    return " ".join(_meta_text(meta.get("title"), formula_texts(meta)).split())
+
+
+def byline_authors(doc):
+    """The page's authors as plain text, where the filter kept them apart
+    from the byline it hid (byline-author, author_byline: meta), else
+    none."""
+    meta = doc.get("meta") or {}
+    value = meta.get("byline-author")
+    if not isinstance(value, dict):
+        return []
+    entries = value.get("c") if value.get("t") == "MetaList" else [value]
     texts = formula_texts(meta)
-
-    def text(node):
-        if isinstance(node, list):
-            return "".join(text(n) for n in node)
-        if isinstance(node, dict):
-            kind = node.get("t")
-            if kind == "Str":
-                return node["c"]
-            if kind in ("Space", "SoftBreak", "LineBreak"):
-                return " "
-            if kind == "MetaString":
-                return node["c"]
-            if kind == "Math":
-                return texts.get(node["c"][1], node["c"][1])
-            return text(node.get("c"))
-        return ""
-    return " ".join(text(meta.get("title")).split())
+    names = [" ".join(_meta_text(entry, texts).split()) for entry in entries or []]
+    return [name for name in names if name]
 
 
-def finish(path, doc, keep=None, footer=()):
+# How much is said of why a number in a written file couldn't be read:
+# Python's own message, which quotes the value, cut short.
+UNREAD_SAID = 200
+
+
+def unread_said(exc):
+    """Why a number in a written Word or PowerPoint file couldn't be read,
+    on one line and cut short, for the run's message."""
+    return " ".join(str(exc).split())[:UNREAD_SAID]
+
+
+def finish(path, doc, keep=None, footer=(), files=()):
     """Rewrite the .docx at path with what the page's AST says; returns a
     dict of counts: tooltips, decorative, first_columns, bars, and compat
     (1 when the mode was set). keep: the bookmark names links go to, when
     the others are to go (bookmarks: linked); None keeps them all.
     footer: the footer setting's paragraphs, as text (pagefooter), for
-    every page's footer."""
+    every page's footer. files: the stems of the target's other Word
+    files, a link to a place in which is written as Word writes it
+    (file_anchors)."""
     if isinstance(doc, str):
         with open(doc, encoding="utf-8") as fh:
             doc = json.load(fh)
@@ -1892,7 +2130,7 @@ def finish(path, doc, keep=None, footer=()):
               "alignments": 0, "bars": 0}
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-        parts = {n: z.read(n) for n in names}
+        parts = {n: bags.read_member(z, n) for n in names}
         infos = {i.filename: i for i in z.infolist()}
     text = lambda n: parts[n].decode("utf-8") if n in parts else ""
     if "word/settings.xml" in parts:
@@ -1908,6 +2146,10 @@ def finish(path, doc, keep=None, footer=()):
         xml = text(part)
         xml, n = screentips(xml, text(rels), facts["links"])
         counts["tooltips"] += n
+        if files and rels in parts:
+            xml, written, n = file_anchors(xml, text(rels), files)
+            parts[rels] = written.encode("utf-8")
+            counts["page_links"] = counts.get("page_links", 0) + n
         # A table's caption in its style, while the tables' marks show it.
         xml, n = table_captions(xml)
         counts["table_captions"] = counts.get("table_captions", 0) + n
@@ -1967,6 +2209,17 @@ def finish(path, doc, keep=None, footer=()):
             core = re.sub(r"<dc:title\s*/>|<dc:title>.*?</dc:title>", "", core, flags=re.S)
             core = core.replace("</cp:coreProperties>", entry + "</cp:coreProperties>")
             parts["docProps/core.xml"] = core.encode("utf-8")
+    # The page's authors where only their byline is hidden (author_byline:
+    # meta): Pandoc wrote no Author paragraph and no creator, and the
+    # creator is written as Pandoc writes it, the names a semicolon apart.
+    authors = byline_authors(doc)
+    if authors and "docProps/core.xml" in parts:
+        core = parts["docProps/core.xml"].decode("utf-8")
+        if not re.search(r"<dc:creator>[^<]", core):
+            entry = "<dc:creator>%s</dc:creator>" % html.escape("; ".join(authors), quote=False)
+            core = re.sub(r"<dc:creator\s*/>|<dc:creator>\s*</dc:creator>", "", core)
+            core = core.replace("</cp:coreProperties>", entry + "</cp:coreProperties>")
+            parts["docProps/core.xml"] = core.encode("utf-8")
     if counts["code_lines"] and "word/styles.xml" in parts \
             and 'w:styleId="LineNumber"' not in text("word/styles.xml"):
         parts["word/styles.xml"] = text("word/styles.xml").replace(
@@ -1998,6 +2251,7 @@ def finish(path, doc, keep=None, footer=()):
         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as out:
             for name in names:
                 out.writestr(infos[name], parts[name])
+        projectpaths.as_written(temporary)
         shutil.move(temporary, path)
     finally:
         if os.path.exists(temporary):

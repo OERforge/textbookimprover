@@ -86,11 +86,39 @@ except ImportError:
 # boolean YAML makes of an unquoted "no", not to adjudicate rare tags.
 LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$")
 
+# The top-level blocks a settings file's reader takes as the block or
+# nothing (ConfigFile.project and .defaults), so that one with nothing in
+# it is no block. A target's or a package's block is unlike them: there
+# an empty block still names the target.
+HOLLOW_BLOCKS = ("project", "defaults")
+
+
+def without_hollow(data):
+    """A settings file's top as it's read: data with a block of
+    HOLLOW_BLOCKS that holds nothing (an empty value or mapping) left out.
+    Anything that isn't a mapping is returned as it is."""
+    if not isinstance(data, dict):
+        return data
+    return {k: v for k, v in data.items()
+            if not (k in HOLLOW_BLOCKS and (v is None or v == {}))}
+
+
 TRUE_WORDS = {"true", "yes", "on", "1"}
 FALSE_WORDS = {"false", "no", "off", "0"}
 
 SCALAR_TYPES = ("string", "text", "path", "language", "ncname", "bool",
-                "int", "float", "enum", "date")
+                "int", "float", "enum", "date", "doi", "isbn", "url", "contact",
+                "agerange", "duration", "period", "worktype", "keptmetadata")
+# A person, a contributor (a person with a role), an organization, or a
+# funder and its award: a name, or a mapping lib/people.py checks. An
+# original is a work the book is adapted from (lib/lineage.py).
+PEOPLE_TYPES = ("person", "contributor", "organization", "funding")
+# The mappings a list's entries may be, each entry named by its place: a
+# person's kinds, and a subject the book is classed under
+# (lib/education.py).
+ENTRY_TYPES = PEOPLE_TYPES + ("subject", "licensing", "original")
+# The copyright, the line whole or its parts (lib/licenses.py).
+MAPPING_TYPES = ("copyright",)
 
 # An XML NCName: a letter or underscore, then letters, digits, and any of
 # . - _ . No colons, and it may not start with a digit. IMS types the
@@ -151,7 +179,62 @@ class ConfigError(Exception):
     """A problem in a configuration or schema file, phrased for a user."""
 
 
-class StrictLoader(yaml.SafeLoader):
+def _timestamp(loader, node):
+    """A YAML timestamp as PyYAML's safe loader reads it, or, where it has
+    a timestamp's shape and isn't a real moment (2026-02-30, 2026-13-01),
+    its text, for the setting's own check to name: PyYAML raised
+    ValueError, which no reader caught, and the run stopped with a
+    traceback."""
+    try:
+        return yaml.constructor.SafeConstructor.construct_yaml_timestamp(loader, node)
+    except ValueError:
+        return loader.construct_scalar(node)
+
+
+# How deep a settings file's mappings and lists may nest. PyYAML reads each
+# level by calling itself, so a file nested a few hundred deep, "[[[...]]]"
+# in a kilobyte, stopped the run that read it with a traceback. The
+# schemas' settings files nest six levels deep at most, and a book's
+# contents take two levels for each of theirs, so some thirty levels of
+# contents read.
+MAX_NESTING = 64
+
+
+class TooDeep(yaml.composer.ComposerError):
+    """A file nested deeper than MAX_NESTING (SafeLoader): YAML that
+    can't be read, so a reader that says nothing more of it says it as
+    it says any other."""
+
+
+class SafeLoader(yaml.SafeLoader):
+    """PyYAML's safe loader, a timestamp that isn't a real moment read as
+    its text (_timestamp), and a file nested deeper than MAX_NESTING
+    refused as YAML that can't be read."""
+
+    _nesting = 0
+
+    def compose_node(self, parent, index):
+        if self._nesting >= MAX_NESTING:
+            raise TooDeep(
+                None, None, "its mappings and lists nest more than %d deep" % MAX_NESTING,
+                self.peek_event().start_mark)
+        self._nesting += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._nesting -= 1
+
+
+SafeLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp)
+
+
+def safe_load(stream):
+    """yaml.safe_load, with SafeLoader: what every reader of a project's
+    files uses."""
+    return yaml.load(stream, Loader=SafeLoader)
+
+
+class StrictLoader(SafeLoader):
     """A YAML loader that refuses a mapping with the same key twice.
 
     PyYAML keeps the last one and says nothing. That is a poor bargain
@@ -191,7 +274,7 @@ class Node:
 
     __slots__ = ("name", "path", "description", "type", "default", "values",
                  "item", "target_only", "book_level", "default_from_target", "keys",
-                 "stage", "minimum", "maximum")
+                 "stage", "minimum", "maximum", "deprecated")
 
     def __init__(self, name, path, raw, stage=None):
         self.name = name
@@ -208,6 +291,10 @@ class Node:
         self.target_only = bool(raw.get("target_only", False))
         self.book_level = bool(raw.get("book_level", False))
         self.default_from_target = bool(raw.get("default_from_target", False))
+        # A setting on its way out says why and what to do: it's still
+        # read, so a file that gives it doesn't stop a run, and the run
+        # says so (resolve); a sample leaves it out (write_config).
+        self.deprecated = " ".join(str(raw.get("deprecated") or "").split()) or None
         # Which step of a run a setting changes: filter (the intermediate
         # the filter writes), render (how a target writes its pages),
         # package (a whole-book output), or report. A section's stage is
@@ -228,7 +315,7 @@ class Node:
         if self.type is None:
             raise ConfigError(f"schema entry {path!r} has neither keys nor "
                               "a type")
-        if self.type not in SCALAR_TYPES + ("list", "opaque"):
+        if self.type not in SCALAR_TYPES + ENTRY_TYPES + MAPPING_TYPES + ("list", "opaque"):
             raise ConfigError(f"schema entry {path!r} has unknown type "
                               f"{self.type!r}")
         if self.type == "enum":
@@ -304,6 +391,7 @@ class Document:
         self.data = data or {}
         self.source = source
 
+    # project and defaults are read as the block or nothing (HOLLOW_BLOCKS).
     @property
     def project(self):
         return self.data.get("project") or {}
@@ -436,6 +524,23 @@ def _merge(node, base, override, source, problems, warnings=None, block=""):
     return out
 
 
+def _deprecated_given(node, values, prefix=""):
+    """Each (dotted path, schema node) of a deprecated setting that values,
+    one block of a file as read, gives, whatever its value."""
+    found = []
+    if not isinstance(values, dict) or not node.is_section:
+        return found
+    for name, value in values.items():
+        child = node.keys.get(name)
+        if child is None:
+            continue
+        if child.deprecated:
+            found.append((f"{prefix}{name}", child))
+        elif child.is_section:
+            found += _deprecated_given(child, value, f"{prefix}{name}.")
+    return found
+
+
 # Settings an earlier version had, and where each went, so a configuration
 # written for that version says so, not only that the key is unknown. A
 # key is its dotted path within a block (project:, defaults:, a target).
@@ -446,7 +551,8 @@ RETIRED = {
                 "description are under project:, version, modified, and keywords "
                 "are packaging.yaml settings, and cartridge is a package's filename "
                 "(util/migrate-config.py moves a v0.1 configuration whole)",
-    "images.spacer_log": "is reports.spacer_images since v0.2",
+    "images.spacer_log": "was v0.1's: a run writes the spacer images it finds to "
+                         "output/reports/<part>/spacer-images.csv",
     "reports.table_headers_missing": "was retired in v0.3 with "
                                      "table-headers-missing.csv: what it reported is "
                                      "a needs-source row in table-headers-report.csv",
@@ -483,7 +589,7 @@ def _homes(dotted):
         top = schema.node(dotted.split(".")[0])
         where = ("under project:" if block is None
                  else f"in a {block}" if top.target_only
-                 else "under defaults:" if top.book_level
+                 else "under defaults:" if top.book_level or schema.node(dotted).book_level
                  else f"under defaults: or a {block}")
         out.append((name, where))
     return out
@@ -552,9 +658,61 @@ def _coerce(node, value, where, problems):
             # A single value where a list is expected is almost always
             # meant, and rejecting it would be pedantry.
             value = [value]
+        if node.item in ENTRY_TYPES:
+            # Each entry named by its place, since a list of people is
+            # where a mapping's mistake is likeliest.
+            out = []
+            for index, entry in enumerate(value, 1):
+                import people
+                item = Node(node.name, people.entry(node.path, index),
+                            {"type": node.item, "default": None})
+                checked = _coerce(item, entry, where, problems)
+                if checked is not None:
+                    out.append(checked)
+            return out
         item = Node(node.name, node.path,
                     {"type": node.item, "default": None})
         return [_coerce(item, v, where, problems) for v in value]
+
+    if kind == "copyright":
+        if value is None or value == "":
+            return node.default
+        import licenses
+        checked, more = licenses.check_copyright(value, node.path)
+        problems += [f"{where}: {p}" for p in more]
+        return node.default if more else checked
+
+    if kind == "licensing":
+        if value is None or value == "":
+            return node.default
+        import licenses
+        checked, more = licenses.check_entry(value, node.path)
+        problems += [f"{where}: {p}" for p in more]
+        return node.default if more else checked
+
+    if kind == "original":
+        if value is None or value == "":
+            return node.default
+        import lineage
+        checked, more = lineage.check(value, node.path)
+        problems += [f"{where}: {p}" for p in more]
+        return node.default if more else checked
+
+    if kind == "subject":
+        if value is None or value == "":
+            return node.default
+        import education
+        checked, more = education.subject(value, node.path)
+        problems += [f"{where}: {p}" for p in more]
+        return node.default if more else checked
+
+    if kind in PEOPLE_TYPES:
+        if value is None or value == "":
+            return node.default
+        import people
+        checked, more = people.check(value, node.path, kind, prefix=f"{where}: ")
+        problems += more
+        return node.default if more else checked
 
     if kind == "bool":
         if isinstance(value, bool):
@@ -605,9 +763,13 @@ def _coerce(node, value, where, problems):
         text = str(value).strip()
         if text == "":
             return node.default
-        if not DATE_RE.match(text):
+        try:
+            real = DATE_RE.match(text) and datetime.date.fromisoformat(text)
+        except ValueError:
+            real = None
+        if not real:
             problems.append(f"{where}: {node.path} is {value!r}; dates are "
-                            "written as YYYY-MM-DD")
+                            "written as YYYY-MM-DD, a day the calendar has")
             return node.default
         return text
 
@@ -630,8 +792,11 @@ def _coerce(node, value, where, problems):
         for allowed in node.values:
             if allowed.lower() == text:
                 return allowed
+        # An empty value, where it's one of them, is unset, and said so.
+        named = ", ".join(v for v in node.values if v) + (
+            ", or nothing" if "" in node.values else "")
         problems.append(f"{where}: {node.path} is {value!r}, which is not "
-                        f"one of {', '.join(node.values)}")
+                        f"one of {named}")
         return node.default
 
     # string, text, path, language
@@ -647,6 +812,10 @@ def _coerce(node, value, where, problems):
         return node.default
     if value is None:
         return node.default
+    if kind == "isbn" and isinstance(value, int):
+        # An ISBN written without hyphens is a number to YAML, and a
+        # number of 13 digits loses none of them.
+        value = str(value)
     if not isinstance(value, str):
         # A bare 1.10 is the number 1.1 by the time it reaches us, and the
         # trailing zero is already gone, so say so rather than pretend.
@@ -670,6 +839,44 @@ def _coerce(node, value, where, problems):
             f"name{hint}")
         return node.default
 
+    if kind in ("agerange", "duration") and value.strip():
+        # A typical age and a time required, as schema.org takes them.
+        import education
+        try:
+            return education.CHECKS[kind](value)
+        except ValueError as exc:
+            problems.append(f"{where}: {node.path}: {exc}")
+            return node.default
+
+    if kind == "keptmetadata" and value.strip():
+        # A category or an EXIF field kept by the metadata strip
+        # (lib/metastrip.py).
+        import metastrip
+        more = metastrip.check_keep([value])
+        if more:
+            problems.append(f"{where}: {node.path}: {more[0]}")
+            return node.default
+        return value.strip()
+
+    if kind == "worktype" and value.strip():
+        # A work's type, as DataCite names it (lib/worktypes.py).
+        import worktypes
+        try:
+            return worktypes.normalize(value)
+        except ValueError as exc:
+            problems.append(f"{where}: {node.path}: {exc}")
+            return node.default
+
+    if kind in ("doi", "isbn", "url", "contact", "period") and value.strip():
+        # The book's identifiers, each checked as lib/identifiers.py says:
+        # a DOI and an ISBN kept in the form a record takes them.
+        import identifiers
+        try:
+            return identifiers.CHECKS[kind](value)
+        except ValueError as exc:
+            problems.append(f"{where}: {node.path}: {exc}")
+            return node.default
+
     if kind == "language" and not LANGUAGE_RE.match(value):
         problems.append(f"{where}: {node.path} is {value!r}, which is not a "
                         "language tag such as en, en-US, or es-MX")
@@ -677,14 +884,19 @@ def _coerce(node, value, where, problems):
     return value
 
 
-def _coerce_tree(node, values, where, problems):
+def _coerce_tree(node, values, where, problems, origin=None, at=()):
+    """values checked against node's schema. A problem names where, or,
+    given origin (_origin), the file that gave the value its key's path
+    from the block, at, leads to."""
     out = {}
     for name, child in node.keys.items():
         present = values.get(name) if isinstance(values, dict) else None
         if child.is_section:
-            out[name] = _coerce_tree(child, present or {}, where, problems)
+            out[name] = _coerce_tree(child, present or {}, where, problems, origin,
+                                     at + (name,))
         else:
-            out[name] = _coerce(child, present, where, problems)
+            here = origin(at + (name,)) if origin else where
+            out[name] = _coerce(child, present, here, problems)
     # Anything the schema does not declare only reaches here when unknown
     # keys were allowed. It is carried through untouched so that writing
     # the config back out does not lose it.
@@ -693,6 +905,25 @@ def _coerce_tree(node, values, where, problems):
             if name not in node.keys:
                 out[name] = value
     return out
+
+
+def _origin(blocks, fallback):
+    """A function of a key's path that names the file whose block gave it
+    its value: the last of blocks, [(source, block)] in increasing
+    precedence, that holds the path, as _merge takes them; else fallback,
+    the value being the schema's default."""
+    def origin(path):
+        found = fallback
+        for source, block in blocks:
+            node = block
+            for part in path:
+                if not isinstance(node, dict) or part not in node:
+                    break
+                node = node[part]
+            else:
+                found = source
+        return found
+    return origin
 
 
 # --------------------------------------------------------------------------
@@ -786,13 +1017,41 @@ def resolve(schema, project_schema, documents, target=None,
                 problems.append(
                     f"{target_source}: {name} belongs to defaults, not to "
                     f"target {target!r}, because the whole book shares it")
+                continue
+            # A key of a section that's the book's alone (media.fix_names),
+            # its section otherwise a target's too.
+            given = target_block.get(name)
+            for key, grandchild in (child.keys or {}).items():
+                if grandchild.book_level and isinstance(given, dict) \
+                        and given.get(key) not in (None, {}, []):
+                    problems.append(
+                        f"{target_source}: {name}.{key} belongs to defaults, not to "
+                        f"target {target!r}, because the whole book shares it")
 
     if problems:
         raise ConfigError("\n".join(problems))
 
+    # A deprecated setting is read and does nothing, so a file that gives
+    # one is said to, wherever it's given: under defaults, and in the
+    # target being settled, or in every target where none is.
+    for doc in documents:
+        blocks = [("defaults", doc.defaults)]
+        if target is None:
+            blocks += [(f"targets.{name}", block) for name, block in doc.targets.items()]
+        elif target in doc.targets:
+            blocks.append((f"targets.{target}", doc.targets[target]))
+        for block_name, block in blocks:
+            for dotted, node in _deprecated_given(schema.root, block):
+                warnings.append(f"{doc.source}: {dotted}, under {block_name}, is "
+                                f"deprecated: {node.deprecated}")
+
+    # A problem names the file that gave the value, not the last read.
     where = documents[-1].source if documents else "configuration"
-    project = _coerce_tree(project_schema.root, project_raw, where, problems)
-    settings = _coerce_tree(schema.root, settings_raw, where, problems)
+    project = _coerce_tree(project_schema.root, project_raw, where, problems, _origin(
+        [(doc.source, doc.project) for doc in documents], where))
+    settings = _coerce_tree(schema.root, settings_raw, where, problems, _origin(
+        [(doc.source, doc.defaults) for doc in documents]
+        + ([(target_source, target_block)] if target_block is not None else []), where))
     if problems:
         raise ConfigError("\n".join(problems))
 
@@ -818,16 +1077,25 @@ def resolve(schema, project_schema, documents, target=None,
             if not child.default_from_target or settings.get(name) == target:
                 continue
             value = str(settings.get(name))
+            if value in (".", "./") and _laid_out(target_source or where):
+                # A project has no such place: the folder it would name
+                # is output/ itself, which holds every target and the
+                # run's own files.
+                problems.append(
+                    f"{what} has {name}: {value!r}. Each target is written to a folder "
+                    f"of its own under output/: take the setting out, or give it a name "
+                    f"({target}, say).")
+                continue
             if value in (".", "./"):
-                # Today's books write a target beside their sources this
-                # way, and the next release's layout can't: said now, and
-                # taken out by util/move-to-src.py.
+                # A book kept in one folder, as versions through 0.10 read
+                # it, wrote a target beside its sources this way. No run
+                # reads such a folder; util/move-to-src.py, which does,
+                # takes the setting out.
                 warnings.append(
-                    f"{what} has {name}: {value}, which writes it into the "
-                    "book's own folder. The next release writes each target "
-                    f"in a folder of its own, and util/move-to-src.py takes "
-                    f"this setting out; give it a name ({target}, say) to "
-                    "choose the folder now.")
+                    f"{what} has {name}: {value}, which wrote it into the book's own "
+                    "folder. Each target is written to a folder of its own now, and "
+                    f"util/move-to-src.py takes this setting out; give it a name "
+                    f"({target}, say) to choose the folder.")
                 continue
             problem = name_problem(value, f"{what}'s {name}")
             if problem:
@@ -859,6 +1127,32 @@ def resolve(schema, project_schema, documents, target=None,
     if problems:
         raise ConfigError("\n".join(problems))
 
+    # A run of one part takes what the part says of its own (PART_OWN) in
+    # place of the project's, and the project's where it says nothing.
+    # The one exception: the project's contents order a book's pages and
+    # its numbering numbers them, so a part that isn't a book (the decks)
+    # and sets neither is given neither.
+    import projectpaths
+    part = projectpaths.run_part()
+    declared = project.get("parts") if isinstance(project.get("parts"), dict) else {}
+    own = declared.get(part) if part and isinstance(declared.get(part), dict) else {}
+    changes = {key: own[key] for key in PART_OWN if own.get(key) is not None}
+    if not projectpaths.contents_apply() and own.get("kind") != "book":
+        changes.setdefault("contents", [])
+        changes.setdefault("numbering", False)
+    # The work's type: the part's, then the project's, and otherwise what
+    # the part's kind is taken for, or the project's kind where it names
+    # no parts (lib/worktypes.py).
+    if changes.get("licenses") is not None:
+        import licenses
+        changes["licenses"] = licenses.check_entries(changes["licenses"], "licenses")[0]
+    import worktypes
+    if changes.get("work_type"):
+        changes["work_type"] = worktypes.normalize(changes["work_type"])
+    elif not project.get("work_type"):
+        changes["work_type"] = worktypes.default(own.get("kind") or project.get("kind"))
+    if changes:
+        project = dict(project, **changes)
     return Resolved(project, settings, target, warnings)
 
 
@@ -876,6 +1170,51 @@ def target_names(documents):
 # names
 # --------------------------------------------------------------------------
 
+def declared_targets(path):
+    """The targets a settings file declares, {name: its block}, in the
+    file's order, as written and unresolved; {} for a file that isn't
+    there, can't be read, or declares none."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = safe_load(fh) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    declared = data.get("targets") if isinstance(data, dict) else None
+    if not isinstance(declared, dict):
+        return {}
+    return {str(name): (block if isinstance(block, dict) else {})
+            for name, block in declared.items()}
+
+
+def pages_target(conversion_path, includes, part, default_part):
+    """The html target whose pages a package holds, as (its name, its
+    output_dir or "", its part), or None when there's none: the first
+    target the package's includes names that conversion.yaml declares
+    with format html, from whichever part; where includes names none, the
+    first html target made from part. With no target declared at all, a
+    run has one implied, html, from the project's own part. The name and
+    the output_dir become a folder under output/, so each is held to the
+    rule for one (ConfigError)."""
+    declared = declared_targets(conversion_path) or {"html": {"format": "html"}}
+    html = [(name, block) for name, block in declared.items()
+            if str(block.get("format") or "") == "html"]
+
+    def made_from(block):
+        return str(block.get("part") or "").strip() or default_part
+    chosen = next(((name, block) for wanted in includes or ()
+                   for name, block in html if name == str(wanted)), None) \
+        or next(((name, block) for name, block in html if made_from(block) == part), None)
+    if chosen is None:
+        return None
+    name, block = chosen
+    folder = str(block.get("output_dir") or "")
+    for value, what in ((name, "a target"), (folder, f"target {name}'s output_dir")):
+        problem = name_problem(value, f"{conversion_path}: {what}") if value else None
+        if problem:
+            raise ConfigError(problem)
+    return name, folder, made_from(block)
+
+
 def suggest_name(text):
     """A name the rule takes, made from one it doesn't, or "" if none can
     be: lowercase, each run of other characters a hyphen, a letter first."""
@@ -884,6 +1223,17 @@ def suggest_name(text):
     if not name or name in RESERVED_NAMES or name in DEVICE_NAMES:
         return ""
     return name
+
+
+def _laid_out(where):
+    """Whether the settings file named is a project's: its folder holds
+    a src/ of folders and no file."""
+    import projectpaths
+    path = str(where).split(":", 1)[0] if os.path.exists(str(where).split(":", 1)[0]) \
+        else str(where)
+    if not os.path.isfile(path):
+        return False
+    return projectpaths.is_tree(os.path.dirname(os.path.abspath(path)))
 
 
 def name_problem(name, what):
@@ -935,10 +1285,16 @@ def _inside_path_problem(value, what):
     return None
 
 
+# What a part may say of its own in place of the project's: a second book
+# in a project (an instructor's version) is another course to an LMS and
+# has its own order.
+PART_OWN = ("identifier", "title", "contents", "numbering", "license", "licenses",
+            "work_type")
+
+
 def parts_problems(project, where):
-    """What's wrong with project.parts, project.include, and project.license,
-    as messages, and what to warn of. Read and checked; nothing builds from
-    them yet."""
+    """What's wrong with project.parts and project.include, a part's
+    license among them, as messages, and what to warn of."""
     problems, warnings = [], []
     parts = project.get("parts")
     if parts in (None, {}, []):
@@ -956,18 +1312,44 @@ def parts_problems(project, where):
             problems.append(f"{what} is a block holding its kind "
                             f"({', '.join(PART_KINDS)}).")
             continue
-        unknown = sorted(set(block) - {"kind", "from", "license"})
+        unknown = sorted(set(block) - {"kind", "from", "license", *PART_OWN})
         if unknown:
             problems.append(f"{what} has {', '.join(map(str, unknown))}, which a "
                             "part doesn't have: a part has kind, from, and "
-                            "license.")
+                            "license, and may have an identifier, title, contents, "
+                            "numbering, licenses, and work_type of its own.")
+        identifier = block.get("identifier")
+        if identifier is not None and not (isinstance(identifier, str)
+                                           and NCNAME_RE.match(identifier)):
+            problems.append(f"{what} has an identifier, {identifier!r}, that isn't one: "
+                            "it's formed as the project's is (org.example.course.instructor).")
+        title = block.get("title")
+        if title is not None and not (isinstance(title, str) and title.strip()):
+            problems.append(f"{what} has a title that isn't text.")
+        if block.get("numbering") is not None and not isinstance(block["numbering"], bool):
+            problems.append(f"{what} has numbering {block['numbering']!r}; it's true or "
+                            "false.")
+        if block.get("contents") is not None and not isinstance(block["contents"], list):
+            problems.append(f"{what} has contents that aren't a list of its pages, as "
+                            "project.contents is.")
         kind = block.get("kind")
         if kind not in PART_KINDS:
-            problems.append(f"{what} has kind {kind!r}; a part's kind is one of "
-                            f"{', '.join(PART_KINDS)}.")
+            problems.append((f"{what} has no kind" if kind is None
+                             else f"{what} has kind {kind!r}")
+                            + f"; a part's kind is one of {', '.join(PART_KINDS)}.")
         elif kind == "testbank":
             warnings.append(f"{what} has kind testbank, which is kept for the "
                             "test banks to come; nothing is built from it.")
+        if block.get("work_type") is not None:
+            import worktypes
+            try:
+                worktypes.normalize(block["work_type"])
+            except ValueError as exc:
+                problems.append(f"{what}'s work_type: {exc}")
+        if block.get("licenses") is not None:
+            import licenses
+            problems.extend(f"{where}: {p}" for p in licenses.check_entries(
+                block["licenses"], f"parts.{name}.licenses")[1])
         license = block.get("license")
         if license is not None and (not isinstance(license, str) or not license.strip()):
             problems.append(f"{what} has a license that isn't text; give its "
@@ -983,7 +1365,17 @@ def parts_problems(project, where):
             problem = _inside_path_problem(item, f"{where}: an entry of project.include")
             if problem:
                 problems.append(problem)
+    if project.get("fetch") not in (None, []):
+        import fetchsettings
+        problems.extend(f"{where}: {p}" for p in fetchsettings.entries(project)[1])
     return problems, warnings
+
+
+def from_problems(source, what):
+    """What's wrong with a part's from, each problem a sentence naming
+    what: the check load gives it, for a run to make before the part is
+    unpacked, since an unpacker is given its file and options."""
+    return _from_problems(source, what)
 
 
 def _from_problems(source, what):
@@ -1001,9 +1393,28 @@ def _from_problems(source, what):
         allowed = {"address", "commit", "unpacker"}
         if not str(source.get("address") or "").startswith("https://"):
             problems.append(f"{what} has an address that isn't an https:// one.")
-        if not str(source.get("commit") or "").strip():
+        else:
+            # The rule a manifest's and project.fetch's addresses keep: in
+            # ASCII, so the name checked is the name git looks up.
+            import projectarchive
+            why = projectarchive.url_problem(source["address"])
+            if why:
+                problems.append(f"{what} has an address that {why}"
+                                + ("; give a name outside ASCII in its xn-- form"
+                                   if not source["address"].isascii() else "") + ".")
+        if source.get("commit") is not None and not isinstance(source["commit"], str):
+            problems.append(f"{what} has a commit YAML reads as a number: put it in "
+                            "quotes, as commit: \"…\".")
+        elif not str(source.get("commit") or "").strip():
             problems.append(f"{what} names an address and no commit, which "
-                            "the upstream file is fetched at.")
+                            "the repository is fetched at.")
+        elif not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(source["commit"])):
+            problems.append(f"{what} has a commit that isn't a commit's full hash (40 "
+                            "or 64 hex digits, as git log shows it): a branch or a tag "
+                            "names whatever it's moved to.")
+        if source.get("unpacker") not in (None, "cnx", "jekyll"):
+            problems.append(f"{what} names a repository, which the cnx or the jekyll "
+                            f"unpacker unpacks, not the {source.get('unpacker')} one.")
     else:
         allowed = {"file", "unpacker", "options"}
         if source.get("file") is None:
@@ -1054,6 +1465,11 @@ def _scalar(value):
         return str(value)
     if isinstance(value, list):
         return "[" + ", ".join(_scalar(v) for v in value) + "]"
+    if isinstance(value, dict):
+        # A person, an organization, or a section of the book's metadata
+        # written as a mapping (lib/people.py), each of its values quoted
+        # as one on its own is.
+        return "{" + ", ".join(f"{_scalar(k)}: {_scalar(v)}" for k, v in value.items()) + "}"
     text = str(value)
     if text == "":
         return '""'
@@ -1106,6 +1522,8 @@ def _write_tree(node, values, lines, depth, skip_target_only, only=None):
             continue
         if only is not None and name not in only:
             continue
+        if child.deprecated:
+            continue
         lines.append("")
         if child.description:
             lines += _wrap_comment(child.description, indent)
@@ -1155,7 +1573,7 @@ def _write_target(node, overrides, target_name, lines, depth):
     """
     indent = "  " * depth
     for name, child in node.keys.items():
-        if not child.target_only:
+        if not child.target_only or child.deprecated:
             continue
         # The declared default, never the value resolving would derive
         # from it. Writing a derived value pins it: a filename worked out
@@ -1170,7 +1588,8 @@ def _write_target(node, overrides, target_name, lines, depth):
         lines.append(f"{indent}{name}: {_scalar(value)}")
 
     rest = {k: v for k, v in overrides.items()
-            if k in node.keys and not node.keys[k].target_only}
+            if k in node.keys and not node.keys[k].target_only
+            and not node.keys[k].deprecated}
     if rest:
         lines.append("")
         lines += _wrap_comment(
@@ -1188,9 +1607,9 @@ def _sample_header(schema, notes):
         f"# Configuration for {os.path.basename(schema.source)}"
         .replace("schema-", "").replace(".yaml", ""),
         "#",
-        "# Written from the schema, so every setting the tools read is",
-        "# below with its description. Values are your own where you set",
-        "# one and the documented default otherwise.",
+        "# Written from the schema, so every setting the tools read, but a",
+        "# deprecated one, is below with its description. Values are your",
+        "# own where you set one and the documented default otherwise.",
     ]
     return lines + [f"# {note}" for note in notes]
 
@@ -1249,6 +1668,10 @@ def project_sample_values(project, declared, hint, contents, hint_contents,
     "contents", used when hint_contents). Returns (values, notes, used)."""
     values = dict(project)
     values["contents"] = contents
+    # A release's day the run gave an unset published (projectarchive.dated)
+    # is no setting of the files', and set, it would change the inputs.
+    if "published" not in declared:
+        values["published"] = ""
     extra = [n for n in notes if not n.startswith("manifest.")]
     used = []
     other = hint.get("project") or {}
@@ -1285,7 +1708,7 @@ def inline_project(path):
         return None
     try:
         with open(path, encoding="utf-8") as handle:
-            data = yaml.safe_load(handle)
+            data = safe_load(handle)
     except (OSError, yaml.YAMLError):
         return None
     block = data.get("project") if isinstance(data, dict) else None
@@ -1301,7 +1724,7 @@ def reference_docs(path):
         return []
     try:
         with open(path, encoding="utf-8") as handle:
-            data = yaml.safe_load(handle)
+            data = safe_load(handle)
     except (OSError, yaml.YAMLError):
         return []
     if not isinstance(data, dict):
@@ -1322,17 +1745,23 @@ def reference_docs(path):
 
 
 def write_config(schema, project_schema, resolved_defaults, targets, path,
-                 notes=(), include_project=True):
+                 notes=(), include_project=True, omit=()):
     """Write a complete configuration file.
 
     Complete is the point: every declared setting appears, at its resolved
-    value, with its description above it. A generated file that omits
+    value, with its description above it, but a deprecated one, which a
+    sample put to use would only have the run warn of. A generated file that omits
     settings is how the old sample writer silently dropped three of them,
     and a web front end that has to round-trip a config cannot work from
     anything less.
 
     Targets carry only what differs from the defaults, so the defaults
     block keeps meaning something and the file stays readable.
+
+    omit: sections a project's layout gives no say (sidecars and reports,
+    where each has its one place), left out of the defaults and of every
+    target: a sample put to use is read by a run, which stops at a
+    setting it can't follow.
     """
     lines = _sample_header(schema, notes)
 
@@ -1366,7 +1795,8 @@ def write_config(schema, project_schema, resolved_defaults, targets, path,
     lines.append("")
     lines.append("defaults:")
     _write_tree(schema.root, resolved_defaults.settings, lines, 1,
-                skip_target_only=True)
+                skip_target_only=True,
+                only={k for k in schema.root.keys if k not in omit} if omit else None)
 
     lines.append("")
     lines.append("targets:")
@@ -1377,7 +1807,8 @@ def write_config(schema, project_schema, resolved_defaults, targets, path,
     for name, overrides in targets.items():
         lines.append("")
         lines.append(f"  {name}:")
-        _write_target(schema.root, overrides or {}, name, lines, 2)
+        _write_target(schema.root, {k: v for k, v in (overrides or {}).items()
+                                    if k not in omit}, name, lines, 2)
 
     text = "\n".join(lines).rstrip() + "\n"
     with open(path, "w", encoding="utf-8") as handle:
@@ -1402,7 +1833,7 @@ def _emit_overrides(node, values, lines, depth):
     indent = "  " * depth
     for name, value in (values or {}).items():
         child = node.keys.get(name)
-        if child is None:
+        if child is None or child.deprecated:
             continue
         if child.is_section:
             inner = _flatten(child, value)

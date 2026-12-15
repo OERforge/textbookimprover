@@ -57,6 +57,8 @@ import urllib.request
 from urllib.parse import quote, unquote
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import limits  # noqa: E402
+import projectpaths  # noqa: E402
 import sidecars  # noqa: E402
 
 DOI_URL = re.compile(r"^(?:https?://)?(?:dx\.)?doi\.org/(10\.\S+)$", re.I)
@@ -99,6 +101,8 @@ def lookup(service, doi, wait, retries, timeout):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(
         description="Fill in shortDOIs for the DOIs in a bare-links sidecar.")
     ap.add_argument("sidecar", nargs="?", default="bare-links.csv",
@@ -110,11 +114,17 @@ def main():
                          "(APA: a long or complex DOI)")
     ap.add_argument("--wait", type=float, default=1.0,
                     help="seconds between requests (default 1)")
-    ap.add_argument("--retries", type=int, default=3)
-    ap.add_argument("--timeout", type=float, default=30.0)
+    ap.add_argument("--retries", type=int, default=3,
+                    help="how many more times a lookup the service refused or failed is "
+                         "tried (default: %(default)s)")
+    ap.add_argument("--timeout", type=float, default=30.0,
+                    help="seconds to wait for the service's answer to a lookup "
+                         "(default: %(default)s)")
     ap.add_argument("--service", default="https://shortdoi.org",
                     help=argparse.SUPPRESS)
     args = ap.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
 
     if not os.path.exists(args.sidecar):
         sys.exit(f"{args.sidecar}: not found. Copy bare-links-new.csv's rows "

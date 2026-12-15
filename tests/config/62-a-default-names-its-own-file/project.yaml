@@ -1,0 +1,5 @@
+project:
+  identifier: book
+defaults:
+  pdf:
+    toc_depth: lots

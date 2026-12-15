@@ -28,8 +28,71 @@ import sys
 
 import pandocrun
 import projectpaths
+import tiversion
 
 ENGINE = "lualatex"
+
+# The variables naming the folders LaTeX, LuaTeX's Lua, BibTeX, and the
+# fonts are looked for in, beside the folder LaTeX runs in, which each of
+# their defaults begins with.
+SEARCH_PATHS = ("TEXINPUTS", "BIBINPUTS", "BSTINPUTS", "LUAINPUTS", "CLUAINPUTS",
+                "TEXFONTMAPS", "ENCFONTS", "TFMFONTS", "VFFONTS", "T1FONTS",
+                "AFMFONTS") + projectpaths.FONT_PATHS
+
+
+def own_run(environment, own, pictures=()):
+    """(the folder LaTeX runs in, its environment) for a run below
+    --trust-latex yes, where LaTeX finds its own files in TeX's tree and
+    never in a folder of the book's: it runs in own, a folder of the
+    run's, and looks there and in pictures, the run's folders of the
+    pictures it draws, before TeX's tree, and in no folder of the
+    book's, not even for a face's file, since below yes the book names
+    none. A book's file named as one of TeX's (a package, a .cfg, a
+    driver's .def) was read in its place, and the job's own files, its
+    .aux and .toc among them, which LaTeX looks for before it has written
+    them, were read from the book's folder at the top of its search
+    path, where no order puts TeX's tree first."""
+    env = dict(environment)
+    env["TEXINPUTS"] = os.pathsep.join([own, *[p for p in pictures if p],
+                                        env.get("TEXINPUTS", "")])
+    return own, env
+
+
+def searched(cwd, env):
+    """The folders a LaTeX run in cwd with env looks for a file by its
+    name in, beyond TeX's own trees: cwd, which each default path begins
+    with, and each folder SEARCH_PATHS name, as real paths (a // and a
+    !! taken off)."""
+    found = [os.path.realpath(cwd)]
+    for name in SEARCH_PATHS:
+        for folder in str(env.get(name, "")).split(os.pathsep):
+            folder = folder.strip().lstrip("!").rstrip("/") or ""
+            if folder and folder != ".":
+                found.append(os.path.realpath(folder))
+    return found
+# The last moment LuaLaTeX dates a PDF by, 2038-01-19 03:14:07 UTC: LuaTeX
+# keeps SOURCE_DATE_EPOCH in a signed 32-bit int. Measured with LuaTeX
+# 1.24.0: up to here a PDF's dates follow it; from 2147483648 to 4294967295
+# they're the time it's built, and past that a moment wrapped around to an
+# earlier year (99999999999 gives 2008-07-11).
+LATEST_PDF_DATE = 2147483647
+# Set where a run has warned of that, so the build-pdf.py it starts doesn't
+# warn again; passed into the sandbox with the run's other TEXTBOOKIMPROVER_
+# variables.
+DATE_SAID = "TEXTBOOKIMPROVER_PDF_DATE_SAID"
+
+
+def late_moment(seconds):
+    """A warning's words where seconds, the moment a build is dated by, is
+    past the last LuaLaTeX dates a PDF by (LATEST_PDF_DATE); None where it
+    isn't, or where there's none."""
+    if seconds is None or seconds <= LATEST_PDF_DATE:
+        return None
+    return (f"SOURCE_DATE_EPOCH is {seconds}, past {LATEST_PDF_DATE} (2038-01-19 03:14:07 "
+            "UTC), the last moment LuaLaTeX dates a PDF by: a PDF it builds is dated by the "
+            "time it's built, or by an earlier moment its count wraps around to, so it won't "
+            "come out the same in another build. The other outputs are dated by "
+            "SOURCE_DATE_EPOCH")
 # The oldest LaTeX release a tagged build is taken to. The tagging project
 # describes 2025-11-01 as usable in production for documents that keep to
 # packages supporting it, but measured with the suites (TeX Live 2025's
@@ -51,6 +114,7 @@ MINIMUM_LATEX = "2026-06-01"
 # tagging hasn't been checked with it.
 TESTED_LATEX = "2026-11-01"
 MISSING_FILE = re.compile(r"File `([^']+)' not found")
+MISSING_FILE_OPENING = re.compile(r"File `")
 MISSING = re.compile(r"Missing character: There is no (\S+)")
 CAPACITY = re.compile(r"TeX capacity exceeded, sorry \[([^\]=]+)")
 # A language babel hasn't installed, which Pandoc's template names for a
@@ -204,22 +268,49 @@ def figure_pdfs(root, skip=()):
     """The PDFs under root, relative to it, outside the folders skip names
     (absolute paths) and a version control folder: a book's figures, and
     whatever else it keeps as PDF, which unembedded_fonts tells apart. A
-    folder the book links to is followed, once (figs -> ../shared/figs)."""
+    folder the book links to is followed, under each name that reaches
+    it (figs -> shared/figs gives a PDF there twice, once by each), but
+    never into a folder it's already inside, which a link back up would
+    lead round for ever. Each folder's names are taken in sorted order,
+    not the order the disk lists them in."""
     found = []
     skip = {os.path.abspath(s) for s in skip}
-    seen = set()
-    for folder, dirs, files in os.walk(root, followlinks=True):
-        real = os.path.realpath(folder)
-        if real in seen:
-            dirs[:] = []
-            continue
-        seen.add(real)
-        dirs[:] = [d for d in dirs if d not in (".git", ".hg", ".svn")
-                   and os.path.abspath(os.path.join(folder, d)) not in skip]
-        for name in files:
-            if name.lower().endswith(".pdf"):
-                found.append(os.path.relpath(os.path.join(folder, name), root))
+
+    def walk(folder, inside):
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            return
+        for name in names:
+            path = os.path.join(folder, name)
+            if os.path.isdir(path):
+                if name in (".git", ".hg", ".svn") or os.path.abspath(path) in skip:
+                    continue
+                real = os.path.realpath(path)
+                if real not in inside:
+                    walk(path, inside | {real})
+            elif name.lower().endswith(".pdf"):
+                found.append(os.path.relpath(path, root))
+    walk(root, {os.path.realpath(root)})
     return sorted(found)
+
+
+def figure_names(root, names):
+    """Of names (figure_pdfs'), the ones to write, a file that names reach
+    by more than one name (a folder linked under another) written once:
+    under the file's own path, through no link, or the first name where
+    every name goes through one. So what's written doesn't depend on the
+    order a disk lists a folder in, and a folder laid over the book (a
+    source target's) needn't follow a link. In names' order."""
+    groups = {}
+    for name in names:
+        groups.setdefault(os.path.realpath(os.path.join(root, name)), []).append(name)
+    top = os.path.realpath(root)
+    chosen = set()
+    for real, these in groups.items():
+        own = [n for n in these if os.path.normpath(n) == os.path.relpath(real, top)]
+        chosen.add((own or these)[0])
+    return [n for n in names if n in chosen]
 
 
 def writable_path(out_root, name):
@@ -255,7 +346,8 @@ def embed_figure_fonts(root, out_root, names, done=None, workers=4):
     (None when neither is installed, and nothing is written)."""
     import concurrent.futures
     done = {} if done is None else done
-    wanted = [name for name in names if unembedded_fonts(os.path.join(root, name))]
+    wanted = [name for name in figure_names(root, names)
+              if unembedded_fonts(os.path.join(root, name))]
     tool = embedding_tool()
     if not wanted or tool is None:
         return [], wanted, tool
@@ -2897,7 +2989,12 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
 % space already, so a heading read "1.1  Sets", two spaces: before tagpdf
 % writes a page (pre_shipout_filter), a \pdffakespace's glue, of no width,
 % that follows a marked space with nothing between them is marked as no
-% space (tagpdf's interwordspaceOff), so tagpdf writes the one. pdfTeX
+% space (tagpdf's interwordspaceOff), so tagpdf writes the one. None of
+% this runs while LaTeX builds a page (build/page/reset, in the page's
+% group): a running head's or foot's paragraph is no Span of the text's,
+% and ltx-talk's footer, a paragraph of nothing, opened with a space, an
+% artifact at every foot of a slide whose last paragraph ended in text.
+% pdfTeX
 % stops on \pdffakespace in a DVI ("not allowed in DVI mode"), which LaTeX
 % 2026-11-01's templates call in a heading (a \part's, measured
 % 2026-11-10), so with DVI output, as the document begins, it's nothing.
@@ -3205,6 +3302,7 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
     \bool_new:N \g__oer_heading_space_bool
     \int_new:N \g__oer_heading_struct_int
     \tl_new:N \g__oer_para_struct_tl
+    \bool_new:N \l__oer_page_build_bool
     \cs_new_protected:Npn \__oer_heading_end:
       {
         \bool_gset_false:N \g__oer_heading_space_bool
@@ -3270,8 +3368,12 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
             { \cs_if_exist_p:c { c@g__tag_struct_abs_int } }
           }
           {
-            \AddToHook { para / end } [ oer / heading ] { \__oer_heading_end: }
-            \AddToHook { para / begin } [ oer / heading ] { \__oer_heading_begin: }
+            \AddToHook { build / page / reset } [ oer / heading ]
+              { \bool_set_true:N \l__oer_page_build_bool }
+            \AddToHook { para / end } [ oer / heading ]
+              { \bool_if:NF \l__oer_page_build_bool { \__oer_heading_end: } }
+            \AddToHook { para / begin } [ oer / heading ]
+              { \bool_if:NF \l__oer_page_build_bool { \__oer_heading_begin: } }
             \DeclareHookRule { para / begin } { oer / heading } { after } { tagpdf }
           }
         \bool_lazy_and:nnT
@@ -4626,7 +4728,7 @@ CODE_MARKS = re.compile(r"^TextbookImprover code( end)?$", re.M)
 # How much wider than its text a line has to be to be named: a point or
 # two sits in the margin unseen, but more shows.
 OVERFULL_LEAST = 3.0
-LABEL = re.compile(r"\\label\{(page-[^}]*)\}")
+LABEL = re.compile(r"\\label\{(page-[^{}]*)\}")
 
 
 def line_owners(lines, pages):
@@ -4783,18 +4885,60 @@ def latexmk_seed_rc(path, seed):
     return path
 
 
+# The variable that names, to latexmk_runs_rc's hook, the file it adds
+# each run's list to.
+RUNS_VARIABLE = "TI_LATEX_RUNS"
+
+
+def latexmk_runs_rc(path):
+    """An rc file for latexmk's -r that adds each LaTeX run's list of the
+    files it opened (-recorder's .fls, which the next run writes afresh)
+    to the file RUNS_VARIABLE names, so that a file only an earlier run
+    read is checked too (texreads.Runs). It makes that file, empty, when
+    latexmk reads it, if latexmk has hooks (add_hook, after_xlatex); a run
+    that left no list adds texreads.NO_RUN_LINE. Give the file outside
+    the folder LaTeX writes in, so the book's own \\openout can't empty
+    it. Where latexmk has no hooks, the file isn't made."""
+    import texreads
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("# Written by TextbookImprover: each LaTeX run's list of the files it opened\n"
+                 "# (-recorder), which the next run writes afresh, added to one file, so that\n"
+                 "# a file only an earlier run read is checked too.\n"
+                 f"if ($ENV{{{RUNS_VARIABLE}}} && defined &add_hook) {{\n"
+                 f"    my $runs = $ENV{{{RUNS_VARIABLE}}};\n"
+                 "    if (open(my $made, '>:raw', $runs)) { close($made); }\n"
+                 "    add_hook('after_xlatex', sub {\n"
+                 "        my %info = @_;\n"
+                 "        open(my $out, '>>:raw', $runs) or return;\n"
+                 "        my $list = $info{fls_file};\n"
+                 "        if (defined $list && open(my $in, '<:raw', $list)) {\n"
+                 "            my $chunk;\n"
+                 "            print $out $chunk while read($in, $chunk, 65536);\n"
+                 "            close($in);\n"
+                 "        }\n"
+                 "        else {\n"
+                 f"            print $out \"{texreads.NO_RUN_LINE}\\n\";\n"
+                 "        }\n"
+                 "        close($out);\n"
+                 "    });\n"
+                 "}\n"
+                 "1;\n")
+    return path
+
+
 def steady_id(path, env=None):
     """The PDF at path given an /ID made from its content, where
-    SOURCE_DATE_EPOCH is set in env (the run's environment by default), so
-    that two builds of one document are the same file. LuaTeX makes the
-    ID from the time and the folder it runs in, and pdfTeX from the time
-    and the output's folder; a deck's LuaLaTeX, a LaTeX book's copy, and
-    its drawings' LaTeX each run in a temporary folder whose name is
-    random, so their IDs differ from build to build, and pikepdf's
-    deterministic_id keeps the first half of an ID it finds. Without the
-    old ID, it makes both halves from the content. False where it left
-    the file alone (no SOURCE_DATE_EPOCH, no pikepdf, or no file)."""
-    if not (env or os.environ).get("SOURCE_DATE_EPOCH") or not os.path.isfile(path):
+    SOURCE_DATE_EPOCH is set in env (os.environ where env is None; an
+    empty env has none, whatever the process's), so that two builds of one
+    document are the same file. LuaTeX makes the ID from the time and the
+    folder it runs in, and pdfTeX from the time and the output's folder; a
+    deck's LuaLaTeX, a LaTeX book's copy, and its drawings' LaTeX each run
+    in a temporary folder whose name is random, so their IDs differ from
+    build to build, and pikepdf's deterministic_id keeps the first half of
+    an ID it finds. Without the old ID, it makes both halves from the
+    content. False where it left the file alone (no SOURCE_DATE_EPOCH, no
+    pikepdf, or no file)."""
+    if tiversion.epoch(env) is None or not os.path.isfile(path):
         return False
     try:
         import pikepdf
@@ -5007,6 +5151,25 @@ def fit_report(output, source, pages):
     return said
 
 
+def missing_files(log):
+    """MISSING_FILE.findall(log), each name read once: the pattern read on
+    from each File ` to the next ', so a run of them, which a book can
+    write to the log, cost the run's square. One inside another's name
+    reads to the other's ' and fails as the other does."""
+    found, after = [], 0
+    for opening in MISSING_FILE_OPENING.finditer(log):
+        if opening.start() < after:
+            continue
+        match = MISSING_FILE.match(log, opening.start())
+        if match:
+            found.append(match.group(1))
+            after = match.end()
+        else:
+            end = log.find("'", opening.end())
+            after = end if end >= 0 else len(log)
+    return found
+
+
 def failure_advice(log):
     """What to do about a failed build, from its log: a file LaTeX can't
     find, the two packages picture mode and a struck-out term need among
@@ -5014,7 +5177,7 @@ def failure_advice(log):
     KOMA-Script class that refuses \\DocumentMetadata, or one of TeX's
     tables outgrown."""
     said = []
-    missing = list(dict.fromkeys(MISSING_FILE.findall(log)))
+    missing = list(dict.fromkeys(missing_files(log)))
     # PICTURE_PATHS loads pict2e at \begin{document} for every PDF, unless
     # picture_paths is off, and for a formula's term struck out, which
     # Pandoc's template loads cancel for in the preamble; neither is in

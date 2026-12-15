@@ -67,7 +67,8 @@ P = projectpaths.of
 try:
     import yaml
     from names import safe_stem
-    from unpacking import write_report, summarize
+    from oerconfig import safe_load
+    from unpacking import CONTENTS_DEPTH, Placed, add_part_option, write_report, summarize
 except ImportError as exc:
     sys.exit(f"Cannot find the library ({exc}). It should be in a lib/ "
              "directory beside bin/, and PyYAML must be installed.")
@@ -104,13 +105,20 @@ def _text(inlines):
     return "".join(out)
 
 
+def tree_of(arguments, text):
+    """Pandoc's JSON of text, read with arguments; pandocrun.TooDeep where
+    it nests deeper than the walks here go, which call themselves at each
+    level: 600 block quotes, a kilobyte, stopped the unpacking at Python's
+    limit with a traceback."""
+    return pandocrun.loads(pandoc(arguments, text))
+
+
 def code_lines(text):
     """The lines of text that are code blocks, as Pandoc's CommonMark
     reader places them (with sourcepos, each block carries its own line
     range; an end at column 1 is the start of the line after). Fenced and
     indented blocks alike, in a list or out."""
-    doc = json.loads(pandoc(["-f", "commonmark_x+sourcepos", "-t", "json"],
-                            text))
+    doc = tree_of(["-f", "commonmark_x+sourcepos", "-t", "json"], text)
     lines = set()
 
     def walk(node):
@@ -210,18 +218,35 @@ def tree_from_front_matter(pages):
         return (0 if isinstance(n, (int, float)) else 1,
                 n if isinstance(n, (int, float)) else 0, p["title"])
 
-    def children(title, parent=None):
-        return sorted((p for p in pages if p["meta"].get("parent") == title
-                       and (parent is None or p["meta"].get("grand_parent")
-                            in (None, parent))), key=order)
+    # The pages under each title, found once: looked for among them all
+    # for each page, a stranger's thousands cost the square of their number.
+    under = {}
+    for p in pages:
+        parent = p["meta"].get("parent")
+        if isinstance(parent, str):
+            under.setdefault(parent, []).append(p)
 
-    def node(p, parent=None):
-        kids = children(p["title"], parent)
+    def children(title, parent=None):
+        return sorted((p for p in under.get(title, ()) if parent is None
+                       or p["meta"].get("grand_parent") in (None, parent)), key=order)
+
+    # Each page placed once, and no deeper than CONTENTS_DEPTH: a page
+    # whose parent is its own title, or many titled alike, made a page its
+    # own child, again without end, and front matter can chain pages as
+    # deep as it likes. A page not placed is said below, as one no
+    # nav_order or parent places.
+    placed = set()
+
+    def node(p, parent=None, depth=1):
+        placed.add(id(p))
+        kids = [k for k in children(p["title"], parent) if id(k) not in placed] \
+            if depth < CONTENTS_DEPTH else []
+        placed.update(id(k) for k in kids)
         if not kids:
             return {"page": p["name"], "title": p["title"]}
         return {"title": p["title"],
                 "items": [{"page": p["name"], "title": p["title"]}]
-                + [node(k, p["title"]) for k in kids]}
+                + [node(k, p["title"], depth + 1) for k in kids]}
     top = sorted((p for p in pages if not p["meta"].get("parent")
                   and not p["meta"].get("nav_exclude")), key=order)
     return [node(p) for p in top]
@@ -229,33 +254,41 @@ def tree_from_front_matter(pages):
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Turn a Jekyll site's Markdown source into a book "
                     "directory: flat pages, relative paths, contents from "
                     "the front matter.")
-    parser.add_argument("source")
-    parser.add_argument("-o", "--output", required=True)
+    parser.add_argument("source", help="the folder of the Jekyll site's sources")
+    parser.add_argument("-o", "--output", required=True,
+                        help="the folder to write the project in")
+    add_part_option(parser)
     args = parser.parse_args()
     src, out = os.path.abspath(args.source), args.output
-    if os.path.exists(out) and os.listdir(out):
-        sys.exit(f"{out} exists and is not empty. Name another directory "
-                 "with -o.")
+    if not os.path.isdir(src):
+        sys.exit(f"{args.source} isn't a folder: a Jekyll site's sources are one.")
     if os.path.islink(os.path.join(src, "_config.yml")):
         sys.exit(f"{args.source}'s _config.yml is a link, which could lead to "
                  "a file that isn't the site's. Put the file itself there. "
                  "Nothing was unpacked.")
+    placed = Placed(out, args.part, src, "jekyll", from_run=args.from_run)
     config = {}
     if os.path.isfile(os.path.join(src, "_config.yml")):
         with open(os.path.join(src, "_config.yml"), encoding="utf-8") as fh:
-            config = yaml.safe_load(fh) or {}
+            try:
+                config = safe_load(fh) or {}
+            except yaml.YAMLError as exc:
+                sys.exit(f"{args.source}'s _config.yml isn't valid YAML: {exc}")
+        if not isinstance(config, dict):
+            config = {}
 
     pages, notes = [], []
     for directory, dirs, files in os.walk(src):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS
                          and not d.startswith("."))
         # A link is never read, a page's or a folder's: it could lead to a
-        # file of the machine's that isn't the site's.
+        # file of the machine's that isn't the site's, and the copy kept in
+        # upstream/ has none, so a later unpacking wouldn't have it either.
         for name in sorted(files) + dirs:
             if os.path.islink(os.path.join(directory, name)):
                 notes.append((os.path.relpath(os.path.join(directory, name), src)
@@ -278,20 +311,36 @@ def main():
                 notes.append((relative, "no-front-matter",
                               "not a page of the site; left out"))
                 continue
-            meta = yaml.safe_load(m.group(1)) or {}
+            try:
+                meta = safe_load(m.group(1)) or {}
+            except yaml.YAMLError:
+                meta = None
+            if not isinstance(meta, dict):
+                notes.append((relative, "front-matter-unread",
+                              "its front matter isn't a YAML mapping; left out"))
+                continue
             pages.append({"relative": relative, "name": page_name(relative),
                           "meta": meta, "body": text[m.end():],
                           "title": str(meta.get("title") or page_name(relative))})
     by_path = {p["relative"]: p["name"] for p in pages}
 
-    os.makedirs(out, exist_ok=True)
     counts = {"attribute-list": 0, "inline-math": 0, "path": 0}
+    # Every page read before anything is written, so a page that can't be
+    # read leaves nothing behind.
+    bodies = []
     for page in pages:
-        tree = json.loads(pandoc(["-f", "markdown", "-t", "json"],
-                                 drop_attribute_lists(page["body"], counts)))
+        try:
+            tree = tree_of(["-f", "markdown", "-t", "json"],
+                           drop_attribute_lists(page["body"], counts))
+        except pandocrun.TooDeep:
+            sys.exit(f"{projectpaths.shown(page['relative'])} nests more than "
+                     f"{pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc reads it, deeper than a "
+                     "book's pages nest and than this unpacker reads. Nothing was unpacked.")
         fix_tree(tree["blocks"], lambda t: localize(t, by_path), counts)
-        body = pandoc(["-f", "json", "-t", "markdown", "--wrap=none"],
-                      json.dumps(tree))
+        bodies.append(pandoc(["-f", "json", "-t", "markdown", "--wrap=none"],
+                             json.dumps(tree)))
+    os.makedirs(out, exist_ok=True)
+    for page, body in zip(pages, bodies):
         front = yaml.safe_dump({"title": page["title"]}, allow_unicode=True,
                                sort_keys=False)
         with open(P(out).source(page["name"] + ".md"), "w",
@@ -335,10 +384,9 @@ def main():
         "title": str(config.get("title") or os.path.basename(src)),
         "language": str(config.get("lang") or "en"),
         "contents": tree}}
-    with open(P(out).project_file(), "w", encoding="utf-8") as fh:
-        fh.write("# Written by unpack-jekyll.py from " + src + "; yours to "
-                 "edit.\n" + yaml.safe_dump(project, allow_unicode=True,
-                                            sort_keys=False, width=1000))
+    placed.write_project("# Written by unpack-jekyll.py from " + src + "; yours to "
+                         "edit.\n" + yaml.safe_dump(project, allow_unicode=True,
+                                                    sort_keys=False, width=1000))
     named = set()
 
     def collect(nodes):
@@ -351,10 +399,17 @@ def main():
         if page["name"] not in named:
             notes.append((page["name"] + ".md", "not-in-navigation",
                           "no nav_order or parent places it"))
-    write_report(P(out).report("unpack-report.csv"), notes)
-    summarize(notes, out, len(pages))
+    write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
+    summarize(notes, out, len(pages), placed)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Started by a run: the programs it starts get the run's processor
+    # time (lib/limits.py).
+    import limits
+    limits.inherit()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

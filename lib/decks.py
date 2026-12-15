@@ -27,7 +27,7 @@ page is here:
   Pandoc's beamer writer with a template of ours, its LaTeX put right
   where ltx-talk differs from beamer (talkify), LuaLaTeX run until the
   cross-references settle, and the tagged result repaired as a book's PDF
-  is (pdfretag, pdfparagraphs).
+  is (pdfretag, pdfparagraphs, pdfheadings).
 
 Copyright 2026 Robert Szarka
 
@@ -45,6 +45,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
 import json
 import os
 import re
@@ -57,6 +58,7 @@ import highlighting
 import latexbuild
 import pandocrun
 import projectpaths
+import texreads
 
 P = projectpaths.of
 
@@ -340,6 +342,29 @@ def captioned_tables(blocks):
 # is verbatim (or Verbatim, with attributes), one with it Highlighting.
 VERBATIM_TEXT = re.compile(
     r"\\begin\{(verbatim|Verbatim|lstlisting|Highlighting)\}.*?\\end\{\1\}", re.S)
+VERBATIM_BEGIN = re.compile(r"\\begin\{(verbatim|Verbatim|lstlisting|Highlighting)\}")
+
+
+def verbatim_spans(tex):
+    """VERBATIM_TEXT's matches in tex, as (start, end), as its sub finds
+    them: each begin's end found among the ends found once, where the
+    pattern read on for each begin never closed to the text's end, the
+    square of a stranger's thousands."""
+    ends, found, last = {}, [], 0
+    for m in VERBATIM_BEGIN.finditer(tex):
+        if m.start() < last:
+            continue
+        name = m.group(1)
+        if name not in ends:
+            close = "\\end{%s}" % name
+            ends[name] = [e.start() for e in re.finditer(re.escape(close), tex)]
+        k = bisect.bisect_left(ends[name], m.end())
+        if k < len(ends[name]):
+            last = ends[name][k] + len("\\end{%s}" % name)
+            found.append((m.start(), last))
+    return found
+
+
 # Where a piece of code stood while it's set aside.
 HELD = "\x00%d\x00"
 HELD_MARK = re.compile("\x00(\\d+)\x00")
@@ -355,13 +380,127 @@ FRAME_KEYS = {"allowframebreaks": "auto-break=true",
               "t": "vertical-alignment=top", "c": "vertical-alignment=center",
               "b": "vertical-alignment=bottom"}
 # ltx-talk's frame keys, 0.6.9's to 0.6.12's: a key=value option naming one
-# of them stays.
+# of them stays, its value of the form the key takes (TALK_FRAME_FORMS).
 TALK_FRAME_KEYS = ("action-spec", "auto-break", "auto-break-coverage", "label", "name",
                    "supplementary-frame", "tag-slides", "vertical-alignment")
+# The attributes Pandoc's beamer writer writes as they are, unescaped (read
+# in its Writers/LaTeX.hs, and measured with Pandoc 3.14, 49 attribute names
+# on 15 kinds of element): a slide heading's beamer frame options as
+# key=value, and its frameoptions whole; the columns' totalwidth and align;
+# a column's width, as the number of \linewidth its argument is, and its
+# align. A value holding a ] or a } closes what the writer put it in, and
+# LaTeX runs what follows at any level; and ltx-talk expands a columns'
+# width and a frame's auto-break-coverage, which talkify makes of
+# totalwidth and allowframebreaks: measured, a column's width, a
+# totalwidth, and an allowframebreaks each ran a deck's Lua at
+# --trust-latex onlysafe. So each is held to its form before the writer
+# sees it (held_attributes), and taken out where it isn't, named, at
+# every level, as what talkify drops is; talkify holds the keys it keeps
+# to ltx-talk's forms too.
+FRAME_ATTRIBUTES = ("allowdisplaybreaks", "allowframebreaks", "fragile", "b", "c", "t",
+                    "environment", "label", "plain", "shrink", "standout",
+                    "noframenumbering", "containsverbatim")
+# A word as an option's value: a label, or an overlay's specification.
+OPTION_WORD = re.compile(r"[A-Za-z0-9:_.+|<>-]{1,200}")
+# A number from 0 to 1, the share of a slide filled before a break.
+FRACTION = re.compile(r"0?\.[0-9]{1,8}|[01](?:\.[0-9]{0,8})?")
+# A column's width: a percentage, or a number of \linewidth.
+COLUMN_WIDTH = re.compile(r"(?:[0-9]{1,4}(?:\.[0-9]{0,8})?|\.[0-9]{1,8})%?")
+# The columns' total width, a length: a number and one of TeX's units, or
+# a share of a width LaTeX names.
+LENGTH = re.compile(r"[0-9]{1,5}(?:\.[0-9]{1,8})?(?:pt|mm|cm|in|bp|pc|dd|cc|sp|em|ex)"
+                    r"|(?:[0-9]{1,2}(?:\.[0-9]{0,8})?|\.[0-9]{1,8})?"
+                    r"\\(?:textwidth|linewidth|columnwidth|paperwidth)")
+# The alignments the writer makes columns' options of.
+ALIGNMENTS = ("top", "top-baseline", "center", "bottom")
+
+
+def fraction(value):
+    """Whether value is a number from 0 to 1 (FRACTION)."""
+    return bool(FRACTION.fullmatch(value)) and float(value) <= 1
+
+
+# ltx-talk's forms for the values of its frame keys that it reads: a
+# number from 0 to 1, which fp_set expands, the true or false bool_set
+# reads, and a choice. The rest (action-spec, label, name, tag-slides)
+# str_set keeps as they are, unexpanded, so any value stays.
+TALK_FRAME_FORMS = {
+    "auto-break-coverage": fraction,
+    "auto-break": lambda v: v in ("true", "false"),
+    "supplementary-frame": lambda v: v in ("true", "false"),
+    "vertical-alignment": lambda v: v in ("bottom", "center", "stretch", "top"),
+}
+
+
+def _frame_attribute(key, value):
+    """Whether a heading's attribute that the writer makes a frame option
+    is of its form: an allowframebreaks a number from 0 to 1; frameoptions
+    a list of words and key=word, which talkify reads (frame_options); any
+    other a word."""
+    value = value.strip()
+    if key == "allowframebreaks":
+        return fraction(value)
+    if key == "frameoptions":
+        return all(re.fullmatch(r"[A-Za-z0-9-]{1,64}(?:=%s)?" % OPTION_WORD.pattern,
+                                item.strip()) for item in value.split(",") if item.strip())
+    return bool(OPTION_WORD.fullmatch(value))
+
+
+def held_attributes(doc):
+    """Each attribute of doc, a deck's document as JSON, that the beamer
+    writer writes as it is (FRAME_ATTRIBUTES), held to its form, one that
+    isn't taken out, in place: a slide heading's frame options and
+    frameoptions; the columns' totalwidth and align; a column's width and
+    align. Returns what was taken out, each named once ("a column's
+    width"), in the document's order. Walked with a list of where it is."""
+    taken = []
+    stack = [doc.get("blocks")]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(reversed(node))
+            continue
+        if not isinstance(node, dict):
+            continue
+        kind, content = node.get("t"), node.get("c")
+        attr, rules = None, {}
+        if kind == "Header" and isinstance(content, list) and len(content) == 3:
+            attr = content[1]
+            rules = {key: ("a slide's " + key, lambda v, k=key: _frame_attribute(k, v))
+                     for key in FRAME_ATTRIBUTES + ("frameoptions",)}
+        elif kind == "Div" and isinstance(content, list) and len(content) == 2:
+            attr = content[0]
+            classes = attr[1] if isinstance(attr, list) and len(attr) == 3 else []
+            if "columns" in classes:
+                rules["totalwidth"] = ("the columns' totalwidth",
+                                       lambda v: bool(LENGTH.fullmatch(v.strip())))
+                rules["align"] = ("the columns' align", lambda v: v.strip() in ALIGNMENTS)
+            if "column" in classes:
+                rules["width"] = ("a column's width",
+                                  lambda v: bool(COLUMN_WIDTH.fullmatch(v.strip())))
+                rules["align"] = ("a column's align", lambda v: v.strip() in ALIGNMENTS)
+        if isinstance(attr, list) and len(attr) == 3 and isinstance(attr[2], list):
+            kept = []
+            for pair in attr[2]:
+                key, value = (pair + [None, None])[:2] if isinstance(pair, list) else (None, None)
+                if key in rules and not (isinstance(value, str) and rules[key][1](value)):
+                    if rules[key][0] not in taken:
+                        taken.append(rules[key][0])
+                    continue
+                kept.append(pair)
+            attr[2][:] = kept
+        stack.extend(reversed([v for v in node.values() if isinstance(v, (list, dict))]))
+    return taken
+
+
 # Columns as the writer opens them (wrapDiv in Writers/LaTeX/Util.hs):
 # columns with an alignment, beamer's T by default, and perhaps
 # totalwidth and onlytextwidth; a column with an alignment if it has one.
-COLUMNS = re.compile(r"\\begin\{(columns|column)\}\[([^\]]*)\]")
+# Its options read in one pass, with no bracket but inside braces
+# (latexsource.OPTION): [^\]]* read each of a stranger's thousands of
+# \begin{column}[ never closed to the text's end.
+COLUMNS = re.compile(r"\\begin\{(columns|column)\}"
+                     r"\[((?:[^][{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\]")
 # beamer's alignments as ltx-talk's keys, which have no baseline variant.
 COLUMN_KEYS = {"T": "t", "t": "t", "c": "c", "b": "b"}
 # ltx-talk's vertical-alignment for each.
@@ -401,6 +540,94 @@ def group_end(tex, at, opening="{", closing="}"):
     """The index just past the group that opens at tex[at], braces inside
     it counted and escaped characters skipped, or -1 if it doesn't
     close. For [ ], what's in braces inside is skipped too."""
+    asked = _asked_groups(tex)
+    if asked is None or (opening, closing) not in (("{", "}"), ("[", "]")):
+        return _scanned_group_end(tex, at, opening, closing)
+    if asked.index is not None:
+        end = asked.index.end(at, opening)
+        if end is not None:
+            return end
+    end = _scanned_group_end(tex, at, opening, closing)
+    asked.read((end if end > 0 else len(tex)) - at)
+    return end
+
+
+class _Groups:
+    """Where each group of one text ends, as _scanned_group_end finds it
+    from a { or [ the scan from the text's start doesn't take as escaped:
+    the text's backslash pairs, braces, and brackets read once, each
+    opening closed by the close that ends it, a bracket by one among the
+    same braces."""
+
+    def __init__(self, tex):
+        self.places = {"{": [], "[": []}
+        self.ends = {"{": [], "[": []}
+        braces, brackets = [], {}
+        level = 0
+        for m in GROUP_TOKEN.finditer(tex):
+            c = m.group()
+            if c == "{" or c == "[":
+                if c == "{":
+                    braces.append(len(self.places[c]))
+                else:
+                    brackets.setdefault(level, []).append(len(self.places[c]))
+                self.places[c].append(m.start())
+                self.ends[c].append(-1)
+                level += c == "{"
+            elif c == "}":
+                level -= 1
+                if braces:
+                    self.ends["{"][braces.pop()] = m.end()
+            elif c == "]":
+                if brackets.get(level):
+                    self.ends["["][brackets[level].pop()] = m.end()
+
+    def end(self, at, opening):
+        """The index past the close of the group opening at at, -1 if it
+        doesn't close, or None for a place no group opens."""
+        places = self.places[opening]
+        k = bisect.bisect_left(places, at)
+        return self.ends[opening][k] if k < len(places) and places[k] == at else None
+
+
+GROUP_TOKEN = re.compile(r"\\.|[][{}]", re.S)
+# How long a text is before group_end keeps count of how much of it it
+# reads, and the texts it keeps count for, by id, the last 16 asked of.
+GROUPS_LONG = 4096
+_ASKED_GROUPS = {}
+
+
+class _AskedGroups:
+    """What group_end has read of one long text, and its _Groups once that's
+    twice the text's length: each scan of a stranger's thousands of
+    \\section{ never closed, or nested, read on to the text's end or the
+    close of all, and the scan, asking of each, paid the square of their
+    number."""
+
+    def __init__(self, tex):
+        self.tex, self.spent, self.index = tex, 0, None
+
+    def read(self, length):
+        self.spent += length
+        if self.index is None and self.spent > 2 * len(self.tex):
+            self.index = _Groups(self.tex)
+
+
+def _asked_groups(tex):
+    """The _AskedGroups kept for tex, made if need be; None for a short
+    text."""
+    if len(tex) < GROUPS_LONG:
+        return None
+    asked = _ASKED_GROUPS.get(id(tex))
+    if asked is None or asked.tex is not tex:
+        if len(_ASKED_GROUPS) >= 16:
+            _ASKED_GROUPS.clear()
+        asked = _ASKED_GROUPS[id(tex)] = _AskedGroups(tex)
+    return asked
+
+
+def _scanned_group_end(tex, at, opening="{", closing="}"):
+    """group_end's answer, read from at."""
     depth, braces, i = 0, 0, at
     while i < len(tex):
         char = tex[i]
@@ -447,10 +674,11 @@ def frame_options(options, counts):
             continue
         if option in FRAME_KEYS:
             keys.append(FRAME_KEYS[option])
-        elif key == "allowframebreaks" and value.strip():
+        elif key == "allowframebreaks" and fraction(value.strip()):
             # beamer's fraction of the slide filled before a break.
             keys += ["auto-break=true", "auto-break-coverage=" + value.strip()]
-        elif value and key in TALK_FRAME_KEYS:
+        elif value and key in TALK_FRAME_KEYS and (
+                key not in TALK_FRAME_FORMS or TALK_FRAME_FORMS[key](value.strip())):
             keys.append(option)
         elif option not in counts["dropped"]:
             counts["dropped"].append(option)
@@ -459,10 +687,15 @@ def frame_options(options, counts):
 
 def list_styles(tex):
     """beamer's numbered-list templates as LaTeX's \\labelenumi, ii, ...,
-    by how deep the list is."""
+    by how deep the list is: the lists begun before it and not ended,
+    found once (counted again from the start for each, 32,000 lists cost
+    20 seconds)."""
+    begins = [m.start() for m in re.finditer(re.escape("\\begin{enumerate}"), tex)]
+    ends = [m.start() for m in re.finditer(re.escape("\\end{enumerate}"), tex)]
+
     def one(m):
-        before = tex[:m.start()]
-        depth = before.count("\\begin{enumerate}") - before.count("\\end{enumerate}") + 1
+        depth = (bisect.bisect_left(begins, m.start()) - bisect.bisect_left(ends, m.start())
+                 + 1)
         if not 1 <= depth <= 4:
             return m.group(1) + "\n"
         counter = "enum" + ("i", "ii", "iii", "iv")[depth - 1]
@@ -575,12 +808,12 @@ def talkify(tex):
     Returns the LaTeX and counts: verbatim frames, untitled frames, and
     the options dropped."""
     counts = {"verbatim": 0, "untitled": 0, "dropped": []}
-    held = []
-
-    def hold(m):
-        held.append(m.group(0))
-        return HELD % (len(held) - 1)
-    tex = VERBATIM_TEXT.sub(hold, tex)
+    held, pieces, last = [], [], 0
+    for start, end in verbatim_spans(tex):
+        held.append(tex[start:end])
+        pieces += [tex[last:start], HELD % (len(held) - 1)]
+        last = end
+    tex = "".join(pieces + [tex[last:]])
 
     def columns(m):
         keys, aligned = [], ""
@@ -596,8 +829,9 @@ def talkify(tex):
                     COLUMN_ALIGNMENTS[COLUMN_KEYS[option]])
             elif option in COLUMN_KEYS:
                 keys.append(COLUMN_KEYS[option])
-            elif option.startswith("totalwidth=") and m.group(1) == "columns":
-                keys.append("width=" + option.split("=", 1)[1])
+            elif option.startswith("totalwidth=") and m.group(1) == "columns" \
+                    and LENGTH.fullmatch(option.split("=", 1)[1].strip()):
+                keys.append("width=" + option.split("=", 1)[1].strip())
             elif option and option != "onlytextwidth" and option not in counts["dropped"]:
                 counts["dropped"].append(option)
         return "\\begin{%s}%s%s" % (m.group(1), "[%s]" % ",".join(keys) if keys else "",
@@ -698,11 +932,14 @@ def svgs_to_pdf(doc, base, out_dir):
 
 RERUN = re.compile(r"Warning:.*Rerun", re.I)
 # ltx-talk (0.6.9 to 0.6.12) stops on an older LaTeX, and loads the font and the math
-# package below, which TinyTeX doesn't install with it.
+# package below, which TinyTeX doesn't install with it, and hyperref, which
+# loads nameref, a package of its own since hyperref 7.01t, which updating
+# TeX Live doesn't install where an older hyperref was.
 LTX_TALK_LATEX = "2026-06-01"
 LTX_TALK_FILES = (("ltx-talk.cls", "ltx-talk"),
                   ("lua-unicode-math.sty", "lua-unicode-math"),
-                  ("NewCMSans10-Regular.otf", "newcomputermodern"))
+                  ("NewCMSans10-Regular.otf", "newcomputermodern"),
+                  ("nameref.sty", "nameref"))
 
 
 def ltx_talk_problem():
@@ -931,7 +1168,8 @@ def tidy(path):
 def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
               standards=("ua-2",), ua1_math="office", ratio="auto", title=None,
               repair_captions=True, remove_empty_paragraphs=True, env=None,
-              keep=None, trace=None, picture_paths=True, code_wrap=None):
+              keep=None, trace=None, picture_paths=True, code_wrap=None, footer="",
+              record=None, trust="yes"):
     """One deck's tagged PDF, through ltx-talk: the deck's filtered
     intermediate, its headings renumbered (renumber), written by
     Pandoc's beamer writer with template and filters, talkified, and
@@ -939,19 +1177,28 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
     first run leaves a placeholder page) and again while the log asks
     for it or the .aux file changed, up to LATEX_RUNS times (unsettled:
     still asking, or changed, after the last), each run stopped after
-    LATEX_TIMEOUT seconds; then the tables' captions retagged and the
-    empty paragraph elements taken out, as for a book's PDF. title names
+    LATEX_TIMEOUT seconds; then the tables' captions retagged, the
+    empty paragraph elements taken out, and each heading's marked content
+    given as plain MCIDs, as for a book's PDF. title names
     the PDF when the deck has none. keep: a folder the LaTeX is copied
     to. picture_paths: whether picture mode is drawn with pict2e
     (latexbuild.PICTURE_PATHS). code_wrap: how far a block of code too
     wide for its slide is set smaller before its lines wrap, the fit
-    macros' own default where None. An SVG that can't be made a PDF stops it
+    macros' own default where None. footer: text for every slide's foot,
+    the deck's license with slides.license_footer, which ltx-talk's
+    footer sets as an element of its own (ltx-talk.latex). record: the
+    build record's key for what LaTeX built the deck with (lib/texrecord.py,
+    "slides (intro)"), written where a run builds beside. An SVG that
+    can't be made a PDF stops it
     before LaTeX, which can't show one. Returns a dict: ok, pages, log
     (the last run's), timeout (LaTeX stopped), unsettled, ratio and why,
     level, frame tag, whether each slide's title was tagged at its own
     level, talkify's counts, the SVGs that couldn't be converted and
     why, the beamer commands header-includes gives, and the repairs'
-    counts."""
+    counts. trust: --trust-latex, below yes the deck's formulas and raw
+    LaTeX held to the level (lib/latextrust.py), a refusal stopping the
+    deck's PDF, and LaTeX run without shell escape; it runs in a folder
+    of its own, which its pictures are extracted into, at every level."""
     with open(intermediate, encoding="utf-8") as fh:
         doc = json.load(fh)
     meta = doc.get("meta") or {}
@@ -962,12 +1209,42 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
     result = {"ok": False, "pages": 0, "log": "", "timeout": False, "unsettled": False,
               "ratio": shape, "ratio_why": why, "level": level, "tag": None, "own_levels": True,
               "linked_marks": True, "block_headings": True, "tidied": None,
-              "talkify": None, "svg_failed": [], "retag": None, "paragraphs": None,
+              "talkify": None, "svg_failed": [], "retag": None, "paragraphs": None, "headings": None,
+              "held": [],
               "beamer_commands": sorted(set(BEAMER_COMMANDS.findall(
                   raw_text(meta.get("header-includes"))))),
               "pdf": out_pdf}
     level = renumber(doc.get("blocks", []), level)
     result["tag"] = tag = frame_tag(doc.get("blocks", []), level)
+    # The deck's own raw LaTeX, formulas, and front matter, read for the
+    # files they name before LaTeX runs (texreads): one leading outside
+    # what the part reads stops the deck's PDF; what can't be followed is
+    # noted.
+    deck = os.path.splitext(os.path.basename(intermediate))[0]
+    found = texreads.scan_document(doc, f"the deck {deck}'s raw LaTeX",
+                                   [P(base).run_dir(), P(base).sources()], texreads.rule(P(base)),
+                                   f"the deck {deck}'s formula")
+    result["scan_notes"] = found.notes
+    if found.stops:
+        result["refused"] = texreads.stop_message(
+            found.stops, texreads.part_of(P(base)), "The deck's PDF wasn't built.")
+        return result
+    loads = ""
+    if trust != "yes":
+        import latextrust
+        used = set()
+        name = deck[:-len(".filtered")] if deck.endswith(".filtered") else deck
+        lines = latextrust.refusal_lines(latextrust.refused(doc, trust, used=used),
+                                         f"the deck {name}")
+        if not lines:
+            try:
+                loads = latextrust.package_latex(latextrust.package_paths(used))
+            except ValueError as exc:
+                lines.append(f"  {exc}")
+        if lines:
+            result["refused"] = (f"--trust-latex {trust} refuses what the deck supplies:\n"
+                                 + "\n".join(lines) + "\nThe deck's PDF wasn't built.")
+            return result
     work = projectpaths.mkdtemp(prefix="deck-pdf-")
     try:
         result["svg_failed"] = svgs_to_pdf(doc, base, work)
@@ -976,6 +1253,8 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
                 f"! An SVG image couldn't be made a PDF, which LaTeX can't show: {src}: "
                 f"{reason}.\n" for src, reason in result["svg_failed"])
             return result
+        # What the beamer writer writes as it is, held to its form first.
+        result["held"] = held_attributes(doc)
         source = os.path.join(work, "deck.json")
         with open(source, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
@@ -996,6 +1275,8 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         if ua1:
             macros += latexbuild.UA1_LINKS
         macros += "\\ifdefined\\directlua\n" + latexbuild.UM_ALIASES + "\\fi\n"
+        # A layout entry's package, by its path in TeX's tree.
+        macros += loads
         # The macros go to Pandoc in a defaults file, which takes a variable
         # as -V does: as one argument on the command line they had grown
         # past the 128 KiB Linux takes in one ("Argument list too long").
@@ -1005,7 +1286,8 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         command = [*pandocrun.PANDOC, "-f", "json", "-t", "beamer", "-s", source, "-o", tex,
                    "--template", template, "--slide-level", str(level),
                    "--extract-media", os.path.join(work, "media"),
-                   *downsample.resource_args(scaled, upright),
+                   *downsample.resource_args(scaled, upright,
+                                             originals=P(base).originals()),
                    "-M", f"lang={language}",
                    "-V", f"aspect-ratio={shape}", "-V", f"frametitle-tag={tag}",
                    "-V", "math-setup=" + latexbuild.math_setup(standards, ua1_math),
@@ -1020,6 +1302,10 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
             command += ["-V", "hyperfootnotes-off=true"]
         if title and not meta.get("title") and not meta.get("title-meta"):
             command += ["-M", f"title-meta={title}"]
+        # Metadata, not a variable, so the writer escapes it as LaTeX.
+        footer = " ".join(str(footer or "").split())
+        if footer:
+            command += ["-M", f"oer-license-footer={footer}"]
         for path in filters:
             command += ["--lua-filter", path]
         if trace:
@@ -1040,15 +1326,19 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         log_path = os.path.join(work, "deck.log")
         aux_path, aux = os.path.join(work, "deck.aux"), None
         result["unsettled"] = True
+        # Every run's list, as each writes its own afresh (texreads.Runs).
+        runs = texreads.Runs()
         for run in range(1, LATEX_RUNS + 1):
             try:
                 done = subprocess.run(
-                    [latexbuild.ENGINE, "-interaction=nonstopmode", "-halt-on-error",
-                     "-file-line-error", "deck.tex"],
+                    [latexbuild.ENGINE, *(["-no-shell-escape"] if trust != "yes" else []),
+                     texreads.RECORDER, "-interaction=nonstopmode",
+                     "-halt-on-error", "-file-line-error", "deck.tex"],
                     cwd=work, capture_output=True, text=True, errors="replace",
                     stdin=subprocess.DEVNULL, env=env, timeout=LATEX_TIMEOUT)
             except subprocess.TimeoutExpired:
                 done = None
+            runs.add(os.path.join(work, "deck.fls"))
             log = ""
             if os.path.exists(log_path):
                 with open(log_path, encoding="utf-8", errors="replace") as fh:
@@ -1074,6 +1364,19 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         result["own_levels"] = ONE_LEVEL not in result["log"]
         result["linked_marks"] = UNLINKED not in result["log"]
         result["block_headings"] = UNTAGGED_BLOCKS not in result["log"]
+        outside = runs.outside(texreads.rule(P(base), also=[work]))
+        if outside:
+            result["refused"] = texreads.recorder_stop(
+                outside, lambda path: texreads.shown(P(base).top(), path),
+                f"the deck {deck}'s PDF", part=texreads.part_of(P(base)))
+            return result
+        if record and projectpaths.builds_beside():
+            import texrecord
+            try:
+                texrecord.write(base, record, runs.write(os.path.join(work, "deck-runs.fls")),
+                                os.path.join(work, "deck.pdf"), result["log"], latexbuild.ENGINE)
+            except OSError as exc:
+                result["unrecorded"] = str(exc)
         os.makedirs(os.path.dirname(os.path.abspath(out_pdf)), exist_ok=True)
         shutil.copyfile(os.path.join(work, "deck.pdf"), out_pdf)
         result["pages"] = latexbuild.pages_written(result["log"]) or 0
@@ -1082,6 +1385,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         shutil.rmtree(work, ignore_errors=True)
     import pdfretag
     import pdfparagraphs
+    import pdfheadings
     if pdfretag.pikepdf is not None:
         captioned = captioned_tables(doc.get("blocks", []))
         if repair_captions and captioned:
@@ -1089,6 +1393,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         if remove_empty_paragraphs:
             result["paragraphs"] = pdfparagraphs.remove_from(out_pdf)
         result["tidied"] = tidy(out_pdf)
+        result["headings"] = pdfheadings.plain_from(out_pdf)
     # LuaLaTeX ran in a folder named at random, which its ID takes in.
     if result["ok"]:
         latexbuild.steady_id(out_pdf, env)

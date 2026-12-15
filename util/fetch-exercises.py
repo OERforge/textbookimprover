@@ -71,6 +71,8 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import limits  # noqa: E402
+import projectpaths  # noqa: E402
 try:
     import lxml  # noqa: F401
 except ImportError:
@@ -147,6 +149,8 @@ def read_list(path, books):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Fetch exercises from OpenStax's exercise bank into the "
                     "cache unpack-cnx.py reads, for repositories' books or a "
@@ -172,6 +176,8 @@ def main():
                         help="the most each zip file holds before the next "
                         "begins (default: 450)")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     if bool(args.list) == bool(args.repositories):
         parser.error("name repositories or a --list, one or the other")
     if args.write_list and args.list:

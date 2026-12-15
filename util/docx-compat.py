@@ -50,6 +50,12 @@ import sys
 import tempfile
 import zipfile
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import bags  # noqa: E402
+import limits  # noqa: E402
+import projectpaths  # noqa: E402
+import unpacking  # noqa: E402
+
 SETTINGS_PART = "word/settings.xml"
 SETTINGS_TYPE = ("application/vnd.openxmlformats-officedocument."
                  "wordprocessingml.settings+xml")
@@ -90,7 +96,7 @@ def legacy_options(path):
     """
     with zipfile.ZipFile(path) as archive:
         try:
-            settings = archive.read(SETTINGS_PART).decode("utf8", "ignore")
+            settings = bags.read_member(archive, SETTINGS_PART).decode("utf8", "ignore")
         except KeyError:
             return []
     block = FIND_COMPAT.search(settings)
@@ -101,10 +107,16 @@ def legacy_options(path):
 
 
 def read_mode(path):
-    """The declared compatibility mode, or None if the file does not say."""
+    """The declared compatibility mode, or None if the file does not say.
+    A zip that would expand past a bag's limits is refused first, as
+    BadZipFile (unpacking.zip_problem), and every part is read no further
+    than the size it gives (bags.read_member)."""
+    problem = unpacking.zip_problem(path)
+    if problem:
+        raise zipfile.BadZipFile(problem)
     with zipfile.ZipFile(path) as archive:
         try:
-            settings = archive.read(SETTINGS_PART).decode("utf8", "ignore")
+            settings = bags.read_member(archive, SETTINGS_PART).decode("utf8", "ignore")
         except KeyError:
             return None
     found = FIND_MODE.search(settings)
@@ -184,7 +196,7 @@ def set_mode(path, mode, output=None):
             names = source.namelist()
             with zipfile.ZipFile(temporary, "w") as out:
                 for info in source.infolist():
-                    data = source.read(info.filename)
+                    data = bags.read_member(source, info)
                     if info.filename == SETTINGS_PART:
                         data = patch_settings(
                             data.decode("utf8"), mode).encode("utf8")
@@ -201,6 +213,12 @@ def set_mode(path, mode, output=None):
                 if SETTINGS_PART not in names:
                     out.writestr(SETTINGS_PART,
                                  patch_settings(EMPTY_SETTINGS, mode))
+        # mkstemp's file is the owner's alone: a file set in place keeps
+        # its own mode, a new one gets the umask's.
+        if output:
+            projectpaths.as_written(temporary)
+        else:
+            os.chmod(temporary, os.stat(path).st_mode & 0o7777)
         shutil.move(temporary, target)
     finally:
         if os.path.exists(temporary):
@@ -209,14 +227,18 @@ def set_mode(path, mode, output=None):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(
         description="Read or set the Word compatibility mode of a .docx.")
-    ap.add_argument("files", nargs="+")
+    ap.add_argument("files", nargs="+", help="a Word file (.docx) to read or set")
     ap.add_argument("--set", dest="mode",
                     help="compatibility mode to declare, e.g. 15")
     ap.add_argument("-o", "--output",
                     help="write here instead of in place (one file only)")
     args = ap.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
 
     if args.output and len(args.files) > 1:
         ap.error("-o takes a single input file")

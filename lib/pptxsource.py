@@ -100,6 +100,7 @@ import zipfile
 from collections import Counter, OrderedDict
 from xml.etree import ElementTree as ET
 
+import bags
 import decks as decklib
 import docxrepair
 import pptxcheck
@@ -276,21 +277,35 @@ def text_of(inlines):
     return "".join(out)
 
 
+class Used(set):
+    """The ids given (identifier), and where each numbered one's next
+    number is looked for from: an id given stays given, so every number
+    before the last one found is taken. Looking from 1 each time cost the
+    square of a stranger's slides with one title (8,000, 5 seconds)."""
+
+    def __init__(self):
+        super().__init__()
+        self.after = {}
+
+
 def identifier(text, used):
     """The id Pandoc's Markdown reader gives a heading of this text, and
     its writer leaves out as its own (uniqueIdent and textToIdentifier in
     Shared.hs, 3.12.1, with auto_identifiers): lowercased, its letters,
     numbers, _, -, and . kept, its words joined by -, anything before its
-    first letter dropped; "section" for none; numbered after one used."""
+    first letter dropped; "section" for none; numbered after one used.
+    used: the ids given, a set, or a Used, which keeps where to number
+    from."""
     kept = "".join(c for c in text.lower() if c.isspace() or c.isalnum() or c in "_-.")
     ident = "-".join(kept.split())
-    while ident and not ident[0].isalpha():
-        ident = ident[1:]
-    ident = ident or "section"
+    first = next((i for i, c in enumerate(ident) if c.isalpha()), len(ident))
+    ident = ident[first:] or "section"
     if ident in used:
-        n = 1
+        after = getattr(used, "after", {})
+        n = after.get(ident, 1)
         while "%s-%d" % (ident, n) in used:
             n += 1
+        after[ident] = n + 1
         ident = "%s-%d" % (ident, n)
     used.add(ident)
     return ident
@@ -384,6 +399,17 @@ def chain_levels(lists):
 # --------------------------------------------------------------------------
 
 
+def first_title_slide(deck):
+    """The deck's first slide shown, where it's a title slide (its title a
+    Title Slide layout's, or a title and a subtitle alone): the deck's
+    title and subtitle in every format; None where it isn't one."""
+    shown = [s for s in deck.slides if not s.hidden]
+    if shown and shown[0].title_shape is not None and (
+            shown[0].title_shape.ph_type == "ctrTitle" or bare_title_slide(shown[0])):
+        return shown[0]
+    return None
+
+
 def bare_title_slide(slide):
     """Whether a slide holds a title, a subtitle with text, and nothing
     else the reader keeps, which is how LibreOffice saves a title slide:
@@ -412,18 +438,34 @@ class Reader:
     """One deck, read slide by slide into Pandoc's blocks."""
 
     def __init__(self, path, base, alts=None, tables=None, titles=None, orders=None,
-                 media=MEDIA, marks=None):
+                 media=MEDIA, marks=None, lists=None):
         self.path, self.base, self.media_dir = path, base, media
         self.alts, self.tables = alts or {}, tables or {}
         self.titles, self.orders = titles or {}, orders or {}
         self.deck = pptxparse.read(path)
         self.name = pptxremediate.deck_name(path)
+        # The drawn-lists sidecar's lists (pptxremediate.list_rows), and
+        # their keys by the slide's key and "/shape-" each starts with, so
+        # a slide's are found without reading every row: each key's start
+        # at each length such a start has.
+        self.lists = lists or {}
+        self.list_keys = {}
+        if self.lists:
+            starts = {pptxremediate.slide_key(self.name, s) + "/shape-" for s in self.deck.slides}
+            lengths = {len(start) for start in starts}
+            for key in self.lists:
+                for n in lengths:
+                    if key[:n] in starts:
+                        self.list_keys.setdefault(key[:n], []).append(key)
         self.record = Record()
         self.zip = zipfile.ZipFile(path)
         self.texts = {}
         self.chains = {}
+        # what the chains read of a layout, its master, and the presentation,
+        # kept for every placeholder whose own chain is read (pptxtitle.kept)
+        self.inherited_read = {}
         self.equations = []         # (OMML element, display, where)
-        self.used_ids = set()
+        self.used_ids = Used()
         self.slide_ids = {}         # slide part: its heading's id
         self.pending_links = []     # (link inline, slide part, where it is)
         self.slide = None
@@ -444,7 +486,7 @@ class Reader:
         """A part's XML as text, for pptxtitle's chains."""
         if part not in self.texts:
             try:
-                self.texts[part] = pptxparse.part_text(self.zip.read(part))[0]
+                self.texts[part] = pptxparse.part_text(bags.read_member(self.zip, part))[0]
             except KeyError:
                 self.texts[part] = None
         return self.texts[part]
@@ -464,7 +506,7 @@ class Reader:
         if key not in self.chains:
             chains = pptxtitle.Chains(ph[0], ph[1], self.text(layout) if layout else None,
                                       self.text(self.master_of(layout)) if layout else None,
-                                      self.text(self.deck.presentation_part))
+                                      self.text(self.deck.presentation_part), memo=self.inherited_read)
             self.chains[key] = chain_levels(chains.lists)
         return self.chains[key]
 
@@ -481,7 +523,7 @@ class Reader:
                 style = re.search(r"<p:notesStyle\b", xml)
                 if style:
                     lists.append(pptxtitle.list_levels(xml, style.start()))
-                body = pptxtitle.matching(xml, "body", None)
+                body = pptxtitle.matching(xml, "body", None, self.inherited_read)
                 if body is not None:
                     span = pptxtitle._sub(xml, body, ["p:txBody", "a:lstStyle"])
                     if span:
@@ -821,7 +863,7 @@ class Reader:
         if not self.dry and not os.path.exists(target):
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target, "wb") as fh:
-                fh.write(self.zip.read(part))
+                fh.write(bags.read_member(self.zip, part))
         return name
 
     def picture(self, slide, shape):
@@ -926,21 +968,82 @@ class Reader:
         order = self.orders.get(pptxremediate.slide_key(self.name, slide))
         if not order:
             return list(slide.shapes)
-        ids = [s.id for s in slide.shapes]
-        if len(set(order)) != len(order) or any(ids.count(i) != 1 for i in order):
+        ids = Counter(s.id for s in slide.shapes)
+        if len(set(order)) != len(order) or any(ids[i] != 1 for i in order):
             return list(slide.shapes)
-        named = [s for s in slide.shapes if s.id in order]
-        by_id = {s.id: s for s in named}
-        queue = [by_id[i] for i in order]
-        return [queue.pop(0) if s.id in by_id else s for s in slide.shapes]
+        wanted = set(order)
+        by_id = {s.id: s for s in slide.shapes if s.id in wanted}
+        queue = iter([by_id[i] for i in order])
+        return [next(queue) if s.id in by_id else s for s in slide.shapes]
+
+    def drawn_lists(self, slide, skip=()):
+        """The lists the drawn-lists sidecar decides on a slide, each
+        (items, kind, marks, start): the items' and marks' shapes, at the
+        top of the slide's tree, each id one shape's on the slide (as a
+        decision for a shape whose id the slide repeats is skipped), the
+        items holding text and shown, not the slide's title, its date,
+        footer, or number, nor a shape in skip, which the slide's reading
+        leaves out; a numbered list starts at its first mark's number. A
+        row whose ids aren't so is left as it is, and said."""
+        tops = {}
+        for shape in slide.shapes:
+            if shape.id:
+                tops.setdefault(shape.id, []).append(shape)
+        out, taken = [], set()
+        for key in sorted(self.list_keys.get(pptxremediate.slide_key(self.name, slide) + "/shape-",
+                                             ())):
+            ids, kind, mark_ids = self.lists[key]
+            if not ids:
+                continue
+            named = ids + mark_ids
+            if len(set(named)) != len(named) or any(len(tops.get(i, ())) != 1 for i in named) \
+                    or any(i in self.repeated for i in named) or taken & set(named) \
+                    or any(not tops[i][0].text.strip() or tops[i][0].hidden
+                           or tops[i][0].is_title or tops[i][0].furniture
+                           or id(tops[i][0]) in skip for i in ids):
+                self.record.lose("drawn-list", "%s, %s" % (self.where(slide), key))
+                continue
+            taken.update(named)
+            marks = [tops[i][0] for i in mark_ids]
+            start = 1
+            if kind == "numbered" and marks:
+                number = pptxcheck.NUMBER_TEXT.fullmatch(marks[0].text.strip())
+                start = int(number.group(1)) if number else 1
+            out.append(([tops[i][0] for i in ids], kind, marks, start))
+        return out
+
+    def drawn_list(self, slide, items, kind, start):
+        """A list drawn with marks as Pandoc's list: each item its text
+        box's blocks, a paragraph made plain where every item is one."""
+        entries = [self.text_blocks(slide, shape) for shape in items]
+        if all(len(blocks) == 1 and blocks[0]["t"] in ("Para", "Plain") for blocks in entries):
+            for blocks in entries:
+                blocks[0]["t"] = "Plain"
+        if kind == "numbered":
+            return {"t": "OrderedList", "c": [[start, {"t": "Decimal"}, {"t": "Period"}], entries]}
+        return {"t": "BulletList", "c": entries}
 
     def content(self, slide, skip=()):
         """A slide's content, in reading order, without its title and the
-        shapes in skip."""
+        shapes in skip. A list the drawn-lists sidecar decides is read
+        where its first item is, its items one list, its marks left out."""
         out = []
+        lists = self.drawn_lists(slide, skip)
+        marked = {id(m) for _items, _kind, marks, _start in lists for m in marks}
+        item_of = {id(shape): n for n, (items, _k, _m, _s) in enumerate(lists) for shape in items}
+        emitted = set()
 
         def visit(shape):
             if id(shape) in skip or shape.malformed and not shape.children:
+                return
+            if id(shape) in marked:
+                return
+            if id(shape) in item_of:
+                n = item_of[id(shape)]
+                if n not in emitted:
+                    emitted.add(n)
+                    items, kind, _marks, start = lists[n]
+                    out.append(self.drawn_list(slide, items, kind, start))
                 return
             if shape.kind == "grpSp":
                 if shape.descr and not shape.decorative:
@@ -1023,7 +1126,7 @@ class Reader:
         if not slide.notes_part:
             return []
         try:
-            root = pptxparse.parse_xml(self.zip.read(slide.notes_part))
+            root = pptxparse.parse_xml(bags.read_member(self.zip, slide.notes_part))
         except KeyError:
             return []
         saved, saved_part = self.rels, self.part
@@ -1103,10 +1206,7 @@ class Reader:
             for sid in ids:
                 sections.setdefault(sid, (n, name))
         opened = set()
-        title_slide = None
-        if shown and shown[0].title_shape is not None and (
-                shown[0].title_shape.ph_type == "ctrTitle" or bare_title_slide(shown[0])):
-            title_slide = shown[0]
+        title_slide = first_title_slide(deck)
         for slide in shown:
             self.slide = slide
             self.part = slide.part
@@ -1153,8 +1253,19 @@ class Reader:
             blocks += self.notes(slide)
             self.record.counts["slides"] += 1
         self.slide = self.part = None
-        if title_slide is None and deck.core_title:
-            meta["title-meta"] = {"t": "MetaString", "c": deck.core_title}
+        # A deck with no title slide is titled in its outputs' metadata
+        # (a page's <title>, a PDF's and a PowerPoint file's properties) by
+        # its properties' title, else by its first slide's, as its copy's
+        # properties are (pptxremediate.first_title).
+        # The title the slide-titles sidecar gives the deck, keyed on its
+        # name, is its outputs' over any other, its page's too.
+        own = pptxremediate.deck_title(self.titles, self.name)
+        named = own or (None if title_slide is not None else (
+            deck.core_title or pptxremediate.first_title(deck, self.name, self.titles)))
+        if named:
+            meta["title-meta"] = {"t": "MetaString", "c": named}
+        if own:
+            meta["pagetitle"] = {"t": "MetaString", "c": own}
         if deck.language:
             meta["lang"] = {"t": "MetaString", "c": deck.language}
         resolved = self.resolve_links({"blocks": blocks, "meta": dict(meta)})
@@ -1323,12 +1434,12 @@ def split_displays(node):
 # --------------------------------------------------------------------------
 
 def read(path, base, work, alts=None, tables=None, titles=None, orders=None, pandoc="pandoc",
-         api_version=None, env=None, marks=None):
+         api_version=None, env=None, marks=None, lists=None):
     """(Pandoc's JSON document, Record) for a deck: its pictures written to
     base's media/, its equations read through Pandoc. marks, a dict, is
     given each paragraph and picture the document marks (MINUS_MARK), for the
     copy to find it by (deckrun.minus_signs)."""
-    reader = Reader(path, base, alts, tables, titles, orders, marks=marks)
+    reader = Reader(path, base, alts, tables, titles, orders, marks=marks, lists=lists)
     try:
         doc = reader.read()
     finally:
@@ -1409,6 +1520,10 @@ LOSSES = OrderedDict([
               "are their words")),
     ("numbering", ("NOTE", "list(s) numbered in a scheme Pandoc has no style for",
                    "are numbered 1, 2, 3")),
+    ("drawn-list", ("WARNING", "row(s) of drawn-lists.csv naming shapes a slide hasn't, or "
+                    "has more than one of, naming one twice, or naming as an item a shape the "
+                    "slide's reading leaves out (hidden, its title, its date, footer, or number)",
+                    "are left as they are, their items read one by one")),
     ("equation", ("WARNING", "equation(s) Pandoc's Word reader couldn't read",
                   "are their characters, as PowerPoint's linear format writes them")),
 ])

@@ -66,7 +66,15 @@ def read(text):
     """Pandoc's reading of Markdown, as the conversion reads it."""
     result = subprocess.run([*pandocrun.PANDOC, "-f", "markdown", "-t", "json"], input=text,
                             capture_output=True, text=True)
-    return json.loads(result.stdout) if result.returncode == 0 else {"blocks": []}
+    if result.returncode != 0:
+        return {"blocks": []}
+    try:
+        return pandocrun.loads(result.stdout)
+    except pandocrun.TooDeep:
+        # Nested deeper than _all and the walks here go by calling
+        # themselves, nothing found; the run that reads the page stops on
+        # it, saying so.
+        return {"blocks": []}
 
 
 def _all(node, out):
@@ -97,7 +105,7 @@ def scan_images(text):
     Pandoc reads it, "end": just past it, "attr": (start, end) of an
     attribute block after it, or None}."""
     refs = {k.lower(): unescape(v) for k, v in
-            re.findall(r"^\s{0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?", text, re.M)}
+            re.findall(r"^\s{0,3}\[((?:[^][\\]|\\.)+)\]:\s*<?([^\s>]+)>?", text, re.M | re.S)}
     found, i = [], 0
     while True:
         i = text.find("![", i)
@@ -125,7 +133,7 @@ def scan_images(text):
                     continue
                 p += {"(": 1, ")": -1}.get(text[k], 0)
                 k += 1
-            inner = re.sub(r'\s+("[^"]*"|\'[^\']*\')\s*$', "", text[j + 1:k - 1]).strip()
+            inner = re.sub(r'(?<!\s)\s+("[^"]*"|\'[^\']*\')\s*$', "", text[j + 1:k - 1]).strip()
             if inner.startswith("<") and inner.endswith(">"):
                 inner = inner[1:-1]
             dest, end = unescape(inner), k
@@ -149,7 +157,8 @@ def sidecar_key(target, base=None):
     path = unquote(target.replace("\\", "/"))
     path = path[2:] if path.startswith("./") else path
     if base and not os.path.isabs(path) and not os.path.isfile(P(base).referenced(path)):
-        cased = case_match(base, path)
+        cased = next(filter(None, (case_match(folder, path)
+                                   for folder in P(base).reference_folders())), None)
         if cased:
             path = cased.replace(os.sep, "/")
     return os.path.splitext(path)[0]
@@ -333,7 +342,7 @@ def table_stretches(text, doc):
             # A stretch with an unclosed div or code fence would swallow
             # the rest of the batch, and can't be a whole table anyway.
             if len(re.findall(r"^:{3,}\s*\S", chunk, re.M)) != len(re.findall(r"^:{3,}\s*$", chunk, re.M)) \
-                    or len(re.findall(r"^\s*(```|~~~)", chunk, re.M)) % 2:
+                    or len(re.findall(r"^[^\S\n]*(```|~~~)", chunk, re.M)) % 2:
                 continue
             if "|" in chunk or "--" in chunk or "+-" in chunk:
                 candidates.append((a, b, chunk))
@@ -374,6 +383,24 @@ def table_stretches(text, doc):
 # ":", the caption, and the attributes that may end it ({#tbl:costs}),
 # which the reader takes off the caption.
 CAPTION_LINE = re.compile(r"^ {0,3}(?:[Tt]able)?:\s*(.*?)\s*(\{[^{}]*\})?\s*$")
+
+
+def _same_words(markdown, key):
+    """Whether Markdown's words are key's, the label the filter saw: as
+    written, or as Pandoc reads them where markup is in the way, a label
+    in bold or italics (**Table 1.1**) being the label it reads as."""
+    want = " ".join(key.split())
+    if " ".join(markdown.split()) == want:
+        return True
+    if not re.search(r"[*_`\\]", markdown):
+        return False
+    words = []
+    for node in _all(read(markdown).get("blocks", []), []):
+        if node.get("t") == "Str":
+            words.append(node["c"])
+        elif node.get("t") in ("Space", "SoftBreak", "LineBreak"):
+            words.append(" ")
+    return " ".join("".join(words).split()) == want
 
 
 def remediate_captions(text, doc, applied):
@@ -417,7 +444,7 @@ def remediate_captions(text, doc, applied):
             hit = None
             for i in range(a, min(b, len(lines))):
                 m = CAPTION_LINE.match(lines[i])
-                if m and " ".join(m.group(1).split()) == " ".join(key.split()):
+                if m and _same_words(m.group(1), key):
                     hit = (i, m.end(1) if m.group(2) else None)
             if hit is not None:
                 appends.append((hit[0], " " + description, hit[1]))
@@ -441,7 +468,7 @@ def remediate_captions(text, doc, applied):
             s = e
             while s > 0 and lines[s - 1].strip():
                 s -= 1
-        if s < e and " ".join(" ".join(lines[s:e]).split()) == " ".join(key.split()):
+        if s < e and _same_words(" ".join(lines[s:e]), key):
             appends.append((e - 1, " " + description, None))
             counts["labels_joined"] += 1
         else:

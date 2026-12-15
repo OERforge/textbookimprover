@@ -81,7 +81,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import concurrent.futures
 import hashlib
 import http.client
-import ipaddress
 import json
 import os
 import posixpath
@@ -99,6 +98,7 @@ from lxml import etree
 from lxml import html as lxml_html
 
 from epubsource import sniff
+import fetchnet
 import pandocversion
 import pandocrun
 
@@ -342,14 +342,9 @@ class Bank:
 
 def public(address):
     """Whether an address is on the public internet: not this machine,
-    its network, a link-local, multicast, or reserved one."""
-    try:
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
-    except ValueError:
-        return False
-    if getattr(ip, "ipv4_mapped", None):
-        ip = ip.ipv4_mapped
-    return ip.is_global and not ip.is_multicast
+    its network, a link-local, multicast, or reserved one. The fetch
+    step's rule (fetchnet.public), shared by every fetch."""
+    return fetchnet.public(address)
 
 
 def _checked_connection(secure, allowed):

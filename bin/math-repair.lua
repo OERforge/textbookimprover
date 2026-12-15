@@ -71,6 +71,15 @@
 -- You should have received a copy of the GNU General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+-- Text without the white space at its ends, or at its end, each end
+-- found once: '^%s*(.-)%s*$' and gsub('%s+$', '') try the rest at each
+-- character they take, the square of a stranger's run of spaces.
+local function trim_end(text)
+  local j = #text
+  while j > 0 and text:find('^%s', j) do j = j - 1 end
+  return text:sub(1, j)
+end
+
 local function setting(name)
   return (os.getenv(name) or 'true'):lower() ~= 'false'
 end
@@ -92,6 +101,12 @@ if PANDOC_STATE and PANDOC_STATE.input_files and PANDOC_STATE.input_files[1] the
   page = PANDOC_STATE.input_files[1]:match('([^/\\]+)$') or ''
   page = page:gsub('%.filtered%.json$', ''):gsub('%.[^.]+$', '')
 end
+-- Where each repair is in the file read, for its remediated copy: a
+-- variant's under its own name (SOURCE_FILE_STEM, ch03.instructors), so
+-- its places are never taken for its page's. The keep sidecar and the
+-- report name the page.
+local place_page = os.getenv('SOURCE_FILE_STEM') or ''
+if place_page == '' then place_page = page end
 
 -- ------------------------------------------------------------------------
 -- the report
@@ -123,10 +138,16 @@ local function parse_csv(text)
   text = text:gsub('\r\n', '\n'):gsub('\r', '\n')
   -- Excel's byte-order mark, at the file's start and at a line's, where
   -- appending math-repaired.csv, its header row and all, leaves one.
-  text = '\n' .. text
-  local marks
-  repeat text, marks = text:gsub('\n\239\187\191', '\n') until marks == 0
-  text = text:sub(2)
+  -- Every mark at a line's start goes in one pass; taking one from each
+  -- line until none was left read the text again each time, the square of
+  -- a stranger's run of them.
+  local lines = {}
+  for line in (text .. '\n'):gmatch('([^\n]*)\n') do
+    local at = 1
+    while line:sub(at, at + 2) == '\239\187\191' do at = at + 3 end
+    lines[#lines + 1] = line:sub(at)
+  end
+  text = table.concat(lines, '\n')
   local rows, row, field, quoted = {}, {}, {}, false
   local i, n = 1, #text
   local function end_field() row[#row + 1] = table.concat(field); field = {} end
@@ -198,13 +219,26 @@ local places_handle
 -- them apart, in the order the Word file has them.
 local paragraph_number = 0
 
+-- A row's paragraph, written once for its page and number, as ":" and its
+-- text, and as nothing on the rows after it (docxremediate's _paragraph
+-- reads it so): a paragraph of thousands of places written whole on each
+-- row was the square of it, on disk and in memory.
+local function paragraph_field(last, number, paragraph)
+  local key = tostring(place_page) .. '\0' .. tostring(number)
+  local field = last[key] == paragraph and '' or (':' .. paragraph)
+  last[key] = paragraph
+  return field
+end
+
+local places_written = {}
 local function place(number, paragraph, span, occurrence, tex)
   if not PLACES or PLACES == '' then return end
   if places_handle == nil then
     places_handle = io.open(PLACES, 'a') or false
   end
   if places_handle then
-    places_handle:write(table.concat({csv(page), csv(number), csv(paragraph),
+    places_handle:write(table.concat({csv(place_page), csv(number),
+                                      csv(paragraph_field(places_written, number, paragraph)),
                                       csv(span), csv(occurrence), csv(tex)}, ',')
                         .. '\n')
   end
@@ -228,16 +262,6 @@ end
 
 local function normalize(s)
   return (s:gsub('%s+', ' '):gsub('^ ', ''):gsub(' $', ''))
-end
-
--- How many times needle occurs in haystack, plain, not overlapping.
-local function occurrences(haystack, needle)
-  local n, start = 0, 1
-  while true do
-    local i, j = haystack:find(needle, start, true)
-    if not i then return n end
-    n, start = n + 1, j + 1
-  end
 end
 
 -- ------------------------------------------------------------------------
@@ -438,14 +462,20 @@ end
 -- script typed as TeX types one, x̄_n, an underscore or a caret and a
 -- letter or a number, which is a piece too.
 local function pieces(text)
-  local cps = {}
-  for _, cp in utf8.codes(text) do cps[#cps + 1] = cp end
+  -- Each piece is taken from the text by its bytes (at[k], where the k-th
+  -- character starts), not made again from its characters through
+  -- table.unpack, which stops at a million: a stranger's word may be
+  -- longer.
+  local cps, at = {}, {}
+  for p, cp in utf8.codes(text) do cps[#cps + 1] = cp; at[#at + 1] = p end
+  at[#cps + 1] = #text + 1
+  local function chars(first, last) return text:sub(at[first], at[last + 1] - 1) end
   local out, i = {}, 1
   while i <= #cps do
     local cp, j = cps[i], i
     local accented, width = accented_at(cps, i)
     if accented then
-      out[#out + 1] = {text = utf8.char(table.unpack(cps, i, i + width - 1)), tex = accented}
+      out[#out + 1] = {text = chars(i, i + width - 1), tex = accented}
       i = i + width
       local mark = cps[i]
       if (mark == 95 or mark == 94) and cps[i + 1] then
@@ -456,8 +486,8 @@ local function pieces(text)
           k = nil
         end
         if k and not (cps[k + 1] and (is_letter(cps[k + 1]) or is_digit(cps[k + 1]))) then
-          local body = utf8.char(table.unpack(cps, i + 1, k))
-          out[#out + 1] = {text = utf8.char(table.unpack(cps, i, k)),
+          local body = chars(i + 1, k)
+          out[#out + 1] = {text = chars(i, k),
                            script = (mark == 95 and '_' or '^') .. '{' .. body .. '}'}
           i = k + 1
         end
@@ -473,7 +503,7 @@ local function pieces(text)
     elseif is_letter(cp) then
       while j + 1 <= #cps and is_letter(cps[j + 1]) do j = j + 1 end
     end
-    out[#out + 1] = utf8.char(table.unpack(cps, i, j))
+    out[#out + 1] = chars(i, j)
     i = j + 1
     ::continue::
   end
@@ -598,7 +628,22 @@ local OPERAND_END = {var = true, ivar = true, num = true, script = true,
 local VARIABLE = {var = true, ivar = true, math = true, base = true}
 
 local function join_tex(run)
-  local out = ''
+  -- The pieces are joined once, at the end; whether what's joined so far
+  -- ends in a command's name (a backslash and ASCII letters) is kept as
+  -- each is added: letters, how many letters it ends with, and before,
+  -- the character before them. Joining as it went, and looking for the
+  -- name in the whole each time, cost the square of a stranger's run.
+  local out, letters, before = {}, 0, ''
+  local function add(piece)
+    out[#out + 1] = piece
+    local k = #piece
+    while k > 0 and piece:sub(k, k):match('%a') do k = k - 1 end
+    if k == 0 then
+      letters = letters + #piece
+    else
+      letters, before = #piece - k, piece:sub(k, k)
+    end
+  end
   for _, a in ipairs(run) do
     if a.kind ~= 'sp' then
       -- A command's name ends at the first character that isn't an ASCII
@@ -606,13 +651,13 @@ local function join_tex(run)
       -- reads any letter as part of it, so "\times" run into a Greek
       -- letter is "\timesΔT", a command it doesn't know (Chemistry 2e's
       -- q = m × c × ΔT).
-      if out:match('\\%a+$') and (a.tex:match('^%a') or a.tex:match('^[\128-\255]')) then
-        out = out .. ' '
+      if letters > 0 and before == '\\' and (a.tex:match('^%a') or a.tex:match('^[\128-\255]')) then
+        add(' ')
       end
-      out = out .. a.tex
+      add(a.tex)
     end
   end
-  return (out:gsub('%s+$', ''))
+  return trim_end(table.concat(out))
 end
 
 local function join_text(run)
@@ -621,81 +666,134 @@ local function join_text(run)
   return table.concat(out)
 end
 
-local function balanced(run)
-  local depth = 0
-  for _, a in ipairs(run) do
-    if a.tex == '(' or a.tex == '[' then depth = depth + 1 end
-    if a.tex == ')' or a.tex == ']' then
-      depth = depth - 1
-      if depth < 0 then return false end
+-- Values by index (1 to n), for the least of them in a range and the first
+-- index in a range whose value is at most a bound, each in about the
+-- logarithm of n (a tree of the least in each half, then in each half's
+-- halves).
+local function ranges(values, n)
+  local size = 1
+  while size < n do size = size * 2 end
+  local low = {}
+  for k = 1, 2 * size - 1 do low[k] = math.huge end
+  for k = 1, n do low[size + k - 1] = values[k] end
+  for k = size - 1, 1, -1 do low[k] = math.min(low[2 * k], low[2 * k + 1]) end
+  local function least(lo, hi)
+    local m = math.huge
+    lo, hi = lo + size - 1, hi + size - 1
+    while lo <= hi do
+      if lo % 2 == 1 then m = math.min(m, low[lo]); lo = lo + 1 end
+      if hi % 2 == 0 then m = math.min(m, low[hi]); hi = hi - 1 end
+      lo, hi = lo // 2, hi // 2
     end
+    return m
   end
-  return depth == 0
+  local function first(lo, hi, bound)
+    local function from(node, nlo, nhi)
+      if nhi < lo or nlo > hi or low[node] > bound then return nil end
+      if nlo == nhi then return nlo end
+      local mid = (nlo + nhi) // 2
+      return from(2 * node, nlo, mid) or from(2 * node + 1, mid + 1, nhi)
+    end
+    if lo > hi then return nil end
+    return from(1, 1, size)
+  end
+  return least, first
 end
 
--- The expression starting at atom i, as (first, last) indexes, or nil.
-local function expression_at(atoms, i)
-  -- A comma followed by a space ends a run outside parentheses: in
-  -- "mu = 5.51, s = 2.15" there are two equations, in N(5.51, 2.15) one.
-  -- So does a colon followed by a space in a run with no variable yet, a
-  -- label's: in "Plan 1: n sub 1 = 4" the equation is after the colon, in
-  -- "H sub 0: mu = 34" the colon is the equation's.
-  local j, depth, variable = i, 0, false
-  while j <= #atoms and MATHY[atoms[j].kind] do
-    local tex = atoms[j].tex
-    if tex == '(' or tex == '[' then depth = depth + 1 end
-    if tex == ')' or tex == ']' then depth = depth - 1 end
-    if (tex == ',' or (tex == ':' and not variable)) and depth <= 0 and atoms[j + 1]
-        and atoms[j + 1].kind == 'sp' and j > i then
-      break
+-- The expression starting at atom i, as (first, last) indexes, or nil:
+-- expressions(atoms) gives the function that finds it. Everything it asks
+-- of a run is read from what's worked out here once for the paragraph,
+-- not by reading the run again from each atom, which cost the square of a
+-- stranger's long run that isn't one.
+local function expressions(atoms)
+  local n = #atoms
+  local OPENS, CLOSES = {['('] = true, ['['] = true}, {[')'] = true, [']'] = true}
+  -- depth[k], the parentheses and brackets open after atom k; rels[k] and
+  -- vars[k], the relations and variables in atoms 1 to k.
+  local depth, rels, vars = {[0] = 0}, {[0] = 0}, {[0] = 0}
+  for k = 1, n do
+    local a = atoms[k]
+    depth[k] = depth[k - 1] + (OPENS[a.tex] and 1 or 0) - (CLOSES[a.tex] and 1 or 0)
+    rels[k] = rels[k - 1] + (a.kind == 'rel' and 1 or 0)
+    vars[k] = vars[k - 1] + (VARIABLE[a.kind] and 1 or 0)
+  end
+  -- stop[k], the first atom at or after k that isn't math; variable[k],
+  -- the first variable at or after k; begins[k], the first atom at or
+  -- after k that can begin one (not a space, nor punctuation but an
+  -- opening parenthesis); ends[k], the last at or before k that can end
+  -- one; base[k], the last at or before k that isn't a script or a prime.
+  local stop, variable, begins = {[n + 1] = n + 1}, {[n + 1] = math.huge}, {[n + 1] = n + 1}
+  for k = n, 1, -1 do
+    local a = atoms[k]
+    stop[k] = MATHY[a.kind] and stop[k + 1] or k
+    variable[k] = VARIABLE[a.kind] and k or variable[k + 1]
+    begins[k] = (a.kind == 'sp' or (a.kind == 'punct' and a.tex ~= '(')) and begins[k + 1] or k
+  end
+  local ends, base = {[0] = 0}, {[0] = 0}
+  for k = 1, n do
+    local a = atoms[k]
+    ends[k] = (a.kind == 'sp' or (a.kind == 'punct' and a.tex ~= ')')) and ends[k - 1] or k
+    base[k] = (a.kind == 'script' or a.kind == 'prime') and base[k - 1] or k
+  end
+  -- A comma, or a colon, followed by a space, by the depth after it.
+  local commas, colons = {}, {}
+  for k = 1, n do
+    local spaced = atoms[k + 1] and atoms[k + 1].kind == 'sp'
+    commas[k] = (spaced and atoms[k].tex == ',') and depth[k] or math.huge
+    colons[k] = (spaced and atoms[k].tex == ':') and depth[k] or math.huge
+  end
+  local least = ranges(depth, n)
+  local _, first_comma = ranges(commas, n)
+  local _, first_colon = ranges(colons, n)
+  return function(i)
+    -- A comma followed by a space ends a run outside parentheses: in
+    -- "mu = 5.51, s = 2.15" there are two equations, in N(5.51, 2.15) one.
+    -- So does a colon followed by a space in a run with no variable yet, a
+    -- label's: in "Plan 1: n sub 1 = 4" the equation is after the colon, in
+    -- "H sub 0: mu = 34" the colon is the equation's. The run is math from
+    -- i to stop[i]; a comma or a colon after i ends it where the depth
+    -- since i is none or less, a colon only up to the first variable.
+    local j = stop[i]
+    local comma = first_comma(i + 1, j - 1, depth[i - 1])
+    local colon = first_colon(i + 1, math.min(j - 1, variable[i]), depth[i - 1])
+    j = math.min(j, comma or j, colon or j)
+    -- Trim what can't begin or end one.
+    local first, last = begins[i], j - 1
+    if first > last then return nil, j end
+    last = ends[last]
+    if first > last then return nil, j end
+    -- Balanced: never more closed than opened since first, and as many of each.
+    if least(first, last) < depth[first - 1] or depth[last] ~= depth[first - 1] then
+      return nil, j
     end
-    if VARIABLE[atoms[j].kind] then variable = true end
-    j = j + 1
-  end
-  local first, last = i, j - 1
-  -- Trim what can't begin or end one.
-  while first <= last and (atoms[first].kind == 'sp' or
-        (atoms[first].kind == 'punct' and atoms[first].tex ~= '(')) do
-    first = first + 1
-  end
-  while last >= first and (atoms[last].kind == 'sp' or
-        (atoms[last].kind == 'punct' and atoms[last].tex ~= ')')) do
-    last = last - 1
-  end
-  if first > last then return nil, j end
-  local run = {table.unpack(atoms, first, last)}
-  if not balanced(run) then return nil, j end
-  -- A run that ends in a base's script and runs straight into a letter is
-  -- part of a word, a formula's: 2H sub 2 + O sub 2 = 2H sub 2 O.
-  local k = last
-  while k > first and (atoms[k].kind == 'script' or atoms[k].kind == 'prime') do k = k - 1 end
-  local after = atoms[last + 1]
-  if k < last and atoms[k].kind == 'base' and after and after.text ~= ''
-      and is_letter(utf8.codepoint(after.text, 1)) then
+    -- A run that ends in a base's script and runs straight into a letter is
+    -- part of a word, a formula's: 2H sub 2 + O sub 2 = 2H sub 2 O.
+    local k = math.max(base[last], first)
+    local after = atoms[last + 1]
+    if k < last and atoms[k].kind == 'base' and after and after.text ~= ''
+        and is_letter(utf8.codepoint(after.text, 1)) then
+      return nil, j
+    end
+    -- A run followed straight away by an opening parenthesis or a letter
+    -- stopped short of the rest of its formula, whose words it can't take:
+    -- F = MS(Factor)/MS(Error) isn't F = MS, then text. A picture's text is
+    -- its description, which isn't in the line.
+    local next_atom = atoms[last + 1]
+    if next_atom and (next_atom.tex == '(' or (next_atom.kind ~= 'sp' and next_atom.text ~= ''
+        and not (next_atom.el and next_atom.el.t == 'Image')
+        and is_letter(utf8.codepoint(next_atom.text, 1)))) then
+      return nil, j
+    end
+    local has_rel = rels[last] > rels[first - 1]
+    local has_var = vars[last] > vars[first - 1]
+    local head, tail = atoms[first], atoms[last]
+    local starts = OPERAND_END[head.kind] or head.kind == 'fn' or head.tex == '('
+    local ends_well = OPERAND_END[tail.kind] or tail.tex == ')'
+    if has_rel and has_var and starts and ends_well then
+      return first, last
+    end
     return nil, j
   end
-  -- A run followed straight away by an opening parenthesis or a letter
-  -- stopped short of the rest of its formula, whose words it can't take:
-  -- F = MS(Factor)/MS(Error) isn't F = MS, then text. A picture's text is
-  -- its description, which isn't in the line.
-  local next_atom = atoms[last + 1]
-  if next_atom and (next_atom.tex == '(' or (next_atom.kind ~= 'sp' and next_atom.text ~= ''
-      and not (next_atom.el and next_atom.el.t == 'Image')
-      and is_letter(utf8.codepoint(next_atom.text, 1)))) then
-    return nil, j
-  end
-  local has_rel, has_var = false, false
-  for _, a in ipairs(run) do
-    if a.kind == 'rel' then has_rel = true end
-    if VARIABLE[a.kind] then has_var = true end
-  end
-  local head, tail = run[1], run[#run]
-  local starts = OPERAND_END[head.kind] or head.kind == 'fn' or head.tex == '('
-  local ends = OPERAND_END[tail.kind] or tail.tex == ')'
-  if has_rel and has_var and starts and ends then
-    return first, last
-  end
-  return nil, j
 end
 
 -- A lone symbol at atom i: a Greek letter, a letter with a hat or a bar,
@@ -721,7 +819,7 @@ end
 
 local function from_text(inlines)
   local atoms = atoms_of(inlines, false)
-  local paragraph, number
+  local paragraph, number, joined, ends, counted
   local function located(first, last, tex)
     if not PLACES or PLACES == '' then return end
     if not paragraph then
@@ -730,15 +828,44 @@ local function from_text(inlines)
       paragraph = normalize(table.concat(parts))
       paragraph_number = paragraph_number + 1
       number = paragraph_number
+      -- The atoms' text joined once, its white space as normalize leaves
+      -- it (each run a space, none at the start), and where each atom's
+      -- ends in it: what normalize gives the text to an atom is that much
+      -- of it, less a space at its end. Joined again from the paragraph's
+      -- start for each expression, it cost the square of a stranger's.
+      local pieces, size, spaced = {}, 0, true
+      ends, counted = {}, {}
+      for k, a in ipairs(atoms) do
+        local piece = a.src:gsub('%s+', ' ')
+        if spaced and piece:sub(1, 1) == ' ' then piece = piece:sub(2) end
+        if piece ~= '' then spaced = piece:sub(-1) == ' ' end
+        pieces[k] = piece
+        size = size + #piece
+        ends[k] = size
+      end
+      joined = table.concat(pieces)
     end
-    local before, span = {}, {}
-    for k = 1, last do
-      local target = k < first and before or span
-      target[#target + 1] = atoms[k].src
-    end
+    local span = {}
+    for k = first, last do span[#span + 1] = atoms[k].src end
     local text = normalize(table.concat(span))
-    local upto = normalize(table.concat(before) .. table.concat(span))
-    place(number, paragraph, text, occurrences(upto, text), tex)
+    local upto = ends[last]
+    if upto > 0 and joined:sub(upto, upto) == ' ' then upto = upto - 1 end
+    -- How many times text occurs, plain and not overlapping, in the
+    -- paragraph's text to here (occurrences), counted on from where it
+    -- last stopped for the same text, the paragraph only ever growing.
+    -- An empty text, found again where it was found, is never counted.
+    local seen = counted[text]
+    if not seen then seen = {n = 0, from = 1, done = text == ''}; counted[text] = seen end
+    while not seen.done do
+      if not seen.at then
+        local i, j = joined:find(text, seen.from, true)
+        if not i then seen.done = true; break end
+        seen.at, seen.to = i, j
+      end
+      if seen.to > upto then break end
+      seen.n, seen.from, seen.at = seen.n + 1, seen.to + 1, nil
+    end
+    place(number, paragraph, text, seen.n, tex)
   end
   -- A single plain letter right before an opening parenthesis names a
   -- function, and one right before a sub- or superscript is its base.
@@ -762,14 +889,23 @@ local function from_text(inlines)
     while atoms[j] and atoms[j].kind == 'sp' do j = j + step end
     return atoms[j]
   end
+  -- Whether the run of math and letters on either side of atom k holds a
+  -- letter with an accent, from what's counted once: accents[k], in atoms
+  -- 1 to k, and from[k] and to[k], where the run holding atom k begins and
+  -- ends. Reading the run from each letter cost the square of a long one.
+  local function joined(a) return a ~= nil and (MATHY[a.kind] or a.kind == 'letter') end
+  local accents, from, to = {[0] = 0}, {}, {}
+  for k, a in ipairs(atoms) do
+    accents[k] = accents[k - 1] + (a.accent and 1 or 0)
+    from[k] = (joined(a) and joined(atoms[k - 1])) and from[k - 1] or k
+  end
+  for k = #atoms, 1, -1 do
+    to[k] = (joined(atoms[k]) and joined(atoms[k + 1])) and to[k + 1] or k
+  end
   local function with_accent(k)
-    for _, step in ipairs({ -1, 1 }) do
-      local j = k + step
-      while atoms[j] and (MATHY[atoms[j].kind] or atoms[j].kind == 'letter') do
-        if atoms[j].accent then return true end
-        j = j + step
-      end
-    end
+    local left, right = k - 1, k + 1
+    if joined(atoms[left]) and accents[left] > accents[from[left] - 1] then return true end
+    if joined(atoms[right]) and accents[to[right]] > accents[right - 1] then return true end
     return false
   end
   local variables = {}
@@ -784,26 +920,29 @@ local function from_text(inlines)
     end
   end
   for _, a in ipairs(variables) do a.kind = 'var' end
+  local expression_at = expressions(atoms)
+  -- A copy of atoms first to last (table.unpack stops at a million).
+  local function span(first, last) return table.move(atoms, first, last, 1, {}) end
   local out, changed, i = {}, false, 1
   while i <= #atoms do
     local a = atoms[i]
     local first, last
     if MATHY[a.kind] and a.kind ~= 'sp' then
       local stop
-      first, stop = expression_at(atoms, i)
+      first, stop = expression_at(i)
       if first then
         last = stop
         -- expression_at returned (first, last)
       end
     end
-    if first and kept('expression', join_text({table.unpack(atoms, first, last)})) then
+    if first and kept('expression', join_text(span(first, last))) then
       -- Kept as text, the whole of it: no symbol is made of a part.
       for k = i, last do out[#out + 1] = atoms[k].el end
       i = last + 1
     elseif first then
       local f, l = first, last
       for k = i, f - 1 do out[#out + 1] = atoms[k].el end
-      local run = {table.unpack(atoms, f, l)}
+      local run = span(f, l)
       local tex = join_tex(run)
       report('expression', join_text(run), tex)
       located(f, l, tex)
@@ -812,11 +951,11 @@ local function from_text(inlines)
       i = l + 1
     else
       local s, e = symbol_at(atoms, i)
-      if s and kept('symbol', join_text({table.unpack(atoms, s, e)})) then
+      if s and kept('symbol', join_text(span(s, e))) then
         for k = i, e do out[#out + 1] = atoms[k].el end
         i = e + 1
       elseif s then
-        local run = {table.unpack(atoms, s, e)}
+        local run = span(s, e)
         local tex = join_tex(run)
         report('symbol', join_text(run), tex)
         located(s, e, tex)
@@ -977,10 +1116,49 @@ end
 -- The first and last positions of the stretch between white spaces that
 -- position i is in.
 local function token_at(chars, i)
-  local s, e = i, i
-  while s > 1 and not SPACES[chars[s - 1].cp] do s = s - 1 end
-  while e < #chars and not SPACES[chars[e + 1].cp] do e = e + 1 end
+  -- Where the run of characters that aren't spaces holding each one
+  -- begins and ends, worked out once for the paragraph's characters and
+  -- kept on them: walking the token from each dash cost the square of a
+  -- stranger's long one.
+  local starts, ends = chars.token_starts, chars.token_ends
+  if not starts then
+    local n = #chars
+    starts, ends = {}, {}
+    for k = 1, n do
+      starts[k] = (k > 1 and not SPACES[chars[k].cp] and not SPACES[chars[k - 1].cp])
+        and starts[k - 1] or k
+    end
+    for k = n, 1, -1 do
+      ends[k] = (k < n and not SPACES[chars[k].cp] and not SPACES[chars[k + 1].cp])
+        and ends[k + 1] or k
+    end
+    chars.token_starts, chars.token_ends = starts, ends
+  end
+  local s = (i > 1 and not SPACES[chars[i - 1].cp]) and starts[i - 1] or i
+  local e = (i < #chars and not SPACES[chars[i + 1].cp]) and ends[i + 1] or i
   return s, e
+end
+
+-- For each character, the last of the run of opening brackets, of digits
+-- (with a point or a comma), of letters, and of Latin letters that begins
+-- there (one before it where it isn't one), once for the paragraph: a
+-- token's start read again from each dash in it cost the square of its
+-- length.
+local function runs_of(chars)
+  local r = chars.runs
+  if r then return r end
+  local n = #chars
+  local brackets, digits, letters, latin = {[n + 1] = n}, {[n + 1] = n}, {[n + 1] = n}, {[n + 1] = n}
+  for k = n, 1, -1 do
+    local cp = chars[k].cp
+    brackets[k] = (cp == 40 or cp == 91) and brackets[k + 1] or k - 1
+    digits[k] = (is_digit(cp) or cp == 46 or cp == 44) and digits[k + 1] or k - 1
+    letters[k] = is_letter(cp) and letters[k + 1] or k - 1
+    latin[k] = is_latin(cp) and latin[k + 1] or k - 1
+  end
+  r = {brackets = brackets, digits = digits, letters = letters, latin = latin}
+  chars.runs = r
+  return r
 end
 
 -- The words a quantity is written with (OpenStax's $20 billion), and a
@@ -991,26 +1169,19 @@ local QUANTITY_WORDS = {thousand = true, million = true, billion = true, trillio
 
 local function quantity_word(chars, s, e)
   while e >= s and (CLOSERS[chars[e].cp] or ENDS_RUN[chars[e].cp]) do e = e - 1 end
+  if e >= s and runs_of(chars).latin[s] < e then return false end
   local word = {}
-  for k = s, e do
-    if not is_latin(chars[k].cp) then return false end
-    word[#word + 1] = utf8.char(chars[k].cp)
-  end
+  for k = s, e do word[#word + 1] = utf8.char(chars[k].cp) end
   return #word > 0 and QUANTITY_WORDS[table.concat(word):lower()] == true
 end
 
 local function term(chars, s, e)
-  while s <= e and (chars[s].cp == 40 or chars[s].cp == 91) do s = s + 1 end
+  local r = runs_of(chars)
+  if s <= e then s = math.min(r.brackets[s] + 1, e + 1) end
   while e >= s and (CLOSERS[chars[e].cp] or ENDS_RUN[chars[e].cp]) do e = e - 1 end
-  local k = s
-  while k <= e and (is_digit(chars[k].cp) or chars[k].cp == 46 or chars[k].cp == 44) do
-    k = k + 1
-  end
+  local k = s <= e and math.min(r.digits[s] + 1, e + 1) or s
   if k == s or k > e or not is_digit(chars[k - 1].cp) then return false end
-  for j = k, e do
-    if not is_letter(chars[j].cp) then return false end
-  end
-  return true
+  return r.letters[k] >= e
 end
 
 -- Whether the stretch from s to e is one letter, a variable's name, as a
@@ -1019,7 +1190,10 @@ end
 -- letter in parentheses, (b), which labels a part.
 local function lone_letter(chars, s, e)
   local opened, closed = false, false
-  while s < e and (chars[s].cp == 40 or chars[s].cp == 91) do s, opened = s + 1, true end
+  if s < e then
+    local past = math.min(runs_of(chars).brackets[s] + 1, e)
+    if past > s then s, opened = past, true end
+  end
   while e > s and (CLOSERS[chars[e].cp] or ENDS_RUN[chars[e].cp]) do
     closed = closed or CLOSING[chars[e].cp] == true
     e = e - 1
@@ -1031,13 +1205,22 @@ end
 -- relations, currency signs, and formulas, or a term, a quantity's word,
 -- or a lone letter.
 local function arithmetic(chars, s, e)
+  -- Each token's answer kept on the characters, read again for each dash
+  -- in its run.
+  local known = chars.arithmetic
+  if not known then known = {}; chars.arithmetic = known end
+  local key = s .. ':' .. e
+  if known[key] ~= nil then return known[key] end
+  local answer = true
   for k = s, e do
     local cp = chars[k].cp
     if not (is_digit(cp) or cp == FORMULA or ARITHMETIC[cp]) then
-      return term(chars, s, e) or quantity_word(chars, s, e) or lone_letter(chars, s, e)
+      answer = term(chars, s, e) or quantity_word(chars, s, e) or lone_letter(chars, s, e)
+      break
     end
   end
-  return true
+  known[key] = answer
+  return answer
 end
 
 -- The text from s to e, a formula as its TeX between dollar signs, and
@@ -1117,26 +1300,54 @@ end
 -- positions, or nil when the stretch holds a word.
 local function run_around(chars, s, e)
   if not arithmetic(chars, s, e) then return nil end
-  local first, last, k = s, e, s - 1
+  -- Where the walk left from a token's start ends, and right from its end,
+  -- kept on the characters for each token it passes, so each is walked
+  -- once for the paragraph, not once for each dash in its run.
+  local lefts, rights = chars.run_lefts, chars.run_rights
+  if not lefts then
+    lefts, rights = {}, {}
+    chars.run_lefts, chars.run_rights = lefts, rights
+  end
+  local passed, at, first = {}, s, nil
   while true do
+    if lefts[at] then first = lefts[at]; break end
+    passed[#passed + 1] = at
+    local k = at - 1
     while k >= 1 and SPACES[chars[k].cp] do k = k - 1 end
-    if k < 1 or ends_clause(chars, k) then break end
+    if k < 1 or ends_clause(chars, k) then first = at; break end
     local ts = token_at(chars, k)
-    if not arithmetic(chars, ts, k) then break end
-    first, k = ts, ts - 1
+    if not arithmetic(chars, ts, k) then first = at; break end
+    at = ts
   end
-  k = e + 1
-  while not ends_clause(chars, last) do
+  for _, p in ipairs(passed) do lefts[p] = first end
+  local last
+  passed, at = {}, e
+  while true do
+    if rights[at] then last = rights[at]; break end
+    passed[#passed + 1] = at
+    if ends_clause(chars, at) then last = at; break end
+    local k = at + 1
     while k <= #chars and SPACES[chars[k].cp] do k = k + 1 end
-    if k > #chars then break end
+    if k > #chars then last = at; break end
     local _, te = token_at(chars, k)
-    if not arithmetic(chars, k, te) then break end
-    last, k = te, te + 1
+    if not arithmetic(chars, k, te) then last = at; break end
+    at = te
   end
+  for _, p in ipairs(passed) do rights[p] = last end
   return first, last
 end
 
+local relation_in_run
 local function relation_in(chars, first, last)
+  -- Each run's answer kept on the characters, asked again for each dash in it.
+  local known = chars.relations
+  if not known then known = {}; chars.relations = known end
+  local key = first .. ':' .. last
+  if known[key] == nil then known[key] = relation_in_run(chars, first, last) end
+  return known[key]
+end
+
+function relation_in_run(chars, first, last)
   for k = first, last do
     if RELATION[chars[k].cp] then return true end
   end
@@ -1174,10 +1385,15 @@ local function range_after_relation(chars, i, ls, l, r, last)
   if rs ~= r or re > last then return false end
   local a, b = whole_number(chars, ls, l), whole_number(chars, r, re)
   if not (a and b and a < b) then return false end
-  for k = i + 1, last do
-    if RELATION[chars[k].cp] then return false end
+  -- The first relation after each character, once for the paragraph, not
+  -- read to the run's end from each dash.
+  local after = chars.next_relations
+  if not after then
+    after = {[#chars + 1] = math.huge}
+    for k = #chars, 1, -1 do after[k] = RELATION[chars[k].cp] and k or after[k + 1] end
+    chars.next_relations = after
   end
-  return true
+  return (after[i + 1] or math.huge) > last
 end
 
 -- Whether the en dash at position i, in the run from first to last, is a
@@ -1244,13 +1460,16 @@ end
 local minus_places_handle
 local minus_paragraph_number = 0
 
+local minus_places_written = {}
 local function minus_place(number, paragraph, occurrence)
   if not MINUS_PLACES or MINUS_PLACES == '' then return end
   if minus_places_handle == nil then
     minus_places_handle = io.open(MINUS_PLACES, 'a') or false
   end
   if minus_places_handle then
-    minus_places_handle:write(table.concat({csv(page), csv(number), csv(paragraph),
+    minus_places_handle:write(table.concat({csv(place_page), csv(number),
+                                            csv(paragraph_field(minus_places_written, number,
+                                                                paragraph)),
                                             csv(occurrence), csv('\u{2013}'),
                                             csv('\u{2212}')}, ',') .. '\n')
   end
@@ -1375,7 +1594,55 @@ local function display_in_text(span)
   return span
 end
 
-local filters = {}
+-- \notag, amsmath's other name for \nonumber and nothing more, written
+-- as \nonumber: texmath doesn't read \notag, so Pandoc 3.14 wrote a
+-- formula holding one as its TeX, not as MathML (measured on an align's
+-- line). In a formula, and in a raw piece that is one of the display-math
+-- environments Pandoc's HTML writer makes MathML (lib/latextrust.py's
+-- DISPLAY_MATH), whatever the settings, since LaTeX sets both alike.
+-- A letter after it, Unicode's too, makes another command, left alone,
+-- and so does an even run of backslashes before it: \\notag is a line's
+-- end and the letters.
+local NOTAG = '(\\+)notag%f[^%a\128-\255]'
+
+local function nonumber(text)
+  return text:gsub(NOTAG, function(run)
+    if #run % 2 == 1 then
+      return run:sub(1, -2) .. '\\nonumber'
+    end
+  end)
+end
+
+local DISPLAY_MATH = {}
+for name in ([[align align* alignat alignat* aligned alignedat array Bmatrix bmatrix cases
+               CD eqnarray eqnarray* equation equation* gather gather* gathered matrix
+               multline multline* pmatrix prooftree smallmatrix split subarray Vmatrix
+               vmatrix]]):gmatch('%S+') do
+  DISPLAY_MATH[name] = true
+end
+
+local function notag_math(el)
+  local text, count = nonumber(el.text)
+  if count > 0 then
+    el.text = text
+    return el
+  end
+end
+
+local function notag_raw(el)
+  local format = el.format:lower()
+  if format ~= 'latex' and format ~= 'tex' and format ~= 'beamer' then return nil end
+  local name = el.text:match('^%s*\\begin{([^{}]*)}')
+  if not name or not DISPLAY_MATH[name] then return nil end
+  if not el.text:match('\\end{' .. name:gsub('%p', '%%%0') .. '}%s*$') then return nil end
+  local text, count = nonumber(el.text)
+  if count > 0 then
+    el.text = text
+    return el
+  end
+end
+
+local filters = {{Math = notag_math, RawBlock = notag_raw, RawInline = notag_raw}}
 if REPAIR then
   filters[#filters + 1] = {Math = repair_math}
 end

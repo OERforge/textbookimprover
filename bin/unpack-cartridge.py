@@ -40,8 +40,9 @@ P = projectpaths.of
 try:
     import cartridgesource as cs
     import epubsource
-    from unpacking import (contents_tree, outside_folder, project_yaml,
-                           write_file, write_report, summarize, zip_problem)
+    from unpacking import (Placed, add_part_option, contents_tree, outside_part,
+                           project_yaml, write_file, write_report, summarize,
+                           zip_problem)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -59,25 +60,26 @@ ACTIVITY = {
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Unpack an IMS Common Cartridge into a book's sources.")
-    parser.add_argument("cartridge")
-    parser.add_argument("-o", "--output", required=True)
+    parser.add_argument("cartridge", help="the Common Cartridge (.imscc) to unpack")
+    parser.add_argument("-o", "--output", required=True,
+                        help="the folder to write the project in")
     parser.add_argument("--linked-documents", action="store_true",
                         help="make each document a page links to, when the "
                         "pipeline can convert it, a page of the book")
+    add_part_option(parser)
     args = parser.parse_args()
     out = args.output
-    if os.path.exists(out) and os.listdir(out):
-        sys.exit(f"{out} exists and is not empty; unpacking would mix two "
-                 "books. Name another directory with -o.")
     problem = zip_problem(args.cartridge)
     if problem:
         sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
     if not cs.is_cartridge(args.cartridge):
         sys.exit(f"{args.cartridge} isn't a Common Cartridge: no "
                  "imsmanifest.xml of one in it.")
+    placed = Placed(out, args.part, args.cartridge, "cartridge",
+                    ["--linked-documents"] if args.linked_documents else [], from_run=args.from_run)
     cartridge = cs.Cartridge(args.cartridge)
     os.makedirs(out, exist_ok=True)
     notes = []
@@ -194,18 +196,23 @@ def main():
                       "which an EPUB can't carry; --linked-documents makes it "
                       "a page"))
     if children:
-        placed = []
+        beneath = []
 
         def place(depth, title, path):
-            placed.append((depth, title, path, None))
-            for text, doc in children.get(path, []):
-                place(depth + 1, text, doc)
+            # In order, without calling itself: pages linking documents
+            # that link the next can chain past Python's limit.
+            waiting = [(depth, title, path)]
+            while waiting:
+                depth, title, path = waiting.pop()
+                beneath.append((depth, title, path, None))
+                waiting += [(depth + 1, text, doc)
+                            for text, doc in reversed(children.get(path, []))]
         for depth, title, path, fragment in entries:
             if path is None:
-                placed.append((depth, title, path, fragment))
+                beneath.append((depth, title, path, fragment))
             else:
                 place(depth, title, path)
-        entries = placed
+        entries = beneath
 
     # What the outline never lists, by kind: a course's test banks sit
     # outside its modules, and matter for anyone making them into output.
@@ -277,12 +284,12 @@ def main():
                 continue
             # The archive's own name for it, which the manifest repeats,
             # decides where it lands: one leading out of the root would
-            # land outside the book's folder.
+            # land outside the part.
             relative = posixpath.relpath(path, root or ".")
-            if outside_folder(path) or outside_folder(relative):
+            if outside_part(path) or outside_part(relative):
                 notes.append((path, "unsafe-path",
                               "a resource names it by a path that would land "
-                              "outside the book's folder; not written"))
+                              "outside the part; not written"))
                 continue
             if os.path.exists(P(out).source(*relative.split("/"))):
                 continue
@@ -295,18 +302,24 @@ def main():
     meta = {"title": [title]}
     if cartridge.language:
         meta["language"] = [cartridge.language]
-    with open(P(out).project_file(), "w", encoding="utf-8") as fh:
-        fh.write(project_yaml("unpack-cartridge.py from "
-                              + os.path.basename(args.cartridge)
-                              + (f" (Common Cartridge {cartridge.version})"
-                                 if cartridge.version else ""),
-                              meta, tree, {}, unnamed, title))
-    write_report(P(out).report("unpack-report.csv"), notes)
-    summarize(notes, out, len(order))
+    placed.write_project(project_yaml("unpack-cartridge.py from "
+                                      + os.path.basename(args.cartridge)
+                                      + (f" (Common Cartridge {cartridge.version})"
+                                         if cartridge.version else ""),
+                                      meta, tree, {}, unnamed, title))
+    write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
+    summarize(notes, out, len(order), placed)
     if copied:
         print(f"{copied} other file(s) kept where the cartridge had them.")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Started by a run: the programs it starts get the run's processor
+    # time (lib/limits.py).
+    import limits
+    limits.inherit()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

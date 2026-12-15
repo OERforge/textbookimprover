@@ -55,6 +55,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
 
 P = projectpaths.of
@@ -137,7 +138,7 @@ def leaf_keys(data, prefix=""):
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Split a v0.1 imsmanifest.yaml into scoped config files.")
     parser.add_argument("-d", "--dir", default=".",
@@ -145,23 +146,40 @@ def main():
     parser.add_argument("--dry-run", action="store_true",
                         help="report the split without writing anything")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
 
     legacy_path = P(args.dir).top(LEGACY_NAME)
     if not os.path.isfile(legacy_path):
         sys.exit(f"No {LEGACY_NAME} in {args.dir}. Nothing to migrate.")
 
-    with open(legacy_path, encoding="utf-8") as handle:
-        legacy = yaml.safe_load(handle) or {}
+    try:
+        with open(legacy_path, encoding="utf-8") as handle:
+            legacy = oc.safe_load(handle) or {}
+    except yaml.YAMLError as exc:
+        sys.exit(f"{legacy_path} isn't valid YAML, so nothing was migrated:\n  {exc}")
+    if not isinstance(legacy, dict):
+        sys.exit(f"{legacy_path} doesn't hold a mapping, so nothing was migrated.")
 
     if set(legacy) & {"defaults", "targets"}:
         sys.exit(f"{legacy_path} already uses the new shape. Nothing to do.")
 
     buckets = {"project": {}, "conversion": {}, "packaging": {}}
-    moved, missing = [], []
+    moved, missing, placed = [], [], []
+    # A folder that's a project already gives a part's sidecars and reports
+    # their places, sidecars/<part>/ and output/reports/<part>/, and a run
+    # stops at a setting that names them; a book kept in one folder keeps
+    # them, for util/move-to-src.py, which reads what they name, then
+    # takes them out.
+    project = projectpaths.is_tree(args.dir)
+    omit = ("sidecars", "reports") if project else ()
 
     for source, bucket, destination in MOVES:
         value, present = get_dotted(legacy, source)
         if not present:
+            continue
+        if destination.split(".")[0] in omit:
+            placed.append(source)
             continue
         set_dotted(buckets[bucket], destination, value)
         moved.append((source, bucket, destination))
@@ -189,7 +207,9 @@ def main():
         "project": dict(buckets["project"]),  # read, then written to
                                               # project.yaml only
         "defaults": buckets["conversion"],
-        "targets": {"html": {"format": "html", "output_dir": "."}},
+        # Its pages beside the sources, as v0.1 wrote them, in a book kept
+        # in one folder; in a project, output/html/.
+        "targets": {"html": {"format": "html", **({} if project else {"output_dir": "."})}},
     }
     packaging_doc = {
         "project": dict(buckets["project"]),
@@ -222,6 +242,12 @@ def main():
     if has_cartridge:
         print(f"  {CARTRIDGE_KEY:<{width}}  to packaging.yaml -> "
               "targets.cartridge.filename")
+    if placed:
+        print()
+        print("  NOT MOVED -- the project gives it its place:")
+        for key in placed:
+            print(f"    {key}: the run writes the report to output/reports/<part>/ "
+                  "under its standard name")
     if missing:
         print()
         print("  NOT MOVED -- no home in the new schema:")
@@ -244,7 +270,7 @@ def main():
     for path, schema, resolved, targets in outputs:
         oc.write_config(schema, project_schema, resolved, targets, path,
                         notes=[f"Migrated from {LEGACY_NAME}."],
-                        include_project=False)
+                        include_project=False, omit=omit)
         print(f"\nWrote {path}")
 
     # The project file repeats what the other two already carry inline, so
@@ -268,6 +294,9 @@ def main():
     print()
     print(f"{LEGACY_NAME} was not changed and is no longer read. Check the "
           "three new files, then delete it.")
+    if not project:
+        print(f"Then util/move-to-src.py -d {args.dir} moves the book into a project, "
+              "which convert.py builds.")
     return 0
 
 

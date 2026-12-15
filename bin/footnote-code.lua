@@ -19,7 +19,9 @@
 -- where it stood (\OERCodeFile, an \input that a heading's processing and
 -- LaTeX's writes leave as it is), so it's read from the file, line by
 -- line, when the footnote is set. The files, oer-code-1.tex and on, are
--- written where LaTeX runs, again on each run.
+-- written where LaTeX runs, again on each run. A block a line of whose
+-- LaTeX would end its file is highlighted, its text escaped
+-- (kept_in_file).
 --
 -- Copyright 2026 Robert Szarka
 --
@@ -38,9 +40,48 @@
 
 local READER = '\\NewDocumentCommand \\OERCodeFile { m } { \\input { #1 } }'
 
+-- LaTeX ends filecontents* at the first line that holds its end anywhere
+-- in it (\filec@ntents, latex.ltx), and reads every line after as LaTeX:
+-- a line of the code that held it would have the rest of the code read as
+-- the preamble's LaTeX, and an imported page's code run at the importer's
+-- build. LuaLaTeX ignores U+FEFF there (catcode 9; filecontents makes
+-- only the characters up to 255 letters or other), so the end with one
+-- inside it is the end too.
+local FILE_END = '\\end{filecontents*}'
+local IGNORED = utf8.char(0xFEFF)
+
+-- Whether a line of the block's LaTeX, as the writer writes it, would end
+-- its file.
+local function ends_file(block)
+  local latex = pandoc.write(pandoc.Pandoc({ block }), 'latex', PANDOC_WRITER_OPTIONS)
+  local read = latex:gsub(IGNORED, '')
+  return read:find(FILE_END, 1, true) ~= nil
+end
+
+-- A block that would is highlighted, which writes every backslash and
+-- brace escaped, as the writer writes a block that holds \end{verbatim};
+-- `default` is what it highlights a block with no language it knows as.
+-- Where that leaves the line (highlighting off), the build stops.
+local function kept_in_file(block)
+  if not ends_file(block) then
+    return block
+  end
+  block = block:clone()
+  if not block.classes:includes('default') then
+    block.classes:insert('default')
+  end
+  if ends_file(block) then
+    error('footnote-code.lua: a code block in a footnote holds a line that would end the '
+          .. 'file LaTeX writes it to (' .. FILE_END .. '), and highlighting, which would '
+          .. 'escape it, is off', 0)
+  end
+  return block
+end
+
 local function Pandoc(doc)
   local files = pandoc.List()
   local function code_block(block)
+    block = kept_in_file(block)
     local name = ('oer-code-%d.tex'):format(#files + 1)
     files:insert(pandoc.MetaBlocks({
       pandoc.RawBlock('latex', '\\begin{filecontents*}[overwrite]{' .. name .. '}'),

@@ -74,10 +74,10 @@ keys:
       parts: a package is where a book and its decks come together, since
       no target reads another part's files. Order doesn't matter:
       anything listed is built first. A package of HTML pages that also
-      ships an EPUB and a print PDF lists all three. Not acted on yet:
-      the packager builds from the first html target's pages alone, and
-      a package listing more holds those pages without the rest (see
-      ROADMAP.md).
+      ships an EPUB and a print PDF lists all three. Acted on in part:
+      the package's pages are those of the first html target listed, or
+      of the project's first html target when none is, and a package
+      listing more holds those pages without the rest (see ROADMAP.md).
 
   organization:
     description: >
@@ -148,15 +148,23 @@ keys:
     type: path
     default: "."
     description: >
-      Directory holding the files to package, for the case where they
-      were not produced by a conversion target listed in includes.
+      A directory of files to package that no conversion target listed in
+      includes produced. Never acted on: a package's pages are those of an
+      html target (includes, above).
+    deprecated: >
+      it does nothing, never having been acted on, and a later version
+      will refuse it, as it refuses any setting it doesn't know: take the
+      line out.
 
   version:
     type: string
-    default: "1.0"
+    default: ""
     description: >
-      Version recorded in the package metadata. Quote it: unquoted 1.10
-      is read as the number 1.1.
+      Version recorded in the package metadata, where the book's own,
+      project.version, is unset; the run says to move it there, where the
+      colophon and the identity check take it too. With neither, the
+      package says 1.0. Quote it: unquoted 1.10 is read as the number
+      1.1.
 
   modified:
     type: date
@@ -172,7 +180,9 @@ keys:
     item: string
     default: []
     description: >
-      Subject keywords recorded in the package metadata.
+      Subject keywords recorded in the package metadata, where the book's
+      own, project.keywords, are unset; the run says to move them there,
+      where the EPUB and the PDF take them too.
 
   common_files:
     type: list

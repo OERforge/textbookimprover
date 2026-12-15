@@ -134,6 +134,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
 import html
 import io
 import json
@@ -147,6 +148,8 @@ import zipfile
 from collections import Counter
 from urllib.parse import unquote
 
+import bags
+import archivedates
 import decks
 import pandocrun
 import docxtarget
@@ -259,7 +262,7 @@ def reference_doc(ratio, out, size="widescreen"):
     width, height, kind, name = slide_size(ratio, size)
     with zipfile.ZipFile(io.BytesIO(data)) as zin:
         infos = zin.infolist()
-        parts = {info.filename: zin.read(info.filename) for info in infos}
+        parts = {info.filename: bags.read_member(zin, info.filename) for info in infos}
     presentation = parts["ppt/presentation.xml"].decode("utf-8")
     found = SLIDE_SIZE.search(presentation)
     across = width / int(_attr_value(found.group(1), "cx"))
@@ -286,6 +289,90 @@ def reference_doc(ratio, out, size="widescreen"):
         for info in infos:
             zout.writestr(info, parts[info.filename])
     return out
+
+
+# A shape written as one tag (<p:sp/>) holds nothing, and is passed over;
+# a text body is read no further than another's opening.
+FOOTER_SHAPE = re.compile(r"<p:sp\b[^<>]*(?<!/)>(?:(?!</p:sp>).)*</p:sp>", re.S)
+FOOTER_PLACEHOLDER = re.compile(r'<p:ph\b[^>]*\stype="ftr"')
+TEXT_BODY_PARAGRAPHS = re.compile(r"(<p:txBody\b[^<>]*(?<!/)>(?:(?!</p:txBody>|<p:txBody\b).)*?)"
+                                  r"(<a:p\b(?:(?!</p:txBody>|<p:txBody\b).)*)(</p:txBody>)", re.S)
+MASTER_HF = re.compile(r"<p:hf\b[^>]*?/?>")
+FOOTER_PART_LIMIT = 16 << 20
+
+
+def footer_reference(reference, text, out):
+    """A copy of the reference document, out, whose slides each carry text
+    in their footer: each layout's footer placeholder given it, and each
+    master a <p:hf> showing the footer, which is what Pandoc's PowerPoint
+    writer looks for to copy a layout's footer onto every slide that
+    takes the layout (Writers/Powerpoint/Output.hs, getFooterInfo), the
+    title slide's too unless the presentation says otherwise. A master
+    that has a <p:hf> keeps its other choices, the date and the slide's
+    number. Returns (out, the layouts that have no footer placeholder,
+    whose slides get none)."""
+    paragraph = ("<a:p><a:r><a:rPr/><a:t>%s</a:t></a:r></a:p>"
+                 % html.escape(" ".join(text.split()), quote=False))
+    lacking, parts = [], {}
+    with zipfile.ZipFile(reference) as zin:
+        infos = zin.infolist()
+        # Only the masters and layouts are read, each no larger than a
+        # part of PowerPoint's own ever is, so a reference document can't
+        # fill memory; the rest is copied as it is.
+        for info in infos:
+            if re.match(r"ppt/(slideMasters|slideLayouts)/[^/]+\.xml$", info.filename):
+                if info.file_size > FOOTER_PART_LIMIT:
+                    lacking.append(info.filename + " (too large to read)")
+                    continue
+                parts[info.filename] = bags.read_member(zin, info.filename)
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in infos:
+                if info.filename in parts:
+                    continue
+                with zin.open(info) as src, zout.open(info, "w") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+            _footer_parts(parts, paragraph, lacking)
+            for info in infos:
+                if info.filename in parts:
+                    zout.writestr(info, parts[info.filename])
+    return out, lacking
+
+
+def _footer_parts(parts, paragraph, lacking):
+    """footer_reference's change to each master and layout in parts, in
+    place; a layout with no footer placeholder named in lacking."""
+    for part in sorted(parts):
+        if re.match(r"ppt/slideMasters/[^/]+\.xml$", part):
+            xml = pptxparse.part_text(parts[part], "replace")[0]
+            found = MASTER_HF.search(xml)
+            if found:
+                attrs = re.sub(r'\sftr="[^"]*"', "", found.group(0))
+                xml = xml[:found.start()] + attrs + xml[found.end():]
+            elif "<p:txStyles" in xml:
+                xml = xml.replace("<p:txStyles", '<p:hf hdr="0" dt="0" sldNum="0"/><p:txStyles', 1)
+            else:
+                xml = xml.replace("</p:sldMaster>",
+                                  '<p:hf hdr="0" dt="0" sldNum="0"/></p:sldMaster>', 1)
+            parts[part] = xml.encode("utf-8")
+        elif re.match(r"ppt/slideLayouts/[^/]+\.xml$", part):
+            xml = pptxparse.part_text(parts[part], "replace")[0]
+            given = [False]
+
+            def given_text(shape):
+                if not FOOTER_PLACEHOLDER.search(shape.group(0)):
+                    return shape.group(0)
+                given[0] = True
+                body = TEXT_BODY_PARAGRAPHS.sub(
+                    lambda m: m.group(1) + paragraph + m.group(3), shape.group(0), count=1)
+                if "<p:txBody" not in body:
+                    body = body.replace("</p:sp>", "<p:txBody><a:bodyPr/><a:lstStyle/>"
+                                        + paragraph + "</p:txBody></p:sp>", 1)
+                return body
+            xml = FOOTER_SHAPE.sub(given_text, xml)
+            if not given[0]:
+                name = re.search(r'<p:cSld\b[^>]*?\sname="([^"]*)"', xml)
+                lacking.append(html.unescape(name.group(1)) if name else part)
+            parts[part] = xml.encode("utf-8")
 
 
 # --------------------------------------------------------------------------
@@ -385,9 +472,9 @@ def table_contrast(path):
     row is one theme color on another (HEADERS); else None."""
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-        styles = z.read("ppt/tableStyles.xml").decode("utf-8", "replace") \
+        styles = pptxparse.part_text(bags.read_member(z, "ppt/tableStyles.xml"), "replace")[0] \
             if "ppt/tableStyles.xml" in names else ""
-        theme = next((z.read(n).decode("utf-8", "replace") for n in sorted(names)
+        theme = next((pptxparse.part_text(bags.read_member(z, n), "replace")[0] for n in sorted(names)
                       if re.match(r"ppt/theme/theme\d+\.xml$", n)), "")
     default = re.search(r'<a:tblStyleLst\b[^>]*?\sdef="([^"]*)"', styles)
     style = STYLES.get(default.group(1).upper()) if default else None
@@ -406,7 +493,8 @@ def table_contrast(path):
 def reference_size(path):
     """(width, height) of a reference document's slides, in EMU."""
     with zipfile.ZipFile(path) as z:
-        size = SLIDE_SIZE.search(z.read("ppt/presentation.xml").decode("utf-8", "replace"))
+        size = SLIDE_SIZE.search(
+            pptxparse.part_text(bags.read_member(z, "ppt/presentation.xml"), "replace")[0])
     if size is None:
         return None
     return int(_attr_value(size.group(1), "cx") or 0), int(_attr_value(size.group(1), "cy") or 0)
@@ -469,25 +557,32 @@ LAYOUT_NAMED = re.compile(r'layout named "([^"]+)"')
 
 
 def build(intermediate, base, out, *, filters, reference, level, language, title,
-          notes="collapsed", env=None):
+          notes="collapsed", footer="", env=None):
     """One deck's PowerPoint file, out, from its filtered intermediate:
     Pandoc's PowerPoint writer with filters and reference (reference_doc,
     or slides.reference_doc), at the deck's slide level, then finish(),
     with language and title (the deck's file's name, for a deck with no
-    title). notes is slides.notes. Returns a dict: ok; log, Pandoc's
+    title). notes is slides.notes; footer, text for every slide's footer
+    (footer_reference), the deck's license with slides.license_footer.
+    Returns a dict: ok; log, Pandoc's
     errors; svg_failed, the SVGs that couldn't be made PNGs and why;
     not_rendered, what Pandoc said it didn't write, each ("block" or
     "inline", what it said); layouts, those the reference document lacks,
-    which the writer took from its own; warnings, the writer's others;
+    which the writer took from its own; footerless, the layouts with no
+    footer placeholder, whose slides have no footer; warnings, the
+    writer's others;
     record, what the filter recorded; finish's counts and notes; slides;
     overlaps, the numbers of the slides whose shapes overlap."""
     with open(intermediate, encoding="utf-8") as fh:
         doc = json.load(fh)
     result = {"ok": False, "log": "", "svg_failed": [], "not_rendered": [], "layouts": [],
               "warnings": [], "record": {}, "counts": {}, "notes": [], "slides": 0,
-              "overlaps": [], "pptx": out}
+              "overlaps": [], "pptx": out, "footerless": []}
     work = projectpaths.mkdtemp(prefix="deck-pptx-")
     try:
+        if " ".join(str(footer or "").split()):
+            reference, result["footerless"] = footer_reference(
+                reference, str(footer), os.path.join(work, "reference-footer.pptx"))
         svgs, result["svg_failed"] = svgs_to_png(doc, base, work)
         if result["svg_failed"]:
             return result
@@ -505,7 +600,7 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
         command = [*pandocrun.PANDOC, "-f", "json", "-t", "pptx", source, "-o", out,
                    "--reference-doc", reference, "--slide-level", str(level),
                    "--log", log_path] + highlighting.ARGS + downsample.resource_args(
-                       scaled, upright)
+                       scaled, upright, originals=P(base).originals())
         for path in filters:
             command += ["--lua-filter", path]
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -514,6 +609,17 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
                                        DECK_SLIDE_LEVEL=str(level), DECK_NOTES=str(notes)))
         if done.returncode:
             result["log"] = done.stderr
+            return result
+        # The writer copies a page's raw OpenXML as it is, which can leave
+        # a part that isn't well-formed XML: finish() would read it as text
+        # (its patterns each reading on from thousands of an element never
+        # closed), and PowerPoint couldn't open it.
+        with zipfile.ZipFile(out) as z:
+            wrong = pptxparse.ill_formed_part(z)
+        if wrong:
+            result["log"] = ("its part %s isn't well-formed XML (%s): the writer copies a page's "
+                             "raw OpenXML as it is" % wrong)
+            os.remove(out)
             return result
         try:
             with open(log_path, encoding="utf-8") as fh:
@@ -546,11 +652,24 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
         result["warnings"] = sorted({" ".join(str(entry.get("pretty", "")).split())[:160]
                                      for entry in kept_log if entry.get("verbosity") == "WARNING"
                                      and entry.get("type") != "PowerpointTemplateWarning"})
-        result["counts"] = finish(out, result["record"], language=language, title=title,
-                                  svgs=svgs, notes=result["notes"])
-        deck = pptxparse.read(out)
-        result["slides"] = len(deck.slides)
-        result["overlaps"] = overlapping(deck)
+        # The writer copies a page's raw OpenXML, and the reference
+        # document's parts, as they are, and a number so copied can be one
+        # Python won't read (more than 4,300 digits, or a word where a
+        # number goes) or a float can't hold (some 300 digits and up): the
+        # deck is refused, as one whose part isn't well-formed is, where
+        # finishing it ended the run with a traceback.
+        try:
+            result["counts"] = finish(out, result["record"], language=language, title=title,
+                                      svgs=svgs, notes=result["notes"])
+            deck = pptxparse.read(out)
+            result["slides"] = len(deck.slides)
+            result["overlaps"] = overlapping(deck)
+        except (ValueError, ArithmeticError) as exc:
+            result["log"] = ("a number in it can't be read (%s): the writer copies a page's raw "
+                             "OpenXML, and the reference document's parts, as they are"
+                             % docxtarget.unread_said(exc))
+            os.remove(out)
+            return result
         result["ok"] = True
         return result
     finally:
@@ -578,8 +697,10 @@ SVG_BLIP = ('<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">'
             ' r:embed="%s"/></a:ext></a:extLst>')
 IMAGE_RELATIONSHIP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
 LANG_TAG = re.compile(r"<a:(defRPr|rPr|endParaRPr)" + ATTRS + r"(/?)>")
-TABLE_ROW = re.compile(r"<a:tr\b[^>]*>(.*?)</a:tr>", re.S)
-TABLE_CELL = re.compile(r"<a:tc\b([^>]*)>(.*?)</a:tc>", re.S)
+# A row or a cell written as one tag (a page's raw OpenXML, which the
+# writer copies as it is) holds nothing, and is passed over.
+TABLE_ROW = re.compile(r"<a:tr\b[^<>]*(?<!/)>(.*?)</a:tr>", re.S)
+TABLE_CELL = re.compile(r"<a:tc\b([^<>]*)(?<!/)>(.*?)</a:tc>", re.S)
 GRID_COLUMN = re.compile(r'<a:gridCol\b[^>]*?\sw="(\d+)"')
 PARAGRAPH = re.compile(r"<a:p\b[^>]*?(?:/>|>(.*?)</a:p>)", re.S)
 SHOWN_TEXT = re.compile(r"<a:t(?:\s[^>]*)?>([^<]*)</a:t>|<m:t(?:\s[^>]*)?>([^<]*)</m:t>")
@@ -1403,6 +1524,10 @@ def fit_text(xml, slide, styles, layout, counts, master=None, notes=None):
     below SMALL_TEXT, and ("overflow", it) for text too much for its box
     at the smallest."""
     master = master or {}
+    # Each shape found in the part as it is, its edits made in one pass
+    # (pptxremediate._shape_index, _edited), never the part read and
+    # copied again for each.
+    index, edits = pptxremediate._shape_index(xml), []
     for shape in slide.shapes:
         if shape.kind != "sp" or shape.box is None or not shape.text.strip() or not shape.id:
             continue
@@ -1413,7 +1538,7 @@ def fit_text(xml, slide, styles, layout, counts, master=None, notes=None):
         base = styles["title"] if kind == "title" else \
             styles["body"] if kind == "body" else styles["other"]
         levels = _merged(own, inherited, base)
-        spans = pptxremediate._cnvpr_spans(xml, shape.id)
+        spans = index.get(str(shape.id), [])
         if not spans:
             continue
         start = xml.rfind("<p:sp>", 0, spans[0][0])
@@ -1434,20 +1559,20 @@ def fit_text(xml, slide, styles, layout, counts, master=None, notes=None):
             notes.append(("overflow", slide.number))
         elif notes is not None and scale < SMALL_TEXT:
             notes.append(("small", slide.number))
-        # Choice and Fallback alike, from the end, so each one's place holds.
-        for at, _end, _attrs, _closing in reversed(spans):
+        # Choice and Fallback alike.
+        for at, _end, _attrs, _closing, _frame in spans:
             begin, close = xml.rfind("<p:sp>", 0, at), xml.find("</p:sp>", at)
             if begin >= 0 and close >= 0:
-                xml = xml[:begin] + _autofit(xml[begin:close], scale, reduction) + xml[close:]
-    return xml
+                edits.append((begin, close, _autofit(xml[begin:close], scale, reduction), None))
+    return pptxremediate._edited(xml, edits)[0]
 
 
 M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 MATH_NAMESPACES = ('xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" '
                    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
                    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"')
-A14_MATH = re.compile(r"<a14:m\b[^>]*>.*?</a14:m>", re.S)
-ALTERNATE = re.compile(r"<mc:AlternateContent\b[^>]*>(.*?)</mc:AlternateContent>", re.S)
+A14_MATH = re.compile(r"<a14:m\b[^<>]*(?<!/)>.*?</a14:m>", re.S)
+ALTERNATE = re.compile(r"<mc:AlternateContent\b[^<>]*(?<!/)>(.*?)</mc:AlternateContent>", re.S)
 CHOICE = re.compile(r"\s*<mc:Choice\b([^>]*)>(.*)</mc:Choice>\s*$", re.S)
 MC = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
 A14 = 'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"'
@@ -1460,7 +1585,7 @@ SUBSCRIPTS = dict(zip("0123456789+-=()aeoxhklmnpstijruv", "\u2080\u2081\u2082\u2
                       "\u2085\u2086\u2087\u2088\u2089\u208a\u208b\u208c\u208d\u208e\u2090"
                       "\u2091\u2092\u2093\u2095\u2096\u2097\u2098\u2099\u209a\u209b\u209c"
                       "\u1d62\u2c7c\u1d63\u1d64\u1d65"))
-RELATION = re.compile("\\s*([=<>\u2264\u2265\u2260\u2248\u2261\u2192\u221d])\\s*")
+RELATION = re.compile("(?:(?<!\\s)\\s*)?([=<>\u2264\u2265\u2260\u2248\u2261\u2192\u221d])\\s*")
 # An accent's spacing character, as the combining one that goes after the
 # letter in a line of text.
 COMBINING = {"\u00af": "\u0304", "\u203e": "\u0305", "^": "\u0302", "\u02c6": "\u0302",
@@ -1569,7 +1694,10 @@ def _math_run(fragment):
     return "<a:r><a:rPr/><a:t>%s</a:t></a:r>" % pptxremediate._text(text)
 
 
-NOTES_BODY = re.compile(r"<p:sp>(?:(?!</p:sp>).)*?<p:ph\b[^>]*?\stype=\"body\".*?</p:sp>", re.S)
+# The notes' body, read no further than another shape's opening, which a
+# page's raw OpenXML can nest by the thousand.
+NOTES_BODY = re.compile(r"<p:sp>(?:(?!</p:sp>|<p:sp>).)*?<p:ph\b[^<>]*?\stype=\"body\".*?</p:sp>",
+                        re.S)
 NOTES_PARAGRAPH_PROPERTIES = re.compile(r"<a:pPr" + ATTRS + r"(?:/>|>(.*?)</a:pPr>)", re.S)
 # What comes before a bullet in a paragraph's properties (CT_TextParagraphProperties).
 BEFORE_BULLET = re.compile(r"\s*(?:<a:(lnSpc|spcBef|spcAft)>.*?</a:\1>|<a:(?:buClrTx|buSzTx|"
@@ -1675,6 +1803,7 @@ def list_bullets(xml, slide, bullets, styles, layout, master, counts):
     list's, which hang as notes_bullets' do (_bulleted), at the
     placeholder's levels' margins, its size kept. counts["list_bullets"]
     counts the paragraphs."""
+    index, edits = pptxremediate._shape_index(xml), []
     for shape in slide.shapes:
         if shape.kind != "sp" or not shape.placeholder or not shape.text.strip() \
                 or not shape.id:
@@ -1706,16 +1835,15 @@ def list_bullets(xml, slide, bullets, styles, layout, master, counts):
                 return match.group(0)
             counts["list_bullets"] += 1
             return _bulleted(attrs, inner, level, bullets, margins)
-        spans = pptxremediate._cnvpr_spans(xml, shape.id)
-        # Choice and Fallback alike, from the end, so each one's place holds.
-        for at, _end, _attrs, _closing in reversed(spans):
+        # Choice and Fallback alike, each in one pass (fit_text).
+        for at, _end, _attrs, _closing, _frame in index.get(str(shape.id), []):
             begin, close = xml.rfind("<p:sp>", 0, at), xml.find("</p:sp>", at)
             if begin >= 0 and close >= 0:
-                xml = xml[:begin] + TEXT_BODY.sub(
+                edits.append((begin, close, TEXT_BODY.sub(
                     lambda body: body.group(1) + NOTES_PARAGRAPH_PROPERTIES.sub(
                         paragraph, body.group(2)) + body.group(3),
-                    xml[begin:close], count=1) + xml[close:]
-    return xml
+                    xml[begin:close], count=1), None))
+    return pptxremediate._edited(xml, edits)[0]
 
 
 # A link in a slide's speaker notes, which Pandoc's writer takes out of
@@ -1958,6 +2086,20 @@ def math_fallbacks(xml, counts):
 
 TARGET = re.compile(r'<p:spTgt spid="(\d+)">\s*<p:txEl>\s*<p:pRg st="(\d+)" end="(\d+)"\s*/>')
 BUILD = re.compile(r'(<p:bldP\b[^>]*?\sspid=")(\d+)(")')
+# The comparisons animation_targets makes for a deck, each of a run of
+# steps' ranges with a shape's paragraphs. A slide's lists are a few runs
+# and shapes; a Markdown deck's raw OpenXML can put thousands of each on
+# one, which compared each with each cost minutes: 4,000 runs of 11 steps
+# and as many shapes of 11 paragraphs, 83 seconds.
+ANIMATION_WORK = 1000000
+# A step's paragraph past any a shape can hold, as a number of more
+# digits is read: int() refuses one of more than 4,300.
+STEP_PAST = 10 ** 18
+
+
+def _step_number(digits):
+    digits = digits.lstrip("0")
+    return int(digits or "0") if len(digits) < 19 else STEP_PAST
 
 
 def _text_shapes(xml):
@@ -1982,7 +2124,7 @@ def _text_shapes(xml):
     return found
 
 
-def animation_targets(xml, counts):
+def animation_targets(xml, counts, work=None):
     """A slide whose incremental lists' animations name the shapes holding
     the lists. The writer names a shape by its id paired with its shape in
     order, so where it gives text boxes stacked around a table one id, or
@@ -1990,14 +2132,37 @@ def animation_targets(xml, counts):
     another shape or the slide's own group, and renumbering the copies
     (unique_ids) left it naming the first. Each run of an animation's steps
     on one shape is given the next text shape whose paragraphs at those
-    steps are a list's, and the build list its shapes in the same order."""
+    steps are a list's, and the build list its shapes in the same order.
+    work, a one-item list, holds the comparisons left for the deck
+    (ANIMATION_WORK to start): a run still to be given a shape once
+    they're spent keeps the shape it names, and is counted in
+    counts["animations_unsearched"]."""
     timing = xml.find("<p:timing>")
     if timing < 0:
         return xml
+    if work is None:
+        work = [ANIMATION_WORK]
     shapes = _text_shapes(xml)
+    # Each shape's paragraphs that aren't a list's, counted up to each, so
+    # that whether those a range of steps names all are is one subtraction.
+    plain = []
+    for _, listed in shapes:
+        upto = [0]
+        for is_list in listed:
+            upto.append(upto[-1] + (not is_list))
+        plain.append(upto)
+
+    def fits(k, ranges):
+        upto = plain[k]
+        for first, last in ranges:
+            work[0] -= 1
+            if not (last < len(upto) - 1 and (first > last or upto[last + 1] == upto[first])):
+                return False
+        return True
     groups = []
     for match in TARGET.finditer(xml, timing):
-        spid, first, last = match.group(1), int(match.group(2)), int(match.group(3))
+        spid, first, last = (match.group(1), _step_number(match.group(2)),
+                             _step_number(match.group(3)))
         if groups and groups[-1]["spid"] == spid and first > groups[-1]["last"]:
             groups[-1]["matches"].append(match)
             groups[-1]["ranges"].append((first, last))
@@ -2009,20 +2174,23 @@ def animation_targets(xml, counts):
     for group in groups:
         new = group["spid"]
         for k in range(used + 1, len(shapes)):
-            listed = shapes[k][1]
-            if all(last < len(listed) and all(listed[first:last + 1])
-                   for first, last in group["ranges"]):
+            if work[0] <= 0:
+                counts["animations_unsearched"] += 1
+                break
+            if fits(k, group["ranges"]):
                 used, new = k, shapes[k][0]
                 break
         ids.append(new)
         if new != group["spid"]:
             counts["animations"] += 1
-        edits += [(m.start(1), m.end(1), new) for m in group["matches"]]
-    builds = list(BUILD.finditer(xml, timing))
-    edits += [(m.start(2), m.end(2), new) for m, new in zip(builds, ids)]
-    for start, end, new in sorted(edits, reverse=True):
-        xml = xml[:start] + new + xml[end:]
-    return xml
+            edits += [(m.start(1), m.end(1), new) for m in group["matches"]]
+    builds = BUILD.finditer(xml, timing)
+    edits += [(m.start(2), m.end(2), new) for m, new in zip(builds, ids) if new != m.group(2)]
+    out, at = [], 0
+    for start, end, new in sorted(edits):
+        out += [xml[at:start], new]
+        at = end
+    return "".join(out) + xml[at:]
 
 
 def _drop_properties(xml):
@@ -2156,10 +2324,10 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
               "bars": 0, "math_fallbacks": 0, "ids": 0, "animations": 0, "repaired": 0,
               "svgs": 0, "properties": 0, "displays": 0, "spaces": 0, "notes_bullets": 0,
               "notes_links": 0, "list_bullets": 0, "link_titles": 0, "properties_ordered": 0,
-              "notes_colors": 0}
+              "notes_colors": 0, "animations_unsearched": 0}
     with zipfile.ZipFile(path) as zin:
         infos = zin.infolist()
-        parts = {info.filename: zin.read(info.filename) for info in infos}
+        parts = {info.filename: bags.read_member(zin, info.filename) for info in infos}
     texts = {}
 
     def text(name):
@@ -2185,7 +2353,7 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
     slide_parts = sorted((n for n in parts if re.match(r"ppt/slides/slide\d+\.xml$", n)),
                          key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)))
     notes_parts = [n for n in parts if re.match(r"ppt/notesSlides/notesSlide\d+\.xml$", n)]
-    insets = {}
+    insets, animation_work = {}, [ANIMATION_WORK]
 
     def top_inset(slide_part):
         """inherited_inset for a slide's shapes, from its layout and the
@@ -2229,7 +2397,7 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
                 notes.append(("overflow", slide_parts.index(name) + 1))
             xml, n = unique_ids(xml)
             counts["ids"] += n
-            xml = animation_targets(xml, counts)
+            xml = animation_targets(xml, counts, animation_work)
             xml = paragraph_spacing(xml, counts, spaces, body_levels, top_inset(name))
         else:
             xml = notes_bullets(xml, bullets, other_margins, counts)
@@ -2309,8 +2477,10 @@ def _write(path, infos, parts, texts, added):
                     else parts[info.filename]
                 zout.writestr(info, data)
             for media, svg in added.items():
-                with open(svg, "rb") as fh:
-                    zout.writestr(media, fh.read())
+                # Dated SOURCE_DATE_EPOCH's moment where it's set, as
+                # Pandoc dates the parts it wrote.
+                archivedates.write_file(zout, svg, media)
+        projectpaths.as_written(temporary)
         os.replace(temporary, path)
     except BaseException:
         if os.path.exists(temporary):
@@ -2326,13 +2496,38 @@ def _overlap(a, b):
             and min(a.y + a.cy, b.y + b.cy) - max(a.y, b.y) >= EMU_PER_POINT)
 
 
+def any_overlap(boxes):
+    """Whether any two of boxes overlap (_overlap), found in one sweep
+    across them rather than each compared with each: a Markdown deck's raw
+    OpenXML can put thousands of shapes on a slide, and 8,000 apart had
+    cost a run 32 million comparisons, 10 seconds. A box less than a point
+    across or high overlaps none; any other overlaps another where the
+    spans from its left and top to a point short of its right and bottom
+    meet theirs, ends touching included. Crossing the boxes from left to
+    right, those under way are held by their spans down, which while none
+    has met another are apart, so a box's are met only by those just above
+    and below it."""
+    edge = EMU_PER_POINT
+    sized = [box for box in boxes if box.cx >= edge and box.cy >= edge]
+    events = sorted((x, kind, n) for n, box in enumerate(sized)
+                    for x, kind in ((box.x, 0), (box.x + box.cx - edge, 1)))
+    tops, bottoms = [], []
+    for _x, kind, n in events:
+        top, bottom = sized[n].y, sized[n].y + sized[n].cy - edge
+        at = bisect.bisect_left(tops, top)
+        if kind:
+            del tops[at], bottoms[at]
+        elif at < len(tops) and tops[at] <= bottom or at and bottoms[at - 1] >= top:
+            return True
+        else:
+            tops.insert(at, top)
+            bottoms.insert(at, bottom)
+    return False
+
+
 def overlapping(deck):
     """The numbers of the slides on which shapes other than the title
     overlap: where the writer placed a picture over text or over another
     picture."""
-    found = []
-    for slide in deck.slides:
-        body = [s for s in slide.shapes if not s.is_title and s.box is not None]
-        if any(_overlap(a.box, b.box) for i, a in enumerate(body) for b in body[i + 1:]):
-            found.append(slide.number)
-    return found
+    return [slide.number for slide in deck.slides
+            if any_overlap([s.box for s in slide.shapes if not s.is_title and s.box is not None])]

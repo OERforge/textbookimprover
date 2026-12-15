@@ -33,6 +33,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import docxremediate  # noqa: E402
 import htmlremediate  # noqa: E402
+import limits  # noqa: E402
 import mdremediate  # noqa: E402
 import pptxparse  # noqa: E402
 import pptxremediate  # noqa: E402
@@ -44,7 +45,7 @@ DECORATIVE = "[decorative]"
 
 def main(argv=None):
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("files", nargs="+",
                     help="Word files, HTML pages, Markdown files, and PowerPoint decks")
@@ -68,6 +69,8 @@ def main(argv=None):
                          "the pipeline's math.repair_equations does")
     ap.add_argument("--out", required=True, help="folder for the copies")
     args = ap.parse_args(argv)
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     for path in (args.alt, args.links, args.table_headers, args.slide_titles, args.reading_order):
         said, why = sidecars.rewrite_as_utf8(path) if path else ([], None)
         if why:

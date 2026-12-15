@@ -10,15 +10,19 @@ What this target produces. markdown and asciidoc write source again: what the au
 
 **`output_dir`**—`path`; default `""` (empty); *target only*
 
-Where this target writes. Defaults to the target's own name, so two targets in the same format can't overwrite each other. One folder's name, as a target's is: a lowercase letter, then lowercase letters, digits, - and _. A target written with output_dir: . goes into the book's own folder, which the next release's layout doesn't allow; the run warns of it.
+Where this target writes. Defaults to the target's own name, so two targets in the same format can't overwrite each other. One folder's name, as a target's is: a lowercase letter, then lowercase letters, digits, - and _. output_dir: . stops the run: it would name output/ itself, and every target has a folder of its own there.
 
 **`part`**—`string`; default `""` (empty); *target only*
 
-Which of the project's parts (project.parts) this target is built from; left empty, the book's. Read and checked; not acted on yet: the layout that builds each part from a folder of its own comes with the next release (see ROADMAP.md).
+Which of the project's parts (project.parts) this target is built from; left empty, the book's. In a project with a folder for each part (src/book/, src/slides/), a run builds each part that has a target, one after another, and convert.py --part NAME builds one.
+
+**`url`**—`url`; default `""` (empty); *target only*
+
+Where this target's output is published, where it is, as an http or https URL (https://example.edu/econ/econ.pdf). A project archive's crate gives it as a distribution of the book (docs/archives.md).
 
 **`archive`**—one of `none`, `zip`, `tar.gz`; default `none`
 
-Whether this target's folder is packed into one file too, once it's written: a zip or a tar.gz beside the folder, named after it (remediated.zip), holding the folder, less the intermediates folder the run keeps there for a target whose filter settings differ from the first target's. The folder stays, and each run writes both afresh. A Common Cartridge is the packager's (--zip); this is for handing a folder on whole, such as a set of remediated decks.
+Whether this target's folder is packed into one file too, once it's written: a zip or a tar.gz beside the folder, named after it (remediated.zip), holding the folder. The folder stays, and a run that builds the target writes both afresh. Each file in it is dated the moment SOURCE_DATE_EPOCH names, where the run has it set, with a mode of 0644 (0755 for one anyone may run) and no owner, so a target built again under it is packed into the same bytes. A Common Cartridge is the packager's (--zip); this is for handing a folder on whole, such as a set of remediated decks.
 
 **`filename`**—`path`; default `""` (empty); *target only*
 
@@ -27,6 +31,14 @@ For a format that produces one file for the whole book, such as epub3, the file 
 **`menu`**—one of `on`, `off`; default `off`
 
 Whether every page of an HTML target carries the book's contents as a menu at its top (collapsed, the current page marked) and links to the previous and next page at its foot. For posting the pages as a site of their own. Off by default, since an LMS gives the pages its own navigation and the EPUB has its reading system's. A page from the pass-through directory is left as it stands.
+
+**`colophon`**—one of `on`, `off`; default `on`
+
+For a target with format html, epub3, pdf, or docx: whether the colophon that generate: colophon in the book's contents places is written in this target. off leaves it out of the target, its contents page, and its menu. A target with format latex, markdown, asciidoc, or source never writes one, since its files read back as the book.
+
+**`edition`**—`string`; default `""` (empty); *target only*
+
+For a target with format html, epub3, pdf, or docx: the edition of the book it builds, by its name in project.editions; left empty, the default edition, which is for learners unless project.editions.default says otherwise. The target leaves out each page whose audience in the book's contents names none of the edition's readers, and a group whose pages are all left out, from its pages, its contents page, its menu and pager, and its EPUB's navigation or PDF's bookmarks, and each passage whose audience does (::: {audience="instructors"}); a page or a passage with no audience it keeps. The book is numbered first, so every page keeps its number in each edition, and the run says which numbers an edition skips. A link to a page left out stays as written and is warned of. The target's EPUB, PDF, colophon, and cartridge carry the edition's identifier, ISBNs, and DOI, the default edition's being the book's, and the name of its EPUB or PDF file, where the target names none, is the edition's identifier. A cartridge takes the edition of the html target whose pages it holds. A target in another format keeps every page and passage, and naming an edition there stops the run: latex, markdown, asciidoc, and source write the book's sources again, and a deck has no pages to leave out. So does a name project.editions doesn't give, before anything is built.
 
 **`compatibility_mode`**—one of `keep`, `15`; default `keep`
 
@@ -54,7 +66,7 @@ For a target that writes a PDF or LaTeX (pdf, a deck's PDF, and latex): how far 
 
 **`title_page`**—one of `auto`, `on`, `off`; default `auto`
 
-For a target with format epub3 or pdf: whether the book opens with a title page, its title and authors. auto goes by the book's structure, not its number of files: a title page when the book has more than one top-level entry (chapters, parts), or is one page with more than one top-level heading, or has something before its title heading (a byline, a subtitle); none for a document whose one top-level heading is its title, which then appears once, as that heading, and in the file's metadata.
+For a target with format epub3 or pdf: whether the book opens with a title page, its title and authors. auto goes by the book's structure, not its number of files: a title page when the book has more than one top-level entry (chapters, parts), or is one page with more than one top-level heading, or has something before its title heading (a byline, a subtitle); none for a document whose one top-level heading is its title, which then appears once, as that heading, and in the file's metadata. A title page the book's contents places (generate: title) takes the place of this one whatever the setting says.
 
 **`bookmarks`**—one of `linked`, `all`; default `linked`
 
@@ -86,7 +98,7 @@ What a heading that skips a level, more than one below the heading before it, be
 
 **`author_byline`**—one of `meta`, `visible`, `drop`; default `meta`
 
-What to do with author metadata from the source. Reading .docx this comes from a paragraph styled Author, which Pandoc consumes out of the body the same way it consumes a Title-styled one. meta keeps it in the page head and suppresses the visible byline Pandoc's template would otherwise print under every title; visible keeps both; drop removes it. Not read for a deck, whose authors are on its page as on its title slide.
+What is done with a page's author, as its source gives it; in a Word file, a paragraph styled Author, which Pandoc's reader takes out of the body as it takes a paragraph styled Title. meta writes the author to each target's metadata (an HTML page's head, a Word file's creator, a Markdown file's author field, an AsciiDoc file's author line) and suppresses the byline that Pandoc's templates would otherwise display under the title of an HTML page and at the start of a Word file; visible keeps both; drop removes the author from every target. Not read for a deck, whose authors are on its page as on its title slide.
 
 ## math
 
@@ -174,7 +186,7 @@ A link to a page of this book on the publisher's site -- https://openstax.org/bo
 
 **`merge`**—one of `off`, `groups`; default `off`
 
-For a markdown, asciidoc, or docx target: off writes one file per page, as the rest of the run sees pages. groups writes one file per top-level entry of the book's contents, with each page under it as a section, so a book whose sources are one file per section comes back as one file per chapter. Links between merged pages become links inside the file, and links to a page in another file name that file.
+For a markdown, asciidoc, or docx target: off writes one file per page, as the rest of the run sees pages. groups writes one file per top-level entry of the book's contents, with each page under it as a section, so a book whose sources are one file per section comes back as one file per chapter. Links between merged pages become links inside the file, and links to a page in another file name that file, a Word file's at the bookmark there.
 
 ## notes
 
@@ -212,9 +224,17 @@ The shape of a deck's PDF, its PowerPoint file's slides, and its reveal.js prese
 
 How large a 16:9 deck's PowerPoint slides are: widescreen is PowerPoint's Widescreen, 13.333 by 7.5 inches, the size of a new deck in PowerPoint since 2013; on-screen-show is its older On-screen Show (16:9), 10 by 5.625 inches, the size Pandoc's own PowerPoint files have. A deck of another shape is PowerPoint's size for it either way, ten inches wide (4:3 is 10 by 7.5). The slides look the same at either size, their text scaled with them. A PowerPoint file made with reference_doc is that file's size instead.
 
+**`slides.license_footer`**—`bool`; default `false`
+
+Whether each slide of a deck's PDF, PowerPoint file, and reveal.js presentation shows the deck's license by its short name, "CC BY 4.0", in its footer: the part's license (project.license), or the one a licenses entry naming the deck gives it. A PowerPoint file has it in each layout's footer placeholder, as PowerPoint's own Header and Footer puts a footer, the title slide's too; a layout of slides.reference_doc with no footer placeholder gives its slides none, and the run warns. A PDF has it in its slides' foot, an artifact to a screen reader, as a book's running foot is. A reveal.js presentation has it in a footer at the window's lower left, outside the slides, read once. A deck's page doesn't show it: the page links to its license already. The full credits are the deck's last slide whatever this says (project.licenses).
+
+**`slides.colophon`**—one of `off`, `on`, `review`; default `off`
+
+For a target with format html, revealjs, pptx, or pdf: whether each deck ends with how this copy was made, as a book's colophon says it ("Made with TextbookImprover 0.12 (commit c9dff55) and Pandoc 3.14 on 2026-12-02."), with whether it's a release or a draft, on its credits slide where it has one and otherwise on a slide of its own titled Colophon. review adds how many of the values the sidecars supply TextbookImprover or a model drafted, and how many of those a person has checked. off, the default, writes none; a format source target never does, since its copy may replace the deck. A colophon a deck already holds, as one made from a target's output does, is taken out when the deck is read, so a deck never has two.
+
 **`slides.reference_doc`**—`path`; default `""` (empty)
 
-A PowerPoint file whose look a deck's PowerPoint file takes, as Pandoc's reference-doc option takes it: its slide size, its slide master and layouts, its fonts, its colors, and its default table style, the layouts named as Pandoc's manual says (Title Slide, Title and Content, Section Header, Two Content, Comparison, Content with Caption, Blank), as an absolute path or one relative to the folder converted. A default table style whose header row has too little contrast is warned of. Left empty, the look is Pandoc's own, its slides the shape aspect_ratio says at the size size says, its tables PowerPoint's Light Style 1 - Accent 1. A path that doesn't exist stops the run. A PowerPoint deck's pptx target is written only on one: it rebuilds each deck on the template, losing the deck's design, which its copy (format: source) keeps; left empty, the target writes nothing, and the run says why.
+A PowerPoint file whose look a deck's PowerPoint file takes, as Pandoc's reference-doc option takes it: its slide size, its slide master and layouts, its fonts, its colors, and its default table style, the layouts named as Pandoc's manual says (Title Slide, Title and Content, Section Header, Two Content, Comparison, Content with Caption, Blank), as a path from the project's top. A default table style whose header row has too little contrast is warned of. Left empty, the look is Pandoc's own, its slides the shape aspect_ratio says at the size size says, its tables PowerPoint's Light Style 1 - Accent 1. A path that doesn't exist stops the run. A PowerPoint deck's pptx target is written only on one: it rebuilds each deck on the template, losing the deck's design, which its copy (format: source) keeps; left empty, the target writes nothing, and the run says why.
 
 ## html
 
@@ -222,11 +242,11 @@ Settings read only by an html target: a book's own page template and stylesheet.
 
 **`html.template`**—`path`; default `""` (empty)
 
-A Pandoc template for every page of the target, in place of Pandoc's own HTML template, as an absolute path or one relative to the folder converted. Start from Pandoc's own, which pandoc -D html5 prints for the Pandoc in use, and keep the variables it fills (header-includes, include-before, include-after, lang, dir, pagetitle, and the rest): the run puts its stylesheet, a page's header and footer, and its menu and pager through them. A partial it names is read from beside it, before Pandoc's own. Left empty, the pages use Pandoc's template. A path that doesn't exist stops the run.
+A Pandoc template for every page of the target, in place of Pandoc's own HTML template, as a path from the project's top. Start from Pandoc's own, which pandoc -D html5 prints for the Pandoc in use, and keep the variables it fills (header-includes, include-before, include-after, lang, dir, pagetitle, and the rest): the run puts its stylesheet, a page's header and footer, and its menu and pager through them. A partial it names is read from beside it, before Pandoc's own. Left empty, the pages use Pandoc's template. A path that doesn't exist stops the run.
 
 **`html.css`**—`path`; default `""` (empty)
 
-A stylesheet put into every page of the target after TextbookImprover's own, so that a rule in it wins, as an absolute path or one relative to the folder converted. It's written into each page's head, as TextbookImprover's is, so a url() in it is read from the page's folder. Left empty, the pages have TextbookImprover's stylesheet alone. A path that doesn't exist stops the run.
+A stylesheet put into every page of the target after TextbookImprover's own, so that a rule in it wins, as a path from the project's top. It's written into each page's head, as TextbookImprover's is, so a url() in it is read from the page's folder. Left empty, the pages have TextbookImprover's stylesheet alone. A path that doesn't exist stops the run.
 
 ## docx
 
@@ -234,7 +254,7 @@ Settings read only by a docx target.
 
 **`docx.reference_doc`**—`path`; default `""` (empty)
 
-A Word file whose styles the target's Word files take, as Pandoc's reference-doc option takes it: its paragraph and character styles, its page size and margins, and its headers and footers, as an absolute path or one relative to the folder converted. Start from Pandoc's own, which pandoc -o custom-reference.docx --print-default-data-file reference.docx writes, so that every style Pandoc uses is there. The compatibility setting the target writes afterward (compatibility_mode) still applies. Left empty, the Word files take Pandoc's styles. A path that doesn't exist stops the run.
+A Word file whose styles the target's Word files take, as Pandoc's reference-doc option takes it: its paragraph and character styles, its page size and margins, and its headers and footers, as a path from the project's top. Start from Pandoc's own, which pandoc -o custom-reference.docx --print-default-data-file reference.docx writes, so that every style Pandoc uses is there. The compatibility setting the target writes afterward (compatibility_mode) still applies. Left empty, the Word files take Pandoc's styles. A path that doesn't exist stops the run.
 
 ## epub
 
@@ -246,11 +266,11 @@ How many levels the table of contents shows. A group at the top of project.conte
 
 **`epub.cover_image`**—`path`; default `""` (empty)
 
-An image for the cover page, JPEG or PNG, as an absolute path or one relative to the content directory. Left empty the book has no cover page. A path that doesn't exist stops the build.
+An image for the cover page, JPEG or PNG, as a path from the project's top. Left empty the book has no cover page. A path that doesn't exist stops the build.
 
 **`epub.css`**—`path`; default `""` (empty)
 
-A stylesheet added to the EPUB after the one it has (Pandoc's EPUB stylesheet, TextbookImprover's page stylesheet, and the link colors), so that a rule in it wins, as an absolute path or one relative to the folder converted. It's part of the EPUB's one stylesheet, so a url() in it names a file inside the EPUB. Left empty, the EPUB has that stylesheet alone. A path that doesn't exist stops the build.
+A stylesheet added to the EPUB after the one it has (Pandoc's EPUB stylesheet, TextbookImprover's page stylesheet, and the link colors), so that a rule in it wins, as a path from the project's top. It's part of the EPUB's one stylesheet, so a url() in it names a file inside the EPUB. Left empty, the EPUB has that stylesheet alone. A path that doesn't exist stops the build.
 
 **`epub.cover_alt`**—`string`; default `""` (empty)
 
@@ -278,7 +298,7 @@ A YAML file, or a Markdown file that opens with a YAML block, whose metadata goe
 
 **`pdf.template`**—`path`; default `""` (empty)
 
-A Pandoc LaTeX template the PDF is built on, and the latex target's master written with, in place of Pandoc's own, as an absolute path or one relative to the folder converted. Start from Pandoc's own, which pandoc -D latex prints for the Pandoc in use, and keep its partials and the variables it fills: tagging, the fonts, and the metadata reach the PDF through them. The run adds its font setting before the template's $fonts.latex()$ line, as it does to Pandoc's, and says so where the line isn't there. A partial it names is read from the .latex files beside it, before Pandoc's own. Most changes are smaller in the metadata file (header-includes and Pandoc's variables) than in a template of the book's own. Left empty, the PDF is built on Pandoc's template. A path that doesn't exist stops the build.
+A Pandoc LaTeX template the PDF is built on, and the latex target's master written with, in place of Pandoc's own, as a path from the project's top. Start from Pandoc's own, which pandoc -D latex prints for the Pandoc in use, and keep its partials and the variables it fills: tagging, the fonts, and the metadata reach the PDF through them. The run adds its font setting before the template's $fonts.latex()$ line, as it does to Pandoc's, and says so where the line isn't there. A partial it names is read from the .latex files beside it, before Pandoc's own. Most changes are smaller in the metadata file (header-includes and Pandoc's variables) than in a template of the book's own. Left empty, the PDF is built on Pandoc's template. A path that doesn't exist stops the build.
 
 **`pdf.figures`**—one of `in_place`, `section`, `float`; default `in_place`
 
@@ -320,6 +340,10 @@ How media extracted from the source is handled.
 
 Abort as soon as an image can't be identified, rather than collecting every such image and stopping once at the gate.
 
+**`media.fix_names`**—`bool`; default `false`; *book level: in defaults, never a target*
+
+What a run does with a name in the sources that doesn't name its file as every reader would: a backslash as a folder's separator (assets\figure.png, which only Windows reads), a name differing from its file only in case (Figure.PNG for figure.png, which macOS and Windows find and a server or Pandoc doesn't), or a picture of one kind under another kind's name (a PNG named .jpg, which a page or an EPUB declares by its name). Off, the run stops, naming each. On, it reads each as its file, a picture of another kind copied under its own kind's extension, and names the copies so, warning of each; the sources stay as they are. Read once for the book, from defaults.
+
 **`media.lowercase`**—`bool`; default `false`
 
 Copy each image and file a page names under its name in lowercase, the letters A to Z, and name it so in the page: in an html target, a revealjs target, and a markdown or asciidoc target, whose references are otherwise the author's own, with forward slashes. A server that tells case apart then finds what a page names however the source spelled it. Two files whose names differ only in case stop the run before anything is written. A source target's copies keep the author's references, since they name the author's files, which the run doesn't rename; nor do the files in an EPUB, a PDF, a Word file, or a PowerPoint file have names a reader sees. A target written into the folder that holds the sources, on a file system that ignores case, as macOS's and Windows's do, finds a source's own file under its lowercase name and leaves it as it's named, which a server that tells case apart won't find; the run warns of it, and a folder of the target's own is the fix.
@@ -358,7 +382,7 @@ A LaTeX book, read through its master file: the one in the book's directory with
 
 **`latex.main`**—`list`; default `[]`
 
-The master file, when more than one file in the book's directory is a whole document, as when one set of chapters makes a textbook, a workbook, and a solutions manual (GIAM.tex). Or a list, when the book is a set of documents each built on its own, a course's notes a topic at a time: each is read in the order given, a page each (or a page for each file it \include-s), and the PDF target's book route builds a PDF of each. A name can be a path below the book's directory (src/Topic 01.tex) or a pattern (src/*.tex, in sorted order). Blank takes the only one, and stops the run when there are several; a master that only gathers PDFs with \includepdf stops it too, naming the documents of the same names to list here.
+The master file, when more than one file among the book's sources is a whole document, as when one set of chapters makes a textbook, a workbook, and a solutions manual (GIAM.tex). Or a list, when the book is a set of documents each built on its own, a course's notes a topic at a time: each is read in the order given, a page each (or a page for each file it \include-s), and the PDF target's book route builds a PDF of each. A name can be a path below the book's sources (notes/Topic 01.tex) or a pattern (notes/*.tex, in sorted order). Blank takes the only one, and stops the run when there are several; a master that only gathers PDFs with \includepdf stops it too, naming the documents of the same names to list here.
 
 **`latex.macros`**—`string`; default `latex-conversion-macros.tex`
 
@@ -366,7 +390,7 @@ A file of LaTeX definitions read after the book's own preamble, so they win over
 
 ## sidecars
 
-CSV files holding decisions a person made about the source. These describe the book rather than one rendering, so a target should rarely override them. These files are read, and written only to make each one UTF-8 with the byte-order mark (one Excel saved in a code page rewritten as UTF-8, one without the mark given it), and hold work no script can reproduce. A bare name resolves against the content directory, which is convenient but leaves them among the generated HTML, the extracted media, and the disposable reports: the directory you would delete to rebuild, and the one replaced wholesale when the publisher reissues the source. An absolute path, or one relative to the content directory such as "../corrections/ibs2e/table-captions.csv", keeps them somewhere you can put under version control. A path set here that doesn't exist stops the run, because the alternative is converting the whole book while silently discarding every correction in it.
+CSV files holding decisions a person made about the source. These describe the book rather than one rendering. Not read: a part's sidecars are in sidecars/<part>/, each under the default name given here, and this setting stops the run. It names what util/move-to-src.py moves there for a book kept in one folder. These files are read, and written only to make each one UTF-8 with the byte-order mark (one Excel saved in a code page rewritten as UTF-8, one without the mark given it), and hold work no script can reproduce: sidecars/ is apart from output/, the folder deleted to rebuild, and from src/, the one replaced when the publisher reissues the source.
 
 *Book level:* set these under `defaults:`, never in a target, since the whole book shares them; in a target they stop the run.
 
@@ -381,6 +405,10 @@ Alt text, keyed on the image path with the extension ignored. Use [decorative] f
 **`sidecars.slide_titles`**—`path`; default `slide-titles.csv`
 
 Titles for a PowerPoint deck's slides, keyed on deck/slide-N, N the id PowerPoint gave the slide. A source target makes an untitled slide's heading its title, in place, as PowerPoint's Set as Slide Title does, when the row's title is that heading's text, or that text with a number added; writes any other title for an untitled slide above the slide, read by a screen reader and not seen, as PowerPoint's Add Hidden Slide Title does; and puts the title of a slide whose title another slide in its deck has in place of that title, on the slide.
+
+**`sidecars.drawn_lists`**—`path`; default `drawn-lists.csv`
+
+The lists a PowerPoint deck draws with a shape or a number in a box of its own for each item, beside the item's text box, in place of PowerPoint's bullets or numbering, keyed on the first item's shape (deck/slide-N/shape-M): the ids of the items' text boxes, in order, separated by spaces or commas; bulleted or numbered; and the ids of the marks. A conversion reads the items as one list, of that kind, and leaves the marks out. A blank Items leaves the slide as it is. The copy keeps every list as it's drawn.
 
 **`sidecars.reading_order`**—`path`; default `reading-order.csv`
 
@@ -408,7 +436,7 @@ The language a page is in, keyed on its source, as page_names is: source, langua
 
 ## reports
 
-Where the run records what still needs human attention. Removing a report when nothing is outstanding is deliberate: the file existing at all is the signal that there's work to do.
+Where the run records what still needs human attention. Removing a report when nothing is outstanding is deliberate: the file existing at all is the signal that there's work to do. Not read: a part's reports are written to output/reports/<part>/, each under the default name given here, and this setting stops the run.
 
 *Book level:* set these under `defaults:`, never in a target, since the whole book shares them; in a target they stop the run.
 
@@ -423,6 +451,10 @@ Images, and a deck's pictures and other objects, with no alt text, or with alt t
 **`reports.slide_titles_new`**—`path`; default `slide-titles-new.csv`
 
 A PowerPoint deck's slides with no title, each drafted from the heading it shows where it shows one, and those whose title an earlier slide has, drafted with a number (Title (2)), for slide-titles.csv.
+
+**`reports.drawn_lists_new`**—`path`; default `drawn-lists-new.csv`
+
+The lists a PowerPoint deck draws with a shape or a number for each item, each with its items and marks drafted from where they sit, for drawn-lists.csv.
 
 **`reports.reading_order_new`**—`path`; default `reading-order-new.csv`
 

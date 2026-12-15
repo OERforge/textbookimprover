@@ -37,6 +37,7 @@ import shutil
 from urllib.parse import unquote
 
 import headercells
+import htmlparse
 import sidecars
 from names import case_match
 import projectpaths
@@ -45,7 +46,12 @@ P = projectpaths.of
 
 TABLE_TAG = re.compile(r"<table\b[^>]*>|</table\s*>", re.I)
 ROW_TAG = re.compile(r"<table\b[^>]*>|</table\s*>|<tr\b[^>]*>|</tr\s*>", re.I)
+# A link and where one ends, read through htmlparse.opened_matches.
+LINK = re.compile(r"<a\b([^>]*)>(.*?)</a\s*>", re.I | re.S)
+LINK_CLOSE = re.compile(r"</a\s*>", re.I)
 CELL = re.compile(r"<(td|th)\b([^>]*)>(.*?)</\1\s*>", re.I | re.S)
+CELL_OPENING = re.compile(r"<(?:td|th)\b", re.I)
+CELL_CLOSE = re.compile(r"</t[dh]\s*>", re.I)
 # A table's role, any, and a layout table's: presentation, or none, ARIA's
 # other name for it.
 ROLE = re.compile(r"""\srole\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+)""", re.I)
@@ -94,6 +100,14 @@ def _header_cell(match, scope):
     return headercells.empty_as_data(header)[0]
 
 
+def _first_cell(row):
+    """CELL.search(row), each cell's opening tried once at most for its
+    tag's end (htmlparse.opened_matches): the search read on to the row's
+    end from each <td> in a run with no </td>."""
+    cells = htmlparse.opened_matches(CELL, row, CELL_CLOSE, CELL_OPENING)
+    return cells[0] if cells else None
+
+
 def _row_cells(row, scope, first_only):
     count = 0
 
@@ -103,7 +117,7 @@ def _row_cells(row, scope, first_only):
         if first_only and count > 1:
             return m.group(0)
         return _header_cell(m, scope)
-    return CELL.sub(one, row)
+    return htmlparse.opened_sub(CELL, one, row, CELL_CLOSE, CELL_OPENING)
 
 
 def _with_role(table, layout):
@@ -139,7 +153,7 @@ def remediate_tables(page, resolved):
         start, end = spans[index]
         table = page[start:end]
         rows = _own_rows(table)
-        first = CELL.search(table[rows[0][0]:rows[0][1]]) if rows else None
+        first = _first_cell(table[rows[0][0]:rows[0][1]]) if rows else None
         if len(rows) != entry.get("rows") or (entry.get("first") and not (
                 first and _text(first.group(3)).startswith(entry["first"][:30]))):
             counts["skipped"] += 1
@@ -220,7 +234,7 @@ def remediate_captions(page, applied, resolved):
         start, end = spans[position]
         table = page[start:end]
         rows = _own_rows(table)
-        first = CELL.search(table[rows[0][0]:rows[0][1]]) if rows else None
+        first = _first_cell(table[rows[0][0]:rows[0][1]]) if rows else None
         opening = TABLE_TAG.match(table)
         if len(rows) != entry.get("rows") or not opening \
                 or re.match(r"\s*<caption\b", table[opening.end():], re.I) \
@@ -245,7 +259,8 @@ def image_key(src, base=None):
     path = path[2:] if path.startswith("./") else path
     if base and "://" not in path and not os.path.isabs(path) \
             and not os.path.isfile(P(base).referenced(path)):
-        cased = case_match(base, path)
+        cased = next(filter(None, (case_match(folder, path)
+                                   for folder in P(base).reference_folders())), None)
         if cased:
             path = cased.replace(os.sep, "/")
     return os.path.splitext(path)[0]
@@ -309,7 +324,7 @@ def remediate_links(page, links):
             attrs += ' title="%s"' % htmllib.escape(title, quote=True)
             counts["links"] += 1
         return "<a%s>%s</a>" % (attrs, text)
-    return re.sub(r"<a\b([^>]*)>(.*?)</a\s*>", one, page, flags=re.I | re.S), counts
+    return htmlparse.opened_sub(LINK, one, page, LINK_CLOSE), counts
 
 
 def replace_language_of(page, language):
@@ -418,6 +433,7 @@ def remediate(source, destination, tables=None, alts=None, links=None, language=
     os.close(handle)
     with open(temporary, "wb") as fh:
         fh.write(raw if new == page else new.encode("utf-8"))
+    projectpaths.as_written(temporary)
     shutil.move(temporary, destination)
     counts["changed"] = int(new != page)
     return counts

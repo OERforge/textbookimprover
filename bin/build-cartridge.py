@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 build-cartridge.py -- build an IMS Common Cartridge manifest (and
-optionally the .imscc archive) from a directory of HTML pages.
+optionally the .imscc archive) from a project's HTML pages.
 
     build-cartridge.py                     # write imsmanifest.xml
     build-cartridge.py --check             # validate, write nothing
@@ -12,8 +12,8 @@ optionally the .imscc archive) from a directory of HTML pages.
 This script is read-only with respect to page content: it never edits an
 HTML file, an image, or anything under a media directory. It writes only
 the manifest, the file list, the samples, and the archive. That is
-what makes it safe to run repeatedly, and what lets it work on any tidy
-directory of HTML rather than only on output from convert.py.
+what makes it safe to run repeatedly. It reads the pages of a project's
+html target, in an output/ a run made.
 
 Configuration lives in packaging.yaml, with the book's own details in
 project.yaml. Everything that can be derived
@@ -74,14 +74,25 @@ except ImportError:
 # EPUB assembler builds its table of contents from the same declaration.
 from bookcontents import (  # noqa: E402
     natural_key, chapter_of, within_chapter_key, unrecognized_roles,
-    guess_contents, walk_contents, flatten_pages, contents_from_tree,
+    guess_contents, walk_contents, flatten_pages, contents_from_tree, is_generated,
+    leave_out, generated_entries, audience_problems, page_audiences, hidden_from_learners,
+    edition_of, audience_words, declared_pages,
     expand_split_sources, page_title, page_provenance, page_role,
     typed_by_title, TITLE_RE, META_RE,
     stem_title, slugify, clean_title, number_tree, numbered_title, opener_types,
 )
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import archivedates  # noqa: E402
+import education  # noqa: E402
+import licenses  # noqa: E402
+import lineage  # noqa: E402
+import people  # noqa: E402
 import projectpaths  # noqa: E402
+import tiversion  # noqa: E402
+import stamps  # noqa: E402
+import editions  # noqa: E402
+import texreads  # noqa: E402
 
 P = projectpaths.of
 try:
@@ -469,7 +480,7 @@ def choose_target(documents, requested):
     if not names:
         return None
     sys.exit("This configuration defines several packages (" +
-             ", ".join(names) + "). Choose one with --target.")
+             ", ".join(names) + "). Choose one with --package.")
 
 
 # What each package format's archive is called. The configuration library
@@ -504,6 +515,66 @@ def archive_name(settings, project, target):
     return name + extension
 
 
+def book_keywords(project, settings):
+    """The cartridge's keywords: project.keywords, or packaging.yaml's
+    where the project has none, as a package's were before."""
+    own = [str(k) for k in project.get("keywords") or [] if str(k).strip()]
+    return own or [str(k) for k in settings.get("keywords") or [] if str(k).strip()]
+
+
+def keyword_note(project, settings):
+    """The warning for a package's keywords that the project's don't
+    replace: where they belong now."""
+    if settings.get("keywords") and not project.get("keywords"):
+        return ("packaging.yaml's keywords are the cartridge's, as before; they're the "
+                "book's now, project.keywords, which the EPUB and the PDF take too: move "
+                "them there.")
+    return None
+
+
+def book_version(project, settings):
+    """The cartridge's version: project.version, or packaging.yaml's where
+    the project has none, as a package's was before, or 1.0."""
+    return (str(project.get("version") or "").strip()
+            or str(settings.get("version") or "").strip() or "1.0")
+
+
+def version_note(project, settings):
+    """The warning for a package's version: where it belongs now, or that
+    the project's replaces it."""
+    own = str(project.get("version") or "").strip()
+    packaged = str(settings.get("version") or "").strip()
+    if packaged and not own:
+        return ("packaging.yaml's version is the cartridge's, as before; it's the book's "
+                "now, project.version, which the colophon takes too: move it there.")
+    if packaged and own and packaged != own:
+        return (f"packaging.yaml's version, {packaged}, isn't used: the cartridge takes the "
+                f"book's, project.version, {own}. Take it out of packaging.yaml.")
+    return None
+
+
+def cartridge_edition(resolved, name, found):
+    """The edition a cartridge is (lib/editions.py), the one the html
+    target whose pages it holds builds, as (edition, problem): None where
+    the pages aren't a target's; a problem where the target names one the
+    project doesn't give, or the project's editions aren't right, for the
+    build to stop on. resolved's project becomes the edition's view of the
+    book, so the manifest, the file's name, and the DOI are the edition's,
+    and an LMS that holds the default edition's cartridge doesn't take
+    another edition's for a re-import of it."""
+    if not found:
+        return None, None
+    wrong = editions.problems(resolved.project)
+    if wrong:
+        return None, "; ".join(wrong[:3])
+    try:
+        edition = editions.for_target(resolved.project, name, "html")
+    except ValueError as exc:
+        return None, f"target {found[0]}: {exc}"
+    resolved.project = editions.view(resolved.project, edition)
+    return edition, None
+
+
 def legacy_view(resolved, target):
     """Project the resolved configuration into the v0.1 shape.
 
@@ -519,9 +590,11 @@ def legacy_view(resolved, target):
             "title": project["title"],
             "description": project["description"],
             "language": project["language"],
-            "version": settings["version"],
+            "version": book_version(project, settings),
             "modified": settings["modified"],
-            "keywords": list(settings["keywords"]),
+            # The project's keywords, or where it has none a package's
+            # own, as they were before the project took them (book_keywords).
+            "keywords": book_keywords(project, settings),
             "cartridge": archive_name(settings, project, target),
         },
         "contents": project["contents"],
@@ -612,10 +685,8 @@ def sample_commands(base, pages_dir):
     run that wrote only the project's."""
     here = os.path.dirname(os.path.abspath(__file__))
     where = os.path.relpath(P(base).top())
-    pages = "" if os.path.abspath(pages_dir) == os.path.abspath(P(base).top()) \
-        else f" --pages {os.path.relpath(pages_dir)}"
     return [
-        f"  python3 {os.path.join(here, 'build-cartridge.py')} -d {where}{pages} --init"
+        f"  python3 {os.path.join(here, 'build-cartridge.py')} -d {where} --init"
         f"    writes {SAMPLE_NAME}",
         f"  python3 {os.path.join(here, 'read-conversion-config.py')} -d {where} --init"
         "    writes conversion-sample.yaml",
@@ -730,14 +801,10 @@ MANIFEST_HEAD = """<?xml version="1.0" encoding="UTF-8"?>
           <lomimscc:string>{description}{version_note}</lomimscc:string>
         </lomimscc:description>
         <lomimscc:language>{language}</lomimscc:language>
-{keywords}      </lomimscc:general>
+{identifiers}{keywords}      </lomimscc:general>
       <lomimscc:lifeCycle>
-        <lomimscc:contribute>
-          <lomimscc:date>
-            <lomimscc:dateTime>{modified}</lomimscc:dateTime>
-          </lomimscc:date>
-        </lomimscc:contribute>
-      </lomimscc:lifeCycle>
+{contributes}      </lomimscc:lifeCycle>
+{educational}{rights}{relations}{classifications}
     </lomimscc:lom>
   </metadata>
   <organizations>
@@ -863,6 +930,80 @@ PARTS = {}      # piece stem -> (source stem, part number, parent titles)
 ROLES = {}      # page stem -> role, for a page that was not split
 
 
+def manifest_rights(project):
+    """The manifest's rights, where the book gives a license or a
+    copyright line: cost no for a Creative Commons license or CC0, which
+    cost nothing; copyrightAndOtherRestrictions yes, but no for CC0, which
+    asks nothing; and the copyright line and the license as the
+    description (lib/licenses.py). Each of the first two is said only
+    where the license says it, the profile's vocabularies being yes and
+    no alone. Where some pages have a license of their own
+    (project.licenses), the description says "except where otherwise
+    noted", and the two are said only where every license says them: the
+    profile's resource metadata has no rights of its own (CC 1.1's
+    resource LOM holds educational alone), so the pages' licenses are in
+    their text."""
+    license_id = str(project.get("license") or "").strip()
+    entries = project.get("licenses") or []
+    statement = licenses.statement(project.get("copyright"), license_id,
+                                   project.get("published"),
+                                   noted=licenses.exceptions(entries, license_id))
+    if not statement:
+        return ""
+    out = "      <lomimscc:rights>\n"
+    others = [entry["license"] for entry in entries if entry.get("license")]
+    if all(licenses.is_open(each) for each in [license_id, *others]):
+        free = all(licenses.known(each)[2] for each in [license_id, *others])
+        out += ("        <lomimscc:cost>\n"
+                "          <lomimscc:value>no</lomimscc:value>\n"
+                "        </lomimscc:cost>\n"
+                "        <lomimscc:copyrightAndOtherRestrictions>\n"
+                f"          <lomimscc:value>{'no' if free else 'yes'}</lomimscc:value>\n"
+                "        </lomimscc:copyrightAndOtherRestrictions>\n")
+    out += ("        <lomimscc:description>\n"
+            f"          <lomimscc:string>{xml_escape(statement)}</lomimscc:string>\n"
+            "        </lomimscc:description>\n"
+            "      </lomimscc:rights>\n")
+    return out
+
+
+def contributes(project, modified):
+    """The manifest's lifeCycle: a contribute for each kind of the book's
+    people, its role one of the fifteen the CC 1.1 profile takes, and each
+    person or organization an entity, a vCard (lib/people.py). The
+    authors are author; the adapters, then the editors, editor, the
+    nearest the profile has for an adapter; and the publisher publisher,
+    with the date, the release's (project.published) where it's given and
+    otherwise the package's, which a book with no publisher gives a
+    contribute of its own, as before. Contributors in other roles have none of the
+    profile's that fits, and aren't written."""
+    def contribute(role, entities, date=None):
+        out = "        <lomimscc:contribute>\n"
+        if role:
+            out += ("          <lomimscc:role>\n"
+                    f"            <lomimscc:value>{role}</lomimscc:value>\n"
+                    "          </lomimscc:role>\n")
+        for entity in entities:
+            out += f"          <lomimscc:entity>{xml_escape(entity)}</lomimscc:entity>\n"
+        if date:
+            out += ("          <lomimscc:date>\n"
+                    f"            <lomimscc:dateTime>{date}</lomimscc:dateTime>\n"
+                    "          </lomimscc:date>\n")
+        return out + "        </lomimscc:contribute>\n"
+    out = ""
+    for key, role in (("authors", "author"), ("adapters", "editor"), ("editors", "editor")):
+        entities = [people.vcard(person) for person in project.get(key) or []
+                    if people.name(person)]
+        if entities:
+            out += contribute(role, entities)
+    publisher = project.get("publisher")
+    if people.name(publisher):
+        out += contribute("publisher", [people.vcard(publisher, organization=True)], modified)
+    else:
+        out += contribute(None, [], modified)
+    return out
+
+
 def build_manifest(config, tree, page_files, common_files):
     """Assemble imsmanifest.xml.
 
@@ -885,20 +1026,90 @@ def build_manifest(config, tree, page_files, common_files):
                      "</lomimscc:string>\n"
                      "        </lomimscc:keyword>\n")
 
+    project = config.get("project") or {}
+    # The place and the time the book is about, each a coverage of its
+    # own, after the keywords.
+    for part in ("place", "time"):
+        text = str((project.get("coverage") or {}).get(part) or "").strip()
+        if text:
+            keywords += ("        <lomimscc:coverage>\n"
+                         f"          <lomimscc:string>{xml_escape(text)}</lomimscc:string>\n"
+                         "        </lomimscc:coverage>\n")
+    # The subtitle after the title, the profile's title holding one string.
+    subtitle = str(project.get("subtitle") or "").strip()
+    title = manifest["title"] + (": " + subtitle if subtitle else "")
+    # The book's DOI and address as identifiers, each in its catalog.
+    identifiers = ""
+    for catalog, entry in (("DOI", project.get("doi")), ("URI", project.get("url"))):
+        if str(entry or "").strip():
+            identifiers += ("        <lomimscc:identifier>\n"
+                            f"          <lomimscc:catalog>{catalog}</lomimscc:catalog>\n"
+                            f"          <lomimscc:entry>{xml_escape(str(entry))}</lomimscc:entry>\n"
+                            "        </lomimscc:identifier>\n")
+    # The series as what the book is part of, the profile's relation
+    # taking only a kind and a description of the other resource.
+    relations = ""
+    series = project.get("series") or {}
+    if str(series.get("name") or "").strip():
+        named = str(series["name"]).strip() + (
+            ", " + str(series["position"]).strip()
+            if str(series.get("position") or "").strip() else "")
+        relations = ("      <lomimscc:relation>\n"
+                     "        <lomimscc:kind>\n"
+                     "          <lomimscc:value>ispartof</lomimscc:value>\n"
+                     "        </lomimscc:kind>\n"
+                     "        <lomimscc:resource>\n"
+                     "          <lomimscc:description>\n"
+                     f"            <lomimscc:string>{xml_escape(named)}</lomimscc:string>\n"
+                     "          </lomimscc:description>\n"
+                     "        </lomimscc:resource>\n"
+                     "      </lomimscc:relation>\n")
+    # Each work the book is adapted from or based on as a relation of the
+    # kind isbasedon, its DOI the resource's identifier where it has one
+    # and its credit the description (lib/lineage.py), and the credit
+    # again after the version in the description, which an import shows.
+    credits = []
+    for entry in project.get("based_on") or []:
+        if not (isinstance(entry, dict) and str(entry.get("title") or "").strip()):
+            continue
+        credit = lineage.credit_sentence(entry)
+        credits.append(credit)
+        relations += ("      <lomimscc:relation>\n"
+                      "        <lomimscc:kind>\n"
+                      "          <lomimscc:value>isbasedon</lomimscc:value>\n"
+                      "        </lomimscc:kind>\n"
+                      "        <lomimscc:resource>\n")
+        if entry.get("doi"):
+            relations += ("          <lomimscc:identifier>\n"
+                          "            <lomimscc:catalog>DOI</lomimscc:catalog>\n"
+                          f"            <lomimscc:entry>{xml_escape(str(entry['doi']))}"
+                          "</lomimscc:entry>\n"
+                          "          </lomimscc:identifier>\n")
+        relations += ("          <lomimscc:description>\n"
+                      f"            <lomimscc:string>{xml_escape(credit)}</lomimscc:string>\n"
+                      "          </lomimscc:description>\n"
+                      "        </lomimscc:resource>\n"
+                      "      </lomimscc:relation>\n")
     head = MANIFEST_HEAD.format(
+        rights=manifest_rights(project),
+        educational=education.manifest_educational(project.get("education")),
+        classifications=education.manifest_classifications(project.get("education")),
         identifier=xml_escape(manifest["identifier"]),
-        title=xml_escape(manifest["title"]),
-        version_note=(" (version " + xml_escape(str(manifest.get("version", "")))
-                      + ")") if manifest.get("version") else "",
+        title=xml_escape(title),
+        identifiers=identifiers,
+        relations=relations,
+        version_note=((" (version " + xml_escape(str(manifest.get("version", "")))
+                       + ")") if manifest.get("version") else "")
+        + "".join(" " + xml_escape(credit) for credit in credits),
         description=xml_escape(manifest.get("description", "")),
         language=xml_escape(manifest.get("language", "en")),
         version=xml_escape(str(manifest.get("version", "1.0"))),
-        modified=manifest.get("modified") or build_day(),
         keywords=keywords,
+        contributes=contributes(project, project.get("published") or manifest.get("modified")
+                                or build_day()),
     )
 
     organization = config.get("organization") or {}
-    project = config.get("project") or {}
     wrapper = (wrapper_title(project, organization, manifest)
                if organization.get("wrap_in_module") else None)
     items = render_items(tree, 0, wrapper)
@@ -916,10 +1127,13 @@ def build_manifest(config, tree, page_files, common_files):
                              + href_of(under_prefix(prefix, ref)) + '"/>')
         resources.append("    </resource>")
 
+    audiences = page_audiences(tree)
     for stem in flatten_pages(tree):
         page = href_of(under_prefix(prefix, stem + ".html"))
         resources.append(f'    <resource identifier="res-{ncname(stem)}" '
                          f'type="webcontent" href="{page}">')
+        if roles_of(audiences.get(stem)):
+            resources.append(resource_roles(audiences.get(stem)))
         resources.append(f'      <file href="{page}"/>')
         for ref in page_files[stem]:
             resources.append('      <file href="'
@@ -941,32 +1155,247 @@ def build_manifest(config, tree, page_files, common_files):
 # main
 # --------------------------------------------------------------------------
 
+# The roles a page's audience gives its resource, in the order Canvas and
+# Moodle read them, the first alone (Instructor before Mentor).
+AUDIENCE_ROLES = (("instructors", "Instructor"), ("mentors", "Mentor"))
+
+
+def roles_of(audience):
+    """The roles a page's resource carries: none for everyone, or for an
+    audience with learners in it (an LMS shows a course's pages to its
+    instructors in any case, and Brightspace hides a page from learners
+    whose roles name another), else Instructor and Mentor as it names
+    them."""
+    if not hidden_from_learners(audience):
+        return []
+    return [role for name, role in AUDIENCE_ROLES if name in audience]
+
+
+def resource_roles(audience):
+    """The metadata element giving a resource its roles (CC 1.1's resource
+    profile of LOM: one educational, an intendedEndUserRole for each), or
+    "" for a resource every user can view."""
+    roles = roles_of(audience)
+    if not roles:
+        return ""
+    lines = ["      <metadata>", "        <lom:lom>", "          <lom:educational>"]
+    for role in roles:
+        lines += ["            <lom:intendedEndUserRole>",
+                  "              <lom:source>IMSGLC_CC_Rolesv1p1</lom:source>",
+                  f"              <lom:value>{role}</lom:value>",
+                  "            </lom:intendedEndUserRole>"]
+    lines += ["          </lom:educational>", "        </lom:lom>", "      </metadata>"]
+    return CRLF.join(lines)
+
+
+NAV_RE = re.compile(r'<nav class="book-(menu|pager)"[^>]*>.*?</nav>', re.S)
+
+
+# Where a picture's address goes, in a page's tags: a data: address there
+# is a picture in the page itself. A link's href isn't one.
+PICTURE_ATTRIBUTES = {"img": ("src", "srcset"), "source": ("srcset",),
+                      "video": ("poster",), "input": ("src",),
+                      "image": ("href", "xlink:href")}
+_TAG_NAME_RE = re.compile(r"<([a-zA-Z][\w:-]*)")
+# An attribute's name is tried only where one starts: tried inside a run of
+# a name's characters with no = after it, each place in the run costs the
+# rest of it, the square of a stranger's run.
+_ANY_ATTR_RE = re.compile(r"""(?<![\w:-])([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def data_pictures_in(markup):
+    """How many pictures the tags in markup give as data: addresses."""
+    count = 0
+    for tag in TAG_RE.findall(markup):
+        name = _TAG_NAME_RE.match(tag).group(1).lower()
+        wanted = PICTURE_ATTRIBUTES.get(name.rsplit(":", 1)[-1])
+        if not wanted:
+            continue
+        for attribute, double, single in _ANY_ATTR_RE.findall(tag[len(name) + 1:]):
+            if attribute.lower() not in wanted:
+                continue
+            value = html_module.unescape(double or single)
+            if attribute.lower() == "srcset":
+                count += len(re.findall(r"(?:^|,)\s*data:image/", value, re.I))
+            elif value.strip().lower().startswith("data:image/"):
+                count += 1
+    return count
+
+
+def data_picture_notes(tree, pages_dir):
+    """A warning naming the pages that show a picture by a data: address,
+    which Brightspace rewrites as a path in the course when it imports or
+    serves the page, so the picture doesn't show (notes/LMS-NOTES.md).
+    The page is packaged as it is."""
+    found = []
+    for stem in flatten_pages(tree):
+        path = os.path.join(pages_dir, stem + ".html")
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            markup = handle.read()
+        count = data_pictures_in(markup)
+        if count:
+            found.append((stem, count))
+    if not found:
+        return []
+    named = ", ".join(f"{stem}.html ({count})" for stem, count in found[:3]) + \
+        (", …" if len(found) > 3 else "")
+    return [f"{sum(c for _, c in found)} picture(s) on {len(found)} page(s) are given "
+            f"as data: addresses, in the page itself: {named}; Brightspace rewrites "
+            "such an address as a path in the course, and the picture doesn't show. "
+            "Write each to a file beside the page and name the file "
+            "(docs/brightspace.md)."]
+
+
+def audience_notes(tree, pages_dir):
+    """Warnings for a cartridge with pages hidden from learners: a page for
+    mentors alone, which Canvas shows learners; and each link from a page
+    learners can see to one they can't, which Brightspace, with its default
+    settings, opens for them; the links are left as they are. The
+    contents page's links, the menu's, and the pager's are
+    said once each, since they reach every page or the next one."""
+    audiences = page_audiences(tree)
+    hidden = {stem for stem, audience in audiences.items() if hidden_from_learners(audience)}
+    out = [f"{stem} is for mentors alone, which Canvas shows to learners: give it "
+           "instructors too to hide it there." for stem, audience in audiences.items()
+           if audience == ("mentors",)]
+    if not hidden:
+        return out
+    contents_pages = {entry[1] for entry in generated_entries(tree)
+                      if is_generated(entry) == "toc"}
+    menu, pager, linked, listed = set(), [], [], False
+    for stem in flatten_pages(tree):
+        if stem in hidden:
+            continue
+        path = os.path.join(pages_dir, stem + ".html")
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            markup = handle.read()
+        for found in NAV_RE.finditer(markup):
+            reached = {ref[:-5] for ref in references_in(found.group(0))} & hidden
+            if found.group(1) == "menu":
+                menu |= reached
+            else:
+                pager += [(stem, other) for other in sorted(reached)]
+        body = NAV_RE.sub("", markup)
+        reached = sorted({ref[:-5] for ref in references_in(body)} & hidden)
+        if stem in contents_pages:
+            if reached:
+                listed = True
+                out.append(f"the contents page, {stem}, links to {len(reached)} page(s) "
+                           "hidden from learners (" + ", ".join(reached[:3])
+                           + (", …" if len(reached) > 3 else "") + ").")
+            continue
+        linked += [(stem, other) for other in reached]
+    for stem, other in linked:
+        out.append(f"{stem} links to {other}, which is hidden from learners.")
+    if menu:
+        out.append(f"every page's menu links to the {len(menu)} page(s) hidden from "
+                   "learners.")
+    if pager:
+        out.append("the pager links to a page hidden from learners from "
+                   + ", ".join(f"{a} (to {b})" for a, b in pager[:3])
+                   + (", …" if len(pager) > 3 else "") + ".")
+    if linked or menu or pager or listed:
+        out.append("In Brightspace with its default settings, a learner who follows a "
+                   "link to a page hidden from learners can open it: a cartridge keeps "
+                   "such pages out of learners' way, not out of their reach "
+                   "(docs/brightspace.md).")
+    return out
+
+
+def references_in(markup):
+    """The pages (NAME.html) markup links to, by their names on disk."""
+    found = set()
+    for raw in SRC_RE.findall(markup):
+        ref = html_module.unescape(raw).strip()
+        if not ref or ref.lower().startswith(EXTERNAL):
+            continue
+        ref = unquote(ref.split("#", 1)[0].split("?", 1)[0])
+        if ref.endswith(".html") and "/" not in ref:
+            found.add(ref)
+    return found
+
+
+def package_stamp_path(base, package):
+    """Where a package's stamp is kept (lib/stamps.py)."""
+    return P(base).stamp_file(stamps.stamp_name("package", P(base).package_name(package)))
+
+
+def forget_package_stamp(base, package):
+    """A run by hand builds whatever it's asked, which its stamp doesn't
+    record: the stamp goes, so the next run from convert.py builds the
+    package again."""
+    if not hasattr(P(base), "stamp_file"):
+        return
+    path = package_stamp_path(base, package)
+    if os.path.isfile(path) and not os.path.islink(path):
+        os.remove(path)
+
+
+def package_stamp(base, package, found, schema, project_schema, resolved, args):
+    """A package's stamp (lib/stamps.py), and the one recorded at its last
+    build or None: its packaging settings; the stamp of the html target
+    it's made from, which stands for its pages; the files it names; the
+    software; and the options that change it, the --toc file by its
+    outline, so a PDF rebuilt with the same bookmarks changes nothing."""
+    root = os.path.abspath(P(base).top())
+    held = stamps.read_stamp(P(base).stamp_file(stamps.stamp_name("target", found[0]))) \
+        if found else None
+    toc = None
+    if args.toc:
+        reader = epub_outline if args.toc.lower().endswith(".epub") else pdf_outline
+
+        def read(path):
+            # One that can't be read is said so where the outline's used.
+            try:
+                return reader(path)
+            except SystemExit:
+                return [(-1, "no outline")]
+        toc = stamps.OutlineCache(P(base).stamp_file("outlines.json"), root).digest(
+            args.toc, read) if os.path.isfile(args.toc) else "missing"
+    options = {"--toc": toc, "--include-all-html": bool(args.include_all_html),
+               "--zip": bool(args.zip), "--no-validate": bool(args.no_validate)}
+    stamp = stamps.Stamp(
+        settings=stamps.settings_digest(schema, project_schema, resolved, root, "package"),
+        sources=held.digest if held else "none",
+        # What packaging names beside the pages, a thumbnail or a linked
+        # document, once it names any.
+        top=stamps.named_digest(root, ()),
+        software=stamps.software_digest(()),
+        options=stamps.options_digest(options))
+    return stamp, stamps.read_stamp(package_stamp_path(base, package))
+
+
 def build_day(environ=None):
     """The day a manifest gives when modified doesn't say one: the day
     SOURCE_DATE_EPOCH names, in UTC, where it's set, so that a book built
     again under it has the same manifest, and otherwise today."""
-    epoch = (os.environ if environ is None else environ).get("SOURCE_DATE_EPOCH", "")
-    if epoch.strip().isdigit():
-        return datetime.fromtimestamp(int(epoch), timezone.utc).date().isoformat()
+    import tiversion
+    epoch = tiversion.epoch(environ)
+    if epoch is not None:
+        return datetime.fromtimestamp(epoch, timezone.utc).date().isoformat()
     return date.today().isoformat()
 
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
+    # A SOURCE_DATE_EPOCH that names no moment stops it here, before anything
+    # is written (tiversion.epoch).
+    tiversion.epoch()
     parser = argparse.ArgumentParser(
         description="Build an IMS Common Cartridge manifest from HTML pages.")
-    parser.add_argument("--pages", default=None,
-                        help="read the pages from this directory rather "
-                             "than from --dir, which keeps the configuration, "
-                             "the sample, the manifest, and the archive; "
-                             "convert.py passes an html target's output_dir")
+    # Taken to say they're gone: a package's pages and its manifest's
+    # place aren't the command line's to give.
+    parser.add_argument("--pages", default=None, help=argparse.SUPPRESS)
     parser.add_argument("-d", "--dir", default=".",
-                        help="directory holding the pages (default: .)")
+                        help="the project's folder (default: .)")
     parser.add_argument("-c", "--config", default=None,
                         help=f"config file (default: <dir>/{CONFIG_NAME})")
-    parser.add_argument("-o", "--output", default=None,
-                        help="manifest to write (default: <dir>/imsmanifest.xml)")
+    parser.add_argument("-o", "--output", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--zip", action="store_true",
                         help="also build the .imscc archive")
     parser.add_argument("--include-all-html", action="store_true",
@@ -986,9 +1415,11 @@ def main():
     parser.add_argument("--no-validate", action="store_true",
                         help="skip checking the manifest against the "
                              "Common Cartridge schemas")
-    parser.add_argument("--target", default=None, metavar="NAME",
+    parser.add_argument("--package", default=None, metavar="NAME",
                         help="which package to build, when the config "
                              "defines more than one")
+    parser.add_argument("--target", default=None, metavar="NAME",
+                        help="--package's old name, which goes after 1.0")
     parser.add_argument("--allow-unknown-keys", action="store_true",
                         help="report settings this version does not know "
                              "about instead of refusing them, and keep "
@@ -1007,27 +1438,132 @@ def main():
                         # Retired in v0.2: conversion reads its own config
                         # now, so the packaging tool no longer has to be
                         # present for a folder of documents to convert.
-                        help="write the conversion-time settings (header and "
-                             "footer sources, spacer rules) into DIR for "
-                             "convert.py to read, then stop. Writes only into "
-                             "DIR, never into the content directory.")
+                        help="retired in v0.2: stops, naming "
+                             "bin/read-conversion-config.py, since convert.py "
+                             "reads its own settings")
+    projectpaths.add_part_option(parser)
+    # From convert.py, in a run that builds each package beside its
+    # folder and swaps it in: write it there.
+    parser.add_argument("--beside", action="store_true", help=argparse.SUPPRESS)
+    # From convert.py's --rebuild: build the package whatever its stamp.
+    parser.add_argument("--rebuild", action="store_true", help=argparse.SUPPRESS)
+    import sandbox
+    sandbox.add_options(parser)
     args = parser.parse_args()
+    # The presets, and the options they set (lib/presets.py).
+    import presets
+    settled = presets.settle(args)
+    why = projectpaths.not_a_project(args.dir)
+    if why:
+        sys.exit(f"{why} Nothing was built.")
+    projectpaths.name_from_project(args.dir, stdout=True)
+    try:
+        again = sandbox.started_inside(args)
+    except sandbox.Unavailable as exc:
+        sys.exit(f"{exc}. Nothing was built.")
+    if not args.beside and not again:
+        for line in settled.lines():
+            print(line, file=sys.stderr)
+        # Run by hand: the checks a run makes before it starts this, the
+        # lock it holds, and its temporary folder.
+        for note in projectpaths.by_hand(args.dir):
+            print(note, file=sys.stderr)
+        # A release's day, as a run would announce it (projectarchive.dated).
+        import projectarchive
+        for note in projectarchive.announce_by_hand(args.dir):
+            print(note, file=sys.stderr)
+        # The ISBNs' hyphens, as a run checks them before it starts this.
+        import isbnranges
+        lines, stop = isbnranges.checked(projectpaths.of(args.dir))
+        for line in lines:
+            print(line, file=sys.stderr)
+        if stop:
+            sys.exit("Stopping: an ISBN's hyphens aren't where its agency puts them, and the "
+                     "package's colophon would show them so. Nothing was built.")
+    projectpaths.set_part(args.part, args.dir)
+    projectpaths.build_beside(args.dir, args.beside)
+    if not args.beside:
+        # Run by hand, it packages in the sandbox a run of convert.py
+        # packages in, started again inside it, as the run is
+        # (sandbox.build_by_hand); --beside is convert.py's, which starts it
+        # inside its own, or with --no-sandbox. It starts no program, but
+        # reads the pages and the book's files with Python alone.
+        try:
+            code = sandbox.build_by_hand(args.dir, __file__, sys.argv[1:], args,
+                                         parser=parser,
+                                         paths=("-c", "--config", "--toc", "--project-hint"))
+        except (sandbox.Unavailable, ValueError) as exc:
+            sys.exit(f"{exc}. Nothing was built.")
+        if code is not None:
+            return code
     if args.include_all_html_old:
         print("WARNING: --includeallhtml is deprecated and goes after 1.0: use "
               "--include-all-html, the same option.", file=sys.stderr)
         args.include_all_html = True
 
+    if args.target:
+        print("WARNING: --target is --package now, the name of a package and not of a "
+              "conversion target; --target goes after 1.0.", file=sys.stderr)
+        args.package = args.package or args.target
+
     base = args.dir
     config_path = args.config or P(base).packaging_file()
+    # A package's pages are a target's, found by its name in output/, and
+    # its files go to its own folder under output/packages/: neither is a
+    # path the command line gives.
+    package = None
+    if args.pages or args.output:
+        sys.exit("--pages and -o are no longer taken: a "
+                 "package's pages are those of the html target its includes names, "
+                 "or the project's first, read from output/<target>/, and its "
+                 "manifest is written to output/packages/<package>/.")
+    declared = oerconfig.declared_targets(config_path)
+    package = args.package or (next(iter(declared)) if len(declared) == 1 else None)
+    if package and package not in declared and not args.init:
+        sys.exit(f"--package {package}: {CONFIG_NAME} declares "
+                 + (", ".join(declared) or "no package") + ".")
+    default_part = P(base).default_part()
+    includes = (declared.get(package) or {}).get("includes") or []
+    try:
+        found = oerconfig.pages_target(
+            P(base).config_file(), includes if isinstance(includes, list) else [],
+            projectpaths.run_part() or default_part, default_part)
+    except oerconfig.ConfigError as exc:
+        sys.exit(str(exc))
+    if found is None and not args.init:
+        sys.exit("No html target for the package's pages: its includes names none, "
+                 "and the part has none. A package is made from an html target's "
+                 "pages.")
+    # The edition the html target whose pages these are builds: a
+    # cartridge of a site for learners is that edition, leaves out the
+    # pages the site does, and carries its identifier (cartridge_edition).
+    edition_name, edition, edition_problem = None, None, None
+    if found:
+        block = oerconfig.declared_targets(P(base).config_file()).get(found[0], {})
+        edition_name = block.get("edition") if isinstance(block, dict) else None
+    if found:
+        if not projectpaths.run_part():
+            # The pages' part is the package's: its contents, and its
+            # own identifier and title where it has them.
+            projectpaths.set_part(found[2], base)
+        args.pages = P(base).target_place(found[0], found[1] or None)
+        # A target built with convert.py's --allow-read read files outside
+        # the project, which a package can't hold: its stamp names them.
+        held = stamps.read_stamp(P(base).stamp_file(stamps.stamp_name("target", found[0]))) \
+            if hasattr(P(base), "stamp_file") else None
+        if held is not None and held.allowed and not args.init:
+            sys.exit(texreads.not_packaged(f"The package {package}" if package
+                                           else "The cartridge", found[0], held.allowed,
+                                           found[2]) + " Nothing was packaged.")
     sample_path = P(base).report(SAMPLE_NAME)
-    output_path = args.output or P(base).package_file("imsmanifest.xml")
+    output_path = args.output or P(base).package_file("imsmanifest.xml", package)
 
     if args.emit_conversion_config:
         sys.exit("--emit-conversion-config was retired in v0.2. Conversion "
                  "reads its own configuration:\n"
                  "    python3 bin/read-conversion-config.py -d . DIR")
 
-    pages_dir = args.pages or base
+    pages_dir = args.pages or P(base).target_place("html")
     # --init writes its samples before a first run has written any pages.
     listed = os.listdir(pages_dir) if os.path.isdir(pages_dir) or not args.init else []
     stems = sorted((f[:-5] for f in listed if f.endswith(".html")),
@@ -1072,15 +1608,26 @@ def main():
         # --init writes the defaults as the files give them and every
         # package's block as its own, so it resolves with none chosen: one
         # chosen would write its overrides as everyone's defaults.
-        target = None if args.init else choose_target(documents, args.target)
+        target = None if args.init else choose_target(documents, args.package)
         try:
             resolved = oerconfig.resolve(
                 schema, project_schema, documents, target=target,
                 allow_unknown=args.allow_unknown_keys)
         except oerconfig.ConfigError as exc:
             sys.exit(str(exc))
+        # The release's day, where the run that started this one found the
+        # release and project.published isn't set (projectarchive.dated);
+        # --init writes the settings as the files give them.
+        if not args.init:
+            import projectarchive
+            projectarchive.dated(resolved.project)
         for warning in resolved.warnings:
             print(f"WARNING: {warning}", file=sys.stderr)
+        for note in (keyword_note(resolved.project, resolved.settings),
+                     version_note(resolved.project, resolved.settings)):
+            if note:
+                print(f"WARNING: {note}", file=sys.stderr)
+        edition, edition_problem = cartridge_edition(resolved, edition_name, found)
         config = legacy_view(resolved, target)
 
         # Two packages of the same format both derive the same
@@ -1144,6 +1691,7 @@ def main():
         # Nothing to resolve, but the code below still needs the schema's
         # own defaults so that a sample can be written from them.
         resolved = oerconfig.resolve(schema, project_schema, [])
+        edition, edition_problem = cartridge_edition(resolved, edition_name, found)
         if not config:
             config = legacy_view(resolved, None)
 
@@ -1179,11 +1727,57 @@ def main():
                 notes.append(f"manifest.{key} defaulted to {value!r}.")
     config["manifest"] = manifest
 
+    # ---- what's built: the package's stamp -------------------------------
+    # In a run from convert.py, which builds beside, a package whose stamp
+    # is its last build's, and whose folder is there, isn't built again;
+    # run by hand, it is, and the stamp no longer says what's there.
+    stamp = None
+    if not (args.check or args.init or fatal):
+        if args.beside:
+            stamp, old = package_stamp(base, package, found, schema, project_schema,
+                                       resolved, args)
+            name = P(base).package_name(package)
+            place = P(base).package_place(package)
+            there = os.path.isfile(os.path.join(place, "imsmanifest.xml")) and (
+                not args.zip or os.path.isfile(os.path.join(place, manifest["cartridge"])))
+            if not args.rebuild and old is not None and not stamps.changed(old, stamp) \
+                    and there and not os.path.islink(place):
+                print(f"Package {name}: up to date, and not built (its stamp is its last "
+                      "build's; --rebuild builds it anyway).")
+                # The folder it would have been built in, made empty above.
+                folder = os.path.dirname(output_path)
+                while os.path.basename(folder) != "work" and os.path.isdir(folder) \
+                        and not os.path.islink(folder) and not os.listdir(folder):
+                    os.rmdir(folder)
+                    folder = os.path.dirname(folder)
+                return 0
+            print(f"Package {name}: built, since "
+                  + ("--rebuild asks for it" if args.rebuild else
+                     stamps.why(old, stamp, "package")) + ".")
+        else:
+            forget_package_stamp(base, package)
+
     # ---- contents --------------------------------------------------------
     available = set(stems)
     used, problems = set(), []
+    # How the pages not in contents were placed, for the build record
+    # (lib/buildrecord.py's write_package).
+    placement = {"pages": len(stems)}
 
     guessed_contents = False
+    # An audience that isn't one stops the build: a page meant for
+    # instructors alone would otherwise go to learners.
+    fatal.extend(audience_problems(config.get("contents")))
+    if edition_problem:
+        fatal.append(edition_problem)
+    # An edition's html target left out the pages its audience doesn't name
+    # (edition_of), which contents still lists: they're counted as pages,
+    # so each keeps its number, and cut once the book is numbered.
+    if edition and config.get("contents"):
+        every = walk_contents(
+            expand_split_sources(config["contents"], stems, TITLES, PARTS, ROLES),
+            available | declared_pages(config["contents"]), set(), [])
+        available |= set(flatten_pages(edition_of(every, edition.audience)[1]))
     if config.get("contents"):
         tree = walk_contents(
             expand_split_sources(config["contents"], stems, TITLES, PARTS,
@@ -1244,6 +1838,9 @@ def main():
                                               TITLES, PARTS, ROLES)}],
                     available, used, problems))
 
+            placement.update({"not in contents": len(extra), "ordered from the outline":
+                              len(placed), "not in the outline": len(leftover),
+                              "outline entries matching no page": len(unmapped)})
             print(f"Read {os.path.basename(args.toc)}: {len(placed)} of "
                   f"{len(extra)} unplaced page(s) ordered from the outline.")
             if unmapped:
@@ -1318,6 +1915,9 @@ def main():
                       "items": sorted(unplaceable, key=natural_key)}],
                     available, used, problems))
 
+            placement.update({"not in contents": len(extra), "added to chapters": joined,
+                              "in new chapters": len(created),
+                              "under the unsorted group": len(unplaceable)})
             where = f" inside \"{dest_title}\"" if dest_title else ""
             summary = []
             if joined:
@@ -1341,15 +1941,38 @@ def main():
                 print(f"  Listed under grouping.back_matter in {CONFIG_NAME}, "
                       "they sort where the list puts them.", file=sys.stderr)
         else:
+            placement.update({"not in contents": len(extra), "left out": len(extra)})
             print(f"WARNING: {len(extra)} .html file(s) are not listed in "
                   "contents and were left out:", file=sys.stderr)
             for stem in extra:
                 print(f"  {stem}.html", file=sys.stderr)
             print("  Use --include-all-html to append them.", file=sys.stderr)
 
+    # The edition's tree, numbered first so each page keeps its number.
+    cut = bool(edition)
+    if cut:
+        opener_types(tree, TITLES)
+        if config.get("numbering"):
+            number_tree(tree, TITLES)
+        tree, left = edition_of(tree, edition.audience)
+        if left:
+            print(f"{len(list(flatten_pages(left)))} page(s) the contents give to "
+                  f"readers other than {audience_words(edition.audience)} are left out, "
+                  f"as the html target {found[0]} leaves them out of "
+                  f"{editions.described(edition)}.", file=sys.stderr)
+    # A colophon the HTML target leaves out (its colophon: off) isn't in
+    # the package either.
+    if stems and any(is_generated(entry) == "colophon" and not os.path.exists(
+            os.path.join(pages_dir, entry[1] + ".html")) for entry in generated_entries(tree)):
+        tree = leave_out(tree, "colophon")
+
     # Under --init with no pages to read, contents can only fail to match.
     for problem in problems if stems or not args.init else []:
         print(f"WARNING: {problem}", file=sys.stderr)
+    for note in audience_notes(tree, pages_dir) if stems else []:
+        print(f"WARNING: {note}", file=sys.stderr)
+    for note in data_picture_notes(tree, pages_dir) if stems else []:
+        print(f"WARNING: {note}", file=sys.stderr)
 
     # ---- referenced files ------------------------------------------------
     common_files = [str(f) for f in (config.get("common_files") or [])]
@@ -1396,6 +2019,11 @@ def main():
         settled, sample_targets = sample_inputs(
             resolved, documents, target, sample["contents"])
         project_sample_path = P(base).report(PROJECT_SAMPLE_NAME)
+        # A sample beside the file it stands for is renamed; one among
+        # the run's reports is moved to where the settings are read.
+        use_project = projectpaths.adopt(project_sample_path, P(base).project_file())
+        use_packaging = projectpaths.adopt(sample_path, P(base).packaging_file())
+        use_packaging = use_packaging[0].upper() + use_packaging[1:]
         for problem in fatal:
             print(f"ERROR: {problem}", file=sys.stderr)
         if args.init:
@@ -1406,21 +2034,20 @@ def main():
             dump_sample(sample, sample_path, notes, unknown_roles,
                         schema, project_schema, settled, sample_targets,
                         include_project=inline or False)
-            print(f"Wrote {sample_path}: every packaging setting with its "
-                  f"description, your own where you set one. Rename it to "
-                  f"{CONFIG_NAME} to use it.")
+            print(f"Wrote {sample_path}: every packaging setting but a deprecated one, with its "
+                  f"description, your own where you set one. {use_packaging} "
+                  "to use it.")
             if not has_project_file and not inline:
                 if os.path.exists(project_sample_path):
                     print(f"Kept {project_sample_path}, which a run wrote: "
-                          f"edit it and rename it to {PROJECT_NAME}.")
+                          f"edit it and {use_project}.")
                 else:
                     project_sample(project_schema, settled, documents, hint,
                                    bool(declared_contents), args.toc,
                                    project_sample_path, notes)
                     print(f"Wrote {project_sample_path}: the book's identifier, "
                           "title, language, and contents, with every other "
-                          f"project setting. Edit it and rename it to "
-                          f"{PROJECT_NAME}.")
+                          f"project setting. Edit it and {use_project}.")
         elif unnamed:
             used = project_sample(project_schema, settled, documents, hint,
                                   bool(declared_contents), args.toc,
@@ -1428,10 +2055,11 @@ def main():
             print(f"\nWrote {project_sample_path}"
                   + (f", with {', '.join(used)} from {hint.get('source')}"
                      if used else "") + ".", file=sys.stderr)
-            print(f"Edit it, rename it to {PROJECT_NAME}, and run again.",
-                  file=sys.stderr)
+            print(f"Edit it, {use_project}, and run again.", file=sys.stderr)
             print("Every project setting is in there with its description, so "
-                  "nothing you had set is lost by renaming it. The packaging "
+                  "nothing you had set is lost by "
+                  f"{projectpaths.adopt(project_sample_path, P(base).project_file(), True)}. "
+                  "The packaging "
                   "and conversion settings have samples of their own:",
                   file=sys.stderr)
             for line in sample_commands(base, pages_dir):
@@ -1443,14 +2071,16 @@ def main():
                             inline, sample["contents"], hint,
                             bool(declared_contents), args.toc))
             print(f"\nWrote {sample_path}.", file=sys.stderr)
-            print(f"Edit it, rename it to {CONFIG_NAME}, and run again.",
+            print(f"Edit it, {use_packaging[0].lower() + use_packaging[1:]}, and run again.",
                   file=sys.stderr)
             print("Every setting is in there with its description, so nothing "
-                  "you had set is lost by renaming it.", file=sys.stderr)
+                  "you had set is lost by "
+                  f"{projectpaths.adopt(sample_path, P(base).packaging_file(), True)}.",
+                  file=sys.stderr)
         return 0 if args.init else 1
 
     opener_types(tree, TITLES)
-    if config.get("numbering"):
+    if config.get("numbering") and not cut:
         number_tree(tree, TITLES)
     xml = build_manifest(config, tree, page_files, common_files)
 
@@ -1473,7 +2103,7 @@ def main():
 
     with open(output_path, "w", encoding="utf-8", newline="") as handle:
         handle.write(xml)
-    list_path = P(base).package_file(FILE_LIST_NAME)
+    list_path = P(base).package_file(FILE_LIST_NAME, package)
     with open(list_path, "w", encoding="utf-8") as handle:
         if prefix:
             # zip -@ names each member after the path it reads, so this
@@ -1489,8 +2119,8 @@ def main():
                 "# Build the archive with --zip instead.\n")
         handle.write("\n".join(file_list) + "\n")
 
-    print(f"Wrote {output_path}: {pages} page(s), {assets} asset(s).")
-    print(f"Wrote {list_path}.")
+    print(f"Wrote {projectpaths.placed(output_path)}: {pages} page(s), {assets} asset(s).")
+    print(f"Wrote {projectpaths.placed(list_path)}.")
 
     # Validate before building anything from it. A manifest that does not
     # conform still gets written, so it can be looked at, but the archive
@@ -1502,6 +2132,11 @@ def main():
             print("", file=sys.stderr)
             print("The manifest was written so you can inspect it, but no "
                   "archive was built from it.", file=sys.stderr)
+            if projectpaths.placed(output_path) != output_path:
+                # Built beside the package's folder, which keeps what an
+                # earlier run left: say where this one is.
+                print(f"  It's {output_path}, until the next run; the package's "
+                      "folder is as it was.", file=sys.stderr)
             print("  Re-run with --no-validate to build one anyway.",
                   file=sys.stderr)
             return 1
@@ -1526,31 +2161,54 @@ def main():
                   + (f", with {', '.join(used)} from {hint.get('source')}"
                      if used else "") + ".")
 
-    cartridge = P(base).package_file(config["manifest"]["cartridge"])
+    cartridge = P(base).package_file(config["manifest"]["cartridge"], package)
     if args.zip:
         with zipfile.ZipFile(cartridge, "w", zipfile.ZIP_DEFLATED) as archive:
             # imsmanifest.xml sits at the package root whatever else
             # does; Common Cartridge requires it there.
-            archive.write(output_path, "imsmanifest.xml")
+            # Each member dated SOURCE_DATE_EPOCH's moment where it's
+            # set, so a package built again under it is the same bytes.
+            archivedates.write_file(archive, output_path, "imsmanifest.xml")
             for ref in file_list[1:]:
-                archive.write(os.path.join(pages_dir, ref),
-                              under_prefix(prefix, ref))
+                archivedates.write_file(archive, os.path.join(pages_dir, ref),
+                                        under_prefix(prefix, ref))
         size = os.path.getsize(cartridge) / 1048576
-        print(f"Wrote {cartridge} ({size:.1f} MB, {len(file_list)} entries).")
+        print(f"Wrote {projectpaths.placed(cartridge)} ({size:.1f} MB, "
+              f"{len(file_list)} entries).")
     else:
         print("\nTo build the cartridge:")
-        if prefix:
-            # The manual route cannot produce a prefixed layout, so it is
-            # not offered as though it could.
-            print("  re-run this script with --zip")
-            print(f"  ({FILE_LIST_NAME} lists the files, but zip -@ cannot "
-                  f"place them under {prefix}/)")
-        else:
-            print(f"  cd {pages_dir} && zip -q -X "
-                  f"{config['manifest']['cartridge']} -@ < {FILE_LIST_NAME}")
-            print("  (or re-run this script with --zip)")
+        # The list is in the package's folder and the pages in their
+        # target's, so zip -@ can't be run on it in either.
+        print("  re-run this script with --zip")
 
+    # Built beside the package's folder, in a run that does: put in its
+    # place whole, now that the build is done.
+    P(base).put_package_in_place(package)
+    if stamp is not None:
+        stamps.write_stamp(package_stamp_path(base, package), stamp)
+        record_package(base, package, args, placement)
     return 0
+
+
+def record_package(base, package, args, placement):
+    """What the build record says of this package's build, beside its
+    stamp: the outline --toc read, by its path and SHA-256, and how its
+    pages were placed (lib/buildrecord.py)."""
+    import buildrecord
+    values = {"package": P(base).package_name(package), "placed": placement,
+              "include all html": bool(args.include_all_html), "zip": bool(args.zip)}
+    if args.toc:
+        given = os.path.abspath(args.toc)
+        top = os.path.realpath(P(base).top())
+        real = os.path.realpath(given)
+        values["toc"] = {
+            "file": os.path.relpath(real, top) if real.startswith(top + os.sep) else given,
+            "sha256": buildrecord.digest(given) if os.path.isfile(given) else "missing"}
+    try:
+        buildrecord.write_package(base, values)
+    except OSError as exc:
+        print(f"NOTE: the build record won't say how package {values['package']} was "
+              f"built: {exc}.", file=sys.stderr)
 
 
 def shell_quote(value):
@@ -1558,4 +2216,11 @@ def shell_quote(value):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Started by a run: the programs it starts get the run's processor
+    # time (lib/limits.py).
+    import limits
+    limits.inherit()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

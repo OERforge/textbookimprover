@@ -38,10 +38,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
-import html as html_module
 import importlib
 import os
 import re
+import shutil
 import sys
 from urllib.parse import urlsplit
 
@@ -52,9 +52,11 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import htmlparse as hp
+    import mathjaxtex
+    import pagestyles
     import sitesource
-    from unpacking import (contents_tree, project_yaml, write_report, summarize,
-                           zip_problem)
+    from unpacking import (Placed, add_part_option, contents_tree, copied_in,
+                           project_yaml, write_report, summarize, zip_problem)
 except ImportError as exc:
     sys.exit(f"Cannot find the library ({exc}). It should be in a lib/ "
              "directory beside bin/.")
@@ -67,6 +69,9 @@ THIRD_PARTY = ("cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com",
                "fonts.gstatic.com", "cdn.mathjax.org", "polyfill.io",
                "www.googletagmanager.com", "www.google-analytics.com")
 SEPARATORS = (" | ", " \u2013 ", " \u2014 ", " - ")
+# The folders the copy of a web archive is written in until it's moved
+# into the project's upstream/, taken out when the program ends.
+TEMPORARY = []
 
 
 def split_titles(titles):
@@ -83,17 +88,87 @@ def split_titles(titles):
     return None, titles
 
 
+def meta_properties(root, names=("og:site_name", "og:title")):
+    """{name: content} for each of names a <meta property=name> in the
+    page's tree gives, the first with content, read from the tree as
+    parsed: a pattern over the page's text read each <meta> to its end and
+    past, the square of a stranger's thousands of them."""
+    found = {}
+    for element in root.iter():
+        if hp.local(element.tag) != "meta":
+            continue
+        name, content = element.get("property"), element.get("content")
+        if name in names and name not in found and content:
+            found[name] = content.strip()
+    return found
+
+
+def held_warning(held, placed, cut=None):
+    """What to say of web archives that hold the recording browser's
+    cookies or tokens ({name: sitesource.Held}): how many of each, the
+    hosts, and where a copy of the archive went, the copy without them
+    (cut, a sitesource.CutDown) or the archive itself, and what of a
+    cookie's value the copy's responses repeat in their content. Never a
+    value."""
+    def listed(hosts):
+        return ", ".join(projectpaths.shown(h) for h in hosts[:5]) + (
+            ", and others" if len(hosts) > 5 else "")
+    names = sorted(held)
+    hosts = sorted(set().union(*(held[n].hosts_of() for n in names)))
+    shown = listed(hosts)
+    counts = "; ".join((f"{projectpaths.shown(n)}, " if len(names) > 1 else "")
+                       + held[n].said() for n in names)
+    which = " and ".join(projectpaths.shown(n) for n in names)
+    many = len(names) > 1
+    it = "them" if many else "it"
+    text = (f"WARNING: {which} {'hold' if many else 'holds'} the cookies or tokens of the "
+            f"browser that recorded {it}, which may let whoever has {it} use that "
+            f"browser's sign-ins until they end: {counts}, for {len(hosts)} host(s) "
+            f"({shown}). The sources get none of the headers that carry them. ")
+    if cut and placed.source:
+        copy = projectpaths.shown(placed.source)
+        if cut.in_bodies and not cut.blank:
+            text += (f"The project's copy, {copy}, holds none of their headers, nor the "
+                     f"requests the browser sent, but {cut.in_bodies} of its responses "
+                     "repeat the value of one of those cookies in their own content (a "
+                     "site's script can hold a session's id), for "
+                     f"{len(cut.body_hosts)} host(s) ({listed(sorted(cut.body_hosts))})")
+        else:
+            text += (f"The project's copy, {copy}, holds none of them, nor the requests "
+                     "the browser sent"
+                     + (", the value of one of those cookies overwritten in the content of "
+                        f"{cut.in_bodies} of its responses (--blank-cookies)"
+                        if cut.in_bodies else ""))
+        if cut.unsearched:
+            text += (f" ({cut.unsearched} of its pages, scripts, style sheets, or data not "
+                     "searched for their values: unpack-report.csv)")
+        text += (f": keep the copy and {which} to yourself, or take the copy out of "
+                 "upstream/ and unpack again with --blank-cookies"
+                 if cut.in_bodies and not cut.blank
+                 else f": keep {which} itself to yourself")
+    elif placed.source:
+        text += (f"The part is unpacked from {projectpaths.shown(placed.source)}, which "
+                 "holds them too: share the project only as an archive packed without "
+                 "--with-upstream")
+    else:
+        text += f"Keep {it} to yourself"
+    return text + (", or record the book again signed out (docs/making-warcs.md, "
+                   "Signing in while recording).")
+
+
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Unpack pages saved from the web into HTML sources or "
                     "an offline copy, every reference pointing at what is "
                     "here.")
     parser.add_argument("inputs", nargs="+",
                         help="a directory of saved pages or .mhtml files, "
-                             "or .mhtml files")
-    parser.add_argument("-o", "--output", required=True)
+                             ".mhtml files, or web archives (WARC or WACZ "
+                             "files)")
+    parser.add_argument("-o", "--output", required=True,
+                        help="the folder to write the project in")
     parser.add_argument("--whole-pages", action="store_true",
                         help="keep each page whole: an offline copy of the "
                              "site rather than a book's sources")
@@ -106,11 +181,25 @@ def main():
                                               sitesource.PROFILES],
                         help="the generator's profile, when it isn't "
                              "recognized")
+    parser.add_argument("--whole-archive", action="store_true",
+                        help="copy a web archive into the project's upstream/ whole, with "
+                             "the requests its browser sent and the cookies and tokens its "
+                             "records hold, rather than a copy of its responses without "
+                             "them")
+    parser.add_argument("--blank-cookies", action="store_true",
+                        help="in the copy of a web archive the project's upstream/ is "
+                             "given, overwrite with x's the value of any of the archive's "
+                             "cookies found in a page's, a script's, or data's own content, "
+                             "as a site's script can repeat a session's id, rather than "
+                             "count it and keep it; that content is written as decoded, "
+                             "and a revisit of it is given its new digest unless the revisit "
+                             "comes first in the archive")
+    add_part_option(parser)
     args = parser.parse_args()
     out = args.output
-    if os.path.exists(out) and os.listdir(out):
-        sys.exit(f"{out} exists and is not empty; unpacking would mix two "
-                 "books. Name another directory with -o.")
+    options = ((["--whole-pages"] if args.whole_pages else [])
+               + ([f"--profile={args.profile}"] if args.profile else [])
+               + [f"--third-party={host}" for host in args.third_party])
     backend = hp.require()
 
     for given in args.inputs:
@@ -118,23 +207,81 @@ def main():
         problem = zip_problem(given) if os.path.isfile(given) else None
         if problem:
             sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
+    # A web archive the project's upstream/ is given is a copy without what
+    # its browser's sign-ins can be in, and the part is unpacked from that
+    # copy, as a run would unpack it again (sitesource.cut_down). Its
+    # resources are written to the same folder as they're read.
+    inputs, cut = list(args.inputs), None
+    copying = (len(inputs) == 1 and not args.from_run and not args.whole_archive
+               and sitesource.is_warc(inputs[0]) and copied_in(out, inputs[0]))
+    if args.blank_cookies and not copying:
+        sys.exit("--blank-cookies is for the copy of one web archive, given from outside "
+                 "the project, that its upstream/ is given, and no such copy is made here"
+                 + (" (--whole-archive copies the archive whole)" if args.whole_archive
+                    else "") + ". Nothing was unpacked.")
     try:
-        site = sitesource.load(args.inputs)
+        work = projectpaths.mkdtemp(prefix="unpack-site-")
+    except OSError as exc:
+        sys.exit(f"No folder could be made to write in ({exc.strerror or exc}); TMPDIR "
+                 "names where it's made. Nothing was unpacked.")
+    TEMPORARY.append(work)
+    if copying:
+        try:
+            cut = sitesource.cut_down(inputs[0], work, blank=args.blank_cookies)
+        except sitesource.TooMuch as exc:
+            sys.exit(f"{exc}, more than an unpacker takes. Nothing was unpacked.")
+        except sitesource.Unreadable as exc:
+            sys.exit(f"{exc}. Nothing was unpacked.")
+        except sitesource.Unwritten as exc:
+            sys.exit(f"{exc} (TMPDIR names the folder it's written in before it's moved "
+                     "into the project). Nothing was unpacked.")
+        inputs = [cut.path]
+    try:
+        site = sitesource.load(inputs, work)
     except sitesource.TooMuch as exc:
         # A web archive's records are counted as they're read, held to
         # the limits a zip is held to here.
         sys.exit(f"{exc}, more than an unpacker takes. Nothing was unpacked.")
+    except sitesource.Unreadable as exc:
+        sys.exit(f"{exc}. Nothing was unpacked.")
+    except sitesource.Unwritten as exc:
+        sys.exit(f"{exc} (TMPDIR names the folder a web archive's resources are written "
+                 "in before they're moved into the project). Nothing was unpacked.")
     if not site.pages:
         sys.exit("No saved pages found.")
+    for page in site.pages.values():
+        try:
+            page.root = hp.parse(page.text)
+        except hp.Unread as why:
+            sys.exit(f"{page.url} can't be read: {why}. Nothing was unpacked.")
+        # Before a profile or the menus take anything out of the tree.
+        page.properties = meta_properties(page.root)
+    placed = Placed(out, args.part, inputs[0] if len(inputs) == 1 else None,
+                    "site", options, from_run=args.from_run,
+                    made_from=args.inputs[0] if cut else None)
+    if cut:
+        placed.copy_said = (f"a copy of {projectpaths.shown(args.inputs[0])} without the "
+                            "requests its browser sent, the cookies its responses set or "
+                            "carried, or a record holding a token"
+                            + (", the value of one of its cookies overwritten in the "
+                               f"content of {cut.in_bodies} response(s)"
+                               if cut.blank and cut.in_bodies else "")
+                            + " (unpack-report.csv, upstream-copy)")
+    if args.part and len(args.inputs) > 1:
+        placed.unrecorded = ("More than one input was given, so the part's from, which "
+                             "names one file, isn't written.")
     notes = list(site.notes)
     keep_hosts = set(THIRD_PARTY) | set(args.third_party)
-    for page in site.pages.values():
-        page.root = hp.parse(page.text)
 
     profile = next((p for p in sitesource.PROFILES
                     if p["name"] == args.profile), None) or \
         sitesource.detect_profile([p.text for p in site.pages.values()])
     sitesource.page_names(site, leaf=profile.get("names") == "leaf")
+    for url in site.unwrapped:
+        if url in site.pages:
+            notes.append((site.pages[url].name + ".html", "apps-script",
+                          "a Google Apps Script page: the author's own HTML, "
+                          "read from the wrapper's goog.script.init"))
     notes.append(("site", "profile",
                   f"{profile['name']}: "
                   + ("named with --profile" if args.profile else
@@ -158,11 +305,9 @@ def main():
     # A title that ends with the site's own name (og:site_name, "OER
     # Commons") loses it: the site isn't the page.
     for url, page in site.pages.items():
-        m = re.search(r"""<meta[^>]*property=["']og:site_name["'][^>]*"""
-                      r"""content=["']([^"']+)["']""", page.text)
-        if not m:
+        name = page.properties.get("og:site_name")
+        if not name:
             continue
-        name = html_module.unescape(m.group(1)).strip()
         for sep in SEPARATORS:
             if titles[url].endswith(sep + name) and \
                     len(titles[url]) > len(sep + name):
@@ -209,7 +354,7 @@ def main():
                   if hp.local(e.tag) == "meta"
                   and (e.get("name") or "").lower() == "author"]
         for text in found:
-            for name in re.split(r",\s*(?:and\s+)?|\s+and\s+", text):
+            for name in re.split(r",\s*(?:and\s+)?|(?<!\s)\s+and\s+", text):
                 if name.strip() and name.strip() not in authors:
                     authors.append(name.strip())
         if authors:
@@ -221,6 +366,8 @@ def main():
 
     os.makedirs(out, exist_ok=True)
     used, missing, markup, transformed, formulas = set(), [], {}, {}, 0
+    tally = mathjaxtex.Tally(notes)
+    lines, capped = {}, []
     for url, page in site.pages.items():
         root = page.root
         if not args.whole_pages:
@@ -235,6 +382,14 @@ def main():
                 notes.append((page.name + ".html", "no-content-region",
                               "the profile's content selectors found "
                               "nothing; the whole page is kept"))
+            # What the page's own <style> sets on a line of its own,
+            # before the <style> goes (lib/pagestyles.py).
+            over = []
+            lined = pagestyles.own_lines(root, content, over)
+            if lined:
+                lines[page.name] = lined
+            if over:
+                capped.append(page.name)
             parent_of = hp.parents(content)
             doomed = [e for selector in profile["chrome"]
                       for e in hp.select(content, selector) if e is not content]
@@ -242,8 +397,7 @@ def main():
                        if hp.local(e.tag) in ("style", "link", "noscript")
                        or (hp.local(e.tag) == "script" and not
                            sitesource.MATH_SCRIPT.search(e.get("type") or ""))]
-            for element in doomed:
-                hp.drop(element, parent_of)
+            hp.drop_all(doomed, parent_of)
             # The profile's chapter heading is the page's title.
             if profile.get("title"):
                 for heading in hp.select(content, profile["title"])[:1]:
@@ -256,6 +410,11 @@ def main():
                     transformed[kind] = transformed.get(kind, 0) + count
             if book:
                 book.transform(page, content)
+            elif sitesource.USES_MATHJAX.search(page.text):
+                # What MathJax reads in a formula and the import doesn't
+                # (\label, \ce), as the page's MathJax reads it.
+                mathjaxtex.read_page(page.name + ".html", content, tally,
+                                     mathjaxtex.tags_of(page.text))
             # <a name="x"> with no href: an anchor Pandoc's reader drops.
             # Ids and fragments take one form (see fragment_id).
             for element in content.iter():
@@ -290,18 +449,33 @@ def main():
         notes.append(("site", "mathjax-tex",
                       f"{formulas} formula(s) written as TeX the run reads "
                       "as math; a browser's save has only the rendering"))
+    notes += tally.summary()
     for kind, count in sorted(transformed.items()):
         if count:
             notes.append(("site", "table-" + kind,
                           f"{count} {profile['name']} table(s) of this kind "
                           "rewritten as what they are"))
     names = sitesource.resource_names(site, used)
-    notes += [n for n in site.notes if n[1] == "extension-corrected"]
+    notes += [n for n in site.notes if n[1] in (
+        "extension-corrected", "data-picture-left", "data-picture-unread")]
+    for name, count in sorted(lines.items()):
+        notes.append((name + ".html", "stylesheet-line",
+                      f"{count} element(s) the page's own styles set on a "
+                      "line of its own (its <style>, or a flex or grid "
+                      "container's), kept on it"))
+    for name in sorted(capped):
+        notes.append((name + ".html", "stylesheet-capped",
+                      "the page's own styles were matched against its elements "
+                      f"until {pagestyles.MAX_CHECKS:,} checks; those after kept "
+                      "their own style alone"))
+    for name, count in sorted(site.data_pictures.items()):
+        notes.append((name + ".html", "data-picture",
+                      f"{count} picture(s) given as data: addresses, written "
+                      "to assets/ as files"))
     for key, relative in names.items():
         path = P(out).source(*relative.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as fh:
-            fh.write(site.resources[key][0])
+        site.write_resource(key, path)
     for url, page in site.pages.items():
         with open(P(out).source(page.name + ".html"), "w",
                   encoding="utf-8") as fh:
@@ -335,10 +509,8 @@ def main():
     # the first page says it is (og:title), or the first entry's title.
     og = ""
     for url in [e[2] for e in entries] + list(site.pages):
-        m = re.search(r"""<meta[^>]*property=["']og:title["'][^>]*"""
-                      r"""content=["']([^"']+)["']""", site.pages[url].text)
-        if m:
-            og = html_module.unescape(m.group(1)).strip()
+        if "og:title" in site.pages[url].properties:
+            og = site.pages[url].properties["og:title"]
             break
     title = (book.title if book else "") or book_title or og or (
         titles.get(entries[0][2]) if entries else "") or host
@@ -350,15 +522,36 @@ def main():
     if book:
         notes += book.summary(profile["name"])
     if not args.whole_pages:
-        with open(P(out).project_file(), "w",
-                  encoding="utf-8") as fh:
-            fh.write(project_yaml("unpack-site.py", meta, tree, {}, unnamed,
-                                  title))
-    write_report(P(out).report("unpack-report.csv"), notes)
-    summarize(notes, out, len(site.pages))
-    print(f"{len(names)} resource(s) under {out}/assets/, each once.")
+        placed.write_project(project_yaml("unpack-site.py", meta, tree, {}, unnamed,
+                                          title))
+    # A browser's archive may hold its maker's sign-ins: counted, never
+    # copied out (docs/making-warcs.md), and counted in the archive itself
+    # where the part was unpacked from a copy without them.
+    if cut:
+        site.held[cut.label] = cut.held
+        notes.append(("upstream/" + cut.name, "upstream-copy", cut.row()))
+    held = {name: count for name, count in site.held.items() if count}
+    for name in sorted(held):
+        notes += held[name].notes(name)
+    write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
+    summarize(notes, out, len(site.pages), placed)
+    print(f"{len(names)} resource(s) under {placed.where}/assets/, each once.")
+    if held:
+        # On standard error, one line, which a run passes on (convert.py's
+        # pass_on) when it unpacks the part on its first run.
+        print(held_warning(held, placed, cut), file=sys.stderr)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Started by a run: the programs it starts get the run's processor
+    # time (lib/limits.py).
+    import limits
+    limits.inherit()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback
+    finally:
+        for folder in TEMPORARY:
+            shutil.rmtree(folder, ignore_errors=True)

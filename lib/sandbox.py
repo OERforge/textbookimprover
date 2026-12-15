@@ -1,0 +1,1240 @@
+"""The sandbox a run converts in: what it can see, write, and reach.
+
+A book can make the programs a run starts read files: raw LaTeX's
+\\input, Lua's io.open and io.lines, a picture a page names, a writer that
+fetches what a page names by URL. The read checks stop what can be found
+by reading the book (texreads, convert.py's check_reads); a sandbox is
+the wall behind them, for what can't be found that way.
+
+    kind, why = sandbox.available()          # "bwrap", "landlock", or None
+    code = sandbox.run(kind, command, base, part, ...)
+
+A run of one part, once it has unpacked the part's upstream file and
+made its sidecars UTF-8, starts itself again inside the sandbox and
+waits for it (convert.py's enter_sandbox). Inside:
+
+- bubblewrap (bwrap), where it works: the system's programs and
+  libraries (/usr), the parts of /etc a run reads (SHOWN_ETC), a passwd,
+  group, and hosts file of its own, TeX's trees, TextbookImprover's
+  folder, its Python, the programs on the path and the tools the
+  environment names, the person's own fonts, and the project, all
+  read-only; output/ writable; /tmp and the home folder empty and
+  writable, and gone when the run ends; no network; a new session, so
+  it can't type into the terminal it was started from.
+- Landlock, where bubblewrap doesn't work: the same folders, read-only,
+  and output/ writable, but an outside file's name and size are still
+  visible, though not its contents, /etc's passwd is the system's, and
+  TCP is refused only from Landlock's version 4 (Linux 6.7). /proc is
+  shown whole to TextbookImprover's own scripts and the browser, and to
+  none of the other programs a run starts (narrow_started).
+- With neither, the run stops, unless --no-sandbox.
+
+The environment inside is TextbookImprover's own list (KEPT, KEPT_PREFIXES),
+anything else dropped, with --sandbox-env NAME for one more; and
+--sandbox-read PATH shows one more file or folder, read-only.
+
+Copyright (C) 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import ctypes
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+
+import projectpaths
+import texreads
+
+# The variable a run inside is started with, naming the sandbox; the run
+# inside believes it only when the sandbox can be seen (inside()).
+INSIDE = "TEXTBOOKIMPROVER_SANDBOX"
+# What a run under Landlock shows (landlock_paths), as JSON: what a
+# program the run starts is shown to read again, /proc left out
+# (narrow_started).
+SHOWN_VARIABLE = "TEXTBOOKIMPROVER_SANDBOX_SHOWN"
+# The programs a run under Landlock starts with /proc as the run has it:
+# the browser that checks pages and what drives it (Playwright's driver,
+# a node), which read their own processes' entries there.
+KEEP_PROC = ("node", "nodejs", "chrome", "chromium", "chromium-browser", "google-chrome",
+             "headless_shell")
+OWN = texreads.OWN
+
+# The environment a run keeps inside, by name and by prefix: the locale and
+# the clock, the path, Python's, TeX's, Pandoc's, TextbookImprover's own,
+# and each tool's (convert.py, outputcheck, pdfcheck, acecheck, axecheck,
+# decksave, the reveal.js copy). A token, a key, an agent's socket, the
+# display, and a proxy aren't among them.
+KEPT = ("PATH", "LANG", "LANGUAGE", "TZ", "TERM", "COLUMNS", "LINES", "NO_COLOR",
+        "SOURCE_DATE_EPOCH", "HOME", "USER", "LOGNAME", "TMPDIR",
+        "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONIOENCODING", "PYTHONUTF8",
+        "PYTHONHASHSEED", "PYTHONWARNINGS", "VIRTUAL_ENV",
+        "JAVACMD", "JAVA_HOME", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
+        "EPUBCHECK_JAR", "VNU_JAR", "VERAPDF", "VERAPDF_WCAG", "ACE", "AXE_CORE_DIR",
+        "PLAYWRIGHT_BROWSERS_PATH", "REVEALJS_DIR", "LIBREOFFICE", "CLASSPATH_PREFIX",
+        "DOWNSAMPLED", "BOOK_LATEX_COLORS", "BOOK_LATEX_LAYOUT",
+        "FONTCONFIG_FILE", "FONTCONFIG_PATH", "NODE_PATH", "PUPPETEER_EXECUTABLE_PATH")
+KEPT_PREFIXES = ("LC_", "OER_", "TEXTBOOKIMPROVER_", "TEX", "KPSE", "BIBINPUTS", "BSTINPUTS",
+                 "PANDOC")
+# Variables whose value names a file or folder a program needs to see:
+# the tools the environment names, and TeX's and Python's paths.
+NAMING = ("EPUBCHECK_JAR", "VNU_JAR", "VERAPDF", "VERAPDF_WCAG", "ACE", "AXE_CORE_DIR",
+          "PLAYWRIGHT_BROWSERS_PATH", "REVEALJS_DIR", "LIBREOFFICE", "JAVA_HOME", "JAVACMD",
+          "VIRTUAL_ENV", "PYTHONPATH", "NODE_PATH", "TEXMFHOME", "TEXMFLOCAL", "TEXINPUTS",
+          "FONTCONFIG_FILE", "FONTCONFIG_PATH", "PUPPETEER_EXECUTABLE_PATH")
+
+# What of /etc a run reads (the traces of three books' builds, and what
+# the programs it starts read besides): the dynamic loader's cache, the
+# fonts' settings, the paper size, Perl's and latexmk's, TeX's, Java's,
+# LibreOffice's, Ghostscript's, ImageMagick's, the XML catalogs, the
+# certificates, the time zone, the media types Python's mimetypes reads,
+# the links Debian's alternatives make. Inside bubblewrap, passwd, group,
+# and hosts are files of the sandbox's own (written()), naming only the
+# person running it.
+SHOWN_ETC = ("alternatives", "fonts", "ghostscript", "gnutls", "ImageMagick-6",
+             "ImageMagick-7", "java", "LatexMk", "ld.so.cache", "ld.so.conf", "ld.so.conf.d",
+             "libpaper.d", "libreoffice", "localtime", "magic", "mime.types",
+             "nsswitch.conf", "os-release", "papersize", "paperspecs", "perl", "ssl",
+             "texmf", "timezone", "xdg", "xml", "xpdfrc")
+ETC_PREFIXES = ("java-", "ImageMagick")
+# The person's own fonts and fontconfig's settings, under the home folder.
+HOME_SHOWN = (".fonts", ".fonts.conf", ".fonts.conf.d", os.path.join(".local", "share", "fonts"),
+              os.path.join(".config", "fontconfig"))
+# The top of the system: shown read-only, or made the links they are.
+TOP_SYSTEM = ("bin", "sbin", "lib", "lib32", "lib64", "libx32")
+
+
+class Unavailable(Exception):
+    """Why a sandbox can't be had here."""
+
+
+# -- what's here --------------------------------------------------------------
+
+def bwrap_works():
+    """Whether bubblewrap is here and can make its namespaces: None, or why
+    not, in words."""
+    program = shutil.which("bwrap")
+    if not program:
+        return "bubblewrap (bwrap) isn't installed"
+    command = [program, "--unshare-all", "--die-with-parent", "--ro-bind", "/usr", "/usr"]
+    command += system_links()
+    command += ["--proc", "/proc", "--dev", "/dev", "true"]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=20,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"bubblewrap couldn't be started ({exc})"
+    if done.returncode != 0:
+        said = (done.stderr.strip().splitlines() or [""])[-1]
+        return f"bubblewrap couldn't make its namespaces here ({said or done.returncode})"
+    return None
+
+
+def landlock_version():
+    """Landlock's version (ABI) in this kernel, or 0."""
+    if not sys.platform.startswith("linux"):
+        return 0
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        version = libc.syscall(SYS_CREATE_RULESET, None, ctypes.c_size_t(0),
+                               ctypes.c_uint32(1))
+    except (OSError, AttributeError):
+        return 0
+    return version if version > 0 else 0
+
+
+def available():
+    """(kind, why): "bwrap" where bubblewrap works, else "landlock" where
+    the kernel has it, else None, with why bubblewrap doesn't work."""
+    why = bwrap_works()
+    if why is None:
+        return "bwrap", None
+    if landlock_version():
+        return "landlock", why
+    return None, why
+
+
+def landlock_warning(why, what="this run is sandboxed", browser=True):
+    """The warning where Landlock stands in for bubblewrap (why, bubblewrap's
+    reason), what it is that's sandboxed so: what Landlock doesn't refuse,
+    which bubblewrap does. browser: whether what's sandboxed may start the
+    browser that checks pages, which alone of what a run starts is shown
+    /proc (narrow_started)."""
+    version = landlock_version()
+    return (f"WARNING: {why or 'bubblewrap is not used here'}, so {what} with Landlock (version {version}), which is weaker: a "
+            "file outside what it shows can't be read, but its name and size can be seen"
+            + (", and the browser that checks pages (--wcag) can read another program's "
+               "command line" if browser else "")
+            + (", and the network isn't refused here, Landlock refusing TCP only from its "
+               "version 4 (Linux 6.7)" if version < 4 else
+               ", and UDP, a DNS lookup among it, isn't refused")
+            + "; a connection to a socket file on this machine isn't refused either, "
+            "WSL's own among them. bubblewrap does better (sudo apt install bubblewrap).")
+
+
+def inside():
+    """The sandbox this run is in, or None: what INSIDE says, believed only
+    where it shows (bubblewrap's new process numbers, Landlock's refusal to
+    list /). A run that says it's inside and isn't raises Unavailable."""
+    kind = os.environ.get(INSIDE)
+    if not kind:
+        return None
+    if kind == "bwrap" and os.getpid() <= 3:
+        return kind
+    if kind == "landlock":
+        try:
+            os.listdir("/")
+        except PermissionError:
+            return kind
+    raise Unavailable(f"{INSIDE} says the run is inside {kind}, and it isn't")
+
+
+def within():
+    """The sandbox this process is in, a run's or one its programs were
+    started in, or None: what INSIDE says, believed only where it shows
+    (in bubblewrap's process namespace its first process is bubblewrap;
+    under Landlock, / can't be listed). inside() is the run's own test,
+    made where the run is the namespace's first process or near it."""
+    kind = os.environ.get(INSIDE)
+    if kind == "bwrap":
+        try:
+            with open("/proc/1/comm", encoding="utf-8") as fh:
+                if fh.read().strip() == "bwrap":
+                    return kind
+        except OSError:
+            pass
+    elif kind == "landlock":
+        try:
+            os.listdir("/")
+        except PermissionError:
+            return kind
+    return None
+
+
+# -- what's shown -------------------------------------------------------------
+
+def system_links():
+    """bubblewrap's arguments for /bin, /lib and the rest: a link where the
+    system has one (/bin -> usr/bin), the folder read-only where it has a
+    folder."""
+    args = []
+    for name in TOP_SYSTEM:
+        path = os.path.join(os.sep, name)
+        if os.path.islink(path):
+            args += ["--symlink", os.readlink(path), path]
+        elif os.path.isdir(path):
+            args += ["--ro-bind", path, path]
+    return args
+
+
+def _under(path, folder):
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def etc_shown():
+    """The entries of /etc a run reads, those that are here."""
+    try:
+        names = os.listdir("/etc")
+    except OSError:
+        return []
+    return sorted(os.path.join("/etc", n) for n in names
+                  if n in SHOWN_ETC or n.startswith(ETC_PREFIXES))
+
+
+# Mounts of another machine's drives: WSL's of Windows' (drvfs, over 9p),
+# and a virtual machine's shared folder (9p).
+OTHER_DRIVES = ("9p", "v9fs", "drvfs")
+
+
+def _mounts():
+    """(mount point, its file system's type) for each mount, from
+    /proc/self/mounts, its octal escapes read; [] where it can't be read."""
+    if "mounts" not in _CACHE:
+        found = []
+        try:
+            with open("/proc/self/mounts", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    fields = line.split()
+                    if len(fields) >= 3:
+                        point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)),
+                                       fields[1])
+                        found.append((point, fields[2]))
+        except OSError:
+            pass
+        _CACHE["mounts"] = found
+    return _CACHE["mounts"]
+
+
+_CACHE = {}
+
+
+def on_other_drive(path, mounts=None):
+    """Whether a folder is on another drive than the system's: under /mnt
+    or /media, where WSL mounts Windows' drives and a desktop a removable
+    one, or on a mount of another machine's drive (OTHER_DRIVES). WSL puts
+    Windows' own program folders on the path (/mnt/c/Windows/System32 and
+    the rest): the sandbox shows none of them, and they leave its path, as
+    --allow-read refuses /mnt and /media unless told otherwise."""
+    if not path or not os.path.isabs(path):
+        return False
+    plain = os.path.abspath(path)
+    if any(_under(plain, top) for top in ("/mnt", "/media")):
+        return True
+    real = os.path.realpath(plain)
+    if any(_under(real, top) for top in ("/mnt", "/media")):
+        return True
+    return any(kind in OTHER_DRIVES and point != os.sep and _under(real, point)
+               for point, kind in (_mounts() if mounts is None else mounts))
+
+
+def program_folders(mounts=None):
+    """The folders of the programs on the path, and of what a link there
+    leads to, outside /usr: a tool installed in the home folder or /opt,
+    reached through a link in ~/.local/bin. A folder on another drive
+    (on_other_drive) isn't one, and isn't looked into, which under WSL
+    would read Windows' folders over its slow file system on every run.
+    A program in a bin/ folder is shown with the install around it, but
+    for one that holds a temporary folder (projectpaths'
+    shared_temporary_folders), whose bin/ alone is shown then."""
+    temporary = projectpaths.shared_temporary_folders()
+    found = []
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        if not folder or not os.path.isabs(folder) or on_other_drive(folder, mounts) \
+                or not os.path.isdir(folder):
+            continue
+        real = os.path.realpath(folder)
+        if _under(real, "/usr"):
+            continue
+        found.append(real)
+        try:
+            entries = os.listdir(real)
+        except OSError:
+            continue
+        for name in entries:
+            path = os.path.join(real, name)
+            if not os.path.islink(path):
+                continue
+            target = os.path.realpath(path)
+            if _under(target, "/usr") or on_other_drive(target, mounts) \
+                    or not os.path.exists(target):
+                continue
+            parent = os.path.dirname(target)
+            install = os.path.dirname(parent)
+            found.append(install if os.path.basename(parent) == "bin" and not any(
+                _under(t, install) for t in temporary) else parent)
+    return found
+
+
+def python_folders():
+    """This Python's folders: its prefixes, the folder of the name it was
+    started by and of the file that name leads to, and every folder on its
+    path."""
+    found = [sys.prefix, sys.base_prefix, sys.exec_prefix,
+             os.path.dirname(os.path.abspath(sys.executable)),
+             os.path.dirname(os.path.realpath(sys.executable))]
+    found += [p for p in sys.path if p and os.path.isabs(p)]
+    return [os.path.realpath(p) for p in found if os.path.exists(p)]
+
+
+def link_chain(path):
+    """The links a path goes through to its file, each (where the link
+    is, what it says), in the order they're met: a Python that uv or pyenv
+    keeps under the home folder is often reached by a link to a folder of
+    links."""
+    found, seen = [], set()
+    todo = [p for p in os.path.abspath(path).split(os.sep) if p]
+    here = os.sep
+    while todo and len(seen) < 40:
+        here = os.path.join(here, todo.pop(0))
+        if os.path.islink(here) and here not in seen:
+            seen.add(here)
+            said = os.readlink(here)
+            found.append((here, said))
+            rest = [p for p in said.split(os.sep) if p]
+            here = os.sep if os.path.isabs(said) else os.path.dirname(here)
+            todo = rest + todo
+    return found
+
+
+def python_links():
+    """The links this Python's names go through (link_chain), for the
+    sandbox to make where it shows their files."""
+    found = []
+    for path in (sys.executable, sys.prefix, sys.base_prefix, sys.exec_prefix):
+        for link in link_chain(path):
+            if link not in found:
+                found.append(link)
+    return found
+
+
+def named_folders(environment):
+    """The files and folders the kept environment's variables name, a
+    file's folder for a file (a jar finds its libraries beside it)."""
+    found = []
+    for name in NAMING:
+        for value in environment.get(name, "").split(os.pathsep):
+            value = value.strip().rstrip("/") if value.strip() != "/" else ""
+            if not value or not os.path.isabs(value):
+                continue
+            real = os.path.realpath(value)
+            if os.path.isfile(real):
+                found.append(os.path.dirname(real))
+            elif os.path.isdir(real):
+                found.append(real)
+    return found
+
+
+def tex_folders():
+    """TeX's trees and its programs' folder."""
+    found = list(texreads.tex_trees())
+    program = shutil.which("lualatex") or shutil.which("kpsewhich")
+    if program:
+        found.append(os.path.dirname(os.path.realpath(program)))
+    return found
+
+
+def home_shown(home):
+    return [os.path.join(home, n) for n in HOME_SHOWN if os.path.exists(os.path.join(home, n))]
+
+
+def shown(base, environment, also=(), home=None):
+    """The real paths shown read-only, besides /usr, /etc's, and the
+    project: TextbookImprover's folder, Python's, the programs', TeX's, the
+    tools the environment names, the fonts' cache, the person's fonts, and
+    also (--allow-read's folders, --sandbox-read's paths). None is the root,
+    the home folder, or a folder holding it, whose binding would undo the
+    empty home folder, or a temporary folder others write in or one
+    holding it (projectpaths' shared_temporary_folders), whose binding
+    would show what they left; such a one is left out, said in the second
+    list (left_why)."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    temporary = projectpaths.shared_temporary_folders()
+    root = os.path.realpath(projectpaths.of(base).top())
+    wanted = [OWN] + python_folders() + program_folders() + tex_folders() \
+        + named_folders(environment) + home_shown(home) + ["/var/cache/fontconfig"] \
+        + [os.path.realpath(p) for p in also]
+    paths, left = [], []
+    for path in wanted:
+        if not os.path.exists(path) or _under(path, "/usr") or _under(path, "/etc") \
+                or _under(path, root) or _under(path, "/proc") or _under(path, "/dev"):
+            continue
+        if path == os.sep or _under(home, path) or any(_under(t, path) for t in temporary):
+            left.append(path)
+            continue
+        if path not in paths:
+            paths.append(path)
+    # A folder inside another shown one needs no binding of its own.
+    paths = [p for p in paths if not any(q != p and _under(p, q) for q in paths)]
+    return sorted(paths), sorted(set(left))
+
+
+def left_why(path, home=None):
+    """Why shown left path out, in words."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    if path == os.sep:
+        return "it's the whole file system"
+    if _under(home, path):
+        return "it's your home folder, or holds it"
+    held = [t for t in projectpaths.shared_temporary_folders() if _under(t, path)]
+    return f"it's a temporary folder others write in, or holds one ({held[0]})" if held \
+        else "it isn't one the sandbox shows"
+
+
+# -- the environment ----------------------------------------------------------
+
+def kept_environment(extra=()):
+    """The kept variables (KEPT, KEPT_PREFIXES) and extra, the path without
+    another drive's folders (on_other_drive)."""
+    kept = {k: v for k, v in os.environ.items()
+            if k in KEPT or k.startswith(KEPT_PREFIXES) or k in extra}
+    if "PATH" in kept:
+        kept["PATH"] = os.pathsep.join(p for p in kept["PATH"].split(os.pathsep)
+                                       if p and not on_other_drive(p))
+    return kept
+
+
+def environment(base, kind, extra=()):
+    """The environment inside: the kept variables, and extra
+    (--sandbox-env), and INSIDE naming the sandbox; TeX's variable tree
+    (TEXMFVAR) and caches in the project's output/work/, since TeX's own
+    tree is read-only inside."""
+    kept = kept_environment(extra)
+    work = os.path.realpath(projectpaths.of(base).run_work())
+    kept["TEXMFVAR"] = os.path.join(work, "texmf-var")
+    kept["XDG_CACHE_HOME"] = os.path.join(work, "cache")
+    kept[INSIDE] = kind
+    return kept
+
+
+# -- bubblewrap ---------------------------------------------------------------
+
+def written(base, home):
+    """The passwd, group, and hosts files the sandbox shows, written into
+    output/work/sandbox/: only the person running it, and localhost."""
+    folder = projectpaths.of(base).run_work("sandbox")
+    os.makedirs(folder, exist_ok=True)
+    uid, gid = os.getuid(), os.getgid()
+    try:
+        import pwd
+        name = pwd.getpwuid(uid).pw_name
+    except (ImportError, KeyError):
+        name = "person"
+    files = {"passwd": f"{name}:x:{uid}:{gid}::{home}:/bin/sh\n",
+             "group": f"{name}:x:{gid}:\n",
+             "hosts": "127.0.0.1 localhost\n::1 localhost\n"}
+    made = {}
+    for file, text in files.items():
+        path = os.path.join(folder, file)
+        with projectpaths.open_below(projectpaths.of(base).top(), path,
+                                     encoding="utf-8") as fh:
+            fh.write(text)
+        made[file] = os.path.realpath(path)
+    return made
+
+
+def bwrap_command(base, command, paths, home=None):
+    """The bubblewrap command that runs command, a list, in base inside the
+    sandbox, paths shown read-only besides the system's."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    root = os.path.realpath(projectpaths.of(base).top())
+    output = os.path.realpath(projectpaths.of(base).run_output())
+    args = [shutil.which("bwrap"), "--unshare-all", "--die-with-parent", "--new-session",
+            "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr"] + system_links()
+    for path in etc_shown():
+        args += ["--ro-bind", path, path]
+    for file, path in written(base, home).items():
+        args += ["--ro-bind", path, os.path.join("/etc", file)]
+    args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run"]
+    # The home folder empty and writable, before anything under it is shown.
+    if not _under(home, "/tmp") and home != os.sep:
+        args += ["--tmpfs", home]
+    for path in sorted(paths, key=lambda p: p.count(os.sep)):
+        args += ["--ro-bind", path, path]
+    # A link of Python's in a folder the sandbox makes empty (the home
+    # folder, /tmp), made again there; one in a folder it shows is there.
+    for link, said in python_links():
+        if any(_under(link, top) for top in ("/tmp", "/run", home)) \
+                and not any(_under(link, shown) for shown in paths):
+            args += ["--symlink", said, link]
+    args += ["--ro-bind", root, root, "--bind", output, output, "--chdir", root]
+    return args + list(command)
+
+
+# -- Landlock -----------------------------------------------------------------
+
+SYS_CREATE_RULESET, SYS_ADD_RULE, SYS_RESTRICT_SELF = 444, 445, 446
+PR_SET_NO_NEW_PRIVS = 38
+RULE_PATH_BENEATH, RULE_NET_PORT = 1, 2
+FS = {"execute": 1, "write_file": 2, "read_file": 4, "read_dir": 8, "remove_dir": 16,
+      "remove_file": 32, "make_char": 64, "make_dir": 128, "make_reg": 256, "make_sock": 512,
+      "make_fifo": 1024, "make_block": 2048, "make_sym": 4096, "refer": 8192,
+      "truncate": 16384, "ioctl_dev": 32768}
+# What a folder of sockets alone takes: making a socket there and
+# removing one, as LibreOffice makes and removes its own in /tmp, which
+# it can't be told to put elsewhere.
+SOCKETS = FS["make_sock"] | FS["remove_file"]
+FILE_RIGHTS = FS["execute"] | FS["write_file"] | FS["read_file"] | FS["truncate"] \
+    | FS["ioctl_dev"]
+READ = FS["execute"] | FS["read_file"] | FS["read_dir"]
+
+
+def _handled(version):
+    rights = sum(FS.values())
+    if version < 2:
+        rights &= ~FS["refer"]
+    if version < 3:
+        rights &= ~FS["truncate"]
+    if version < 5:
+        rights &= ~FS["ioctl_dev"]
+    return rights
+
+
+class _Ruleset(ctypes.Structure):
+    _fields_ = [("fs", ctypes.c_uint64), ("net", ctypes.c_uint64), ("scoped", ctypes.c_uint64)]
+
+
+class _PathBeneath(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [("allowed", ctypes.c_uint64), ("fd", ctypes.c_int32)]
+
+
+def landlock_restrict(readable, writable, sockets=(), project=(), network=False):
+    """Restrict this process, and every program it starts, to reading
+    readable and writing writable, with no TCP where the kernel can refuse
+    it (version 4 on; network leaves TCP as it is, for the fetch step's
+    downloads, lib/fetching.py) and no reaching another process's abstract socket or
+    signalling one outside (version 6 on); in sockets, only making a
+    socket and removing one (SOCKETS); and project read but not run.
+    Nothing written can be run: a writable folder has every right but
+    executing, so a program can't write one there, or find one among the
+    project's files, and start it (under WSL, a Windows program, which
+    would run outside any sandbox). Raises Unavailable on failure.
+    Called in the child before the run inside starts (run's preexec_fn)."""
+    version = landlock_version()
+    if not version:
+        raise Unavailable("the kernel has no Landlock")
+    libc = ctypes.CDLL(None, use_errno=True)
+    handled = _handled(version)
+    attr = _Ruleset(handled, 3 if version >= 4 and not network else 0,
+                    3 if version >= 6 else 0)
+    size = 24 if version >= 6 else 16 if version >= 4 else 8
+    ruleset = libc.syscall(SYS_CREATE_RULESET, ctypes.byref(attr), ctypes.c_size_t(size),
+                           ctypes.c_uint32(0))
+    if ruleset < 0:
+        raise Unavailable(f"Landlock's ruleset: {os.strerror(ctypes.get_errno())}")
+    try:
+        for paths, rights in ((readable, READ), (writable, handled & ~FS["execute"]),
+                              (sockets, SOCKETS), (project, READ & ~FS["execute"])):
+            for path in paths:
+                try:
+                    fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+                except OSError:
+                    continue
+                try:
+                    allowed = rights & handled
+                    if not os.path.isdir(path):
+                        allowed &= FILE_RIGHTS
+                    rule = _PathBeneath(allowed, fd)
+                    if libc.syscall(SYS_ADD_RULE, ruleset, RULE_PATH_BENEATH,
+                                    ctypes.byref(rule), ctypes.c_uint32(0)) < 0:
+                        raise Unavailable(f"Landlock's rule for {path}: "
+                                          f"{os.strerror(ctypes.get_errno())}")
+                finally:
+                    os.close(fd)
+        if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+            raise Unavailable("no_new_privs couldn't be set")
+        if libc.syscall(SYS_RESTRICT_SELF, ruleset, ctypes.c_uint32(0)) < 0:
+            raise Unavailable(f"Landlock's restriction: {os.strerror(ctypes.get_errno())}")
+    finally:
+        os.close(ruleset)
+
+
+def landlock_paths(base, paths):
+    """(readable, writable, project) for Landlock: the system's, /etc's,
+    and the shown paths read-only; output/ and the devices a program
+    writes to writable; and the project, read-only, whose files, like
+    what's written, can't be run (landlock_restrict)."""
+    root = os.path.realpath(projectpaths.of(base).top())
+    readable = ["/usr", "/proc"] + [os.path.join(os.sep, n) for n in TOP_SYSTEM] \
+        + etc_shown() + ["/etc/passwd", "/etc/group", "/etc/hosts", "/dev/urandom",
+                         "/dev/random"] + [p for p in VAR_READ if os.path.exists(p)] \
+        + list(paths)
+    writable = [os.path.realpath(projectpaths.of(base).run_output()), "/dev/null", "/dev/zero", "/dev/full",
+                "/dev/shm", "/dev/tty"]
+    return readable, writable, [root]
+
+
+# What narrow_started made in this process: the function a program it
+# starts calls before it runs.
+_NARROWED = {}
+
+
+def narrow_started():
+    """In a run under Landlock, keep /proc from every program this process
+    starts but TextbookImprover's own scripts (limits.own_script) and the
+    browser (KEEP_PROC): each is started under a second layer, which
+    shows to read what the run shows (SHOWN_VARIABLE), /proc left out, the
+    run's own layer still holding the rest. The run's layer shows /proc
+    whole, which its scripts and the browser read their own processes'
+    entries in; a program that reads a book's content, a page's Lua in
+    LuaLaTeX among them, reads none of it (the traces of a build: Pandoc,
+    LaTeX, and latexmk opened nothing there, and the rest only a file of
+    their own with a fallback), and would otherwise read every other
+    process's command line and the paths of the machine's socket files
+    (/proc/net/unix), Landlock leaving connecting to one open.
+    subprocess.Popen is replaced by a class that gives such a program the
+    layer as it starts (preexec_fn), before what it was given there.
+    Done once in a process; nothing where it isn't under Landlock, or
+    where the run didn't say what it shows (a run sandbox.run didn't
+    start). Raises Unavailable where the layer can't be made."""
+    if _NARROWED or within() != "landlock":
+        return
+    try:
+        shown = json.loads(os.environ.get(SHOWN_VARIABLE, ""))
+    except ValueError:
+        return
+    ruleset = _read_layer([p for p in shown if isinstance(p, str)
+                           and not _under(os.path.realpath(p), "/proc")])
+    syscall = ctypes.CDLL(None, use_errno=True).syscall
+
+    def narrow():
+        if syscall(SYS_RESTRICT_SELF, ruleset, ctypes.c_uint32(0)) != 0:
+            raise Unavailable("Landlock's second layer: "
+                              + os.strerror(ctypes.get_errno()))
+    _NARROWED["narrow"] = narrow
+    started = subprocess.Popen
+
+    class NarrowedPopen(started):
+        _oer_narrowed = True
+
+        def __init__(self, args, *rest, **options):
+            executable = rest[1] if len(rest) > 1 else options.get("executable")
+            if not _keeps_proc(args, executable):
+                if len(rest) > 5:           # preexec_fn given by its place
+                    rest = rest[:5] + (_both(narrow, rest[5]),) + rest[6:]
+                else:
+                    options["preexec_fn"] = _both(narrow, options.get("preexec_fn"))
+            super().__init__(args, *rest, **options)
+
+    subprocess.Popen = NarrowedPopen
+
+
+def _both(first, then):
+    """A preexec_fn that calls first, then then where there is one."""
+    if then is None:
+        return first
+
+    def both():
+        first()
+        then()
+    return both
+
+
+def _keeps_proc(args, executable=None):
+    """Whether a program a run under Landlock starts keeps /proc
+    (narrow_started): TextbookImprover's own scripts, and the browser and
+    its driver (KEEP_PROC), by the name of what's run. A command given as
+    a string (a shell's) never does."""
+    import limits
+    if limits.own_script(args):
+        return True
+    if isinstance(args, (str, bytes)) and executable is None:
+        return False
+    program = executable
+    if program is None:
+        program = args if isinstance(args, os.PathLike) else (list(args) or [""])[0]
+    try:
+        return os.path.basename(os.fsdecode(program)) in KEEP_PROC
+    except TypeError:
+        return False
+
+
+def _read_layer(paths):
+    """A Landlock ruleset, as its file descriptor, that handles reading
+    alone and allows it beneath paths: a layer that, over the run's own,
+    takes away what paths leave out. Raises Unavailable on failure."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    handled = FS["read_file"] | FS["read_dir"]
+    attr = _Ruleset(handled, 0, 0)
+    ruleset = libc.syscall(SYS_CREATE_RULESET, ctypes.byref(attr), ctypes.c_size_t(8),
+                           ctypes.c_uint32(0))
+    if ruleset < 0:
+        raise Unavailable(f"Landlock's ruleset: {os.strerror(ctypes.get_errno())}")
+    for path in paths:
+        try:
+            fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            allowed = handled if os.path.isdir(path) else FS["read_file"]
+            rule = _PathBeneath(allowed, fd)
+            if libc.syscall(SYS_ADD_RULE, ruleset, RULE_PATH_BENEATH, ctypes.byref(rule),
+                            ctypes.c_uint32(0)) < 0:
+                os.close(ruleset)
+                raise Unavailable(f"Landlock's rule for {path}: "
+                                  f"{os.strerror(ctypes.get_errno())}")
+        finally:
+            os.close(fd)
+    return ruleset
+
+
+# What of /var a program reads under Landlock: Debian's LibreOffice keeps
+# its shared extensions' cache there, by a link from /usr/lib/libreoffice,
+# and stops when it's refused (bubblewrap shows no /var, and LibreOffice
+# goes on without what isn't there).
+VAR_READ = ("/var/spool/libreoffice",)
+# Where LibreOffice makes the socket by which a second LibreOffice finds
+# the first, a name it can't be given another place for.
+LIBREOFFICE_SOCKETS = ("/tmp",)
+
+
+# -- one program, apart from any project --------------------------------------
+
+def apart_kind():
+    """(kind, why) for a program run apart (apart): "bwrap" where bubblewrap
+    works, else None, with why not. Not Landlock: a program that drives a
+    browser, as Ace does, reaches it over TCP on localhost, which Landlock
+    can only refuse with every other connection, or allow on a port to
+    every host."""
+    why = bwrap_works()
+    return ("bwrap", None) if why is None else (None, why)
+
+
+def apart_shown(paths, home=None):
+    """The real paths of paths that exist, to be shown read-only to a
+    program run apart, besides /usr and /etc's: none the root, the home
+    folder, or a folder holding it, whose binding would undo the empty
+    home folder; none a temporary folder others write in, or a folder
+    holding one (projectpaths' shared_temporary_folders), where what
+    another program left could be read, as shown leaves them out; nor
+    one inside another shown."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    temporary = projectpaths.shared_temporary_folders()
+    found = []
+    for path in paths:
+        if not path or not os.path.exists(path):
+            continue
+        real = os.path.realpath(path)
+        if real == os.sep or _under(home, real) or _under(real, "/usr") \
+                or _under(real, "/etc") or _under(real, "/proc") or _under(real, "/dev") \
+                or any(_under(t, real) for t in temporary):
+            continue
+        if real not in found:
+            found.append(real)
+    return sorted(p for p in found if not any(q != p and _under(p, q) for q in found))
+
+
+def apart(command, readable, work, environment_inside, timeout, network=False):
+    """Run command, a list, in bubblewrap, apart from any project, and wait
+    up to timeout seconds: a subprocess.CompletedProcess, its output
+    captured as text. readable (apart_shown's) is shown read-only besides
+    the system's; work, a folder of the caller's own, is the one place it
+    can write, and where it starts, with HOME and TMPDIR inside it; it has
+    no network but its own localhost, unless network (the fetch step's
+    downloads, lib/fetching.py), which shares the machine's and shows
+    what names are looked up by (NETWORK_ETC); and a session of its own.
+    Raises subprocess.TimeoutExpired after stopping what it started
+    (stop)."""
+    work = os.path.realpath(work)
+    home, tmp, etc = (os.path.join(work, n) for n in ("home", "tmp", "etc"))
+    for folder in (home, tmp, etc):
+        os.makedirs(folder, exist_ok=True)
+    env = dict(environment_inside, HOME=home, TMPDIR=tmp)
+    uid, gid = os.getuid(), os.getgid()
+    files = {"passwd": f"person:x:{uid}:{gid}::{home}:/bin/sh\n",
+             "group": f"person:x:{gid}:\n",
+             "hosts": "127.0.0.1 localhost\n::1 localhost\n"}
+    args = [shutil.which("bwrap"), "--unshare-all"] + (["--share-net"] if network else []) \
+        + ["--die-with-parent", "--new-session", "--cap-drop", "ALL",
+           "--ro-bind", "/usr", "/usr"] + system_links()
+    for path in etc_shown() + (network_etc() if network else []):
+        args += ["--ro-bind", path, path]
+    for name, text in files.items():
+        path = os.path.join(etc, name)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        args += ["--ro-bind", path, os.path.join("/etc", name)]
+    args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/dev/shm",
+             "--tmpfs", "/tmp", "--tmpfs", "/run"]
+    real_home = os.path.realpath(os.path.expanduser("~"))
+    if not _under(real_home, "/tmp") and real_home != os.sep:
+        args += ["--tmpfs", real_home]
+    for path in sorted(readable, key=lambda p: p.count(os.sep)):
+        args += ["--ro-bind", path, path]
+    args += ["--bind", work, work, "--chdir", work]
+    process = subprocess.Popen(args + list(command), env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop(process, "bwrap", grace=5)
+        process.communicate()
+        raise
+    except KeyboardInterrupt:
+        stop(process, "bwrap")
+        raise
+    return subprocess.CompletedProcess(process.args, process.returncode, out, err)
+
+
+def python_shown():
+    """What a program of TextbookImprover's own run apart reads beside the
+    system's: this Python's folders, where its packages are (pikepdf's
+    among them), and TextbookImprover's folder, held to apart_shown's
+    rules."""
+    return apart_shown(python_folders() + [OWN])
+
+
+def python_path():
+    """This Python's path, its first entry (the running script's folder)
+    aside, each entry's real path, for the PYTHONPATH of a program run
+    apart: it runs under this Python's real file, which a virtual
+    environment's name for it leads to, so it's given the environment's
+    packages by their folders, which python_shown shows, ahead of the base
+    installation's own."""
+    return os.pathsep.join(os.path.realpath(p) for p in sys.path[1:]
+                           if p and os.path.isabs(p) and os.path.isdir(p))
+
+
+def python_apart(command, work, kind, timeout):
+    """Run command, a program of TextbookImprover's own started with this
+    Python (os.path.realpath(sys.executable)), apart from everything but
+    work, the one folder it may write, with no network: in bubblewrap
+    (apart) or under Landlock, kind; (exit code, what it wrote to its
+    standard error). Its environment is the kept one, with HOME and
+    TMPDIR in work and python_path() as PYTHONPATH. Under Landlock it's
+    shown no /proc, which it doesn't read, and where it would see every
+    other process's command line. Raises subprocess.TimeoutExpired after
+    timeout seconds; its limits are the caller's own, which it inherits."""
+    home = os.path.join(work, "home")
+    os.makedirs(home, exist_ok=True)
+    env = dict(kept_environment(), HOME=home, TMPDIR=home, PYTHONPATH=python_path())
+    shown = python_shown()
+    if kind == "bwrap":
+        done = apart(command, shown, work, env, timeout)
+        return done.returncode, done.stderr
+    read = ["/usr", "/dev/urandom", "/dev/random"] \
+        + [os.path.join(os.sep, n) for n in TOP_SYSTEM] + etc_shown() + shown
+    writable = [os.path.realpath(work), "/dev/null"]
+    process = subprocess.run(
+        command, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        start_new_session=True, timeout=timeout,
+        preexec_fn=lambda: landlock_restrict(read, writable))
+    return process.returncode, process.stderr
+
+
+# What of /etc names are looked up by, beside etc_shown's nsswitch.conf:
+# shown to a program given the network (apart's network, and Landlock's
+# for the fetch step). hosts is the sandbox's own, naming localhost alone.
+NETWORK_ETC = ("resolv.conf", "host.conf", "gai.conf")
+
+
+def network_etc():
+    """The entries of NETWORK_ETC that are here."""
+    return [os.path.join("/etc", n) for n in NETWORK_ETC
+            if os.path.exists(os.path.join("/etc", n))]
+
+
+# -- the options, and a builder run by hand -----------------------------------
+
+def env_names(names):
+    """--sandbox-env's names, sorted and once each; ValueError naming the
+    first that isn't a variable's name."""
+    for name in names:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError(f"--sandbox-env {name}: that isn't a variable's name")
+    return sorted(set(names))
+
+
+def read_paths(paths, home=None):
+    """--sandbox-read's paths as real paths, each once: each there, and
+    none the whole file system, the home folder, or a folder holding it,
+    whose showing would undo the sandbox's empty home folder; ValueError
+    naming the first that isn't so."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    real = []
+    for path in paths:
+        found = os.path.realpath(os.path.expanduser(path))
+        if not os.path.exists(found):
+            raise ValueError(f"--sandbox-read {path}: there's nothing there")
+        if found == os.sep or home == found or home.startswith(found.rstrip(os.sep) + os.sep):
+            raise ValueError(f"--sandbox-read {path}: that's the whole file system, your home "
+                             "folder, or holds it, which the sandbox keeps out; name the file "
+                             "or folder the program needs")
+        if found not in real:
+            real.append(found)
+    return real
+
+
+def add_options(parser):
+    """The sandbox's options for a builder run by hand (build-pdf.py,
+    build-epub.py, build-cartridge.py), as convert.py takes them, with
+    the presets (lib/presets.py), which set --no-sandbox; and
+    --locked, hidden, which the builder gives itself when it starts again
+    inside, its lock held by the one outside (build_by_hand)."""
+    import argparse
+    import presets
+    presets.add_options(parser)
+    # None where not given, so a preset can set it (lib/presets.py).
+    parser.add_argument("--no-sandbox", action="store_true", default=None,
+                        help="build without the sandbox (bubblewrap, or Landlock) that keeps "
+                             "the build to the project, its programs, and output/, with no "
+                             "network, as convert.py keeps a run; for a book you trust, on a "
+                             "machine where neither works")
+    parser.add_argument("--sandbox-env", action="append", default=[], metavar="NAME",
+                        help="keep the environment variable NAME inside the sandbox, which "
+                             "keeps only TextbookImprover's own list; may be given again")
+    parser.add_argument("--sandbox-read", action="append", default=[], metavar="PATH",
+                        help="show the file or folder PATH inside the sandbox, read-only, "
+                             "for a program that needs it; may be given again")
+    parser.add_argument("--locked", action="store_true", help=argparse.SUPPRESS)
+
+
+def started_inside(args):
+    """Whether this builder is the one it started inside the sandbox
+    (build_by_hand), which the one outside has checked the folder for and
+    holds the lock for: given --locked, and inside, as inside() believes
+    it. --locked alone, given by hand, isn't. Raises Unavailable where the
+    environment says it's inside and it isn't."""
+    return bool(getattr(args, "locked", False)) and inside() is not None
+
+
+def _option_value(argument, options):
+    """(option, value or None) where argument is one of options, alone or
+    as --option=value or -xvalue; or None."""
+    for option in options:
+        if argument == option:
+            return option, None
+        if option.startswith("--") and argument.startswith(option + "="):
+            return option, argument[len(option) + 1:]
+        if not option.startswith("--") and argument.startswith(option) \
+                and len(argument) > len(option):
+            return option, argument[len(option):]
+    return None
+
+
+def arguments_inside(arguments, base, paths):
+    """A builder's command line for its run inside: -d the project's
+    folder, as a full path, in place of any -d of its own, and each
+    option in paths (one naming a file or a folder) given its value as a
+    full path, since the run inside starts in the project's folder and not
+    where this one was started. Returns (arguments, the full paths)."""
+    kept, named, at = ["-d", os.path.realpath(projectpaths.of(base).top())], [], 0
+    while at < len(arguments):
+        argument = arguments[at]
+        directory = _option_value(argument, ("--dir", "-d"))
+        if directory:
+            at += 1 if directory[1] is not None else 2
+            continue
+        found = _option_value(argument, paths)
+        if found:
+            option, value = found
+            if value is None:
+                if at + 1 >= len(arguments):
+                    kept.append(argument)
+                    break
+                value, at = arguments[at + 1], at + 1
+            full = os.path.abspath(os.path.expanduser(value))
+            named.append(full)
+            kept += [option, full]
+        else:
+            kept.append(argument)
+        at += 1
+    return kept, named
+
+
+def _same_paths(parser, args, command, base, paths):
+    """The first option of paths whose value the run inside would read
+    otherwise than this one, or None: the command line inside parsed as
+    the builder parses it, each value from the project's folder, against
+    this one's from where it was started. An option written short
+    (--inter for --intermediates), which arguments_inside doesn't make a
+    full path, is found so."""
+    inside_args = parser.parse_args(command)
+    root = os.path.realpath(projectpaths.of(base).top())
+    for option in paths:
+        action = parser._option_string_actions.get(option)
+        if action is None:
+            continue
+        here, there = getattr(args, action.dest), getattr(inside_args, action.dest)
+        here = here if isinstance(here, list) else [] if here is None else [here]
+        there = there if isinstance(there, list) else [] if there is None else [there]
+        if [os.path.abspath(os.path.expanduser(p)) for p in here] \
+                != [os.path.join(root, os.path.expanduser(p)) for p in there]:
+            return option
+    return None
+
+
+def build_by_hand(base, script, arguments, args, paths=(), also=(), say=None, parser=None):
+    """A builder run by hand, held to what convert.py's run is held to: it
+    starts again inside the sandbox, as convert.py's run does
+    (enter_sandbox), its lock held here, and waits; its exit code. None to
+    go on here: inside already (where the programs it starts see no /proc
+    under Landlock), or given --no-sandbox, warned of. script: the
+    builder's file; arguments: its command line; args: as parsed, with the
+    options add_options gives; paths: its options that name a file or a
+    folder, each given its full path inside, and shown there read-only
+    where it isn't in the project; also: more to show read-only (the
+    folders --allow-read takes); parser: the builder's, to check that the
+    run inside reads each path this one names. Raises Unavailable,
+    ValueError for an option's value, each its reason in words."""
+    say = say or (lambda line: print(line, file=sys.stderr))
+    if started_inside(args):
+        narrow_started()
+        return None
+    if args.no_sandbox:
+        say("WARNING: --no-sandbox: this build isn't sandboxed, so a book's LaTeX, Lua, and "
+            "pictures can make the programs it starts read any file you can, and fetch from "
+            "the network. Use it only for a book you trust.")
+        return None
+    names = env_names(args.sandbox_env)
+    shown_too = read_paths(args.sandbox_read)
+    command, named = arguments_inside(list(arguments), base, paths)
+    differs = _same_paths(parser, args, command, base, paths) if parser else None
+    if differs:
+        raise ValueError(f"{differs}'s value can't be told for the build inside the "
+                         f"sandbox, which starts in the project's folder: write {differs} "
+                         "whole, with its value after it")
+    kind, why = available()
+    if kind is None:
+        raise Unavailable(
+            f"No sandbox can be had here: {why}, and the kernel has no Landlock. A build "
+            "run by hand is sandboxed, as a run of convert.py is, so that a book can't make "
+            "the programs it starts read your files or reach the network. Install "
+            "bubblewrap (sudo apt install bubblewrap; on Ubuntu 24.04, AppArmor's "
+            "bwrap-userns-restrict profile from apparmor-profiles too), or give "
+            "--no-sandbox, for a book you trust")
+    if kind == "landlock":
+        say(landlock_warning(why, "this build is sandboxed", browser=False))
+    else:
+        say("Building in a sandbox (bubblewrap): the programs the build starts see the "
+            "project, the system's programs and fonts, and nothing else of yours, write only "
+            "output/, and have no network.")
+    for name in names:
+        say(f"WARNING: --sandbox-env {name}: kept inside the sandbox"
+            + ("" if name in os.environ else ", though it isn't set") + ".")
+    for path in shown_too:
+        say(f"WARNING: --sandbox-read {path}: shown inside the sandbox, read-only.")
+    environment_inside = environment(base, kind, names)
+    shown_paths, left = shown(base, environment_inside,
+                              also=list(also) + shown_too + [p for p in named
+                                                             if os.path.exists(p)])
+    for path in left:
+        say(f"NOTE: {path} isn't shown inside the sandbox: {left_why(path)}.")
+    return run(kind, [sys.executable, os.path.abspath(script), "--locked"] + command, base,
+               environment_inside, shown_paths)
+
+
+# -- running inside -----------------------------------------------------------
+
+def run(kind, command, base, environment_inside, paths, sockets=()):
+    """Run command, a list, in base inside the sandbox kind, and wait:
+    its exit code. It runs in a session of its own (bubblewrap's
+    --new-session, and Landlock's start_new_session), so a book's program
+    can't type into the terminal (TIOCSTI) and the keyboard's Ctrl-C
+    doesn't reach it: a run stopped while it waits stops what it started
+    (stop), and is stopped itself. sockets: folders where, under Landlock,
+    a program may make and remove a socket and nothing else
+    (LIBREOFFICE_SOCKETS, for a run that saves a deck through LibreOffice);
+    bubblewrap's /tmp is its own already."""
+    root = os.path.realpath(projectpaths.of(base).top())
+    os.makedirs(environment_inside["TEXMFVAR"], exist_ok=True)
+    os.makedirs(environment_inside["XDG_CACHE_HOME"], exist_ok=True)
+    if kind == "bwrap":
+        process = subprocess.Popen(bwrap_command(base, command, paths), env=environment_inside)
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            stop(process, kind)
+            raise
+    # Under Landlock nothing ends what the run started once it has ended,
+    # where bubblewrap's process namespace does: this process takes in
+    # whatever the run leaves behind (a child subreaper), and ends all of
+    # it when the run ends, however it ends.
+    readable, writable, project = landlock_paths(base, paths)
+    environment_inside = dict(environment_inside,
+                              **{SHOWN_VARIABLE: json.dumps(readable + writable + project)})
+    before = set(_descendants(os.getpid()))
+    reaping = subreaper(True)
+    try:
+        process = subprocess.Popen(command, cwd=root, env=environment_inside,
+                                   start_new_session=True,
+                                   preexec_fn=lambda: landlock_restrict(readable, writable,
+                                                                        sockets, project))
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            stop(process, kind)
+            raise
+        finally:
+            end_left(spare=before)
+    finally:
+        if reaping:
+            subreaper(False)
+
+
+PR_SET_CHILD_SUBREAPER = 36
+
+
+def subreaper(on):
+    """Make this process a child subreaper, or no longer one (Linux's
+    prctl): a process its descendants leave behind, whose parent has
+    ended, becomes its child, not init's, so it can be ended. Whether it
+    could be."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(PR_SET_CHILD_SUBREAPER, 1 if on else 0, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+def end_left(spare=(), rounds=100):
+    """End every process still descended from this one but those in spare,
+    killed and reaped, again until none is left, since one may start
+    another as it's being ended: what a run under Landlock left behind,
+    which a child subreaper has taken in. The processes ended."""
+    import time
+    ended = set()
+    for _ in range(rounds):
+        left = [pid for pid in _descendants(os.getpid()) if pid not in spare]
+        if not left:
+            break
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                ended.add(pid)
+            except OSError:
+                pass
+        time.sleep(0.02)
+        for pid in left:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except OSError:        # not this process's child: its own parent reaps it
+                pass
+    return sorted(ended)
+
+
+def stop(process, kind, grace=30):
+    """Tell what the sandboxed run started to end (SIGTERM to each of its
+    processes but bubblewrap's own, the run inside then ending what it
+    started, as a run told alone to end does), wait for it up to grace
+    seconds, and then kill it, bubblewrap taking every process in its
+    namespace with it."""
+    for pid in _descendants(process.pid):
+        try:
+            with open(f"/proc/{pid}/comm", encoding="utf-8") as fh:
+                if fh.read().strip() == "bwrap":
+                    continue
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if kind != "bwrap":
+        # Landlock's child is the run itself.
+        try:
+            process.terminate()
+        except OSError:
+            pass
+    try:
+        process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def _descendants(root):
+    """The processes started from root, at any depth, by /proc."""
+    children = {}
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return []
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as fh:
+                parent = int(fh.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        children.setdefault(parent, []).append(int(name))
+    out, todo = [], [root]
+    while todo:
+        for child in children.get(todo.pop(), []):
+            out.append(child)
+            todo.append(child)
+    return out

@@ -19,8 +19,9 @@ which is what PowerPoint shows; PowerPoint keeps a copy in mc:Fallback
 for older readers, with the same shape ids, which the remediation edits
 too.
 
-Two things Pandoc's PowerPoint writer leaves in a deck are read past and
-recorded in Deck.malformed, since PowerPoint can't read them as written:
+The file's properties, where they can't be read as XML, are read past
+and recorded in Deck.malformed too. Two things Pandoc's PowerPoint writer
+leaves in a deck are read past and recorded in Deck.malformed, since PowerPoint can't read them as written:
 a prefix used without its namespace declared (a14, for a formula in a
 table cell), which PowerPoint repairs by removing content, and a shape
 with no properties at all (an empty p:sp, for a date its layout has no
@@ -50,7 +51,9 @@ import re
 import zipfile
 from xml.etree import ElementTree as ET
 
+import bags
 import pptxfonts
+import xmltext
 
 NS = {
     "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
@@ -81,6 +84,10 @@ GRAPHIC_KINDS = {
     "http://schemas.openxmlformats.org/presentationml/2006/ole": "ole",
 }
 TITLE_TYPES = ("title", "ctrTitle")
+# A text body's insets when its a:bodyPr gives none (ECMA-376, 21.1.2.1.1):
+# a tenth of an inch at the sides, a twentieth at the top and bottom.
+DEFAULT_INSETS = (91440, 45720, 91440, 45720)
+FILLS = ("a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill")
 # Placeholders a screen reader isn't meant to read as the slide's content.
 FURNITURE = ("dt", "ftr", "sldNum", "hdr")
 EMU_PER_INCH = 914400
@@ -136,14 +143,37 @@ BOMS = ((codecs.BOM_UTF8, "utf-8"), (codecs.BOM_UTF16_LE, "utf-16-le"),
         (codecs.BOM_UTF16_BE, "utf-16-be"))
 
 
-def part_text(data):
-    """A part's bytes as text, and its byte-order mark and codec, which
-    encode_part() writes it back with: UTF-8, or UTF-16 with its mark,
-    which is what OPC allows an XML part to be."""
+def part_text(data, errors="strict"):
+    """A part's bytes as text, as a parser reads it (xmltext.plain), and
+    its byte-order mark and codec, which encode_part() writes it back
+    with: UTF-8, or UTF-16 with its mark, which is what OPC allows an XML
+    part to be. A stranger's comment can hold thousands of the tags the
+    deck code's patterns look for, which each would read on from to the
+    part's end: in a deck's presentation part, 16,000 font list entries
+    cost a slides run a minute (xmltext). A part written back from this
+    text loses its comments, which nothing reads."""
     for bom, codec in BOMS:
         if data.startswith(bom):
-            return data[len(bom):].decode(codec), (bom, codec)
-    return data.decode("utf-8"), (b"", "utf-8")
+            return xmltext.plain(data[len(bom):].decode(codec, errors)), (bom, codec)
+    return xmltext.plain(data.decode("utf-8", errors)), (b"", "utf-8")
+
+
+def ill_formed_part(zf, skip=()):
+    """(part, what's wrong) for the first XML part (.xml or .rels) of the
+    zip zf, but those named in skip, that isn't well-formed XML
+    (xmltext.ill_formed), or None. The
+    deck code reads some parts, a theme or the file's properties, only as
+    text, where such a part can open thousands of an element it never
+    closes, each read on from to the part's end. Each is read a piece at a
+    time, a part the deck code never reads no more held whole than before;
+    one that holds more than the zip says raises zipfile.BadZipFile."""
+    for info in zf.infolist():
+        if info.filename.lower().endswith((".xml", ".rels")) and info.filename not in skip:
+            with zf.open(info) as fh:
+                wrong = xmltext.ill_formed(iter(lambda: fh.read(65536), b""))
+            if wrong:
+                return info.filename, wrong
+    return None
 
 
 def encode_part(text, encoding=(b"", "utf-8")):
@@ -179,7 +209,7 @@ def relationships(zf, part):
     if rels_part not in zf.namelist():
         return {}
     out = {}
-    for rel in parse_xml(zf.read(rels_part)):
+    for rel in parse_xml(bags.read_member(zf, rels_part)):
         target = rel.get("Target") or ""
         external = rel.get("TargetMode") == "External"
         if not external:
@@ -266,7 +296,7 @@ class Shape:
                  "ph_type", "ph_idx", "text", "paragraphs", "box", "children", "image",
                  "links", "table", "prog_id", "media", "depth", "alternate", "math",
                  "malformed", "rotation", "stroke", "extent", "tracks", "styled", "crop",
-                 "element")
+                 "element", "paints", "insets")
 
     def __init__(self, kind):
         self.kind = kind            # sp, pic, graphicFrame, grpSp, cxnSp, contentPart
@@ -303,6 +333,14 @@ class Shape:
         self.styled = False
         # The part of its image a picture or picture fill shows (_crop).
         self.crop = None
+        # Whether it paints anything but its text's glyphs: a fill, an
+        # outline, or an effect, its own, its placeholder's on the layout
+        # or master, or the theme style's it names; true when not known.
+        self.paints = True
+        # Where its text is held, (left, top, right, bottom) in EMU in from
+        # its box: its text body's insets, for a text body that wraps
+        # across, upright; None where its text isn't held so (_look).
+        self.insets = None
         # Its element in the part's tree, for reading its text as the
         # deck's converter does (pptxsource.py).
         self.element = None
@@ -363,7 +401,7 @@ class Slide:
 class Deck:
     __slots__ = ("path", "slides", "width", "height", "sections", "core_title", "creator",
                  "application", "languages", "default_language", "masters", "images",
-                 "parts", "presentation_part", "master_languages", "malformed", "fonts")
+                 "parts", "presentation_part", "master_languages", "malformed", "fonts", "core_part")
 
     def __init__(self, path):
         self.path = path
@@ -371,6 +409,8 @@ class Deck:
         self.width = self.height = 0
         self.sections = []          # (name, [slide ids])
         self.core_title = self.creator = self.application = None
+        # The core properties' part, where the package's relationship puts it.
+        self.core_part = "docProps/core.xml"
         self.languages = collections.Counter()
         self.default_language = None
         self.masters = []           # (part, [Shape]) for each layout and master
@@ -751,11 +791,16 @@ def _decorative(cnvpr):
 
 
 class _Reader:
-    """Reads one slide's, layout's, or master's shape tree."""
+    """Reads one slide's, layout's, or master's shape tree. seen: what the
+    deck's other readers found in a part they read, by part, shared, so a
+    part that thousands of pictures or slides name is read once, not once
+    for each (an image of 16 MB that 100 pictures show cost a slides run 10
+    seconds, hashed again for each)."""
 
-    def __init__(self, zf, deck, part, rels, inherited=None):
+    def __init__(self, zf, deck, part, rels, inherited=None, seen=None):
         self.zf, self.deck, self.part, self.rels = zf, deck, part, rels
         self.inherited = inherited or {}
+        self.seen = {} if seen is None else seen
 
     def image(self, blip):
         if blip is None:
@@ -763,13 +808,19 @@ class _Reader:
         rid = blip.get(q("r:embed"))
         if rid and rid in self.rels and not self.rels[rid][2]:
             target = self.rels[rid][1]
-            try:
-                data = self.zf.read(target)
-            except KeyError:
+            key = ("image", target)
+            if key not in self.seen:
+                try:
+                    data = bags.read_member(self.zf, target)
+                except KeyError:
+                    data = None
+                self.seen[key] = None if data is None else (hashlib.sha256(data).hexdigest(),
+                                                            len(data))
+            if self.seen[key] is None:
                 return None
-            digest = hashlib.sha256(data).hexdigest()
+            digest, size = self.seen[key]
             ext = posixpath.splitext(target)[1].lower()
-            self.deck.images.setdefault(digest, (ext, len(data), target))
+            self.deck.images.setdefault(digest, (ext, size, target))
             return (target, digest, ext)
         rid = blip.get(q("r:link"))
         if rid and rid in self.rels:
@@ -788,12 +839,15 @@ class _Reader:
             entry = self.rels.get(rid)
             cues = None
             if entry and entry[0] == "track" and not entry[2]:
-                try:
-                    text = self.zf.read(entry[1]).decode("utf-8-sig", "replace")
-                except KeyError:
-                    text = None
-                if text is not None:
-                    cues = len(re.findall(r"-->", text)) if text.startswith("WEBVTT") else 0
+                key = ("track", entry[1])
+                if key not in self.seen:
+                    try:
+                        text = bags.read_member(self.zf, entry[1]).decode("utf-8-sig", "replace")
+                    except KeyError:
+                        text = None
+                    self.seen[key] = None if text is None else (
+                        len(re.findall(r"-->", text)) if text.startswith("WEBVTT") else 0)
+                cues = self.seen[key]
             out.append((entry[1] if entry else None, track.get("label") or "",
                         track.get("lang") or "", cues))
         return out
@@ -874,6 +928,12 @@ class _Reader:
         if box is not None and mapper is not None:
             box = mapper(box)
         shape.box = box
+        if kind == "sp":
+            look = _look(el)
+            if shape.placeholder:
+                look = _over(look, self.inherited.get(("look", "idx", shape.ph_idx)) or
+                             self.inherited.get(("look", "type", _base_type(shape.ph_type))))
+            _settle(shape, look)
         if kind == "pic":
             fill = el.find(q("p:blipFill"))
             shape.image = self.image(fill.find(q("a:blip")) if fill is not None else None)
@@ -924,6 +984,81 @@ class _Reader:
         return shape
 
 
+def _look(el):
+    """What a shape's own markup says of how it looks: {"fill", "line",
+    "effects", "insets", "held"}, each None where it says nothing. fill and
+    line are whether it's filled and outlined; effects whether it has a
+    shadow, glow, or 3-D look, its text's included; insets a list of four,
+    left, top, right, bottom, each None where unsaid; held whether its text
+    wraps across and runs upright, None where unsaid."""
+    look = {"fill": None, "line": None, "effects": None, "insets": [None] * 4, "held": None}
+    sppr = el.find(q("p:spPr"))
+    if sppr is not None:
+        if sppr.find(q("a:noFill")) is not None:
+            look["fill"] = False
+        elif any(sppr.find(q(f)) is not None for f in FILLS):
+            look["fill"] = True
+        ln = sppr.find(q("a:ln"))
+        if ln is not None:
+            if ln.find(q("a:noFill")) is not None:
+                look["line"] = False
+            elif any(ln.find(q(f)) is not None for f in FILLS):
+                look["line"] = True
+        effects = sppr.find(q("a:effectLst"))
+        if effects is not None:
+            look["effects"] = len(effects) > 0
+        if sppr.find(q("a:effectDag")) is not None or sppr.find(q("a:scene3d")) is not None \
+                or sppr.find(q("a:sp3d")) is not None:
+            look["effects"] = True
+    style = el.find(q("p:style"))
+    if style is not None:
+        # A style's reference of index 0 is none (ECMA-376, 20.1.4.2.10).
+        for key, ref in (("fill", "a:fillRef"), ("line", "a:lnRef"), ("effects", "a:effectRef")):
+            found = style.find(q(ref))
+            if look[key] is None and found is not None:
+                look[key] = (found.get("idx") or "0") != "0"
+    body = el.find(q("p:txBody"))
+    if body is not None:
+        if any(len(e) for e in body.iter(q("a:effectLst"))) or \
+                next(body.iter(q("a:effectDag")), None) is not None:
+            look["effects"] = True
+        pr = body.find(q("a:bodyPr"))
+        if pr is not None:
+            for n, name in enumerate(("lIns", "tIns", "rIns", "bIns")):
+                try:
+                    look["insets"][n] = int(pr.get(name)) if pr.get(name) is not None else None
+                except ValueError:
+                    look["insets"][n] = -1
+            said = [pr.get("wrap"), pr.get("vert"), pr.get("rot"), pr.get("upright")]
+            if any(v is not None for v in said) or pr.find(q("a:scene3d")) is not None:
+                look["held"] = (pr.get("wrap") in (None, "square")
+                                and pr.get("vert") in (None, "horz")
+                                and pr.get("rot") in (None, "0")
+                                and pr.find(q("a:scene3d")) is None)
+    return look
+
+
+def _over(look, under):
+    """look, with what it leaves unsaid taken from under, a placeholder's
+    on the layout or master."""
+    if not under:
+        return look
+    out = {key: look[key] if look[key] is not None else under[key]
+           for key in ("fill", "line", "effects", "held")}
+    out["insets"] = [a if a is not None else b for a, b in zip(look["insets"], under["insets"])]
+    return out
+
+
+def _settle(shape, look):
+    """Sets a shape's paints and insets from what its markup and its
+    placeholder's say; what nobody says is no fill, no outline, no effect,
+    the default insets, and text that wraps upright, as PowerPoint draws
+    a shape with no style."""
+    shape.paints = bool(look["fill"] or look["line"] or look["effects"])
+    insets = [d if v is None else v for v, d in zip(look["insets"], DEFAULT_INSETS)]
+    shape.insets = tuple(insets) if look["held"] in (None, True) and min(insets) >= 0 else None
+
+
 def _base_type(ph_type):
     """The master placeholder a slide's placeholder takes its place from."""
     if ph_type in TITLE_TYPES:
@@ -935,9 +1070,11 @@ def _base_type(ph_type):
 
 def _placeholder_boxes(zf, part, parent=None):
     """{("idx", n) or ("type", t): Box} for a layout's or master's
-    placeholders, falling back to the parent's."""
+    placeholders, falling back to the parent's; and {("look", "idx", n)
+    or ("look", "type", t): _look()} for each, with what it leaves unsaid
+    taken from the parent's of its type."""
     found = dict(parent or {})
-    root = parse_xml(zf.read(part))
+    root = parse_xml(bags.read_member(zf, part))
     tree = root.find(".//" + q("p:spTree"))
     if tree is None:
         return found
@@ -947,6 +1084,11 @@ def _placeholder_boxes(zf, part, parent=None):
         ph = el.find(".//" + q("p:nvPr") + "/" + q("p:ph"))
         if ph is None:
             continue
+        if el.tag == q("p:sp"):
+            kind = _base_type(ph.get("type") or "obj")
+            look = _over(_look(el), (parent or {}).get(("look", "type", kind)))
+            found[("look", "idx", ph.get("idx") or "0")] = look
+            found[("look", "type", kind)] = look
         xfrm = el.find(q("p:xfrm")) if el.tag == q("p:graphicFrame") else \
             (el.find(q("p:spPr")).find(q("a:xfrm")) if el.find(q("p:spPr")) is not None else None)
         box = _offset(xfrm)
@@ -958,19 +1100,26 @@ def _placeholder_boxes(zf, part, parent=None):
 
 
 def read(path):
-    """A Deck from a .pptx file."""
+    """A Deck from a .pptx file. Raises ValueError where one of its XML
+    parts isn't well-formed XML (ill_formed_part), but its properties
+    (core.xml), which are read as XML alone, and are told of as malformed
+    where they don't parse."""
     deck = Deck(path)
     with zipfile.ZipFile(path) as zf:
 
         def part_xml(part):
             problems = []
-            root = parse_xml(zf.read(part), problems)
+            root = parse_xml(bags.read_member(zf, part), problems)
             deck.malformed.extend((part, problem) for problem in problems)
             return root
 
         deck.parts = zf.namelist()
         pres_part = "ppt/presentation.xml"
         root_rels = relationships(zf, "")
+        wrong = ill_formed_part(zf, skip=(rel_target(root_rels, "core-properties")
+                                          or "docProps/core.xml",))
+        if wrong:
+            raise ValueError("its part %s isn't well-formed XML (%s)" % wrong)
         main = rel_target(root_rels, "officeDocument")
         if main:
             pres_part = main
@@ -992,6 +1141,10 @@ def read(path):
         id_list = pres.find(q("p:sldIdLst"))
         entries = list(id_list) if id_list is not None else []
         boxes_cache = {}
+        # A layout's name, and what the readers found in a part, read once
+        # for every slide that names it: a layout of 2,000 shapes, read
+        # again for each of 1,000 slides, cost a slides run 99 seconds.
+        layout_names, seen = {}, {}
         for number, entry in enumerate(entries, 1):
             rid = entry.get(q("r:id"))
             if rid not in pres_rels:
@@ -1008,9 +1161,10 @@ def read(path):
             if layout:
                 slide.layout_part = layout
                 try:
-                    layout_root = parse_xml(zf.read(layout))
-                    csld = layout_root.find(q("p:cSld"))
-                    slide.layout = csld.get("name") if csld is not None else None
+                    if layout not in layout_names:
+                        csld = parse_xml(bags.read_member(zf, layout)).find(q("p:cSld"))
+                        layout_names[layout] = csld.get("name") if csld is not None else None
+                    slide.layout = layout_names[layout]
                     if layout not in boxes_cache:
                         master = rel_target(relationships(zf, layout), "slideMaster")
                         if master and master not in boxes_cache:
@@ -1021,7 +1175,7 @@ def read(path):
                 except KeyError:
                     pass
             tree = root.find(".//" + q("p:spTree"))
-            reader = _Reader(zf, deck, part, rels, inherited)
+            reader = _Reader(zf, deck, part, rels, inherited, seen)
             slide.shapes = reader.shapes(tree) if tree is not None else []
             notes = rel_target(rels, "notesSlide")
             if notes:
@@ -1044,24 +1198,40 @@ def read(path):
                 continue
             tree = root.find(".//" + q("p:spTree"))
             if tree is not None:
-                reader = _Reader(zf, deck, part, relationships(zf, part))
+                reader = _Reader(zf, deck, part, relationships(zf, part), seen=seen)
                 deck.masters.append((part, reader.shapes(tree)))
             styles = root.find(q("p:txStyles"))
             for default in (styles.iter(q("a:defRPr")) if styles is not None else ()):
                 if default.get("lang"):
                     deck.master_languages[default.get("lang")] += 1
         core = rel_target(root_rels, "core-properties") or "docProps/core.xml"
+        deck.core_part = core
         if core in deck.parts:
-            croot = parse_xml(zf.read(core))
-            title = croot.find(q("dc:title"))
-            deck.core_title = title.text.strip() if title is not None and title.text else None
-            creator = croot.find(q("dc:creator"))
-            deck.creator = creator.text if creator is not None else None
+            # A deck whose properties don't parse is read without them, and
+            # the part named (pptx-malformed): its slides are what matter.
+            try:
+                croot = parse_xml(bags.read_member(zf, core))
+            except ET.ParseError:
+                croot = None
+                deck.malformed.append((core, "the file's properties can't be read as XML"))
+            if croot is not None:
+                title = croot.find(q("dc:title"))
+                deck.core_title = title.text.strip() if title is not None and title.text else None
+                creator = croot.find(q("dc:creator"))
+                deck.creator = creator.text if creator is not None else None
         app = rel_target(root_rels, "extended-properties") or "docProps/app.xml"
         if app in deck.parts:
-            match = re.search(rb"<Application>([^<]*)</Application>", zf.read(app))
+            match = re.search(rb"<Application>([^<]*)</Application>", bags.read_member(zf, app))
             deck.application = match.group(1).decode("utf-8", "replace") if match else None
-        deck.fonts = pptxfonts.read(deck.parts, zf.read, pres_part)
+
+        def head(name):
+            # A counted read, of more than an Embedded OpenType header
+            # holds (pptxfonts.EOT_HEAD): a font's file never read whole.
+            with zf.open(name) as fh:
+                return fh.read(1 << 17)
+
+        deck.fonts = pptxfonts.read(deck.parts, lambda name: bags.read_member(zf, name),
+                                    pres_part, head)
     return deck
 
 

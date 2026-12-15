@@ -63,6 +63,10 @@ import pandocversion
 import pandocrun
 import projectpaths
 
+# Set by convert.py under --active-content refuse or --active-content strip,
+# for the scripts it starts.
+ACTIVE_VARIABLE = "TEXTBOOKIMPROVER_ACTIVE_CONTENT"
+
 P = projectpaths.of
 
 # A link's target with a scheme, which a page that isn't the book's own
@@ -86,8 +90,8 @@ def named_file(text, base):
     text = str(text or "").strip()
     if not text or "\n" in text:
         return None
-    candidate = P(base).named(text)
-    return os.path.abspath(candidate) if os.path.isfile(candidate) else None
+    candidate = P(base).named_file(text)
+    return os.path.abspath(candidate) if candidate else None
 
 
 def markdown(value, base):
@@ -115,7 +119,12 @@ def _pandoc(arguments, text):
 def html(value, base):
     """The footer rendered from its Markdown, raw HTML and all; None when
     there's nothing to say."""
-    text = markdown(value, base)
+    return _html(markdown(value, base))
+
+
+def _html(text):
+    """The footer's Markdown, text, rendered as HTML, its formulas as
+    MathML; None when there's nothing to say."""
     if text is None:
         return None
     out = _pandoc(["-f", "markdown-implicit_figures", "-t", "html5", *pandocversion.mathml()],
@@ -124,7 +133,12 @@ def html(value, base):
 
 
 def _ast(value, base, links=True):
-    """The footer's AST as its rendered HTML reads, which makes raw HTML
+    """The footer's AST, from the setting as the book gives it (_text_ast)."""
+    return _text_ast(markdown(value, base), links)
+
+
+def _text_ast(text, links=True):
+    """The footer's AST as its Markdown, text, rendered reads, which makes raw HTML
     Pandoc's own elements, so what's written from it is well-formed (a
     <footer> the setting is already is read as what it holds): each
     picture its alternative text, and each link to a file of the book's
@@ -133,10 +147,13 @@ def _ast(value, base, links=True):
     heading a paragraph, which no outline or contents takes in; no id
     repeated on every page; and, without links, every link its words.
     None when nothing's left."""
-    rendered = html(value, base)
+    rendered = _html(text)
     if rendered is None:
         return None
-    doc = json.loads(_pandoc(["-f", "html", "-t", "json"], rendered))
+    try:
+        doc = pandocrun.loads(_pandoc(["-f", "html", "-t", "json"], rendered))
+    except pandocrun.TooDeep:
+        return None               # deeper than walk, which calls itself, goes
 
     def walk(node):
         if isinstance(node, list):
@@ -164,6 +181,12 @@ def _ast(value, base, links=True):
         return node
 
     doc["blocks"] = walk(doc["blocks"])
+    if os.environ.get(ACTIVE_VARIABLE):
+        # convert.py --active-content refuse or --active-content strip: the
+        # footer's HTML, checked as the run rendered it for a page, here
+        # read again for an EPUB's chapters or a source's copy.
+        import activecontent
+        doc, _taken = activecontent.strip_page(doc)
     plain = _pandoc(["-f", "json", "-t", "plain"], json.dumps(doc))
     return doc if plain.strip() else None
 
@@ -198,10 +221,28 @@ def xhtml(value, base):
     return "<footer>\n%s\n</footer>" % out
 
 
+def latex_document(value, base):
+    """The footer as the document its LaTeX is written from (latex), each
+    link its words; None when there's nothing to say. Below --trust-latex
+    yes a PDF's build holds it to the level, as it does a page
+    (build-pdf.py's trusted), its formulas as they come back from the
+    round trip through MathML: with Pandoc 3.14, the TeX the MathML
+    carries, as the setting wrote it; with 3.1.3, what texmath writes of
+    the MathML."""
+    return _ast(value, base, links=False)
+
+
+def text_latex_document(text):
+    """latex_document's document of a footer's Markdown, text, for a check
+    that has the setting's words but not the book's folder (a merge's,
+    lib/latextrust.py's files_refused); None when there's nothing to say."""
+    return _text_ast(text, links=False)
+
+
 def latex(value, base):
     """The footer as LaTeX for a page's foot, its paragraphs apart, each
     link its words; None when there's nothing to say."""
-    doc = _ast(value, base, links=False)
+    doc = latex_document(value, base)
     if doc is None:
         return None
     out = _pandoc(["-f", "json", "-t", "latex", "--wrap=none"], json.dumps(doc)).strip()

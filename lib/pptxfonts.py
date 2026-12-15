@@ -50,21 +50,27 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
 import html
 import posixpath
 import re
 import struct
 from collections import Counter, OrderedDict
 
+import xmltext
+
 # An OS/2 table's fsType bits (the OpenType specification's names).
 RESTRICTED_LICENSE, PREVIEW_PRINT, EDITABLE = 0x0002, 0x0004, 0x0008
 FONT_RELATIONSHIP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font"
 ATTRS = r"((?:\s+[\w:.-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)"
-ATTR = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+# A name from its start only (each character of a stranger's long one
+# tried it, the name's square).
+ATTR = re.compile(r"""(?<![\w:.-])([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 # The elements that name a typeface: text's (Latin, East Asian, complex
 # script, and symbol), a bullet's, and a theme's fonts for a script.
 TYPEFACE = re.compile(r"<(a:(?:latin|ea|cs|sym|buFont|font))%s\s*(/?)>" % ATTRS)
-EMBEDDED_FONT = re.compile(r"<p:embeddedFont\b[^>]*>.*?</p:embeddedFont>", re.S)
+# An entry of the embedded font list; one written as one tag holds no font.
+EMBEDDED_FONT = re.compile(r"<p:embeddedFont\b[^<>]*(?<!/)>.*?</p:embeddedFont>", re.S)
 STYLES = ("regular", "bold", "italic", "boldItalic")
 # What a typeface carries beside its name, in the order PowerPoint writes it.
 TRAITS = ("panose", "pitchFamily", "charset")
@@ -87,16 +93,23 @@ def escaped(text):
 
 
 def decoded(data):
-    """A part's XML as text, UTF-8 or UTF-16 with its mark, as OPC allows."""
+    """A part's XML as text, UTF-8 or UTF-16 with its mark, as OPC allows,
+    and as a parser reads it (xmltext.plain), its comments taken out."""
     for bom, codec in BOMS:
         if data.startswith(bom):
-            return data[len(bom):].decode(codec, "replace")
-    return data.decode("utf-8", "replace")
+            return xmltext.plain(data[len(bom):].decode(codec, "replace"))
+    return xmltext.plain(data.decode("utf-8", "replace"))
+
+
+# The most of an Embedded OpenType file its header can take: its fixed
+# part, padding, and the family name, whose size is two bytes.
+EOT_HEAD = 82 + 2 + 0xFFFF
 
 
 def eot_header(data):
     """(family, fsType, PANOSE) from an Embedded OpenType file's header,
-    or None when data isn't one (https://www.w3.org/Submission/EOT/)."""
+    or None when data isn't one (https://www.w3.org/Submission/EOT/). data
+    may be the file's first EOT_HEAD bytes alone."""
     if len(data) < 84 or struct.unpack_from("<H", data, 34)[0] != 0x504C:
         return None
     version, = struct.unpack_from("<I", data, 8)
@@ -189,9 +202,15 @@ def relationships(xml, part):
     return out
 
 
-def read(names, data, presentation_part="ppt/presentation.xml"):
+def read(names, data, presentation_part="ppt/presentation.xml", head=None):
     """A deck's Fonts. names: its parts' names; data(name): a part's
-    bytes."""
+    bytes; head(name): a part's first EOT_HEAD bytes, for an embedded
+    font's header, data's when it's None. Each font's file is read once,
+    however many entries of the embedded font list name it: 1,000 entries
+    naming one file of 4 MB cost a slides run 11 seconds, read whole for
+    each."""
+    head = head or data
+    headers, known = {}, set(names)
     fonts = Fonts()
     pres = decoded(data(presentation_part)) if presentation_part in names else ""
     root = re.search(r"<p:presentation\b%s\s*/?>" % ATTRS, pres)
@@ -214,7 +233,9 @@ def read(names, data, presentation_part="ppt/presentation.xml"):
                 continue
             part = rels.get(rid, (None, None))[1]
             embedded.styles[style] = (rid, part)
-            header = eot_header(data(part)) if part in names else None
+            if part in known and part not in headers:
+                headers[part] = eot_header(head(part))
+            header = headers.get(part)
             if header:
                 # The most restrictive file's license is the font's: an
                 # installable regular and a preview-only bold still open
@@ -238,35 +259,112 @@ def read(names, data, presentation_part="ppt/presentation.xml"):
     return fonts
 
 
+def _digits(panose):
+    """A PANOSE number's ten digits, or None when it's unknown."""
+    return [int(panose[i:i + 2], 16) for i in range(0, 20, 2)] if panose else None
+
+
+def _apart(a, b):
+    """distance() of two PANOSE numbers' digits."""
+    if a is None or b is None or a[0] != b[0] or a[0] < 2:
+        return None
+    return (a[1] != b[1], sum(x != y for x, y in zip(a, b)),
+            sum(abs(x - y) for x, y in zip(a, b)))
+
+
 def distance(panose, other):
     """How far apart two PANOSE numbers are, for sorting: a different serif
     style first (sans, or which serif), then how many digits differ, then
     by how much in all; None when they're different kinds of font (text,
     handwriting, decorative, symbol) or either is unknown."""
-    if not panose or not other:
-        return None
-    a = [int(panose[i:i + 2], 16) for i in range(0, 20, 2)]
-    b = [int(other[i:i + 2], 16) for i in range(0, 20, 2)]
-    if a[0] != b[0] or a[0] < 2:
-        return None
-    return (a[1] != b[1], sum(x != y for x, y in zip(a, b)),
-            sum(abs(x - y) for x, y in zip(a, b)))
+    return _apart(_digits(panose), _digits(other))
 
 
 def nearest(fonts, typeface, avoid=()):
     """The typeface the deck names whose PANOSE is nearest typeface's, not
     one of avoid's, nor one the deck embeds restricted; None when none is
     of its kind."""
-    panose = fonts.panose(typeface)
-    found = []
+    return nearest_all(fonts, [typeface], avoid)[typeface]
+
+
+# How many PANOSE numbers nearest_all compares in all for one deck: a deck
+# naming thousands of restricted fonts and thousands of others can't cost
+# their product (4,000 of each took a slides run 23 seconds, 16,000 of
+# each would take some six minutes). Each number is compared once for all
+# the fonts sharing it; a deck that names fewer than a thousand fonts of a
+# kind never comes near it.
+NEAREST_WORK = 1000000
+
+
+class Nearest(dict):
+    """nearest_all's {typeface: nearest typeface, or None}, and unsearched,
+    the typefaces it didn't look for a nearest to, NEAREST_WORK's
+    comparisons spent (each None here)."""
+
+    def __init__(self):
+        super().__init__()
+        self.unsearched = []
+
+
+def nearest_all(fonts, typefaces, avoid=(), work=None):
+    """A Nearest, {typeface: nearest(fonts, typeface, avoid)} for each of
+    typefaces, the fonts the deck names and their PANOSE numbers read once
+    for all of them. Each typeface is compared only with fonts of its
+    own kind, each PANOSE number once for all the fonts written with it,
+    and two typefaces of one number share an answer; past work comparisons
+    in all (NEAREST_WORK), the rest are left unsearched, named in the
+    result's unsearched, so a stranger's deck naming thousands of fonts
+    costs no more than that."""
+    work = NEAREST_WORK if work is None else work
+    # {kind: [(digits, [names in order])]}, a number's fonts by their names.
+    kinds = {}
+    by_digits = {}
+    names = set()
     for other in sorted(set(fonts.used) | set(fonts.embedded)):
-        if other == typeface or other in avoid or (
-                other in fonts.embedded and fonts.embedded[other].restricted):
+        if other in avoid or (other in fonts.embedded and fonts.embedded[other].restricted):
             continue
-        apart = distance(panose, fonts.panose(other))
-        if apart is not None:
-            found.append((apart, other))
-    return min(found)[1] if found else None
+        digits = _digits(fonts.panose(other))
+        if digits is None or digits[0] < 2:
+            continue
+        key = tuple(digits)
+        if key not in by_digits:
+            by_digits[key] = []
+            kinds.setdefault(digits[0], []).append((key, by_digits[key]))
+        by_digits[key].append(other)
+        names.add(other)
+    out = Nearest()
+    answered = {}
+    spent = 0
+    for typeface in typefaces:
+        own = _digits(fonts.panose(typeface))
+        if own is None or own[0] < 2 or own[0] not in kinds:
+            out[typeface] = None
+            continue
+        key = tuple(own)
+        # A typeface the deck also names as a candidate can't be its own
+        # nearest; any other of its number shares the answer.
+        if typeface not in names and key in answered:
+            out[typeface] = answered[key]
+            continue
+        group = kinds[own[0]]
+        if spent + len(group) > work:
+            out[typeface] = None
+            out.unsearched.append(typeface)
+            continue
+        spent += len(group)
+        best = None
+        for digits, those in group:
+            other = those[0] if those[0] != typeface \
+                else those[1] if len(those) > 1 else None
+            if other is None:
+                continue
+            found = (_apart(own, digits), other)
+            if best is None or found < best:
+                best = found
+        out[typeface] = best[1] if best else None
+        if typeface not in names:
+            answered[key] = out[typeface]
+    return out
 
 
 def retypeface(xml, old, new, traits=None):
@@ -274,47 +372,84 @@ def retypeface(xml, old, new, traits=None):
     with traits (TRAITS, as Fonts.traits gives them) for its PANOSE, pitch,
     and character set, or none of them when traits is None. Names are
     unescaped; every other attribute is kept as it's written."""
-    count = 0
+    xml, counts = retypefaces(xml, [(old, new)], {new: traits})
+    return xml, counts[0]
+
+
+def retypefaces(xml, steps, traits=None):
+    """(xml, Counter of each step's elements, by its place in steps): every
+    element naming a typeface named as steps, [(old, new)], say, each in
+    turn taking what those before it made, as retypeface() for each in
+    turn would, in one pass: a pass for each, 4,000 fonts cost 25 seconds
+    on one part of 270 kB. traits: {new: its TRAITS}, as retypeface()'s."""
+    traits = traits or {}
+    counts = Counter()
+    by_old, routes = {}, {}
+    for k, (old, _new) in enumerate(steps):
+        by_old.setdefault(old, []).append(k)
+
+    def route(name):
+        """(the name it ends with, the steps it's named in)."""
+        taken, k = [], -1
+        while True:
+            ks = by_old.get(name, [])
+            at = bisect.bisect_right(ks, k)
+            if at == len(ks):
+                return name, taken
+            k = ks[at]
+            taken.append(k)
+            name = steps[k][1]
 
     def edit(m):
-        nonlocal count
         a = attributes(m.group(2))
-        if name_of(a) != old:
+        name = name_of(a)
+        if name not in routes:
+            routes[name] = route(name)
+        new, taken = routes[name]
+        if not taken:
             return m.group(0)
-        count += 1
+        counts.update(taken)
         out = OrderedDict()
         for k, v in a.items():
             if k == "typeface":
                 out[k] = escaped(new)
-                out.update(traits or {})
+                out.update(traits.get(new) or {})
             elif k not in TRAITS:
                 out[k] = v.replace('"', "&quot;")
         return "<%s%s%s>" % (m.group(1), "".join(' %s="%s"' % kv for kv in out.items()),
                              m.group(3))
 
-    return TYPEFACE.sub(edit, xml), count
+    return TYPEFACE.sub(edit, xml), counts
 
 
-def unembed(pres, rels, typeface, presentation_part="ppt/presentation.xml"):
+def unembed(pres, rels, typefaces, presentation_part="ppt/presentation.xml"):
     """(presentation XML, its relationships' XML, parts no longer used):
-    a typeface's entry taken out of the embedded font list (the list too
-    when it's left empty), with the relationships its files had."""
-    gone = []
-    for entry in list(EMBEDDED_FONT.finditer(pres))[::-1]:
+    typefaces' entries taken out of the embedded font list (the list too
+    when it's left empty), with the relationships their files had, in one
+    pass (one for each, 4,000 fonts cost 77 seconds). typefaces: a
+    typeface, or a collection of them."""
+    typefaces = {typefaces} if isinstance(typefaces, str) else set(typefaces)
+    gone, out, at = [], [], 0
+    for entry in EMBEDDED_FONT.finditer(pres):
         font = re.search(r"<p:font\b%s\s*/?>" % ATTRS, entry.group(0))
-        if not font or name_of(attributes(font.group(1))) != typeface:
+        if not font or name_of(attributes(font.group(1))) not in typefaces:
             continue
         gone += re.findall(r"""\br:id\s*=\s*["']([^"']+)["']""", entry.group(0))
-        pres = pres[:entry.start()] + pres[entry.end():]
+        out.append(pres[at:entry.start()])
+        at = entry.end()
+    pres = "".join(out) + pres[at:]
     pres = re.sub(r"<p:embeddedFontLst\b[^>]*>\s*</p:embeddedFontLst>|<p:embeddedFontLst\s*/>",
                   "", pres)
     found = relationships(rels, presentation_part)
+    gone = list(OrderedDict.fromkeys(gone))
     parts = []
     for rid in gone:
         if rid in found and found[rid][0] == FONT_RELATIONSHIP:
             parts.append(found[rid][1])
-    spans = sorted((found[rid][2] for rid in gone if rid in found), reverse=True)
-    for start, end in spans:
-        rels = rels[:start] + rels[end:]
+    out, at = [], 0
+    for start, end in sorted(found[rid][2] for rid in gone if rid in found):
+        out.append(rels[at:start])
+        at = end
+    rels = "".join(out) + rels[at:]
     still = {t for _type, t, _span in relationships(rels, presentation_part).values()}
     return pres, rels, [p for p in parts if p and p not in still]

@@ -1,0 +1,4 @@
+# A problem with a value names the file that gave it, not the last file
+# read: the language is project.yaml's, though conversion.yaml is read
+# after it.
+error: "project.yaml: language is 'not a tag'"

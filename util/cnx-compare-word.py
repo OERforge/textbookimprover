@@ -50,6 +50,12 @@ from collections import Counter
 
 from lxml import etree, html as lxml_html
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import bags  # noqa: E402
+import limits  # noqa: E402
+import projectpaths  # noqa: E402
+import unpacking  # noqa: E402
+
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 SKIP_STYLES = {"Title", "Author"}
@@ -76,8 +82,13 @@ def drop(el):
 
 
 def word_tokens(path, math=False):
+    # A zip from anyone is held to a bag's limits before it's read, and a
+    # member to the size it gives (unpacking.zip_problem, bags.read_member).
+    problem = unpacking.zip_problem(path)
+    if problem:
+        raise zipfile.BadZipFile(problem)
     with zipfile.ZipFile(path) as z:
-        root = etree.fromstring(z.read("word/document.xml"))
+        root = etree.fromstring(bags.read_member(z, "word/document.xml"))
     if not math:
         for el in root.xpath("//m:oMathPara | //m:oMath[not(ancestor::m:oMathPara)]",
                              namespaces={"m": M}):
@@ -198,6 +209,8 @@ def unmatched(ours, theirs):
 
 
 def main():
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("pages", help="the directory unpack-cnx.py wrote")
     parser.add_argument("word", help="a directory of OpenStax's Word files")
@@ -211,6 +224,8 @@ def main():
                         help="list pages where more words than this are on "
                         "one side only, order aside (default 4)")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     ours = {f[:-5] for f in os.listdir(args.pages) if f.endswith(".html")}
     theirs = {f[:-5] for f in os.listdir(args.word) if f.endswith(".docx")}
     only_ours = sorted(ours - theirs)
@@ -225,7 +240,11 @@ def main():
     total = 0
     for name in names:
         a = html_tokens(os.path.join(args.pages, name + ".html"), args.math)
-        b = word_tokens(os.path.join(args.word, name + ".docx"), args.math)
+        try:
+            b = word_tokens(os.path.join(args.word, name + ".docx"), args.math)
+        except zipfile.BadZipFile as exc:
+            print(f"{name}.docx: not read ({exc})", file=sys.stderr)
+            continue
         ratio, diffs = compare(a, b)
         total += 1
         extra, missing = unmatched(a, b)

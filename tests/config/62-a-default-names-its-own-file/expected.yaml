@@ -1,0 +1,4 @@
+# A default written in project.yaml, a section's key, is named as
+# project.yaml's, conversion.yaml being read after it.
+target: site
+error: "project.yaml: pdf.toc_depth should be a number"

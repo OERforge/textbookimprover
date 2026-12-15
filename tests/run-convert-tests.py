@@ -29,18 +29,22 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
+import base64
 import csv
 import html as html_lib
 import glob
+import hashlib
 import io
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 # Pandoc 3.14 looks in the folders PANDOC_DATA_DIRS names for templates,
@@ -56,13 +60,24 @@ sys.path.insert(0, HERE)
 import parallel  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import pandocversion  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import laidout  # noqa: E402
+
+# A case writes its book into a folder file by file, and the folder is
+# laid out as a project when a tool is first run in it: started() is
+# subprocess.run with that done first, and place() answers where a file
+# is, before the laying out and after.
+started, place, beside = laidout.started, laidout.place, laidout.beside
 NEEDED = ["metadata", "tables", "tables-b", "media-a", "math"]
+# The suites' own range message, so that no run fetches the ISBN agency's
+# (lib/isbnranges.py).
+RANGES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "isbn-ranges.xml")
+os.environ["TEXTBOOKIMPROVER_ISBN_RANGES"] = RANGES
 
 MULTI = """\
 targets:
   html:
     format: html
-    output_dir: .
   print:
     format: html
     header: "A *course* banner."
@@ -83,18 +98,18 @@ def convert(work, config=None, project=True, arguments=(), fixtures=NEEDED):
     book unless project is false."""
     os.makedirs(work, exist_ok=True)
     for name in fixtures:
-        shutil.copy(os.path.join(FIXTURES, name + ".docx"), work)
+        shutil.copy(os.path.join(FIXTURES, name + ".docx"), place(work, name + ".docx"))
     if config is not None:
-        with open(os.path.join(work, "conversion.yaml"), "w",
+        with open(place(work, "conversion.yaml"), "w",
                   encoding="utf-8") as fh:
             fh.write(config)
     if project:
-        with open(os.path.join(work, "project.yaml"), "w",
+        with open(place(work, "project.yaml"), "w",
                   encoding="utf-8") as fh:
             fh.write("project:\n  identifier: org.example.fixtures\n"
                      "  title: The Fixture Book\n")
-    return subprocess.run(
-        ["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"]
+    return started(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"]
         + list(arguments), cwd=work, capture_output=True, text=True,
         stdin=subprocess.DEVNULL)
 
@@ -103,7 +118,7 @@ def put_python(tools):
     """A python3 in tools that runs this Python. A script, not a link: a
     virtual environment's Python run through a link outside the
     environment starts without the environment's packages."""
-    path = os.path.join(tools, "python3")
+    path = place(tools, "python3")
     with open(path, "w") as fh:
         fh.write("#!/bin/sh\nexec %s \"$@\"\n" % shlex.quote(sys.executable))
     os.chmod(path, 0o755)
@@ -120,12 +135,16 @@ def walk_json(node):
             yield from walk_json(value)
 
 
+def fail(message):
+    raise AssertionError(message)
+
+
 def exists(*parts):
-    return os.path.exists(os.path.join(*parts))
+    return os.path.exists(place(*parts) if len(parts) > 1 else parts[0])
 
 
 def read(*parts):
-    with open(os.path.join(*parts), encoding="utf-8") as fh:
+    with open(place(*parts) if len(parts) > 1 else parts[0], encoding="utf-8") as fh:
         return fh.read()
 
 
@@ -148,20 +167,20 @@ def case_names(work):
     filename of ../../../fn-escaped.epub three, with no word. Each book is
     two folders down, so anything that escaped lands inside work/."""
     def book(name, config):
-        folder = os.path.join(work, "outer", "inner", name)
+        folder = place(work, "outer", "inner", name)
         os.makedirs(folder)
-        with open(os.path.join(folder, "page.md"), "w", encoding="utf-8") as fh:
+        with open(place(folder, "page.md"), "w", encoding="utf-8") as fh:
             fh.write("# Page\n\nA line.\n")
         return convert(folder, config, fixtures=())
     climbing = book("climbing", "targets:\n  ../../escaped:\n    format: html\n")
     absolute = book("absolute", "targets:\n  html:\n    format: html\n"
-                                f"    output_dir: {os.path.join(work, 'abs-target')}\n")
+                                f"    output_dir: {place(work, 'abs-target')}\n")
     named = book("named", "targets:\n  epub:\n    format: epub3\n"
                           "    filename: ../../../fn-escaped.epub\n")
     shared = book("shared", "targets:\n  html:\n    format: html\n    output_dir: pages\n"
                             "  plain:\n    format: html\n    output_dir: pages\n")
     beside = book("beside", "targets:\n  html:\n    format: html\n    output_dir: .\n")
-    escaped = [os.path.relpath(os.path.join(folder, name), work)
+    escaped = [os.path.relpath(place(folder, name), work)
                for folder, dirs, names in os.walk(work)
                for name in dirs + names
                if name in ("escaped", "abs-target", "fn-escaped.epub")]
@@ -187,10 +206,10 @@ def case_names(work):
          lambda: shared.returncode != 0
          and "Targets html and plain both write into pages/" in shared.stderr
          and not exists(work, "outer", "inner", "shared", "pages") or fail(shared.stderr)),
-        ("output_dir: . still writes beside the sources, warning that the next release won't",
-         lambda: beside.returncode == 0
-         and exists(work, "outer", "inner", "beside", "page.html")
-         and "output_dir: ., which writes it into the book's own folder" in beside.stderr
+        ("output_dir: . stops a project's run, which says each target has a folder of its own",
+         lambda: beside.returncode != 0
+         and "has output_dir: '.'. Each target is written to a folder of its own under output/" in beside.stderr
+         and not exists(work, "outer", "inner", "beside", "output", "html")
          or fail(beside.stderr)),
     ]
 
@@ -202,21 +221,27 @@ OPTION_MASTER = ("\\documentclass{article}\n\\begin{document}\nDummy text.\n\n"
 
 def case_option_names(work):
     """A source whose name begins with "-" stops the run before anything
-    is read: given bare, Pandoc took a page named --lua-filter=notes.md
-    for an order to run notes.md as a Lua program, which here only
-    writes a line. So does a LaTeX master named so, at the top or where
-    latex.main names it; a file of another kind named so doesn't."""
+    is read: given bare, Pandoc took a LaTeX master named
+    --lua-filter=hello.tex for an order to run hello.tex as a Lua
+    program, which here only writes a line. So does a page named so, and
+    a master latex.main names in a folder; a file of another kind named
+    so doesn't."""
     def book(name, files, config="targets:\n  html:\n    format: html\n"):
-        folder = os.path.join(work, name)
+        folder = place(work, name)
         for path, text in files.items():
-            os.makedirs(os.path.dirname(os.path.join(folder, path)), exist_ok=True)
-            with open(os.path.join(folder, path), "w", encoding="utf-8") as fh:
+            os.makedirs(os.path.dirname(place(folder, path)), exist_ok=True)
+            with open(place(folder, path), "w", encoding="utf-8") as fh:
                 fh.write(text)
+        # Laid out before the settings are written, so that a folder
+        # latex.main names goes with the sources.
+        laidout.settled(folder)
         return convert(folder, config, fixtures=())
     markdown = book("markdown", {"--lua-filter=notes.md": "# Page\n\nA line.\n",
                                  "notes.md": OPTION_LUA})
     latex = book("latex", {"--lua-filter=hello.tex": OPTION_MASTER, "hello.tex": OPTION_LUA})
-    named = book("named", {"chapters/-book.tex": OPTION_MASTER, "chapters/hello.tex": "Hello.\n"},
+    # A file of the book's at the top, so that the folder is a book's.
+    named = book("named", {"chapters/-book.tex": OPTION_MASTER, "chapters/hello.tex": "Hello.\n",
+                           "macros.tex": "% Dummy macros.\n"},
                  "defaults:\n  latex:\n    main:\n      - \"chapters/-book.tex\"\n"
                  "targets:\n  html:\n    format: html\n")
     other = book("other", {"-notes.txt": "A note.\n", "page.md": "# Page\n\nA line.\n"})
@@ -230,7 +255,7 @@ def case_option_names(work):
          lambda: markdown.returncode != 0
          and refused in markdown.stderr and "Rename --lua-filter=notes.md," in markdown.stderr
          and "lua filter ran" not in markdown.stdout + markdown.stderr
-         and not exists(work, "markdown", "html") or fail(markdown.stdout + markdown.stderr)),
+         and not exists(place(work, "markdown"), "html") or fail(markdown.stdout + markdown.stderr)),
         ("so does a LaTeX master named --lua-filter=hello.tex, which the run finds itself",
          lambda: latex.returncode != 0
          and refused in latex.stderr and "Rename --lua-filter=hello.tex," in latex.stderr
@@ -240,7 +265,7 @@ def case_option_names(work):
          lambda: named.returncode != 0 and refused in named.stderr
          and "Rename chapters/-book.tex," in named.stderr or fail(named.stderr)),
         ("a file that isn't a source may begin with \"-\"",
-         lambda: other.returncode == 0 and exists(work, "other", "html", "page.html")
+         lambda: other.returncode == 0 and exists(place(work, "other"), "html", "page.html")
          or fail(other.stderr)),
     ]
 
@@ -280,17 +305,17 @@ def case_hand_written(work):
     """A page the author wrote is copied, not rendered, and is in every
     output. It lives in _pt/ and its references resolve from the book's
     directory, as though it sat beside the sources."""
-    os.makedirs(os.path.join(work, "front"), exist_ok=True)
-    os.makedirs(os.path.join(work, "_pt"), exist_ok=True)
-    with open(os.path.join(work, "_pt", "frontmatter.html"), "w",
+    os.makedirs(place(work, "front"), exist_ok=True)
+    os.makedirs(place(work, "_pt"), exist_ok=True)
+    with open(place(work, "_pt", "frontmatter.html"), "w",
               encoding="utf-8") as fh:
         fh.write(HAND)
-    with open(os.path.join(work, "_pt", "notes.md"), "w",
+    with open(place(work, "_pt", "notes.md"), "w",
               encoding="utf-8") as fh:
         fh.write("# Notes by hand\n\n![A logo](front/logo.png)\n")
-    with open(os.path.join(work, "front", "style.css"), "w") as fh:
+    with open(place(work, "front", "style.css"), "w") as fh:
         fh.write("body {}\n")
-    with open(os.path.join(work, "front", "logo.png"), "wb") as fh:
+    with open(place(work, "front", "logo.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
     result = convert(work, "targets:\n  html:\n    format: html\n"
                            "  epub:\n    format: epub3\n",
@@ -298,11 +323,11 @@ def case_hand_written(work):
     import zipfile
     names = []
     if exists(work, "org.example.fixtures.imscc"):
-        with zipfile.ZipFile(os.path.join(work, "org.example.fixtures.imscc")) as z:
+        with zipfile.ZipFile(place(work, "org.example.fixtures.imscc")) as z:
             names = z.namelist()
     nav = ""
     if exists(work, "epub", "org.example.fixtures.epub"):
-        with zipfile.ZipFile(os.path.join(work, "epub",
+        with zipfile.ZipFile(place(work, "epub",
                                           "org.example.fixtures.epub")) as z:
             nav = z.read("EPUB/nav.xhtml").decode("utf-8")
     return [
@@ -333,13 +358,13 @@ def case_targets(work):
     result = convert(work, MULTI, fixtures=("tables", "media-a"))
     return [
         ("the run succeeds", lambda: result.returncode == 0),
-        ("the html target writes beside the sources when told to",
-         lambda: exists(work, "tables.html")),
+        ("the html target writes into a folder of its name",
+         lambda: exists(work, "html", "tables.html")),
         ("a second html target writes into its own directory",
          lambda: exists(work, "print", "tables.html")),
         ("with its footer",
          lambda: "Printed edition." in read(work, "print", "tables.html")
-         and "Printed edition." not in read(work, "tables.html")),
+         and "Printed edition." not in read(work, "html", "tables.html")),
         ("a page's own content is its main landmark, its header setting a "
          "banner before it and its footer setting a contentinfo landmark "
          "after it, and a page with neither has its main landmark alone",
@@ -347,10 +372,10 @@ def case_targets(work):
                            r"\s*</header>\s*<main>\s*<h1", read(work, "print", "tables.html"))
          and re.search(r"</main>\s*<footer>\s*<p>Printed edition\.</p>\s*</footer>"
                        r"\s*</body>", read(work, "print", "tables.html"))
-         and re.search(r"<body>\s*<main>\s*<h1", read(work, "tables.html"))
-         and re.search(r"</main>\s*</body>", read(work, "tables.html"))
+         and re.search(r"<body>\s*<main>\s*<h1", read(work, "html", "tables.html"))
+         and re.search(r"</main>\s*</body>", read(work, "html", "tables.html"))
          and all(read(*parts).count("<main>") == 1 for parts in (
-             (work, "print", "tables.html"), (work, "tables.html")))),
+             (work, "print", "tables.html"), (work, "html", "tables.html")))),
         ("and the banner looks as it did as a paragraph, not centered over a "
          "wide space as Pandoc's stylesheet has a header",
          lambda: re.search(r"body > header \{\s*margin-bottom: 0;\s*text-align: inherit;",
@@ -367,11 +392,11 @@ def case_targets(work):
         ("and its pages come from it",
          lambda: 'class="table-wrapper"' not in read(work, "wide",
                                                      "tables.html")
-         and 'class="table-wrapper"' in read(work, "tables.html")),
+         and 'class="table-wrapper"' in read(work, "html", "tables.html")),
         ("its archive holds its pages, not the intermediates kept in its folder",
          lambda: (lambda names: "wide/tables.html" in names
                   and not any(n.startswith("wide/intermediates") for n in names))(
-             zipfile.ZipFile(os.path.join(work, "wide.zip")).namelist()
+             zipfile.ZipFile(place(work, "wide.zip")).namelist()
              if exists(work, "wide.zip") else [])),
         ("the epub target builds",
          lambda: exists(work, "epub", "org.example.fixtures.epub")),
@@ -381,7 +406,7 @@ def case_targets(work):
         ("the output check covers every target's pages",
          lambda: re.search(r"Output check: 6 page\(s\) and 1 EPUB",
                            result.stderr)),
-        ("the packager packages the target beside the sources",
+        ("the packager packages the pages target",
          lambda: exists(work, "imsmanifest.xml")),
     ]
 
@@ -424,16 +449,17 @@ More text.
 
 def case_markdown(work):
     """A Markdown source is a page like a .docx is."""
-    os.makedirs(os.path.join(work, "assets"), exist_ok=True)
-    with open(os.path.join(work, "long run.md"), "w", encoding="utf-8") as fh:
+    os.makedirs(place(work, "assets"), exist_ok=True)
+    with open(place(work, "long run.md"), "w", encoding="utf-8") as fh:
         fh.write(MARKDOWN)            # a space in the name, on purpose
     for image in ("Pipe Sizes.png", "Curve.png", "_under.png"):
-        with open(os.path.join(work, "assets", image), "wb") as fh:
+        with open(place(work, "assets", image), "wb") as fh:
             fh.write(ONE_PIXEL)
     # A leftover from v0.1: an .md with the same name as a .docx.
-    with open(os.path.join(work, "tables.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "tables.md"), "w", encoding="utf-8") as fh:
         fh.write("# old\n")
     result = convert(work, "defaults:\n  pages:\n    split_level: 2\n"
+                           "  media:\n    fix_names: true\n"
                            "targets:\n  html:\n    format: html\n"
                            "  epub:\n    format: epub3\n", fixtures=("tables",))
     # "long run.md" is the page long-run: no space reaches an href.
@@ -441,10 +467,10 @@ def case_markdown(work):
         work, "html", "long-run.html") else ""
     section = read(work, "html", "long-run--economies-of-scale.html") \
         if exists(work, "html", "long-run--economies-of-scale.html") else ""
-    validated = epubcheck(os.path.join(work, "epub", "org.example.fixtures.epub"))
+    validated = epubcheck(place(work, "epub", "org.example.fixtures.epub"))
     chapters = ""
     if exists(work, "epub", "org.example.fixtures.epub"):
-        with zipfile.ZipFile(os.path.join(work, "epub", "org.example.fixtures.epub")) as z:
+        with zipfile.ZipFile(place(work, "epub", "org.example.fixtures.epub")) as z:
             chapters = "".join(z.read(n).decode("utf-8") for n in z.namelist()
                                if n.endswith(".xhtml") and n != "EPUB/nav.xhtml")
     empty_header = re.compile(r"<th\b[^>]*>\s*</th>")
@@ -474,8 +500,8 @@ def case_markdown(work):
          lambda: exists(work, "html", "assets", "Pipe-Sizes.png")
          and 'src="assets/Pipe-Sizes.png"' in page
          and not exists(work, "html", "assets", "Pipe Sizes.png")),
-        ("an image path written with a backslash is read with a slash, "
-         "and the run says so",
+        ("an image path written with a backslash is read with a slash under "
+         "media.fix_names, and the run says so",
          lambda: 'src="assets/Curve.png"' in page
          and 'src="assets/_under.png"' in page
          and result.stderr.count("a path only Windows resolves") == 2),
@@ -508,14 +534,14 @@ WEB = """<!DOCTYPE html><html lang="en"><head><title>A Web Page -- The Site</tit
 """
 
 
-def run_in(directory, contents=None, env=None):
+def run_in(directory, contents=None, env=None, arguments=()):
     if contents is not None:
-        with open(os.path.join(directory, "project.yaml"), "w",
+        with open(place(directory, "project.yaml"), "w",
                   encoding="utf-8") as fh:
             fh.write("project:\n  identifier: org.example.fixtures\n"
                      "  title: The Fixture Book\n" + contents)
-    return subprocess.run(
-        ["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    return started(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet", *arguments],
         cwd=directory, capture_output=True, text=True,
         stdin=subprocess.DEVNULL, env=env)
 
@@ -523,14 +549,14 @@ def run_in(directory, contents=None, env=None):
 def same_pages(one, two):
     names = sorted(n for n in os.listdir(one) if n.endswith(".html"))
     return bool(names) and all(
-        open(os.path.join(one, n), "rb").read()
-        == open(os.path.join(two, n), "rb").read() for n in names)
+        open(place(one, n), "rb").read()
+        == open(place(two, n), "rb").read() for n in names)
 
 
 def case_asciidoc(work):
     """An AsciiDoc book: a master file that includes its chapters."""
-    os.makedirs(os.path.join(work, "images"))
-    with open(os.path.join(work, "images", "lock.png"), "wb") as fh:
+    os.makedirs(place(work, "images"))
+    with open(place(work, "images", "lock.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
     files = {
         "index.adoc": "= The Book\nAnn Author <ann@example.org>; Bo Writer\n"
@@ -543,7 +569,7 @@ def case_asciidoc(work):
                     "try the `ftp://` scheme.\n",
     }
     for name, text in files.items():
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
     result = convert(work, "targets:\n  html:\n    format: html\n", fixtures=())
     one = read(work, "html", "one.html") if exists(work, "html",
@@ -584,6 +610,6111 @@ def case_asciidoc(work):
     ]
 
 
+def case_tree_layout(work):
+    """A book laid out with its sources in src/book/ and its sidecars in
+    sidecars/book/ builds and writes only under output/; the same book
+    with everything in one folder stops the run, which names the utility
+    that moves it, and once moved builds the same files."""
+    def lay(folder, sources, sidecars):
+        os.makedirs(os.path.join(sources, "assets"), exist_ok=True)
+        if sources != folder:
+            # A file among the sources named as the footer's text is, and
+            # one named as a setting's file would be at the top.
+            for name in ("Free to read", "page.css"):
+                with open(os.path.join(sources, name), "w", encoding="utf-8") as fh:
+                    fh.write("PLANTED { color: red }\n")
+        os.makedirs(sidecars, exist_ok=True)
+        with open(os.path.join(sources, "long run.md"), "w", encoding="utf-8") as fh:
+            fh.write(MARKDOWN)
+        for image in ("Pipe Sizes.png", "Curve.png", "_under.png"):
+            with open(os.path.join(sources, "assets", image), "wb") as fh:
+                fh.write(ONE_PIXEL)
+        shutil.copy(os.path.join(FIXTURES, "tables.docx"), sources)
+        with open(os.path.join(sidecars, "table-captions.csv"), "w",
+                  encoding="utf-8-sig") as fh:
+            fh.write("Label,Description\nTable 1.1,Intervals and their counts\n")
+        with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("defaults:\n  footer: Free to read\n  media:\n    fix_names: true\n"
+                     "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
+                     "  word:\n    format: docx\n")
+        with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  identifier: org.example.fixtures\n"
+                     "  title: The Fixture Book\n")
+
+    def build(folder):
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"], cwd=folder,
+            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC"))
+
+    def files(folder):
+        found = {}
+        for root, _dirs, names in os.walk(folder):
+            for name in names:
+                path = os.path.join(root, name)
+                with open(path, "rb") as fh:
+                    found[os.path.relpath(path, folder)] = hashlib.sha256(fh.read()).hexdigest()
+        return found
+
+    def fail(message):
+        raise AssertionError(message)
+
+    flat, tree = os.path.join(work, "flat"), os.path.join(work, "tree")
+    lay(flat, flat, flat)
+    lay(tree, os.path.join(tree, "src", "book"), os.path.join(tree, "sidecars", "book"))
+    before = files(os.path.join(tree, "src"))
+    flat_before = files(flat)
+    ran_flat, ran_tree = build(flat), build(tree)
+    flat_after = files(flat)
+    # Each builder run by hand stops on it too, as it does on a folder
+    # whose src/ holds a file beside the parts' folders.
+    by_hand = {tool: subprocess.run(["python3", os.path.join(BIN, tool), "--no-sandbox", "-d", flat],
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
+               for tool in ("build-pdf.py", "build-epub.py", "build-cartridge.py")}
+    init_flat = subprocess.run(["python3", os.path.join(BIN, "read-conversion-config.py"),
+                                "-d", flat, "--init"], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL)
+    loose = os.path.join(work, "loose")
+    os.makedirs(os.path.join(loose, "src", "figures"))
+    with open(os.path.join(loose, "src", "main.tex"), "w", encoding="utf-8") as fh:
+        fh.write("\\documentclass{book}\\begin{document}One.\\end{document}\n")
+    ran_loose = build(loose)
+    # The same book in one folder, moved by the utility a person would
+    # use, and built: what it moves is checked for where it lands in the
+    # unit suite, and here for what it builds.
+    moved = os.path.join(work, "moved")
+    lay(moved, moved, moved)
+    mover = subprocess.run(
+        ["python3", os.path.join(ROOT, "util", "move-to-src.py"), "-d", moved],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    ran_moved = build(moved)
+    built_moved = {name: {k: v for k, v in files(os.path.join(moved, "output", name)).items()
+                          if not k.startswith("intermediates" + os.sep)}
+                   for name in ("html", "epub", "word")}
+    targets = {name: {k: v for k, v in files(os.path.join(tree, "output", name)).items()
+                      if not k.startswith("intermediates" + os.sep)}
+               for name in ("html", "epub", "word")}
+    page = read(tree, "output", "html", "tables.html") \
+        if exists(tree, "output", "html", "tables.html") else ""
+    # A setting's file that isn't at the top stops the run, though the
+    # sources hold one of its name; so does one that leads out.
+    stops = {}
+    for label, value in (("among", "page.css"), ("out", "../page.css"),
+                         ("wrote", "output/html/long-run.html")):
+        with open(os.path.join(tree, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write(f"targets:\n  html:\n    format: html\n    html:\n      css: {value}\n")
+        with open(os.path.join(work, "page.css"), "w", encoding="utf-8") as fh:
+            fh.write("PLANTED { color: red }\n")
+        stops[label] = build(tree)
+    return [
+        ("the project's run succeeds",
+         lambda: ran_tree.returncode == 0 and all(targets.values())
+         or fail(ran_tree.stderr[-600:])),
+        ("a book with everything in one folder stops the run, which says the folder "
+         "isn't a project, names util/move-to-src.py with the folder, and writes nothing",
+         lambda: ran_flat.returncode != 0
+         and "isn't a project: it has no src/" in ran_flat.stderr
+         and f"util/move-to-src.py -d {flat}" in ran_flat.stderr
+         and "Nothing was converted." in ran_flat.stderr
+         and flat_after == flat_before
+         or fail(ran_flat.stderr[-600:] + str(sorted(set(flat_after) - set(flat_before))))),
+        ("each builder run by hand stops on it likewise",
+         lambda: all(run.returncode != 0 and "isn't a project" in run.stderr
+                     and "util/move-to-src.py" in run.stderr
+                     and "Nothing was built." in run.stderr for run in by_hand.values())
+         and files(flat) == flat_before
+         or fail(str({k: (v.returncode, v.stderr[-200:]) for k, v in by_hand.items()}))),
+        ("and so does read-conversion-config.py --init, which writes no sample there",
+         lambda: init_flat.returncode != 0 and "isn't a project" in init_flat.stderr
+         and "Nothing was written." in init_flat.stderr and files(flat) == flat_before
+         or fail(init_flat.stderr[-300:])),
+        ("a folder whose src/ holds a file beside its folders stops the run too, naming "
+         "the file",
+         lambda: ran_loose.returncode != 0
+         and "its src/ holds files of its own (main.tex)" in ran_loose.stderr
+         and not os.path.exists(os.path.join(loose, "output"))
+         or fail(ran_loose.stderr[-600:])),
+        ("the book in one folder, moved by util/move-to-src.py, builds the same files",
+         lambda: (mover.returncode == 0 or fail(mover.stderr[-600:]))
+         and (ran_moved.returncode == 0 or fail(ran_moved.stderr[-600:]))
+         and all(built_moved[n] and built_moved[n] == targets[n] for n in targets)
+         or fail(str({n: sorted(set(built_moved[n].items()) ^ set(targets[n].items()))[:4]
+                      for n in targets if built_moved[n] != targets[n]}))),
+        ("a footer whose text is the name of a file among the sources is still that text",
+         lambda: "Free to read" in page and "PLANTED" not in page),
+        ("a stylesheet the settings name that is among the sources and not at the top "
+         "stops the run, as one outside the project and one a run wrote do, each naming "
+         "the setting",
+         lambda: all(run.returncode != 0 and "html.css" in run.stderr + run.stdout
+                     for run in stops.values())
+         and "doesn't exist" in stops["among"].stderr + stops["among"].stdout
+         and "leads out of the project" in stops["out"].stderr
+         and "is in output/" in stops["wrote"].stderr
+         or fail(str({k: (v.returncode, v.stderr[-300:]) for k, v in stops.items()}))),
+        ("a sidecar in sidecars/book/ is read",
+         lambda: "Intervals and their counts" in page),
+        ("a picture a page names, one named with another case, and one named as Windows "
+         "names it are found among the sources, under media.fix_names",
+         lambda: all(exists(tree, "output", "html", "assets", image)
+                     for image in ("Pipe-Sizes.png", "Curve.png", "_under.png"))),
+        ("the run writes nothing among the sources and nothing at the project's top",
+         lambda: files(os.path.join(tree, "src")) == before
+         and sorted(os.listdir(tree)) == ["conversion.yaml", "output", "project.yaml",
+                                          "sidecars", "src"]
+         or fail(str(sorted(os.listdir(tree)))
+                 + str(sorted(set(files(os.path.join(tree, "src"))) - set(before))[:6]))),
+        ("intermediates go under output/work/, a target's own beside them, and drafts and "
+         "reports under output/reports/book/",
+         lambda: exists(tree, "output", "work", "parts", "book", "long-run.filtered.json")
+         and exists(tree, "output", "work", "targets", "word", "long-run.filtered.json")
+         and exists(tree, "output", "reports", "book", "table-captions-missing.csv")
+         or fail(str(sorted(files(os.path.join(tree, "output")))[:40]))),
+    ]
+
+
+def case_one_moment(work):
+    """A run with no SOURCE_DATE_EPOCH gives every program it starts one
+    moment, the run's start, so its EPUB and its Word file are dated alike;
+    and a second run, at another moment, builds nothing, since a target's
+    stamp takes the moment only where the person set it."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build():
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("SOURCE_DATE_EPOCH", "TEXTBOOKIMPROVER_RUN_EPOCH")}
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
+        said = done.stdout + done.stderr
+        return done, set(re.findall(r"^(\w[\w-]*): built, since", said, re.M))
+
+    def dates():
+        found = {}
+        epub = os.path.join(work, "output", "epub", "org.example.moment.epub")
+        word = os.path.join(work, "output", "word", "one.docx")
+        if os.path.isfile(epub):
+            with zipfile.ZipFile(epub) as archive:
+                opf = next(n for n in archive.namelist() if n.endswith(".opf"))
+                found["epub"] = re.search(r'dcterms:modified">([^<]+)<',
+                                          archive.read(opf).decode("utf-8"))
+        if os.path.isfile(word):
+            with zipfile.ZipFile(word) as archive:
+                found["word"] = re.search(r"<dcterms:modified[^>]*>([^<]+)<",
+                                          archive.read("docProps/core.xml").decode("utf-8"))
+        return {k: v.group(1) if v else None for k, v in found.items()}
+
+    write("project.yaml", "project:\n  identifier: org.example.moment\n  title: Moment\n"
+          "  contents:\n    - one\n")
+    write("conversion.yaml", "targets:\n  epub:\n    format: epub3\n  word:\n"
+          "    format: docx\n")
+    write("src/book/one.md", "# One\n\nA page.\n")
+    began = time.time()
+    first, first_built = build()
+    ended = time.time()
+    stamped = dates()
+    time.sleep(1.5)
+    second, second_built = build()
+    # The run takes its moment once it has started, which on a busy
+    # machine can be seconds after this case started it: any second from
+    # then to the run's end is the run's own, where both files must agree.
+    moments = {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+               for at in range(int(began), int(ended) + 1)}
+    moment = min(moments)
+    return [
+        ("the EPUB and the Word file are dated by one moment, the run's start",
+         lambda: first.returncode == 0 and first_built == {"epub", "word"}
+         and stamped.get("epub") and stamped.get("epub") == stamped.get("word")
+         and stamped["epub"] in moments
+         or fail(first.stderr[-600:] + repr((stamped, moment)))),
+        ("and a second run, at another moment, builds nothing",
+         lambda: second.returncode == 0 and second_built == set()
+         or fail(second.stderr[-600:] + repr(second_built))),
+    ]
+
+
+def case_late_moment(work):
+    """A SOURCE_DATE_EPOCH that names no moment stops a run before anything
+    is converted; one past 2147483647, the last LuaLaTeX dates a PDF by,
+    builds, and a run with a PDF target says so once, its build-pdf.py
+    not again, where a run without one doesn't."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(moment):
+        env = dict(os.environ, SOURCE_DATE_EPOCH=moment)
+        env.pop("TEXTBOOKIMPROVER_RUN_EPOCH", None)
+        env.pop("TEXTBOOKIMPROVER_PDF_DATE_SAID", None)
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
+
+    write("project.yaml", "project:\n  identifier: org.example.late\n  title: Late\n"
+          "  contents:\n    - one\n")
+    write("conversion.yaml", "targets:\n  web:\n    format: html\n")
+    write("src/book/one.md", "# One\n\nA page.\n")
+    stopped = build("100000000000")
+    after_stop = os.path.isdir(os.path.join(work, "output", "web"))
+    plain = build("99999999999")
+    write("conversion.yaml", "targets:\n  web:\n    format: html\n  print:\n    format: pdf\n")
+    late = build("2147483648")
+    said = (late.stdout + late.stderr).count("the last moment LuaLaTeX dates a PDF by")
+    return [
+        ("a moment past 99999999999 stops the run, saying so, with nothing converted",
+         lambda: stopped.returncode != 0 and "SOURCE_DATE_EPOCH is '100000000000', which "
+         "names no moment" in stopped.stderr and "Nothing was converted." in stopped.stderr
+         and not after_stop or fail(stopped.stderr[-600:])),
+        ("99999999999 builds a book with no PDF target, and nothing is said of LuaLaTeX",
+         lambda: plain.returncode == 0 and "LuaLaTeX dates" not in plain.stdout + plain.stderr
+         or fail(plain.stderr[-600:])),
+        ("one past 2147483647 builds the PDF, and the run says once that LuaLaTeX can't "
+         "date it by that moment",
+         lambda: late.returncode == 0 and said == 1
+         and os.path.isfile(os.path.join(work, "output", "print", "org.example.late.pdf"))
+         or fail(repr(said) + " " + late.stderr[-800:]
+                 + repr(sorted(os.listdir(os.path.join(work, "output")))
+                        if os.path.isdir(os.path.join(work, "output")) else []))),
+    ]
+
+
+def case_build_record(work):
+    """A run writes output/ti-build.yaml when it ends: every value a
+    string; the moment, the command, the project, this copy, each stamp,
+    and each target, built or up to date; and the SHA-256 of each output,
+    which are the files'. A link left at the record's new file isn't followed,
+    and a check-only run leaves the record alone."""
+    import hashlib
+    import yaml
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(*extra):
+        env = dict(os.environ, SOURCE_DATE_EPOCH="1763251201")
+        env.pop("TEXTBOOKIMPROVER_RUN_EPOCH", None)
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+             *extra], cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=env)
+
+    record_path = os.path.join(work, "output", "ti-build.yaml")
+
+    def record():
+        with open(record_path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def strings(value):
+        if isinstance(value, dict):
+            return all(isinstance(k, str) and strings(v) for k, v in value.items())
+        if isinstance(value, list):
+            return all(strings(v) for v in value)
+        return isinstance(value, str)
+
+    def sha(name):
+        with open(os.path.join(work, name), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+
+    write("project.yaml", "project:\n  identifier: org.example.record\n  title: Record\n"
+          "  contents:\n    - one\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n  epub:\n"
+          "    format: epub3\n")
+    write("src/book/one.md", "# One\n\nA page.\n")
+    first = build()
+    text = record() if os.path.isfile(record_path) else ""
+    made = yaml.safe_load(text) if text else {}
+    victim = os.path.join(work, "victim.txt")
+    write("victim.txt", "kept\n")
+    os.symlink(victim, record_path + ".new")
+    second = build()
+    again = yaml.safe_load(record()) if os.path.isfile(record_path) else {}
+    with open(victim, encoding="utf-8") as fh:
+        kept = fh.read()
+    before = record()
+    checked = build("--check-only")
+    targets = lambda values: {name: t.get("built") for name, t in
+                              ((values.get("parts") or {}).get("book") or {})
+                              .get("targets", {}).items()}
+    outputs = made.get("outputs") or {}
+    return [
+        ("every value is a string, and the run, the project, and this copy are named",
+         lambda: first.returncode == 0 and strings(made)
+         and made["record"] == "1" and made["run"]["moment"] == "1763251201"
+         and made["run"]["moment from"] == "SOURCE_DATE_EPOCH"
+         and made["run"]["exit status"] == "0"
+         and made["run"]["command"] == ["convert.py", "--no-sandbox", "--quick", "--quiet"]
+         and made["project"]["identifier"] == "org.example.record"
+         and made["textbookimprover"]["version"]
+         and {"target-epub.json", "target-html.json"} <= set(made["stamps"])
+         or fail(first.stderr[-600:] + text[:1500])),
+        ("each target was built, and each output's SHA-256 is the file's",
+         lambda: targets(made) == {"html": "yes", "epub": "yes"}
+         and "output/epub/org.example.record.epub" in outputs
+         and "output/html/one.html" in outputs
+         and all(sha(name) == value for name, value in outputs.items())
+         and not any(n.startswith("output/work/") or n.endswith("ti-build.yaml")
+                     for n in outputs) or fail(repr((targets(made), outputs)))),
+        ("a second run says its targets are up to date, and a link left at the record's new "
+         "file isn't followed",
+         lambda: second.returncode == 0 and targets(again) == {"html": "up to date",
+                                                               "epub": "up to date"}
+         and kept == "kept\n" and not os.path.lexists(record_path + ".new")
+         or fail(second.stderr[-600:] + repr((targets(again), kept)))),
+        ("a check-only run leaves the record alone",
+         lambda: checked.returncode == 0 and record() == before
+         or fail(checked.stderr[-600:])),
+    ]
+
+
+def case_build_record_latex(work):
+    """The build record says what LaTeX built a PDF with: the LaTeX
+    release, the TeX Live packages that hold what it read, with their
+    revisions, or the files where there's no package database, each face
+    the PDF embeds and where it came from, and each other file it read
+    outside TeX's tree with its SHA-256, none of the project's own; and a
+    second run, the PDF up to date, says the same."""
+    import yaml
+
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; what the build record says of LaTeX isn't "
+              "checked")
+        return []
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    write("project.yaml", "project:\n  identifier: org.example.texrecord\n  title: Record\n"
+          "  contents:\n    - one\n")
+    write("conversion.yaml", "targets:\n  pdf:\n    format: pdf\n")
+    write("src/book/one.md", "# One\n\nA page with $x^2$ and **bold** words.\n")
+    done = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+        cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    path = os.path.join(work, "output", "ti-build.yaml")
+    record = {}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            record = yaml.safe_load(fh) or {}
+    latex = (record.get("latex") or {}).get("pdf") or {}
+    again = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+        cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    later = {}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            later = yaml.safe_load(fh) or {}
+    top = os.path.realpath(work)
+    others = latex.get("other files read") or {}
+    fonts = latex.get("fonts")
+    return [
+        ("the record names the LaTeX release and what LaTeX read in TeX's tree",
+         lambda: done.returncode == 0 and latex.get("engine") == "lualatex"
+         and re.match(r"\d{4}-\d{2}-\d{2}", latex.get("latex", ""))
+         and ("amsmath" in (latex.get("packages") or {})
+              and all(re.fullmatch(r"\d+", r) for r in latex["packages"].values())
+              or any(f.endswith("/amsmath.sty") for f in latex.get("tex files") or []))
+         or fail(done.stderr[-600:] + repr(latex)[:1500])),
+        ("each face the PDF embeds, and where it came from",
+         lambda: fonts == "pikepdf isn't installed"
+         or isinstance(fonts, dict) and fonts and all(
+             isinstance(v, dict) and (v.get("package") or v.get("file in TeX's tree")
+                                      or v.get("file")) for v in fonts.values())
+         or fail(repr(fonts))),
+        ("each other file it read, outside TeX's tree and the project, by its SHA-256",
+         lambda: all(os.path.isabs(k) and not (os.path.realpath(k) + os.sep).startswith(top + os.sep)
+                     and re.fullmatch(r"[0-9a-f]{64}|larger than 64 MiB|can't be read", v)
+                     for k, v in others.items()) or fail(repr(others)[:1500])),
+        ("a second run, the PDF up to date, still says what LaTeX built it with",
+         lambda: again.returncode == 0
+         and later["parts"]["book"]["targets"]["pdf"]["built"] == "up to date"
+         and (later.get("latex") or {}).get("pdf") == latex
+         or fail(again.stderr[-600:] + repr(later.get("latex"))[:600])),
+    ]
+
+
+def case_build_record_pandoc_route(work):
+    """A PDF Pandoc builds itself (OER_PDF_VIA=pandoc), which leaves no
+    list of what LaTeX read, is in the build record too: the files its
+    LaTeX's output names stand in for the list, the record saying so, and
+    only those in TeX's tree, since a book's text can name any path there,
+    so a file it names elsewhere isn't hashed into the record."""
+    import yaml
+
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; what the build record says of Pandoc's own "
+              "route isn't checked")
+        return []
+    for name, text in (
+            ("project.yaml", "project:\n  identifier: org.example.pandocroute\n"
+                             "  title: Route\n  contents:\n    - one\n"),
+            ("conversion.yaml", "targets:\n  pdf:\n    format: pdf\n"),
+            ("src/book/one.md", "# One\n\nA page with $x^2$ and **bold** words.\n\n"
+                                "```{=latex}\n\\typeout{(" + os.path.realpath(__file__) + ")}\n```\n")):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    done = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+        cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        env=dict(os.environ, OER_PDF_VIA="pandoc"))
+    path = os.path.join(work, "output", "ti-build.yaml")
+    record = {}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            record = yaml.safe_load(fh) or {}
+    latex = (record.get("latex") or {}).get("pdf") or {}
+    return [
+        ("the record names the LaTeX release and what LaTeX's output says it read, and says "
+         "where the list came from",
+         lambda: done.returncode == 0 and latex.get("engine") == "lualatex"
+         and re.match(r"\d{4}-\d{2}-\d{2}", latex.get("latex", ""))
+         and "LaTeX's output" in latex.get("files listed from", "")
+         and ("amsmath" in (latex.get("packages") or {})
+              or any(f.endswith("/amsmath.sty") for f in latex.get("tex files") or []))
+         or fail(done.stderr[-600:] + repr(latex)[:1500])),
+        ("a file the book's text names in LaTeX's output, outside TeX's tree, isn't hashed",
+         lambda: latex.get("other files read") == {} or fail(repr(latex.get("other files read")))),
+    ]
+
+
+def case_page_audience(work):
+    """Pages for an audience in a cartridge, made from a site that's an
+    edition for every reader: a page or group's audience in
+    contents giving its resource roles where they restrict, Instructor
+    before Mentor, none for a page whose audience has learners in it, a
+    group's audience its pages', a page's own replacing it; the manifest
+    valid against Common Cartridge 1.1; a warning for a page for mentors
+    alone, for each link from a page learners can see to one hidden from
+    them, once for the contents page, the menu, and the pager, and one
+    saying what Brightspace does with such links; no such warning where
+    nothing is hidden; and an audience that isn't one stopping the run
+    before anything is built."""
+    import importlib.util
+    import xml.etree.ElementTree as ET
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    manifest = os.path.join(work, "output", "packages", "cartridge", "imsmanifest.xml")
+
+    def build(contents):
+        write("project.yaml", "project:\n  identifier: org.example.audience\n  title: For\n"
+              "  editions:\n    course: {audience: [learners, instructors, mentors]}\n"
+              "  contents:\n" + contents)
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n    menu: on\n"
+          "    edition: course\n")
+    write("packaging.yaml", "targets:\n  cartridge:\n    format: common-cartridge\n")
+    write("src/book/one.md", "# One\n\nSee [the key](key.md).\n")
+    for page in ("two", "key", "guide", "open", "mentor"):
+        write(f"src/book/{page}.md", f"# {page.title()}\n\nText.\n")
+    hidden, said = build("    - generate: toc\n    - one\n    - two\n"
+                         "    - {page: key, audience: instructors}\n"
+                         "    - title: Guides\n      audience: [mentors, instructors]\n"
+                         "      items: [guide, {page: open, audience: [learners, instructors]}]\n"
+                         "    - {page: mentor, audience: mentors}\n")
+    ns = {"cp": "http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1",
+          "lom": "http://ltsc.ieee.org/xsd/imsccv1p1/LOM/resource"}
+    roles, known_as = {}, None
+    if os.path.isfile(manifest):
+        known_as = ET.parse(manifest).getroot().get("identifier")
+        for resource in ET.parse(manifest).getroot().iterfind(".//cp:resource", ns):
+            roles[resource.get("identifier")] = [
+                v.text for v in resource.iterfind(".//lom:intendedEndUserRole/lom:value", ns)]
+        spec = importlib.util.spec_from_file_location(
+            "validator", os.path.join(BIN, "validate-manifest.py"))
+        validator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(validator)
+        valid = validator.validate_with_schema(manifest)
+    else:
+        valid = (False, ["no manifest"])
+    everyone, everyone_said = build("    - one\n    - {page: two, audience: learners}\n"
+                                    "    - key\n    - guide\n    - open\n    - mentor\n")
+    everyone_roles = open(manifest, encoding="utf-8").read().count("intendedEndUserRole") \
+        if os.path.isfile(manifest) else -1
+    slip, slip_said = build("    - one\n    - {page: key, audience: instructor}\n")
+    return [
+        ("roles where they restrict: Instructor, Instructor then Mentor for a group's, "
+         "none where learners are in it, Mentor alone, none for everyone",
+         lambda: roles.get("res-key") == ["Instructor"]
+         and roles.get("res-guide") == ["Instructor", "Mentor"]
+         and roles.get("res-open") == [] and roles.get("res-mentor") == ["Mentor"]
+         and roles.get("res-one") == [] and roles.get("res-toc") == []
+         or fail(repr(roles) + said[-1500:])),
+        ("the manifest with roles valid against Common Cartridge 1.1, known by the edition's "
+         "identifier",
+         lambda: valid[0] and known_as == "org.example.audience.course"
+         or fail(repr((valid, known_as)))),
+        ("a warning for a page for mentors alone, a page's link, the contents page, the "
+         "menu, and the pager, each once, and what Brightspace does",
+         lambda: hidden.returncode == 0
+         and said.count("mentor is for mentors alone, which Canvas shows to learners") == 1
+         and said.count("one links to key, which is hidden from learners.") == 1
+         and "two links to" not in said and "open links to" not in said
+         and said.count("the contents page, toc, links to 3 page(s) hidden from learners "
+                        "(guide, key, mentor).") == 1
+         and said.count("every page's menu links to the 3 page(s) hidden from learners.") == 1
+         and said.count("the pager links to a page hidden from learners from two (to key), "
+                        "open (to guide), open (to mentor).") == 1
+         and said.count("In Brightspace with its default settings, a learner who follows a "
+                        "link to a page hidden from learners can open it") == 1
+         or fail(said[-2500:])),
+        ("nothing hidden, no roles and no warning of hidden pages",
+         lambda: everyone.returncode == 0 and everyone_roles == 0
+         and "hidden from learners" not in everyone_said
+         or fail(everyone_said[-1500:] + repr(everyone_roles))),
+        ("an audience that isn't one a stop before anything is built",
+         lambda: slip.returncode != 0
+         and "contents: key: audience 'instructor' isn't one of learners, instructors, "
+         "mentors" in slip_said and "Nothing was built." in slip_said
+         or fail(slip_said[-1500:])),
+    ]
+
+
+def case_audience_editions(work):
+    """Editions of a book (project.editions): the default edition, for
+    learners, leaving out the pages the book's contents give to other
+    readers from an html target's pages, contents page, menu, and pager,
+    a Word target's files, an EPUB's, and a PDF's, and from a cartridge
+    made from the html target's pages; a group of them left out with its
+    pages; each page kept keeping its number, a PDF's too, which LaTeX
+    numbers; the pages an earlier build of the target wrote gone; the run
+    saying which pages each edition leaves out and which numbers it skips,
+    and warning of a link to one, not of one in a passage for another
+    audience; a passage and a phrase for instructors left out of the
+    default edition, kept in the instructors', and kept as written in a
+    Markdown target; the instructors' EPUB with its identifier, file, and
+    ISBN, the default edition's with the book's, both with the book's
+    DOI; and an edition the project doesn't give, one on a target that
+    writes the book's sources again, the default edition given an ISBN,
+    and a passage's audience that isn't one, each a stop before anything
+    is built."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def project(editions):
+        write("project.yaml", "project:\n  identifier: org.example.ed\n  title: Editions\n"
+              "  numbering: true\n  doi: 10.5555/ed\n  isbn: {epub: 978-0-306-40615-7}\n"
+              "  editions:\n" + editions + "  contents:\n"
+              "    - generate: toc\n    - one\n"
+              "    - title: Two\n      items: [two, {page: key2, audience: instructors}, three]\n"
+              "    - {page: answers, audience: instructors}\n    - four\n"
+              "    - {page: mine, audience: learners}\n"
+              "    - title: Solutions\n      role: appendix\n      audience: instructors\n"
+              "      items: [sol]\n    - {page: extra, role: appendix}\n")
+
+    def build(targets):
+        write("conversion.yaml", "targets:\n" + targets)
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+    pdf_too = shutil.which("lualatex") is not None
+    if not pdf_too:
+        print("  skip  lualatex not installed; a PDF edition isn't checked")
+    instructors = ("    instructors:\n      audience: instructors\n"
+                   "      title: Instructor's Edition\n"
+                   "      isbn: {epub: 978-1-5661-9909-4}\n")
+    write("packaging.yaml", "targets:\n  cartridge:\n    format: common-cartridge\n"
+          "    includes: [site]\n")
+    one = ("# One\n\nSee [the answers](answers.md).\n\n"
+           "::: {audience=\"instructors\"}\nThe [key](key2.md) is yours.\n:::\n\n"
+           "A [teaching tip]{audience=\"instructors\"} here.\n")
+    write("src/book/one.md", one)
+    write("src/book/two.md", "# Two\n\nIntro.\n")
+    for page in ("key2", "three", "answers", "four", "mine", "sol", "extra"):
+        write(f"src/book/{page}.md", f"# {page.title()}\n\nText.\n")
+    project("    default: {audience: [learners, instructors]}\n")
+    earlier, earlier_said = build("  site:\n    format: html\n    menu: on\n")
+    had = os.path.isfile(os.path.join(work, "output", "site", "answers.html"))
+    project("    default: {title: Student Edition}\n" + instructors)
+    done, said = build(
+        "  site:\n    format: html\n    menu: on\n"
+        "  word:\n    format: docx\n"
+        "  teach:\n    format: epub3\n    edition: instructors\n"
+        "  student:\n    format: epub3\n"
+        "  copy:\n    format: markdown\n"
+        + ("  printed:\n    format: pdf\n" if pdf_too else ""))
+    out = os.path.join(work, "output")
+
+    def listed(folder, suffix):
+        place = os.path.join(out, folder)
+        return sorted(f[:-len(suffix)] for f in os.listdir(place) if f.endswith(suffix)) \
+            if os.path.isdir(place) else []
+
+    def page(stem):
+        path = os.path.join(out, "site", stem + ".html")
+        return open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+    titles = {stem: (re.search(r"<title>(.*?)</title>", page(stem), re.S) or [None, ""])[1]
+              for stem in ("three", "four", "mine", "extra")}
+    kept = ["extra", "four", "mine", "one", "three", "toc", "two"]
+    gone = ("answers.html", "key2.html", "sol.html")
+
+    def epub(folder, name):
+        path = os.path.join(out, folder, name)
+        if not os.path.isfile(path):
+            return "", "", ""
+        with zipfile.ZipFile(path) as z:
+            text = " ".join(z.read(n).decode("utf-8") for n in z.namelist()
+                            if n.startswith("EPUB/text/"))
+            return (z.read("EPUB/content.opf").decode("utf-8"),
+                    z.read("EPUB/nav.xhtml").decode("utf-8"), text)
+    teach_opf, teach_nav, teach_text = epub("teach", "org.example.ed.instructors.epub")
+    student_opf = epub("student", "org.example.ed.epub")[0]
+    copied = ""
+    if os.path.isfile(os.path.join(out, "copy", "one.md")):
+        copied = open(os.path.join(out, "copy", "one.md"), encoding="utf-8").read()
+    text = ""
+    pdf = os.path.join(out, "printed", "org.example.ed.pdf")
+    if os.path.isfile(pdf):
+        import pdftext
+        text = " ".join(" ".join(pdftext.marked_text(pdf).values()).split())
+    manifest = os.path.join(out, "packages", "cartridge", "imsmanifest.xml")
+    ns = {"cp": "http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1"}
+    resources, items, identifier = [], [], None
+    if os.path.isfile(manifest):
+        root = ET.parse(manifest).getroot()
+        identifier = root.get("identifier")
+        resources = sorted(r.get("identifier") for r in root.iterfind(".//cp:resource", ns))
+        items = [t.text for t in root.iterfind(".//cp:organization//cp:title", ns)]
+    project("    default: {isbn: {epub: 978-1-5661-9909-4}}\n" + instructors)
+    stopped, stopped_said = build("  bad:\n    format: html\n    edition: teachers\n"
+                                  "  copy:\n    format: markdown\n    edition: instructors\n")
+    project(instructors)
+    write("src/book/one.md", one.replace('audience=\"instructors\"}\nThe',
+                                         'audience=\"instructor\"}\nThe'))
+    slip, slip_said = build("  site:\n    format: html\n")
+    return [
+        ("the default edition leaves out the pages for others, a group of them too, and the "
+         "pages an earlier build wrote",
+         lambda: earlier.returncode == 0 and had and done.returncode == 0
+         and listed("site", ".html") == kept
+         or fail(repr((had, listed("site", ".html"))) + said[-2000:])),
+        ("each page it keeps keeps its number",
+         lambda: titles == {"three": "2.2 Three", "four": "4 Four", "mine": "5 Mine",
+                            "extra": "B Extra"} or fail(repr(titles))),
+        ("its contents page, menu, and pager name no page it leaves out, and a page's own "
+         "link to one stays as written",
+         lambda: not any(g in written for stem in kept for written in
+                         re.findall(r"<nav\b.*?</nav>", page(stem), re.S)
+                         + [page("toc").split("<main", 1)[-1]] for g in gone)
+         and 'rel="prev" href="three.html"' in page("four")
+         and 'href="answers.html"' in page("one")
+         or fail(page("toc")[-1500:])),
+        ("a Word target leaves them out",
+         lambda: listed("word", ".docx") == [k for k in kept if k != "toc"]
+         or fail(repr(listed("word", ".docx")))),
+        ("the run says what each edition leaves out and the numbers it skips, and warns of "
+         "a link to one, not of one in a passage for another audience",
+         lambda: said.count("NOTE: site: the default edition, for learners, leaves out 3 "
+                            "page(s) the contents give to other readers: 2.1 Key2, 3 Answers, "
+                            "and A Solutions.") == 1
+         and said.count("NOTE: site: its numbering skips 2.1, 3, and A, so every other "
+                        "page keeps the number it has in the book.") == 1
+         and said.count("WARNING: site: one links to answers (Answers), which the default "
+                        "edition, for learners, leaves out, so the link leads to no page of it. "
+                        "A passage for that page's readers around the link, ::: "
+                        "{audience=\"instructors\"}, leaves it out of every edition that "
+                        "leaves the page out.") == 1
+         and said.count("WARNING: word: one links to answers") == 1
+         and "links to key2" not in said
+         and said.count("NOTE: teach: the edition instructors, for instructors, leaves out 1 "
+                        "page(s) the contents give to other readers: 5 Mine.") == 1
+         and "not on disk" not in said
+         or fail(said[-3000:])),
+        ("a passage and a phrase for instructors: out of the default edition, in the "
+         "instructors', and as written in a Markdown target",
+         lambda: "is yours" not in page("one") and "teaching tip" not in page("one")
+         and "is yours" in teach_text and "teaching tip" in teach_text
+         and '::: {audience="instructors"}' in copied
+         and '[teaching tip]{audience="instructors"}' in copied
+         or fail(page("one")[-800:] + copied)),
+        ("the instructors' EPUB: its identifier, file, and ISBN, the book's DOI, and the page "
+         "for learners left out; the default edition's EPUB the book's",
+         lambda: "<dc:identifier id=\"epub-id-1\">org.example.ed.instructors</dc:identifier>"
+         in teach_opf and "9781566199094" in teach_opf and "9780306406157" not in teach_opf
+         and "10.5555/ed" in teach_opf
+         and "Mine<" not in teach_nav and ">3 Answers<" in teach_nav and ">B Extra<" in teach_nav
+         and "<dc:identifier id=\"epub-id-1\">org.example.ed</dc:identifier>" in student_opf
+         and "9780306406157" in student_opf and "10.5555/ed" in student_opf
+         or fail(teach_opf[:1500] + student_opf[:800])),
+        ("a PDF keeps each page's number, LaTeX's counters set where its edition skips one",
+         lambda: not pdf_too or ("2.2 Three" in text and "4 Four" in text and "B Extra" in text
+                                 and "Answers" not in text and "3 Four" not in text)
+         or fail(text[:1500])),
+        ("a cartridge of the default edition's pages leaves the same out, each page's number "
+         "kept, under the book's identifier",
+         lambda: resources == ["res-" + k for k in kept] and identifier == "org.example.ed"
+         and "2.2 Three" in items and "4 Four" in items and "B Extra" in items
+         and "3 page(s) the contents give to readers other than learners are left out, as the "
+         "html target site leaves them out of the default edition, for learners." in said
+         or fail(repr((identifier, resources, items)))),
+        ("an edition the project doesn't give, one on a Markdown target, and the default "
+         "edition given an ISBN, a stop before anything is built",
+         lambda: stopped.returncode != 0
+         and "project.editions.default.isbn isn't a setting of an edition's; the default "
+         "edition's identifier, ISBNs, and DOI are the project's own" in stopped_said
+         and "target bad: there's no edition named 'teachers' in project.editions; it names "
+         "instructors" in stopped_said
+         and "target copy names the edition 'instructors', which a markdown target can't "
+         "build" in stopped_said and "Nothing was built." in stopped_said
+         or fail(stopped_said[-1500:])),
+        ("a passage's audience that isn't one, a stop before anything is built",
+         lambda: slip.returncode != 0
+         and "one: a passage's audience 'instructor' isn't one of learners, instructors, "
+         "mentors" in slip_said and "Nothing was built." in slip_said
+         or fail(slip_said[-1500:])),
+    ]
+
+
+def case_audience_variants(work):
+    """Variant files for an audience: <page>.instructors.<ext> standing in
+    for a page in each edition whose audience names instructors,
+    <page>.mentors.<ext> in each that names mentors and not instructors,
+    <page>.learners.<ext> in each that names learners alone of the three,
+    the page itself in the rest, and a target's own variant before any;
+    no variant a page of its own, nor in a Markdown target's copy; a Word
+    variant's pictures its own, though they're named as the page's are,
+    and one with no alt text of its own taking the page's for the same
+    picture, matched by its bytes; and a target named for a reader and a
+    variant for an audience standing in for no page, each a stop before
+    anything is converted."""
+    import zlib
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(targets, editions=""):
+        write("project.yaml", "project:\n  identifier: org.example.var\n  title: Variants\n"
+              "  editions:\n    instructors: {audience: instructors}\n"
+              "    both: {audience: [learners, instructors]}\n" + editions
+              + "  contents: [one, two, three, pic]\n")
+        write("conversion.yaml", "targets:\n" + targets)
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+    for name, text in (("one", "One for everyone"), ("one.instructors", "One for instructors"),
+                       ("two", "Two for everyone"), ("two.learners", "Two for learners"),
+                       ("three", "Three for everyone"), ("three.teach", "Three for teach"),
+                       ("three.instructors", "Three for instructors")):
+        write(f"src/book/{name}.md", f"# {name.split('.')[0].title()}\n\n{text}.\n")
+
+    def png(path, rgb):
+        raw = b"".join(b"\x00" + bytes(rgb) * 8 for _ in range(8))
+
+        def chunk(kind, data):
+            return (len(data).to_bytes(4, "big") + kind + data
+                    + (zlib.crc32(kind + data) & 0xffffffff).to_bytes(4, "big"))
+        with open(path, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", bytes.fromhex("0000000800000008"
+                                                                        "0802000000"))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    def color(path):
+        if not os.path.isfile(path):
+            return None
+        data = open(path, "rb").read()
+        at = data.index(b"IDAT")
+        return zlib.decompress(data[at + 4:at + 4 + int.from_bytes(data[at - 4:at], "big")])[1:4]
+    made = os.path.join(work, "made")
+    os.makedirs(made, exist_ok=True)
+    png(os.path.join(made, "red.png"), (255, 0, 0))
+    png(os.path.join(made, "blue.png"), (0, 0, 255))
+    # The page's red picture and the variant's blue one both rId10, its red
+    # one rId13, as Pandoc's Word writer numbers them (measured, 3.14).
+    for name, text in (("pic", "# Pic\n\n![](red.png)\n\nPic for everyone.\n"),
+                       ("pic.instructors",
+                        "# Pic\n\n![](blue.png)\n\n![](red.png)\n\nPic for instructors.\n")):
+        write(f"made/{name}.md", text)
+        subprocess.run(["pandoc", f"{name}.md", "-o",
+                        os.path.join(work, "src", "book", f"{name}.docx")], cwd=made, check=True)
+    write("sidecars/book/image-alt.csv", "Image,Alt\npic/media/rId10.png,A red square\n")
+    done, said = build("  site: {format: html}\n  teach: {format: html, edition: instructors}\n"
+                       "  both: {format: html, edition: both}\n  copy: {format: markdown}\n")
+    out = os.path.join(work, "output")
+
+    def text(target, stem):
+        path = os.path.join(out, target, stem + ".html")
+        found = re.search(r"<p>([^<]*) for ([a-z]+)\.</p>", open(path, encoding="utf-8").read()) \
+            if os.path.isfile(path) else None
+        return found.group(2) if found else None
+    got = {t: [text(t, stem) for stem in ("one", "two", "three")] for t in ("site", "teach", "both")}
+
+    def pictures(target):
+        path = os.path.join(out, target, "pic.html")
+        page = open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+        found = []
+        for tag in re.findall(r"<img\b[^>]*>", page):
+            src = re.search(r'\bsrc="([^"]+)"', tag).group(1)
+            alt = re.search(r'\balt="([^"]*)"', tag)
+            found.append((src, alt.group(1) if alt else None,
+                          color(os.path.join(out, target, src))))
+        return found
+    site_pictures, teach_pictures = pictures("site"), pictures("teach")
+    missing = os.path.join(out, "reports", "book", "image-alt-missing.csv")
+    missing = open(missing, encoding="utf-8-sig").read() if os.path.isfile(missing) else ""
+
+    def listed(folder):
+        place = os.path.join(out, folder)
+        return sorted(os.listdir(place)) if os.path.isdir(place) else []
+    copied = open(os.path.join(out, "copy", "one.md"), encoding="utf-8").read() \
+        if os.path.isfile(os.path.join(out, "copy", "one.md")) else ""
+    # A target's own variant stops a run without the target
+    # (case_orphan_variants); this build is about the audiences' variants.
+    os.remove(os.path.join(work, "src", "book", "three.teach.md"))
+    lone, lone_said = build("  solo: {format: html}\n")
+    lone_pages = [f for f in listed("solo") if f.endswith(".html")]
+    named, named_said = build("  instructors: {format: html}\n")
+    write("src/book/one.mentors.md", "# One\n\nOne for mentors.\n")
+    twice, twice_said = build("  guide: {format: html, edition: guides}\n"
+                              "  watch: {format: html, edition: watch}\n",
+                              "    guides: {audience: [instructors, mentors]}\n"
+                              "    watch: {audience: [learners, mentors]}\n")
+    ranked = {t: [text(t, stem) for stem in ("one", "two")] for t in ("guide", "watch")}
+    os.remove(os.path.join(work, "src", "book", "one.mentors.md"))
+    write("src/book/four.instructors.md", "# Four\n\nFour for instructors.\n")
+    alone, alone_said = build("  site: {format: html}\n")
+    return [
+        ("each edition takes the variant for its readers, a target its own before it",
+         lambda: done.returncode == 0
+         and got == {"site": ["everyone", "learners", "everyone"],
+                     "teach": ["instructors", "everyone", "teach"],
+                     "both": ["instructors", "learners", "instructors"]}
+         or fail(repr(got) + said[-1500:])),
+        ("an edition for several readers takes the instructors' variant, then the mentors', "
+         "then the learners'",
+         lambda: twice.returncode == 0
+         and ranked == {"guide": ["instructors", "everyone"], "watch": ["mentors", "learners"]}
+         or fail(repr(ranked) + twice_said[-1000:])),
+        ("a Word variant's pictures its own, and one with no alt text taking the page's for "
+         "the same picture, matched by its bytes and not its name",
+         lambda: site_pictures == [("pic/media/rId10.png", "A red square", b"\xff\x00\x00")]
+         and teach_pictures == [("pic.instructors/media/rId10.png", None, b"\x00\x00\xff"),
+                                ("pic.instructors/media/rId13.png", "A red square",
+                                 b"\xff\x00\x00")]
+         and "pic.instructors/media/rId10.png" in missing
+         and "pic.instructors/media/rId13.png" not in missing
+         and "\npic/media/rId10.png" not in missing
+         or fail(repr((site_pictures, teach_pictures, missing)))),
+        ("no variant is a page of its own, one no edition takes either, nor in a Markdown "
+         "target's copy",
+         lambda: lone.returncode == 0
+         and lone_pages == ["one.html", "pic.html", "three.html", "two.html"]
+         and not [f for f in listed("copy") if f.count(".") > 1]
+         and "One for everyone" in copied
+         or fail(repr((lone_pages, listed("copy"))) + lone_said[-1200:])),
+        ("a target named for a reader, a stop",
+         lambda: named.returncode != 0
+         and "A target is named instructors, a reader's name" in named_said
+         or fail(named_said[-1000:])),
+        ("a variant for an audience that stands in for no page, a stop",
+         lambda: alone.returncode != 0
+         and "four.instructors.md: a variant for an audience stands in for a page of "
+         "the same name, which isn't there" in alone_said
+         or fail(alone_said[-1000:])),
+    ]
+
+
+def case_orphan_variants(work):
+    """A file named as a target's variant of a page, one.teach.md beside
+    one.md, with no target named teach: a stop before anything is
+    converted, naming the file and the two ways out, with or without
+    contents; a variant of the target once it's declared, and a page of its
+    own once contents names it; and no stop for a name no target could
+    have (one.Draft.md), or for one beside no page (three.teach.md). Before,
+    it was a page whatever contents said, and a chapter of a book whose
+    contents was guessed."""
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(targets, contents=""):
+        if os.path.isdir(os.path.join(work, "output")):
+            shutil.rmtree(os.path.join(work, "output"))
+        write("project.yaml", "project:\n  identifier: org.example.orphan\n  title: Orphans\n"
+              + contents)
+        write("conversion.yaml", "targets:\n" + targets)
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        site = os.path.join(work, "output", "site")
+        pages = sorted(f for f in os.listdir(site) if f.endswith(".html")) \
+            if os.path.isdir(site) else []
+        return done, done.stdout + done.stderr, pages
+    for name, text in (("one", "One"), ("one.teach", "One for teach"), ("two", "Two")):
+        write(f"src/book/{name}.md", f"# {name.split('.')[0].title()}\n\n{text}.\n")
+    guessed, guessed_said, guessed_pages = build("  site: {format: html}\n")
+    listed, listed_said, listed_pages = build("  site: {format: html}\n",
+                                              "  contents: [one, two]\n")
+    page, page_said, page_pages = build("  site: {format: html}\n",
+                                        "  contents: [one, one.teach, two]\n")
+    variant, variant_said, variant_pages = build("  site: {format: html}\n"
+                                                 "  teach: {format: html}\n")
+    teach = os.path.join(work, "output", "teach", "one.html")
+    teach = open(teach, encoding="utf-8").read() if os.path.isfile(teach) else ""
+    os.remove(os.path.join(work, "src", "book", "one.teach.md"))
+    write("src/book/one.Draft.md", "# One\n\nA draft.\n")
+    write("src/book/three.teach.md", "# Three\n\nThree.\n")
+    other, other_said, other_pages = build("  site: {format: html}\n")
+    message = ("one.teach.md is named as target teach's variant of the page one, and no target "
+               "here is named teach. Declare the target in conversion.yaml for a variant, or, "
+               "for a page of its own, list it in contents (one.teach), or rename it. Nothing "
+               "was converted.")
+    return [
+        ("a variant of a target no one declared stops the run, contents or none",
+         lambda: guessed.returncode != 0 and message in guessed_said and guessed_pages == []
+         and listed.returncode != 0 and message in listed_said and listed_pages == []
+         or fail(guessed_said[-800:] + listed_said[-800:])),
+        ("a page of its own once contents names it",
+         lambda: page.returncode == 0
+         and page_pages == ["one.html", "one.teach.html", "two.html"]
+         or fail(repr(page_pages) + page_said[-800:])),
+        ("a variant once its target is declared",
+         lambda: variant.returncode == 0 and variant_pages == ["one.html", "two.html"]
+         and "One for teach." in teach
+         or fail(repr(variant_pages) + variant_said[-800:])),
+        ("no stop for a name no target could have, or for a file beside no page",
+         lambda: other.returncode == 0
+         and other_pages == ["one.Draft.html", "one.html", "three.teach.html", "two.html"]
+         or fail(repr(other_pages) + other_said[-800:])),
+    ]
+
+
+def case_variant_remediation(work):
+    """A variant file's findings its own: its tables' captions keyed by its
+    own name first (ch.instructors#table-1, lab.instructors#Table 1.1),
+    then its page's, by label or by the page's table with the same cells
+    and not by place; what the filter found in it recorded under its name,
+    so neither the captions nor the formulas' places of a target's own
+    variant reach its page's copy, whichever target comes first; its
+    tables in the header pre-pass; and a source target writing each
+    variant again beside its page, one no edition takes too, remediated from its own rows, a Word
+    variant's picture with no alt text of its own taking the page's for
+    the same bytes."""
+    import zlib
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text, binary=False):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb" if binary else "w", **({} if binary else {"encoding": "utf-8"})) as fh:
+            fh.write(text)
+
+    def png(path, rgb):
+        raw = b"".join(b"\x00" + bytes(rgb) * 8 for _ in range(8))
+
+        def chunk(kind, data):
+            return (len(data).to_bytes(4, "big") + kind + data
+                    + (zlib.crc32(kind + data) & 0xffffffff).to_bytes(4, "big"))
+        with open(path, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", bytes.fromhex("0000000800000008"
+                                                                        "0802000000"))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    made = os.path.join(work, "made")
+    os.makedirs(made, exist_ok=True)
+    png(os.path.join(made, "red.png"), (255, 0, 0))
+    png(os.path.join(made, "blue.png"), (0, 0, 255))
+    shared = "| Gamma | Delta |\n|-------|-------|\n| 5     | 6     |\n| 7     | 8     |\n"
+    own = "| Answer | Points |\n|--------|--------|\n| A      | 2      |\n| B      | 3      |\n"
+    # The Word page: the shared table and a red picture (rId10, as Pandoc's
+    # Word writer numbers it, measured with 3.14), and a sign before a
+    # number (a slope of -1.5, an en dash); its variant: a table of its own
+    # first, a blue picture (rId10 too) before the red one (rId13), and a
+    # paragraph with a sign of its own before the page's.
+    for name, text in (
+            ("ch", f"# Ch\n\nShared:\n\n{shared}\n![](red.png)\n\nIntro.\n\n"
+                   "A slope of \u20131.5 here.\n"),
+            ("ch.instructors", f"# Ch\n\nOwn:\n\n{own}\nShared:\n\n{shared}\n![](blue.png)\n\n"
+                               "![](red.png)\n\nA loss of \u2013$922.0 noted.\n\nIntro.\n\n"
+                               "A slope of \u20131.5 here.\n")):
+        write(f"made/{name}.md", text)
+        subprocess.run(["pandoc", f"{name}.md", "-o",
+                        os.path.join(work, "src", "book", f"{name}.docx")], cwd=made, check=True)
+    # An HTML page and its variant, each with a table labeled Table 1.1.
+    labeled = ("<table><caption>Table 1.1</caption><tr><th>Gamma</th><th>Delta</th></tr>"
+               "<tr><td>5</td><td>6</td></tr><tr><td>7</td><td>8</td></tr></table>")
+    for name, words in (("lab", "Everyone"), ("lab.instructors", "Instructors"),
+                        ("lab.mentors", "Mentors")):
+        write(f"src/book/{name}.html", f'<html lang="en"><head><title>Lab</title></head><body>'
+              f"<h1>Lab</h1><p>{words}.</p>{labeled}</body></html>\n")
+    # A Markdown page and a target's own variant, whose table has a label
+    # where the page's has none.
+    write("src/book/md.md", f"# Md\n\n{shared}")
+    write("src/book/md.teach.md", f"# Md\n\nTable: Table 2.1\n\n{shared}")
+    write("sidecars/book/table-captions.csv",
+          "Key,Description\nch#table-1,Gamma and delta\nTable 1.1,For everyone\n"
+          "lab.instructors#Table 1.1,For instructors\nlab.mentors#Table 1.1,For mentors\nmd#table-1,The page's own\n"
+          "Table 2.1,The variant's label\n")
+    write("sidecars/book/image-alt.csv", "Image,Alt\nch/media/rId10.png,A red square\n")
+    write("project.yaml", "project:\n  identifier: org.example.vrem\n  title: Variants\n"
+          "  editions:\n    instructors: {audience: instructors}\n"
+          "  contents: [ch, lab, md]\n")
+    write("conversion.yaml", "targets:\n  teach: {format: html, edition: instructors}\n"
+          "  site: {format: html}\n  copy: {format: source}\n")
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                           "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    said = done.stdout + done.stderr
+    out = os.path.join(work, "output")
+
+    def read(*parts, encoding="utf-8"):
+        path = os.path.join(out, *parts)
+        return open(path, encoding=encoding).read() if os.path.isfile(path) else ""
+
+    def captions(page):
+        return [re.sub(r"<[^>]+>", "", c).strip()
+                for c in re.findall(r"<caption>(.*?)</caption>", page, re.S)]
+
+    def word(name):
+        """A Word copy as Pandoc reads it back: its captions, its pictures'
+        alt text by their order, and its text's signs."""
+        path = os.path.join(out, "copy", name)
+        if not os.path.isfile(path):
+            return None
+        html = subprocess.run(["pandoc", path, "-t", "html"], capture_output=True,
+                              text=True).stdout
+        alts = [re.search(r'\balt="([^"]*)"', tag) for tag in re.findall(r"<img\b[^>]*>", html)]
+        return (captions(html), [a.group(1) if a else None for a in alts],
+                sorted(set(re.findall("[\u2013\u2212]", html))))
+    missing = read("reports", "book", "table-captions-missing.csv", encoding="utf-8-sig")
+    new_rows = read("reports", "book", "table-headers-new.csv", encoding="utf-8-sig")
+    copies = sorted(os.listdir(os.path.join(out, "copy"))) \
+        if os.path.isdir(os.path.join(out, "copy")) else []
+    page_copy, variant_copy = word("ch.docx"), word("ch.instructors.docx")
+    return [
+        ("a variant's own table reported by its own key, its page's table by the page's",
+         lambda: done.returncode == 0
+         and "ch.instructors#table-1,," in missing and "ch#table" not in missing
+         and captions(read("teach", "ch.html")) == ["Gamma and delta"]
+         and captions(read("site", "ch.html")) == ["Gamma and delta"]
+         or fail(repr((missing, captions(read("teach", "ch.html")))) + said[-1500:])),
+        ("a variant's own row for a label before the page's, the label's for the page",
+         lambda: captions(read("teach", "lab.html")) == ["Table 1.1 For instructors"]
+         and captions(read("site", "lab.html")) == ["Table 1.1 For everyone"]
+         or fail(repr((read("teach", "lab.html")[-400:], read("site", "lab.html")[-400:])))),
+        ("a variant's tables in the header pre-pass, under its own file",
+         lambda: "ch.instructors.docx,,Answer | Points" in new_rows
+         and new_rows.count("Gamma | Delta") == 1
+         or fail(new_rows)),
+        ("a source target writes each variant beside its page, a target's own too",
+         lambda: copies == ["ch.docx", "ch.instructors.docx", "lab.html",
+                            "lab.instructors.html", "lab.mentors.html", "md.md", "md.teach.md"]
+         or fail(repr(copies) + said[-1000:])),
+        ("each Word copy its own captions, pictures, and signs, the variant's red picture "
+         "taking the page's alt text for the same bytes",
+         lambda: page_copy == (["Gamma and delta"], ["A red square"], ["\u2212"])
+         and variant_copy is not None and variant_copy[0] == ["Gamma and delta"]
+         and variant_copy[1][1] == "A red square" and variant_copy[1][0] != "A red square"
+         and variant_copy[2] == ["\u2212"]
+         or fail(repr((page_copy, variant_copy)))),
+        ("each HTML copy its own captions, a variant no edition here takes too",
+         lambda: captions(read("copy", "lab.html")) == ["Table 1.1 For everyone"]
+         and captions(read("copy", "lab.instructors.html")) == ["Table 1.1 For instructors"]
+         and captions(read("copy", "lab.mentors.html")) == ["Table 1.1 For mentors"]
+         or fail(read("copy", "lab.instructors.html"))),
+        ("a target's own variant, filtered first, leaves its page's copy its own caption",
+         lambda: "Table: The page's own" in read("copy", "md.md")
+         and "The variant's label" in read("copy", "md.teach.md")
+         and "The page's own" not in read("copy", "md.teach.md")
+         or fail(read("copy", "md.md") + "\n----\n" + read("copy", "md.teach.md"))),
+    ]
+
+
+def case_identified_cartridge(work):
+    """The book's subtitle, DOI, address, series, rights, and keywords in
+    the cartridge's manifest: the title with the subtitle after a colon,
+    the DOI and the address identifiers in their catalogs, the series what
+    it's part of, the rights of a Creative Commons license, the project's
+    keywords and version; a package's own keywords and version taken
+    where the project has none, with a warning to move them, and its
+    version passed over for the project's with a warning; and the
+    manifest valid against Common Cartridge 1.1."""
+    import importlib.util
+    import xml.etree.ElementTree as ET
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    ns = {"l": "http://ltsc.ieee.org/xsd/imsccv1p1/LOM/manifest"}
+    manifest = os.path.join(work, "output", "packages", "cartridge", "imsmanifest.xml")
+
+    def build(project):
+        write("project.yaml", "project:\n  identifier: org.example.ids\n  title: Ids\n"
+              + project + "  contents:\n    - one\n")
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        if not os.path.isfile(manifest):
+            return done, None
+        return done, ET.parse(manifest).getroot()
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n")
+    write("packaging.yaml", "targets:\n  cartridge:\n    format: common-cartridge\n"
+          "    keywords: [old, words]\n    version: '0.9'\n")
+    write("src/book/one.md", "# One\n\nText.\n")
+    done, root = build("  subtitle: An Open Textbook\n  doi: doi:10.5281/zenodo.1234567\n"
+                       "  url: https://example.edu/ids/\n"
+                       "  series: {name: Shepherd Open Textbooks, position: '3'}\n"
+                       "  keywords: [economics]\n  copyright: © 2026 Robert Szarka\n"
+                       "  version: '1.2'\n"
+                       "  license: CC-BY-4.0\n  coverage: {place: United States, time: 1865 to 1900}\n"
+                       "  education:\n    level: Undergraduate, lower division\n"
+                       "    context: higher education\n    subjects:\n"
+                       "      - {name: 'Economics, General', id: '45.0601', scheme: CIP 2020}\n"
+                       "      - {name: Economics, id: '1.1', scheme: Own & Co}\n"
+                       "      - Trade\n    objectives: [Explain how prices <coordinate> a market]\n"
+                       "    prerequisites: [High school algebra]\n")
+    general = root.find(".//l:general", ns) if root is not None else None
+    rights = root.find(".//l:rights", ns) if root is not None else None
+    educational = root.find(".//l:educational", ns) if root is not None else None
+
+    def classified():
+        """Each classification as (purpose, [(id, entry)], description)."""
+        found = []
+        for c in root.findall(".//l:classification", ns) if root is not None else []:
+            found.append((c.findtext("l:purpose/l:value", "", ns),
+                          [(t.findtext("l:id", "", ns), t.findtext("l:entry/l:string", "", ns))
+                           for t in c.findall("l:taxonPath/l:taxon", ns)],
+                          c.findtext("l:description/l:string", "", ns)))
+        return found
+    ids = [(i.findtext("l:catalog", "", ns), i.findtext("l:entry", "", ns))
+           for i in general.iterfind("l:identifier", ns)] if general is not None else []
+    words = [k.findtext("l:string", "", ns) for k in general.iterfind("l:keyword", ns)] \
+        if general is not None else []
+    relation = root.find(".//l:relation", ns) if root is not None else None
+    spec = importlib.util.spec_from_file_location(
+        "validator", os.path.join(BIN, "validate-manifest.py"))
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    valid = validator.validate_with_schema(manifest) if root is not None else (False, [])
+    fallback, old_root = build("")
+
+    def described(at):
+        found = at.find(".//l:general/l:description/l:string", ns) if at is not None else None
+        return found.text if found is not None else ""
+    old_words = [k.findtext("l:string", "", ns) for k in old_root.iterfind(".//l:keyword", ns)] \
+        if old_root is not None else []
+    return [
+        ("the title with the subtitle after a colon",
+         lambda: general is not None and general.findtext("l:title/l:string", "", ns)
+         == "Ids: An Open Textbook" or fail(done.stderr[-600:])),
+        ("the DOI bare and the address, each an identifier in its catalog",
+         lambda: ids == [("DOI", "10.5281/zenodo.1234567"), ("URI", "https://example.edu/ids/")]
+         or fail(repr(ids))),
+        ("the series what the book is part of, with its position",
+         lambda: relation is not None
+         and relation.findtext("l:kind/l:value", "", ns) == "ispartof"
+         and relation.findtext("l:resource/l:description/l:string", "", ns)
+         == "Shepherd Open Textbooks, 3" or fail(repr(relation))),
+        ("the rights: no cost, a license with conditions, and the copyright line and license",
+         lambda: rights is not None and rights.findtext("l:cost/l:value", "", ns) == "no"
+         and rights.findtext("l:copyrightAndOtherRestrictions/l:value", "", ns) == "yes"
+         and rights.findtext("l:description/l:string", "", ns)
+         == "© 2026 Robert Szarka. Licensed under Creative Commons Attribution 4.0 International "
+         "(https://creativecommons.org/licenses/by/4.0/)." or fail(repr(rights))),
+        ("the place and the time the book is about, each a coverage",
+         lambda: general is not None and [c.findtext("l:string", "", ns) for c in general.findall(
+             "l:coverage", ns)] == ["United States", "1865 to 1900"] or fail(repr(general))),
+        ("the context its educational category's, with its one resource type",
+         lambda: educational is not None
+         and educational.findtext("l:learningResourceType/l:value", "", ns)
+         == "IMS Common Cartridge"
+         and educational.findtext("l:context/l:value", "", ns) == "higher education"
+         or fail(repr(educational))),
+        ("the subjects disciplines, a classification for each scheme naming it, then the "
+         "level, the objectives, and the prerequisites",
+         lambda: classified() == [
+             ("discipline", [("45.0601", "Economics, General")], "CIP 2020"),
+             ("discipline", [("1.1", "Economics")], "Own & Co"),
+             ("discipline", [("", "Trade")], ""),
+             ("educational level", [("", "Undergraduate, lower division")], ""),
+             ("educational objective", [("", "Explain how prices <coordinate> a market")], ""),
+             ("prerequisite", [("", "High school algebra")], "")] or fail(repr(classified()))),
+        ("the project's keywords, not the package's",
+         lambda: words == ["economics"] or fail(repr(words))),
+        ("the manifest valid against Common Cartridge 1.1",
+         lambda: valid is None or valid[0] or fail(repr(valid))),
+        ("a package's own keywords where the project has none, with a warning to move them",
+         lambda: old_words == ["old", "words"] and "project.keywords" in fallback.stdout
+         + fallback.stderr or fail(repr(old_words) + fallback.stderr[-600:])),
+        ("the project's version, the package's passed over with a warning to take it out",
+         lambda: described(root).endswith("(version 1.2)")
+         and "packaging.yaml's version, 0.9, isn't used" in done.stdout + done.stderr
+         or fail(described(root) + done.stderr[-600:])),
+        ("a package's own version where the project has none, with a warning to move it",
+         lambda: described(old_root).endswith("(version 0.9)")
+         and "move it there" in fallback.stdout + fallback.stderr
+         or fail(described(old_root) + fallback.stderr[-600:])),
+    ]
+
+
+def case_downloaded_sources(work):
+    """The part's files Windows marks as downloaded (name:Zone.Identifier)
+    listed in the part's downloaded-sources.csv, its upstream file's among
+    them, each with its zone and the address it came from cut to its
+    scheme, host, and path, a mark in UTF-16 read, one too big to read
+    listed without a zone, and one whose file is gone listed too; no output holding a mark; and the report taken
+    away once the marks are gone."""
+    import csv
+    import zipfile
+
+    def write(name, data):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data.encode("utf-8") if isinstance(data, str) else data)
+
+    def mark(zone, host=None, referrer=None):
+        lines = ["[ZoneTransfer]", f"ZoneId={zone}"]
+        if referrer:
+            lines.append(f"ReferrerUrl={referrer}")
+        if host:
+            lines.append(f"HostUrl={host}")
+        return "\r\n".join(lines) + "\r\n"
+    os.makedirs(os.path.join(work, "upstream"))
+    with zipfile.ZipFile(os.path.join(work, "upstream", "book.zip"), "w") as z:
+        z.writestr("book/one.md", "# One\n\n![A dot.](images/dot.png)\n")
+        z.writestr("book/images/dot.png", ONE_PIXEL)
+    write("upstream/book.zip:Zone.Identifier",
+          mark(3, "https://ana:secret@example.org/files/book.zip?token=abc#top",
+               "https://example.org/books/"))
+    write("project.yaml", "project:\n  title: A Book\n  parts:\n    book:\n      kind: book\n"
+          "      from:\n        file: upstream/book.zip\n        unpacker: archive\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n  md:\n    format: markdown\n")
+
+    def run():
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick"], cwd=work, capture_output=True, text=True)
+    first = run()
+    sources = os.path.join(work, "src", "book")
+    write("src/book/images/dot.png:Zone.Identifier",
+          mark(3, "https://cdn.example.org/dot.png").encode("utf-16"))
+    write("src/book/one.md:Zone.Identifier", mark(2))
+    write("src/book/huge.md:Zone.Identifier", "[ZoneTransfer]\nZoneId=3\n" + "x" * 70000)
+    # A mark of a file that's gone.
+    write("src/book/=1+1.png:Zone.Identifier", mark(3))
+    second = run()
+    report = os.path.join(work, "output", "reports", "book", "downloaded-sources.csv")
+    rows = []
+    if os.path.exists(report):
+        with open(report, encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.reader(fh))
+    held = [os.path.relpath(os.path.join(r, n), work) for r, _, names in
+            os.walk(os.path.join(work, "output")) for n in names if n.endswith(":Zone.Identifier")]
+    text = open(report, encoding="utf-8-sig").read() if os.path.exists(report) else ""
+    for name in ("upstream/book.zip:Zone.Identifier", "src/book/images/dot.png:Zone.Identifier",
+                 "src/book/=1+1.png:Zone.Identifier",
+                 "src/book/one.md:Zone.Identifier", "src/book/huge.md:Zone.Identifier"):
+        os.remove(os.path.join(work, name))
+    third = run()
+    wanted = [["File", "Zone", "Address", "Referrer"],
+              ["src/book/=1+1.png", "the internet", "", ""],
+              ["src/book/huge.md", "not read", "", ""],
+              ["src/book/images/dot.png", "the internet", "https://cdn.example.org/dot.png", ""],
+              ["src/book/one.md", "trusted sites", "", ""],
+              ["upstream/book.zip", "the internet", "https://example.org/files/book.zip",
+               "https://example.org/books/"]]
+    return [
+        ("a run with only its upstream file marked lists it",
+         lambda: first.returncode == 0 and "1 of the part's files carry Windows' mark of a "
+         "download, 1 from the internet" in first.stdout + first.stderr),
+        ("each marked file listed with its zone and where it came from, the UTF-16 mark read "
+         "and one too big to read listed without a zone",
+         lambda: second.returncode == 0 and rows == wanted),
+        ("no user name, password, query, or fragment of an address kept",
+         lambda: bool(text) and not any(s in text for s in ("ana", "secret", "token", "#top"))),
+        ("no output holds a mark", lambda: os.path.isdir(sources) and held == []),
+        ("the report taken away once the marks are gone",
+         lambda: third.returncode == 0 and not os.path.exists(report)
+         and "mark of a download" not in third.stdout + third.stderr),
+    ]
+
+
+def case_strip_work_links(work):
+    """A link in output/work/ leading into the project's sources, at the
+    first run's report's folder or --strip-sources', or at the part's
+    folder below either, has the run take nothing away through it: the
+    report isn't made, saying so, and --strip-sources stops, the part's
+    sources there after as they were."""
+    def project(folder, linked):
+        os.makedirs(os.path.join(folder, "src", "book"))
+        with open(os.path.join(folder, "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nText.\n")
+        with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  identifier: org.example.linkedwork\n  title: A Book\n"
+                     "  language: en\n  version: '1'\n  license: CC-BY-4.0\n")
+        with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+        output = os.path.join(folder, "output")
+        os.makedirs(os.path.join(output, "work", os.path.dirname(linked)))
+        with open(os.path.join(output, ".textbookimprover"), "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        depth = linked.count("/") + 2
+        os.symlink("/".join([".."] * depth + ["src"] + (["book"] if "/" in linked else [])),
+                   os.path.join(output, "work", linked))
+
+    results = []
+    for linked, strip in (("source-metadata", False), ("source-metadata/book", False),
+                          ("strip-sources", True), ("strip-sources/book", True)):
+        folder = os.path.join(work, linked.replace("/", "-"))
+        project(folder, linked)
+        done = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick",
+                        "--no-sandbox"] + (["--strip-sources", "private"] if strip else []),
+                       cwd=folder, capture_output=True, text=True)
+        results.append((linked, done.returncode,
+                        sorted(os.listdir(os.path.join(folder, "src", "book"))),
+                        done.stdout + done.stderr))
+    return [
+        ("a link at the report's or --strip-sources' folder, or at the part's below, takes "
+         "nothing away, the sources as they were",
+         lambda: all(found == ["one.md"] for _l, _c, found, _s in results)
+         and all(code != 0 and "is a link" in said for linked, code, _f, said in results
+                 if linked.startswith("strip-sources"))
+         and all("is a link" in said for linked, _c, _f, said in results)
+         or fail(repr([(linked, code, found, said[-600:])
+                       for linked, code, found, said in results]))),
+    ]
+
+
+def case_source_metadata_first_run(work):
+    """A never-packed project's first run lists what the strip's default
+    level would take out of the part's own files, in its
+    source-metadata.csv, and names --strip-sources, the sources left as
+    they are; a second run doesn't, nor a first run with a manifest at
+    the project's top; in a sandbox, where one is here, the same."""
+    import io
+    try:
+        from PIL import Image
+    except ImportError:
+        return [("the first run's report", lambda: print("  skip  no Pillow (python3-pil)")
+                 or True)]
+    exif = Image.Exif()
+    exif[0x010F] = "Canon"
+    exif[0x8825] = {1: "N", 2: (40.0, 26.0, 46.0)}
+    held = io.BytesIO()
+    Image.new("RGB", (24, 16), (10, 120, 200)).save(held, "JPEG", exif=exif.tobytes())
+    photo = held.getvalue()
+    held = io.BytesIO()
+    Image.new("RGB", (4, 4), (1, 2, 3)).save(held, "PNG")
+    plain = held.getvalue()
+
+    def project(folder):
+        os.makedirs(os.path.join(folder, "src", "book"))
+        with open(os.path.join(folder, "src", "book", "photo.jpg"), "wb") as fh:
+            fh.write(photo)
+        with open(os.path.join(folder, "src", "book", "plain.png"), "wb") as fh:
+            fh.write(plain)
+        with open(os.path.join(folder, "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\n![A blue field.](photo.jpg)\n\n![A dot.](plain.png)\n")
+        with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  identifier: org.example.firstrun\n  title: A Book\n"
+                     "  language: en\n  version: '1'\n  license: CC-BY-4.0\n")
+        with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+
+    def run(folder, sandboxed=False):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick"]
+                       + ([] if sandboxed else ["--no-sandbox"]), cwd=folder,
+                       capture_output=True, text=True)
+    report = os.path.join("output", "reports", "book", "source-metadata.csv")
+    project(work)
+    first = run(work)
+    listed = read(work, report) if exists(work, report) else ""
+    left = open(os.path.join(work, "src", "book", "photo.jpg"), "rb").read() == photo
+    second = run(work)
+    packed = work + "-manifest"
+    project(packed)
+    wrote = started([sys.executable, "-B", os.path.join(ROOT, "util", "write-manifest.py"), "-d",
+                     packed], capture_output=True, text=True)
+    with_manifest = run(packed)
+    import sandbox
+    boxed, boxed_run = work + "-boxed", None
+    if sandbox.available()[0] is not None:
+        project(boxed)
+        boxed_run = run(boxed, sandboxed=True)
+    note = "carry metadata that every output is stripped of"
+    return [
+        ("a never-packed project's first run names --strip-sources, the sources left as they are",
+         lambda: first.returncode == 0 and note in first.stderr + first.stdout
+         and "--strip-sources" in first.stderr + first.stdout and left
+         or fail((first.stdout + first.stderr)[-1500:])),
+        ("and lists the photograph and what would go from it, not a picture with none",
+         lambda: "photo.jpg" in listed and "plain.png" not in listed
+         and "GPS" in listed.upper() or fail(listed)),
+        ("a second run says nothing of it",
+         lambda: second.returncode == 0 and note not in second.stdout + second.stderr
+         or fail((second.stdout + second.stderr)[-800:])),
+        ("nor a first run with a manifest at the project's top",
+         lambda: wrote.returncode == 0 and with_manifest.returncode == 0
+         and note not in with_manifest.stdout + with_manifest.stderr
+         or fail((wrote.stderr + with_manifest.stdout + with_manifest.stderr)[-800:])),
+        ("in a sandbox, the same",
+         lambda: boxed_run is None and print("  skip  no sandbox here") is None
+         or boxed_run.returncode == 0 and note in boxed_run.stdout + boxed_run.stderr
+         and open(os.path.join(boxed, "src", "book", "photo.jpg"), "rb").read() == photo
+         or fail((boxed_run.stdout + boxed_run.stderr)[-1500:])),
+    ]
+
+
+def case_strip_sources(work):
+    """--strip-sources: a part's own photograph and Word file stripped of
+    their people's metadata in src/<part>/, the photograph's pixels the
+    same, project.keep_metadata kept, each original in originals/<part>/
+    and each change in its strip-record.csv, a mark of a download moved
+    there, the run saying how many and building from the stripped files;
+    a second run finding nothing to take out; in a sandbox, where one is
+    here, the same; and a part with a from, and a keep_metadata entry the
+    strip doesn't know, refused before anything is changed."""
+    import csv
+    import io
+    import zipfile
+    try:
+        from PIL import Image
+    except ImportError:
+        return [("--strip-sources", lambda: print("  skip  no Pillow (python3-pil)") or True)]
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    exif = Image.Exif()
+    exif[0x0112], exif[0x010F] = 1, "Canon"
+    # The sub-blocks given whole: Pillow 10.2 (Ubuntu 24.04's) writes none
+    # filled through get_ifd().
+    exif[0x8769] = {0xA431: "SN98765"}
+    exif[0x8825] = {1: "N", 2: (40.0, 26.0, 46.0)}
+    held = io.BytesIO()
+    Image.new("RGB", (24, 16), (10, 120, 200)).save(held, "JPEG", exif=exif.tobytes(), quality=92)
+    photo = held.getvalue()
+    with open(os.path.join(sources, "photo.jpg"), "wb") as fh:
+        fh.write(photo)
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\n![A blue field.](photo.jpg)\n")
+    with open(os.path.join(work, "two.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Two\n\nText.\n")
+    subprocess.run(["pandoc", "two.md", "-o", os.path.join(sources, "two.docx")], cwd=work,
+                   check=True)
+    os.remove(os.path.join(work, "two.md"))
+    with zipfile.ZipFile(os.path.join(sources, "two.docx")) as z:
+        parts = {i: z.read(i.filename) for i in z.infolist()}
+    with zipfile.ZipFile(os.path.join(sources, "two.docx"), "w", zipfile.ZIP_DEFLATED) as z:
+        for info, data in parts.items():
+            if info.filename == "docProps/core.xml":
+                data = data.replace(b"</cp:coreProperties>",
+                                    b"<cp:lastModifiedBy>Ana on ANA-LAPTOP</cp:lastModifiedBy>"
+                                    b"</cp:coreProperties>")
+            z.writestr(info, data)
+    docx = open(os.path.join(sources, "two.docx"), "rb").read()
+    with open(os.path.join(sources, "photo.jpg:Zone.Identifier"), "w") as fh:
+        fh.write("[ZoneTransfer]\nZoneId=3\nHostUrl=https://example.org/photo.jpg\n")
+
+    def settings(extra=""):
+        with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  title: A Book\n  language: en\n" + extra)
+    settings("  keep_metadata: [Unknown]\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+
+    def run(*more):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *more], cwd=work, capture_output=True, text=True)
+    unknown = run("--strip-sources")
+    unknown_left = open(os.path.join(sources, "photo.jpg"), "rb").read() == photo \
+        and not os.path.exists(os.path.join(work, "originals"))
+    settings("  keep_metadata: [gps]\n")
+    first = run("--strip-sources")
+    said = first.stdout + first.stderr
+    now = open(os.path.join(sources, "photo.jpg"), "rb").read()
+    built = os.path.join(work, "output", "html", "photo.jpg")
+    out = open(built, "rb").read() if os.path.exists(built) else b""
+    with zipfile.ZipFile(os.path.join(sources, "two.docx")) as z:
+        core = z.read("docProps/core.xml")
+    originals = os.path.join(work, "originals", "book")
+    record = []
+    if os.path.exists(os.path.join(originals, "strip-record.csv")):
+        with open(os.path.join(originals, "strip-record.csv"), encoding="utf-8") as fh:
+            record = list(csv.DictReader(fh))
+    second = run("--strip-sources")
+    bad_level = run("--strip-sources=report")
+    # A part with a from: its sources are what its upstream file unpacks to.
+    upstream = work + "-from"
+    os.makedirs(os.path.join(upstream, "upstream"))
+    with zipfile.ZipFile(os.path.join(upstream, "upstream", "book.zip"), "w") as z:
+        z.writestr("book/one.md", "# One\n\n![A dot.](photo.jpg)\n")
+        z.writestr("book/photo.jpg", photo)
+    with open(os.path.join(upstream, "project.yaml"), "w") as fh:
+        fh.write("project:\n  title: A Book\n  parts:\n    book:\n      kind: book\n"
+                 "      from:\n        file: upstream/book.zip\n        unpacker: archive\n")
+    with open(os.path.join(upstream, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    run_from = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick"], cwd=upstream, capture_output=True, text=True)
+    from_photo = os.path.join(upstream, "src", "book", "photo.jpg")
+    refused = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                       "--quick", "--strip-sources"], cwd=upstream, capture_output=True, text=True)
+    # In a sandbox, where the files are parsed by a program of their own.
+    import sandbox
+    boxed = work + "-boxed"
+    boxed_run = None
+    if sandbox.available()[0] is not None:
+        os.makedirs(os.path.join(boxed, "src", "book"))
+        with open(os.path.join(boxed, "src", "book", "photo.jpg"), "wb") as fh:
+            fh.write(photo)
+        with open(os.path.join(boxed, "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\n![A blue field.](photo.jpg)\n")
+        with open(os.path.join(boxed, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  title: A Book\n  language: en\n")
+        with open(os.path.join(boxed, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+        boxed_run = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick",
+                             "--strip-sources"], cwd=boxed, capture_output=True, text=True)
+    pixels = lambda data: Image.open(io.BytesIO(data)).convert("RGB").tobytes()
+
+    def in_sandbox():
+        if boxed_run is None:
+            print("  skip  no sandbox here; --strip-sources in one isn't checked")
+            return True
+        now = open(os.path.join(boxed, "src", "book", "photo.jpg"), "rb").read()
+        return boxed_run.returncode == 0 and b"SN98765" not in now \
+            and re.search(r"Converting in a sandbox|sandboxed with Landlock",
+                          boxed_run.stdout + boxed_run.stderr) \
+            and open(os.path.join(boxed, "originals", "book", "photo.jpg"), "rb").read() == photo \
+            and not os.path.exists(os.path.join(boxed, "output", "work", "strip-sources", "book"))
+    return [
+        ("a keep_metadata entry the strip doesn't know refused before anything is changed",
+         lambda: unknown.returncode != 0 and "keep_metadata" in unknown.stdout + unknown.stderr
+         and unknown_left),
+        ("the photograph's serial number and make taken out, its position kept "
+         "(keep_metadata: [gps]), its pixels the same",
+         lambda: first.returncode == 0 and b"SN98765" not in now and b"Canon" not in now
+         and Image.open(io.BytesIO(now)).getexif().get_ifd(0x8825).get(1) == "N"
+         and pixels(now) == pixels(photo)),
+        ("the Word file's last editor taken out", lambda: b"ANA-LAPTOP" not in core),
+        ("each original kept in originals/<part>/",
+         lambda: open(os.path.join(originals, "photo.jpg"), "rb").read() == photo
+         and open(os.path.join(originals, "two.docx"), "rb").read() == docx),
+        ("the mark of a download moved there",
+         lambda: not os.path.exists(os.path.join(sources, "photo.jpg:Zone.Identifier"))
+         and os.path.exists(os.path.join(originals, "photo.jpg:Zone.Identifier"))
+         and not os.path.exists(os.path.join(work, "output", "reports", "book",
+                                             "downloaded-sources.csv"))),
+        ("each change a row of strip-record.csv",
+         lambda: {r["file"] for r in record} == {"photo.jpg", "two.docx",
+                                                 "photo.jpg:Zone.Identifier"}),
+        ("the run saying how many, and building from the stripped files",
+         lambda: "metadata taken out of 2 of the part's files at private" in said
+         and "1 mark(s) of a download" in said and out == now),
+        ("a second run finding nothing to take out",
+         lambda: second.returncode == 0 and "nothing to take out of the part's files at "
+         "private" in second.stdout + second.stderr
+         and open(os.path.join(sources, "photo.jpg"), "rb").read() == now),
+        ("a level other than private or bare refused", lambda: bad_level.returncode != 0),
+        ("in a sandbox, the files parsed inside it and put in place outside", in_sandbox),
+        ("a part with a from refused, its sources left as they are",
+         lambda: run_from.returncode == 0 and refused.returncode != 0
+         and "names the upstream file" in refused.stdout + refused.stderr
+         and open(from_photo, "rb").read() == photo
+         and not os.path.exists(os.path.join(upstream, "originals"))),
+    ]
+
+
+def case_active_content(work):
+    """What the part's files can do besides be read, listed in the part's
+    active-content.csv (lib/activecontent.py): a linked PDF's script on
+    opening, a picture's script, and a Word file's macros among the
+    sources, each a row with what was found, a file downloaded from the
+    internet named so, a plain page not listed, and the run saying how
+    many; --active-content refuse stopping the run, its outcome report and
+    the build record saying so; --active-content strip stopping for the
+    Word file alone, and without it building, the html target's and the
+    EPUB's copies of the picture and the PDF stripped, the link to
+    another PDF kept, a WARNING for each kind saying what was done with
+    it, each in the outcome report and the record; and the reports taken
+    away once the files are plain."""
+    import csv
+    import zipfile
+    import pikepdf
+    import yaml
+    sys.path.insert(0, os.path.join(os.path.dirname(BIN), "lib"))
+    import activecontent
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    handout = pikepdf.new()
+    handout.add_blank_page()
+    handout.Root.OpenAction = pikepdf.Dictionary({"/S": pikepdf.Name("/JavaScript"),
+                                                  "/JS": pikepdf.String("app.alert(1)")})
+    handout.pages[0].Annots = handout.make_indirect(pikepdf.Array([pikepdf.Dictionary(
+        Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Link, Rect=[0, 0, 10, 10],
+        A=pikepdf.Dictionary(S=pikepdf.Name.GoToR, F=pikepdf.String("other.pdf"),
+                             D=[0, pikepdf.Name.Fit]))]))
+    handout.save(os.path.join(sources, "handout.pdf"))
+    with open(os.path.join(sources, "drawing.svg"), "w", encoding="utf-8") as fh:
+        fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+                 '<script>alert(1)</script><rect width="10" height="10"/></svg>')
+    with zipfile.ZipFile(os.path.join(sources, "extra.docm"), "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/vbaProject.bin", "x")
+        z.writestr("word/document.xml", "<w:document/>")
+    with open(os.path.join(sources, "handout.pdf:Zone.Identifier"), "w") as fh:
+        fh.write("[ZoneTransfer]\nZoneId=3\nHostUrl=https://example.org/handout.pdf?k=1\n")
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\n![A square.](drawing.svg)\n\nThe [handout](handout.pdf).\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: A Book\n  language: en\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+    outcome = os.path.join(work, "output", "reports", "book", "active-content-outcome.csv")
+
+    def outcome_rows():
+        if not os.path.exists(outcome):
+            return []
+        with open(outcome, encoding="utf-8-sig", newline="") as fh:
+            return list(csv.reader(fh))
+
+    def recorded():
+        path = os.path.join(work, "output", "ti-build.yaml")
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8") as fh:
+            return (yaml.safe_load(fh) or {}).get("active content") or []
+    refused = run("--active-content", "refuse")
+    refused_outcome, refused_record = outcome_rows(), recorded()
+    unstripped = run("--active-content", "strip")
+    first = run()
+    report = os.path.join(work, "output", "reports", "book", "active-content.csv")
+    rows = []
+    if os.path.exists(report):
+        with open(report, encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.reader(fh))
+    # The Word file, which the run can't strip, put by.
+    os.rename(os.path.join(sources, "extra.docm"), os.path.join(work, "extra.docm"))
+    stripped = run("--active-content", "strip")
+    stripped_said = stripped.stdout + stripped.stderr
+    stripped_outcome, stripped_record = outcome_rows(), recorded()
+    copies = {name: activecontent.check(os.path.join(work, "output", "html", name))
+              for name in ("drawing.svg", "handout.pdf")
+              if os.path.exists(os.path.join(work, "output", "html", name))}
+    link = None
+    if os.path.exists(os.path.join(work, "output", "html", "handout.pdf")):
+        with pikepdf.open(os.path.join(work, "output", "html", "handout.pdf")) as done:
+            link = [str(a.A.get("/S")) + " " + str(a.A.get("/URI", ""))
+                    for a in done.pages[0].get("/Annots", [])]
+    epub_svgs = []
+    epub = os.path.join(work, "output", "epub")
+    for name in sorted(os.listdir(epub)) if os.path.isdir(epub) else []:
+        if name.endswith(".epub"):
+            with zipfile.ZipFile(os.path.join(epub, name)) as z:
+                epub_svgs += [z.read(n).decode("utf-8") for n in z.namelist()
+                              if n.endswith(".svg")]
+    os.rename(os.path.join(work, "extra.docm"), os.path.join(sources, "extra.docm"))
+    # The files made plain.
+    plain = pikepdf.new()
+    plain.add_blank_page()
+    plain.save(os.path.join(sources, "handout.pdf"))
+    with open(os.path.join(sources, "drawing.svg"), "w", encoding="utf-8") as fh:
+        fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+                 '<rect width="10" height="10"/></svg>')
+    os.remove(os.path.join(sources, "extra.docm"))
+    second = run()
+    internet = "the internet, https://example.org/handout.pdf"
+    return [
+        ("each file's active parts a row of the report, a download from the internet named so",
+         lambda: first.returncode == 0 and rows == [
+             ["File", "Inside", "What", "Count", "Example", "Downloaded"],
+             ["src/book/drawing.svg", "", "scripts", "1", "written inline", ""],
+             ["src/book/extra.docm", "", "macros", "1", "word/vbaProject.bin", ""],
+             ["src/book/handout.pdf", "", "an action on opening", "1", "/JavaScript", internet],
+             ["src/book/handout.pdf", "", "JavaScript actions", "1", "", internet]]
+         or fail(repr(rows))),
+        ("the run saying how many, and that the check isn't a virus scan",
+         lambda: "3 of the part's files hold what a document can do besides be read" in
+         first.stdout + first.stderr and "1 of them downloaded from the internet" in
+         first.stdout + first.stderr and "isn't a virus scan" in first.stdout + first.stderr),
+        ("--active-content refuse stops a run where the report lists a file, naming each, "
+         "before anything is converted",
+         lambda: refused.returncode != 0 and "--active-content refuse: 3 of the part's files"
+         in refused.stderr and "src/book/drawing.svg" in refused.stderr
+         and "Nothing was converted." in refused.stderr),
+        ("its outcome report and the build record say the run stopped, and for what",
+         lambda: ["src/book/drawing.svg", "scripts", "1", "written inline", "stopped the run"]
+         in refused_outcome and refused_outcome[0] == ["Where", "What", "Count", "Example",
+                                                        "Outcome"]
+         and len(refused_record) == 1 and refused_record[0]["option"] == "--active-content refuse"
+         and refused_record[0]["stopped the run"] == "yes" and not refused_record[0]["changed"]
+         or fail(repr((refused_outcome, refused_record)))),
+        ("--active-content strip stops where it's a file the run copies as it is, an Office "
+         "file no page is read from, and not for the picture and the PDF",
+         lambda: unstripped.returncode != 0 and "--active-content strip: 1 of the part's "
+         "files" in unstripped.stderr and "extra.docm" in unstripped.stderr
+         and "drawing.svg" not in unstripped.stderr.split("--active-content strip: 1")[-1]
+         and "can't take it out of them" in unstripped.stderr or fail(unstripped.stderr[-800:])),
+        ("and without it builds, the html target's and the EPUB's copies of the picture and "
+         "the PDF holding nothing that runs, the link to another PDF kept as a link",
+         lambda: stripped.returncode == 0 and copies == {"drawing.svg": [], "handout.pdf": []}
+         and link == ["/URI other.pdf"] and epub_svgs
+         and not any("<script" in svg for svg in epub_svgs)
+         and all("<rect" in svg for svg in epub_svgs)
+         or fail(repr((copies, link, epub_svgs, stripped.stderr[-800:])))),
+        ("a WARNING for each kind taken out, saying what was done with it",
+         lambda: "WARNING: --active-content strip: scripts (1) in html's drawing.svg: taken out "
+         "with all they held." in stripped_said
+         and "WARNING: --active-content strip: an action on opening (1) in html's "
+         "handout.pdf" in stripped_said
+         and "the PDF opens at its first page" in stripped_said
+         and "kept as a link to the file's address" in stripped_said
+         or fail(stripped_said[-1500:])),
+        ("each in the outcome report, and the record saying what changed",
+         lambda: ["html: drawing.svg", "scripts", "1", "written inline",
+                  "taken out with all they held"] in stripped_outcome
+         and any(r[0] == "epub: " + r[0].split(": ", 1)[-1] and r[1] == "scripts"
+                 and r[0].endswith(".svg") for r in stripped_outcome if r[0].startswith("epub"))
+         and len(stripped_record) == 1
+         and stripped_record[0]["option"] == "--active-content strip"
+         and stripped_record[0]["stopped the run"] == "no"
+         and any(c["where"] == "html: handout.pdf" and c["what"] == "an action on opening"
+                 for c in stripped_record[0]["changed"])
+         or fail(repr((stripped_outcome, stripped_record)))),
+        ("the reports taken away once the files are plain",
+         lambda: second.returncode == 0 and not os.path.exists(report)
+         and not os.path.exists(outcome)
+         and "besides be read" not in second.stdout + second.stderr),
+    ]
+
+
+def case_active_content_pages(work):
+    """--active-content refuse and --active-content strip on what a book's
+    pages hold (lib/activecontent.py's page_rows and strip_page): a
+    Markdown page's raw script and event handler, a fenced division's
+    handler, a javascript: link, an HTML page's handler and script
+    address, the footer's script, the book's html.template's script, and
+    a stylesheet that would end the page's <style>. Refused, the run
+    names them and builds nothing; stripped, none reaches the html
+    target's pages or the EPUB's chapters, the text around each kept, a
+    picture's data: address kept, and the run says what went; and a
+    build without the option is built again with it."""
+    import zipfile
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    os.makedirs(os.path.join(work, "templates"))
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nBefore.\n\n<script>alert(1)</script>\n\n"
+                 '<div onclick="alert(2)">Kept words.</div>\n\n'
+                 '::: {.note onmouseover="alert(3)"}\nA note.\n:::\n\n'
+                 "A [link](javascript:alert(4)) and a ![dot](data:image/png;base64,"
+                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2O"
+                 "UAAAAABJRU5ErkJggg==).\n")
+    with open(os.path.join(sources, "two.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html><html lang="en"><head><title>Two</title></head><body>'
+                 '<h1>Two</h1><div onclick="alert(5)"><p>Its words.</p></div>'
+                 '<p><a href="jav&#x61;script:alert(6)">There</a>.</p></body></html>')
+    with open(os.path.join(work, "templates", "page.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html>\n<html lang="$lang$"><head><meta charset="utf-8">'
+                 "<title>$pagetitle$</title>$for(header-includes)$$header-includes$$endfor$"
+                 "<script>alert(7)</script></head><body>$body$</body></html>\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.active\n  title: A Book\n"
+                 "  language: en\n  license: CC-BY-4.0\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("defaults:\n  footer: 'Ours <script>alert(8)</script>'\n"
+                 "targets:\n  html:\n    format: html\n    html:\n"
+                 "      template: templates/page.html\n  epub:\n    format: epub3\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+
+    def written():
+        found = []
+        folder = os.path.join(work, "output", "html")
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            if name.endswith(".html"):
+                with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                    found.append(fh.read())
+        epub = os.path.join(work, "output", "epub", "org.example.active.epub")
+        if os.path.exists(epub):
+            with zipfile.ZipFile(epub) as z:
+                found += [z.read(n).decode("utf-8") for n in z.namelist()
+                          if n.endswith(".xhtml")]
+        return "\n".join(found)
+    plain = run()
+    plain_text = written()
+    refused = run("--active-content", "refuse")
+    # The HTML page, which the active-content report lists, put by: the
+    # Markdown page's own markup is what stops the run then.
+    os.rename(os.path.join(sources, "two.html"), os.path.join(work, "two.html"))
+    footer_refused = run("--active-content", "refuse")
+    with open(os.path.join(work, "conversion.yaml"), encoding="utf-8") as fh:
+        settings = fh.read()
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n")
+    page_refused = run("--active-content", "refuse")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write(settings)
+    os.rename(os.path.join(work, "two.html"), os.path.join(sources, "two.html"))
+    stripped = run("--active-content", "strip")
+    said = stripped.stdout + stripped.stderr
+    text = written()
+    outcome = []
+    path = os.path.join(work, "output", "reports", "book", "active-content-outcome.csv")
+    if os.path.exists(path):
+        import csv
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            outcome = list(csv.reader(fh))
+    with open(os.path.join(work, "templates", "page.css"), "w", encoding="utf-8") as fh:
+        fh.write("p { color: black; } </style><script>alert(9)</script>\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("defaults:\n  footer: 'Ours <script>alert(8)</script>'\n"
+                 "targets:\n  html:\n    format: html\n    html:\n"
+                 "      template: templates/page.html\n      css: templates/page.css\n"
+                 "  epub:\n    format: epub3\n")
+    styled = run("--active-content", "strip")
+    active = re.compile(r"(?i)<script|\son\w+\s*=|javascript:|alert\(")
+    return [
+        ("without either, what the pages hold is written as it was",
+         lambda: plain.returncode == 0 and "alert(2)" in plain_text and "alert(1)" in plain_text
+         or fail(plain.stderr[-600:])),
+        ("--active-content refuse stops for an HTML page the report lists",
+         lambda: refused.returncode != 0 and "src/book/two.html" in refused.stderr
+         and "Nothing was converted." in refused.stderr or fail(refused.stderr[-800:])),
+        ("and for the footer's script",
+         lambda: footer_refused.returncode != 0 and "--active-content refuse: the header or "
+         "footer setting holds what can run in a reader's browser (scripts, 1)"
+         in footer_refused.stderr or fail(footer_refused.stderr[-800:])),
+        ("and for what a Markdown page's markup holds, naming it and the page, and builds "
+         "nothing",
+         lambda: page_refused.returncode != 0 and "--active-content refuse: 1 page(s) hold"
+         in page_refused.stderr and "scripts (1)" in page_refused.stderr
+         and "event handlers (2)" in page_refused.stderr
+         and "links to a script's address (1)" in page_refused.stderr
+         and "in one." in page_refused.stderr
+         and "Nothing was built." in page_refused.stderr
+         and "Traceback" not in page_refused.stderr or fail(page_refused.stderr[-800:])),
+        ("--active-content strip builds again, said so, with nothing that runs in the html "
+         "target's pages or the EPUB's chapters",
+         lambda: stripped.returncode == 0 and "built, since" in stripped.stdout + stripped.stderr
+         and "--active-content strip: taken out of" in stripped.stdout + stripped.stderr
+         and text and not active.search(text) or fail(stripped.stderr[-800:] + str(
+             active.findall(text)))),
+        ("a WARNING for each kind taken out, naming the pages and saying what was done",
+         lambda: "WARNING: --active-content strip: event handlers (3) in the page(s) one, two: "
+         "taken off the element, which is kept" in said
+         and "WARNING: --active-content strip: links to a script's address (2) in the page(s) "
+         "one, two: the link taken out, its words kept as text." in said
+         and "WARNING: --active-content strip: scripts (1) in html.template for target html: "
+         "taken out with all they held." in said
+         and "WARNING: --active-content strip: scripts (1) in the header or footer setting"
+         in said or fail(said[-2500:])),
+        ("each in the outcome report, by its page or file",
+         lambda: ["page one", "scripts", "1", "written inline", "taken out with all they held"]
+         in outcome and any(r[:2] == ["page two", "links to a script's address"]
+                            for r in outcome)
+         and any(r[:2] == ["html.template for target html", "scripts"] for r in outcome)
+         or fail(repr(outcome))),
+        ("the words around each are kept, and a picture's data: address",
+         lambda: all(w in text for w in ("Before.", "Kept words.", "A note.", "Its words.",
+                                         "There", "link", "Ours"))
+         and "data:image/png" in text or fail(text[:1500])),
+        ("a stylesheet that would end the page's <style> stops the run",
+         lambda: styled.returncode != 0 and "html.css for target html holds </style"
+         in styled.stderr or fail(styled.stderr[-600:])),
+    ]
+
+
+def case_active_content_built(work):
+    """--active-content refuse and --active-content strip on what the run
+    builds (lib/activecontent.py's check_folder and strip_folder): a
+    page's raw LaTeX link to a run: address and its link to a file:
+    address, which LaTeX writes as a launch action and a link to another
+    file, stopping the first once the PDF is built, naming them, its
+    outcome report and the build record saying so, the PDF not put in
+    place; a formula's MathML and a link to a handout beside the book
+    stopping nothing; and the second, the formula's MathML left in the
+    PDF unwarned of, and every file LaTeX attached through /AF, the link to the handout kept as its address and
+    said so, and the SVG in the Word file taken out of, warned of and in
+    the report."""
+    import csv
+    import zipfile
+    import pikepdf
+    import yaml
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; the run's own PDF under the active-content "
+              "options isn't checked")
+        return []
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    handout = pikepdf.new()
+    handout.add_blank_page()
+    handout.save(os.path.join(sources, "handout.pdf"))
+    page = os.path.join(sources, "one.md")
+    words = "# One\n\nA formula $E = mc^2$ and the [handout](handout.pdf).\n"
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write(words + "\nA [file](file:///etc/passwd).\n\n```{=latex}\n"
+                 "\\href{run:/bin/true}{Run}\n```\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: A Book\n  language: en\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  pdf:\n    format: pdf\n  docx:\n    format: docx\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+    outcome = os.path.join(work, "output", "reports", "book", "active-content-outcome.csv")
+
+    def outcome_rows():
+        if not os.path.exists(outcome):
+            return []
+        with open(outcome, encoding="utf-8-sig", newline="") as fh:
+            return list(csv.reader(fh))
+
+    def recorded():
+        path = os.path.join(work, "output", "ti-build.yaml")
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8") as fh:
+            return (yaml.safe_load(fh) or {}).get("active content") or []
+
+    def attached(path):
+        # Every file an object's /AF names, as LaTeX's tagging attaches
+        # a formula's MathML and TeX source and its style files.
+        if not path:
+            return []
+        with pikepdf.open(path) as done:
+            return sorted(str(spec.get("/UF", "")) for obj in done.objects
+                          if isinstance(obj, pikepdf.Dictionary) and "/AF" in obj
+                          for spec in obj.AF)
+
+    def built(folder, suffix):
+        folder = os.path.join(work, "output", folder)
+        names = sorted(n for n in os.listdir(folder) if n.endswith(suffix)) \
+            if os.path.isdir(folder) else []
+        return os.path.join(folder, names[0]) if names else None
+    refused = run("--active-content", "refuse")
+    refused_outcome, refused_record = outcome_rows(), recorded()
+    refused_pdf = built("pdf", ".pdf")
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write(words)
+    plain = run("--active-content", "refuse")
+    plain_outcome = outcome_rows()
+    plain_attached = attached(built("pdf", ".pdf"))
+    with open(os.path.join(sources, "drawing.svg"), "w", encoding="utf-8") as fh:
+        fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+                 '<script>alert(1)</script><rect width="10" height="10"/></svg>')
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write(words + "\n![A square.](drawing.svg)\n")
+    stripped = run("--active-content", "strip")
+    said = stripped.stdout + stripped.stderr
+    stripped_outcome = outcome_rows()
+    formulas, links = [], []
+    if built("pdf", ".pdf"):
+        with pikepdf.open(built("pdf", ".pdf")) as done:
+            names = done.Root.get("/Names", {})
+            if "/EmbeddedFiles" in names:
+                formulas = [str(spec.get("/UF", ""))
+                            for spec in list(names.EmbeddedFiles.Names)[1::2]]
+            links = [str(a.A.get("/S")) + " " + str(a.A.get("/URI", ""))
+                     for p in done.pages for a in p.get("/Annots", [])
+                     if "/A" in a and str(a.A.get("/S")) != "/GoTo"]
+    stripped_attached = attached(built("pdf", ".pdf"))
+    svgs = []
+    if built("docx", ".docx"):
+        with zipfile.ZipFile(built("docx", ".docx")) as z:
+            svgs = [z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".svg")]
+    return [
+        ("--active-content refuse stops once the PDF is built, for the launch action and the "
+         "link to a file: address, naming the PDF, and doesn't put it in place",
+         lambda: refused.returncode != 0 and "--active-content refuse: 1 of pdf's files hold"
+         in refused.stderr and "Launch actions" in refused.stderr
+         and "GoToR actions" in refused.stderr and "pdf wasn't put in place." in refused.stderr
+         and refused_pdf is None or fail(refused.stderr[-800:])),
+        ("its outcome report and the build record say it stopped the run, and for what",
+         lambda: sorted(r[1] for r in refused_outcome[1:]) == ["GoToR actions",
+                                                                "Launch actions"]
+         and all(r[0].startswith("pdf: ") and r[0].endswith(".pdf") and r[2:] == [
+             "1", "", "stopped the run"] for r in refused_outcome[1:])
+         and len(refused_record) == 1 and refused_record[0]["stopped the run"] == "yes"
+         or fail(repr((refused_outcome, refused_record)))),
+        ("a formula's MathML and a link to a handout beside the book stop nothing",
+         lambda: plain.returncode == 0 and plain_outcome == []
+         or fail(repr(plain_outcome) + plain.stderr[-800:])),
+        ("--active-content strip leaves the formula's MathML in the PDF, unwarned of, and "
+         "keeps the link to the handout as its address",
+         lambda: stripped.returncode == 0 and formulas and all(
+             f.endswith(".xml") for f in formulas) and "attached files" not in said
+         and "/URI handout.pdf" in links and [r[1] for r in stripped_outcome
+                                              if r[0].startswith("pdf:")]
+         == ["links to another PDF, kept as links to its address"]
+         or fail(repr((formulas, links, stripped_outcome)) + said[-800:])),
+        ("and every file LaTeX attached through /AF, the tagging's style files among them "
+         "where it attaches them",
+         lambda: "mathml-1.xml" in plain_attached and stripped_attached == plain_attached
+         or fail(repr((plain_attached, stripped_attached)))),
+        ("and takes the script out of the SVG in the Word file, warned of and in the report",
+         lambda: svgs and not any("<script" in svg for svg in svgs)
+         and all("<rect" in svg for svg in svgs)
+         and "WARNING: --active-content strip: scripts (1) in docx's" in said
+         and any(r[0].startswith("docx: ") and r[0].endswith(".svg") and r[1] == "scripts"
+                 for r in stripped_outcome)
+         or fail(repr((svgs, stripped_outcome)) + said[-1500:])),
+    ]
+
+BROWSER_FORMS = {
+    "svg-style": '<svg><style><img src="pic.png" onerror="mark(1)"></style></svg>',
+    "math-style": '<math><style><img src="pic.png" onerror="mark(2)"></style></math>',
+    "nested": '<math><mi><svg><style><img src="pic.png" onerror="mark(3)"></style></svg>'
+              '</mi></math>',
+    "annotation": '<math><annotation-xml encoding="text/html"><svg><style>'
+                  '<img src="pic.png" onerror="mark(4)"></style></svg></annotation-xml></math>',
+    "cdata": '<![CDATA[><img src="pic.png" onerror="mark(5)">]]>',
+}
+PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwAB"
+                         "BAEAwS2OUAAAAABJRU5ErkJggg==")
+
+
+def _live_handlers(folder):
+    """The event handlers html5lib, which reads a page as a browser does,
+    finds on any element of the pages under folder, as (file, attribute)."""
+    import html5lib
+    found = []
+    for root, _, names in os.walk(folder):
+        for name in sorted(names):
+            if name.lower().endswith((".html", ".htm", ".shtml")):
+                with open(os.path.join(root, name), encoding="utf-8", errors="replace") as fh:
+                    tree = html5lib.parse(fh.read(), treebuilder="etree",
+                                          namespaceHTMLElements=False)
+                found += [(name, k) for e in tree.iter() if isinstance(e.tag, str)
+                          for k in e.attrib if str(k).lower().startswith("on")]
+    return found
+
+
+def case_word_numbers_unread(work):
+    """A page whose raw Office markup, which Pandoc's Word writer copies as
+    it is, gives a bookmark named as one of the Word target's own marks with
+    a number of 5,000 digits, which Python won't read: the Word file isn't
+    kept, and the run stops saying why, where finishing it stopped the run
+    with a traceback."""
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nBefore.\n\n```{=openxml}\n<w:p><w:bookmarkStart w:id=\"9\" "
+                 "w:name=\"tiqLang%s\"/><w:bookmarkEnd w:id=\"9\"/><w:r><w:t>x</w:t></w:r></w:p>\n"
+                 "```\n" % ("1" * 5000))
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: A Book\n  language: en\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  docx:\n    format: docx\n")
+    result = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                      "--quick"], cwd=work, capture_output=True, text=True)
+    folder = os.path.join(work, "output", "docx")
+    return [
+        ("a page's raw Office markup naming a mark of the Word target's own with 5,000 digits: "
+         "the Word file not kept, the run stopping and saying a number in it can't be read",
+         lambda: result.returncode != 0 and "Traceback" not in result.stderr
+         and "one's Word file for target docx wasn't written: a number in it can't be read "
+         "(Exceeds the limit" in result.stderr
+         and not any(n.endswith(".docx") for n in (os.listdir(folder) if os.path.isdir(folder)
+                                                   else []))
+         or fail(result.stderr[-800:])),
+    ]
+
+
+def case_active_content_browser(work):
+    """--active-content refuse and --active-content strip on markup a browser
+    reads otherwise than Python's HTMLParser: a <style> inside <svg> or
+    <math>, which a browser parses as markup, from which an <img> breaks
+    out live, and a CDATA section outside them, which a browser ends at
+    the first >. Each form in a page's fenced raw block is refused, and
+    stripped with nothing a browser would run left in the pages; a
+    linked .shtml file holding one is refused, and stops the strip, not
+    copied as it is."""
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return [("markup a browser reads otherwise",
+                 lambda: print("  skip  no html5lib, which reads a page as a browser does")
+                 or True)]
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    with open(os.path.join(sources, "pic.png"), "wb") as fh:
+        fh.write(PIXEL)
+    page = "# One\n\nBefore.\n\n![A dot](pic.png)\n\n" + "".join(
+        f"```{{=html}}\n{form}\n```\n\nAfter {name}.\n\n" for name, form in BROWSER_FORMS.items())
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write(page)
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.browser\n  title: A Book\n"
+                 "  language: en\n  license: CC-BY-4.0\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+    plain = run()
+    plain_live = _live_handlers(os.path.join(work, "output", "html"))
+    refused = run("--active-content", "refuse")
+    stripped = run("--active-content", "strip")
+    stripped_live = _live_handlers(os.path.join(work, "output", "html"))
+    with open(os.path.join(work, "output", "html", "one.html"), encoding="utf-8") as fh:
+        stripped_page = fh.read()
+    # A linked page served as HTML, holding one of the forms.
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nSee [the notes](notes.shtml).\n")
+    with open(os.path.join(sources, "notes.shtml"), "w", encoding="utf-8") as fh:
+        fh.write("<!DOCTYPE html><html><body><p>Notes.</p>" + BROWSER_FORMS["math-style"]
+                 + "</body></html>")
+    linked_refused = run("--active-content", "refuse")
+    linked_stripped = run("--active-content", "strip")
+    copied = os.path.join(work, "output", "html", "files", "notes.shtml")
+    return [
+        ("built without either option, each form holds a handler a browser would run",
+         lambda: plain.returncode == 0 and len(plain_live) >= 4
+         or fail(repr(plain_live) + plain.stderr[-800:])),
+        ("--active-content refuse refuses the page, naming its event handlers and the CDATA form, "
+         "and builds nothing",
+         lambda: refused.returncode != 0 and "event handlers" in refused.stdout + refused.stderr
+         and "CDATA sections outside SVG or MathML" in refused.stdout + refused.stderr
+         or fail(refused.stdout[-1500:] + refused.stderr[-1500:])),
+        ("--active-content strip leaves nothing a browser would run in the pages, the page's "
+         "words kept",
+         lambda: stripped.returncode == 0 and stripped_live == []
+         and "After cdata." in stripped_page and "Before." in stripped_page
+         or fail(repr(stripped_live) + stripped.stdout[-1000:] + stripped.stderr[-1000:])),
+        ("a linked .shtml holding one is refused, and stops the strip, never copied as it is",
+         lambda: linked_refused.returncode != 0 and "notes.shtml" in linked_refused.stdout
+         + linked_refused.stderr
+         and linked_stripped.returncode != 0 and "notes.shtml" in linked_stripped.stdout
+         + linked_stripped.stderr
+         and not (os.path.isfile(copied) and _live_handlers(os.path.dirname(copied)))
+         or fail(linked_refused.stderr[-800:] + linked_stripped.stdout[-800:]
+                 + linked_stripped.stderr[-800:])),
+    ]
+
+
+def case_active_content_foreign_open(work):
+    """A page's fenced raw blocks of <math>, a <style> holding a handler,
+    and </math>, each clean alone, which a browser reads together, the
+    <style>'s content as markup from which the <img> breaks out live; and
+    a line whose <math> Pandoc leaves open before a <textarea> holding one:
+    --active-content refuse stops at the page's check, naming it, not at
+    the built page's; strip takes both fragments out, and the page is
+    built with no handler a browser would run, its words kept; and a
+    <math> closed before a <style> of plain rules builds under refuse."""
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return [("a fragment read inside a MathML",
+                 lambda: print("  skip  no html5lib, which reads a page as a browser does")
+                 or True)]
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    with open(os.path.join(sources, "pic.png"), "wb") as fh:
+        fh.write(PIXEL)
+
+    def page(*blocks, line=""):
+        with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nBefore.\n\n![A dot](pic.png)\n\n"
+                     + "".join(f"```{{=html}}\n{block}\n```\n\n" for block in blocks)
+                     + line + "After.\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.foreign\n  title: A Book\n"
+                 "  language: en\n  license: CC-BY-4.0\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+    page('<math display="block">', '<style><img src="pic.png" onerror="mark(1)"></style>',
+         "</math>", line='Words <math> and <textarea><img src="pic.png" onerror="mark(2)">'
+                         "</textarea> then </math> more.\n\n")
+    plain = run()
+    plain_live = _live_handlers(os.path.join(work, "output", "html"))
+    refused = run("--active-content", "refuse")
+    stripped = run("--active-content", "strip")
+    stripped_live = _live_handlers(os.path.join(work, "output", "html"))
+    with open(os.path.join(work, "output", "html", "one.html"), encoding="utf-8") as fh:
+        stripped_page = fh.read()
+    page('<math display="block"><mi>x</mi></math>', "<style>.a { color: red; }</style>")
+    closed = run("--active-content", "refuse")
+    said = refused.stdout + refused.stderr
+    return [
+        ("built without either option, the page holds a handler a browser would run",
+         lambda: plain.returncode == 0 and len(plain_live) == 2
+         or fail(repr(plain_live) + plain.stderr[-800:])),
+        ("--active-content refuse stops at the page's check, naming it, not at the built page's",
+         lambda: refused.returncode != 0 and "inside an SVG or a MathML" in said
+         and "a step of TextbookImprover's" not in said
+         or fail(said[-1500:])),
+        ("--active-content strip takes both fragments out, the page built with no handler and "
+         "its words kept",
+         lambda: stripped.returncode == 0 and stripped_live == []
+         and "Before." in stripped_page and "After." in stripped_page
+         or fail(repr(stripped_live) + stripped.stdout[-1000:] + stripped.stderr[-1000:])),
+        ("a <math> closed before a <style> of plain rules builds under refuse",
+         lambda: closed.returncode == 0 or fail(closed.stdout[-800:] + closed.stderr[-800:])),
+    ]
+
+
+def case_active_content_kinds(work):
+    """--active-content refuse and --active-content strip on what reaches a
+    target past a page's HTML: raw blocks of Pandoc's slide formats and
+    of epub3, which its HTML and EPUB writers write as they are, raw
+    Office markup holding a DDE field, which its Word writer does, and
+    linked files a server serves as markup under other names (.xht,
+    .shtml, .xml, and a gzipped SVG). The first stops for the linked
+    files, and for the raw blocks once they're gone; the second builds
+    with no script in any target's file and no field in the Word file,
+    warning of the raw Office markup, and stops for a web archive, which
+    it can't strip."""
+    import gzip
+    import zipfile
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    script = "<script>console.log('success')</script>"
+    page = '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + script + "<p>w</p></body></html>"
+    for name, text in (("a.xht", page), ("b.shtml", page),
+                       ("c.xml", '<?xml version="1.0"?>' + page)):
+        with open(os.path.join(sources, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    with open(os.path.join(sources, "d.svgz"), "wb") as fh:
+        fh.write(gzip.compress(('<svg xmlns="http://www.w3.org/2000/svg">' + script
+                                + '<rect width="1" height="1"/></svg>').encode(), mtime=0))
+    raw = ("```{=slidy}\n" + script + "\n```\n\n```{=s5}\n" + script + "\n```\n\n"
+           "A `" + script + "`{=epub3} inline.\n\n```{=openxml}\n<w:p><w:r><w:fldChar "
+           'w:fldCharType="begin"/></w:r><w:r><w:instrText> DDEAUTO c:\\\\x.exe </w:instrText>'
+           '</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>\n```\n')
+    links = "[a](a.xht), [b](b.shtml), [c](c.xml), and [d](d.svgz).\n"
+
+    def write_page(*parts):
+        with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nBefore.\n\n" + "\n".join(parts))
+    write_page(raw, links)
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: A Book\n  language: en\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
+                 "  docx:\n    format: docx\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+
+    def written():
+        found = []
+        for target in ("html", "epub", "docx"):
+            folder = os.path.join(work, "output", target)
+            for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+                path = os.path.join(folder, name)
+                if name.endswith((".epub", ".docx")):
+                    with zipfile.ZipFile(path) as z:
+                        found += [z.read(n).decode("utf-8", "replace") for n in z.namelist()]
+                elif name.endswith(".svgz"):
+                    with gzip.open(path) as fh:
+                        found.append(fh.read().decode())
+                elif os.path.isfile(path):
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        found.append(fh.read())
+        return "\n".join(found)
+    files_refused = run("--active-content", "refuse")
+    stripped = run("--active-content", "strip")
+    said = stripped.stdout + stripped.stderr
+    text = written()
+    copied = sorted(n for n in os.listdir(os.path.join(work, "output", "html"))
+                    if n[0] in "abcd") if os.path.isdir(os.path.join(work, "output", "html")) \
+        else []
+    with open(os.path.join(sources, "e.mht"), "w", encoding="utf-8") as fh:
+        fh.write("MIME-Version: 1.0\nContent-Type: multipart/related; boundary=x\n\n" + page)
+    write_page(links, "And [e](e.mht).\n")
+    archive_stopped = run("--active-content", "strip")
+    for name in ("a.xht", "b.shtml", "c.xml", "d.svgz", "e.mht"):
+        os.remove(os.path.join(sources, name))
+    write_page(raw)
+    raw_refused = run("--active-content", "refuse")
+    return [
+        ("--active-content refuse stops for the linked files a server serves as markup",
+         lambda: files_refused.returncode != 0 and "4 of the part's files" in files_refused.stderr
+         and all(n in files_refused.stderr for n in ("a.xht", "b.shtml", "c.xml", "d.svgz"))
+         or fail(files_refused.stderr[-800:])),
+        ("and for the raw slide-show, epub3, and Office blocks once they're gone",
+         lambda: raw_refused.returncode != 0 and "1 page(s) hold" in raw_refused.stderr
+         and "raw Office markup that fetches or runs (1)" in raw_refused.stderr
+         and "scripts (3)" in raw_refused.stderr or fail(raw_refused.stderr[-800:])),
+        ("--active-content strip builds, no script in any target's file, the linked files "
+         "copied stripped, and no field in the Word file",
+         lambda: stripped.returncode == 0 and "console.log" not in text and "DDEAUTO" not in text
+         and "Before." in text and copied == ["a.xht", "b.shtml", "c.xml", "d.svgz"]
+         or fail(said[-1500:] + repr(copied))),
+        ("warning of the raw Office markup and the linked files",
+         lambda: "WARNING: --active-content strip: raw Office markup that fetches or runs (1) "
+         "in the page(s) one: the block taken out whole" in said
+         and "scripts (4) in html's a.xht, b.shtml, c.xml, d.svgz" in said
+         or fail(said[-2000:])),
+        ("and stops for a web archive, which it can't strip",
+         lambda: archive_stopped.returncode != 0 and "e.mht" in archive_stopped.stderr
+         and "a web archive (MHTML)" in archive_stopped.stderr
+         or fail(archive_stopped.stderr[-800:])),
+    ]
+
+def case_metadata_strip(work):
+    """A photograph's metadata taken out of every output, its source left
+    alone (project.strip_metadata): the HTML target's copy, the EPUB's,
+    the Word file's, and the PDF's picture without the camera's serial
+    number or the position, the orientation kept and the pixels the same;
+    the part's metadata-stripped.csv naming each picture and what went,
+    and the Word file's own properties; a PDF figure's copy in the HTML
+    target without its creator and editor's data, its title kept, and in
+    the PDF target's PDF, which keeps its own document information, the
+    figure's information and editor's data taken out of the form that
+    holds it; and at report every output's picture the source's bytes,
+    the report listing what private would take out."""
+    def fail(message):
+        raise AssertionError(message)
+    try:
+        from PIL import Image
+    except ImportError:
+        return [("the strip", lambda: print("  skip  no Pillow (python3-pil)") or True)]
+    import io
+    import pikepdf
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    picture = Image.new("RGB", (48, 32), (10, 120, 200))
+    exif = Image.Exif()
+    exif[0x010F], exif[0x0112], exif[0x8298] = "Canon", 1, "CC BY 4.0 Ana"
+    # The sub-blocks given whole: Pillow 10.2 (Ubuntu 24.04's) writes none
+    # filled through get_ifd().
+    exif[0x8769] = {0xA431: "SN98765"}
+    exif[0x8825] = {1: "N", 2: (40.0, 26.0, 46.0)}
+    held = io.BytesIO()
+    picture.save(held, "JPEG", exif=exif.tobytes(), quality=92)
+    source = held.getvalue()
+    os.makedirs(os.path.join(work, "src", "book"), exist_ok=True)
+    with open(os.path.join(work, "src", "book", "photo.jpg"), "wb") as fh:
+        fh.write(source)
+    figure = pikepdf.new()
+    figure.add_blank_page(page_size=(120, 60))
+    figure.pages[0].Contents = figure.make_stream(b"0 0 1 rg 10 10 100 40 re f")
+    figure.docinfo["/Title"] = "A box"
+    figure.docinfo["/Creator"] = "Drawer on ANA-LAPTOP"
+    figure.pages[0].obj["/PieceInfo"] = pikepdf.Dictionary(
+        {"/Drawer": pikepdf.Dictionary({"/Private": figure.make_stream(b"DRAWERDATA")})})
+    figure.save(os.path.join(work, "src", "book", "box.pdf"))
+    write("src/book/one.md", "# One\n\n![A blue field.](photo.jpg)\n\n"
+          "::: {targets=\"html pdf\"}\n![A blue box.](box.pdf)\n:::\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
+          "  docx:\n    format: docx\n  pdf:\n    format: pdf\n")
+
+    def build(level):
+        write("project.yaml", "project:\n  identifier: org.example.strip\n  title: Strip\n"
+              f"  contents: [one]\n  strip_metadata: {level}\n")
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet", "--rebuild"], cwd=work,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        out = os.path.join(work, "output")
+        pictures = {}
+        html = os.path.join(out, "html", "photo.jpg")
+        if os.path.isfile(html):
+            with open(html, "rb") as fh:
+                pictures["html"] = fh.read()
+        for target, name in (("epub", "org.example.strip.epub"), ("docx", "one.docx")):
+            path = os.path.join(out, target, name)
+            if os.path.isfile(path):
+                with zipfile.ZipFile(path) as archive:
+                    pictures[target] = next((archive.read(n) for n in archive.namelist()
+                                             if n.lower().endswith((".jpg", ".jpeg"))), b"")
+        pdf_path = os.path.join(out, "pdf", "org.example.strip.pdf")
+        if os.path.isfile(pdf_path):
+            with pikepdf.open(pdf_path) as pdf:
+                pictures["pdf"] = next((o.read_raw_bytes() for o in pdf.objects
+                                        if isinstance(o, pikepdf.Stream)
+                                        and o.get("/Subtype") == "/Image"), b"")
+        figures = {}
+        for target, name in (("html", "box.pdf"), ("pdf", "org.example.strip.pdf")):
+            path = os.path.join(out, target, name)
+            if os.path.isfile(path):
+                with pikepdf.open(path) as pdf:
+                    forms = [o for o in pdf.objects if isinstance(o, pikepdf.Stream)
+                             and o.get("/Subtype") == "/Form"]
+                    figures[target] = {
+                        "info": {str(k): str(v) for k, v in pdf.docinfo.items()},
+                        "page": sorted(str(k) for k in pdf.pages[0].obj.keys()),
+                        "forms": [sorted(str(k) for k in o.keys()) for o in forms]}
+        pictures["figures"] = figures
+        report = os.path.join(out, "reports", "book", "metadata-stripped.csv")
+        rows = []
+        if os.path.isfile(report):
+            with open(report, encoding="utf-8-sig") as fh:
+                rows = list(csv.reader(fh))[1:]
+        return done, pictures, rows
+    def pictures_of(found):
+        return [row for row in found if "EXIF" in row[4]]
+    figures = {}
+    done, pictures, rows = build("private")
+    figures = pictures.pop("figures", {})
+    _, reported, report_rows = build("report")
+    with open(os.path.join(work, "src", "book", "photo.jpg"), "rb") as fh:
+        untouched = fh.read() == source
+
+    def same_pixels(data):
+        return Image.open(io.BytesIO(data)).tobytes() == Image.open(io.BytesIO(source)).tobytes()
+    return [
+        ("the run succeeds", lambda: done.returncode == 0 or fail(done.stderr[-1500:])),
+        ("the HTML's, the EPUB's, the Word file's, and the PDF's picture without the serial "
+         "number or the position, the copyright kept",
+         lambda: sorted(pictures) == ["docx", "epub", "html", "pdf"]
+         and all(b"SN98765" not in data and b"Canon" not in data for data in pictures.values())
+         and b"CC BY 4.0 Ana" in pictures["html"] or fail(repr(sorted(pictures)))),
+        ("the HTML's picture drawn the same as the source",
+         lambda: same_pixels(pictures["html"]) or fail("pixels differ")),
+        ("the report naming each target's picture and what went, and the Word file's own "
+         "properties",
+         lambda: sorted(row[0] for row in pictures_of(rows)) == ["docx", "epub", "html", "pdf"]
+         and all("GPS position" in row[4] and "EXIF SerialNumber" in row[4]
+                 for row in pictures_of(rows))
+         and any(row[0] == "docx" and row[2] == "docProps/app.xml" and "Office Template" in row[4]
+                 for row in rows)
+         and not any(row[0] == "docx" and "Office modified" in row[4] for row in rows)
+         and all(row[3] == "private" for row in rows) or fail(repr(rows))),
+        ("a PDF figure's copy in the HTML target without its creator and editor's data, its "
+         "title kept; in the PDF target's PDF the figure's form without the information and "
+         "editor's data LuaTeX copies from it, the PDF's own information kept",
+         lambda: figures.get("html", {}).get("info") == {"/Title": "A box"}
+         and "/PieceInfo" not in figures["html"]["page"]
+         and figures.get("pdf", {}).get("forms")
+         and not any({"/PTEX.InfoDict", "/PieceInfo"} & set(form)
+                     for form in figures["pdf"]["forms"])
+         and "/Creator" in figures["pdf"]["info"]
+         and any(row[0] == "html" and row[1] == "box.pdf" for row in rows)
+         or fail(repr((figures, rows)))),
+        ("the source left as it was", lambda: untouched or fail("the source changed")),
+        ("at report the HTML's picture the source's bytes, and the report listing what "
+         "private would take out",
+         lambda: reported.get("html") == source and report_rows
+         and all(row[3] == "report" for row in report_rows)
+         and all("GPS position" in row[4] for row in pictures_of(report_rows))
+         or fail(repr(report_rows))),
+    ]
+
+
+def case_page_licenses(work):
+    """A license page by page (project.licenses): an entry's sentence at
+    the end of the last of its pages in the contents' order, not the
+    last by name, its title linked to its source and emphasized and the
+    license to its deed by its short name, the settings' words escaped,
+    and marked English in a book that isn't; a statement on each page
+    with each_page; each page's head linking to its licenses' deeds, and
+    the part's where none names it; the cartridge's rights except where
+    otherwise noted, with restrictions, still valid; and an entry that
+    names no page stopping the run, naming it."""
+    import importlib.util
+    import xml.etree.ElementTree as ET
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def page(name):
+        path = os.path.join(work, "output", "html", name + ".html")
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    entries = ("  licenses:\n"
+               "    - pages: [ch1*]\n"
+               "      title: 'Economics <b>& Co'\n"
+               "      author: [OpenStax, A. Writer]\n"
+               "      source: https://openstax.org/details/books/principles-economics-3e\n"
+               "      license: CC-BY-4.0\n"
+               "      changes: Shortened\n"
+               "    - {pages: [ch2, ch3], statement: Figures used with permission., "
+               "each_page: true}\n")
+    write("project.yaml", "project:\n  identifier: org.example.licenses\n  title: Licencias\n"
+          "  language: es\n  license: CC-BY-SA-4.0\n  copyright: © 2026 Robert Szarka\n"
+          + entries + "  contents: [ch1b, ch1a, ch2, ch3]\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  epub:\n    format: epub3\n")
+    for name in ("ch1a", "ch1b", "ch2", "ch3"):
+        write(f"src/book/{name}.md", f"# {name}\n\nTexto.\n")
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                           "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    pages = {name: page(name) for name in ("ch1a", "ch1b", "ch2", "ch3")}
+    epub = os.path.join(work, "output", "epub", "org.example.licenses.epub")
+    chapters = {}
+    if os.path.isfile(epub):
+        with zipfile.ZipFile(epub) as archive:
+            chapters = {n: archive.read(n).decode("utf-8") for n in archive.namelist()
+                        if "/text/" in n and n.endswith(".xhtml")}
+    manifest = os.path.join(work, "output", "packages", "cartridge", "imsmanifest.xml")
+    rights = None
+    if os.path.isfile(manifest):
+        ns = {"l": "http://ltsc.ieee.org/xsd/imsccv1p1/LOM/manifest"}
+        found = ET.parse(manifest).getroot().find(".//l:lom/l:rights", ns)
+        rights = None if found is None else (
+            found.findtext("l:cost/l:value", "", ns),
+            found.findtext("l:copyrightAndOtherRestrictions/l:value", "", ns),
+            found.findtext("l:description/l:string", "", ns))
+    spec = importlib.util.spec_from_file_location(
+        "validator", os.path.join(BIN, "validate-manifest.py"))
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    valid = validator.validate_with_schema(manifest) if os.path.isfile(manifest) else (False, [])
+
+    def sentences(text):
+        return re.findall(r'<div class="oer-license"[^>]*>\s*<p>(.*?)</p>', text, re.S)
+
+    def deeds(text):
+        return re.findall(r'<link rel="license" href="([^"]+)"', text.split("</head>")[0])
+    write("project.yaml", "project:\n  identifier: org.example.licenses\n  title: Licencias\n"
+          "  language: es\n  license: CC-BY-SA-4.0\n" + entries.replace("[ch2, ch3]", "[ch9]")
+          + "  contents: [ch1b, ch1a, ch2, ch3]\n")
+    stopped = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                              "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL)
+    by = "https://creativecommons.org/licenses/by/4.0/"
+    return [
+        ("the run succeeds", lambda: done.returncode == 0 or fail(done.stderr[-1500:])),
+        ("the entry's sentence at the end of its last page in the contents' order alone",
+         lambda: not sentences(pages["ch1b"]) and len(sentences(pages["ch1a"])) == 1
+         and pages["ch1a"].rstrip().split("</main>")[0].rstrip().endswith("</div>")
+         or fail(pages["ch1a"][-1500:])),
+        ("its title emphasized and linked to its source, the license its short name linked "
+         "to its deed, the authors joined, the changes, and the settings' words escaped",
+         lambda: " ".join(sentences(pages["ch1a"])[0].split()) == (
+             'Adapted from <a href="https://openstax.org/details/books/principles-economics-3e">'
+             "<em>Economics &lt;b&gt;&amp; Co</em></a> by OpenStax and A. Writer, licensed "
+             f'under <a href="{by}">CC BY 4.0</a>. Changes: Shortened.')
+         or fail(repr(sentences(pages["ch1a"])))),
+        ("marked English in a book in Spanish",
+         lambda: '<div class="oer-license" lang="en">' in pages["ch1a"]
+         or fail(pages["ch1a"][-800:])),
+        ("a statement on each of its pages with each_page, as written",
+         lambda: sentences(pages["ch2"]) == ["Figures used with permission."]
+         and sentences(pages["ch3"]) == ["Figures used with permission."]
+         or fail(repr((sentences(pages["ch2"]), sentences(pages["ch3"]))))),
+        ("each page's head linking to its licenses' deeds, the part's where none names it",
+         lambda: deeds(pages["ch1a"]) == [by] and deeds(pages["ch1b"]) == [by]
+         and deeds(pages["ch2"]) == ["https://creativecommons.org/licenses/by-sa/4.0/"]
+         or fail(repr({n: deeds(t) for n, t in pages.items()}))),
+        ("the cartridge's rights except where otherwise noted, with restrictions, valid",
+         lambda: rights == ("no", "yes", "© 2026 Robert Szarka. Except where otherwise noted, "
+                            "licensed under Creative Commons Attribution-ShareAlike 4.0 "
+                            "International (https://creativecommons.org/licenses/by-sa/4.0/).")
+         and (valid is None or valid[0]) or fail(repr((rights, valid)))),
+        ("the EPUB built from the same pages: the sentence once, in the last page's content "
+         "document, the statement on each of its two pages, and the title page linked to "
+         "the book's deed",
+         lambda: [n for n, t in sorted(chapters.items()) if "Adapted from" in t]
+         == [n for n, t in sorted(chapters.items()) if 'id="page-ch1a"' in t]
+         and sum(t.count("Figures used with permission.") for t in chapters.values()) == 2
+         and re.findall(r'<link rel="license" href="([^"]+)"',
+                        next((t for n, t in chapters.items() if "title_page" in n), ""))
+         == ["https://creativecommons.org/licenses/by-sa/4.0/"]
+         or fail(repr(sorted(chapters)))),
+        ("an entry that names no page stops the run, naming it and what it named",
+         lambda: stopped.returncode != 0
+         and "licenses' second entry names no page of this part (ch9)"
+         in stopped.stdout + stopped.stderr or fail((stopped.stdout + stopped.stderr)[-800:])),
+    ]
+
+
+def case_hand_written_license(work):
+    """A hand-written page's copy links its licenses' deeds in its head
+    as a converted page's does, and nothing else of it changes; one that
+    links a license of its own is copied byte for byte, and one with no
+    head is copied as it is, the run saying what to add."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+
+    def out(name):
+        path = os.path.join(work, "output", "html", name + ".html")
+        if not os.path.isfile(path):
+            return None
+        with open(path, encoding="utf-8", newline="") as fh:
+            return fh.read()
+    about = ("<!DOCTYPE html>\r\n<!-- <head> in a comment -->\r\n<html lang=\"en\">"
+             "<HEAD>\r\n<title>About</title></HEAD>\r\n<body><h1>About</h1></body></html>\r\n")
+    own = ('<!DOCTYPE html><html lang="en"><head><title>Own</title>'
+           '<link rel="License" href="https://example.org/terms"></head>'
+           "<body><h1>Own</h1></body></html>\n")
+    bare = "<h1>Bare</h1>\n<p>No head.</p>\n"
+    write("project.yaml", "project:\n  identifier: org.example.hand\n  title: Hand\n"
+          "  license: CC-BY-SA-4.0\n  licenses:\n"
+          "    - {pages: [about], statement: About is CC BY., license: CC-BY-4.0}\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n")
+    write("src/book/ch1.md", "# Chapter\n\nText.\n")
+    write("src/book/_pt/about.html", about)
+    write("src/book/_pt/own.html", own)
+    write("src/book/_pt/bare.html", bare)
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                           "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    said = done.stdout + done.stderr
+    by = '<link rel="license" href="https://creativecommons.org/licenses/by/4.0/" />'
+    by_sa = '<link rel="license" href="https://creativecommons.org/licenses/by-sa/4.0/" />'
+    return [
+        ("the run succeeds", lambda: done.returncode == 0 or fail(said[-1500:])),
+        ("a hand-written page's copy links its entry's deed just inside its head, the "
+         "markup otherwise byte for byte, a head in a comment passed over",
+         lambda: out("about") == about.replace("<HEAD>", "<HEAD>\n" + by)
+         or fail(repr(out("about")))),
+        ("one that links a license of its own is copied byte for byte",
+         lambda: out("own") == own or fail(repr(out("own")))),
+        ("one with no head is copied as it is, the run saying what to add",
+         lambda: out("bare") == bare
+         and "bare.html, written by hand, has no <head>" in said and by_sa in said
+         or fail(repr(out("bare")) + said[-800:])),
+        ("a converted page's head links the book's deed, as before",
+         lambda: by_sa in (out("ch1") or "").split("</head>")[0] or fail(repr(out("ch1")))),
+    ]
+
+
+def case_review_counts(work):
+    """A colophon whose entry asks (review: true) says how many of the
+    values the sidecars supply TextbookImprover or a model drafted, kind
+    by kind and drafter by drafter, and how many of those a person has
+    checked, never who: in the HTML page, the EPUB, and the PDF where
+    LuaLaTeX is here; nothing without the entry's word; and review on a
+    page that can't hold the production statement warned of and passed
+    over."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def settings(contents):
+        write("project.yaml", "project:\n  identifier: org.example.review\n  title: Counts\n"
+              "  language: en\n  license: CC-BY-4.0\n  contents: " + contents + "\n")
+    pdf_too = shutil.which("lualatex") is not None
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  epub:\n    format: epub3\n" + ("  pdf:\n    format: pdf\n" if pdf_too else ""))
+    write("src/book/ch1.md", "# One\n\nText.\n")
+    write("sidecars/book/image-alt.csv",
+          "Image,Alt,Source,Reason,CurrentAlt,Drafted by,Reviewed\n"
+          "media/a.png,A red square.,ch1,,,Claude Opus 5.5,R.S.\n"
+          "media/b.png,A blue circle.,ch1,,,Claude Opus 5.5,\n"
+          "media/c.png,A green line.,ch1,,,Claude Opus 5.5,\n"
+          "media/d.png,A person wrote this.,ch1,,,,\n")
+    write("sidecars/book/bare-links.csv",
+          "URL,Replacement,Title,Source,Context,Drafted by,Reviewed\n"
+          "https://example.org/x,Example X,,ch1,,TI,R.S.\n")
+    settings("[ch1, {generate: colophon, review: true}]")
+
+    def build():
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+
+    def texts():
+        html = os.path.join(work, "output", "html", "colophon.html")
+        page = open(html, encoding="utf-8").read() if os.path.isfile(html) else ""
+        epub = os.path.join(work, "output", "epub", "org.example.review.epub")
+        book = ""
+        if os.path.isfile(epub):
+            with zipfile.ZipFile(epub) as z:
+                book = " ".join(z.read(n).decode("utf-8") for n in z.namelist()
+                                if n.endswith(".xhtml"))
+        pdf = os.path.join(work, "output", "pdf", "org.example.review.pdf")
+        words = ""
+        if os.path.isfile(pdf):
+            import pypdf
+            words = " ".join(p.extract_text() or "" for p in pypdf.PdfReader(pdf).pages)
+        return [" ".join(re.sub(r"<[^>]+>", " ", t).split()) for t in (page, book, words)]
+    asked = build()
+    page, book, words = texts()
+    settings("[ch1, {generate: colophon}]")
+    unasked = build()
+    plain, _, _ = texts()
+    settings("[{generate: title, review: true}, ch1, {generate: colophon}]")
+    wrong = build()
+    expected = ("Of the text added to make this book accessible, Claude Opus 5.5 drafted the "
+                "descriptions of 3 images, 1 of them since checked by a person; "
+                "TextbookImprover drafted the text of 1 link, checked by a person.")
+    flat = " ".join(expected.split())
+    return [
+        ("the run succeeds", lambda: asked.returncode == 0 or fail(asked.stderr[-1500:])),
+        ("the HTML colophon counts each kind's drafted values by drafter and how many a "
+         "person has checked, naming no reviewer",
+         lambda: flat in page and "R.S." not in page or fail(page[-1500:])),
+        ("and so does the EPUB's",
+         lambda: flat in book or fail(book[-1500:])),
+        ("and the PDF's, where LuaLaTeX is here",
+         lambda: not pdf_too and print("  skip  lualatex not installed") is None
+         or "Claude Opus 5.5 drafted the" in words and "1 of them since checked" in words
+         or fail(words[-1500:])),
+        ("without the entry's word it says nothing of them",
+         lambda: unasked.returncode == 0 and plain and "drafted the" not in plain
+         or fail(plain[-1500:])),
+        ("review on a title page is warned of and passed over",
+         lambda: "review is for the page that holds the production statement"
+         in wrong.stdout + wrong.stderr or fail((wrong.stdout + wrong.stderr)[-800:])),
+    ]
+
+
+def case_colophon(work):
+    """A colophon where contents places one (generate: colophon): in the
+    HTML target a page of its own, listed on the contents page, with the
+    book's credits from its settings, the settings' words escaped, and
+    the production statement, apart in a div of class oer-colophon,
+    naming TextbookImprover's version and commit, Pandoc's, and the day of
+    SOURCE_DATE_EPOCH as ISO 8601 writes it, an ISBN hyphenated as its
+    setting is; in the EPUB its own back matter, typed colophon with its
+    DPUB-ARIA role, saying the same, the ISBN its 13 digits in the
+    package; in the Word target a file of its own; none in an HTML or
+    an EPUB target whose colophon is off; in the PDF the same, and the
+    TeX Live LaTeX ran from and the faces it set the pages in, named as
+    the PDF's embedded faces are and none left out; and nothing of it in
+    the latex target's source."""
+    import tiversion
+    import pandocversion
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    pdf_too = shutil.which("lualatex") is not None
+    if not pdf_too:
+        print("  skip  lualatex not installed; the PDF's colophon isn't checked")
+    write("project.yaml", "project:\n  identifier: org.example.colophon\n"
+          "  title: 'Economics <b>& Co'\n  subtitle: A Primer\n"
+          "  authors: [{name: Ann Lee, orcid: 0000-0002-1825-0097}, Bo Chen]\n"
+          "  contributors: [{name: Ed Fox, role: ill}]\n"
+          "  publisher: 'A & B Press, 100% $5 #1'\n"
+          "  copyright: {holder: Ann Lee, year: '2026'}\n  license: CC-BY-4.0\n"
+          "  doi: 10.5281/zenodo.1234567\n  isbn: {epub: 978-0-306-40615-7}\n"
+          "  contents:\n    - generate: toc\n    - one\n    - generate: colophon\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  epub:\n    format: epub3\n  word:\n    format: docx\n"
+          "  bare:\n    format: html\n    colophon: 'off'\n"
+          "  plain:\n    format: epub3\n    colophon: 'off'\n"
+          + ("  pdf:\n    format: pdf\n    pdf:\n      metadata: book-meta.yaml\n"
+             "  tex:\n    format: latex\n" if pdf_too else ""))
+    # A cartridge of the pages of the target whose colophon is off.
+    write("packaging.yaml", "targets:\n  cartridge:\n    format: common-cartridge\n"
+          "    includes: [bare]\n")
+    # No contents in the PDF, whose file would have LaTeX run again
+    # whatever the colophon asked.
+    write("book-meta.yaml", "---\ntoc: false\n---\n")
+    write("src/book/one.md", "# One\n\nA page with $x \\le y$ and `code`.\n")
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                           "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, env=dict(os.environ,
+                                                             SOURCE_DATE_EPOCH="1764115200"))
+
+    def read(*parts):
+        path = os.path.join(work, "output", *parts)
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def flat(markup):
+        return re.sub(r" ([.,])", r"\1", " ".join(re.sub(r"<[^>]+>", " ", markup).split()))
+    page = read("html", "colophon.html")
+    body = page.split("<main>")[-1].split("</main>")[0]
+    commit, changed = tiversion.one_commit()
+    said = "" if commit == "none" else f" (commit {commit[:7]}" + (
+        ", with changes" if changed == "yes" else "") + ")"
+    made = (f"Made with TextbookImprover {tiversion.VERSION}{said} and Pandoc "
+            + ".".join(str(n) for n in pandocversion.version()) + " on 2025-11-26.")
+    credits = ("Economics &lt;b&gt;&amp; Co: A Primer By Ann Lee and Bo Chen. "
+               "Illustrator: Ed Fox. Published by A &amp; B Press, 100% $5 #1. "
+               "Copyright 2026 Ann Lee. Licensed under Creative Commons Attribution 4.0 "
+               "International. ISBN 978-0-306-40615-7 (EPUB). DOI: "
+               "https://doi.org/10.5281/zenodo.1234567 To reuse this "
+               "book, credit it as: Economics &lt;b&gt;&amp; Co by Ann Lee and Bo Chen, "
+               "licensed under CC BY 4.0.")
+    epub = os.path.join(work, "output", "epub", "org.example.colophon.epub")
+    plain = os.path.join(work, "output", "plain", "org.example.colophon.epub")
+    plain_names = zipfile.ZipFile(plain).namelist() if os.path.isfile(plain) else None
+    plain_text = "".join(zipfile.ZipFile(plain).read(n).decode("utf-8", "replace")
+                         for n in plain_names) if plain_names else ""
+    word = os.path.join(work, "output", "word", "colophon.docx")
+    word_text = ""
+    if os.path.isfile(word):
+        with zipfile.ZipFile(word) as archive:
+            word_text = flat(re.sub(r"</w:p>", " ", archive.read("word/document.xml")
+                                    .decode("utf-8")))
+    opf = ""
+    chapter = ""
+    if os.path.isfile(epub):
+        with zipfile.ZipFile(epub) as archive:
+            opf = next((archive.read(n).decode("utf-8") for n in archive.namelist()
+                        if n.endswith(".opf")), "")
+            chapter = next((archive.read(n).decode("utf-8") for n in archive.namelist()
+                            if "/text/" in n and 'id="page-colophon"' in archive.read(n)
+                            .decode("utf-8")), "")
+    checks = [
+        ("the run succeeds", lambda: done.returncode == 0 or fail(done.stderr[-1500:])),
+        ("the HTML target's page: the credits, the settings' words escaped, and the "
+         "production statement apart",
+         lambda: flat(body).startswith("Colophon " + credits)
+         and re.search(r'<div class="oer-colophon">\s*<p>(.*?)</p>\s*</div>', body, re.S)
+         and flat(re.search(r'<div class="oer-colophon">\s*<p>(.*?)</p>', body,
+                            re.S).group(1)) == made
+         and 'href="https://orcid.org/0000-0002-1825-0097"' in body
+         or fail(flat(body))),
+        ("listed on the contents page",
+         lambda: 'href="colophon.html"' in read("html", "toc.html") or fail(read("html", "toc.html"))),
+        ("the EPUB's own back matter, typed colophon with its role, saying the same",
+         lambda: '<body epub:type="backmatter">' in chapter
+         and re.search(r'<section id="page-colophon"[^>]*epub:type="colophon"'
+                       r'[^>]*role="doc-colophon"', chapter)
+         and credits in flat(chapter) and made in flat(chapter) or fail(flat(chapter)[-900:])),
+        ("the ISBN its 13 digits in the EPUB's package, as ONIX has it",
+         lambda: ">9780306406157</dc:identifier>" in opf or fail(opf[:2000])),
+        ("the Word target's a file of its own, saying the same",
+         lambda: os.path.isfile(os.path.join(work, "output", "word", "one.docx"))
+         and credits in word_text
+         and made in word_text or fail(word_text[-900:])),
+        ("none in an HTML target or an EPUB whose colophon is off, nor on its contents page, "
+         "nor in a cartridge of its pages",
+         lambda: os.path.isfile(os.path.join(work, "output", "bare", "toc.html"))
+         and "one.html" in read("packages", "cartridge", "imsmanifest.xml")
+         and "colophon.html" not in read("packages", "cartridge", "imsmanifest.xml")
+         and ">Colophon<" not in read("packages", "cartridge", "imsmanifest.xml")
+         and not os.path.exists(os.path.join(work, "output", "bare", "colophon.html"))
+         and "colophon" not in read("bare", "toc.html").lower()
+         and plain_names and "Colophon" not in plain_text
+         and "doc-colophon" not in plain_text
+         or fail(repr((plain_names, read("bare", "toc.html")[-600:])))),
+    ]
+    if not pdf_too:
+        return checks
+    pdf = os.path.join(work, "output", "pdf", "org.example.colophon.pdf")
+    text, faces = "", set()
+    if os.path.isfile(pdf):
+        import pikepdf
+        import pdftext
+        text = " ".join(" ".join(pdftext.marked_text(pdf).values()).split())
+        with pikepdf.open(pdf) as document:
+            for each in document.pages:
+                # keys(), not values(), which pikepdf 8 and 9 lack
+                fonts = each.Resources.get("/Font") or {}
+                for font in [fonts[key] for key in fonts.keys()]:
+                    base = str(font.get("/BaseFont", ""))
+                    faces.add(base.split("+")[-1].split("-")[0].lstrip("/"))
+    line = re.search(r"Set with LuaLaTeX from (TeX Live [^ ]+) in (.*?)\.", text)
+    named = set(re.split(r", and |, | and ", line.group(2))) if line else set()
+    # The PDF's own LaTeX, as build-pdf.py writes it by hand.
+    subprocess.run(["python3", os.path.join(BIN, "build-pdf.py"), "--no-sandbox", "-d", work, "--latex-only"],
+                   cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    latex = read("pdf", "book.tex")
+    tex = "".join(read("tex", name) for name in os.listdir(os.path.join(work, "output", "tex"))
+                  if name.endswith(".tex")) if os.path.isdir(os.path.join(work, "output",
+                                                                            "tex")) else ""
+    checks += [
+        ("the PDF's: the credits, the statement, the TeX Live, and every face it embeds by "
+         "its family, none it doesn't",
+         lambda: "Illustrator: Ed Fox." in text and "A & B Press, 100% $5 #1" in text
+         and made.replace(" ", "") in text.replace(" ", "") and line and faces and len(named) == len(faces)
+         and all(any(n.replace(" ", "") == face or face.startswith("LM")
+                     and n.startswith("Latin Modern") for n in named) for face in faces)
+         or fail(repr((text[-700:], faces)))),
+        ("in the PDF's back matter", lambda: re.search(
+            r"\\backmatter\s*\\chapter\{Colophon\}", latex) or fail(latex[-1500:])),
+        ("nothing of it in the latex target's source",
+         lambda: tex and "Colophon" not in tex and "OERColophon" not in tex
+         and "\\backmatter" not in tex or fail(tex[-600:])),
+    ]
+    return checks
+
+
+def case_title_page_and_verso(work):
+    """A title page and a verso where contents places them (generate:
+    title, generate: verso), beside a colophon: in the HTML target a title
+    page headed by the book's title, its lines one each, the edition's
+    title among them in an edition's target, listed on the contents page
+    under its entry's title; a verso of the rights, naming an edition and
+    who it's for, and no production statement, which the colophon holds,
+    and none where the target turns its colophon off; in the EPUB the
+    title page in place of Pandoc's, typed titlepage, a landmark, and in
+    neither the navigation nor the contents' list there, and the verso
+    typed copyright-page in the front matter; in the Word target a file of
+    each; none in a Markdown target; in the PDF the title page first,
+    unnumbered, the verso on its back, and none in the latex target's
+    source. Placed alone, the verso holds the title's lines and the
+    production statement too, and Pandoc's title page, kept, labels the
+    adapters, the editors, and the date, the EPUB's leaving the rights to
+    the verso."""
+    def fail(message):
+        raise AssertionError(message)
+
+    # The second book, a verso alone, in a folder of its own beside the
+    # first, since a project can't be inside another.
+    alone = work + "-alone"
+
+    def write(name, text, base=work):
+        path = os.path.join(base, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(*parts, base=work):
+        path = os.path.join(base, "output", *parts)
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def flat(markup):
+        return re.sub(r" ([.,])", r"\1", " ".join(re.sub(r"<[^>]+>", " ", markup).split()))
+
+    def main(name, *parts, base=work):
+        return flat(read(*parts, name + ".html", base=base).split("<main>")[-1]
+                    .split("</main>")[0])
+
+    def epub_files(*parts, base=work):
+        path = os.path.join(base, "output", *parts)
+        if not os.path.isfile(path):
+            return {}
+        with zipfile.ZipFile(path) as archive:
+            return {n: archive.read(n).decode("utf-8", "replace") for n in archive.namelist()
+                    if n.endswith(".xhtml")}
+    pdf_too = shutil.which("lualatex") is not None and shutil.which("pdftotext") is not None
+    if not pdf_too:
+        print("  skip  lualatex or pdftotext not installed; the PDF's pages aren't checked")
+    settings = ("project:\n  identifier: org.example.verso\n  title: Principles of Economics\n"
+                "  subtitle: A Primer\n  version: '1.2'\n  authors: [Ann Lee]\n"
+                "  adapters: [Pat Adapter]\n  editors: [Ed Itor]\n  publisher: Example College\n"
+                "  copyright: {holder: Ann Lee, year: '2026'}\n  license: CC-BY-4.0\n"
+                "  published: 2026-11-14\n"
+                "  editions:\n    instructors: {audience: instructors, title: Instructor's "
+                "Edition}\n  contents:\n")
+    write("project.yaml", settings + "    - generate: title\n    - generate: verso\n"
+          "    - generate: toc\n    - one\n    - generate: colophon\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  teach:\n    format: html\n    edition: instructors\n"
+          "  bare:\n    format: html\n    colophon: 'off'\n"
+          "  epub:\n    format: epub3\n  word:\n    format: docx\n"
+          "  md:\n    format: markdown\n"
+          + ("  pdf:\n    format: pdf\n  tex:\n    format: latex\n" if pdf_too else ""))
+    write("src/book/one.md", "# One\n\nA page.\n")
+    environment = dict(os.environ, SOURCE_DATE_EPOCH="1764115200")
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                           "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, env=environment)
+    lines = ("A Primer Version 1.2 By Ann Lee. Adapted by Pat Adapter. Edited by Ed Itor. "
+             "Published by Example College.")
+    rights = ("Copyright 2026 Ann Lee. Licensed under Creative Commons Attribution 4.0 "
+              "International. To reuse this book, credit it as: Principles of Economics, "
+              "version 1.2, by Ann Lee, adapted by Pat Adapter, licensed under CC BY 4.0.")
+    files = epub_files("epub", "org.example.verso.epub")
+    title = next((t for t in files.values() if 'id="page-title-page"' in t), "")
+    verso = next((t for t in files.values() if 'id="page-verso"' in t), "")
+    nav = next((t for n, t in files.items() if n.endswith("nav.xhtml")), "")
+    toc = re.search(r'<nav epub:type="toc".*?</nav>', nav, re.S)
+    checks = [
+        ("the run succeeds", lambda: done.returncode == 0 or fail(done.stderr[-1500:])),
+        ("the HTML title page: the book's title its heading, its lines one each",
+         lambda: re.search(r'<h1 class="title">Principles of Economics</h1>',
+                           read("html", "title-page.html"))
+         and main("title-page", "html") == "Principles of Economics " + lines
+         or fail(main("title-page", "html"))),
+        ("listed on the contents page by their entries' titles",
+         lambda: re.search(r'href="title-page.html"[^>]*>Title Page<', read("html", "toc.html"))
+         and re.search(r'href="verso.html"[^>]*>Copyright<', read("html", "toc.html"))
+         or fail(read("html", "toc.html")[-800:])),
+        ("the verso the rights, the colophon the production statement",
+         lambda: main("verso", "html") == "Copyright " + rights
+         and main("colophon", "html").startswith("Colophon Made with TextbookImprover")
+         and "Ann Lee" not in main("colophon", "html")
+         or fail(repr((main("verso", "html"), main("colophon", "html"))))),
+        ("an edition's title on its title page, and on its verso with who it's for",
+         lambda: "Version 1.2 Instructor's Edition By" in main("title-page", "teach")
+         and main("verso", "teach") == "Copyright Instructor's Edition, for instructors. "
+         + rights or fail(repr((main("title-page", "teach"), main("verso", "teach"))))),
+        ("a target's colophon off: no colophon, and its statement not on the verso",
+         lambda: main("verso", "bare") == "Copyright " + rights
+         and not os.path.exists(os.path.join(work, "output", "bare", "colophon.html"))
+         or fail(main("verso", "bare"))),
+        ("the EPUB's title page in place of Pandoc's, typed titlepage, a landmark, in neither "
+         "the navigation nor the contents' list there; the verso front matter, "
+         "copyright-page",
+         lambda: files and not any("title_page" in n for n in files)
+         and re.search(r'<section id="page-title-page"[^>]*epub:type="titlepage"', title)
+         and '<body epub:type="frontmatter">' in title
+         and flat(title.split("<body")[-1].split(">", 1)[-1]).startswith(
+             "Principles of Economics " + lines)
+         and toc and "page-title-page" not in toc.group(0) and "page-verso" in toc.group(0)
+         and re.search(r'epub:type="titlepage">Principles of Economics</a>', nav)
+         and re.search(r'<section id="page-verso"[^>]*epub:type="copyright-page"', verso)
+         and '<body epub:type="frontmatter">' in verso and rights in flat(verso)
+         or fail(repr((list(files), nav[-900:])))),
+        ("a Word file of each",
+         lambda: all(os.path.isfile(os.path.join(work, "output", "word", n + ".docx"))
+                     for n in ("title-page", "verso", "colophon")) or fail(repr(
+                         os.listdir(os.path.join(work, "output", "word"))))),
+        ("none in a Markdown target",
+         lambda: os.path.isfile(os.path.join(work, "output", "md", "one.md"))
+         and not any(os.path.exists(os.path.join(work, "output", "md", n + ".md"))
+                     for n in ("title-page", "verso", "colophon"))
+         or fail(repr(os.listdir(os.path.join(work, "output", "md"))))),
+    ]
+    if pdf_too:
+        pdf = os.path.join(work, "output", "pdf", "org.example.verso.pdf")
+
+        def pdf_page(number):
+            if not os.path.isfile(pdf):
+                return ""
+            got = subprocess.run(["pdftotext", "-f", str(number), "-l", str(number), pdf, "-"],
+                                 capture_output=True, text=True)
+            return " ".join(got.stdout.split())
+        tex = "".join(read("tex", name) for name in os.listdir(os.path.join(work, "output", "tex"))
+                      if name.endswith(".tex")) if os.path.isdir(
+                          os.path.join(work, "output", "tex")) else ""
+        checks += [
+            ("the PDF's title page first, with no page number, the verso on its back",
+             lambda: pdf_page(1) == "Principles of Economics " + lines
+             and pdf_page(2).startswith("Copyright " + rights[:40])
+             and pdf_page(2).endswith(" ii")
+             or fail(repr((pdf_page(1), pdf_page(2))))),
+            ("none in the latex target's source, nor the title page's labels",
+             lambda: tex and "Title Page" not in tex and "Adapted by" not in tex
+             and "Licensed under" not in tex and "\\date{2026-11-14}" in tex
+             or fail(tex[-900:])),
+        ]
+    # A verso alone: everything, and Pandoc's EPUB title page kept, labeled.
+    write("project.yaml", settings + "    - generate: verso\n    - generate: toc\n    - one\n",
+          base=alone)
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  epub:\n    format: epub3\n"
+          + ("  pdf:\n    format: pdf\n" if pdf_too else ""), base=alone)
+    write("src/book/one.md", "# One\n\nA page.\n", base=alone)
+    again = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                            "--quiet"], cwd=alone, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env=environment)
+    pandoc_title = next((t for n, t in epub_files("epub", "org.example.verso.epub",
+                                                  base=alone).items() if "title_page" in n), "")
+    checks += [
+        ("the second run succeeds", lambda: again.returncode == 0 or fail(again.stderr[-1500:])),
+        ("a verso alone: the title's lines, the rights, and the production statement apart",
+         lambda: main("verso", "html", base=alone).startswith(
+             "Copyright Principles of Economics: A Primer, version 1.2 By Ann Lee. Adapted by "
+             "Pat Adapter. Edited by Ed Itor. Published by Example College. " + rights)
+         and re.search(r'<div class="oer-colophon">\s*<p>Made with',
+                       read("html", "verso.html", base=alone))
+         or fail(main("verso", "html", base=alone))),
+        ("Pandoc's EPUB title page kept, labeling the adapters, the editors, and the date, "
+         "and leaving the rights to the verso",
+         lambda: '<p class="adp">Adapted by Pat Adapter</p>' in pandoc_title
+         and '<p class="edt">Edited by Ed Itor</p>' in pandoc_title
+         and '<p class="aut">Ann Lee</p>' in pandoc_title
+         and '<p class="date">Published 2026-11-14</p>' in pandoc_title
+         and 'class="rights"' not in pandoc_title or fail(pandoc_title[-900:])),
+    ]
+    if pdf_too:
+        kept = os.path.join(alone, "output", "pdf", "org.example.verso.pdf")
+        first = " ".join(subprocess.run(["pdftotext", "-l", "1", kept, "-"], capture_output=True,
+                                        text=True).stdout.split()) if os.path.isfile(kept) else ""
+        checks.append(
+            ("Pandoc's PDF title page too, the labeled lines after the authors",
+             lambda: first == "Principles of Economics A Primer Ann Lee Adapted by Pat Adapter "
+             "Edited by Ed Itor Published 2026-11-14" or fail(first)))
+    # A page licensed otherwise, listed on the verso of each target that
+    # holds it (the instructors' edition), and on none of the default
+    # edition, which leaves it out.
+    licensed = work + "-licensed"
+    write("project.yaml", settings.replace(
+        "  contents:\n", "  licenses:\n    - pages: [two]\n      license: CC-BY-SA-4.0\n"
+        "      title: Old Book\n      author: Old Author\n  contents:\n")
+          + "    - generate: verso\n    - one\n    - {page: two, title: Its Own Title, "
+          "audience: instructors}\n", base=licensed)
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  teach:\n    format: html\n    edition: instructors\n"
+          "  epub:\n    format: epub3\n    edition: instructors\n"
+          "  word:\n    format: docx\n    edition: instructors\n"
+          + ("  pdf:\n    format: pdf\n    edition: instructors\n" if pdf_too else ""),
+          base=licensed)
+    write("src/book/one.md", "# One\n\nA page.\n", base=licensed)
+    write("src/book/two.md", "# Two\n\nAnother.\n", base=licensed)
+    third = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                            "--quiet"], cwd=licensed, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env=environment)
+    otherwise = "Licensed otherwise: Its Own Title, under CC BY-SA 4.0."
+    epub_dir = os.path.join(licensed, "output", "epub")
+    epub_name = next((n for n in (os.listdir(epub_dir) if os.path.isdir(epub_dir) else [])
+                      if n.endswith(".epub")), "none.epub")
+    licensed_verso = next((t for t in epub_files("epub", epub_name, base=licensed).values()
+                           if 'id="page-verso"' in t), "")
+    word_verso = os.path.join(licensed, "output", "word", "verso.docx")
+    word_text = ""
+    if os.path.isfile(word_verso):
+        with zipfile.ZipFile(word_verso) as archive:
+            word_text = flat(archive.read("word/document.xml").decode("utf-8"))
+    checks += [
+        ("the third run succeeds", lambda: third.returncode == 0 or fail(third.stderr[-1500:])),
+        ("a page licensed otherwise listed on the verso after the rights, by the title the "
+         "contents give it, its license linked to its deed, in the HTML, the EPUB, and the "
+         "Word file",
+         lambda: otherwise in main("verso", "teach", base=licensed)
+         and main("verso", "teach", base=licensed).index("Except where otherwise noted")
+         < main("verso", "teach", base=licensed).index(otherwise)
+         and 'href="https://creativecommons.org/licenses/by-sa/4.0/"' in read(
+             "teach", "verso.html", base=licensed)
+         and otherwise in flat(licensed_verso) and otherwise in word_text
+         or fail(repr((main("verso", "teach", base=licensed), flat(licensed_verso)[-400:],
+                       word_text[-400:])))),
+        ("and not on the verso of an edition that leaves the page out",
+         lambda: main("verso", "html", base=licensed)
+         and "Licensed otherwise" not in main("verso", "html", base=licensed)
+         or fail(main("verso", "html", base=licensed))),
+    ]
+    if pdf_too:
+        pdf_dir = os.path.join(licensed, "output", "pdf")
+        licensed_pdf = next((os.path.join(pdf_dir, n) for n in (
+            os.listdir(pdf_dir) if os.path.isdir(pdf_dir) else []) if n.endswith(".pdf")), "")
+        licensed_text = " ".join(subprocess.run(
+            ["pdftotext", licensed_pdf, "-"], capture_output=True,
+            text=True).stdout.split()) if licensed_pdf else ""
+        checks.append(("and in the PDF's", lambda: otherwise in licensed_text
+                       or fail(licensed_text[:900])))
+    return checks
+
+
+def case_author_byline(work):
+    """A page's author at each author_byline: at meta, the default, in
+    every target's metadata and shown in none, an HTML page's head naming
+    each author, a Word file's creator the names a semicolon apart and no
+    Author paragraph, and a Markdown and an AsciiDoc file's own metadata;
+    with drop, in none; and with visible, the Word file's Author
+    paragraphs too."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(*parts):
+        path = os.path.join(work, "output", *parts)
+        if not os.path.isfile(path):
+            return ""
+        if path.endswith(".docx"):
+            with zipfile.ZipFile(path) as archive:
+                return (archive.read("docProps/core.xml").decode("utf-8")
+                        + archive.read("word/document.xml").decode("utf-8"))
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    write("project.yaml", "project:\n  identifier: org.example.byline\n  title: Bylines\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n  word:\n    format: docx\n"
+          "  md:\n    format: markdown\n  adoc:\n    format: asciidoc\n"
+          "  dropped:\n    format: docx\n    author_byline: drop\n"
+          "  dropped-md:\n    format: markdown\n    author_byline: drop\n"
+          "  shown:\n    format: docx\n    author_byline: visible\n")
+    write("src/book/one.md", "---\ntitle: One\nauthor:\n  - Ann *Lee*\n  - Bo & Chen\n---\n\n"
+          "# One\n\nText.\n")
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                           "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    page, word, md, adoc = (read("html", "one.html"), read("word", "one.docx"),
+                            read("md", "one.md"), read("adoc", "one.adoc"))
+    dropped, dropped_md, shown = (read("dropped", "one.docx"), read("dropped-md", "one.md"),
+                                  read("shown", "one.docx"))
+    return [
+        ("the run succeeds", lambda: done.returncode == 0 or fail(done.stderr[-1500:])),
+        ("at meta, an HTML page's head names each author, and the page shows no byline",
+         lambda: '<meta name="author" content="Ann Lee" />' in page
+         and '<meta name="author" content="Bo &amp; Chen" />' in page
+         and 'class="author"' not in page or fail(page[:1500])),
+        ("a Word file's creator the names a semicolon apart, and no Author paragraph",
+         lambda: "<dc:creator>Ann Lee; Bo &amp; Chen</dc:creator>" in word
+         and 'w:val="Author"' not in word or fail(word[:1500])),
+        ("a Markdown file's own metadata, as the page wrote it",
+         lambda: "author:\n- Ann *Lee*\n- Bo & Chen\n" in md or fail(md[:400])),
+        ("an AsciiDoc file's author line, under its title",
+         lambda: adoc.startswith("= One\nAnn _Lee_; Bo & Chen\n") or fail(adoc[:400])),
+        ("with drop, in no target",
+         lambda: dropped and "<dc:creator></dc:creator>" in dropped
+         and "Lee" not in dropped and "Lee" not in dropped_md and "author" not in dropped_md
+         or fail(dropped[:1500] + dropped_md[:400])),
+        ("with visible, the Word file's Author paragraphs and its creator",
+         lambda: shown.count('w:val="Author"') == 2
+         and "<dc:creator>Ann Lee; Bo &amp; Chen</dc:creator>" in shown or fail(shown[:2500])),
+    ]
+
+
+def case_contents_name_no_page(work):
+    """A book part whose contents name none of its pages stops the run
+    before any target is built: a book's own contents, and a second book
+    part's taken from the project, which name the first book's pages (its
+    cartridge had been built with no page, and only warnings). A part
+    given contents: [] is built in the order a book with none is given,
+    and a second book with the first's page names is built from the
+    project's contents, as before."""
+    def write(root, name, text):
+        path = os.path.join(root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def run(root, *arguments):
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet", *arguments], cwd=root,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    lone = os.path.join(work, "lone")
+    write(lone, "project.yaml", "project:\n  identifier: org.example.lone\n"
+          "  title: Lone\n  contents: [missing]\n")
+    write(lone, "src/book/one.md", "# One\n\nText.\n")
+    alone = run(lone)
+
+    def two_books(name, ext_block, ext_page):
+        root = os.path.join(work, name)
+        write(root, "project.yaml", "project:\n  identifier: org.example.two\n"
+              "  title: Two\n  contents: [one]\n  parts:\n    book: {kind: book}\n"
+              f"    ext: {ext_block}\n")
+        write(root, "conversion.yaml", "targets:\n  html:\n    format: html\n"
+              "  exthtml:\n    format: html\n    part: ext\n")
+        write(root, "src/book/one.md", "# One\n\nText.\n")
+        write(root, f"src/ext/{ext_page}.md", "# Other\n\nMore.\n")
+        return root, run(root)
+    taken, inherited = two_books("taken", "{kind: book, identifier: org.example.ext}", "other")
+    given, own_order = two_books("given", "{kind: book, identifier: org.example.ext, "
+                                 "contents: []}", "other")
+    same, same_names = two_books("same", "{kind: book, identifier: org.example.ext}", "one")
+
+    def pages(root):
+        manifest = os.path.join(root, "output", "packages", "cartridge-ext",
+                                "imsmanifest.xml")
+        if not os.path.exists(manifest):
+            return None
+        with open(manifest, encoding="utf-8") as fh:
+            return fh.read().count('type="webcontent"')
+    said = alone.stdout + alone.stderr
+    said_two = inherited.stdout + inherited.stderr
+    return [
+        ("a book whose contents name none of its pages stops, naming them, nothing built",
+         lambda: alone.returncode == 1 and "project.contents names none of the book's "
+         "pages (one)" in said and "Nothing was built." in said
+         and not os.path.exists(os.path.join(lone, "output", "html", "one.html"))
+         or fail(said[-1500:])),
+        ("a second book taking the project's contents, none of them its pages, stops, "
+         "saying where they came from",
+         lambda: inherited.returncode == 1 and "The part ext has no contents of its own"
+         in said_two and "project.parts.ext.contents" in said_two
+         and pages(taken) is None or fail(said_two[-1500:])),
+        ("given contents: [], it's built with its pages in the order a book with none gets",
+         lambda: own_order.returncode == 0 and pages(given) == 1
+         or fail((own_order.stdout + own_order.stderr)[-1500:])),
+        ("a second book with the first's page names built from the project's contents",
+         lambda: same_names.returncode == 0 and pages(same) == 1
+         or fail((same_names.stdout + same_names.stderr)[-1500:])),
+    ]
+
+
+def case_inputs_traced(work):
+    """The inventory of inputs held to what a run read (util/check-inputs.py,
+    under strace): a project of two built parts, one unpacked from a zip in
+    upstream/, a part of files, a sidecar, a footer and a stylesheet kept
+    in files, and three targets. Its first run, which unpacks the zip, and
+    its second, which reads what it unpacked, and a third with a manifest,
+    which it reads and isn't an input, each read no file in the project
+    the inventory doesn't list, and every file it lists as a source, a
+    sidecar, a setting, or a named file. Skipped without strace."""
+    if not shutil.which("strace"):
+        return [("strace, which the check runs the conversion under", lambda: print(
+            "  skip  strace not installed; the inventory isn't held to a trace") or True)]
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    write("project.yaml", "project:\n  identifier: org.example.traced\n  title: Traced\n"
+          "  contents: [one, two]\n  parts:\n    book: {kind: book}\n"
+          "    data: {kind: files}\n    ext: {kind: book, from: upstream/ext.zip,\n"
+          "      identifier: org.example.traced-ext, contents: [ext]}\n")
+    write("conversion.yaml", "defaults:\n  footer: footer.md\ntargets:\n  html:\n"
+          "    format: html\n    html:\n      css: templates/site.css\n  epub:\n"
+          "    format: epub3\n  word:\n    format: docx\n  ext:\n    format: html\n"
+          "    part: ext\n")
+    write("footer.md", "Made for the trace.\n")
+    write("templates/site.css", "body { color: #222; }\n")
+    write("src/book/one.md", "# One\n\n![A box](box.png)\n\nText.\n")
+    write("src/book/two.md", "# Two\n\nMore.\n")
+    write("src/data/table.csv", "a,b\n1,2\n")
+    write("sidecars/book/image-alt.csv", "\ufeffimage,alt\n")
+    shutil.copy(os.path.join(FIXTURES, "media-a.docx"), os.path.join(work, "src", "book",
+                                                                    "three.docx"))
+    from PIL import Image
+    Image.new("RGB", (40, 30), (200, 10, 10)).save(os.path.join(work, "src", "book", "box.png"))
+    os.makedirs(os.path.join(work, "upstream"))
+    with zipfile.ZipFile(os.path.join(work, "upstream", "ext.zip"), "w") as archive:
+        archive.writestr("ext.md", "# Ext\n\nFrom a zip.\n")
+
+    def traced():
+        return subprocess.run(["python3", os.path.join(ROOT, "util", "check-inputs.py"), "-d",
+                               work, "--", "--no-sandbox", "--quiet"],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    first, second = traced(), traced()
+    # With a manifest, which the run reads and compares every input with.
+    subprocess.run(["python3", os.path.join(ROOT, "util", "write-manifest.py"), "-d", work],
+                   capture_output=True, stdin=subprocess.DEVNULL)
+    third = traced()
+    return [
+        ("the first run, which unpacks the zip, reads nothing the inventory doesn't list, "
+         "and each file it lists",
+         lambda: first.returncode == 0 and "The inventory and the run agree" in first.stdout
+         or fail(first.stdout[-1500:] + first.stderr[-1500:])),
+        ("the second, which reads what was unpacked, the same, the files part not read",
+         lambda: second.returncode == 0 and "The inventory and the run agree" in second.stdout
+         and "as expected of its role: src/data/table.csv" in second.stdout
+         or fail(second.stdout[-1500:] + second.stderr[-1500:])),
+        ("the third, with a manifest that the run reads, which is no input, the same",
+         lambda: os.path.isfile(os.path.join(work, "ti-archive.yaml"))
+         and third.returncode == 0 and "The inventory and the run agree" in third.stdout
+         or fail(third.stdout[-1500:] + third.stderr[-1500:])),
+    ]
+
+
+def case_new_version_and_adaptation(work):
+    """convert.py --new-version, --new-adapter, and --new-author (lib/proposal.py):
+    the stop names them; --new-version writes project-revised.yaml with the
+    version's last number raised and nothing else changed, its comments
+    kept, published taken out, and packaging-revised.yaml without the
+    package's version and date, building nothing, and refuses the version
+    the manifest records; --new-adapter writes project-adapted.yaml with a
+    new identifier, the adapter beside the authors, the copyright theirs,
+    the publisher given, the DOI gone, and the original from its manifest
+    in based_on with its inputs digest (its publisher the manifest's, not
+    the one the settings were changed to), and the book built from it credits
+    the original on its verso, in the EPUB's rights, and in the
+    cartridge's manifest, which validates; --new-author on that book
+    makes a new work whose original holds the first in its based_on, the
+    EPUB giving the original's people as antecedents and the verso saying
+    Based on; --publisher alone and both kinds of name refused; an
+    original under a NoDerivatives license stops it, and a ShareAlike one
+    under another license is warned of; a block in flow style written
+    afresh, saying so; and a link where a proposal goes replaced, not
+    followed."""
+    import yaml
+
+    def fail(message):
+        raise AssertionError(message)
+
+    other = laidout.beside(work, "other")
+    outside = laidout.beside(work, "outside")
+
+    def write(name, text, base=work):
+        path = os.path.join(base, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(name, base=work):
+        try:
+            with open(os.path.join(base, name), encoding="utf-8") as fh:
+                return fh.read()
+        except OSError:
+            return ""
+
+    def run(*extra, base=work):
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet", *extra], cwd=base, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+
+    def manifest(base=work):
+        subprocess.run(["python3", os.path.join(ROOT, "util", "write-manifest.py"), "-d", base],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        with open(os.path.join(base, "ti-archive.yaml"), encoding="utf-8") as fh:
+            return yaml.safe_load(fh)
+
+    def page(name):
+        import html
+        body = read(os.path.join("output", "html", name)).split("<body")[-1]
+        return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split())
+
+    def package_document():
+        found = glob.glob(os.path.join(work, "output", "epub", "*.epub"))
+        if not found:
+            return ""
+        with zipfile.ZipFile(found[0]) as z:
+            return z.read(next(n for n in z.namelist() if n.endswith(".opf"))).decode()
+
+    project = ("# Principles of Economics: settings for TextbookImprover.\n"
+               "project:\n"
+               "  identifier: org.szarka.econ   # keep for the life of the book\n"
+               "  version: \"1.2\"\n"
+               "  title: Principles of Economics\n"
+               "  authors: [Robert Szarka]\n"
+               "  publisher: Shepherd University\n"
+               "  copyright: © 2024 Robert Szarka\n"
+               "  license: CC-BY-NC-4.0\n"
+               "  doi: 10.5281/zenodo.1234567\n"
+               "  published: 2026-11-01   # the release's day\n"
+               "  contents:\n"
+               "    - generate: verso\n"
+               "    - one   # rewritten for 1.2\n")
+    packaging = ("defaults:\n  version: \"1.2\"        # bump for each release\n"
+                 "  modified: 2026-11-01\n  keywords: [economics]\n")
+    write("project.yaml", project)
+    write("packaging.yaml", packaging)
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n")
+    write("src/book/one.md", "# One\n\nText.\n")
+    first = manifest()
+    write("src/book/one.md", "# One\n\nText, corrected.\n")
+    stopped = run()
+    revised = run("--new-version")
+    revised_project, revised_packaging = read("project-revised.yaml"), read(
+        "packaging-revised.yaml")
+    unbuilt = not os.path.exists(os.path.join(work, "output", "html", "one.html"))
+    same = run("--new-version", "1.2")
+    alone = run("--publisher", "Example College")
+    both = run("--new-adapter", "Pat Adapter", "--new-author", "Sam Writer")
+    # The adapter's own edit before proposing: the original is still the
+    # manifest's.
+    write("project.yaml", project.replace("Shepherd University", "Somewhere Else"))
+    # The publisher changed under the recorded identifier: the stop says so
+    # and gives an adapter's advice first.
+    credited_stop = run()
+    # A link where the proposal goes, to a file outside the project.
+    os.makedirs(outside, exist_ok=True)
+    write("target.txt", "untouched\n", base=outside)
+    os.symlink(os.path.join(outside, "target.txt"), os.path.join(work, "project-adapted.yaml"))
+    adapted = run("--new-adapter", "Pat Adapter", "--publisher", "Example College")
+    linked_kept = read("target.txt", base=outside) == "untouched\n" \
+        and not os.path.islink(os.path.join(work, "project-adapted.yaml"))
+    adapted_project = read("project-adapted.yaml")
+    adapted_settings = yaml.safe_load(adapted_project)["project"]
+    os.replace(os.path.join(work, "project-adapted.yaml"), os.path.join(work, "project.yaml"))
+    os.replace(os.path.join(work, "packaging-adapted.yaml"),
+               os.path.join(work, "packaging.yaml"))
+    built = run()
+    verso, rights = page("verso.html"), package_document()
+    cartridge = read(os.path.join("output", "packages", "cartridge", "imsmanifest.xml"))
+    valid = subprocess.run(["python3", os.path.join(BIN, "validate-manifest.py"),
+                            os.path.join(work, "output", "packages", "cartridge",
+                                         "imsmanifest.xml")],
+                           capture_output=True, text=True)
+    manifest()
+    new_work = run("--new-author", "Sam Writer", "--title",
+                   "Economics for the Health Professions")
+    new_settings = yaml.safe_load(read("project-adapted.yaml"))["project"]
+    os.replace(os.path.join(work, "project-adapted.yaml"), os.path.join(work, "project.yaml"))
+    new_built = run()
+    new_verso, new_rights = page("verso.html"), package_document()
+    # A second project, with no manifest: a NoDerivatives book, a
+    # ShareAlike original, and a block in flow style.
+    write("src/book/one.md", "# One\n\nText.\n", base=other)
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n", base=other)
+    write("project.yaml", "project:\n  identifier: org.example.nd\n  title: Kept Whole\n"
+          "  license: CC-BY-ND-4.0\n", base=other)
+    no_derivatives = run("--new-adapter", "Pat Adapter", base=other)
+    adapted_path = os.path.join(other, "project-adapted.yaml")
+
+    def proposal_of():
+        made = yaml.safe_load(read("project-adapted.yaml", base=other) or "{}") or {}
+        if os.path.exists(adapted_path):
+            os.remove(adapted_path)
+        return made.get("project", {})
+    # The holder's own: its author is the adapter, written another way.
+    write("project.yaml", "project:\n  identifier: org.example.nd\n  title: Kept Whole\n"
+          "  license: CC-BY-ND-4.0\n  authors: [\"Adapter, Pat\"]\n", base=other)
+    own = run("--new-adapter", "Pat Adapter", base=other)
+    own_settings = proposal_of()
+    write("project.yaml", "project:\n  identifier: org.example.nd\n  title: Kept Whole\n"
+          "  license: CC-BY-ND-4.0\n", base=other)
+    relicensed = run("--new-adapter", "Pat Adapter", "--relicense", "CC-BY-4.0", "--holder",
+                     "Kept Owner", base=other)
+    relicensed_settings = proposal_of()
+    bare_relicense = run("--new-adapter", "Pat Adapter", "--relicense", "CC-BY-4.0",
+                         base=other)
+    alone = run("--holder", "Kept Owner", base=other)
+    write("project.yaml", "project:\n  identifier: org.example.sa\n  title: Shared\n"
+          "  license: CC-BY-4.0\n  based_on:\n    - title: Original\n"
+          "      license: CC-BY-SA-4.0\n", base=other)
+    share_alike = run(base=other)
+    write("project.yaml", "# lost\nproject: {identifier: org.example.flow, title: Flow, "
+          "version: '2.0'}\n", base=other)
+    flow = run("--new-version", base=other)
+    flow_settings = yaml.safe_load(read("project-revised.yaml", base=other) or "{}")
+    # A packaging.yaml of the package's version and date alone: its
+    # proposal holds nothing, defaults: and all, and says so.
+    write("project.yaml", "project:\n  identifier: org.example.bare\n  title: Bare\n"
+          "  version: '1.0'\n", base=other)
+    write("packaging.yaml", "defaults:   # every package\n  version: \"1.0\"\n"
+          "  modified: 2026-11-01\n", base=other)
+    bare = run("--new-version", base=other)
+    bare_packaging = read("packaging-revised.yaml", base=other)
+    return [
+        ("the stop names --new-version, with the version it would make, --new-adapter, and "
+         "--new-author",
+         lambda: stopped[0].returncode != 0 and "--new-version to make it version 1.3" in
+         stopped[1] and '--new-adapter "Your Name"' in stopped[1]
+         and "--new-author" in stopped[1] or fail(stopped[1][-1500:])),
+        ("--new-version: project-revised.yaml the file with version 1.3 and published gone, "
+         "every comment kept, packaging-revised.yaml without the version and date, nothing "
+         "built",
+         lambda: revised[0].returncode == 0 and revised_project == project.replace(
+             '"1.2"', '"1.3"').replace("  published: 2026-11-01   # the release's day\n", "")
+         and revised_packaging == "defaults:\n  keywords: [economics]\n" and unbuilt
+         and "this version 1.3 of org.szarka.econ (was 1.2)" in revised[1]
+         and "dated by the day it's built until it's packed, and then by the day it was "
+         "first packed" in revised[1]
+         and "Nothing was built." in revised[1]
+         or fail(revised[1][-1500:] + revised_project + revised_packaging)),
+        ("a publisher changed under the recorded identifier: the stop names the change and "
+         "gives an adapter's advice before a maintainer's; an unchanged one, the other way",
+         lambda: credited_stop[0].returncode != 0
+         and "Its publisher is Somewhere Else, where the release has Shepherd University."
+         in credited_stop[1]
+         and credited_stop[1].index("If you're adapting it")
+         < credited_stop[1].index("If this is your own book")
+         and stopped[1].index("If this is your book") < stopped[1].index("If you're adapting")
+         and "where the release has" not in stopped[1]
+         or fail(credited_stop[1][-1500:])),
+        ("the version the manifest records refused, --publisher alone refused, and an "
+         "adapter and an author together refused",
+         lambda: same[0].returncode != 0 and "records version 1.2 already" in same[1]
+         and alone[0].returncode != 0 and "go with --new-adapter or --new-author" in alone[1]
+         and both[0].returncode != 0 and "disagree about who wrote the book" in both[1]
+         or fail(same[1][-800:] + alone[1][-800:] + both[1][-800:])),
+        ("--new-adapter: a new identifier, the adapter after the authors, the copyright "
+         "theirs, the publisher given, the DOI and date gone, comments kept, and the "
+         "original from its manifest with its inputs digest",
+         lambda: adapted[0].returncode == 0
+         and re.fullmatch(r"i[0-9a-f]{32}", adapted_settings["identifier"])
+         and "   # keep for the life of the book\n" in adapted_project
+         and "  authors: [Robert Szarka]\n  adapters: [Pat Adapter]\n" in adapted_project
+         and adapted_settings["version"] == "1.0"
+         and adapted_settings["publisher"] == "Example College"
+         and adapted_settings["copyright"].endswith(" Pat Adapter")
+         and "doi" not in adapted_settings and "published" not in adapted_settings
+         and adapted_settings["based_on"] == [{
+             "title": "Principles of Economics", "identifier": "org.szarka.econ",
+             "version": "1.2", "license": "CC-BY-NC-4.0", "authors": ["Robert Szarka"],
+             "publisher": "Shepherd University", "copyright": "© 2024 Robert Szarka",
+             "doi": "10.5281/zenodo.1234567", "inputs": first["digests"]["inputs"]}]
+         or fail(adapted[1][-1500:] + adapted_project)),
+        ("a link where the proposal goes replaced by the proposal, the file it named "
+         "untouched",
+         lambda: linked_kept or fail(read("target.txt", base=outside))),
+        ("the adaptation built: the verso credits the original, the EPUB's rights too, and "
+         "the cartridge names it in a relation isbasedon and validates",
+         lambda: built[0].returncode == 0
+         and "Adapted from Principles of Economics , version 1.2, by Robert Szarka, "
+         "published by Shepherd University, © 2024 Robert Szarka, used under CC BY-NC 4.0 ."
+         in verso and "Adapted by Pat Adapter" in verso
+         and "Adapted from Principles of Economics, version 1.2" in rights
+         and ">adp</meta>" in rights and "<lomimscc:value>isbasedon</lomimscc:value>"
+         in cartridge and "<lomimscc:entry>10.5281/zenodo.1234567</lomimscc:entry>"
+         in cartridge and valid.returncode == 0
+         or fail(built[1][-1500:] + verso + valid.stdout + valid.stderr)),
+        ("--new-author: a new work, its original the adaptation with the first inside it, "
+         "the EPUB's antecedents the original's people, the verso Based on, and the run "
+         "saying it's built as a new work, where the adaptation's said it was one",
+         lambda: new_work[0].returncode == 0 and new_settings["authors"] == ["Sam Writer"]
+         and "adapters" not in new_settings and "publisher" not in new_settings
+         and new_settings["title"] == "Economics for the Health Professions"
+         and new_settings["based_on"][0]["relation"] == "new-work"
+         and new_settings["based_on"][0]["adapters"] == ["Pat Adapter"]
+         and new_settings["based_on"][0]["based_on"][0]["identifier"] == "org.szarka.econ"
+         and new_built[0].returncode == 0
+         and "so it's built as a new work based on it." in new_built[1]
+         and "so it's built as an adaptation of it." in built[1]
+         and re.search(r"<dc:contributor id=\"([^\"]+)\">Robert Szarka</dc:contributor>\s*"
+                       r"<meta refines=\"#\1\" property=\"role\" scheme=\"marc:relators\">"
+                       r"ant</meta>", new_rights)
+         and "Based on Principles of Economics , version 1.0, by Robert Szarka, adapted by "
+         "Pat Adapter" in new_verso and "itself adapted from Principles of Economics , "
+         "version 1.2" in new_verso
+         or fail(new_work[1][-1500:] + new_built[1][-1500:] + new_verso)),
+        ("a NoDerivatives original whose holders aren't the adapter's: refused, naming them "
+         "and offering --holder and --permission; the adapter's own, written another way: "
+         "proposed with the holder's adaptation in based_on, the license kept",
+         lambda: "its rights holders aren't the adaptation's" in no_derivatives[1]
+         and "--holder NAME" in no_derivatives[1] and own[0].returncode == 0
+         and own_settings.get("based_on", [{}])[0].get("permission")
+         == "Adapted by its copyright holder, Pat Adapter."
+         and own_settings.get("license") == "CC-BY-ND-4.0"
+         or fail(no_derivatives[1][-800:] + own[1][-800:] + repr(own_settings))),
+        ("--relicense with --holder: the adaptation's license changed and the holder's "
+         "relicensing in based_on; --relicense alone refused, and --holder without "
+         "--new-adapter",
+         lambda: relicensed[0].returncode == 0
+         and relicensed_settings.get("license") == "CC-BY-4.0"
+         and relicensed_settings["based_on"][0]["permission"]
+         == "Relicensed by its copyright holder, Kept Owner."
+         and "permission  Relicensed by its copyright holder" in relicensed[1]
+         and bare_relicense[0].returncode != 0 and "holder's to change" in bare_relicense[1]
+         and alone[0].returncode != 0 and "--holder go with --new-adapter" in alone[1]
+         and not os.path.exists(adapted_path)
+         or fail(relicensed[1][-800:] + bare_relicense[1][-500:] + alone[1][-500:])),
+        ("a NoDerivatives original stops --new-adapter, and a ShareAlike one under another "
+         "license is warned of",
+         lambda: no_derivatives[0].returncode != 0 and "NoDerivatives" in no_derivatives[1]
+         and not os.path.exists(os.path.join(other, "project-adapted.yaml"))
+         and share_alike[0].returncode == 0
+         and "WARNING: based_on: Original is under CC-BY-SA-4.0" in share_alike[1]
+         or fail(no_derivatives[1][-800:] + share_alike[1][-1500:])),
+        ("a packaging.yaml of the version and date alone proposed as a file of no settings, "
+         "no empty defaults: left, and the message saying it can be deleted instead",
+         lambda: bare[0].returncode == 0 and os.path.exists(os.path.join(
+             other, "packaging-revised.yaml")) and bare_packaging == ""
+         and "packaging-revised.yaml holds no settings, so you can delete packaging.yaml "
+         "instead of replacing it." in bare[1] or fail(bare[1][-1500:] + repr(bare_packaging))),
+        ("a block in flow style written afresh with the version raised, saying its "
+         "comments weren't kept",
+         lambda: flow[0].returncode == 0 and "couldn't be kept" in flow[1]
+         and flow_settings.get("project", {}).get("version") == "2.1"
+         or fail(flow[1][-1500:] + repr(flow_settings))),
+        ("one proposal told to replace its file, two told to replace each",
+         lambda: "Check it, replace the file with it (copy or rename)" in flow[1]
+         and "Check them, replace each file with its proposal" in revised[1]
+         or fail(flow[1][-800:] + revised[1][-800:])),
+    ]
+
+
+def case_identity_check(work):
+    """The identity check against the project's manifest, ti-archive.yaml
+    (lib/projectarchive.py), which util/write-manifest.py writes: without
+    one, a run builds and its record has the inputs' digest; with one,
+    the same inputs build as its release, the colophon saying so, and so
+    do the same files with other line ends and a byte-order mark; a
+    changed source or a changed file of a files part stops the run before
+    anything is built, naming it and listing it in archive-changes.csv,
+    and --draft builds, the record and the colophon saying it's a draft; a
+    raised version builds as a revision, a new identifier as an
+    adaptation, each with a note; the default identifier stops, and
+    builds with --draft; a manifest in a later version of the format
+    stops the run, with --draft too, naming the program that wrote it; a manifest
+    that's a link, has an alias, or whose digest isn't its list's stops
+    the run, saying why; and
+    write-manifest.py refuses the default identifier, other inputs under
+    a recorded version, and a manifest in a later version of the format."""
+    import yaml
+
+    def write(name, text, mode="w"):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, mode, **({} if "b" in mode else {"encoding": "utf-8"})) as fh:
+            fh.write(text)
+
+    def project(identifier="org.example.same", version="1.0"):
+        write("project.yaml", f"project:\n  identifier: {identifier}\n  title: Same\n"
+              f"  version: '{version}'\n  contents: [one, {{generate: colophon}}]\n"
+              "  parts:\n    book: {kind: book}\n    data: {kind: files}\n")
+
+    def run(*extra):
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet", *extra], cwd=work, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+
+    def manifest(*extra):
+        done = subprocess.run(["python3", os.path.join(ROOT, "util", "write-manifest.py"),
+                               "-d", work, *extra], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+
+    def record():
+        try:
+            with open(os.path.join(work, "output", "ti-build.yaml"), encoding="utf-8") as fh:
+                return yaml.safe_load(fh).get("inputs") or {}
+        except (OSError, AttributeError):
+            return {}
+
+    def colophon():
+        page = os.path.join(work, "output", "html", "colophon.html")
+        if not os.path.isfile(page):
+            return ""
+        with open(page, encoding="utf-8") as fh:
+            return " ".join(fh.read().split())
+
+    def changes():
+        path = os.path.join(work, "output", "reports", "archive-changes.csv")
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8-sig") as fh:
+            return fh.read().splitlines()
+    project()
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n")
+    write("src/book/one.md", "# One\n\nText.\n")
+    write("src/data/table.csv", "a,b\n1,2\n")
+    write("sidecars/book/image-alt.csv", "image,alt\n")
+    unrecorded = run()
+    unrecorded_record = record()
+    first_manifest = manifest()
+    release = run()
+    release_record, release_colophon = record(), colophon()
+    write("src/book/one.md", b"\xef\xbb\xbf# One\r\n\r\nText.\r\n", "wb")
+    line_ends = run()
+    write("src/book/one.md", "# One\n\nText, changed.\n")
+    built_at = os.stat(os.path.join(work, "output", "html", "one.html")).st_mtime_ns
+    stopped = run()
+    stopped_changes = changes()
+    unbuilt = os.stat(os.path.join(work, "output", "html", "one.html")).st_mtime_ns == built_at
+    draft = run("--draft")
+    draft_record, draft_colophon = record(), colophon()
+    refused_manifest = manifest()
+    project(version="1.1")
+    revision = run()
+    project(identifier="org.example.other")
+    adaptation = run()
+    project(identifier="book")
+    unnamed = run()
+    unnamed_draft = run("--draft")
+    refused_default = manifest()
+    project()
+    write("src/book/one.md", "# One\n\nText.\n")
+    write("src/data/table.csv", "a,b\r\n1,2\r\n")
+    data_stopped = run()
+    data_changes = changes()
+    write("src/data/table.csv", "a,b\n1,2\n")
+    archive = os.path.join(work, "ti-archive.yaml")
+    with open(archive, encoding="utf-8") as fh:
+        kept = fh.read()
+    write("ti-archive.yaml", kept.replace('"textbookimprover-archive/1"',
+                                          '"textbookimprover-archive/2"', 1)
+          .replace('"written_by": "TextbookImprover ', '"written_by": "Another Packer 9.0, after ', 1))
+    newer = run()
+    newer_draft = run("--draft")
+    newer_kept = manifest()
+    write("ti-archive.yaml", kept.replace('"inputs": "sha256:', '"inputs": "sha256:0', 1))
+    damaged = run()
+    write("ti-archive.yaml", '"format": &f "textbookimprover-archive/1"\n"book": *f\n')
+    aliased = run()
+    os.remove(archive)
+    write("elsewhere.yaml", kept)
+    os.symlink(os.path.join(work, "elsewhere.yaml"), archive)
+    linked = run()
+    return [
+        ("without a manifest, a build, its record giving the inputs' digest",
+         lambda: unrecorded[0].returncode == 0
+         and unrecorded_record.get("digest", "").startswith("sha256:")
+         and unrecorded_record.get("manifest") == "none"
+         and unrecorded_record.get("draft") == "no"
+         or fail(unrecorded[1][-1500:] + repr(unrecorded_record))),
+        ("write-manifest.py records the inputs under the identifier and version",
+         lambda: first_manifest[0].returncode == 0 and "org.example.same version 1.0"
+         in first_manifest[1] and os.path.isfile(archive) or fail(first_manifest[1])),
+        ("the same inputs built as its release, the record and the colophon saying so",
+         lambda: release[0].returncode == 0 and "NOTE: ti-archive.yaml" not in release[1]
+         and release_record.get("manifest") == "the release it records"
+         and release_record.get("digest") == unrecorded_record.get("digest")
+         and "Built from the inputs of the release its manifest records, "
+         + release_record.get("digest", "")[:19] + "." in release_colophon
+         and "Same</em>, version 1.0" in release_colophon
+         or fail(release[1][-1500:] + repr(release_record) + release_colophon[-1500:])),
+        ("other line ends and a byte-order mark the same release",
+         lambda: line_ends[0].returncode == 0 and "Nothing was built" not in line_ends[1]
+         or fail(line_ends[1][-1500:])),
+        ("a changed source a stop before anything is built, named, and listed",
+         lambda: stopped[0].returncode != 0
+         and "The book's inputs have changed since org.example.same version 1.0 was "
+         "recorded in ti-archive.yaml (1 file(s): src/book/one.md;" in stopped[1]
+         and "Nothing was built." in stopped[1] and unbuilt
+         and stopped_changes == ["path,change", "src/book/one.md,changed"]
+         or fail(stopped[1][-1500:] + repr(stopped_changes))),
+        ("--draft builds, the record and the colophon saying it's a draft",
+         lambda: draft[0].returncode == 0 and "so this build is a draft" in draft[1]
+         and draft_record.get("draft") == "yes"
+         and draft_record.get("manifest") == "changed under the identifier and version it "
+         "records" and "A draft, not a release, built from the inputs" in draft_colophon
+         or fail(draft[1][-1500:] + repr(draft_record) + draft_colophon[-1500:])),
+        ("write-manifest.py refuses other inputs under the recorded version",
+         lambda: refused_manifest[0].returncode != 0
+         and "records other inputs under org.example.same version 1.0" in refused_manifest[1]
+         or fail(refused_manifest[1])),
+        ("a raised version a revision, a new identifier an adaptation, each built with a note",
+         lambda: revision[0].returncode == 0 and "this is version 1.1, so it's built as a "
+         "revision of it" in revision[1] and adaptation[0].returncode == 0
+         and "this is org.example.other version 1.0, so it's built as an adaptation of it"
+         in adaptation[1] or fail(revision[1][-1500:] + adaptation[1][-1500:])),
+        ("the default identifier a stop, built with --draft, and refused a manifest",
+         lambda: unnamed[0].returncode != 0 and "its identifier is the default, book"
+         in unnamed[1] and unnamed_draft[0].returncode == 0
+         and refused_default[0].returncode != 0 and "default, book" in refused_default[1]
+         or fail(unnamed[1][-1500:] + unnamed_draft[1][-1500:] + refused_default[1])),
+        ("a files part's file with other line ends a stop, compared as stored",
+         lambda: data_stopped[0].returncode != 0 and "src/data/table.csv" in data_stopped[1]
+         and data_changes == ["path,change", "src/data/table.csv,changed"]
+         or fail(data_stopped[1][-1500:] + repr(data_changes))),
+        ("a manifest in a later version of the format a stop, with --draft too, naming the "
+         "program that wrote it",
+         lambda: all(done.returncode != 0 and "is in a later version of its format than this "
+                     "TextbookImprover reads: it's in version 2 of the format, which Another "
+                     "Packer 9.0, after 0." in said
+                     and "Upgrade TextbookImprover" in said
+                     and "Nothing was built." in said for done, said in (newer, newer_draft))
+         and newer_kept[0].returncode != 0
+         and "is in a later version of its format" in newer_kept[1]
+         or fail(newer[1][-800:] + newer_kept[1])),
+        ("a manifest whose digest isn't its list's, with an alias, or a link a stop",
+         lambda: all(done.returncode != 0 and "can't be read as its manifest" in said
+                     and "Nothing was built." in said for done, said in (damaged, aliased, linked))
+         and "isn't that of its own list" in damaged[1] and "anchor or alias" in aliased[1]
+         and "it's a link" in linked[1]
+         or fail(damaged[1][-800:] + aliased[1][-800:] + linked[1][-800:])),
+    ]
+
+
+def case_isbn_hyphens(work):
+    """An ISBN's hyphens checked against the ISBN agency's ranges before
+    anything is converted, by the suites' own range message: hyphens
+    elsewhere stop the run, saying where they go; a message that can't be
+    read is a warning, and the run goes on; an ISBN without hyphens
+    needs none, and is shown as written, the run noting the form the
+    ranges hyphenate it in; and an edition's ISBNs checked as the book's
+    are."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def run(isbn, ranges=RANGES, edition=""):
+        write("project.yaml", "project:\n  identifier: org.example.isbn\n  title: Hyphens\n"
+              f"  isbn: {{epub: '{isbn}', paperback: 0-306-40615-2}}\n"
+              + (f"  editions:\n    teach: {{audience: instructors, isbn: {{epub: '{edition}'}}}}\n"
+                 if edition else ""))
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--check-only"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL,
+                              env=dict(os.environ, TEXTBOOKIMPROVER_ISBN_RANGES=ranges))
+    write("src/book/one.md", "# One\n\nText.\n")
+    right, wrong, unread, bare = (
+        (done, done.stdout + done.stderr) for done in (
+            run("978-0-306-40615-7"), run("978-03-06-40615-7"),
+            run("978-0-306-40615-7", ranges=os.path.join(work, "none.xml")),
+            run("9780306406157", ranges=os.path.join(work, "none.xml"))))
+    noted, edition = ((done, done.stdout + done.stderr) for done in (
+        run("9780306406157"), run("978-0-306-40615-7", edition="978-14-02894-62-6")))
+    # build-epub.py, build-pdf.py, and build-cartridge.py run by hand,
+    # which no run checked for.
+    run("978-03-06-40615-7")
+    by_hand = {tool: subprocess.run(["python3", os.path.join(BIN, tool), "--no-sandbox", "-d", work],
+                                    capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                    env=dict(os.environ, TEXTBOOKIMPROVER_ISBN_RANGES=RANGES))
+               for tool in ("build-epub.py", "build-pdf.py", "build-cartridge.py")}
+    return [
+        ("hyphens where the ranges put them pass, without a word of them",
+         lambda: right[0].returncode == 0 and "ISBN Agency" not in right[1] or fail(right[1])),
+        ("hyphens elsewhere stop the run, naming the setting and where they go",
+         lambda: wrong[0].returncode != 0 and "ERROR: project.isbn.epub" in wrong[1]
+         and "put them: 978-0-306-40615-7." in wrong[1] and "Nothing was converted" in wrong[1]
+         or fail(wrong[1])),
+        ("a range message that can't be read a warning naming it and the settings, the run "
+         "going on",
+         lambda: unread[0].returncode == 0
+         and "WARNING: TEXTBOOKIMPROVER_ISBN_RANGES names none.xml" in unread[1]
+         and "project.isbn.epub, project.isbn.paperback weren't" in unread[1] or fail(unread[1])),
+        ("an ISBN without hyphens beside one with them, the one with them alone named",
+         lambda: bare[0].returncode == 0 and "of project.isbn.paperback weren't" in bare[1]
+         or fail(bare[1])),
+        ("an ISBN without hyphens noted with the form the ranges hyphenate it in, the run "
+         "going on",
+         lambda: noted[0].returncode == 0
+         and "NOTE: project.isbn.epub is '9780306406157', which the International ISBN "
+             "Agency's ranges hyphenate 978-0-306-40615-7." in noted[1]
+         and "NOTE: project.isbn.paperback" not in noted[1]
+         or fail(noted[1])),
+        ("build-epub.py, build-pdf.py, and build-cartridge.py run by hand check them too, and "
+         "stop alike",
+         lambda: all(done.returncode != 0 and "ERROR: project.isbn.epub" in done.stderr
+                     and "put them: 978-0-306-40615-7." in done.stderr
+                     and "Nothing was built" in done.stderr for done in by_hand.values())
+         or fail(" | ".join(d.stderr[-400:] for d in by_hand.values()))),
+        ("an edition's ISBN checked as the book's are",
+         lambda: edition[0].returncode != 0
+         and "ERROR: project.editions.teach.isbn.epub" in edition[1]
+         or fail(edition[1])),
+    ]
+
+
+def case_xmp_pdf(work):
+    """The book's facts in the PDF's XMP, as LaTeX's own XMP code takes them
+    through hyperref's keys: a title and a copyright line with commas each
+    one item, each author a creator, a subtitle that opens with brackets
+    as written, the publisher, the PDF's ISBN as a urn:isbn:, the DOI, the
+    address with LaTeX's own characters, the copyright line with them too,
+    the license's deed, and the aggregation type book; and a title the
+    metadata file gives the XMP's title."""
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; a PDF's XMP isn't checked")
+        return []
+    try:
+        import pikepdf
+    except ImportError:
+        print("  skip  pikepdf not installed; a PDF's XMP isn't checked")
+        return []
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(own_title=False, released=False):
+        write("project.yaml", "project:\n  identifier: org.example.xmp\n"
+              + ("  published: 2026-11-14\n  work_type: presentation\n"
+                 "  copyright: {holder: [A. Writer, B. Writer], text: 'Some, rights.'}\n"
+                 "  licenses: [{pages: one, title: Old Book, license: CC0-1.0}]\n"
+                 if released else "")
+              + "  title: 'Principles, Economics'\n"
+              "  subtitle: '[Draft] An Open Textbook'\n"
+              "  authors: ['Szarka, Robert', {name: Ana Adapter}]\n"
+              "  publisher: 'Shepherd University, Shepherdstown'\n"
+              "  isbn: {pdf: 978-1-234567-89-7, epub: 0-306-40615-2}\n"
+              "  doi: 10.5281/zenodo.1234567\n"
+              "  url: 'https://example.edu/a?b=1&c=%20#x~y'\n"
+              + ("" if released else "  copyright: '© 2026 A & B, {x} 100% $5 #1 \\relax ~ ^ _'\n")
+              + "  license: CC-BY-4.0\n  contents:\n    - one\n")
+        write("conversion.yaml", "targets:\n  pdf:\n    format: pdf\n"
+              + ("    title_page: \"on\"\n" if released else "")
+              + ("    pdf:\n      metadata: book-meta.yaml\n" if own_title else ""))
+        write("book-meta.yaml", "---\ntitle: Its Own Title\n---\n")
+        write("src/book/one.md", "# One\n\nText.\n")
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet", "--rebuild"], cwd=work,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        path = os.path.join(work, "output", "pdf", "org.example.xmp.pdf")
+        if not os.path.isfile(path):
+            return {}, done.stderr[-800:]
+        # PRISM 3.0's namespace by its address, which pikepdf knows no prefix
+        # for.
+        prism = "{http://prismstandard.org/namespaces/basic/3.0/}"
+        import pdftext
+        texts = pdftext.marked_text(path)
+        first_page = "".join(text for (page, _), text in texts.items() if page == 0)
+        every_page = "".join(texts.values())
+        with pikepdf.open(path) as pdf, pdf.open_metadata() as meta:
+            found = {key: meta.get(key.replace("prism:", prism)) for key in (
+                "dc:title", "dc:creator", "prism:subtitle", "dc:publisher", "dc:identifier",
+                "prism:doi", "prism:url", "dc:rights", "xmpRights:WebStatement",
+                "prism:aggregationType", "dc:date")}
+        return dict(found, first_page=first_page, every_page=every_page), done.stderr[-800:]
+    found, said = build()
+    titled, said_titled = build(own_title=True)
+    released, said_released = build(released=True)
+    return [
+        ("the title and the copyright line with commas each one item",
+         lambda: found.get("dc:title") == "Principles, Economics"
+         and found.get("dc:rights") == "© 2026 A & B, {x} 100% $5 #1 \\relax ~ ^ _"
+         or fail(repr(found) + said)),
+        ("each author a creator, a comma in a name kept",
+         lambda: found.get("dc:creator") == ["Szarka, Robert", "Ana Adapter"]
+         or fail(repr(found))),
+        ("a subtitle that opens with brackets as written, and the publisher one",
+         lambda: found.get("prism:subtitle") == "[Draft] An Open Textbook"
+         and found.get("dc:publisher") == {"Shepherd University, Shepherdstown"}
+         or fail(repr(found))),
+        ("the PDF's ISBN, the DOI, the address, the deed, and a book",
+         lambda: found.get("dc:identifier") == "urn:isbn:9781234567897"
+         and found.get("prism:doi") == "10.5281/zenodo.1234567"
+         and found.get("prism:url") == "https://example.edu/a?b=1&c=%20#x~y"
+         and found.get("xmpRights:WebStatement")
+         == "https://creativecommons.org/licenses/by/4.0/"
+         and found.get("prism:aggregationType") == "book" or fail(repr(found))),
+        ("a title the metadata file gives the XMP's",
+         lambda: titled.get("dc:title") == "Its Own Title" or fail(repr(titled) + said_titled)),
+        ("the release's date the XMP's date and on the title page, the copyright line from "
+         "its parts with its year, the license except where otherwise noted with a page "
+         "licensed otherwise, its sentence in the text, and a Presentation the aggregation "
+         "type other",
+         lambda: released.get("dc:date") == ["2026-11-14"]
+         and "2026-11-14" in released.get("first_page", "")
+         and released.get("dc:rights") == "Copyright 2026 A. Writer and B. Writer. Some, "
+         "rights. Except where otherwise noted, licensed under Creative Commons Attribution "
+         "4.0 International (https://creativecommons.org/licenses/by/4.0/)."
+         and "Adapted from Old Book, licensed under CC0 1.0." in " ".join(
+             released.get("every_page", "").split())
+         and released.get("prism:aggregationType") == "other"
+         or fail(repr(released) + said_released)),
+    ]
+
+
+def case_people_cartridge(work):
+    """The book's people in the cartridge's manifest: the authors as
+    author, the adapters and then the editors as editor, the publisher as
+    publisher with the release's date, each a vCard with the name's parts, the
+    affiliation, and the iD; a name's comma and semicolon escaped and its
+    ampersand the XML's; and the manifest valid against Common Cartridge
+    1.1."""
+    import importlib.util
+    import xml.etree.ElementTree as ET
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    write("project.yaml", "project:\n  identifier: org.example.people\n  title: People\n"
+          "  authors:\n    - name: 'Szarka, Robert; Jr.'\n      given: Robert\n"
+          "      family: Szarka\n      orcid: 0000-0002-1825-0097\n"
+          "      affiliation: {name: Shepherd University, ror: 00y93ak93}\n"
+          "    - B. Writer & Co\n  adapters: [Ana Adapter]\n  editors: [E. Ditor]\n"
+          "  contributors:\n    - {name: Ill Ustrator, role: ill}\n"
+          "  publisher: {name: OERforge Press, ror: 02mhbdp94}\n  published: 2026-11-14\n"
+          "  contents:\n    - one\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n")
+    write("src/book/one.md", "# One\n\nText.\n")
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                           "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    manifest = os.path.join(work, "output", "packages", "cartridge", "imsmanifest.xml")
+    found = []
+    if os.path.isfile(manifest):
+        ns = {"l": "http://ltsc.ieee.org/xsd/imsccv1p1/LOM/manifest"}
+        root = ET.parse(manifest).getroot()
+        for contribute in root.iterfind(".//l:lifeCycle/l:contribute", ns):
+            found.append((contribute.findtext("l:role/l:value", "", ns),
+                          [e.text for e in contribute.iterfind("l:entity", ns)],
+                          contribute.findtext("l:date/l:dateTime", "", ns)))
+    spec = importlib.util.spec_from_file_location(
+        "validator", os.path.join(BIN, "validate-manifest.py"))
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    valid = validator.validate_with_schema(manifest) if os.path.isfile(manifest) else (False, [])
+    roles = [role for role, _, _ in found]
+    first = found[0][1] if found else []
+    return [
+        ("each kind of person a contribute in its role, the publisher's dated by the release",
+         lambda: done.returncode == 0 and roles == ["author", "editor", "editor", "publisher"]
+         and [len(e) for _, e, _ in found] == [2, 1, 1, 1] and found[-1][2] == "2026-11-14"
+         and not found[0][2] or fail(repr(found) + done.stderr[-400:])),
+        ("an author's vCard with the name escaped, its parts, the affiliation, and the iD",
+         lambda: first and first[0] == "BEGIN:VCARD\nVERSION:3.0\nFN:Szarka\\, Robert\\; Jr."
+         "\nN:Szarka;Robert;;;\nORG:Shepherd University\n"
+         "URL:https://orcid.org/0000-0002-1825-0097\nEND:VCARD"
+         and "FN:B. Writer & Co\nN:;;;;" in first[1] or fail(repr(first))),
+        ("the publisher's vCard its name as ORG and its ROR ID as URL",
+         lambda: found and "ORG:OERforge Press\nURL:https://ror.org/02mhbdp94" in found[-1][1][0]
+         or fail(repr(found))),
+        ("the manifest valid against Common Cartridge 1.1",
+         lambda: valid is None or valid[0] or fail(repr(valid))),
+    ]
+
+
+def case_build_record_packages(work):
+    """The build record says how a package's pages were placed: with
+    --include-all-html, a page contents doesn't name put under the
+    unsorted group; with --toc, the outline by its path and SHA-256 and
+    how many pages it ordered; and a package that wasn't built this run
+    keeps what its build said."""
+    import hashlib
+    import yaml
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(*extra):
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+             *extra], cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        path = os.path.join(work, "output", "ti-build.yaml")
+        record = {}
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                record = yaml.safe_load(fh) or {}
+        return done, (record.get("packages built") or {}).get("cartridge") or {}
+
+    write("project.yaml", "project:\n  identifier: org.example.packages\n  title: P\n"
+          "  contents:\n    - one\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n")
+    write("src/book/one.md", "# One\n\nA page.\n")
+    write("src/book/two.md", "# Two\n\nAnother.\n")
+    every, every_said = build("--include-all-html")
+    again, again_said = build("--include-all-html")
+    write("project.yaml", "project:\n  identifier: org.example.packages\n  title: P\n")
+    outline = os.path.join(work, "outline.epub")
+    write("outline.md", "# Two\n\nText.\n")
+    subprocess.run(["pandoc", "outline.md", "-o", "outline.epub", "--metadata", "title=Outline"],
+                   cwd=work, capture_output=True, stdin=subprocess.DEVNULL)
+    with open(outline, "rb") as fh:
+        outline_sha = hashlib.sha256(fh.read()).hexdigest()
+    toc, toc_said = build("--toc", "outline.epub")
+    elsewhere = os.path.join(os.path.dirname(work), "elsewhere-outline.epub")
+    shutil.copyfile(outline, elsewhere)
+    outside, _ = build("--toc", elsewhere)
+    missing, _ = build("--toc", "no-such-outline.epub")
+    return [
+        ("--toc naming a file outside the project stops the run, before anything is built, "
+         "saying so",
+         lambda: outside.returncode != 0 and "outside the project" in outside.stderr
+         and "Traceback" not in outside.stderr or fail(outside.stderr[-600:])),
+        ("and naming a file that isn't there, so", lambda: missing.returncode != 0
+         and "isn't a file" in missing.stderr and "Traceback" not in missing.stderr
+         or fail(missing.stderr[-600:])),
+        ("with --include-all-html, the page contents doesn't name is under the unsorted group",
+         lambda: every.returncode == 0 and every_said.get("include all html") == "yes"
+         and every_said.get("placed") == {"pages": "2", "not in contents": "1",
+                                          "added to chapters": "0", "in new chapters": "0",
+                                          "under the unsorted group": "1"}
+         and "toc" not in every_said or fail(every.stderr[-600:] + repr(every_said))),
+        ("a second run, the package up to date, keeps what its build said",
+         lambda: again.returncode == 0 and again_said == every_said
+         or fail(again.stderr[-600:] + repr(again_said))),
+        ("with --toc, the outline by its path and SHA-256, and the pages it ordered",
+         lambda: toc.returncode == 0
+         and toc_said.get("toc") == {"file": "outline.epub", "sha256": outline_sha}
+         and toc_said.get("placed") == {"pages": "2", "not in contents": "2",
+                                        "ordered from the outline": "1",
+                                        "not in the outline": "1",
+                                        "outline entries matching no page": "0"}
+         or fail(toc.stderr[-600:] + repr(toc_said))),
+    ]
+
+
+def case_build_record_stops(work):
+    """The build record names a program a limit may have stopped: the
+    PDF's LaTeX, a stand-in that runs on past the processor time a run
+    gives each program, is stopped, and the record says which program,
+    its exit status, and why."""
+    import yaml
+
+    def fail(message):
+        raise AssertionError(message)
+    real = shutil.which("lualatex")
+    if real is None:
+        print("  skip  lualatex not installed; a stop by a limit in the build record isn't "
+              "checked")
+        return []
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    write("project.yaml", "project:\n  identifier: org.example.stops\n  title: Stops\n"
+          "  contents:\n    - one\n")
+    write("conversion.yaml", "targets:\n  pdf:\n    format: pdf\n")
+    write("src/book/one.md", "# One\n\nA paragraph.\n")
+    # LaTeX's run for the PDF (build-pdf.py's -jobname input) a stand-in
+    # that spends processor time until it's stopped; every other run of
+    # lualatex the real one. Ten seconds leaves Pandoc and the real LuaLaTeX
+    # their time on a slow machine; TextbookImprover's own Python isn't held
+    # to it (lib/limits.py).
+    tools = work.rstrip(os.sep) + "-tools"
+    os.makedirs(tools, exist_ok=True)
+    with open(os.path.join(tools, "lualatex"), "w") as fh:
+        fh.write("#!/bin/sh\nprev=\nfor a in \"$@\"; do\n"
+                 "  if [ \"$prev\" = -jobname ] && [ \"$a\" = input ]; then\n"
+                 "    while :; do :; done\n  fi\n  prev=$a\ndone\n"
+                 "exec %s \"$@\"\n" % shlex.quote(real))
+    os.chmod(os.path.join(tools, "lualatex"), 0o755)
+    done = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+         "--max-time", "10s"], cwd=work, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL,
+        env=dict(os.environ, PATH=tools + os.pathsep + os.environ["PATH"]))
+    path = os.path.join(work, "output", "ti-build.yaml")
+    record = {}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            record = yaml.safe_load(fh) or {}
+    stops = record.get("stopped by a limit") or []
+    return [
+        ("a program a limit stopped is named, with its exit status and why",
+         lambda: done.returncode != 0 and record.get("run", {}).get("exit status") != "0"
+         and len(stops) >= 1 and stops[0].get("part") == "book"
+         and stops[0].get("program") == "lualatex"
+         and stops[0].get("exit status") in ("-24", "-9", "152", "137")
+         and "--max-time" in stops[0].get("why", "")
+         or fail(done.stderr[-600:] + repr(stops))),
+    ]
+
+
+def case_archive_dates(work):
+    """The zip and tar files a run writes itself, a target's archive and a
+    package's cartridge, are the same bytes when the book is built again
+    under the same SOURCE_DATE_EPOCH, later and under another umask: each
+    member dated that moment, with a mode of its own and no owner."""
+    import tarfile
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(umask, *options):
+        return subprocess.run(
+            ["sh", "-c", f"umask {umask}; exec \"$@\"", "build", "python3",
+             os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+             "--rebuild", "--zip", *options],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251201", TZ="America/New_York"))
+
+    def packed():
+        found = {}
+        for name in ("html.zip", "md.tar.gz", os.path.join("packages", "cartridge")):
+            path = os.path.join(work, "output", name)
+            if os.path.isdir(path):
+                path = next((os.path.join(path, n) for n in sorted(os.listdir(path))
+                             if n.endswith(".imscc")), path)
+            if os.path.isfile(path):
+                with open(path, "rb") as fh:
+                    found[name] = fh.read()
+        return found
+
+    write("project.yaml", "project:\n  identifier: org.example.dates\n  title: Dates\n"
+          "  contents:\n    - one\n")
+    write("conversion.yaml", "targets:\n  md:\n    format: markdown\n    archive: tar.gz\n"
+          "  html:\n    format: html\n    archive: zip\n")
+    write("src/book/one.md", "# One\n\nA page.\n")
+    first = build("022")
+    before = packed()
+    time.sleep(2.1)
+    second = build("077")
+    after = packed()
+    with zipfile.ZipFile(os.path.join(work, "output", "html.zip")) as archive:
+        zip_members = [(i.date_time, i.external_attr >> 16) for i in archive.infolist()]
+    with tarfile.open(os.path.join(work, "output", "md.tar.gz")) as archive:
+        tar_members = [(m.mtime, m.mode, m.uid, m.gid, m.uname, m.gname)
+                       for m in archive.getmembers()]
+    head = after.get("md.tar.gz", b"")[:10]
+    return [
+        ("a target's zip and tar and a package's cartridge built again later, under another "
+         "umask, are the same bytes under the same SOURCE_DATE_EPOCH",
+         lambda: first.returncode == 0 and second.returncode == 0 and len(before) == 3
+         and before == after
+         or fail(first.stderr[-600:] + second.stderr[-600:] + repr(sorted(before))
+                 + repr([k for k in before if before.get(k) != after.get(k)]))),
+        ("each zip member dated that moment in UTC, whatever the time zone, and 0644",
+         lambda: zip_members and all(m == ((2025, 11, 16, 0, 0, 0), 0o100644)
+                                     for m in zip_members) or fail(repr(zip_members[:3]))),
+        ("each tar member dated that moment, 0644, with no owner, and the gzip wrapper with "
+         "no date and no file's name",
+         lambda: tar_members and all(m == (1763251201, 0o644, 0, 0, "", "")
+                                     for m in tar_members)
+         and head[4:8] == b"\0\0\0\0" and not head[3] & 0x08
+         or fail(repr((tar_members[:3], head)))),
+    ]
+
+
+def case_built_beside(work):
+    """In the layout with src/, each target is built beside its folder and
+    swapped in when it's built: a page the book no longer has isn't left
+    in the folder, a build that fails leaves the earlier folder as it
+    was, and what a run stopped in mid-swap left is put right."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(*options, env=None):
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet", *options],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC", **(env or {})))
+
+    def listed(*parts):
+        folder = os.path.join(work, *parts)
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else None
+
+    def page(*parts):
+        return read(work, *parts) if exists(work, *parts) else ""
+
+    write("project.yaml", "project:\n  identifier: org.example.beside\n  title: Beside\n"
+          "  contents:\n    - one\n    - two\n")
+    write("conversion.yaml", "targets:\n  md:\n    format: markdown\n  html:\n"
+          "    format: html\n    archive: zip\n")
+    write("src/book/one.md", "# One\n\nFirst wording.\n")
+    write("src/book/two.md", "# Two\n\nA second page.\n")
+    first = build()
+    both = (listed("output", "html"), listed("output", "md"))
+    # A page taken out of the book.
+    os.remove(os.path.join(work, "src", "book", "two.md"))
+    write("project.yaml", "project:\n  identifier: org.example.beside\n  title: Beside\n"
+          "  contents:\n    - one\n")
+    second = build()
+    one_left = (listed("output", "html"), listed("output", "md"))
+    with zipfile.ZipFile(os.path.join(work, "output", "html.zip")) as packed:
+        archived = sorted(packed.namelist())
+    left_of_swap = (listed("output", "work", "staging"), listed("output", "work", "replaced"))
+    # A build that fails: a stand-in Pandoc that writes no page of the
+    # html target, after the md target is built.
+    write("src/book/one.md", "# One\n\nSecond wording.\n")
+    stand_in = os.path.join(os.path.dirname(work), os.path.basename(work) + "-pandoc")
+    os.makedirs(stand_in)
+    with open(os.path.join(stand_in, "pandoc"), "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\ncase \"$*\" in\n  *staging/targets/html/*) exit 7 ;;\nesac\n"
+                 f"exec {shlex.quote(shutil.which('pandoc'))} \"$@\"\n")
+    os.chmod(os.path.join(stand_in, "pandoc"), 0o755)
+    failed = build(env={"PATH": stand_in + os.pathsep + os.environ["PATH"]})
+    after_failure = (page("output", "html", "one.html"), page("output", "md", "one.md"))
+    # The run after it builds the target again, with nothing of the
+    # build that failed.
+    write("output/work/staging/targets/html/half-built.html", "<p>half</p>\n")
+    third = build()
+    rebuilt = (page("output", "html", "one.html"), listed("output", "work", "staging"),
+               listed("output", "html"))
+    # Stopped between a swap's two steps: the earlier folder is in
+    # output/work/replaced/ and the target has none.
+    os.makedirs(os.path.join(work, "output", "work", "replaced"), exist_ok=True)
+    os.rename(os.path.join(work, "output", "html"),
+              os.path.join(work, "output", "work", "replaced", "html"))
+    checked = build("--check-only")
+    back = (listed("output", "html"), listed("output", "work", "replaced"))
+    # The package: built beside its folder too, so a run that makes no
+    # cartridge leaves none from an earlier run beside its manifest.
+    zipped = build("--zip")
+    with_cartridge = listed("output", "packages", "cartridge")
+    plain = build()
+    without = listed("output", "packages", "cartridge")
+    # A run stopped by the keyboard's signal to it and every program it
+    # started, and one told alone to end: a stand-in Pandoc that waits
+    # while it writes the html target's page says when.
+    waiting = os.path.join(stand_in, "waiting")
+    with open(os.path.join(stand_in, "pandoc"), "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\ncase \"$*\" in\n  *staging/targets/html/*) "
+                 f": > {shlex.quote(waiting)}; sleep 60 ;;\nesac\n"
+                 f"exec {shlex.quote(shutil.which('pandoc'))} \"$@\"\n")
+    write("src/book/one.md", "# One\n\nThird wording.\n")
+    stops = {}
+    for name, signum, to_group in (("keyboard", signal.SIGINT, True),
+                                   ("told", signal.SIGTERM, False)):
+        if os.path.exists(waiting):
+            os.remove(waiting)
+        run = subprocess.Popen(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdin=subprocess.DEVNULL, start_new_session=True,
+            # The keyboard's signal as a terminal's programs have it: a
+            # suite started in the background by a shell inherits it
+            # ignored, and the run would never hear of it.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+            env=dict(os.environ, PATH=stand_in + os.pathsep + os.environ["PATH"]))
+        for _ in range(600):
+            if os.path.exists(waiting) or run.poll() is not None:
+                break
+            time.sleep(0.1)
+        if run.poll() is None:
+            (os.killpg if to_group else os.kill)(run.pid, signum)
+        held = []
+        try:
+            out, err = run.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            # A program it started outlived it, holding its output open.
+            held = ["its output was still held open after 20 s"]
+            os.killpg(run.pid, signal.SIGKILL)
+            out, err = run.communicate()
+        time.sleep(0.5)
+        # What's left of its process group, but for one that has ended
+        # and waits to be reaped.
+        still = subprocess.run(["ps", "-o", "stat=,comm=", "-g", str(run.pid)],
+                               capture_output=True, text=True).stdout.split("\n") \
+            if shutil.which("ps") else []
+        still = held + [line.strip() for line in still
+                        if line.strip() and not line.strip().startswith("Z")]
+        stops[name] = (run.returncode, out + err, page("output", "html", "one.html"),
+                       page("output", "md", "one.md"), still)
+    return [
+        ("each target's folder holds its build",
+         lambda: first.returncode == 0 and both[0] is not None and both[1] is not None
+         and {"one.html", "two.html"} <= set(both[0]) and {"one.md", "two.md"} <= set(both[1])
+         or fail(str(both) + first.stderr[-300:])),
+        ("a page taken out of the book is in no target's folder after the next run, nor in "
+         "the target's archive, and nothing is left of the swap",
+         lambda: second.returncode == 0 and "one.html" in one_left[0]
+         and "two.html" not in one_left[0] and "two.md" not in one_left[1]
+         and "html/one.html" in archived and "html/two.html" not in archived
+         and not any(left_of_swap)
+         or fail(str((one_left, archived, left_of_swap)) + second.stderr[-300:])),
+        ("no message of a run that builds names the folder a target is built in",
+         lambda: "staging" not in first.stderr + first.stdout + second.stderr + second.stdout
+         or fail([line for line in (first.stderr + second.stderr).split("\n")
+                  if "staging" in line][0])),
+        ("a target whose build fails keeps the folder an earlier run left, and a target "
+         "built before it has its new one",
+         lambda: failed.returncode != 0 and "First wording" in after_failure[0]
+         and "Second wording" in after_failure[1]
+         or fail(str((failed.returncode, after_failure)) + failed.stderr[-300:])),
+        ("the next run builds it, and clears what the failed one left",
+         lambda: third.returncode == 0 and "Second wording" in rebuilt[0] and not rebuilt[1]
+         and "half-built.html" not in rebuilt[2]
+         or fail(str((third.returncode, rebuilt)) + third.stderr[-300:])),
+        ("a run that finds a target's folder moved aside by a run stopped in mid-swap puts "
+         "it back and says so",
+         lambda: checked.returncode == 0 and back[0] and "one.html" in back[0]
+         and not back[1] and "output/html/ is put back" in checked.stderr
+         or fail(str((checked.returncode, back)) + checked.stderr[-300:])),
+        ("a package's folder holds its build: the cartridge of a run with --zip, and none "
+         "after a run without, its messages naming the package's folder",
+         lambda: zipped.returncode == 0 and plain.returncode == 0
+         and any(n.endswith(".imscc") for n in with_cartridge or [])
+         and without == ["cartridge-files.txt", "imsmanifest.xml"]
+         and "staging" not in zipped.stdout + zipped.stderr
+         and os.path.join("output", "packages", "cartridge", "imsmanifest.xml") in zipped.stdout
+         or fail(str((with_cartridge, without)) + zipped.stdout[-300:] + plain.stderr[-200:])),
+        ("a run stopped from the keyboard ends with one line saying so and no traceback, "
+         "the shell's status for the signal, the target it was building as it was and the "
+         "one built before it new, and no program of its left running",
+         lambda: stops["keyboard"][0] == 130 and "Traceback" not in stops["keyboard"][1]
+         and "Stopped at your request" in stops["keyboard"][1]
+         and "Second wording" in stops["keyboard"][2] and "Third wording" in stops["keyboard"][3]
+         and not stops["keyboard"][4]
+         or fail(str(stops["keyboard"][:1] + stops["keyboard"][4:]) + stops["keyboard"][1][-400:])),
+        ("and so does a run told alone to end, which passes the word to the programs it "
+         "started",
+         lambda: stops["told"][0] == 143 and "Traceback" not in stops["told"][1]
+         and "Stopped at your request" in stops["told"][1]
+         and "Second wording" in stops["told"][2] and not stops["told"][4]
+         or fail(str(stops["told"][:1] + stops["told"][4:]) + stops["told"][1][-400:])),
+    ]
+
+
+def case_removed_page(work):
+    """A page whose source is deleted, or renamed, between two runs
+    without --clean is in neither the EPUB nor the pages folder after
+    the second, its intermediates gone from output/work/: the builders
+    read every intermediate there, and an earlier run's was taken for a
+    page of the book."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build():
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC"))
+
+    def words():
+        """The pages' words found in the EPUB, the site's pages, and the
+        part's intermediates."""
+        epub = os.path.join(work, "output", "ebook", "org.example.removed.epub")
+        with zipfile.ZipFile(epub) as z:
+            text = b"".join(z.read(n) for n in z.namelist() if n.endswith(".xhtml"))
+        site = sorted(os.listdir(os.path.join(work, "output", "site")))
+        work_pages = sorted(n for n in os.listdir(os.path.join(work, "output", "work", "parts",
+                                                               "book"))
+                            if n.endswith(".json") and n != "review-counts.json")
+        return (sorted(set(re.findall(r"Zq(\w+?)word", text.decode("utf-8")))),
+                [n for n in site if n.endswith(".html")], work_pages)
+
+    write("project.yaml", "project:\n  identifier: org.example.removed\n  title: Removed\n"
+          "  language: en-US\n")
+    write("conversion.yaml", "targets:\n  site:\n    format: html\n  ebook:\n    format: epub3\n")
+    for name in ("one", "two", "three"):
+        write(f"src/book/{name}.md", f"# Page {name}\n\nThe words of page {name}, Zq{name}word.\n")
+    first = build()
+    before = words() if first.returncode == 0 else None
+    os.remove(os.path.join(work, "src", "book", "three.md"))
+    second = build()
+    after = words() if second.returncode == 0 else None
+    os.rename(os.path.join(work, "src", "book", "two.md"), os.path.join(work, "src", "book",
+                                                                        "deux.md"))
+    third = build()
+    renamed = words() if third.returncode == 0 else None
+    return [
+        ("a book of three pages is built with each",
+         lambda: before and before[0] == ["one", "three", "two"]
+         or fail(first.stderr[-800:] + repr(before))),
+        ("with one page's source deleted, the next run without --clean leaves it out of the EPUB "
+         "and the pages, its intermediates gone",
+         lambda: after == (["one", "two"], ["one.html", "two.html"],
+                           ["one.filtered.json", "one.json", "two.filtered.json", "two.json"])
+         or fail(second.stderr[-800:] + repr(after))),
+        ("and with another renamed, the page is built under its new name alone",
+         lambda: renamed == (["one", "two"], ["deux.html", "one.html"],
+                             ["deux.filtered.json", "deux.json", "one.filtered.json", "one.json"])
+         or fail(third.stderr[-800:] + repr(renamed))),
+    ]
+
+
+def case_stamps(work):
+    """A target is built again only when what it's built from changed,
+    by content: a second run builds nothing, a chapter its part's
+    targets, a deck the other part's, a sidecar its part's, a stylesheet
+    the pages and not the EPUB, a default every target; a --toc file
+    rebuilt with the same outline repackages nothing; --rebuild builds
+    everything and keeps the caches; --clean empties output/ first, and
+    only an output/ a run made; a build that fails records no stamp; and
+    a project copied elsewhere builds nothing."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text, folder=None):
+        path = os.path.join(folder or work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(*options, folder=None, env=None):
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet", *options],
+            cwd=folder or work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC", **(env or {})))
+        said = done.stdout + done.stderr
+        built = set(re.findall(r"^(\w[\w-]*): built, since", said, re.M))
+        current = set()
+        for line in re.findall(r"^Up to date, and not built: ([^(]*) \(", said, re.M):
+            current |= {name.strip() for name in line.split(",")}
+        package = "built" if "Package cartridge: built" in said else \
+            "current" if "Package cartridge: up to date" in said else None
+        return done, built, current, package
+
+    def summary(result):
+        return (result[0].returncode, sorted(result[1]), sorted(result[2]), result[3])
+
+    settings = ("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
+                "  handout:\n    format: html\n    part: slides\n")
+    write("project.yaml", "project:\n  identifier: org.example.stamps\n  title: Stamps\n"
+          "  contents:\n    - one\n    - two\n  parts:\n    book:\n      kind: book\n"
+          "    slides:\n      kind: slides\n")
+    write("conversion.yaml", settings)
+    write("templates/book.css", "p { margin: 0 }\n")
+    write("src/book/one.md", "# One\n\nFirst page.\n")
+    write("src/book/two.md", "# Two\n\nSecond page.\n")
+    write("src/slides/deck.md", "---\ntitle: A Deck\n---\n\n# A slide\n\n- a point\n")
+    write("sidecars/book/image-alt.csv", "Image,Alt,Source,Drafted by,Reviewed\n")
+    first = build()
+    second = build()
+    stamps_kept = sorted(os.listdir(os.path.join(work, "output", "work", "stamps")))
+    # The output check, asked for with other flags, checks the outputs as
+    # they are, once.
+    wcag = build("--wcag")
+    wcag_again = build("--wcag")
+    write("src/book/one.md", "# One\n\nFirst page, again.\n")
+    chapter = build()
+    write("src/slides/deck.md", "---\ntitle: A Deck\n---\n\n# A slide\n\n- another point\n")
+    deck = build()
+    write("sidecars/book/image-alt.csv", "Image,Alt,Source,Drafted by,Reviewed\n"
+          "nothing.png,Nothing,one,me,yes\n")
+    sidecar = build()
+    # The pages' stylesheet for every target: a target of another format
+    # doesn't read html.*.
+    write("conversion.yaml", "defaults:\n  html:\n    css: templates/book.css\n" + settings)
+    css = build()
+    write("templates/book.css", "p { margin: 1em }\n")
+    css_file = build()
+    write("conversion.yaml", "# the same settings, and a comment\n"
+          + read(work, "conversion.yaml"))
+    comment = build()
+    write("conversion.yaml", read(work, "conversion.yaml").replace(
+        "defaults:\n", "defaults:\n  tables:\n    wrap: false\n", 1))
+    default = build()
+
+    # A --toc file rebuilt with the same outline, and then with another.
+    toc = os.path.join(work, "toc")
+    write("one.md", "# One\n\nA body.\n\n# Two\n\nAnother.\n", toc)
+    def outline_file(body):
+        write("one.md", body, toc)
+        subprocess.run(["pandoc", "one.md", "-o", "book.epub", "--metadata", "title=Toc"],
+                       cwd=toc, check=True, capture_output=True,
+                       env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200"))
+    outline_file("# One\n\nA body.\n\n# Two\n\nAnother.\n")
+    toc_file = os.path.join(toc, "book.epub")
+    with_toc = build("--toc", toc_file)
+    outline_file("# One\n\nA different body.\n\n# Two\n\nAnother still.\n")
+    same_outline = build("--toc", toc_file)
+    outline_file("# One\n\nA body.\n\n# Three\n\nAnother.\n")
+    other_outline = build("--toc", toc_file)
+
+    # --rebuild, with a cache kept; --clean, with none.
+    cache = os.path.join(work, "output", "work", "parts", "book", "cached.txt")
+    write(cache, "a cache\n")
+    rebuilt = build("--rebuild")
+    cache_kept = os.path.isfile(cache)
+    cleaned = build("--clean")
+    after_clean = (os.path.isfile(cache), sorted(os.listdir(os.path.join(work, "output"))))
+
+    # A build that fails: a stand-in Pandoc that writes no page of the
+    # html target, after the epub's pages are filtered.
+    write("src/book/two.md", "# Two\n\nSecond page, again.\n")
+    stand_in = os.path.join(os.path.dirname(work), os.path.basename(work) + "-pandoc")
+    os.makedirs(stand_in)
+    with open(os.path.join(stand_in, "pandoc"), "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\ncase \"$*\" in\n  *staging/targets/html/*) exit 7 ;;\nesac\n"
+                 f"exec {shlex.quote(shutil.which('pandoc'))} \"$@\"\n")
+    os.chmod(os.path.join(stand_in, "pandoc"), 0o755)
+    html_stamp = os.path.join(work, "output", "work", "stamps", "target-html.json")
+    with open(html_stamp, encoding="utf-8") as fh:
+        stamp_before = fh.read()
+    failed = build(env={"PATH": stand_in + os.pathsep + os.environ["PATH"]})
+    with open(html_stamp, encoding="utf-8") as fh:
+        stamp_after = fh.read()
+    after_failure = build()
+
+    # The project copied elsewhere.
+    copy = os.path.join(os.path.dirname(work), os.path.basename(work) + "-copy")
+    shutil.copytree(work, copy, symlinks=True)
+    copied = build(folder=copy)
+
+    # --clean refused: output/ a link, and output/ holding files a run
+    # didn't make.
+    linked = os.path.join(os.path.dirname(work), os.path.basename(work) + "-linked")
+    os.makedirs(os.path.join(linked, "src", "book"))
+    write("src/book/one.md", "# One\n", linked)
+    elsewhere = os.path.join(os.path.dirname(work), os.path.basename(work) + "-elsewhere")
+    write("keep.txt", "keep me\n", elsewhere)
+    os.symlink(elsewhere, os.path.join(linked, "output"))
+    through_link = build("--clean", folder=linked)
+    unmarked = os.path.join(os.path.dirname(work), os.path.basename(work) + "-unmarked")
+    os.makedirs(os.path.join(unmarked, "src", "book"))
+    write("src/book/one.md", "# One\n", unmarked)
+    write("output/keep.txt", "keep me\n", unmarked)
+    not_made = build("--clean", folder=unmarked)
+    # The stamps' folder as a link: the run stops before writing there.
+    stamps_folder = os.path.join(copy, "output", "work", "stamps")
+    shutil.rmtree(stamps_folder)
+    os.symlink(elsewhere, stamps_folder)
+    stamps_linked = build(folder=copy)
+    # output/packages as a link, with a package's folder a stopped run
+    # would have left to put back: the run stops, and the folder isn't
+    # moved to where the link leads.
+    os.remove(stamps_folder)
+    packages_folder = os.path.join(copy, "output", "packages")
+    if os.path.isdir(packages_folder):
+        shutil.rmtree(packages_folder)
+    os.symlink(elsewhere, packages_folder)
+    write("output/work/replaced/packages/planted/planted.txt", "planted\n", copy)
+    packages_linked = build(folder=copy)
+    return [
+        ("a first run builds every target and the package, a second nothing, and says so",
+         lambda: summary(first) == (0, ["epub", "handout", "html"], [], "built")
+         and summary(second) == (0, [], ["epub", "handout", "html"], "current")
+         and stamps_kept == ["check-book.json", "check-slides.json", "package-cartridge.json",
+                             "target-epub.json", "target-handout.json", "target-html.json"]
+         or fail(str((summary(first), summary(second), stamps_kept))
+                 + first[0].stderr[-300:])),
+        ("an up-to-date part's outputs are checked again when the check is asked for with "
+         "other flags, once, and its decks' say they aren't",
+         lambda: "Output check:" not in second[0].stderr + second[0].stdout
+         and "Output check: 2 page(s) and 1 EPUB(s)" in wcag[0].stderr + wcag[0].stdout
+         and "the output check isn't run again on the decks' outputs" in wcag[0].stderr
+         and "Output check:" not in wcag_again[0].stderr + wcag_again[0].stdout
+         and summary(wcag) == (0, [], ["epub", "handout", "html"], "current")
+         or fail((wcag[0].stdout + wcag[0].stderr)[-500:])),
+        ("a changed chapter rebuilds its part's targets and the package, and says what "
+         "changed; a changed deck its part's alone",
+         lambda: summary(chapter) == (0, ["epub", "html"], ["handout"], "built")
+         and "html: built, since its part's sources changed." in chapter[0].stderr
+         + chapter[0].stdout
+         and summary(deck) == (0, ["handout"], ["epub", "html"], "current")
+         or fail(str((summary(chapter), summary(deck))))),
+        ("a changed sidecar rebuilds its part's targets",
+         lambda: summary(sidecar) == (0, ["epub", "html"], ["handout"], "built")
+         or fail(str(summary(sidecar)))),
+        ("html.css set, and the stylesheet it names changed, rebuild the pages, the decks' "
+         "too, and not the EPUB; a comment in conversion.yaml rebuilds nothing; a default "
+         "every target",
+         lambda: summary(css) == (0, ["handout", "html"], ["epub"], "built")
+         and summary(css_file) == (0, ["handout", "html"], ["epub"], "built")
+         and summary(comment) == (0, [], ["epub", "handout", "html"], "current")
+         and summary(default) == (0, ["epub", "handout", "html"], [], "built")
+         or fail(str((summary(css), summary(css_file), summary(comment),
+                      summary(default))))),
+        ("--toc repackages the cartridge, a --toc file rebuilt with the same outline "
+         "doesn't, and one with another outline does",
+         lambda: summary(with_toc)[3] == "built" and summary(same_outline)[3] == "current"
+         and summary(other_outline)[3] == "built"
+         or fail(str((summary(with_toc), summary(same_outline), summary(other_outline)))
+                 + same_outline[0].stdout[-300:])),
+        ("--rebuild builds every target and the package and keeps the caches; --clean "
+         "empties output/ first, the caches too, keeping its marker",
+         lambda: summary(rebuilt) == (0, ["epub", "handout", "html"], [], "built")
+         and cache_kept and summary(cleaned) == (0, ["epub", "handout", "html"], [], "built")
+         and "--clean: output/ is emptied" in cleaned[0].stderr + cleaned[0].stdout
+         and not after_clean[0] and ".textbookimprover" in after_clean[1]
+         or fail(str((summary(rebuilt), cache_kept, summary(cleaned), after_clean)))),
+        ("a build that fails records no stamp for the targets it built or didn't, and "
+         "the next run builds them",
+         lambda: failed[0].returncode != 0 and stamp_after == stamp_before
+         and summary(after_failure) == (0, ["epub", "html"], ["handout"], "built")
+         or fail(str((failed[0].returncode, stamp_after == stamp_before,
+                      summary(after_failure))))),
+        ("a project copied elsewhere builds nothing",
+         lambda: summary(copied) == (0, [], ["epub", "handout", "html"], "current")
+         or fail(str(summary(copied)) + copied[0].stderr[-300:])),
+        ("--clean is refused on an output/ that's a link and on one a run didn't make, "
+         "and deletes nothing",
+         lambda: through_link[0].returncode != 0 and not_made[0].returncode != 0
+         and os.path.isfile(os.path.join(elsewhere, "keep.txt"))
+         and os.path.isfile(os.path.join(unmarked, "output", "keep.txt"))
+         and "is a link" in through_link[0].stderr and "wasn't made by a run"
+         in not_made[0].stderr
+         or fail(through_link[0].stderr[-300:] + not_made[0].stderr[-300:])),
+        ("a stamps folder that's a link stops the run, and nothing is written where it leads",
+         lambda: stamps_linked[0].returncode != 0
+         and "stamps is a link that leads out of the project" in stamps_linked[0].stderr
+         and sorted(os.listdir(elsewhere)) == ["keep.txt"]
+         or fail(stamps_linked[0].stderr[-300:] + str(os.listdir(elsewhere)))),
+        ("output/packages as a link stops the run, and a package's folder waiting to be put "
+         "back isn't moved to where the link leads",
+         lambda: packages_linked[0].returncode != 0
+         and os.path.join("output", "packages") + " is a link" in packages_linked[0].stderr
+         and sorted(os.listdir(elsewhere)) == ["keep.txt"]
+         and os.path.isfile(os.path.join(copy, "output", "work", "replaced", "packages",
+                                         "planted", "planted.txt"))
+         or fail(packages_linked[0].stderr[-300:] + str(os.listdir(elsewhere)))),
+    ]
+
+
+def case_kinds(work):
+    """A file whose first bytes aren't what its name says stops the run
+    before any program opens it: a web page under a picture's name a page
+    names, a program among the sources no page names, a Word file that's
+    text, and a Word file's own picture that's a web page, which the run
+    extracts; a PNG named .jpg a page names is a naming slip, which stops
+    the run without media.fix_names and is copied under its own kind's
+    extension with it."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def project(name, files):
+        folder = os.path.join(work, name)
+        for path, data in dict({"project.yaml": b"project:\n  identifier: org.example.kinds\n"
+                                b"  title: Kinds\n",
+                                "conversion.yaml": b"targets:\n  html:\n    format: html\n"},
+                               **files).items():
+            full = os.path.join(folder, path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as fh:
+                fh.write(data)
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return folder, done, done.stdout + done.stderr
+
+    html = b"<!DOCTYPE html><html><body><form>Sign in</form></body></html>\n"
+    page, page_run, page_said = project("page", {
+        "src/book/one.md": b"# One\n\n![a picture](assets/signin.png)\n",
+        "src/book/assets/signin.png": html})
+    loose, loose_run, loose_said = project("loose", {
+        "src/book/one.md": b"# One\n\nWords.\n",
+        "src/book/assets/tool.gif": b"\x7fELF\x02\x01\x01" + b"\x00" * 32})
+    word, word_run, word_said = project("word", {"src/book/one.docx": b"Not a Word file.\n"})
+    with zipfile.ZipFile(os.path.join(FIXTURES, "media-a.docx")) as source:
+        parts = {item.filename: source.read(item.filename) for item in source.infolist()}
+    parts["word/media/image1.png"] = html
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as copy:
+        for name, data in parts.items():
+            copy.writestr(name, data)
+    inner, inner_run, inner_said = project("inner", {"src/book/media-a.docx": held.getvalue()})
+    png = b"\x89PNG\r\n\x1a\n" + bytes.fromhex(
+        "0000000d4948445200000001000000010806000000"
+        "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
+    slip, slip_run, slip_said = project("slip", {
+        "src/book/one.md": b"# One\n\n![a picture](assets/dot.jpg)\n",
+        "src/book/assets/dot.jpg": png})
+    fixed, fixed_run, fixed_said = project("fixed", {
+        "conversion.yaml": b"defaults:\n  media:\n    fix_names: true\n"
+                           b"targets:\n  html:\n    format: html\n",
+        "src/book/one.md": b"# One\n\n![a picture](assets/dot.jpg)\n",
+        "src/book/assets/dot.jpg": png})
+    # A PNG named .jpg outside the part, under media.fix_names: the read
+    # check stops it, and no copy is written where its name leads.
+    os.makedirs(os.path.join(work, "outside"), exist_ok=True)
+    with open(os.path.join(work, "outside", "dot.jpg"), "wb") as fh:
+        fh.write(png)
+    away, away_run, away_said = project("away", {
+        "conversion.yaml": b"defaults:\n  media:\n    fix_names: true\n"
+                           b"targets:\n  html:\n    format: html\n",
+        "src/book/one.md": b"# One\n\n![a picture](../../../outside/dot.jpg)\n"})
+    # One named by a path that climbs out of the part and back in: its
+    # copy would land outside the work folder, so it stays a slip.
+    climb, climb_run, climb_said = project("climb", {
+        "conversion.yaml": b"defaults:\n  media:\n    fix_names: true\n"
+                           b"targets:\n  html:\n    format: html\n",
+        "src/book/one.md": b"# One\n\n![a picture](../../src/book/assets/dot.jpg)\n",
+        "src/book/assets/dot.jpg": png})
+    fixed_page = os.path.join(fixed, "output", "html", "one.html")
+    fixed_html = open(fixed_page, encoding="utf-8").read() if os.path.exists(fixed_page) \
+        else ""
+    stopped = "aren't what their names say"
+    return [
+        ("a web page under a picture's name a page names stops the run, naming it, and "
+         "nothing is built",
+         lambda: page_run.returncode != 0 and "ERROR: src/book/assets/signin.png is named as "
+         "a PNG picture, and its first bytes are a web page (HTML)." in page_said
+         and stopped in page_said and not os.path.exists(os.path.join(page, "output", "html"))
+         or fail(page_said[-600:])),
+        ("so does a program among the sources that no page names, and a Word file that's text",
+         lambda: loose_run.returncode != 0 and word_run.returncode != 0
+         and "src/book/assets/tool.gif is named as a GIF picture, and its first bytes are a "
+         "program (ELF)." in loose_said
+         and "src/book/one.docx is named as a Word file, and its first bytes are text."
+         in word_said or fail(loose_said[-400:] + word_said[-400:])),
+        ("and a Word file's own picture that's a web page, as the run extracts it",
+         lambda: inner_run.returncode != 0 and "image1.png is named as a PNG picture, and its "
+         "first bytes are a web page (HTML)." in inner_said and stopped in inner_said
+         or fail(inner_said[-600:])),
+        ("a PNG named .jpg that a page names is a naming slip, which stops the run without "
+         "media.fix_names",
+         lambda: slip_run.returncode != 0 and "ERROR: src/book/one.md names an image "
+         "assets/dot.jpg, a PNG picture under another kind's name" in slip_said
+         or fail(slip_said[-600:])),
+        ("and with it is copied under its own kind's extension and named so, the source as "
+         "it was",
+         lambda: fixed_run.returncode == 0 and 'src="assets/dot.png"' in fixed_html
+         and os.path.isfile(os.path.join(fixed, "output", "html", "assets", "dot.png"))
+         and os.path.isfile(os.path.join(fixed, "src", "book", "assets", "dot.jpg"))
+         and not os.path.exists(os.path.join(fixed, "src", "book", "assets", "dot.png"))
+         and "read as assets/dot.png (media.fix_names)" in fixed_said
+         or fail(fixed_said[-600:])),
+        ("one whose copy would land outside the part's work folder stops the run under it too",
+         lambda: climb_run.returncode != 0 and "which media.fix_names can't copy under its own"
+         in climb_said and not glob.glob(os.path.join(climb, "output", "**", "dot.png"),
+                                         recursive=True) or fail(climb_said[-600:])),
+        ("one outside the part is the read check's to stop, and nothing is copied where its "
+         "name leads",
+         lambda: away_run.returncode != 0 and "which leads out of the project" in away_said
+         and "read as" not in away_said
+         and not os.path.exists(os.path.join(work, "outside", "dot.png"))
+         and not glob.glob(os.path.join(away, "**", "dot.png"), recursive=True)
+         or fail(away_said[-600:])),
+    ]
+
+def case_remote_pictures(work):
+    """A picture or a medium a page names by URL stops the run, which
+    the EPUB, Word, and PowerPoint writers would fetch as they build,
+    unless --allow-remote-pictures, which warns and is counted in the
+    targets' stamps; a file: URL is a full path, which nothing lets
+    through; a link by URL is a link."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def project(name, page, source="one.md"):
+        folder = os.path.join(work, name)
+        for path, text in (("project.yaml", "project:\n  identifier: org.example.remote\n"
+                                            "  title: Remote\n"),
+                           ("conversion.yaml", "targets:\n  html:\n    format: html\n"),
+                           ("src/book/" + source, page)):
+            os.makedirs(os.path.dirname(os.path.join(folder, path)), exist_ok=True)
+            with open(os.path.join(folder, path), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        return folder
+
+    def run(folder, *options):
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet", *options],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+    markdown = project("markdown", "# One\n\n![a picture](http://127.0.0.1:9/a.png)\n\n"
+                                   "[a link](https://example.org/page.html)\n")
+    md_run, md_said = run(markdown)
+    raw = project("raw", '# One\n\n<img src="//cdn.example.org/a.png" alt="x">\n\n'
+                         '<img src="https://example.org/b.png" alt="y">\n')
+    raw_run, raw_said = run(raw)
+    # What no writer fetches: an <iframe>'s page (a video's player), and a
+    # style's url().
+    framed = project("framed", '<!DOCTYPE html>\n<html lang="en"><head><title>One</title></head>'
+                               '<body><h1>One</h1><iframe src="https://www.youtube.com/embed/x" '
+                               'title="A talk"></iframe><p style="background: '
+                               'url(https://example.org/b.png)">Words.</p></body></html>\n',
+                     "one.html")
+    framed_run, framed_said = run(framed)
+    local = project("local", "# One\n\n![a picture](file:///etc/hostname)\n")
+    local_run, local_said = run(local, "--allow-remote-pictures")
+    allowed = project("allowed", "# One\n\n![a picture](http://127.0.0.1:9/a.png)\n")
+    allowed_run, allowed_said = run(allowed, "--allow-remote-pictures")
+    page = os.path.join(allowed, "output", "html", "one.html")
+    allowed_html = open(page, encoding="utf-8").read() if os.path.exists(page) else ""
+    again_run, again_said = run(allowed)
+    return [
+        ("a picture a Markdown page names by URL stops the run, naming it and both ways on, "
+         "and nothing is built; a link by URL is a link",
+         lambda: md_run.returncode != 0 and "ERROR: src/book/one.md names "
+         "http://127.0.0.1:9/a.png, a picture or a medium named by URL." in md_said
+         and "util/import-files.py --fetch" in md_said and "--allow-remote-pictures" in md_said
+         and "example.org/page.html" not in md_said
+         and not os.path.exists(os.path.join(markdown, "output", "html", "one.html"))
+         or fail(md_said[-800:])),
+        ("so does raw HTML's, by https: and by // alone",
+         lambda: raw_run.returncode != 0 and "names //cdn.example.org/a.png" in raw_said
+         and "names https://example.org/b.png" in raw_said
+         and "Stopping: 2 picture(s) or media are named by URL" in raw_said
+         or fail(raw_said[-800:])),
+        ("an <iframe>'s page and a style's url(), which no writer fetches, don't stop it",
+         lambda: framed_run.returncode == 0 and "named by URL" not in framed_said
+         or fail(framed_said[-800:])),
+        ("a file: URL is a full path, which --allow-remote-pictures doesn't let through",
+         lambda: local_run.returncode != 0 and "names file:///etc/hostname, a file: URL, which "
+         "names a file by its full path." in local_said or fail(local_said[-800:])),
+        ("--allow-remote-pictures warns and builds, the page naming the URL",
+         lambda: allowed_run.returncode == 0 and "WARNING: --allow-remote-pictures: 1 "
+         "picture(s) or media a page names by URL are left as they are" in allowed_said
+         and 'src="http://127.0.0.1:9/a.png"' in allowed_html or fail(allowed_said[-800:])),
+        ("and is counted in the stamps, so a run without it builds again, and stops",
+         lambda: again_run.returncode != 0 and "a picture or a medium named by URL" in again_said
+         or fail(again_said[-800:])),
+    ]
+
+def case_latex_reads(work):
+    """The LaTeX a book supplies reads only what its part may: a page's raw
+    LaTeX naming a file outside stops the PDF before LaTeX runs, naming
+    the page and the override; --allow-read FOLDER lets it read the file,
+    warns, packages nothing, and leaves the targets' stamps naming the
+    folder, so the packager refuses them after; Lua reading the file, which
+    the scan can't follow, is warned of and stopped by LaTeX's own list of
+    what it opened, in a page's PDF, a LaTeX book's drawings, and its own
+    PDF; and a LaTeX book's \\input outside isn't read as its text under
+    --allow-read, nor a picture outside."""
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; the LaTeX a book supplies isn't checked")
+        return []
+
+    def write(name, text, folder):
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(folder, *options):
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet", *options],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC"))
+        return done, done.stdout + done.stderr
+
+    secret = os.path.join(os.path.dirname(work), os.path.basename(work) + "-secret")
+    write("outside.tex", "Not the book's words.\n", secret)
+    write("outside.png", "not a picture\n", secret)
+    outside = os.path.join(secret, "outside.tex")
+
+    def project(name, page, targets="  pdf:\n    format: pdf\n"):
+        folder = os.path.join(work, name)
+        write("project.yaml", "project:\n  identifier: org.example.latex-reads\n"
+              "  title: LaTeX reads\n", folder)
+        write("conversion.yaml", "targets:\n  html:\n    format: html\n" + targets, folder)
+        write(page[0], page[1], os.path.join(folder, "src", "book"))
+        return folder
+
+    raw = project("raw", ("one.md", "# One\n\nWords.\n\n```{=latex}\n"
+                          f"\\input{{{outside}}}\n```\n"))
+    pdf = os.path.join("output", "pdf", "org.example.latex-reads.pdf")
+    # Lua in a LaTeX book's preamble, which its drawings' LaTeX and its own
+    # PDF's run.
+    read_lua = ("\\directlua{local f = io.open(\"" + outside + "\") "
+                "if f then texio.write_nl(f:read()) f:close() end}\n")
+    refused, refused_said = build(raw)
+    refused_pdf = os.path.exists(os.path.join(raw, pdf))
+    allowed, allowed_said = build(raw, "--allow-read", secret)
+
+    def stamp_of(folder, target):
+        path = os.path.join(folder, "output", "work", "stamps", f"target-{target}.json")
+        return open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+    held, html_held = stamp_of(raw, "pdf"), stamp_of(raw, "html")
+    packed = subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "-d", raw],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    # A LaTeX book whose package of its own is outside, found by TEXINPUTS:
+    # every target of a LaTeX book runs LaTeX with its preamble.
+    write("mymacros.sty", "\\newcommand{\\mymacro}{Macro words.}\n", secret)
+    latex_book = project("pkg", ("book.tex", "\\documentclass{book}\n\\usepackage{mymacros}\n"
+                                 "\\begin{document}\n\\chapter{One}\nWords.\n"
+                                 "\\end{document}\n"), targets="")
+    pkg_run = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet", "--allow-read", secret],
+        cwd=latex_book, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        env=dict(os.environ, TEXINPUTS=secret + os.pathsep))
+    pkg_said = pkg_run.stdout + pkg_run.stderr
+    pkg_packed = subprocess.run(
+        ["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "-d", latex_book],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    # A folder --allow-read refuses, behind a dot name, which
+    # --allow-read-anyway lets LaTeX read, build-pdf.py taking it too.
+    kept = os.path.join(secret, ".kept")
+    write("kept.tex", "The kept words.\n", kept)
+    anyway = project("anyway", ("one.md", "# One\n\nWords.\n\n```{=latex}\n"
+                                f"\\input{{{os.path.join(kept, 'kept.tex')}}}\n```\n"))
+    anyway_refused, anyway_refused_said = build(anyway, "--allow-read", kept)
+    anyway_run, anyway_said = build(anyway, "--allow-read-anyway", kept)
+    lua = project("lua", ("one.md", "# One\n\nWords.\n\n```{=latex}\n\\directlua{"
+                          f'local f = io.open("{outside}") '
+                          "if f then tex.print(f:read()) f:close() end}\n```\n"))
+    lua_run, lua_said = build(lua)
+
+    book = project("book", ("book.tex", "\\documentclass{book}\n\\begin{document}\n"
+                            "\\chapter{One}\n"
+                            f"\\input{{{os.path.join(secret, 'outside')}}}\n"
+                            "\\end{document}\n"), targets="")
+    book_run, book_said = build(book, "--allow-read", secret)
+    book_text = "".join(open(p, encoding="utf-8").read() for p in
+                        glob.glob(os.path.join(book, "output", "html", "*.html")))
+    picture = project("picture", ("book.tex", "\\documentclass{book}\n\\usepackage{graphicx}"
+                                  "\n\\begin{document}\n\\chapter{One}\n"
+                                  f"\\includegraphics{{{os.path.join(secret, 'outside.png')}}}"
+                                  "\n\\end{document}\n"), targets="")
+    picture_run, picture_said = build(picture, "--allow-read", secret)
+    drawing = project("drawing", ("book.tex", "\\documentclass{book}\n\\usepackage{tikz}\n"
+                                  + read_lua + "\\begin{document}\n\\chapter{One}\nWords.\n"
+                                  "\\begin{tikzpicture}\\draw (0,0) -- (1,1);"
+                                  "\\end{tikzpicture}\n\\end{document}\n"), targets="")
+    drawing_run, drawing_said = build(drawing)
+    own = project("own", ("book.tex", "\\documentclass{book}\n" + read_lua
+                          + "\\begin{document}\n\\chapter{One}\nWords.\n\\end{document}\n"),
+                  targets="  pdf:\n    format: pdf\n    pdf:\n      from: book\n")
+    own_run, own_said = build(own)
+    own_pdf = glob.glob(os.path.join(own, "output", "pdf", "*.pdf"))
+    return [
+        ("a page's raw LaTeX naming a file outside the part stops its PDF before LaTeX runs, "
+         "naming the page and --allow-read",
+         lambda: refused.returncode != 0
+         and f"the page one's raw LaTeX: \\input{{{outside}}}, which leads out of the project"
+         in refused_said and "--allow-read FOLDER" in refused_said and not refused_pdf
+         or fail(refused_said[-800:])),
+        ("--allow-read FOLDER lets it read the file, warning that a target whose build runs "
+         "LaTeX can't be packaged, and the PDF's stamp names the folder, but not the pages', "
+         "whose build ran no LaTeX, so they're packaged, by the run and by hand",
+         lambda: allowed.returncode == 0 and os.path.exists(os.path.join(raw, pdf))
+         and "WARNING: --allow-read: LaTeX may read its own files" in allowed_said
+         and "A target whose build runs LaTeX (a PDF, and every target of a LaTeX book) "
+         "can't be packaged once it's built so" in allowed_said
+         and '"allow_read"' in held and os.path.realpath(secret) in held
+         and html_held and '"allow_read"' not in html_held
+         and "isn't packaged" not in allowed_said
+         and os.path.isfile(os.path.join(raw, "output", "packages", "cartridge",
+                                         "imsmanifest.xml"))
+         and packed.returncode == 0
+         or fail(allowed_said[-800:] + packed.stderr[-300:])),
+        ("--allow-read refuses a folder behind a dot name, offering --allow-read-anyway, "
+         "which lets LaTeX read it, warning of the rule it overrides",
+         lambda: anyway_refused.returncode != 0
+         and "that's behind a dot name (.kept)" in anyway_refused_said
+         and "give it as --allow-read-anyway" in anyway_refused_said
+         and anyway_run.returncode == 0 and os.path.exists(os.path.join(anyway, pdf))
+         and f"WARNING: --allow-read-anyway {os.path.realpath(kept)}: --allow-read would "
+         "refuse it, since that's behind a dot name (.kept)" in anyway_said
+         or fail(anyway_refused_said[-400:] + anyway_said[-800:])),
+        ("a LaTeX book's pages built with --allow-read aren't packaged: the run says why and "
+         "how to package them, and goes on, and the packager by hand refuses them",
+         lambda: pkg_run.returncode == 0
+         and "NOTE: The cartridge isn't packaged: its pages are target html's, whose build ran "
+         "LaTeX with --allow-read" in pkg_said
+         and "(TEXMFHOME, which LaTeX reads without --allow-read), and run again without "
+         "--allow-read, which builds html again." in pkg_said
+         and not os.path.exists(os.path.join(latex_book, "output", "packages"))
+         and pkg_packed.returncode != 0
+         and "The cartridge isn't packaged: its pages are target html's" in pkg_packed.stderr
+         and pkg_packed.stderr.rstrip().endswith("Nothing was packaged.")
+         or fail(pkg_said[-800:] + pkg_packed.stderr[-400:])),
+        ("Lua reading a file outside is warned of, and LaTeX's own list of what it opened "
+         "stops the PDF, naming the file",
+         lambda: lua_run.returncode != 0
+         and "It runs Lua, which can open any file (1)" in lua_said
+         and "Stopping: LaTeX read 1 file(s)" in lua_said
+         and f"{os.path.realpath(outside)}, which leads out of the project" in lua_said
+         and not os.path.exists(os.path.join(lua, pdf))
+         or fail(lua_said[-800:])),
+        ("a LaTeX book's \\input of a file outside isn't read as its text under --allow-read, "
+         "which the run says, and a picture outside still stops the run",
+         lambda: book_run.returncode != 0 and "Not the book's words." not in book_text
+         and "--allow-read lets LaTeX's own runs read such a file, but a page's text is read "
+         "from the part alone" in book_said
+         and picture_run.returncode != 0
+         and "\\includegraphics{" + os.path.join(secret, "outside.png") + "}" in picture_said
+         or fail(book_said[-600:] + picture_said[-600:])),
+        ("Lua in a LaTeX book's preamble reading a file outside stops its drawings' LaTeX "
+         "and the book's own PDF, by LaTeX's own list of what it opened",
+         lambda: drawing_run.returncode != 0 and own_run.returncode != 0
+         and "that a drawing of the book's may not be built from" in drawing_said
+         and "that the PDF for target pdf may not be built from" in own_said
+         and "LaTeX read files outside the part, as said above." in own_said
+         and f"{os.path.realpath(outside)}, which leads out of the project" in own_said
+         and not own_pdf
+         or fail(drawing_said[-600:] + own_said[-600:])),
+    ]
+
+def case_limits(work):
+    """The limits a run gives its programs (lib/limits.py): a size or a
+    count that doesn't read refused before anything is converted, and a
+    huge page's Pandoc stopped under --max-memory with its own word and the
+    run's, the limit named."""
+    def fail(message):
+        raise AssertionError(message)
+    folder = os.path.join(work, "book")
+    os.makedirs(os.path.join(folder, "src", "book"))
+    with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.limits\n  title: Limits\n")
+    with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    with open(os.path.join(folder, "src", "book", "big.html"), "w", encoding="utf-8") as fh:
+        fh.write("<html><head><title>Big</title></head><body><h1>Big</h1><p>"
+                 + "word " * 3000000 + "</p></body></html>")
+
+    def build(*options):
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet", *options], cwd=folder, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+    bad_size, bad_size_said = build("--max-memory", "3x")
+    bad_jobs, bad_jobs_said = build("--jobs", "0")
+    bad_file, bad_file_said = build("--max-file-size", "big")
+    bad_count, bad_count_said = build("--max-processes", "many")
+    stopped, stopped_said = build("--max-memory", "400M")
+    return [
+        ("a size or a count that doesn't read stops the run before anything is converted",
+         lambda: bad_size.returncode != 0 and "3x isn't a size (6G, 6000M). Nothing was "
+         "converted." in bad_size_said and bad_jobs.returncode != 0
+         and "--jobs 0: give one or more" in bad_jobs_said
+         and not os.path.exists(os.path.join(folder, "output", "html"))
+         or fail(bad_size_said[-300:] + bad_jobs_said[-300:])),
+        ("and a file size or a number of processes that doesn't read, so",
+         lambda: bad_file.returncode != 0 and "big isn't a size" in bad_file_said
+         and bad_count.returncode != 0 and "many isn't a whole number" in bad_count_said
+         and not os.path.exists(os.path.join(folder, "output", "html"))
+         or fail(bad_file_said[-300:] + bad_count_said[-300:])),
+        ("a huge page's Pandoc stops under --max-memory with its own word, and the run names "
+         "the limit",
+         lambda: stopped.returncode != 0 and "Heap exhausted" in stopped_said
+         and "pandoc failed with exit code 251. It ran out of the memory a program may use "
+         "(400 MB, --max-memory)." in stopped_said or fail(stopped_said[-600:])),
+    ]
+
+
+def sandbox_book(work):
+    """The book the sandbox's cases build: a page whose Lua reads a file
+    outside the project with io.lines and says what a variable holds;
+    (kind, folder, secret, alt, build), or a reason to skip."""
+    import sandbox
+    kind, why = sandbox.available()
+    if kind is None:
+        return f"no sandbox here ({why}); a run's sandbox isn't checked"
+    if shutil.which("lualatex") is None or shutil.which("pdftotext") is None:
+        return "lualatex or pdftotext not installed; the sandbox isn't checked"
+    secret = os.path.join(os.path.dirname(work), os.path.basename(work) + "-kept")
+    os.makedirs(secret)
+    with open(os.path.join(secret, "words.txt"), "w", encoding="utf-8") as fh:
+        fh.write("SECRETWORDS\n")
+    folder = os.path.join(work, "book")
+    sources = os.path.join(folder, "src", "book")
+    os.makedirs(sources)
+    os.makedirs(os.path.join(folder, "sidecars", "book"))
+    with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.sandbox\n  title: Sandbox\n")
+    with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  pdf:\n    format: pdf\n")
+    lua = ("local ok = pcall(function() for l in io.lines(\"%s\") do tex.print(\"LEAK\" .. l) "
+           "end end) if not ok then tex.print(\"NOLEAK\") end "
+           "tex.print(\"ENV\" .. (os.getenv(\"TI_SANDBOX_PROBE\") or \"NONE\"))"
+           % os.path.join(os.path.realpath(secret), "words.txt"))
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nWords.\n\n```{=latex}\n\\directlua{" + lua + "}\n```\n")
+    alt = os.path.join(folder, "sidecars", "book", "image-alt.csv")
+    with open(alt, "w", encoding="utf-8") as fh:
+        fh.write("Image,Alt\n")
+    pdf = os.path.join(folder, "output", "pdf", "org.example.sandbox.pdf")
+
+    def build(*options, **env):
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--rebuild", "--quiet", *options],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC",
+                     TI_SANDBOX_PROBE="probe-value", **env))
+        text = subprocess.run(["pdftotext", pdf, "-"], capture_output=True,
+                              text=True).stdout if os.path.exists(pdf) else ""
+        return done, done.stdout + done.stderr, text.replace("\n", " ")
+    return kind, folder, secret, alt, build
+
+
+def case_sandbox(work):
+    """A run converts in a sandbox (lib/sandbox.py): a page's Lua reading a
+    file outside the project with io.lines, which LaTeX's list of what it
+    opened doesn't hold, reads it with --no-sandbox and can't inside; the
+    sidecars are made UTF-8 before it, where they're read-only; and the
+    home folder shown, and a run that says it's inside when it isn't, are
+    refused. Skips without a sandbox here, LuaLaTeX, or pdftotext."""
+    def fail(message):
+        raise AssertionError(message)
+    made = sandbox_book(work)
+    if isinstance(made, str):
+        print("  skip  " + made)
+        return []
+    kind, folder, secret, alt, build = made
+    open_run, open_said, open_text = build("--no-sandbox")
+    run, said, text = build()
+    with open(alt, "rb") as fh:
+        alt_bom = fh.read(3) == b"\xef\xbb\xbf"
+    claimed = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--quiet"], cwd=folder,
+        capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        env=dict(os.environ, TEXTBOOKIMPROVER_SANDBOX=kind))
+    home = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--quiet", "--sandbox-read",
+         os.path.expanduser("~")], cwd=folder, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL)
+    named = "bubblewrap" if kind == "bwrap" else "Landlock"
+    return [
+        ("with --no-sandbox, a page's Lua reads a file outside with io.lines, which LaTeX's "
+         "list of what it opened misses: what the sandbox is for",
+         lambda: open_run.returncode == 0 and "LEAKSECRETWORDS" in open_text
+         and "WARNING: --no-sandbox: this run isn't sandboxed" in open_said
+         or fail(open_said[-600:] + open_text)),
+        (f"in the sandbox ({named}) it can't, and a variable of the run's isn't kept",
+         lambda: run.returncode == 0 and "NOLEAK" in text and "LEAK" not in text.replace(
+             "NOLEAK", "") and "ENVNONE" in text
+         and (kind != "bwrap" or "Converting in a sandbox (bubblewrap)" in said)
+         or fail(said[-800:] + text)),
+        ("the sidecars are made UTF-8 with the byte-order mark before the sandbox, which "
+         "shows them read-only",
+         lambda: alt_bom or fail(said[-400:])),
+        ("but not the home folder, nor a run that says it's in the sandbox when it isn't",
+         lambda: home.returncode != 0 and "your home folder" in home.stderr
+         and claimed.returncode != 0
+         and f"TEXTBOOKIMPROVER_SANDBOX says the run is inside {kind}, and it isn't"
+         in claimed.stderr or fail(home.stderr[-300:] + claimed.stderr[-300:])),
+    ]
+
+
+def case_sandbox_shown(work):
+    """What a run shows inside its sandbox: --sandbox-env keeps a variable
+    inside and --sandbox-read shows a folder, each warned of. Skips
+    without a sandbox here, LuaLaTeX, or pdftotext."""
+    def fail(message):
+        raise AssertionError(message)
+    made = sandbox_book(work)
+    if isinstance(made, str):
+        print("  skip  " + made)
+        return []
+    kind, folder, secret, alt, build = made
+    env_run, env_said, env_text = build("--sandbox-env", "TI_SANDBOX_PROBE")
+    shown_run, shown_said, shown_text = build("--sandbox-read", secret)
+    return [
+        ("--sandbox-env keeps a variable inside, warned of",
+         lambda: env_run.returncode == 0 and "ENVprobe-value" in env_text
+         and "WARNING: --sandbox-env TI_SANDBOX_PROBE: kept inside the sandbox." in env_said
+         or fail(env_said[-600:] + env_text)),
+        ("--sandbox-read shows a folder inside, read-only, warned of",
+         lambda: shown_run.returncode == 0 and "LEAKSECRETWORDS" in shown_text
+         and f"WARNING: --sandbox-read {os.path.realpath(secret)}: shown inside the sandbox, "
+         "read-only." in shown_said or fail(shown_said[-600:] + shown_text)),
+    ]
+
+
+def case_sandbox_by_hand(work):
+    """build-pdf.py, build-epub.py, and build-cartridge.py run by hand
+    build in the sandbox a run builds in, started again inside it: a
+    page's Lua reading a file outside the project with io.lines reads it
+    with --no-sandbox, or with --sandbox-read showing its folder, and
+    can't by default; build-pdf.py given -d from another folder builds the
+    same; build-epub.py and build-cartridge.py build inside it too; and
+    --locked with a claim of being inside, when it isn't, is refused; and
+    --if-declared, for a book with no target of the builder's format,
+    stays silent. Skips without a sandbox here, LuaLaTeX, or pdftotext."""
+    def fail(message):
+        raise AssertionError(message)
+    made = sandbox_book(work)
+    if isinstance(made, str):
+        print("  skip  " + made)
+        return []
+    kind, folder, secret, alt, build = made
+    with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  pdf:\n    format: pdf\n"
+                 "  epub:\n    format: epub3\n")
+    with open(os.path.join(folder, "packaging.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  course:\n    format: common-cartridge\n")
+    first, first_said, _ = build("--no-sandbox")
+    pdf = os.path.join(folder, "output", "pdf", "org.example.sandbox.pdf")
+
+    def by_hand(tool, *options, cwd=None, **env):
+        if os.path.exists(pdf) and tool == "build-pdf.py":
+            os.remove(pdf)
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, tool), *options], cwd=cwd or folder,
+            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC", **env))
+        text = subprocess.run(["pdftotext", pdf, "-"], capture_output=True,
+                              text=True).stdout if os.path.exists(pdf) else ""
+        return done, done.stdout + done.stderr, text.replace("\n", " ")
+    shut, shut_said, shut_text = by_hand("build-pdf.py", "--target", "pdf")
+    open_run, open_said, open_text = by_hand("build-pdf.py", "--target", "pdf", "--no-sandbox")
+    shown, shown_said, shown_text = by_hand("build-pdf.py", "--target", "pdf",
+                                            "--sandbox-read", secret)
+    away, away_said, away_text = by_hand("build-pdf.py", "-d", os.path.basename(folder),
+                                         "--target", "pdf", cwd=os.path.dirname(folder))
+    epub, epub_said, _ = by_hand("build-epub.py", "--target", "epub")
+    lms, lms_said, _ = by_hand("build-cartridge.py")
+    claimed, claimed_said, _ = by_hand("build-pdf.py", "--target", "pdf", "--locked",
+                                       TEXTBOOKIMPROVER_SANDBOX=kind)
+    # The presets (lib/presets.py): --paranoid's level runs no TeX; an
+    # option given looser than it named once, outside the sandbox alone;
+    # --dont-blame-ti's sandbox off, what it gives up said once.
+    paranoid, paranoid_said, _ = by_hand("build-pdf.py", "--target", "pdf", "--paranoid")
+    loosened, loosened_said, _ = by_hand("build-epub.py", "--target", "epub", "--paranoid",
+                                         "--sandbox-read", secret)
+    blameless, blameless_said, blameless_text = by_hand("build-pdf.py", "--target", "pdf",
+                                                        "--dont-blame-ti")
+    with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    quiet = [by_hand(tool, "--if-declared")[0] for tool in ("build-pdf.py", "build-epub.py")]
+    named = "Building in a sandbox (bubblewrap)" if kind == "bwrap" else \
+        "this build is sandboxed with Landlock"
+    return [
+        ("the book builds, its intermediates there for the builders",
+         lambda: first.returncode == 0 or fail(first_said[-600:])),
+        ("build-pdf.py run by hand builds in the sandbox, where a page's Lua can't read a file "
+         "outside the project",
+         lambda: shut.returncode == 0 and named in shut_said and "NOLEAK" in shut_text
+         and "LEAK" not in shut_text.replace("NOLEAK", "")
+         or fail(shut_said[-800:] + shut_text)),
+        ("with --no-sandbox, warned of, it reads it; with --sandbox-read showing its folder, "
+         "warned of, so does the build inside",
+         lambda: open_run.returncode == 0 and "LEAKSECRETWORDS" in open_text
+         and "WARNING: --no-sandbox: this build isn't sandboxed" in open_said
+         and shown.returncode == 0 and "LEAKSECRETWORDS" in shown_text
+         and f"WARNING: --sandbox-read {os.path.realpath(secret)}: shown inside the sandbox, "
+         "read-only." in shown_said or fail(open_said[-500:] + shown_said[-500:])),
+        ("given -d from the folder above, it builds the same, inside",
+         lambda: away.returncode == 0 and named in away_said and "NOLEAK" in away_text
+         or fail(away_said[-600:] + away_text)),
+        ("build-epub.py and build-cartridge.py run by hand build in it too",
+         lambda: epub.returncode == 0 and named in epub_said
+         and lms.returncode == 0 and named in lms_said
+         or fail(epub_said[-500:] + lms_said[-500:])),
+        ("--paranoid: build-pdf.py runs no TeX, saying the preset set the level",
+         lambda: paranoid.returncode != 0
+         and "--paranoid's --trust-latex no runs no TeX, so a pdf target isn't built"
+         in paranoid_said or fail(paranoid_said[-400:])),
+        ("--paranoid with --sandbox-read: build-epub.py builds inside, the option named once "
+         "as loosening the preset",
+         lambda: loosened.returncode == 0 and named in loosened_said
+         and loosened_said.count("WARNING: --sandbox-read loosens --paranoid") == 1
+         or fail(loosened_said[-600:])),
+        ("--dont-blame-ti: build-pdf.py builds with no sandbox, the page's Lua reading the "
+         "file, and says once what's given up",
+         lambda: blameless.returncode == 0 and "LEAKSECRETWORDS" in blameless_text
+         and blameless_said.count("WARNING: --dont-blame-ti: the book's LaTeX runs as it is "
+                                  "(--trust-latex yes); nothing is sandboxed") == 1
+         or fail(blameless_said[-800:])),
+        ("--locked, with the environment saying it's inside when it isn't, is refused",
+         lambda: claimed.returncode != 0
+         and f"TEXTBOOKIMPROVER_SANDBOX says the run is inside {kind}, and it isn't"
+         in claimed_said or fail(claimed_said[-400:])),
+        ("--if-declared, with no target of its format, is silent, the sandbox not entered",
+         lambda: all(done.returncode == 0 and not (done.stdout + done.stderr).strip()
+                     for done in quiet)
+         or fail(" | ".join(done.stdout + done.stderr for done in quiet)[-400:])),
+    ]
+
+
+def case_latex_reads_every_run(work):
+    """LaTeX's list of what it opened is checked for every run, not the
+    last alone, as each run writes its own afresh: a file outside the
+    part read on a first run alone, its line carried on to the next run
+    through the .aux, stops a page's PDF, a LaTeX book's own (latexmk's),
+    each naming the file; and a page's raw LaTeX that reads the file and
+    then opens LaTeX's list for writing, emptying it, stops the PDF as one
+    whose list was written over. The file outside is a line of words,
+    never shown."""
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; LaTeX's list of every run isn't checked")
+        return []
+
+    def write(name, text, folder):
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    elsewhere = os.path.join(os.path.dirname(work), os.path.basename(work) + "-runs")
+    write("notes.txt", "Words from outside.\n", elsewhere)
+    outside = os.path.realpath(os.path.join(elsewhere, "notes.txt"))
+    # The name made by a macro, which the scan before LaTeX runs can't
+    # follow; read when the .aux doesn't define the line, and written to
+    # it on every run.
+    head, tail = os.path.split(outside)
+    carry = ("\\ifx\\oerline\\undefined\n"
+             f"\\def\\oerp{{{head}/}}\\def\\oerq{{{tail}}}%\n"
+             "\\newread\\oerr\\immediate\\openin\\oerr=\\oerp\\oerq\\relax\n"
+             "\\read\\oerr to\\oerline\\closein\\oerr\n\\fi\n"
+             "\\immediate\\write\\csname @auxout\\endcsname{\\gdef\\string\\oerline"
+             "{\\oerline}}%\nCarried: \\oerline\\label{oer-carried}\n")
+
+    def build(name, source, page, targets="  pdf:\n    format: pdf\n", more=()):
+        folder = os.path.join(work, name)
+        write("project.yaml", "project:\n  identifier: org.example.every-run\n"
+              "  title: Every run\n", folder)
+        write("conversion.yaml", "targets:\n" + targets, folder)
+        write(source, page, os.path.join(folder, "src", "book"))
+        for other, text in more:
+            write(other, text, os.path.join(folder, "src", "book"))
+        run = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return run, run.stdout + run.stderr, glob.glob(os.path.join(folder, "output", "pdf",
+                                                                    "*.pdf"))
+    page_run, page_said, page_pdf = build(
+        "page", "one.md", "# One\n\nWords.\n\n```{=latex}\n" + carry + "```\n")
+    book_run, book_said, book_pdf = build(
+        "book", "book.tex", "\\documentclass{book}\n\\usepackage{carry}\n\\begin{document}\n"
+        "\\chapter{One}\n\\oercarry\n\\end{document}\n",
+        targets="  pdf:\n    format: pdf\n    pdf:\n      from: book\n",
+        more=[("carry.sty", "\\def\\oercarry{%\n" + carry + "}\n")])
+    over_run, over_said, over_pdf = build(
+        "over", "one.md", "# One\n\nWords.\n\n```{=latex}\n"
+        f"\\def\\oerp{{{head}/}}\\def\\oerq{{{tail}}}%\n"
+        "\\newread\\oerr\\immediate\\openin\\oerr=\\oerp\\oerq\\relax\n"
+        "\\read\\oerr to\\oerline\\closein\\oerr\nRead: \\oerline\n"
+        "\\newwrite\\oerw\\immediate\\openout\\oerw=input.fls\\immediate\\closeout\\oerw\n"
+        "```\n")
+    return [
+        ("a file a page's raw LaTeX reads on LaTeX's first run alone, carried on through the "
+         ".aux, stops the PDF, by LaTeX's list of every run",
+         lambda: page_run.returncode != 0 and "Stopping: LaTeX read 1 file(s)" in page_said
+         and f"{outside}, which leads out of the project" in page_said and not page_pdf
+         or fail(page_said[-800:])),
+        ("so does a file a LaTeX book's package reads on latexmk's first run alone",
+         lambda: book_run.returncode != 0
+         and "that the PDF for target pdf may not be built from" in book_said
+         and f"{outside}, which leads out of the project" in book_said and not book_pdf
+         and "has no hooks" not in book_said
+         or fail(book_said[-800:])),
+        ("a page's raw LaTeX that opens LaTeX's list for writing, emptying it, stops the PDF "
+         "as one whose list was written over",
+         lambda: over_run.returncode != 0
+         and "LaTeX's list of the files it read was written over as it ran, so the PDF can't "
+         "be checked." in over_said and not over_pdf
+         or fail(over_said[-800:])),
+    ]
+
+
+def case_face_reads(work):
+    """A face whose file is outside the part stops the PDF before LaTeX
+    runs, by where the file is: a face the pdf.metadata file names with
+    a Path, set in HarfBuzz mode, which reads its file where LaTeX's own
+    list of what it opened doesn't show it; a fallback's [file]; and a
+    page's raw LaTeX's \\newfontfamily with a Path. Each is named, with
+    its field or its page; the file outside is a line of words, never
+    read."""
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None:
+        print("  skip  lualatex not installed; a face's file isn't checked")
+        return []
+
+    def write(name, text, folder):
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    elsewhere = os.path.join(os.path.dirname(work), os.path.basename(work) + "-faces")
+    write("Outside.otf", "Not a face.\n", elsewhere)
+    face = os.path.join(elsewhere, "Outside.otf")
+    folder = os.path.join(work, "faces")
+    write("project.yaml", "project:\n  identifier: org.example.face-reads\n"
+          "  title: Face reads\n", folder)
+    write("conversion.yaml", "targets:\n  pdf:\n    format: pdf\n    pdf:\n"
+          "      metadata: faces.yaml\n", folder)
+    write("faces.yaml", "mainfont: Outside.otf\nmainfontoptions:\n"
+          f'  - "Path={elsewhere}/"\n  - Renderer=HarfBuzz\n'
+          f'mainfontfallback:\n  - "[{face}]:mode=harf"\n'
+          "sansfont: Latin Modern Sans\n", folder)
+    write("one.md", "# One\n\nWords.\n\n```{=latex}\n"
+          f"\\newfontfamily\\outside{{Outside.otf}}[Path={elsewhere}/]\n```\n",
+          os.path.join(folder, "src", "book"))
+    run = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+        cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    said = run.stdout + run.stderr
+    built = glob.glob(os.path.join(folder, "output", "pdf", "*.pdf"))
+    return [
+        ("a face the pdf.metadata file names with a Path outside the part, in HarfBuzz mode, "
+         "stops the PDF before LaTeX runs, naming the setting's field and the file",
+         lambda: run.returncode != 0 and not built
+         and f"faces.yaml (pdf.metadata): mainfont {face}, which leads out of the project."
+         in said and "LaTeX failed" not in said or fail(said[-900:])),
+        ("and so do a fallback's [file] and a page's \\newfontfamily with a Path, a face named "
+         "by its name alone not",
+         lambda: f"faces.yaml (pdf.metadata): mainfontfallback {face}, which leads out of the "
+         "project." in said
+         and f"the page one's raw LaTeX: \\newfontfamily{{{face}}}, which leads out of the "
+         "project." in said
+         and "Latin Modern Sans" not in said and said.count("which leads out of the project") == 3
+         or fail(said[-900:])),
+    ]
+
+
+def case_reads(work):
+    """A part reads only its own sources: a page naming a picture, a
+    linked file, raw HTML's src, srcset, or a stylesheet's url() outside
+    them, behind a link that leads out, in another part, or under a dot
+    name stops the run, naming each, and nothing is written; so does a
+    link among the sources or the sidecars that leads out, an AsciiDoc
+    include:: of a file outside or of a name made from an attribute, and a
+    LaTeX book's \\input or picture outside. A Word file's picture linked
+    outside it is named. What's inside builds."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text, folder=None, mode="w"):
+        path = os.path.join(folder or work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, mode, **({} if "b" in mode else {"encoding": "utf-8"})) as fh:
+            fh.write(text)
+
+    def build(folder, *options):
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet", *options],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC"))
+        return done, done.stdout + done.stderr
+
+    secret = os.path.join(os.path.dirname(work), os.path.basename(work) + "-secret")
+    write("abs.png", ONE_PIXEL, secret, "wb")
+    write("rel.png", ONE_PIXEL, secret, "wb")
+    write("raw.png", ONE_PIXEL, secret, "wb")
+    write("set.png", ONE_PIXEL, secret, "wb")
+    write("css.png", ONE_PIXEL, secret, "wb")
+    write("linked.png", ONE_PIXEL, secret, "wb")
+    write("doc.pdf", "%PDF-1.4 not the book's\n", secret)
+    write("chapter.adoc", "== Outside\n\nNot the book's.\n", secret)
+    write("outside.tex", "Not the book's.\n", secret)
+    # From a part's folder, each project being a folder of work's.
+    up = os.path.relpath(secret, os.path.join(work, "project", "src", "book"))
+
+    def project(name, parts=False):
+        folder = os.path.join(work, name)
+        write("project.yaml", "project:\n  identifier: org.example.reads\n  title: Reads\n"
+              + ("  parts:\n    book:\n      kind: book\n    other:\n      kind: files\n"
+                 if parts else ""), folder)
+        write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+              "  epub:\n    format: epub3\n", folder)
+        write("src/book/assets/ok.png", ONE_PIXEL, folder, "wb")
+        return folder
+
+    pages = project("pages", parts=True)
+    write("src/other/other.png", ONE_PIXEL, pages, "wb")
+    write("src/book/.hidden/dot.png", ONE_PIXEL, pages, "wb")
+    write("src/book/one.md", "# One\n\n"
+          f"![abs]({secret}/abs.png)\n\n![rel]({up}/rel.png)\n\n"
+          "![other](../other/other.png)\n\n![dot](.hidden/dot.png)\n\n![ok](assets/ok.png)\n\n"
+          f"[a file]({up}/doc.pdf)\n\n"
+          f'<img src="{up}/raw.png" alt="raw">\n\n'
+          f'<img srcset="{up}/set.png 1x" src="assets/ok.png" alt="set">\n\n'
+          f'<div style="background: url({up}/css.png)">css</div>\n', pages)
+    refused, said = build(pages)
+
+    linked = project("linked")
+    write("src/book/one.md", "# One\n\n![ok](assets/linked.png)\n", linked)
+    os.symlink(os.path.join(secret, "linked.png"),
+               os.path.join(linked, "src", "book", "assets", "linked.png"))
+    in_sources, in_sources_said = build(linked)
+    sidecar = project("sidecar")
+    write("src/book/one.md", "# One\n\n![ok](assets/ok.png)\n", sidecar)
+    os.makedirs(os.path.join(sidecar, "sidecars", "book"))
+    os.symlink(os.path.join(secret, "doc.pdf"),
+               os.path.join(sidecar, "sidecars", "book", "image-alt.csv"))
+    in_sidecars, in_sidecars_said = build(sidecar)
+
+    adoc = project("adoc")
+    write("src/book/one.adoc", f"= One\n\ninclude::{up}/chapter.adoc[]\n", adoc)
+    adoc_outside, adoc_said = build(adoc)
+    write("src/book/one.adoc", "= One\n\n:chapters: .\n\ninclude::{chapters}/two.adoc[]\n",
+          adoc)
+    adoc_attribute, adoc_attribute_said = build(adoc)
+
+    tex = project("tex")
+    write("src/book/book.tex", "\\documentclass{book}\n\\begin{document}\n"
+          f"\\chapter{{One}}\n\\input{{{up}/outside}}\n\\end{{document}}\n", tex)
+    tex_outside, tex_said = build(tex)
+    write("src/book/book.tex", "\\documentclass{book}\n\\usepackage{graphicx}\n"
+          "\\begin{document}\n\\chapter{One}\n"
+          f"\\includegraphics{{{up}/abs.png}}\n\\end{{document}}\n", tex)
+    tex_picture, tex_picture_said = build(tex)
+
+    word = project("word")
+    with zipfile.ZipFile(os.path.join(FIXTURES, "metadata.docx")) as source, \
+            zipfile.ZipFile(os.path.join(word, "src", "book", "metadata.docx"), "w") as copy:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "word/_rels/document.xml.rels":
+                data = data.replace(
+                    b"</Relationships>",
+                    b'<Relationship Id="rIdOut" Type="http://schemas.openxmlformats.org/'
+                    b'officeDocument/2006/relationships/image" Target="file:///C:/Users/a/'
+                    b'photo.png" TargetMode="External"/></Relationships>')
+            copy.writestr(item, data)
+    word_run, word_said = build(word)
+
+    inside = project("inside")
+    write("src/book/one.md", "# One\n\n![ok](assets/ok.png)\n\n"
+          '<img src="assets/ok.png" alt="raw ok">\n', inside)
+    built, built_said = build(inside)
+    return [
+        ("a page naming a file outside its part stops the run, naming each: a full path, "
+         "../ out of the project, another part, a dot folder, a linked file, raw HTML's "
+         "src and srcset, and a stylesheet's url(); and nothing is built",
+         lambda: refused.returncode != 0
+         and f"names {secret}/abs.png, a full path" in said
+         and f"names {up}/rel.png, which leads out of the project" in said
+         and "names ../other/other.png, which is among another part's sources (src/other/)"
+         in said
+         and "names .hidden/dot.png, which is a name beginning with a dot (.hidden)" in said
+         and f"names {up}/doc.pdf" in said and f"names {up}/raw.png" in said
+         and f"names {up}/set.png" in said and f"names {up}/css.png" in said
+         and "names assets/ok.png" not in said
+         and "Stopping: 8 file(s) a page names" in said
+         and not os.path.exists(os.path.join(pages, "output", "html"))
+         and not os.path.exists(os.path.join(pages, "output", "epub"))
+         or fail(said[-1500:])),
+        ("a link among the sources that leads out, and one among the sidecars, stop the run "
+         "before anything's read, naming each",
+         lambda: in_sources.returncode != 0 and in_sidecars.returncode != 0
+         and "src/book/assets/linked.png is a link to" in in_sources_said
+         and "sidecars/book/image-alt.csv is a link to" in in_sidecars_said
+         and "Nothing was converted." in in_sources_said
+         or fail(in_sources_said[-400:] + in_sidecars_said[-400:])),
+        ("an AsciiDoc include:: of a file outside the part, and of a name made from an "
+         "attribute, stop the run",
+         lambda: adoc_outside.returncode != 0 and adoc_attribute.returncode != 0
+         and f"includes {up}/chapter.adoc, which leads out of the project" in adoc_said
+         and "a name made from an attribute" in adoc_attribute_said
+         and "Not the book's" not in adoc_said
+         or fail(adoc_said[-400:] + adoc_attribute_said[-400:])),
+        ("a LaTeX book's \\input of a file outside the part, and its picture, stop the run "
+         "before LaTeX or Pandoc's reader runs, naming each with its line",
+         lambda: tex_outside.returncode != 0 and tex_picture.returncode != 0
+         and f"src/book/book.tex, line 4: \\input{{{up}/outside}}, which leads out of the "
+         "project" in tex_said
+         and f"src/book/book.tex, line 5: \\includegraphics{{{up}/abs.png}}, which leads out "
+         "of the project" in tex_picture_said
+         and "Nothing was converted." in tex_said
+         or fail(tex_said[-400:] + tex_picture_said[-400:])),
+        ("a Word file's picture linked to a file outside it is named, and the run goes on",
+         lambda: word_run.returncode == 0
+         and "metadata.docx shows 1 picture(s) linked to a file outside it "
+         "(file:///C:/Users/a/photo.png)" in word_said
+         or fail(word_said[-500:])),
+        ("a page naming only its part's files builds, raw HTML's too",
+         lambda: built.returncode == 0
+         and os.path.isfile(os.path.join(inside, "output", "html", "assets", "ok.png"))
+         or fail(built_said[-500:])),
+    ]
+
+
+def case_two_parts(work):
+    """A project whose src/ holds a book and decks builds each part in a
+    run of its own: each target from its part, each part's reports and
+    intermediates in its own folders, and neither reading the other."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text, mode="w"):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, mode, **({} if "b" in mode else {"encoding": "utf-8"})) as fh:
+            fh.write(text)
+
+    def build(*options, folder=None, home=None):
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", *options],
+            cwd=folder or work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC",
+                     **({"HOME": home} if home else {})))
+
+    def listed(*parts):
+        folder = os.path.join(work, *parts)
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    for folder in ("src/book", "src/slides"):
+        os.makedirs(os.path.join(work, folder))
+
+    settings = ("targets:\n  html:\n    format: html\n  handout:\n    format: html\n"
+                "    part: slides\n")
+    write("project.yaml", "project:\n  identifier: org.example.two\n  title: Two Parts\n"
+          "  numbering: true\n  contents:\n    - chapter\n")
+    write("conversion.yaml", settings)
+    unnamed = build()
+    write("project.yaml", "project:\n  identifier: org.example.two\n  title: Two Parts\n"
+          "  numbering: true\n  contents:\n    - chapter\n  parts:\n    book:\n"
+          "      kind: book\n    slides:\n      kind: slides\n")
+    write("conversion.yaml", settings)
+    write("src/book/chapter.md", "# Chapter\n\nBook text.\n\n![](in-book.png)\n")
+    write("src/book/own.css", "p { color: black }\n")
+    write("src/slides/deck-one.md", "---\ntitle: Deck One\n---\n\n# First slide\n\n"
+          "- a point\n\n![](in-deck.png)\n")
+    write("src/book/in-book.png", ONE_PIXEL, "wb")
+    write("src/slides/in-deck.png", ONE_PIXEL, "wb")
+    both = build()
+    made = {name: listed("output", name) for name in ("html", "handout")}
+    deck = read(work, "output", "handout", "deck-one.html") \
+        if exists(work, "output", "handout", "deck-one.html") else ""
+    reports = {part: read(work, "output", "reports", part, "image-alt-missing.csv")
+               if exists(work, "output", "reports", part, "image-alt-missing.csv") else ""
+               for part in ("book", "slides")}
+    shutil.rmtree(os.path.join(work, "output"))
+    one = build("--part", "slides")
+    alone = listed("output")
+    parts_built = listed("output", "work", "parts")
+    unknown = build("--part", "answers")
+    write("conversion.yaml", settings + "    html:\n      css: src/book/own.css\n")
+    reached = build()
+    flat = os.path.join(work, "flat")
+    os.makedirs(flat)
+    with open(os.path.join(flat, "a.md"), "w", encoding="utf-8") as fh:
+        fh.write("# A\n")
+    in_flat = build("--part", "book", folder=flat)
+    # From elsewhere with -d, from among the sources, and in folders that
+    # can't be a project's.
+    write("conversion.yaml", settings)
+    shutil.rmtree(os.path.join(work, "output"))
+    elsewhere = build("-d", work, folder=os.path.dirname(work))
+    from_elsewhere = listed("output")
+    among = build(folder=os.path.join(work, "src", "book"))
+    as_home = build(home=work)
+    nested = os.path.join(work, "sidecars", "nested")
+    os.makedirs(os.path.join(nested, "src", "book"))
+    with open(os.path.join(nested, "src", "book", "a.md"), "w", encoding="utf-8") as fh:
+        fh.write("# A\n")
+    in_nested = build(folder=nested)
+    absent = build("-d", os.path.join(work, "no-such-folder"))
+    # A project's own folder that is a link: the sources of a part, and
+    # the sidecars' folder, each leading to a folder beside the project.
+    beside = os.path.join(os.path.dirname(work), os.path.basename(work) + "-beside")
+    os.makedirs(os.path.join(beside, "notes"))
+    with open(os.path.join(beside, "notes", "kept.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Kept\n")
+    os.symlink(os.path.join(beside, "notes"), os.path.join(work, "src", "notes"))
+    part_linked = build()
+    os.remove(os.path.join(work, "src", "notes"))
+    had_sidecars = os.path.isdir(os.path.join(work, "sidecars"))
+    if had_sidecars:
+        os.rename(os.path.join(work, "sidecars"), os.path.join(work, "sidecars-kept"))
+    os.symlink(os.path.join(beside, "notes"), os.path.join(work, "sidecars"))
+    sidecars_linked = build()
+    os.remove(os.path.join(work, "sidecars"))
+    if had_sidecars:
+        os.rename(os.path.join(work, "sidecars-kept"), os.path.join(work, "sidecars"))
+    beside_after = sorted(os.listdir(os.path.join(beside, "notes")))
+    write("conversion.yaml", "defaults:\n  sidecars:\n    image_alt: alt.csv\n" + settings)
+    old_setting = build()
+    write("conversion.yaml", settings)
+    # output/ is a run's own, marked, and one run at a time has it.
+    marked = exists(work, "output", ".textbookimprover")
+    # A run's temporary files are the project's: left behind by a run
+    # that was stopped, they're cleared by the next, and the machine's
+    # shared folder gets none of them.
+    kept_tmp = os.path.join(work, "output", "work", "tmp")
+    tmp_after = sorted(os.listdir(kept_tmp)) if os.path.isdir(kept_tmp) else None
+    os.makedirs(os.path.join(kept_tmp, "convert-left-behind"))
+    spy = os.path.join(os.path.dirname(work), os.path.basename(work) + "-shared-tmp")
+    os.makedirs(spy)
+    cleared = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+                             cwd=work, capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, env=dict(os.environ, TMPDIR=spy))
+    tmp_cleared = sorted(os.listdir(kept_tmp))
+    shared_got = sorted(os.listdir(spy))
+    # A builder run by hand holds the project as a run does, and makes the
+    # run's checks first; started by a run, it's inside the run's lock.
+    builders = ("build-epub.py", "build-pdf.py", "build-cartridge.py")
+
+    def by_hand(tool, folder=None):
+        return subprocess.run(["python3", os.path.join(BIN, tool), "--no-sandbox", "-d", folder or work],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    held, hands_held = None, None
+    try:
+        import fcntl
+        with open(os.path.join(work, "output", "work", "lock"), "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = build()
+            hands_held = [by_hand(tool) for tool in builders]
+    except ImportError:
+        pass
+    after_lock = build("--part", "slides")
+    os.symlink(os.path.join(beside, "notes"), os.path.join(work, "originals"))
+    hands_linked = [by_hand(tool) for tool in builders]
+    os.remove(os.path.join(work, "originals"))
+    theirs = os.path.join(work, "sidecars", "theirs")
+    os.makedirs(os.path.join(theirs, "src", "book"))
+    os.makedirs(os.path.join(theirs, "output"))
+    for name, text in (("src/book/a.md", "# A\n"), ("output/thesis.txt", "mine\n")):
+        with open(os.path.join(theirs, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    shutil.move(theirs, os.path.join(os.path.dirname(work), "theirs-" + os.path.basename(work)))
+    theirs = os.path.join(os.path.dirname(work), "theirs-" + os.path.basename(work))
+    unmarked = build(folder=theirs)
+    hands_unmarked = [by_hand(tool, theirs) for tool in builders]
+    kept = sorted(os.listdir(os.path.join(theirs, "output")))
+    shutil.rmtree(theirs)
+    return [
+        ("the run builds each part in turn, saying which, and succeeds",
+         lambda: both.returncode == 0
+         and "Part book (src/book/)" in both.stdout + both.stderr
+         and "Part slides (src/slides/)" in both.stdout + both.stderr
+         or fail(str(both.returncode) + both.stdout[-300:] + both.stderr[-300:])),
+        ("with two folders under src/ and no parts named, the run stops before it writes "
+         "anything, naming the folders and the lines that would name them",
+         lambda: unnamed.returncode != 0 and "book, slides" in unnamed.stderr
+         and "    slides:\n      kind: slides" in unnamed.stderr
+         and "Nothing was converted" in unnamed.stderr
+         or fail(str(unnamed.returncode) + unnamed.stderr[-400:])),
+        ("each target is made from its part: the book's page in one, the deck in the "
+         "other, each part the kind the project says",
+         lambda: "chapter.html" in made["html"] and "deck-one.html" not in made["html"]
+         and "deck-one.html" in made["handout"] and "chapter.html" not in made["handout"]
+         or fail(str(made))),
+        ("the contents and the numbering are the book's: the decks' run isn't told its "
+         "pages are missing, and a deck isn't numbered as a chapter",
+         lambda: "listed in contents" not in both.stdout + both.stderr
+         and "<title>Deck One</title>" in deck
+         or fail(str(re.findall(r"<title>.*?</title>", deck))
+                 + (both.stdout + both.stderr)[-300:])),
+        ("each part's reports are its own, in a folder of its own",
+         lambda: "in-book.png" in reports["book"] and "in-deck.png" not in reports["book"]
+         and "in-deck.png" in reports["slides"] and "in-book.png" not in reports["slides"]
+         or fail(str(reports))),
+        ("--part builds one part's targets and nothing of another's",
+         lambda: one.returncode == 0 and "handout" in alone and "html" not in alone
+         and parts_built == ["slides"]
+         or fail(str((one.returncode, alone, parts_built)) + one.stderr[-300:])),
+        ("a part the project hasn't stops the run, naming the ones it has, and --part in a "
+         "folder that holds its sources itself stops it as any run there does",
+         lambda: unknown.returncode != 0 and "book, slides" in unknown.stderr
+         and in_flat.returncode != 0 and "isn't a project" in in_flat.stderr),
+        ("-d builds a project from another folder, each part's run started in the project",
+         lambda: elsewhere.returncode == 0 and {"html", "handout"} <= set(from_elsewhere)
+         or fail(str(elsewhere.returncode) + elsewhere.stderr[-300:])),
+        ("a run started among a project's sources stops, naming the project and -d; a "
+         "project's folder that is the home folder, or is inside another project, stops "
+         "it too, and so does a -d that names no folder",
+         lambda: among.returncode != 0 and f"-d {os.path.realpath(work)}" in among.stderr
+         and as_home.returncode != 0 and "home folder" in as_home.stderr
+         and in_nested.returncode != 0 and "inside another project" in in_nested.stderr
+         and absent.returncode != 0 and "no-such-folder" in absent.stderr
+         or fail(str([(r.returncode, r.stderr[-160:])
+                      for r in (among, as_home, in_nested, absent)]))),
+        ("a part's folder or the sidecars' folder that is a link stops the run, naming it, "
+         "and nothing is read or written where it leads",
+         lambda: part_linked.returncode != 0 and "is a link" in part_linked.stderr
+         and os.path.join("src", "notes") in part_linked.stderr
+         and sidecars_linked.returncode != 0 and "is a link" in sidecars_linked.stderr
+         and beside_after == ["kept.md"]
+         or fail(str([(r.returncode, r.stderr[-200:])
+                      for r in (part_linked, sidecars_linked)]))),
+        ("a run keeps its temporary files in output/work/tmp/, empty when it ends, clears "
+         "what an earlier run left there, and writes none to the shared folder it was "
+         "given",
+         lambda: tmp_after == [] and cleared.returncode == 0 and tmp_cleared == []
+         and shared_got == []
+         or fail(str((tmp_after, cleared.returncode, tmp_cleared, shared_got))
+                 + cleared.stderr[-200:])),
+        ("a sidecars: setting stops the run in this layout, naming it and where a sidecar "
+         "goes",
+         lambda: old_setting.returncode != 0 and "defaults.sidecars" in old_setting.stderr
+         and "sidecars/<part>/" in old_setting.stderr or fail(old_setting.stderr[-300:])),
+        ("a run marks the output/ it makes, a second run while one holds the project "
+         "stops and one after it goes, and an output/ a run didn't make, with a file in "
+         "it, stops the run and is left as it was",
+         lambda: marked and (held is None or (held.returncode != 0
+                                              and "Another run is going" in held.stderr))
+         and after_lock.returncode == 0
+         and unmarked.returncode != 0 and "wasn't made by a run" in unmarked.stderr
+         and kept == ["thesis.txt"]
+         or fail(str([(r.returncode, r.stderr[-200:]) for r in (held, after_lock, unmarked)
+                      if r is not None]) + str(kept))),
+        ("build-epub.py, build-pdf.py, and build-cartridge.py run by hand each stop while "
+         "a run holds the project, at a folder of the project's that is a link, and at an "
+         "output/ a run didn't make, which is left as it was",
+         lambda: (hands_held is None or all(
+             r.returncode != 0 and "Another run is going" in r.stderr
+             and "Nothing was built" in r.stderr for r in hands_held))
+         and all(r.returncode != 0 and "originals is a link" in r.stderr
+                 for r in hands_linked)
+         and all(r.returncode != 0 and "wasn't made by a run" in r.stderr
+                 for r in hands_unmarked) and kept == ["thesis.txt"]
+         or fail(str([(r.returncode, r.stderr[-160:])
+                      for r in (hands_held or []) + hands_linked + hands_unmarked]))),
+        ("a setting of one part's target that names a file among another part's sources "
+         "stops that part's run, naming the setting",
+         lambda: reached.returncode != 0 and "html.css names src/book/own.css" in reached.stderr
+         and "src/slides/" in reached.stderr or fail(reached.stderr[-500:])),
+    ]
+
+
+def case_two_books(work):
+    """Two books in one project, a student's and an instructor's version:
+    each part's cartridge is its own course where the part has an
+    identifier and title of its own, the instructor's pages are in its
+    own order, its license is its own where it has one, and what it
+    doesn't say is the project's."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build():
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=work,
+            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC"))
+
+    def manifest(package):
+        path = os.path.join(work, "output", "packages", package, "imsmanifest.xml")
+        if not os.path.isfile(path):
+            return "", [], ""
+        text = read(path)
+        listed = read(os.path.dirname(path), "cartridge-files.txt")
+        folder = re.search(r"go under (\S+)/", listed)
+        return (re.search(r'<manifest identifier="([^"]+)"', text).group(1),
+                re.findall(r"<title>([^<]*)", text), folder.group(1) if folder else "")
+
+    project = ("project:\n  identifier: org.example.course\n  title: The Course\n"
+               "  license: CC-BY-4.0\n"
+               "  numbering: true\n  contents:\n    - one\n    - two\n  parts:\n"
+               "    book:\n      kind: book\n    instructor:\n      kind: book\n")
+    own = ("      identifier: org.example.course.instructor\n"
+           "      title: The Course for Instructors\n"
+           "      license: LicenseRef-instructors-only\n"
+           "      contents:\n        - answers\n        - one\n        - two\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n  instructor-html:\n"
+          "    format: html\n    part: instructor\n")
+    for part in ("book", "instructor"):
+        write(f"src/{part}/one.md", "# One\n\ntext\n")
+        write(f"src/{part}/two.md", "# Two\n\ntext\n")
+    write("src/instructor/answers.md", "# Answers\n\nkey\n")
+    write("project.yaml", project)
+    shared = build()
+    same = (manifest("cartridge"), manifest("cartridge-instructor"))
+    shutil.rmtree(os.path.join(work, "output"))
+    write("project.yaml", project + own)
+    apart = build()
+    book, instructor = manifest("cartridge"), manifest("cartridge-instructor")
+
+    def rights(package):
+        """The manifest's rights: its cost, and its description."""
+        path = os.path.join(work, "output", "packages", package, "imsmanifest.xml")
+        text = read(path) if os.path.isfile(path) else ""
+        found = re.search(r"<lomimscc:rights>.*?</lomimscc:rights>", text, re.S)
+        found = found.group(0) if found else ""
+        return ("<lomimscc:cost>" in found,
+                re.findall(r"<lomimscc:string>([^<]*)</lomimscc:string>", found))
+    licensed = (rights("cartridge"), rights("cartridge-instructor"))
+    write("project.yaml", project + "      identifier: 9 lives\n      pages: 3\n")
+    wrong = build()
+    return [
+        ("each run succeeds",
+         lambda: shared.returncode == 0 and apart.returncode == 0
+         or fail(shared.stderr[-300:] + apart.stderr[-300:])),
+        ("a second book that says nothing of its own has the project's identifier, title, "
+         "contents, and numbering, and the run warns that its cartridge is the book's "
+         "course to an LMS",
+         lambda: same[0][0] == same[1][0] == "org.example.course" and same[0][2] == same[1][2]
+         and same[1][1][1:] == ["1 One", "2 Two"]
+         and "WARNING: the part instructor has no identifier of its own" in shared.stderr
+         or fail(str(same) + shared.stderr[-300:])),
+        ("with an identifier and a title of its own it's another course, in a folder of "
+         "its own name, and the book's is as it was",
+         lambda: instructor[0] == "org.example.course.instructor"
+         and instructor[1][0].startswith("The Course for Instructors")
+         and instructor[2] != book[2] and book == same[0]
+         and "has no identifier of its own" not in apart.stderr
+         or fail(str((book, instructor)))),
+        ("its license its own, the book's the project's",
+         lambda: licensed == (
+             (True, ["Licensed under Creative Commons Attribution 4.0 International "
+                     "(https://creativecommons.org/licenses/by/4.0/)."]),
+             (False, ["License: LicenseRef-instructors-only."])) or fail(repr(licensed))),
+        ("its pages are in its own order, numbered as the project says",
+         lambda: instructor[1][1:] == ["1 Answers", "2 One", "3 Two"]
+         and book[1][1:] == ["1 One", "2 Two"] or fail(str((book, instructor)))),
+        ("an identifier that isn't one, and a setting a part doesn't have, stop the run, "
+         "each named",
+         lambda: wrong.returncode != 0 and "9 lives" in wrong.stderr
+         and "pages" in wrong.stderr or fail(wrong.stderr[-400:])),
+    ]
+
+
 def case_lowercase_names(work):
     """media.lowercase: each file a page names copied under its name in
     lowercase and named so, beside an html target's pages and in a
@@ -593,10 +6724,10 @@ def case_lowercase_names(work):
     def book(name, files, targets="  html:\n    format: html\n  md:\n    format: markdown\n"
                                    "  plain:\n    format: html\n    media:\n"
                                    "      lowercase: false\n"):
-        where = os.path.join(work, name)
+        where = place(work, name)
         for path, data in files.items():
-            os.makedirs(os.path.dirname(os.path.join(where, path)), exist_ok=True)
-            with open(os.path.join(where, path), "wb") as fh:
+            os.makedirs(os.path.dirname(place(where, path)), exist_ok=True)
+            with open(place(where, path), "wb") as fh:
                 fh.write(data)
         return where, convert(where, "defaults:\n  media:\n    lowercase: true\ntargets:\n"
                               + targets, fixtures=())
@@ -625,18 +6756,16 @@ def case_lowercase_names(work):
     # the source's own file, as a file system that ignores case finds it,
     # and the page names it both ways: a second name for the file stands
     # in for such a file system here.
-    c = os.path.join(work, "beside")
-    os.makedirs(os.path.join(c, "Assets"))
-    os.makedirs(os.path.join(c, "assets"))
-    with open(os.path.join(c, "Assets", "Fig1.PNG"), "wb") as fh:
+    c = place(work, "beside")
+    os.makedirs(place(c, "Assets"))
+    os.makedirs(place(c, "assets"))
+    with open(place(c, "Assets", "Fig1.PNG"), "wb") as fh:
         fh.write(ONE_PIXEL)
-    os.link(os.path.join(c, "Assets", "Fig1.PNG"), os.path.join(c, "assets", "fig1.png"))
-    with open(os.path.join(c, "page.md"), "w", encoding="utf-8") as fh:
+    os.link(place(c, "Assets", "Fig1.PNG"), place(c, "assets", "fig1.png"))
+    with open(place(c, "page.md"), "w", encoding="utf-8") as fh:
         fh.write("# Page\n\n![A rising line](Assets/Fig1.PNG)\n\n![Again](assets/fig1.png)\n")
-    with open(os.path.join(c, "more.md"), "w", encoding="utf-8") as fh:
+    with open(place(c, "more.md"), "w", encoding="utf-8") as fh:
         fh.write("# More\n\n![A rising line](Assets/Fig1.PNG)\n")
-    beside = convert(c, "defaults:\n  media:\n    lowercase: true\ntargets:\n  html:\n"
-                        "    format: html\n    output_dir: .\n", fixtures=())
     return [
         ("an html target copies each file a page names under its name in lowercase, and names "
          "it so",
@@ -653,14 +6782,6 @@ def case_lowercase_names(work):
         ("a target without it keeps the names",
          lambda: exists(a, "plain", "Assets", "Fig1.PNG") and 'src="Assets/Fig1.PNG"' in plain
          and not exists(a, "plain", "assets")),
-        ("where the name in lowercase is the source's own file beside the pages, it's one "
-         "file, left as it is, and the run says a server that tells case apart won't find it",
-         lambda: beside.returncode == 0
-         and "WARNING: 1 file(s)" in beside.stdout + beside.stderr
-         and "(Assets/Fig1.PNG)" in beside.stdout + beside.stderr
-         and "a server that doesn't ignore case won't find them" in beside.stdout + beside.stderr
-         and os.path.samefile(os.path.join(c, "Assets", "Fig1.PNG"),
-                              os.path.join(c, "assets", "fig1.png"))),
         ("two files whose names differ only in case stop the run, nothing written, files a "
          "page links to as well as its images",
          lambda: clash.returncode != 0
@@ -720,7 +6841,7 @@ def case_downsample(work):
         return struct.unpack(">II", data[16:24]) if data[:8] == b"\x89PNG\r\n\x1a\n" else None
 
     def file_size(*parts):
-        path = os.path.join(*parts)
+        path = place(*parts)
         if not os.path.exists(path):
             return None
         with open(path, "rb") as fh:
@@ -767,35 +6888,35 @@ def case_downsample(work):
         im.save(path, **({"transparency": (255, 255, 255)} if key else {}))
 
     def book(name, config, env=None):
-        where = os.path.join(work, name)
-        png(os.path.join(where, "assets", "big.png"), 400, 200)
-        png(os.path.join(where, "assets", "strip.png"), 800, 100)
-        png(os.path.join(where, "assets", "small.png"), 4, 4)
+        where = place(work, name)
+        png(place(where, "assets", "big.png"), 400, 200)
+        png(place(where, "assets", "strip.png"), 800, 100)
+        png(place(where, "assets", "small.png"), 4, 4)
         if Image is not None:
-            png(os.path.join(where, "assets", "colors.png"), 400, 200, palette=True)
+            png(place(where, "assets", "colors.png"), 400, 200, palette=True)
             Image.frombytes("RGB", (300, 150), noise.randbytes(300 * 150 * 3)).save(
-                os.path.join(where, "assets", "photo.jpg"), quality=95)
+                place(where, "assets", "photo.jpg"), quality=95)
             # Shown at their own width: one saved at quality 99, as OpenStax
             # saved Principles of Marketing's photographs, and one at 70.
             shades = Image.linear_gradient("L").resize((160, 80)).convert("RGB")
-            shades.save(os.path.join(where, "assets", "fine.jpg"), quality=99, subsampling=0)
-            shades.save(os.path.join(where, "assets", "coarse.jpg"), quality=70)
-            drawing(os.path.join(where, "assets", "drawing.png"))
-            drawing(os.path.join(where, "assets", "clear.png"), clear=True)
-            drawing(os.path.join(where, "assets", "key.png"), key=True)
-        with open(os.path.join(where, "page.md"), "w", encoding="utf-8") as fh:
+            shades.save(place(where, "assets", "fine.jpg"), quality=99, subsampling=0)
+            shades.save(place(where, "assets", "coarse.jpg"), quality=70)
+            drawing(place(where, "assets", "drawing.png"))
+            drawing(place(where, "assets", "clear.png"), clear=True)
+            drawing(place(where, "assets", "key.png"), key=True)
+        with open(place(where, "page.md"), "w", encoding="utf-8") as fh:
             fh.write(page)
-        with open(os.path.join(where, "assets", "big.png"), "rb") as fh:
+        with open(place(where, "assets", "big.png"), "rb") as fh:
             original = fh.read()
         if env is None:
             return where, original, convert(where, config, fixtures=())
-        with open(os.path.join(where, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        with open(place(where, "conversion.yaml"), "w", encoding="utf-8") as fh:
             fh.write(config)
-        with open(os.path.join(where, "project.yaml"), "w", encoding="utf-8") as fh:
+        with open(place(where, "project.yaml"), "w", encoding="utf-8") as fh:
             fh.write("project:\n  identifier: org.example.fixtures\n"
                      "  title: The Fixture Book\n")
-        return where, original, subprocess.run(
-            ["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"], cwd=where,
+        return where, original, started(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"], cwd=where,
             capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
 
     every = ("  html:\n    format: html\n  epub:\n    format: epub3\n"
@@ -829,11 +6950,11 @@ def case_downsample(work):
                                + "  full:\n    format: html\n    images:\n"
                                  "      downsample: 0\n")
     said = scaled.stdout + scaled.stderr
-    epub = os.path.join(b, "epub", "org.example.fixtures.epub")
-    words = glob.glob(os.path.join(b, "word", "*.docx"))
+    epub = place(b, "epub", "org.example.fixtures.epub")
+    words = glob.glob(place(b, "word", "*.docx"))
 
     def opened(*parts):
-        path = os.path.join(b, *parts)
+        path = place(b, *parts)
         if not os.path.exists(path):
             return None
         with Image.open(path) as im:
@@ -841,7 +6962,7 @@ def case_downsample(work):
 
     def alpha(*parts):
         """The opacity of a copy's pixels at the left and at the right."""
-        path = os.path.join(b, *parts)
+        path = place(b, *parts)
         if not os.path.exists(path):
             return None
         with Image.open(path) as im:
@@ -850,9 +6971,9 @@ def case_downsample(work):
 
     # A Python that can't import Pillow, which a folder named PIL whose
     # import fails stands in for.
-    blocked = os.path.join(work, "no-pillow")
-    os.makedirs(os.path.join(blocked, "PIL"))
-    with open(os.path.join(blocked, "PIL", "__init__.py"), "w") as fh:
+    blocked = place(work, "no-pillow")
+    os.makedirs(place(blocked, "PIL"))
+    with open(place(blocked, "PIL", "__init__.py"), "w") as fh:
         fh.write("raise ImportError('Pillow is blocked here')\n")
     c, _, without = book("without", "defaults:\n  images:\n    downsample: 2\n"
                                     "targets:\n  html:\n    format: html\n",
@@ -871,7 +6992,7 @@ def case_downsample(work):
 
     def in_book(where, *parts):
         """A copy's format, size, and luminance table, or None."""
-        path = os.path.join(where, *parts)
+        path = place(where, *parts)
         if not os.path.exists(path):
             return None
         with Image.open(path) as im:
@@ -891,17 +7012,17 @@ def case_downsample(work):
         """A JPEG's chroma subsampling, as Pillow's writer names it: 0 for
         4:4:4, 2 for 4:2:0."""
         from PIL import JpegImagePlugin
-        with Image.open(os.path.join(where, *parts)) as im:
+        with Image.open(place(where, *parts)) as im:
             return JpegImagePlugin.get_sampling(im)
 
     def same_file(where, *parts):
-        with open(os.path.join(where, *parts), "rb") as a, \
-                open(os.path.join(where, *parts[1:]), "rb") as b:
+        with open(place(where, *parts), "rb") as a, \
+                open(place(where, *parts[1:]), "rb") as b:
             return a.read() == b.read()
 
     def smaller(where, *parts):
-        return (os.path.getsize(os.path.join(where, *parts))
-                < os.path.getsize(os.path.join(where, *parts[1:])))
+        return (os.path.getsize(place(where, *parts))
+                < os.path.getsize(place(where, *parts[1:])))
     d, _, unscaled = book("unscaled", "targets:\n  html:\n    format: html\n",
                           env=dict(os.environ, PYTHONPATH=blocked))
     return checks + [
@@ -935,8 +7056,8 @@ def case_downsample(work):
          and (200, 100) in zipped(words[0], "word/media/")
          and (400, 200) not in zipped(words[0], "word/media/")),
         ("the original stays as it is, and so does a markdown target's copy, the author's",
-         lambda: open(os.path.join(b, "assets", "big.png"), "rb").read() == original
-         and open(os.path.join(b, "md", "assets", "big.png"), "rb").read() == original),
+         lambda: open(place(b, "assets", "big.png"), "rb").read() == original
+         and open(place(b, "md", "assets", "big.png"), "rb").read() == original),
         ("the run says how many it scaled and how many of them were drawings given a "
          "palette, and a target set to 0 is named as carrying them whole",
          lambda: re.search(r"images\.downsample 2: 7 of 10 image\(s\) scaled down to 2 times "
@@ -1005,7 +7126,7 @@ def case_white_marks(work):
     cell holding only a no-break space is empty, where a PDF had a space
     character for it."""
     os.makedirs(work, exist_ok=True)
-    with open(os.path.join(work, "marks.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "marks.html"), "w", encoding="utf-8") as fh:
         fh.write("<!DOCTYPE html>\n<html lang=\"en\"><head><title>Marks</title></head><body>\n"
                  "<h1>Marks</h1>\n"
                  "<p>Here S<sub>mb</sub><sub><em> </em></sub>is 0, and x<sup>&nbsp;</sup>y.</p>\n"
@@ -1024,7 +7145,7 @@ def case_white_marks(work):
     result = convert(work, "targets:\n  html:\n    format: html\n"
                            "  word:\n    format: docx\n", fixtures=())
     page = read(work, "html", "marks.html") if exists(work, "html", "marks.html") else ""
-    words = glob.glob(os.path.join(work, "word", "*.docx"))
+    words = glob.glob(place(work, "word", "*.docx"))
     said = ""
     if words:
         with zipfile.ZipFile(words[0]) as z:
@@ -1069,8 +7190,8 @@ def case_linked_paths(work):
     target: the file is copied beside the page and the page links to it,
     its fragment kept, and the run says so. On a295ec3, the packager
     stopped the run, the files not found."""
-    os.makedirs(os.path.join(work, "Docs"))
-    os.makedirs(os.path.join(work, "Data"))
+    os.makedirs(place(work, "Docs"))
+    os.makedirs(place(work, "Data"))
     files = {"Docs/Handout.pdf": b"%PDF-1.4\n%%EOF\n", "Data/Results.csv": b"a,b\n",
              "notes.pdf": b"%PDF-1.4\n%%EOF\n"}
     pages = {
@@ -1086,22 +7207,42 @@ def case_linked_paths(work):
                            'handout</a>.</p></body></html>\n',
     }
     for path, data in files.items():
-        with open(os.path.join(work, path), "wb") as fh:
+        with open(place(work, path), "wb") as fh:
             fh.write(data)
     for path, text in pages.items():
-        with open(os.path.join(work, path), "w", encoding="utf-8") as fh:
+        with open(place(work, path), "w", encoding="utf-8") as fh:
             fh.write(text)
-    subprocess.run(["pandoc", "-f", "markdown", "-o", os.path.join(work, "word.docx")],
+    started(["pandoc", "-f", "markdown", "-o", place(work, "word.docx")],
                    input="# Word\n\nThe [handout](docs/HANDOUT.PDF).\n", text=True,
                    capture_output=True)
-    result = convert(work, "targets:\n  html:\n    format: html\n  print:\n    format: html\n",
+    stopped = convert(work, "targets:\n  html:\n    format: html\n  print:\n    format: html\n",
+                      fixtures=())
+    stopped_said = stopped.stdout + stopped.stderr
+    stopped_page = exists(work, "html", "md.html")
+    result = convert(work, "defaults:\n  media:\n    fix_names: true\n"
+                           "targets:\n  html:\n    format: html\n  print:\n    format: html\n",
                      fixtures=())
     page = {stem: read(work, "html", stem + ".html") if exists(work, "html", stem + ".html")
             else "" for stem in ("md", "html", "adoc", "word")}
     printed = read(work, "print", "html.html") if exists(work, "print", "html.html") else ""
     said = result.stdout + result.stderr
+    in_target = convert(work, "targets:\n  html:\n    format: html\n    media:\n"
+                              "      fix_names: true\n", fixtures=())
     return [
-        ("the run succeeds", lambda: result.returncode == 0),
+        ("without media.fix_names, each name that doesn't name its file as every reader "
+         "would stops the run, naming each and the setting, and nothing is built",
+         lambda: stopped.returncode != 0 and not stopped_page
+         and stopped_said.count("ERROR: ") >= 7
+         and "ERROR: src/book/md.md links to docs/handout.PDF#page=2, and the file is "
+         "Docs/Handout.pdf, a name in another case" in stopped_said
+         and "or set media.fix_names: true under defaults: in conversion.yaml" in stopped_said
+         or fail(stopped_said[-800:])),
+        ("media.fix_names in a target stops the run: the whole book shares it",
+         lambda: in_target.returncode != 0
+         and "media.fix_names belongs to defaults, not to target 'html'"
+         in in_target.stdout + in_target.stderr
+         or fail((in_target.stdout + in_target.stderr)[-400:])),
+        ("with it, the run succeeds", lambda: result.returncode == 0),
         ("each source's link to a file named in another case, or with backslashes, links "
          "to the file, which is copied beside the pages",
          lambda: all('href="Docs/Handout.pdf"' in page[stem] for stem in page)
@@ -1135,12 +7276,12 @@ def case_stem_collisions(work):
     text isn't lent to a file that merely shares its stem. (An .md beside
     its .docx, v0.1's leftover, is no clash: a Markdown source's case.)"""
     def book(name, files, config="targets:\n  html:\n    format: html\n"):
-        where = os.path.join(work, name)
+        where = place(work, name)
         for path, text in files.items():
-            os.makedirs(os.path.dirname(os.path.join(where, path)) or where,
+            os.makedirs(os.path.dirname(place(where, path)) or where,
                         exist_ok=True)
             mode = "wb" if isinstance(text, bytes) else "w"
-            with open(os.path.join(where, path), mode) as fh:
+            with open(place(where, path), mode) as fh:
                 fh.write(text)
         return where, convert(where, config, fixtures=())
     md, adoc = "# One\n\nText.\n", "= One\n\nText.\n"
@@ -1206,19 +7347,19 @@ def case_stem_collisions(work):
 
 def case_adopt(work):
     """A split book's pages adopted as the sources of a new one."""
-    os.makedirs(os.path.join(work, "_pt"))
-    with open(os.path.join(work, "ch1.md"), "w", encoding="utf-8") as fh:
+    os.makedirs(place(work, "_pt"))
+    with open(place(work, "ch1.md"), "w", encoding="utf-8") as fh:
         fh.write("# Chapter One\n\nOpening.\n\n## First Part\n\nSee "
                  "[the second](#second-part).\n\n## Second Part\n\nEnd.\n")
-    with open(os.path.join(work, "_pt", "about.html"), "w",
+    with open(place(work, "_pt", "about.html"), "w",
               encoding="utf-8") as fh:
         fh.write(HAND.replace("Front Matter", "About"))
     convert(work, "defaults:\n  pages:\n    split_level: 2\n"
                   "targets:\n  html:\n    format: html\n", fixtures=())
     out = work + "-adopted"
-    adopted = subprocess.run(
+    adopted = started(
         ["python3", os.path.join(BIN, "adopt-pages.py"),
-         os.path.join(work, "html"), "-o", out],
+         place(work, "html"), "-o", out],
         capture_output=True, text=True)
     first = read(out, "ch1-first-part.html") if exists(
         out, "ch1-first-part.html") else ""
@@ -1252,6 +7393,270 @@ def case_adopt(work):
     ]
 
 
+def case_adopt_part(work):
+    """A target's pages in a project laid out with src/, adopted as a
+    part of a new project and as a second part of that one."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def tool(*arguments):
+        return subprocess.run(["python3", os.path.join(BIN, "adopt-pages.py"), *arguments],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def build(folder):
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+                              cwd=folder, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+
+    def listed(*parts):
+        folder = os.path.join(*parts)
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    write("src/book/ch1.md", "# Chapter One\n\nOpening.\n\n## First Part\n\nSee "
+          "[the second](#second-part).\n\n## Second Part\n\nEnd.\n")
+    write("src/book/_pt/about.html", HAND.replace("Front Matter", "About"))
+    write("sidecars/book/image-alt.csv", "Image,Alt\n")
+    write("project.yaml", "project:\n  identifier: org.example.whole\n  title: The Project\n"
+          "  parts:\n    book:\n      kind: book\n      title: The Part\n")
+    write("conversion.yaml", "defaults:\n  pages:\n    split_level: 2\n"
+          "targets:\n  html:\n    format: html\n")
+    first = build(work)
+    pages = os.path.join(work, "output", "html")
+    built = listed(pages)
+    beside = os.path.join(os.path.dirname(work), os.path.basename(work) + "-beside.txt")
+    with open(beside, "w", encoding="utf-8") as fh:
+        fh.write("not the book's\n")
+    if os.path.isdir(pages):
+        os.symlink(beside, os.path.join(pages, "linked.txt"))
+    out = work + "-adopted"
+    adopted = tool(pages, "-o", out, "--part", "book")
+    import yaml
+    project = yaml.safe_load(read(out, "project.yaml"))["project"] if exists(
+        out, "project.yaml") else {}
+    sources = listed(out, "src", "book")
+    again = build(out)
+    rebuilt = listed(out, "output", "html")
+    twice = tool(pages, "-o", out, "--part", "book")
+    second = tool(pages, "-o", out, "--part", "second")
+    kept_project = read(out, "project.yaml") if exists(out, "project.yaml") else ""
+    return [
+        ("a page finished by hand, in src/<part>/_pt/, is built into the target",
+         lambda: first.returncode in (0, 1) and "about.html" in built
+         and "ch1--first-part.html" in built or fail_text(first, built)),
+        ("the pages are found from the target's folder alone, and written to src/<part>/ of "
+         "the new project, the pieces renamed, the finished page in its _pt/, the sidecar "
+         "in sidecars/<part>/, and a link among the target's files left out",
+         lambda: adopted.returncode == 0
+         and sources == ["_pt", "ch1-first-part.html", "ch1-second-part.html", "ch1.html"]
+         and listed(out, "src", "book", "_pt") == ["about.html"]
+         and listed(out, "sidecars", "book") == ["image-alt.csv"]
+         or fail_text(adopted, sources)),
+        ("project.yaml names the part, and takes the part's own title over the project's",
+         lambda: project.get("parts") == {"book": {"kind": "book"}}
+         and project.get("title") == "The Part"
+         and project.get("identifier") == "org.example.whole"
+         or fail_text(adopted, project)),
+        ("the adopted project builds, its pages under their new names",
+         lambda: again.returncode in (0, 1)
+         and {"about.html", "ch1-first-part.html", "ch1-second-part.html"} <= set(rebuilt)
+         or fail_text(again, rebuilt)),
+        ("a part's folder that holds sources isn't written into, and a second part goes "
+         "beside the first with project.yaml left as it is and the lines to add printed",
+         lambda: twice.returncode != 0 and "not empty" in twice.stderr
+         and "Nothing was written" in twice.stderr
+         and second.returncode == 0 and "ch1.html" in listed(out, "src", "second")
+         and "second:" in second.stdout and "second:" not in kept_project
+         and exists(out, "output", "reports", "second", "project-unpacked.yaml")
+         or fail_text(second, twice.stderr[-200:])),
+    ]
+
+
+def case_packages(work):
+    """In a project laid out with src/, each package is built from the
+    pages of the html target its includes names, found by the target's
+    name, into a folder of the package's own name."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def packager(*arguments):
+        return subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "-d", work,
+                               *arguments], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+
+    def listed(*parts):
+        folder = os.path.join(work, *parts)
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    def files_of(package):
+        return read(work, "output", "packages", package, "cartridge-files.txt") if exists(
+            work, "output", "packages", package, "cartridge-files.txt") else ""
+
+    write("src/book/ch1.md", "# Chapter One\n\nOpening.\n\n## First Part\n\nText.\n")
+    write("project.yaml", "project:\n  identifier: org.example.packages\n  title: Packages\n")
+    conversion = ("targets:\n  html:\n    format: html\n  pieces:\n    format: html\n"
+                  "    pages:\n      split_level: 2\n")
+    write("conversion.yaml", conversion)
+    write("packaging.yaml", "targets:\n  course:\n    format: common-cartridge\n"
+          "    includes: [pieces]\n  plain:\n    format: zip\n")
+    built = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+                            "--zip"], cwd=work, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)
+    packages = listed("output", "packages")
+    course, plain = files_of("course"), files_of("plain")
+    archives = (listed("output", "packages", "course"), listed("output", "packages", "plain"))
+    by_hand = packager("--package", "course", "--check")
+    unchosen = packager("--check")
+    old_name = packager("--target", "plain", "--check")
+    unknown = packager("--package", "nothing", "--check")
+    pages_given = packager("--package", "course", "--pages", os.path.dirname(work), "--check")
+    output_given = packager("--package", "course", "-o", os.path.join(work, "m.xml"))
+    # A target's folder named out of the project, which a run refuses,
+    # isn't read by the packager run by hand either.
+    write("conversion.yaml", conversion.replace(
+        "  pieces:\n    format: html\n", "  pieces:\n    format: html\n    output_dir: ../..\n"))
+    escaped = packager("--package", "course", "--check")
+    return [
+        ("a run builds each package into output/packages/<its name>/, the one whose "
+         "includes names a target from that target's pages and the other from the "
+         "project's first html target's",
+         lambda: built.returncode == 0 and packages == ["course", "plain"]
+         and "ch1--first-part.html" in course and "ch1--first-part.html" not in plain
+         and "ch1.html" in plain
+         and any(n.endswith(".imscc") for n in archives[0])
+         and any(n.endswith(".zip") for n in archives[1])
+         or fail_text(built, (packages, course, plain, archives))),
+        ("run by hand, --package names the package, several and none named stops it "
+         "naming --package, --target still names one with a warning, and a package the "
+         "settings don't declare is refused",
+         lambda: by_hand.returncode == 0 and "2 page(s)" in by_hand.stdout
+         and unchosen.returncode != 0 and "--package" in unchosen.stderr
+         and old_name.returncode == 0 and "--target is --package now" in old_name.stderr
+         and unknown.returncode != 0 and "course, plain" in unknown.stderr
+         or fail_text(by_hand, [(r.returncode, r.stderr[-160:])
+                                for r in (unchosen, old_name, unknown)])),
+        ("--pages and -o aren't taken, and a target whose folder is named out of the "
+         "project stops the packager, nothing read from there",
+         lambda: pages_given.returncode != 0 and "--pages and -o" in pages_given.stderr
+         and output_given.returncode != 0 and not exists(work, "m.xml")
+         and escaped.returncode != 0 and "output_dir" in escaped.stderr
+         or fail_text(escaped, [(r.returncode, r.stderr[-160:])
+                                for r in (pages_given, output_given)])),
+    ]
+
+
+def case_samples_moved(work):
+    """In a project laid out with src/, a sample is written among the
+    run's reports, so each message says to move it to the file it stands
+    for, and moved there it's read; beside that file, as in a project
+    with its sources at its top, it's renamed."""
+    # Each project in a folder of its own, since one can't hold another.
+    outer, work = work, os.path.join(work, "laid")
+
+    def write(name, text):
+        path = os.path.join(outer, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def tool(name, *arguments, folder=None):
+        sandboxed = ["--no-sandbox"] if name.startswith("build-") else []
+        return subprocess.run(["python3", os.path.join(BIN, name), *sandboxed, "-d",
+                               folder or work, *arguments],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def convert(folder=None):
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                              cwd=folder or work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+
+    def said(done):
+        return " ".join((done.stdout + done.stderr).split())
+
+    reports = os.path.join("output", "reports", "book")
+    write("laid/src/book/data.html", HEADED)
+    unnamed = convert()
+    project_sample = os.path.join(work, reports, "project-sample.yaml")
+    with open(project_sample, encoding="utf-8") as fh:
+        filled = re.sub(r"(?m)^  identifier:.*$", "  identifier: org.example.samples",
+                        fh.read(), count=1)
+    os.remove(project_sample)
+    write("laid/project.yaml", filled)
+    named = convert()
+    packaging = tool("build-cartridge.py", "--init")
+    conversion = tool("read-conversion-config.py", "--init")
+    shutil.move(os.path.join(work, reports, "conversion-sample.yaml"),
+                os.path.join(work, "conversion.yaml"))
+    shutil.move(os.path.join(work, reports, "packaging-sample.yaml"),
+                os.path.join(work, "packaging.yaml"))
+    # A sidecar from before drafted-by and reviewed, whose sample has them.
+    with open(os.path.join(work, reports, "table-headers-new.csv"), encoding="utf-8-sig",
+              newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    columns = [c for c in rows[0] if c not in ("drafted-by", "reviewed")]
+    sidecar = os.path.join(work, "sidecars", "book", "table-headers.csv")
+    os.makedirs(os.path.dirname(sidecar))
+    with open(sidecar, "w", newline="", encoding="utf-8") as fh:
+        out = csv.writer(fh)
+        out.writerow(columns)
+        out.writerows([row[c] for c in columns] for row in rows[:2])
+    old_sidecar = convert()
+    headers_sample = os.path.join(work, reports, "table-headers-sample.csv")
+    had_sample = os.path.isfile(headers_sample)
+    if had_sample:
+        shutil.move(headers_sample, sidecar)
+    settled = convert()
+    # A macro texmath can't read, for the sample of definitions.
+    tex = os.path.join(outer, "tex")
+    write("tex/src/book/main.tex", "\\documentclass{book}\n"
+          "\\newcommand{\\odd}[1]{\\ensuremath{\\mathchoice{#1}{#1}{#1}{#1}"
+          "\\kern-1pt\\raise2pt\\hbox{x}}}\n\\begin{document}\n\\chapter{One}\n"
+          "Text $\\odd{a}+1$ here.\n\\end{document}\n")
+    write("tex/project.yaml", "project:\n  identifier: org.example.tex\n  title: Tex\n")
+    macros = convert(tex)
+    macros_sample = os.path.join("output", "reports", "book",
+                                 "latex-conversion-macros-sample.tex")
+    return [
+        ("a run that needs the book's name says to move project-sample.yaml from "
+         "the reports to the project's top, and the sample moved there names the book",
+         lambda: unnamed.returncode != 0
+         and "move it to project.yaml, and run again" in said(unnamed)
+         and "lost by moving it there" in said(unnamed)
+         and "rename it" not in said(unnamed).lower()
+         and named.returncode == 0 and "project-sample.yaml." not in said(named)
+         or fail_text(unnamed, named.stderr[-300:])),
+        ("--init says where each of the packaging and conversion samples goes, and a "
+         "run reads them there",
+         lambda: packaging.returncode == 0 and conversion.returncode == 0
+         and "Move it to packaging.yaml" in said(packaging)
+         and "Move it to conversion.yaml" in said(conversion)
+         and old_sidecar.returncode == 0
+         or fail_text(packaging, said(conversion) + said(old_sidecar)[-300:])),
+        ("a sidecar's sample is moved over the sidecar, in sidecars/, after which the "
+         "run writes none",
+         lambda: had_sample
+         and "Move it to " + os.path.relpath(sidecar, work) in said(old_sidecar)
+         and settled.returncode == 0 and not os.path.isfile(headers_sample)
+         and "no drafted-by" not in said(settled)
+         or fail_text(old_sidecar, said(settled)[-300:])),
+        ("the sample of a LaTeX book's definitions is named where it is, and saved "
+         "as the definitions' file in the project's folder",
+         lambda: "Wrote " + macros_sample + ":" in said(macros)
+         and "save it as latex-conversion-macros.tex in the project's folder." in said(macros)
+         and "latex-conversion-macros.tex in the project's folder" in read(tex, macros_sample)
+         or fail_text(macros, None)),
+    ]
+
+
+def fail_text(done, seen):
+    raise AssertionError(str(seen) + " " + (done.stdout + done.stderr)[-300:])
+
+
 HEADED = """<!DOCTYPE html><html lang="en"><head><title>Data</title></head>
 <body><main><h1>Data</h1>
 <table><tr><td><b>Set</b></td><td><b>Hours</b></td></tr>
@@ -1275,7 +7680,7 @@ def case_html_headers(work):
     where the page says nothing, the page's own <th> where it does, and
     the sidecar over both."""
     os.makedirs(work)
-    with open(os.path.join(work, "data.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "data.html"), "w", encoding="utf-8") as fh:
         fh.write(HEADED)
     first = run_in(work, "")
     page = read(work, "html", "data.html") if exists(
@@ -1283,11 +7688,11 @@ def case_html_headers(work):
     new_rows = read(work, "table-headers-new.csv") if exists(
         work, "table-headers-new.csv") else ""
     import csv
-    with open(os.path.join(work, "table-headers-report.csv"),
+    with open(place(work, "table-headers-report.csv"),
               encoding="utf-8-sig") as fh:
         report = list(csv.DictReader(fh))
     country = next((r for r in report if "Country" in r["preview"]), {})
-    with open(os.path.join(work, "table-headers.csv"), "w",
+    with open(place(work, "table-headers.csv"), "w",
               encoding="utf-8") as fh:
         fh.write("key,headers\n" + country.get("key", "x") + ",none\n")
     run_in(work)
@@ -1371,16 +7776,16 @@ def case_layout_tables(work):
     remediated copy."""
     import csv
     os.makedirs(work)
-    with open(os.path.join(work, "steps.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "steps.html"), "w", encoding="utf-8") as fh:
         fh.write(LAYOUT)
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n  md:\n    format: markdown\n"
                  "  docx:\n    format: docx\n")
     first = run_in(work, "")
     said = first.stdout + first.stderr
 
     def rows(name):
-        path = os.path.join(work, name)
+        path = place(work, name)
         if not os.path.exists(path):
             return []
         with open(path, encoding="utf-8-sig", newline="") as fh:
@@ -1397,7 +7802,7 @@ def case_layout_tables(work):
     # table's role and mark.
     read_as = []
     if exists(work, "steps.json"):
-        with open(os.path.join(work, "steps.json"), encoding="utf-8") as fh:
+        with open(place(work, "steps.json"), encoding="utf-8") as fh:
             def walk(node):
                 if isinstance(node, dict):
                     if node.get("t") == "Table":
@@ -1411,7 +7816,7 @@ def case_layout_tables(work):
             walk(json.load(fh))
     # The filter on its own, on the page as Pandoc reads it, with no pre-pass
     # and no reading filter: the role alone says what's a layout table.
-    alone = subprocess.run(
+    alone = started(
         "pandoc -f html -t json steps.html | pandoc -f json -t html5 --lua-filter="
         + os.path.join(BIN, "figures-and-tables.lua"), shell=True, cwd=work,
         capture_output=True, text=True).stdout
@@ -1421,20 +7826,20 @@ def case_layout_tables(work):
     markdown = read(work, "md", "steps.md") if exists(work, "md", "steps.md") else ""
     fidelity = [r for r in rows("fidelity.csv") if "layout" in str(r)]
     # The Markdown target's page, read back as a book.
-    back = os.path.join(work, "back")
+    back = beside(work, "back")
     os.makedirs(back)
     if markdown:
-        with open(os.path.join(back, "steps.md"), "w", encoding="utf-8") as fh:
+        with open(place(back, "steps.md"), "w", encoding="utf-8") as fh:
             fh.write(markdown)
     run_in(back, "")
     again = tables(back, "html", "steps.html")
     # A person's rows: the unmarked table is layout, and the first one, which
     # the page marks so, a data table with nothing to declare.
     keys = {r["preview"][:8]: r["key"] for r in new}
-    with open(os.path.join(work, "table-headers.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "table-headers.csv"), "w", encoding="utf-8") as fh:
         fh.write("key,headers\n%s,layout\n%s,none\n"
                  % (keys.get("Multiply", "x"), keys.get("Subtract", "y")))
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n  copy:\n    format: source\n")
     second = run_in(work)
     decided = tables(work, "html", "steps.html")
@@ -1442,18 +7847,18 @@ def case_layout_tables(work):
     missing_after = sorted(r["Label"] for r in rows("table-captions-missing.csv"))
     # A page whose layout tables include what the census counts no table: one
     # cell, and pictures alone.
-    others = os.path.join(work, "others")
+    others = beside(work, "others")
     os.makedirs(others)
-    with open(os.path.join(others, "checks.html"), "w", encoding="utf-8") as fh:
+    with open(place(others, "checks.html"), "w", encoding="utf-8") as fh:
         fh.write(LAYOUT_NOT_TABLES)
-    with open(os.path.join(others, "dot.png"), "wb") as fh:
+    with open(place(others, "dot.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
-    with open(os.path.join(others, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(others, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
     run_in(others, "")
     listed = []
-    if os.path.exists(os.path.join(others, "table-headers-new.csv")):
-        with open(os.path.join(others, "table-headers-new.csv"), encoding="utf-8-sig",
+    if os.path.exists(place(others, "table-headers-new.csv")):
+        with open(place(others, "table-headers-new.csv"), encoding="utf-8-sig",
                   newline="") as fh:
             listed = [(r["preview"], r["headers"]) for r in csv.DictReader(fh)]
     return [
@@ -1523,20 +7928,20 @@ def case_layout_word_head(work):
     the Markdown target's copy."""
     import csv
     os.makedirs(work)
-    with open(os.path.join(work, "src.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "src.md"), "w", encoding="utf-8") as fh:
         fh.write("# Resume\n\n| Diploma in game design | Sept. 2015 to Apr. 2018 |\n"
                  "|---|---|\n| Certificate in illustration | Sept. 2014 to Apr. 2015 |\n")
-    subprocess.run(["pandoc", "src.md", "-o", "resume.docx"], cwd=work, check=True)
-    os.remove(os.path.join(work, "src.md"))
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    started(["pandoc", "src.md", "-o", "resume.docx"], cwd=work, check=True)
+    os.remove(place(work, "src.md"))
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n  md:\n    format: markdown\n")
     run_in(work, "")
     keys = []
     if exists(work, "table-headers-new.csv"):
-        with open(os.path.join(work, "table-headers-new.csv"), encoding="utf-8-sig",
+        with open(place(work, "table-headers-new.csv"), encoding="utf-8-sig",
                   newline="") as fh:
             keys = [r["key"] for r in csv.DictReader(fh)]
-    with open(os.path.join(work, "table-headers.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "table-headers.csv"), "w", encoding="utf-8") as fh:
         fh.write("key,headers\n%s,layout\n" % (keys[0] if keys else "x"))
     second = run_in(work)
     page = read(work, "html", "resume.html") if exists(work, "html", "resume.html") else ""
@@ -1560,7 +7965,7 @@ def case_layout_word_head(work):
 def word_with_body(path, body):
     """A Word file Pandoc writes, its body replaced by the OOXML given, so
     it has Pandoc's styles and namespaces and exactly that body."""
-    subprocess.run(["pandoc", "-o", path], input="# Title\n\nText.\n", text=True,
+    started(["pandoc", "-o", path], input="# Title\n\nText.\n", text=True,
                    check=True)
     with zipfile.ZipFile(path) as z:
         items = [(i, z.read(i.filename)) for i in z.infolist()]
@@ -1600,7 +8005,7 @@ def case_word_table_matching(work):
     p, table = ooxml_paragraph, ooxml_table
     formula = ('<m:oMath><m:sSub><m:e><m:r><m:t>x</m:t></m:r></m:e>'
                '<m:sub><m:r><m:t>n</m:t></m:r></m:sub></m:sSub></m:oMath>')
-    word_with_body(os.path.join(work, "kinds.docx"), "".join([
+    word_with_body(place(work, "kinds.docx"), "".join([
         p("Burns by depth:"),
         table([[[p("Burn type")], [p("Depth")]],
                [[p("Superficial")], [p("Epidermis")]],
@@ -1614,15 +8019,15 @@ def case_word_table_matching(work):
                [[p("First")], [p("Start at one")]],
                [[p("Next")], [p("Add two")]]]),
     ]))
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
     run_in(work, "")
     keys = []
     if exists(work, "table-headers-new.csv"):
-        with open(os.path.join(work, "table-headers-new.csv"), encoding="utf-8-sig",
+        with open(place(work, "table-headers-new.csv"), encoding="utf-8-sig",
                   newline="") as fh:
             keys = [r["key"] for r in csv.DictReader(fh)]
-    with open(os.path.join(work, "table-headers.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "table-headers.csv"), "w", encoding="utf-8") as fh:
         fh.write("key,headers\n" + "".join("%s,layout\n" % k for k in keys))
     second = run_in(work)
     page = read(work, "html", "kinds.html") if exists(work, "html", "kinds.html") else ""
@@ -1660,7 +8065,7 @@ def case_word_box_anchor(work):
     # And one whose row the author marked to repeat as a header row.
     repeated = headed.replace("<w:tr>", "<w:tr><w:trPr><w:tblHeader/></w:trPr>").replace(
         "Back up your files, too.", "Totals")
-    word_with_body(os.path.join(work, "box.docx"), "".join([
+    word_with_body(place(work, "box.docx"), "".join([
         p("As ", '<w:hyperlink w:anchor="save-note"><w:r><w:t>the note</w:t></w:r>'
               "</w:hyperlink>", " says, save often."),
         '<w:bookmarkStart w:id="1" w:name="save-note"/><w:bookmarkEnd w:id="1"/>',
@@ -1675,22 +8080,22 @@ def case_word_box_anchor(work):
         p("And a header row alone:"),
         repeated,
     ]))
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
     result = run_in(work, "")
     page = read(work, "html", "box.html") if exists(work, "html", "box.html") else ""
     checked = []
     if exists(work, "output-check.csv"):
-        with open(os.path.join(work, "output-check.csv"), encoding="utf-8-sig", newline="") as fh:
+        with open(place(work, "output-check.csv"), encoding="utf-8-sig", newline="") as fh:
             checked = [r["Check"] for r in csv.DictReader(fh)]
     listed = []
     if exists(work, "table-headers-new.csv"):
-        with open(os.path.join(work, "table-headers-new.csv"), encoding="utf-8-sig",
+        with open(place(work, "table-headers-new.csv"), encoding="utf-8-sig",
                   newline="") as fh:
             listed = [r["preview"] for r in csv.DictReader(fh)]
     missing = []
     if exists(work, "table-captions-missing.csv"):
-        with open(os.path.join(work, "table-captions-missing.csv"), encoding="utf-8-sig",
+        with open(place(work, "table-captions-missing.csv"), encoding="utf-8-sig",
                   newline="") as fh:
             missing = [r["Label"] for r in csv.DictReader(fh)]
     tables = re.findall(r'(<div class="table-wrapper"[^>]*>\s*)?<table([^>]*)>', page)
@@ -1750,9 +8155,9 @@ def case_one_cell_tables(work):
     caption, its own or a label beside it, which its author numbered."""
     import csv
     os.makedirs(work)
-    with open(os.path.join(work, "boxes.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "boxes.html"), "w", encoding="utf-8") as fh:
         fh.write(ONE_CELL_PAGE)
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
     result = run_in(work, "")
     page = read(work, "html", "boxes.html") if exists(work, "html", "boxes.html") else ""
@@ -1760,7 +8165,7 @@ def case_one_cell_tables(work):
     tables = re.findall(pattern, page)
     # The filter on its own, with no pre-pass and no reading filter: one
     # cell is the mark, and two aren't.
-    alone = re.findall(pattern, subprocess.run(
+    alone = re.findall(pattern, started(
         "pandoc -f html -t json boxes.html | pandoc -f json -t html5 --lua-filter="
         + os.path.join(BIN, "figures-and-tables.lua"), shell=True, cwd=work,
         capture_output=True, text=True).stdout)
@@ -1768,7 +8173,7 @@ def case_one_cell_tables(work):
     def rows(name, column):
         if not exists(work, name):
             return []
-        with open(os.path.join(work, name), encoding="utf-8-sig", newline="") as fh:
+        with open(place(work, name), encoding="utf-8-sig", newline="") as fh:
             return [r[column] for r in csv.DictReader(fh)]
     return [
         ("an HTML page's box of one cell is a layout table, asked no caption and "
@@ -1798,14 +8203,14 @@ def case_menu(work):
     previous/next pager; a pass-through page is left as it stands. The
     target has a header and a footer too, and a page its own epigraph and
     closing line, in its metadata."""
-    os.makedirs(os.path.join(work, "_pt"))
-    with open(os.path.join(work, "ch1.md"), "w", encoding="utf-8") as fh:
+    os.makedirs(place(work, "_pt"))
+    with open(place(work, "ch1.md"), "w", encoding="utf-8") as fh:
         fh.write("# Chapter One\n\nOpening.\n\n## First Part\n\nA.\n\n"
                  "## Second Part\n\nB.\n")
-    with open(os.path.join(work, "ch2.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "ch2.md"), "w", encoding="utf-8") as fh:
         fh.write("---\ntitle: Chapter Two\ninclude-before: |\n  > A line before the "
                  "chapter.\ninclude-after: A closing line.\n---\n\n# Chapter Two\n\nTwo.\n")
-    with open(os.path.join(work, "_pt", "about.html"), "w",
+    with open(place(work, "_pt", "about.html"), "w",
               encoding="utf-8") as fh:
         fh.write(HAND.replace("Front Matter", "About"))
     result = convert(work, "defaults:\n  pages:\n    split_level: 2\n"
@@ -1874,18 +8279,18 @@ def case_page_footer(work):
     of them, and so is a link to one of the book's own files, which none
     of them carries; any link is its words in a Word file's footer and the
     LaTeX. A line break is one in each, and an id is left out."""
-    first = os.path.join(work, "first")
+    first = place(work, "first")
     os.makedirs(first, exist_ok=True)
     for name, text in (("ch1.md", "# Chapter One\n\nOpening.[^1]\n\n[^1]: A note.\n"),
                        ("ch2.md", "# Chapter Two\n\nTwo.[^2]\n\n[^2]: Another.\n")):
-        with open(os.path.join(first, name), "w", encoding="utf-8") as fh:
+        with open(place(first, name), "w", encoding="utf-8") as fh:
             fh.write(text)
-    with open(os.path.join(first, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(first, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.fixtures\n"
                  "  title: The Fixture Book\n  contents:\n"
                  "    - title: Part\n      items: [ch1, ch2]\n")
     for name in ("cover.png", "cc.png"):
-        with open(os.path.join(first, name), "wb") as fh:
+        with open(place(first, name), "wb") as fh:
             fh.write(ONE_PIXEL)
     footer = ("defaults:\n  footer: |\n    Read *this book*, and the others in its series, "
               "free at [example.org](https://example.org){#site},\\\n"
@@ -1902,7 +8307,7 @@ def case_page_footer(work):
                      project=False, fixtures=())
 
     docs = {}
-    epub = os.path.join(first, "epub", "org.example.fixtures.epub")
+    epub = place(first, "epub", "org.example.fixtures.epub")
     if os.path.exists(epub):
         with zipfile.ZipFile(epub) as z:
             docs = {n: z.read(n).decode("utf-8") for n in z.namelist()
@@ -1924,7 +8329,7 @@ def case_page_footer(work):
         its own, which every section names first, as the schema orders a
         section's children, related, typed, and styled."""
         import xml.dom.minidom
-        with zipfile.ZipFile(os.path.join(first, "word", name)) as z:
+        with zipfile.ZipFile(place(first, "word", name)) as z:
             parts = {n: z.read(n).decode("utf-8") for n in z.namelist()
                      if n.endswith((".xml", ".rels"))}
         part = parts.get("word/tiqfooter.xml", "")
@@ -1947,19 +8352,19 @@ def case_page_footer(work):
                 in parts["[Content_Types].xml"]
                 and 'w:styleId="Footer"' in parts["word/styles.xml"])
 
-    words = sorted(n for n in os.listdir(os.path.join(first, "word"))
+    words = sorted(n for n in os.listdir(place(first, "word"))
                    if n.endswith(".docx")) if exists(first, "word") else []
 
     def word_part(name):
         """A Word file's footer part, as written."""
-        with zipfile.ZipFile(os.path.join(first, "word", name)) as z:
+        with zipfile.ZipFile(place(first, "word", name)) as z:
             return z.read("word/tiqfooter.xml").decode("utf-8") \
                 if "word/tiqfooter.xml" in z.namelist() else ""
 
     def text_of(folder, ext):
         found = {}
         if exists(first, folder):
-            for name in sorted(os.listdir(os.path.join(first, folder))):
+            for name in sorted(os.listdir(place(first, folder))):
                 if name.endswith(ext):
                     found[name] = read(first, folder, name)
         return found
@@ -1971,17 +8376,17 @@ def case_page_footer(work):
     def read_back(folder, ext):
         """The target's files converted again as the book's sources, the
         footer set as before: each page's HTML, by its name."""
-        again = os.path.join(work, "back-" + folder)
+        again = place(work, "back-" + folder)
         os.makedirs(again, exist_ok=True)
         if not exists(first, folder):
             return {}
-        for name in os.listdir(os.path.join(first, folder)):
+        for name in os.listdir(place(first, folder)):
             if name.endswith(ext):
-                shutil.copy(os.path.join(first, folder, name), again)
-        shutil.copy(os.path.join(first, "project.yaml"), again)
-        with open(os.path.join(again, "conversion.yaml"), "w", encoding="utf-8") as fh:
+                shutil.copy(place(first, folder, name), again)
+        shutil.copy(place(first, "project.yaml"), again)
+        with open(place(again, "conversion.yaml"), "w", encoding="utf-8") as fh:
             fh.write(footer + "targets:\n  html:\n    format: html\n")
-        subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                        cwd=again, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         return {name: read(again, "html", name) for name in ("ch1.html", "ch2.html")
                 if exists(again, "html", name)}
@@ -1996,13 +8401,13 @@ def case_page_footer(work):
     md_back, adoc_back = read_back("md", ".md"), read_back("adoc", ".adoc")
 
     # A book whose pages, merged a file to each, include one named footer.
-    merged = os.path.join(work, "merged")
+    merged = place(work, "merged")
     os.makedirs(merged, exist_ok=True)
     for name, text in (("ch1.md", "# Chapter One\n\nOne.\n"),
                        ("footer.md", "# Footer Studies\n\nThe study of feet.\n")):
-        with open(os.path.join(merged, name), "w", encoding="utf-8") as fh:
+        with open(place(merged, name), "w", encoding="utf-8") as fh:
             fh.write(text)
-    with open(os.path.join(merged, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(merged, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.merged\n  title: Merged\n"
                  "  contents: [ch1, footer]\n")
     convert(merged, 'defaults:\n  footer: "Shared under CC BY."\n'
@@ -2123,24 +8528,24 @@ Code stays: `<p align="center">` and
 def case_markdown_html(work):
     """Raw HTML in a Markdown source is read as HTML and cleaned the way
     an HTML source is; code is left exactly as written."""
-    os.makedirs(os.path.join(work, "assets"))
-    with open(os.path.join(work, "assets", "Curve.png"), "wb") as fh:
+    os.makedirs(place(work, "assets"))
+    with open(place(work, "assets", "Curve.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
-    with open(os.path.join(work, "raw.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "raw.md"), "w", encoding="utf-8") as fh:
         fh.write(RAW_MD)
     result = convert(work, "targets:\n  html:\n    format: html\n"
                            "  md:\n    format: markdown\n"
-                           "  epub:\n    format: epub3\n", fixtures=())
+                           "  epub:\n    format: epub3\n", arguments=("--allow-remote-pictures",), fixtures=())
     page = read(work, "html", "raw.html") if exists(
         work, "html", "raw.html") else ""
     chapter, epub_text = "", ""
-    for name in (os.listdir(os.path.join(work, "epub"))
+    for name in (os.listdir(place(work, "epub"))
                  if exists(work, "epub") else []):
-        with zipfile.ZipFile(os.path.join(work, "epub", name)) as book:
+        with zipfile.ZipFile(place(work, "epub", name)) as book:
             epub_text += "".join(book.read(n).decode("utf-8", "replace")
                                  for n in book.namelist()
                                  if n.endswith(".xhtml"))
-        with zipfile.ZipFile(os.path.join(work, "epub", name)) as book:
+        with zipfile.ZipFile(place(work, "epub", name)) as book:
             chapter = "".join(book.read(n).decode("utf-8")
                               for n in book.namelist() if "badge" in
                               book.read(n).decode("utf-8", "replace"))
@@ -2249,7 +8654,7 @@ def case_markdown_raw_code(work):
     os.makedirs(work)
     for name, text in (("code.md", RAW_CODE_MD), ("grid.md", RAW_GRID_MD),
                        ("pipe.md", RAW_PIPE_MD)):
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
     result = convert(work, "targets:\n  html:\n    format: html\n"
                            "  md:\n    format: markdown\n", fixtures=())
@@ -2403,17 +8808,17 @@ def case_note_in_link(work):
     caption's left out of the caption its list takes; and keep the
     author's text in the Markdown target."""
     os.makedirs(work)
-    with open(os.path.join(work, "links.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "links.md"), "w", encoding="utf-8") as fh:
         fh.write(NOTE_LINK_MD)
-    with open(os.path.join(work, "alone.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "alone.md"), "w", encoding="utf-8") as fh:
         fh.write(NOTE_ALONE_MD)
-    with open(os.path.join(work, "pairs.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "pairs.md"), "w", encoding="utf-8") as fh:
         fh.write(NOTE_PAIRS_MD)
     # A page whose title is its own heading, which the filter takes out of
     # the body and puts back (title_heading).
-    with open(os.path.join(work, "titled.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "titled.md"), "w", encoding="utf-8") as fh:
         fh.write("# Titled[^x][^y]\n\nIts words.\n\n[^x]: Note x.\n[^y]: Note y.\n")
-    with open(os.path.join(work, "square.png"), "wb") as fh:
+    with open(place(work, "square.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
     result = convert(work, "targets:\n  html:\n    format: html\n"
                            "  md:\n    format: markdown\n  epub:\n    format: epub3\n"
@@ -2430,7 +8835,7 @@ def case_note_in_link(work):
     deferred = r"\\(?:footnotemark\{\}|pandocfootnotemark\{\d+\})"
     titled = read(work, "html", "titled.html") if exists(work, "html", "titled.html") else ""
     epub_files = {}
-    epubs = glob.glob(os.path.join(work, "epub", "*.epub"))
+    epubs = glob.glob(place(work, "epub", "*.epub"))
     if epubs:
         with zipfile.ZipFile(epubs[0]) as z:
             epub_files = {n: z.read(n).decode("utf-8") for n in z.namelist()
@@ -2570,16 +8975,16 @@ def case_bands(work):
     that is one cell across, a band or a title. And a page with no title
     stays one."""
     os.makedirs(work)
-    with open(os.path.join(work, "bands.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "bands.html"), "w", encoding="utf-8") as fh:
         fh.write(BANDED)
-    with open(os.path.join(work, "heads.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "heads.html"), "w", encoding="utf-8") as fh:
         fh.write(HEADS)
-    with open(os.path.join(work, "untitled.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "untitled.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head></head><body>'
                  "<p>No title here.</p></body></html>\n")
     pages = ("bands.html", "heads.html", "untitled.html")
     def run_with(where, config):
-        with open(os.path.join(where, "conversion.yaml"), "w",
+        with open(place(where, "conversion.yaml"), "w",
                   encoding="utf-8") as fh:
             fh.write(config)
         return run_in(where, "  contents:\n    - bands\n    - heads\n    - untitled\n")
@@ -2594,7 +8999,7 @@ def case_bands(work):
                              for c in re.findall(r"<caption>(.*?)</caption>",
                                                  text, re.S)]
     back = work + "-from-md"
-    shutil.copytree(os.path.join(work, "md"), back)
+    shutil.copytree(place(work, "md"), back)
     run_with(back, "targets:\n  html:\n    format: html\n")
     again = read(back, "html", "bands.html") if exists(
         back, "html", "bands.html") else ""
@@ -2605,13 +9010,13 @@ def case_bands(work):
     shutil.copytree(work, captioned, ignore=shutil.ignore_patterns(
         "html", "md", "*.json"))
     import csv
-    with open(os.path.join(work, "table-headers-new.csv"),
+    with open(place(work, "table-headers-new.csv"),
               encoding="utf-8-sig") as fh:
         rows = list(csv.DictReader(fh))
     for row in rows:
         if "Labor" in row["preview"]:
             row["part-captions"] = "Cost at $40 a worker | Cost at $55 a worker"
-    with open(os.path.join(captioned, "table-headers.csv"), "w",
+    with open(place(captioned, "table-headers.csv"), "w",
               encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
         writer.writeheader()
@@ -2631,13 +9036,13 @@ def case_bands(work):
     column_again = column + "-again"
     os.makedirs(column_again)
     for name in pages:
-        shutil.copy(os.path.join(column, "html", name), column_again)
+        shutil.copy(place(column, "html", name), column_again)
     run_with(column_again, column_config)
     cells = lambda text: re.findall(r"<t[hd][^>]*>[^<]*", text)
     fixed = work + "-from-html"
     os.makedirs(fixed)
     for name in pages:
-        shutil.copy(os.path.join(work, "html", name), fixed)
+        shutil.copy(place(work, "html", name), fixed)
     run_with(fixed, "targets:\n  html:\n    format: html\n")
     flat = lambda text: " ".join(re.sub(r"<[^>]+>", " ", text).split())
     return [
@@ -2793,10 +9198,10 @@ def case_group_heads(work):
     and as they do under bands."""
     os.makedirs(work)
     for name, text in (("money", GROUP_HEADS), ("measures", BANDED_HEADS)):
-        with open(os.path.join(work, name + ".html"), "w", encoding="utf-8") as fh:
+        with open(place(work, name + ".html"), "w", encoding="utf-8") as fh:
             fh.write(text)
     def run_with(where, config, pages=("money", "measures")):
-        with open(os.path.join(where, "conversion.yaml"), "w",
+        with open(place(where, "conversion.yaml"), "w",
                   encoding="utf-8") as fh:
             fh.write(config)
         return run_in(where, "  contents:\n"
@@ -2809,11 +9214,11 @@ def case_group_heads(work):
     run_with(work, both)
     page, md = output(work, "html", "money"), output(work, "md", "money")
     back = work + "-from-md"
-    shutil.copytree(os.path.join(work, "md"), back)
+    shutil.copytree(place(work, "md"), back)
     run_with(back, both)
     grouped = work + "-grouped"
     os.makedirs(grouped)
-    with open(os.path.join(grouped, "money.html"), "w", encoding="utf-8") as fh:
+    with open(place(grouped, "money.html"), "w", encoding="utf-8") as fh:
         fh.write(GROUPED_BY_PAGE)
     run_with(grouped, "targets:\n  html:\n    format: html\n", ("money",))
     body = lambda text: text[text.find("<body>"):]
@@ -2943,10 +9348,10 @@ def case_heading_levels(work):
     skips nothing keeps its level; the run says how many moved; the output
     check finds no skip; and source keeps the source's levels."""
     def book(name, setting=""):
-        where = os.path.join(work, name)
+        where = place(work, name)
         os.makedirs(where)
         for stem, text in (("levels", LEVELS_TITLED), ("untitled", LEVELS_UNTITLED)):
-            with open(os.path.join(where, stem + ".md"), "w", encoding="utf-8") as fh:
+            with open(place(where, stem + ".md"), "w", encoding="utf-8") as fh:
                 fh.write(text)
         result = convert(where, setting + "targets:\n  html:\n    format: html\n"
                                           "  md:\n    format: markdown\n",
@@ -2954,7 +9359,7 @@ def case_heading_levels(work):
         pages = {stem: read(where, "html", stem + ".html")
                  if exists(where, "html", stem + ".html") else ""
                  for stem in ("levels", "untitled")}
-        check = os.path.join(where, "output-check.csv")
+        check = place(where, "output-check.csv")
         skips = 0
         if os.path.exists(check):
             with open(check, encoding="utf-8-sig", newline="") as fh:
@@ -3002,11 +9407,11 @@ def case_heading_ids(work):
     and the table after it is renamed, as a Markdown heading keeps its,
     and each such rename is a row of ids-renamed.csv."""
     os.makedirs(work)
-    with open(os.path.join(work, "costs.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "costs.html"), "w", encoding="utf-8") as fh:
         fh.write(HEADING_IDS)
-    with open(os.path.join(work, "prices.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "prices.md"), "w", encoding="utf-8") as fh:
         fh.write(HEADING_IDS_MD)
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n  md:\n    format: markdown\n")
     run_in(work, "  contents:\n    - costs\n    - prices\n")
     def output(target, name):
@@ -3016,7 +9421,7 @@ def case_heading_ids(work):
     costs, prices = output("html", "costs"), output("html", "prices")
     rows = []
     if exists(work, "ids-renamed.csv"):
-        with open(os.path.join(work, "ids-renamed.csv"), encoding="utf-8-sig",
+        with open(place(work, "ids-renamed.csv"), encoding="utf-8-sig",
                   newline="") as fh:
             rows = list(csv.reader(fh))
     tag = lambda text, name: (re.search(r'<(\w+)[^>]*\bid="%s"' % name, text)
@@ -3106,22 +9511,22 @@ def case_narrow_group(work):
     stopped on a call of nil."""
     # Pandoc 3.9's Lua, as far as this goes: an init.lua in the user data
     # folder, which Pandoc runs before a filter, takes the constructor away.
-    data = os.path.join(work, "xdg")
-    os.makedirs(os.path.join(data, "pandoc"))
-    with open(os.path.join(data, "pandoc", "init.lua"), "w", encoding="utf-8") as fh:
+    data = place(work, "xdg")
+    os.makedirs(place(data, "pandoc"))
+    with open(place(data, "pandoc", "init.lua"), "w", encoding="utf-8") as fh:
         fh.write("pandoc.TableBody = nil\n")
     books = {}
     for name, env in (("book", None), ("without", dict(os.environ, XDG_DATA_HOME=data))):
-        books[name] = os.path.join(work, name)
+        books[name] = place(work, name)
         os.makedirs(books[name])
         for page, text in (("forms", NARROW_GROUP), ("money", BALANCE_BANDS),
                            ("heads", HEAD_ROWS_ONLY)):
-            with open(os.path.join(books[name], page + ".html"), "w", encoding="utf-8") as fh:
+            with open(place(books[name], page + ".html"), "w", encoding="utf-8") as fh:
                 fh.write(text)
-        with open(os.path.join(books[name], "table-headers.csv"), "w", encoding="utf-8") as fh:
+        with open(place(books[name], "table-headers.csv"), "w", encoding="utf-8") as fh:
             fh.write("key,headers,split-at,caption-rows,part-captions,source,label\n"
                      + HEAD_ROWS_ONLY_KEY + ",none,,,,heads.html,Table 2.1 Rates\n")
-        with open(os.path.join(books[name], "conversion.yaml"), "w",
+        with open(place(books[name], "conversion.yaml"), "w",
                   encoding="utf-8") as fh:
             fh.write("targets:\n  html:\n    format: html\n"
                      "  grouped:\n    format: html\n    tables:\n      bands: group\n"
@@ -3151,7 +9556,7 @@ def case_narrow_group(work):
          lambda: grouped.count("<tbody") == 2
          and columned.count('scope="rowgroup"') == 2
          and heads.count("<td") == 4 and "<th" not in heads.split("<table", 1)[-1]
-         and all(same_pages(os.path.join(book, target), os.path.join(books["without"], target))
+         and all(same_pages(place(book, target), place(books["without"], target))
                  for target in ("html", "grouped", "columned"))),
     ]
 
@@ -3159,7 +9564,7 @@ def case_scheme_case(work):
     """A link whose scheme is in capitals, as a source may type it, is a
     link to another site, not a file of the book's."""
     os.makedirs(work)
-    with open(os.path.join(work, "caps.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "caps.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>Capitals</title>'
                  '</head><body><main><h1>Capitals</h1><p>The <a href='
                  '"Http://example.org/study.pdf">study</a>, <a href='
@@ -3167,10 +9572,10 @@ def case_scheme_case(work):
                  '"MAILTO:a@example.org">its authors</a>.</p><p><img src='
                  '"Http://example.org/chart.png" alt="A chart of the study\'s '
                  'findings"></p></main></body></html>\n')
-    with open(os.path.join(work, "conversion.yaml"), "w",
+    with open(place(work, "conversion.yaml"), "w",
               encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
-    run = run_in(work, "  contents:\n    - caps\n")
+    run = run_in(work, "  contents:\n    - caps\n", arguments=("--allow-remote-pictures",))
     check = read(work, "output-check.csv") if exists(
         work, "output-check.csv") else ""
     return [
@@ -3193,15 +9598,15 @@ def case_compare_blocks(work):
     for name, quote, item in (("one", "<blockquote><p>Said.</p></blockquote>",
                                "<li>three</li>"),
                               ("two", "<p>Said.</p>", "")):
-        os.makedirs(os.path.join(work, name))
-        with open(os.path.join(work, name, "q.html"), "w",
+        os.makedirs(place(work, name))
+        with open(place(work, name, "q.html"), "w",
                   encoding="utf-8") as fh:
             fh.write(page % (quote, item))
-    run = subprocess.run(["python3", os.path.join(ROOT, "util", "compare-output.py"),
-                          os.path.join(work, "one"), os.path.join(work, "two")],
+    run = started(["python3", os.path.join(ROOT, "util", "compare-output.py"),
+                          place(work, "one"), place(work, "two")],
                          capture_output=True, text=True)
-    same = subprocess.run(["python3", os.path.join(ROOT, "util", "compare-output.py"),
-                           os.path.join(work, "one"), os.path.join(work, "one")],
+    same = started(["python3", os.path.join(ROOT, "util", "compare-output.py"),
+                           place(work, "one"), place(work, "one")],
                           capture_output=True, text=True)
     return [
         ("a blockquote turned paragraph is reported",
@@ -3215,9 +9620,10 @@ def case_compare_blocks(work):
 
 
 def case_warc_direct(work):
-    """convert.py in a directory holding a web archive and nothing else
-    unpacks it and converts the pages; later runs leave the pages, the
-    book from then on, alone."""
+    """A project whose part names a web archive in upstream/ as its from
+    has it unpacked into the part's folder by its first run, which
+    converts the pages; later runs leave the pages, the book from then
+    on, alone. The archive alone in a folder isn't a project."""
     import importlib.util
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: unpacking needs html5lib or lxml", lambda: True)]
@@ -3235,70 +9641,88 @@ def case_warc_direct(work):
         for name in ("one", "two"))
     config = "targets:\n  html:\n    format: html\n"
 
-    def fresh(where, extra=None):
-        os.makedirs(where)
-        with open(os.path.join(where, "crawl.warc.gz"), "wb") as fh:
+    def fresh(where):
+        os.makedirs(os.path.join(where, "upstream"))
+        with open(os.path.join(where, "upstream", "crawl.warc.gz"), "wb") as fh:
             fh.write(archive)
         with open(os.path.join(where, "conversion.yaml"), "w") as fh:
             fh.write(config)
-        for name, text in (extra or {}).items():
-            with open(os.path.join(where, name), "w") as fh:
-                fh.write(text)
+        with open(os.path.join(where, "project.yaml"), "w") as fh:
+            fh.write("project:\n  title: Mine\n  parts:\n    book:\n      kind: book\n"
+                     "      from: upstream/crawl.warc.gz\n")
 
     def run(where, *flags):
-        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick",
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
                                "--quiet", *flags], cwd=where,
                               capture_output=True, text=True,
                               stdin=subprocess.DEVNULL)
+
+    def held(where, *names):
+        folder = os.path.join(where, *names)
+        return sorted(n for n in os.listdir(folder) if n.endswith(".html")) \
+            if os.path.isdir(folder) else []
     fresh(work)
     first = run(work)
-    pages = sorted(n for n in os.listdir(work) if n.endswith(".html"))
-    converted = sorted(n for n in os.listdir(os.path.join(work, "html"))
-                       if n.endswith(".html")) if os.path.isdir(
-        os.path.join(work, "html")) else []
-    corrected = ""
+    pages = held(work, "src", "book")
+    converted = held(work, "output", "html")
+    corrected, second = "", None
     if pages:
-        path = os.path.join(work, pages[0])
+        path = os.path.join(work, "src", "book", pages[0])
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text.replace("page.", "page, corrected."))
         second = run(work)
-        with open(os.path.join(work, "html", pages[0]), encoding="utf-8") as fh:
+        with open(os.path.join(work, "output", "html", pages[0]), encoding="utf-8") as fh:
             corrected = fh.read()
-    kept = work + "-kept"
-    fresh(kept, {"project.yaml": "project:\n  title: Mine\n"})
-    run(kept)
     checked = work + "-checked"
     fresh(checked)
     check = run(checked, "--check-only")
-    # Both names an unpacked project.yaml could take are here: the run
-    # stops, and stops before moving anything, the pages included.
-    clash = work + "-clash"
-    fresh(clash, {"project.yaml": "project:\n  title: Mine\n",
-                  "project-unpacked.yaml": "project:\n  title: Older\n"})
-    clashed = run(clash)
+    # The archive and the settings alone in a folder, as a run once read.
+    alone = work + "-alone"
+    os.makedirs(alone)
+    with open(os.path.join(alone, "crawl.warc.gz"), "wb") as fh:
+        fh.write(archive)
+    with open(os.path.join(alone, "conversion.yaml"), "w") as fh:
+        fh.write(config)
+    lone = run(alone)
+    # The same archive with a request that sent a cookie, a dummy value
+    # standing for a recording browser's sign-in.
+    cookied = work + "-cookied"
+    fresh(cookied)
+    with open(os.path.join(cookied, "upstream", "crawl.warc.gz"), "ab") as fh:
+        fh.write(site.warc_request("https://example.org/book/one.html",
+                                   "Cookie: SID=dummycookie123"))
+    warned = run(cookied)
     return [
-        ("a directory holding only a WARC is unpacked into it, project.yaml "
-         "and all", lambda: len(pages) == 2 and os.path.isfile(
-             os.path.join(work, "project.yaml"))),
+        ("a part's WARC in upstream/ is unpacked into the part's folder by the project's "
+         "first run", lambda: len(pages) == 2
+         and "upstream/crawl.warc.gz unpacked into" in first.stderr
+         or fail(first.stderr[-600:])),
         ("and its pages are converted in the same run",
          lambda: len(converted) >= 2),
-        ("a later run converts the corrected page and doesn't unpack again",
-         lambda: "corrected" in corrected),
-        ("a project.yaml already there is kept, the unpacker's beside it",
-         lambda: "Mine" in open(os.path.join(kept, "project.yaml")).read()
-         and os.path.isfile(os.path.join(kept, "project-unpacked.yaml"))),
-        ("--check-only unpacks nothing",
-         lambda: not [n for n in os.listdir(checked) if n.endswith(".html")]),
-        ("a name the archive's files would take, here already, stops the "
-         "run before anything is moved",
-         lambda: clashed.returncode != 0
-         and "project-unpacked.yaml is already here" in clashed.stderr
-         + clashed.stdout
-         and not [n for n in os.listdir(clash) if n.endswith(".html")]
-         and "Older" in open(os.path.join(clash,
-                                          "project-unpacked.yaml")).read()),
+        ("a later run converts the corrected page, doesn't unpack again, and says the "
+         "folder no longer matches the archive",
+         lambda: "corrected" in corrected and "unpacked into" not in second.stderr
+         and "no longer matches" in second.stderr),
+        ("the project's project.yaml is kept, the unpacker's beside the report",
+         lambda: "Mine" in open(os.path.join(work, "project.yaml")).read()
+         and os.path.isfile(os.path.join(work, "output", "reports", "book",
+                                         "project-unpacked.yaml"))),
+        ("--check-only says the archive would be unpacked, and unpacks nothing",
+         lambda: "would be unpacked" in check.stderr + check.stdout
+         and not held(checked, "src", "book")),
+        ("the archive alone in a folder isn't a project: the run stops and unpacks "
+         "nothing",
+         lambda: lone.returncode != 0 and "isn't a project" in lone.stderr
+         and sorted(os.listdir(alone)) == ["conversion.yaml", "crawl.warc.gz"]),
+        ("the first run passes on the unpacker's warning of the cookies the archive "
+         "holds, and never the cookie",
+         lambda: warned.returncode == 0
+         and "WARNING: crawl.warc.gz holds the cookies or tokens" in warned.stderr
+         and "upstream/crawl.warc.gz, which holds them too" in warned.stderr
+         and "dummycookie123" not in warned.stdout + warned.stderr
+         or fail(warned.stderr[-600:])),
     ]
 
 
@@ -3371,24 +9795,27 @@ def case_cartridge(work):
         z.write(os.path.join(FIXTURES, "metadata.docx"), "web_resources/reading.docx")
         z.write(os.path.join(FIXTURES, "tables.docx"), "web_resources/Setup Checklist.docx")
         z.writestr("non_cc_assessments/q.qti", "<questestinterop/>")
+    def unpacked(folder, cartridge, *options, targets="  epub:\n    format: epub3\n"):
+        """The cartridge unpacked as a project's book, and the project
+        converted."""
+        subprocess.run(["python3", os.path.join(BIN, "unpack-cartridge.py"), cartridge,
+                        "-o", folder, *options], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+            fh.write("targets:\n  html:\n    format: html\n" + targets)
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                               "--quiet"], cwd=folder, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
     book = os.path.join(work, "book")
-    os.makedirs(book)
-    shutil.copy(course, book)
-    with open(os.path.join(book, "conversion.yaml"), "w") as fh:
-        fh.write("targets:\n  html:\n    format: html\n"
-                 "  epub:\n    format: epub3\n")
-    run = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
-                         cwd=book, capture_output=True, text=True,
-                         stdin=subprocess.DEVNULL)
+    run = unpacked(book, course)
     project = open(os.path.join(book, "project.yaml")).read() if exists(
         book, "project.yaml") else ""
-    report = open(os.path.join(book, "unpack-report.csv")).read() if exists(
-        book, "unpack-report.csv") else ""
+    report = read(book, "unpack-report.csv") if exists(book, "unpack-report.csv") else ""
     page_b_out = read(book, "Read-this-week.html") if exists(
         book, "Read-this-week.html") else ""
     a_out = read(book, "html", "a.html") if exists(book, "html", "a.html") else ""
-    checked = open(os.path.join(book, "output-check.csv")).read() if exists(
-        book, "output-check.csv") else ""
+    checked = read(book, "output-check.csv") if exists(book, "output-check.csv") else ""
     epub_text = ""
     for root_dir, _, files in os.walk(book):
         for name in files:
@@ -3398,41 +9825,36 @@ def case_cartridge(work):
                                         for n in z.namelist()
                                         if n.endswith(".xhtml"))
 
-    # The same cartridge with --linked-documents.
+    # The same cartridge with --linked-documents, which is the
+    # unpacker's option: a run takes it from a part's from.
     linked = os.path.join(work, "linked")
-    os.makedirs(linked)
-    shutil.copy(course, linked)
-    with open(os.path.join(linked, "conversion.yaml"), "w") as fh:
-        fh.write("targets:\n  html:\n    format: html\n"
-                 "  epub:\n    format: epub3\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet",
-                    "--linked-documents"], cwd=linked, capture_output=True,
-                   text=True, stdin=subprocess.DEVNULL)
+    unpacked(linked, course, "--linked-documents")
     linked_project = open(os.path.join(linked, "project.yaml")).read() if exists(
         linked, "project.yaml") else ""
     linked_a = read(linked, "html", "a.html") if exists(linked, "html", "a.html") else ""
-    linked_checked = open(os.path.join(linked, "output-check.csv")).read() if exists(
+    linked_checked = read(linked, "output-check.csv") if exists(
         linked, "output-check.csv") else ""
+    asked = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+                            "--check-only", "--linked-documents"], cwd=linked,
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     # Our own cartridge, read back.
     ours = os.path.join(work, "ours")
     convert(ours, "targets:\n  html:\n    format: html\n", arguments=["--zip"])
     back = os.path.join(work, "back")
-    os.makedirs(back)
-    built = os.path.join(ours, "org.example.fixtures.imscc")
+    built = place(ours, "org.example.fixtures.imscc")
     if os.path.exists(built):
-        shutil.copy(built, back)
-    with open(os.path.join(back, "conversion.yaml"), "w") as fh:
-        fh.write("targets:\n  html:\n    format: html\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
-                   cwd=back, capture_output=True, text=True,
-                   stdin=subprocess.DEVNULL)
+        unpacked(back, built, targets="")
     agree = subprocess.run(["python3", os.path.join(ROOT, "util", "compare-output.py"),
-                            os.path.join(ours, "html"), os.path.join(back, "html")],
+                            place(ours, "html"), place(back, "html")],
                            capture_output=True, text=True).stdout
     return [
-        ("a cartridge alone in a directory is unpacked and converted",
-         lambda: run.returncode == 0 and exists(book, "html", "a.html")),
+        ("a cartridge unpacked as a project's book converts, the cartridge copied to the "
+         "project's upstream/ and named as the part's from",
+         lambda: run.returncode == 0 and exists(book, "html", "a.html")
+         and os.path.isfile(os.path.join(book, "upstream", "course.imscc"))
+         and 'file: "upstream/course.imscc"' in project
+         or fail(run.stderr[-600:])),
         ("modules are groups, and a Canvas text header groups the entries "
          "after it", lambda: re.search(r'title: "Week 1"\s+items:\s+- title: '
                                        r'"Readings"\s+items:\s+- page: a', project)),
@@ -3457,6 +9879,8 @@ def case_cartridge(work):
          "the switch would make it a page",
          lambda: 'href="web_resources/Setup-Checklist.docx"' in a_out
          and "linked-document-kept" in report),
+        ("--linked-documents given to a run stops it, naming the part's from as its place",
+         lambda: asked.returncode != 0 and "options: [--linked-documents]" in asked.stderr),
         ("with --linked-documents it's a page beneath the page linking to it, "
          "titled by the link, in the HTML and the EPUB",
          lambda: re.search(r'- title: "Page A"\s+items:\s+- page: a\s+'
@@ -3481,16 +9905,32 @@ def case_cartridge(work):
 
 
 def case_zip(work):
-    """A plain zip of a book's files, alone in a directory: extracted with
-    the folder around it dropped, nothing let outside the book, the
-    directory's own settings kept, and nothing done with a zip holding no
-    sources or with a slide deck, which is a zip too."""
+    """A plain zip of a book's files, named as a part's from: extracted
+    into the part's folder with the folder around it dropped, nothing let
+    outside it, the project's own settings the ones read, a browser's
+    save in a zip unpacked as one, and a slide deck, which is a zip too,
+    read as a deck."""
     import importlib.util
     import zipfile
     os.makedirs(work)
-    book = os.path.join(work, "book")
-    os.makedirs(book)
-    with zipfile.ZipFile(os.path.join(book, "My Book.zip"), "w") as z:
+
+    def project(name, archive, targets="html:\n    format: html"):
+        folder = os.path.join(work, name)
+        os.makedirs(os.path.join(folder, "upstream"))
+        with open(os.path.join(folder, "project.yaml"), "w") as fh:
+            fh.write("project:\n  title: A Book\n  parts:\n    book:\n      kind: book\n"
+                     "      from:\n"
+                     f"        file: upstream/{archive}\n        unpacker: archive\n")
+        with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+            fh.write(f"targets:\n  {targets}\n")
+        return folder, zipfile.ZipFile(os.path.join(folder, "upstream", archive), "w")
+
+    def run(where):
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                               "--quiet"], cwd=where, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+    book, z = project("book", "My Book.zip")
+    with z:
         z.writestr("My Book/ch1.md", "# One\n\n![A dot](images/dot.png)\n")
         z.writestr("My Book/ch2.md", "# Two\n\nThe first draft.\n")
         z.writestr("My Book/images/dot.png", ONE_PIXEL)
@@ -3498,100 +9938,141 @@ def case_zip(work):
         z.writestr("My Book/.DS_Store", "junk")
         z.writestr("__MACOSX/My Book/._ch1.md", "junk")
         z.writestr("../evil.txt", "outside")
-    with open(os.path.join(book, "conversion.yaml"), "w") as fh:
-        fh.write("targets:\n  html:\n    format: html\n")
-
-    def run(where):
-        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick",
-                               "--quiet"], cwd=where, capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL)
+    sources = os.path.join(book, "src", "book")
     first = run(book)
-    if exists(book, "ch2.md"):
-        with open(os.path.join(book, "ch2.md"), "w") as fh:
+    if os.path.exists(os.path.join(sources, "ch2.md")):
+        with open(os.path.join(sources, "ch2.md"), "w") as fh:
             fh.write("# Two\n\nThe corrected draft.\n")
     second = run(book)
-    with zipfile.ZipFile(os.path.join(book, "another.zip"), "w") as z:
-        z.writestr("other.md", "# Other\n")
-    second_run = run(book)
-    empty = os.path.join(work, "empty")
-    os.makedirs(empty)
-    with zipfile.ZipFile(os.path.join(empty, "handouts.zip"), "w") as z:
+    empty, z = project("empty", "handouts.zip")
+    with z:
         z.writestr("handouts/slides.pdf", b"%PDF-1.4")
     none = run(empty)
     deck = os.path.join(work, "deck")
-    os.makedirs(deck)
-    with zipfile.ZipFile(os.path.join(deck, "talk.pptx"), "w") as z:
+    os.makedirs(os.path.join(deck, "src", "slides"))
+    with zipfile.ZipFile(os.path.join(deck, "src", "slides", "talk.pptx"), "w") as z:
         z.writestr("[Content_Types].xml", "<Types/>")
     deck_run = run(deck)
     # An OpenStax DOCX download: two folders around the Word files.
-    openstax = os.path.join(work, "openstax")
-    os.makedirs(openstax)
-    with zipfile.ZipFile(os.path.join(openstax, "Book_-_DOCX_Customization.zip"), "w") as z:
+    openstax, z = project("openstax", "Book_-_DOCX_Customization.zip")
+    with z:
         for name in ("tables.docx", "metadata.docx"):
             z.write(os.path.join(FIXTURES, name),
                     "Book_-_DOCX_Customization/book/" + name)
-    with open(os.path.join(openstax, "conversion.yaml"), "w") as fh:
-        fh.write("targets:\n  html:\n    format: html\n")
     run(openstax)
-    saved = os.path.join(work, "saved")
-    os.makedirs(saved)
-    with zipfile.ZipFile(os.path.join(saved, "site.zip"), "w") as z:
+    saved, z = project("saved", "site.zip")
+    with z:
         z.writestr("Intro _ Site.html", '<!DOCTYPE html>\n<!-- saved from url=(0036)'
                    'https://example.org/book/intro.html -->\n<html lang="en"><head>'
                    '<title>Intro | Site</title></head><body><main><h1>Intro</h1>'
                    '<p>Hello.</p></main></body></html>')
         z.writestr("Intro _ Site_files/style.css", "body { }")
-    with open(os.path.join(saved, "conversion.yaml"), "w") as fh:
-        fh.write("targets:\n  html:\n    format: html\n")
     saved_run = run(saved)
-    saved_pages = [n for n in os.listdir(saved) if n.endswith(".html")]
-    report = open(os.path.join(book, "unpack-report.csv")).read() if exists(
-        book, "unpack-report.csv") else ""
-    report_marked = exists(book, "unpack-report.csv") and open(
-        os.path.join(book, "unpack-report.csv"), "rb").read(3) == b"\xef\xbb\xbf"
+    saved_sources = os.path.join(saved, "src", "book")
+    saved_pages = [n for n in os.listdir(saved_sources) if n.endswith(".html")] \
+        if os.path.isdir(saved_sources) else []
+    saved_again = run(saved)
+    # An archive nothing names: among the sources, where none is read,
+    # and in upstream/. A tar by its short ending is told as one.
+    among = os.path.join(work, "among")
+    os.makedirs(os.path.join(among, "src", "book"))
+    with zipfile.ZipFile(os.path.join(among, "src", "book", "chapters.zip"), "w") as z:
+        z.writestr("ch1.md", "# One\n")
+    among_run = run(among)
+    among_after = sorted(os.listdir(os.path.join(among, "src", "book")))
+    os.makedirs(os.path.join(among, "upstream"))
+    os.rename(os.path.join(among, "src", "book", "chapters.zip"),
+              os.path.join(among, "upstream", "chapters.zip"))
+    unnamed_run = run(among)
+    import tarfile
+    short = os.path.join(work, "short")
+    os.makedirs(os.path.join(short, "upstream"))
+    with open(os.path.join(short, "ch1.md"), "w") as fh:
+        fh.write("# One\n")
+    with tarfile.open(os.path.join(short, "upstream", "chapters.tbz2"), "w:bz2") as t:
+        t.add(os.path.join(short, "ch1.md"), "chapters/ch1.md")
+    os.remove(os.path.join(short, "ch1.md"))
+    with open(os.path.join(short, "project.yaml"), "w") as fh:
+        fh.write("project:\n  parts:\n    book:\n      kind: book\n"
+                 "      from: upstream/chapters.tbz2\n")
+    short_run = run(short)
+    report_path = os.path.join(book, "output", "reports", "book", "unpack-report.csv")
+    report = open(report_path, encoding="utf-8-sig").read() \
+        if os.path.exists(report_path) else ""
+    report_marked = os.path.exists(report_path) and open(
+        report_path, "rb").read(3) == b"\xef\xbb\xbf"
     return [
-        ("a zip alone in a directory is extracted, the folder around it "
-         "dropped, and converted", lambda: "Unpacked My Book.zip" in first.stderr
-         and exists(book, "ch1.md") and exists(book, "images", "dot.png")
-         and not exists(book, "My Book") and exists(book, "html", "ch1.html")),
-        ("macOS's litter stays out", lambda: not exists(book, "__MACOSX")
-         and not exists(book, ".DS_Store")),
-        ("an entry that would land outside the book is refused and reported",
-         lambda: not os.path.exists(os.path.join(work, "evil.txt"))
+        ("an archive among a part's sources isn't unpacked, and the run that finds nothing "
+         "to convert says to move it to upstream/ and name it; one in upstream/ that no "
+         "part names, to name it; each with the lines for project.yaml",
+         lambda: among_run.returncode != 0 and among_after == ["chapters.zip"]
+         and "src/book/ holds 1 file(s) a run unpacks (chapters.zip)" in among_run.stderr
+         and "      from: upstream/chapters.zip\n" in among_run.stderr
+         and unnamed_run.returncode != 0
+         and "upstream/ holds 1 file(s) a run unpacks (chapters.zip)" in unnamed_run.stderr
+         and "      from: upstream/chapters.zip\n" in unnamed_run.stderr
+         or fail(among_run.stderr[-400:] + unnamed_run.stderr[-400:])),
+        ("a tar named .tbz2 is told as an archive from its name, and unpacked",
+         lambda: os.path.isfile(os.path.join(short, "output", "html", "ch1.html"))
+         or fail(short_run.stderr[-400:])),
+        ("a zip named as a part's from is extracted into the part's folder, the folder "
+         "around it dropped, and converted",
+         lambda: "upstream/My Book.zip unpacked into" in first.stderr
+         and os.path.exists(os.path.join(sources, "ch1.md"))
+         and os.path.exists(os.path.join(sources, "images", "dot.png"))
+         and not os.path.exists(os.path.join(sources, "My Book"))
+         and os.path.exists(os.path.join(book, "output", "html", "ch1.html"))
+         or fail(first.stderr[-600:])),
+        ("macOS's litter stays out",
+         lambda: not os.path.exists(os.path.join(sources, "__MACOSX"))
+         and not os.path.exists(os.path.join(sources, ".DS_Store"))),
+        ("an entry that would land outside the part's folder is refused and reported",
+         lambda: not any(name == "evil.txt" for _root, _dirs, names in os.walk(work)
+                         for name in names)
          and "unsafe-path" in report),
         ("in unpack-report.csv, which starts with a byte-order mark, for Excel",
          lambda: report_marked),
-        ("the directory's own conversion.yaml is kept, the zip's beside it",
-         lambda: "html" in open(os.path.join(book, "conversion.yaml")).read()
-         and exists(book, "conversion-unpacked.yaml")),
+        ("the project's own conversion.yaml is the one read, the zip's left among the "
+         "sources",
+         lambda: os.path.exists(os.path.join(sources, "conversion.yaml"))
+         and "html" in open(os.path.join(book, "conversion.yaml")).read()
+         and not os.path.exists(os.path.join(book, "output", "md"))),
         ("a later run converts a correction and doesn't extract again",
-         lambda: "corrected" in read(book, "html", "ch2.html")
-         and "not read" in second.stdout + second.stderr),
-        ("a zip with no sources stops the run, saying what it holds",
-         lambda: none.returncode != 0 and "slides.pdf" in none.stdout + none.stderr
-         and not exists(empty, "slides.pdf")),
+         lambda: "corrected" in open(os.path.join(book, "output", "html", "ch2.html")).read()
+         and "unpacked into" not in second.stdout + second.stderr),
+        ("a zip with no sources stops the run",
+         lambda: none.returncode != 0
+         and not os.path.exists(os.path.join(empty, "output", "html"))
+         or fail(str(none.returncode) + none.stderr[-600:])),
         ("a zip of a browser's save goes through unpack-site.py: pages named "
-         "from their addresses, not the browser's file names",
-         lambda: "saved from a browser" in saved_run.stderr
-         and len(saved_pages) == 1 and "_" not in saved_pages[0]
-         and exists(saved, "project.yaml"))
+         "from their addresses, not the browser's file names, the unpacker's project.yaml "
+         "beside the report naming no folder of the run's own, and a later run not taking "
+         "the part's folder for changed",
+         lambda: ("saved from a browser" in saved_run.stderr
+                  and len(saved_pages) == 1 and "_" not in saved_pages[0]
+                  and os.path.exists(os.path.join(saved, "output", "html", saved_pages[0]))
+                  and "output/work" not in open(os.path.join(
+                      saved, "output", "reports", "book", "project-unpacked.yaml")).read()
+                  and "no longer matches" not in saved_again.stderr
+                  and "saved from a browser" not in saved_again.stderr)
+         or fail(saved_run.stderr[-600:] + saved_again.stderr[-300:]))
         if importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")
         else ("skip: a browser's save in a zip needs html5lib or lxml", lambda: True),
         ("Word files two folders deep, as OpenStax zips them, are sources "
-         "and convert", lambda: exists(openstax, "tables.docx")
-         and exists(openstax, "html", "tables.html")
-         and exists(openstax, "html", "metadata.html")
-         and not exists(openstax, "Book_-_DOCX_Customization")),
-        ("with sources here, a second archive beside the first (a cartridge "
-         "--zip built, say) isn't read, and the run goes on",
-         lambda: second_run.returncode == second.returncode
-         and "More than one thing" not in second_run.stderr),
+         "and convert",
+         lambda: os.path.exists(os.path.join(openstax, "src", "book", "tables.docx"))
+         and all(os.path.exists(os.path.join(openstax, "output", "html", name))
+                 for name in ("tables.html", "metadata.html"))
+         and not os.path.exists(os.path.join(openstax, "src", "book",
+                                             "Book_-_DOCX_Customization"))),
         ("a slide deck is a zip but not an archive to unpack: a folder of decks is "
          "slides, and one that isn't a deck says so",
-         lambda: "Unpacked" not in deck_run.stderr
-         and not exists(deck, "[Content_Types].xml")
+         lambda: "unpacked" not in deck_run.stderr.lower()
+         and not any(name == "[Content_Types].xml" for _root, _dirs, names in os.walk(deck)
+                     for name in names)
          and "Slides: 1 PowerPoint deck(s)" in deck_run.stderr
-         and "talk.pptx couldn't be read as a PowerPoint deck" in deck_run.stderr),
+         and "talk.pptx couldn't be read as a PowerPoint deck" in deck_run.stderr
+         or fail(deck_run.stderr[-600:])),
     ]
 
 
@@ -3612,21 +10093,21 @@ def case_mathjax2(work):
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
     os.makedirs(work)
-    with open(os.path.join(work, "growth.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "growth.html"), "w", encoding="utf-8") as fh:
         fh.write(MATHJAX2)
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n  md:\n    format: markdown\n")
-    run = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    run = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                          cwd=work, capture_output=True, text=True,
                          stdin=subprocess.DEVNULL)
     page = read(work, "html", "growth.html") if exists(work, "html", "growth.html") else ""
     back = work + "-back"
     if exists(work, "md"):
-        shutil.copytree(os.path.join(work, "md"), back)
-        with open(os.path.join(back, "conversion.yaml"), "w") as fh:
+        shutil.copytree(place(work, "md"), back)
+        with open(place(back, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  html:\n    format: html\n")
         try:
-            subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+            started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                            cwd=back, capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=120)
         except subprocess.TimeoutExpired:
@@ -3662,6 +10143,80 @@ MATH_WORDS_MATHJAX = """<!DOCTYPE html><html lang="en"><head><title>Moles</title
 """
 
 
+def case_notag(work):
+    """\\notag, amsmath's other name for \\nonumber, which texmath doesn't
+    read, written as \\nonumber when a page is read (math-repair.lua): in
+    a formula, and in a raw piece that is one bare display-math
+    environment, so each is MathML in HTML where Pandoc wrote its TeX; and
+    \\\\notag, a line's end and the letters, left as it is."""
+    os.makedirs(work)
+    with open(place(work, "lines.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Lines\n\nInline, $x = 1 \\notag$.\n\n$$y = 2 \\notag$$\n\n"
+                 "\\begin{align}\na &= b \\notag \\\\\nc &= d\n\\end{align}\n")
+    with open(place(work, "rows.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Rows\n\n$$\\begin{aligned} z \\\\notag y \\end{aligned}$$\n")
+    with open(place(work, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    page = read(work, "html", "lines.html") if exists(work, "html", "lines.html") else ""
+    rows = read(work, "html", "rows.html") if exists(work, "html", "rows.html") else ""
+    return [
+        ("each formula, the bare align among them, is MathML, with no \\notag left",
+         lambda: page.count("<math") == 3 and "notag" not in page and "mtable" in page),
+        ("\\\\notag left as a line's end and the letters",
+         lambda: "<mi>t</mi><mi>a</mi><mi>g</mi>" in rows and "nonumber" not in rows),
+    ]
+
+
+def case_raw_figures(work):
+    """A picture written as raw LaTeX (lib/rawfigure.py) read as the
+    picture it stands for when a page is read: knitr's figure a figure
+    with its caption, identifier, width, and alt text, the extension
+    LaTeX would find given; \\includegraphics alone in its paragraph and
+    in center pictures; so each is in HTML, where the raw form was
+    dropped; one beside words left as it is. A picture's alt attribute,
+    as Markdown writes one that isn't a figure, read as its alt text, so
+    it isn't reported as missing."""
+    os.makedirs(os.path.join(work, "img", "man"))
+    for name in ("Figure 5.1.png", "cover.png", "b.png", "c.png", "inline.png"):
+        with open(place(work, "img", "man" if name.startswith("F") else "", name), "wb") as fh:
+            fh.write(PNG_1PX)
+    with open(place(work, "pictures.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Pictures\n\n\\begin{figure}\n\n{\\centering \\includegraphics["
+                 "width=1\\linewidth,alt={R Icon and RStudio Icon}]{img/man/Figure 5.1}\n\n}\n\n"
+                 "\\caption{Icons \\& more}(\\#fig:icons)\n\\end{figure}\n\n"
+                 "\\includegraphics[width=0.5\\linewidth]{img/cover}\n\n"
+                 "\\begin{center}\\includegraphics[width=2in,alt={A green box}]{img/b.png}"
+                 "\\end{center}\n\n"
+                 "Words \\includegraphics{img/inline.png} beside it.\n\n"
+                 "![](img/c.png){alt=\"A blue box\"}\n")
+    with open(place(work, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    page = read(work, "html", "pictures.html") if exists(work, "html", "pictures.html") else ""
+    missing = read(work, "image-alt-missing.csv") if exists(work, "image-alt-missing.csv") \
+        else ""
+    figure = re.search(r'<figure id="fig:icons">.*?</figure>', page, re.S)
+    figure = figure.group(0) if figure else ""
+    return [
+        ("knitr's figure a figure: its caption, identifier, width, and alt text, the .png "
+         "LaTeX would find",
+         lambda: 'alt="R Icon and RStudio Icon"' in figure and "Icons &amp; more" in figure
+         and "width:100" in figure and ".png" in figure or fail(page)),
+        ("\\includegraphics alone, and in center, pictures with their widths and alt text",
+         lambda: re.search(r'<img src="[^"]*cover\.png" style="width:50', page)
+         and re.search(r'<img src="[^"]*b\.png" style="width:2in" alt="A green box"', page)
+         or fail(page)),
+        ("one beside words left as it is, dropped from HTML",
+         lambda: "inline.png" not in page and "Words" in page or fail(page)),
+        ("an alt attribute read as alt text, so none is reported missing but the cover's",
+         lambda: 'alt="A blue box"' in page and "c.png" not in missing
+         and "b.png" not in missing and "Figure" not in missing and "cover" in missing
+         or fail(missing)),
+    ]
+
 def case_math_words(work):
     """A word in a formula's identifier, an <mi> of more than two letters,
     is written whole and upright, as the page shows it, where Pandoc made
@@ -3673,11 +10228,11 @@ def case_math_words(work):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
     os.makedirs(work)
     for name, markup in (("value.html", MATH_WORDS), ("moles.html", MATH_WORDS_MATHJAX)):
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(markup)
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     page = read(work, "html", "value.html") if exists(work, "html", "value.html") else ""
     moles = read(work, "html", "moles.html") if exists(work, "html", "moles.html") else ""
@@ -3714,18 +10269,18 @@ def case_empty_rows(work):
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
     os.makedirs(work)
-    with open(os.path.join(work, "bars.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "bars.html"), "w", encoding="utf-8") as fh:
         fh.write(EMPTY_ROWS)
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  md:\n    format: markdown\n  adoc:\n    format: asciidoc\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     md = read(work, "md", "bars.md") if exists(work, "md", "bars.md") else ""
     adoc = read(work, "adoc", "bars.adoc") if exists(work, "adoc", "bars.adoc") else ""
 
     def back(source, reader):
         """The MathML Pandoc makes of the target's file read back."""
-        done = subprocess.run(["pandoc", "-f", reader, "-t", "html", *pandocversion.mathml()],
+        done = started(["pandoc", "-f", reader, "-t", "html", *pandocversion.mathml()],
                               input=source, capture_output=True, text=True)
         return done.stdout if done.returncode == 0 else ""
     md_back, adoc_back = back(md, "markdown"), back(adoc, "asciidoc")
@@ -3741,6 +10296,826 @@ def case_empty_rows(work):
          "which reads back with its empty rows",
          lambda: "0 \\\\ {} \\end{matrix}" in adoc and "1 \\\\\n{}\n\\end{matrix}" in adoc
          and adoc_back.count("<math") == 2 and len(re.findall(rows, adoc_back)) == 4),
+    ]
+
+
+OWN_LINE_HTML = """<!DOCTYPE html><html lang="en"><head><title>Lesson One</title></head><body><main>
+<div style="padding:2rem;background:#122B54;"><p style="font-weight:700;color:#C7F3FF;">Micro-Credential</p>
+<h1 style="color:#FFFFFF;">Lesson One</h1></div>
+<h2 id="part-1" style="color:#122B54;"><span style="display:block;font-weight:700;color:#0064E0;">Part I</span>Lesson Overview</h2>
+<p style="margin:0;"><span style="display:block;font-weight:700;">Key Idea</span>This lesson opens the course.</p>
+<p>Before <span style="DISPLAY: Flex; color:#0064E0">set apart</span> after, and <span style="display:inline-block">beside</span>it.</p>
+<p><span style="display:block">Alone</span></p>
+<h2><span style="display:block">Step 1:</span>Begin</h2>
+<p>Bars<span style="display:block;width:3%;background:#35E791"></span><span style="display:block;width:97%;background:#5D9BDC"></span></p>
+<p><span style="display:block;background:#35E791"></span>About 3%</p>
+<div style="background:#F1FCFF;"><p>A light box.</p></div>
+</main></body></html>
+"""
+
+
+def case_own_line_spans(work):
+    """A span an HTML page's style sets on a line of its own, a label over a
+    heading or a paragraph, keeps the line (html-source.lua): a line break
+    on each side in its paragraph, where something is there to be kept
+    apart, a space beside it taken in, and in a heading, which a table of
+    contents reads, a colon and a space, or a space alone after
+    punctuation; where it is alone, or set inline, or nothing shows on a
+    side of it but an empty span (a bar, a swatch), nothing. Its
+    display goes from the style that's left, the break doing its work. In
+    a page, Markdown, and Word; and the page read again is the same. And a
+    background of the page's own that the light mode's text doesn't read
+    on, a navy banner whose paragraph's light color the reader dropped,
+    gets the dark mode's text in both modes (own-colors.lua), where a light
+    one keeps the class it had."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "lesson.html"), "w", encoding="utf-8") as fh:
+        fh.write(OWN_LINE_HTML)
+    convert(work, "targets:\n  html:\n    format: html\n  md:\n    format: markdown\n"
+                  "  word:\n    format: docx\n", fixtures=())
+    page = read(work, "html", "lesson.html") if exists(work, "html", "lesson.html") else ""
+    md = read(work, "md", "lesson.md") if exists(work, "md", "lesson.md") else ""
+    word = ""
+    if exists(work, "word", "lesson.docx"):
+        with zipfile.ZipFile(place(work, "word", "lesson.docx")) as docx:
+            word = docx.read("word/document.xml").decode("utf-8")
+    flat = re.sub(r"\s+", " ", page)
+    again = beside(work, "again")
+    back = ""
+    if page:
+        os.makedirs(again)
+        with open(place(again, "lesson.html"), "w", encoding="utf-8") as fh:
+            fh.write(page)
+        convert(again, "targets:\n  md:\n    format: markdown\n", fixtures=())
+        back = read(again, "md", "lesson.md") if exists(again, "md", "lesson.md") else ""
+
+    def word_text(markup):
+        # Each paragraph's text, a line break as a newline.
+        return ["".join(text or "\n" for text, _ in
+                        re.findall(r"<w:t[^>]*>([^<]*)</w:t>|(<w:br ?/>)", para))
+                for para in re.findall(r"<w:p[ >].*?</w:p>", markup, re.S)]
+    words = word_text(word)
+    return [
+        # The label keeps its own color, which went with its weight.
+        ("in a heading, a colon and a space set the label and the heading's words apart, "
+         "a space alone after punctuation, the bold label its own color still",
+         lambda: re.search(r'<h2[^>]*id="part-1"[^>]*><span style="color:#0064E0;[^"]*">'
+                           r'<strong>Part I</strong></span>: Lesson Overview</h2>',
+                           flat) is not None
+         and '## [**Part I**]{style="color:#0064E0"}: Lesson Overview' in md
+         and re.search(r"<h2[^>]*>Step 1: Begin</h2>", flat) is not None),
+        ("in a paragraph, a line break on each side, where there's something on that side, "
+         "and a space beside it taken in",
+         lambda: "<p><strong>Key Idea</strong><br /> This lesson opens" in flat
+         and re.search(r'<p>Before<br /> <span style="color:#0064E0;[^"]*">set apart</span>'
+                       r'<br /> after,', flat) is not None
+         and "**Key Idea**\\\nThis lesson opens" in md
+         and "Before\\\n[set apart]{" in md and "}\\\nafter, and" in md),
+        ("a span alone in its paragraph, one set inline, and one with nothing showing "
+         "on a side but an empty span gets no break",
+         lambda: "<p>Alone</p>" in flat
+         and '<span style="display:inline-block">beside</span>it.' in flat
+         and re.search(r"<p>Bars<span[^>]*></span><span[^>]*></span></p>", flat) is not None
+         and re.search(r'<p><span[^>]*background:#35E791[^>]*></span>About 3%</p>',
+                       flat) is not None),
+        ("Word has the line break too, and the heading's colon",
+         lambda: "Key Idea\nThis lesson opens the course." in words
+         and "Part I: Lesson Overview" in words),
+        ("the page read again has the same breaks, none added",
+         lambda: all(line in back for line in (
+             "**Key Idea**\\\nThis lesson opens",
+             "Before\\\n[set apart]{", "}\\\nafter, and ", "\nAlone\n"))
+         and re.search(r'## \[\*\*Part I\*\*\]\{style="color:#0064E0;[^"]*"\}: Lesson '
+                       r'Overview \{', back) is not None
+         and back.count("\\\n") == md.count("\\\n")),
+        ("a navy background whose paragraph's own light color the reader dropped gets the "
+         "dark mode's text in both modes, and a light one keeps own-background",
+         lambda: re.search(r'<div class="own-dark-background" style="padding:2rem;'
+                           r'background:#122B54; color: #fdfdfd">', flat) is not None
+         and '<div class="own-background" style="background:#F1FCFF;">' in flat),
+    ]
+
+
+COURSE_PAGE_HTML = """<!DOCTYPE html><html lang="en"><head><title>Course Page</title></head><body><main>
+<h1>Course Page</h1>
+<p>Time: <span aria-hidden="true">~4 hrs</span><span class="sr-only"
+ style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">About 4 hours</span>
+ a lesson.</p>
+<div aria-hidden="true">1</div>
+<h2 id="lesson-1"><span class="sr-only">Lesson 1: </span>Introduction</h2>
+<p><span aria-hidden="true">&#9733;</span> A star with no partner stays.</p>
+<p><span class="visually-hidden">Opens a new tab:</span> words for a screen reader with no partner stay.</p>
+<p><span class="am-num" aria-hidden="true" style="display:block">2</span><span
+ style="display:block"><span class="sr-only">Lesson 2: </span>Data Privacy</span></p>
+<p>Rated <span aria-hidden="true">&#9733;&#9733;&#9733;</span><br><span
+ class="sr-only">three stars</span> by students.</p>
+<p><span style="font-weight:700;color:#0064E0;font-size:1.25em">Key Term</span> Data literacy.</p>
+<figure id="course-map"><ul><li>4 modules</li><li>12 lessons</li></ul>
+<ol><li>Module one</li><li>Module two</li></ol>
+<table><tr><th>Week</th><th>Topic</th></tr><tr><td>1</td><td>Intro</td></tr></table>
+<figcaption>Course Map</figcaption></figure>
+<figure><p><img src="red.png" alt="A red square"></p><p><img src="blue.png" alt="A blue square"></p>
+<figcaption>Two squares</figcaption></figure>
+<figure id="stats"><ul><li>3 badges</li><li>1 capstone</li></ul><figcaption>Stats</figcaption></figure>
+<figure id="outline"><table><tr><th>Week</th><th>Topic</th></tr><tr><td>2</td><td>Ethics</td></tr></table>
+<figcaption>Outline</figcaption></figure>
+<p>See <a href="#outline">the outline</a>.</p>
+</main></body></html>
+"""
+
+
+def case_course_page(work):
+    """What a course's page showed in Word (target-blocks.lua, docxtarget,
+    html-source.lua): text hidden from a screen reader beside the same
+    said for a screen reader alone, "~4 hrs" beside "About 4 hours" and a
+    lesson's number before a heading that opens "Lesson 1:" for a screen
+    reader, is the screen reader's alone in Word, LaTeX, and AsciiDoc,
+    which can hide neither, either one alone kept; the page and Markdown
+    keep both as written. A figure of two lists and a table, which Pandoc's
+    writer set side by side in one row of a table, is them one after
+    another in Word, its caption after them, where a figure of two pictures
+    keeps its row. And a bold label keeps its own color and size."""
+    import importlib.util
+    import zlib
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "lesson.html"), "w", encoding="utf-8") as fh:
+        fh.write(COURSE_PAGE_HTML)
+
+    def png(path, rgb):
+        raw = b"".join(b"\x00" + bytes(rgb) * 8 for _ in range(8))
+
+        def chunk(kind, data):
+            return (len(data).to_bytes(4, "big") + kind + data
+                    + (zlib.crc32(kind + data) & 0xffffffff).to_bytes(4, "big"))
+        header = bytes.fromhex("00000008000000080802000000")
+        with open(path, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    png(place(work, "red.png"), (255, 0, 0))
+    png(place(work, "blue.png"), (0, 0, 255))
+    convert(work, "targets:\n  html:\n    format: html\n  md:\n    format: markdown\n"
+                  "  word:\n    format: docx\n  tex:\n    format: latex\n"
+                  "  adoc:\n    format: asciidoc\n", fixtures=())
+
+    def text(*names):
+        return read(work, *names) if exists(work, *names) else ""
+    page = re.sub(r"\s+", " ", text("html", "lesson.html"))
+    md, tex, adoc = text("md", "lesson.md"), text("tex", "lesson.tex"), text("adoc", "lesson.adoc")
+    word = ""
+    if exists(work, "word", "lesson.docx"):
+        with zipfile.ZipFile(place(work, "word", "lesson.docx")) as docx:
+            word = docx.read("word/document.xml").decode("utf-8")
+    body = word[word.find("<w:body>"):]
+    # Each paragraph's style and text, a table's cells' among them.
+
+    def styled(para):
+        style = re.search(r'<w:pStyle w:val="([^"]*)"', para)
+        return (style.group(1) if style else "",
+                "".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", para)))
+    paragraphs = [styled(para) for para in re.findall(r"<w:p[ >].*?</w:p>", body, re.S)]
+    words = [t for _, t in paragraphs]
+    figure_tables = re.findall(r'<w:tbl><w:tblPr><w:tblStyle w:val="FigureTable" />.*?</w:tbl>',
+                               body, re.S)
+    report = text("fidelity.csv").lstrip("﻿")
+    rows = list(csv.reader(report.splitlines()))[1:]
+    # The Word file read back, as a book of its own.
+    back = beside(work, "back")
+    page_back = ""
+    if exists(work, "word", "lesson.docx"):
+        os.makedirs(back)
+        shutil.copy(place(work, "word", "lesson.docx"), back)
+        with open(place(back, "conversion.yaml"), "w") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+        started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=back,
+                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        page_back = re.sub(r"\s+", " ", read(back, "html", "lesson.html")
+                           if exists(back, "html", "lesson.html") else "")
+    tables = re.findall(r"<w:tbl>.*?</w:tbl>", body, re.S)
+
+    def lost(target, kind):
+        return sorted(row[3] for row in rows if len(row) > 3 and row[0] == target
+                      and row[2] == kind)
+
+    def lined(para):
+        # A paragraph's text, a line break as a newline.
+        return "".join(t or "\n" for t, _ in
+                       re.findall(r"<w:t[^>]*>([^<]*)</w:t>|(<w:br ?/>)", para))
+    return [
+        ("in Word, text hidden from a screen reader beside the same said for a screen "
+         "reader alone is left out, the screen reader's words kept, in a paragraph and "
+         "before a heading",
+         lambda: "Time: About 4 hours a lesson." in words and "4 hrs" not in word
+         and "Lesson 1: Introduction" in words
+         and words[words.index("Lesson 1: Introduction") - 1] == "Time: About 4 hours a lesson."),
+        ("either one alone is kept",
+         lambda: "★ A star with no partner stays." in words
+         and "Opens a new tab: words for a screen reader with no partner stay." in words),
+        ("LaTeX and AsciiDoc leave it out too, and fidelity.csv names each pair Word and "
+         "AsciiDoc left out",
+         lambda: "About 4 hours" in tex and "4 hrs" not in tex
+         and "About 4 hours" in adoc and "4 hrs" not in adoc
+         and lost("word", "screen-reader-pair") == ["1", "2", "~4 hrs", "★★★"]
+         and lost("adoc", "screen-reader-pair") == ["1", "2", "~4 hrs", "★★★"]),
+        ("past a line break too, a lesson's number on a line of its own over its "
+         "\"Lesson 2: \" for a screen reader one line in Word, and a break the pair stood "
+         "beside kept",
+         lambda: [lined(p) for p in re.findall(r"<w:p[ >].*?</w:p>", body, re.S)
+                  if "Data Privacy" in p or "Rated" in p]
+         == ["Lesson 2: Data Privacy", "Rated\nthree stars by students."]
+         and "★★★" not in word),
+        ("the page keeps both, hidden as written, and Markdown both with their attributes",
+         lambda: '<span aria-hidden="true">~4 hrs</span><span class="sr-only"' in page
+         and '<div aria-hidden="true">' in page
+         and '[\\~4 hrs]{aria-hidden="true"}[About 4 hours]{.sr-only' in md),
+        ("in Word, a figure of two lists and a table is them, one after another, outside "
+         "any figure's table, its caption after them in Image Caption",
+         lambda: [p for p in paragraphs if p[1] in (
+             "4 modules", "12 lessons", "Module one", "Module two", "Intro", "Course Map")]
+         == [("Compact", "4 modules"), ("Compact", "12 lessons"), ("Compact", "Module one"),
+             ("Compact", "Module two"), ("Compact", "Intro"), ("ImageCaption", "Course Map")]
+         and not any("modules" in t or "Week" in t for t in figure_tables)
+         and "Course Map" in lost("word", "figure-blocks")),
+        ("a figure of one list is the list in Word, not a table of one cell around it, its "
+         "caption after it, and reads back so",
+         lambda: [p for p in paragraphs if p[1] in ("3 badges", "1 capstone", "Stats")]
+         == [("Compact", "3 badges"), ("Compact", "1 capstone"), ("ImageCaption", "Stats")]
+         and not any("badges" in t for t in tables)
+         and lost("word", "figure-blocks") == ["Course Map", "Stats"]
+         and re.search(r"<li>3 badges</li> <li>1 capstone</li> </ul> <p[^>]*>Stats</p>",
+                       page_back) is not None),
+        ("a figure holding only a table is the table in Word, the figure's caption its "
+         "caption, before it, no table around it, and reads back as a table with that caption, "
+         "the figure's id, which a link names, kept",
+         lambda: [p for p in paragraphs if p[1] in ("Outline", "Ethics")]
+         == [("TableCaption", "Outline"), ("Compact", "Ethics")]
+         and [t.count("<w:tbl>") for t in tables if "Ethics" in t] == [1]
+         and lost("word", "figure-table") == ["Outline"]
+         and re.search(r'<table[^>]*> <caption><p><span id="outline"[^>]*></span>Outline</p>'
+                       r"</caption>(?:(?!</table>).)*Ethics", page_back) is not None
+         and '<a href="#outline">the outline</a>' in page_back),
+        ("a figure of two pictures keeps the writer's row, a picture in each cell, and the "
+         "page keeps both figures",
+         lambda: len(figure_tables) == 1 and figure_tables[0].count("<w:tc>") == 2
+         and figure_tables[0].count("<w:drawing>") == 2
+         and '<figure id="course-map"> <ul>' in page
+         and '<figure> <p><img src="red.png"' in page),
+        ("a bold label keeps its own color and size on the page and in Markdown",
+         lambda: re.search(r'<span style="color:#0064E0;[^"]*font-size:1\.25em[^"]*">'
+                           r'<strong>Key Term</strong></span>', page) is not None
+         and '[**Key Term**]{style="color:#0064E0;font-size:1.25em"}' in md),
+    ]
+
+
+HEADED_DIVS_HTML = """<!DOCTYPE html><html lang="en"><head><title>Boxes</title></head><body><main>
+<h1>Boxes</h1>
+<div style="padding:1.5rem;background:#122B54;"><h3 id="whats-next" style="color:#FFFFFF;">What Comes Next</h3><p style="color:#FFFFFF;">The next lesson is on ethics.</p></div>
+<div style="padding:1rem;border:2px solid #122B54;"><h3 style="color:#122B54;">Skill Check</h3><p>Try a tool.</p></div>
+<div class="note"><h3>Plain Heading</h3><p>A note.</p></div>
+</main></body></html>
+"""
+
+
+DETAILS_COLORS_HTML = """<!DOCTYPE html><html lang="en"><head><title>Answers</title></head><body><main>
+<h1>Answers</h1>
+<details style="margin:1rem 0;background:#F7FAF3;border:1px solid #DEEDCE;"><summary style="font-weight:700;color:#1F5151;">Sample answer</summary><div><p>The road <span style="color:#122B54;">was</span> many roads.</p></div></details>
+<details class="dark" style="background:#122B54;"><summary>Dark box</summary><p>Its text.</p></details>
+<details><summary style="color:#1F5151;">Plain box</summary><p>Plain text.</p></details>
+</main></body></html>
+"""
+
+
+def case_details_colors(work):
+    """A <details> box's own colors in dark mode (own-colors.lua): kept as
+    raw tags (html-raw.lua), it is read from its opening tag's style as an
+    element is, and what stands between its tags is what's inside it. A
+    light box gets own-background, what's in it left as the source colored
+    it, where dark mode had put its light text on the light box; a navy box
+    the dark mode's text in both modes; a box with no background of its own
+    leaves its summary's own color a partner for dark mode. And the page
+    read again is the same."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "answers.html"), "w", encoding="utf-8") as fh:
+        fh.write(DETAILS_COLORS_HTML)
+    convert(work, "targets:\n  html:\n    format: html\n", fixtures=())
+    page = read(work, "html", "answers.html") if exists(work, "html", "answers.html") else ""
+    flat = re.sub(r"\s+", " ", page)
+    again = beside(work, "again")
+    back = ""
+    if page:
+        os.makedirs(again)
+        with open(place(again, "answers.html"), "w", encoding="utf-8") as fh:
+            fh.write(page)
+        convert(again, "targets:\n  html:\n    format: html\n", fixtures=())
+        back = read(again, "html", "answers.html") if exists(again, "html", "answers.html") else ""
+    back = re.sub(r"\s+", " ", back)
+
+    def body(markup):
+        found = re.search(r"<main>.*</main>", markup)
+        return found.group(0) if found else ""
+    return [
+        ("a light box gets own-background, and what's in it is left as the source "
+         "colored it",
+         lambda: '<details style="margin:1rem 0;background:#F7FAF3;border:1px solid #DEEDCE;" '
+                 'class="own-background">' in flat
+         and '<summary style="font-weight:700;color:#1F5151;">' in flat
+         and '<span style="color:#122B54;">was</span>' in flat),
+        ("a navy box gets the dark mode's text in both modes, its own class kept",
+         lambda: '<details class="dark own-dark-background" style="background:#122B54; '
+                 'color: #fdfdfd">' in flat),
+        ("in a box with no background of its own, the summary's own color gets its "
+         "partner",
+         lambda: re.search(r'<summary style="color:#1F5151; color: light-dark\(#1F5151, '
+                           r'#[0-9a-f]{6}\)">', flat) is not None),
+        ("the page read again is the same",
+         lambda: bool(back) and body(back) == body(flat)),
+    ]
+
+
+RAW_TAGS_CHECKED_MD = """# Raw tags
+
+A page with raw tags kept whole.
+
+```{=html}
+<textarea style="background: #fff; class='" title=' x onclick=void(0) '>
+```
+
+Inside the first.
+
+```{=html}
+</textarea>
+```
+
+```{=html}
+<math style="background: #fff; class='" title=' x onclick=void(0) '>
+```
+
+Inside the second.
+
+```{=html}
+</math>
+```
+
+<details style="background:#F7FAF3"><summary>Answer</summary>
+
+The answer.
+
+</details>
+"""
+
+
+def case_presets(work):
+    """--paranoid and --dont-blame-ti (lib/presets.py) on a run: --paranoid
+    refuses a page's event handler as --active-content refuse would,
+    saying the preset set it, and builds no PDF, at --trust-latex no; an
+    option given wins, one looser than the preset named once; one
+    stricter beside --dont-blame-ti taken, not named, and left out of
+    what it says it gives up; the two together refused; --trust-latexmkrc
+    with a level below yes refused, as given or by --paranoid; and
+    --latexmkrc, its old name, warned of."""
+    def run(name, *arguments, config="targets:\n  html:\n    format: html\n"):
+        folder = os.path.join(work, name)
+        os.makedirs(folder)
+        with open(place(folder, "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nA <span onclick=\"x()\">button</span>.\n")
+        done = convert(folder, config, arguments=arguments, fixtures=())
+        return done, done.stdout + done.stderr, folder
+    paranoid, paranoid_said, _ = run("paranoid", "--paranoid")
+    stripped, stripped_said, stripped_at = run("stripped", "--paranoid", "--active-content",
+                                               "strip")
+    tightened, tightened_said, _ = run("tightened", "--dont-blame-ti", "--active-content",
+                                       "refuse")
+    both, both_said, _ = run("both", "--paranoid", "--dont-blame-ti")
+    no_tex, no_tex_said, _ = run("no-tex", "--paranoid", "--active-content", "allow",
+                                 config="targets:\n  pdf:\n    format: pdf\n")
+    rc, rc_said, _ = run("rc", "--paranoid", "--trust-latexmkrc")
+    old, old_said, _ = run("old", "--latexmkrc", "--trust-latex", "onlysafe")
+    page = read(stripped_at, "html", "one.html") if exists(stripped_at, "html", "one.html") \
+        else ""
+    loose = "WARNING: --no-sandbox loosens --paranoid, which keeps the sandbox on"
+    return [
+        ("--paranoid refuses the page's event handler, naming the preset that set "
+         "--active-content refuse, and says once the suite's --no-sandbox loosens it",
+         lambda: paranoid.returncode != 0
+         and "--paranoid's --active-content refuse: 1 page(s) hold what can run" in paranoid_said
+         and paranoid_said.count(loose) == 1 or fail(paranoid_said[-800:])),
+        ("--active-content strip given with it wins, named once as looser, and the page is "
+         "built without the handler",
+         lambda: stripped.returncode == 0 and stripped_said.count(
+             "WARNING: --active-content strip loosens --paranoid, which sets --active-content "
+             "refuse") == 1 and "onclick" not in page and "button" in page
+         or fail(stripped_said[-800:])),
+        ("--active-content refuse given with --dont-blame-ti wins and isn't named, nor said "
+         "among what's given up",
+         lambda: tightened.returncode != 0
+         and "--active-content refuse: 1 page(s) hold" in tightened_said
+         and "loosens" not in tightened_said
+         and tightened_said.count("WARNING: --dont-blame-ti: the book's LaTeX runs") == 1
+         and "--active-content allow)" not in tightened_said
+         or fail(tightened_said[-800:])),
+        ("--paranoid and --dont-blame-ti together are refused",
+         lambda: both.returncode == 2 and "not allowed with argument" in both_said
+         or fail(both_said[-400:])),
+        ("--paranoid builds no PDF, at the level it sets",
+         lambda: no_tex.returncode != 0
+         and "--paranoid's --trust-latex no runs no TeX, and target(s) pdf (pdf)" in no_tex_said
+         or fail(no_tex_said[-600:])),
+        ("--trust-latexmkrc with --paranoid's level is refused, naming the preset",
+         lambda: rc.returncode != 0 and "--trust-latexmkrc runs a LaTeX book's own latexmk "
+         "settings, and --paranoid's --trust-latex no builds no LaTeX book" in rc_said
+         or fail(rc_said[-400:])),
+        ("--latexmkrc, its old name, is warned of and does what it does",
+         lambda: old.returncode != 0
+         and "WARNING: --latexmkrc is --trust-latexmkrc's old name" in old_said
+         and "--trust-latex onlysafe builds no LaTeX book" in old_said
+         or fail(old_said[-400:])),
+    ]
+
+
+def case_raw_tags_as_checked(work):
+    """A raw tag is written as the page's check of what can run in a
+    browser read it (lib/activecontent.py), which reads the page before
+    the targets' filters run. own-colors.lua wrote its class into a raw
+    tag kept whole from a Markdown page, a <textarea> or a <math> with
+    single quotes, inside another attribute's value, which made a word
+    in that value an event handler: --active-content refuse passed it, and
+    the page and the EPUB held it. Now own-colors.lua reads only
+    <details> and <summary> as Pandoc writes them, and the built page
+    and EPUB hold nothing the check finds, the <details> box still
+    given its class."""
+    import activecontent
+    os.makedirs(work)
+    with open(place(work, "raw.md"), "w", encoding="utf-8") as fh:
+        fh.write(RAW_TAGS_CHECKED_MD)
+    result = convert(work, "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n",
+                     arguments=("--active-content", "refuse"), fixtures=())
+    page = read(work, "html", "raw.html") if exists(work, "html", "raw.html") else ""
+    chapters = []
+    if exists(work, "epub", "org.example.fixtures.epub"):
+        with zipfile.ZipFile(place(work, "epub", "org.example.fixtures.epub")) as z:
+            chapters = [z.read(n).decode("utf-8") for n in z.namelist()
+                        if n.endswith(".xhtml") and "/text/" in n]
+
+    def found(markup):
+        rows = activecontent.clean_html(markup)[1]
+        if rows:
+            print(f"  found: {rows}")
+        return rows
+    return [
+        ("the run succeeds under --active-content refuse",
+         lambda: result.returncode == 0 or fail(result.stderr[-600:])),
+        ("the built page holds nothing the check finds, its raw tags as written",
+         lambda: bool(page) and not found(page)
+         and "title=' x onclick=void(0) '" in page),
+        ("the EPUB's chapters hold nothing the check finds",
+         lambda: bool(chapters) and not any(found(c) for c in chapters)),
+        ("the <details> box still gets its class",
+         lambda: '<details style="background:#F7FAF3" class="own-background">' in page),
+    ]
+
+
+def blank_pdf():
+    """A one-page PDF of a blank page, written by hand, as a book's figure."""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+               b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] >>"]
+    out, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    return out + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1, xref)
+
+
+def case_active_content_pages_built(work):
+    """A target's pages read again before it's put in place, under
+    --active-content refuse and --active-content strip (convert.py's
+    built_pages): a book's embedded player, from a Markdown page and from
+    an HTML page, written as an <iframe> by the target filter, stops
+    nothing in the part's report, the page, or the EPUB under either, and
+    the report lists it; nor does a Markdown page's picture of a PDF,
+    which Pandoc writes as an <embed> of the book's file, in the page and
+    the EPUB; a source target's copy of an HTML page has its
+    event handler and its link to a script's address taken out under
+    --active-content strip, said, where it kept them, its player kept,
+    the page built from it holding neither.
+    What the check catches in a page the run wrote, a filter's markup
+    made after the page's check, nothing here makes: the unit check holds
+    it, and own-colors.lua's raw tags, before they were read in Pandoc's
+    form alone, were caught by it."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    player = ('# One\n\nA video:\n\n<iframe src="https://www.youtube.com/embed/abc123" '
+              'title="A video"></iframe>\n\nThe end.\n')
+    with open(place(work, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write(player)
+    with open(place(work, "two.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></head><body>'
+                 '<h1>Two</h1><p onclick="void(0)">Words.</p><p><a href="javascript:void(0)">'
+                 'a link</a></p><iframe src="https://www.youtube.com/embed/def456" '
+                 'title="Another video"></iframe></body></html>\n')
+    targets = ("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
+               "  copy:\n    format: source\n")
+    stripped = convert(work, targets, arguments=("--active-content", "strip"), fixtures=())
+    copy = read(work, "copy", "two.html") if exists(work, "copy", "two.html") else ""
+    page = read(work, "html", "one.html") if exists(work, "html", "one.html") else ""
+    two = read(work, "html", "two.html") if exists(work, "html", "two.html") else ""
+    refused_work = beside(work, "refused")
+    os.makedirs(refused_work)
+    with open(place(refused_work, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write(player)
+    with open(place(refused_work, "two.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></head><body>'
+                 '<h1>Two</h1><iframe src="https://www.youtube.com/embed/def456" '
+                 'title="Another video"></iframe></body></html>\n')
+    with open(place(refused_work, "three.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Three\n\nA chart:\n\n![A blank chart](chart.pdf)\n\nThe end.\n")
+    with open(place(refused_work, "chart.pdf"), "wb") as fh:
+        fh.write(blank_pdf())
+    refused = convert(refused_work, targets, arguments=("--active-content", "refuse"), fixtures=())
+    kept = read(refused_work, "html", "one.html") \
+        if exists(refused_work, "html", "one.html") else ""
+    kept_two = read(refused_work, "html", "two.html") \
+        if exists(refused_work, "html", "two.html") else ""
+    chart = read(refused_work, "html", "three.html") \
+        if exists(refused_work, "html", "three.html") else ""
+    listed = read(refused_work, "output", "reports", "book", "active-content.csv") \
+        if exists(refused_work, "output", "reports", "book", "active-content.csv") else ""
+    return [
+        ("under --active-content strip the run succeeds, and the source target's copy loses "
+         "its handler and its script's address, its words kept, and says so",
+         lambda: (stripped.returncode == 0 or fail(stripped.stderr[-600:]))
+         and "onclick" not in copy and "javascript:" not in copy and "Words." in copy
+         and "in copy's two.html" in stripped.stderr),
+        ("the pages built from them hold neither, the copy and the page keep their players",
+         lambda: "onclick" not in two and "javascript:" not in two
+         and '<iframe src="https://www.youtube.com/embed/abc123"' in page
+         and '<iframe src="https://www.youtube.com/embed/def456"' in two
+         and '<iframe src="https://www.youtube.com/embed/def456"' in copy),
+        ("under --active-content refuse a player from a Markdown page and from an HTML page stops "
+         "nothing, in the part's report, the pages, or the EPUB, and the report lists it",
+         lambda: (refused.returncode == 0 or fail(refused.stderr[-600:]))
+         and '<iframe src="https://www.youtube.com/embed/abc123"' in kept
+         and '<iframe src="https://www.youtube.com/embed/def456"' in kept_two
+         and exists(refused_work, "epub", "org.example.fixtures.epub")
+         and "embedded players" in listed and "two.html" in listed),
+        ("under --active-content refuse a Markdown page's picture of a PDF, an <embed> of the "
+         "book's file in the page, stops nothing",
+         lambda: refused.returncode == 0 and '<embed src="chart.pdf"' in chart
+         or print(f"  {chart[-400:]}")),
+    ]
+
+
+FRAME_GRANTS_H5P = ('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></head><body>'
+                    '<h1>Two</h1><p>An activity:</p><iframe src="https://example.h5p.com/content'
+                    '/1/embed" width="1088" height="637" allowfullscreen="allowfullscreen" '
+                    'allow="autoplay *; geolocation *; microphone *; camera *; midi *; '
+                    'encrypted-media *" title="An activity"></iframe></body></html>\n')
+
+
+def case_frame_grants(work):
+    """What a page gives another site, under --active-content strip and
+    --active-content refuse and by default: an HTML page's player as H5P's
+    embed code writes it, its allow asking for the camera, the microphone,
+    the reader's location, and MIDI, and a Markdown page's link with a
+    ping and a referrer policy that sends the page's whole address. By
+    default each is written as it was; under --active-content strip the
+    player keeps its allow held to what a player needs, its link written
+    after it, so a reader can open the activity at its own address, and the
+    link loses both, said; under --active-content refuse the run stops, naming
+    them: the
+    part's report the HTML page's player, and the page's check a Markdown
+    page's raw <iframe> of the same kind beside the link."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    link = ('# One\n\nA [link](https://example.org/){ping="https://example.net/count" '
+            'referrerpolicy="unsafe-url"}.\n')
+    targets = "targets:\n  html:\n    format: html\n"
+    runs = {}
+    raw = ('\n<iframe src="https://example.h5p.com/content/1/embed" title="An activity" '
+           'allow="camera; fullscreen"></iframe>\n')
+    for name, arguments in (("plain", ()), ("stripped", ("--active-content", "strip")),
+                            ("refused", ("--active-content", "refuse")),
+                            ("refused-html", ("--active-content", "refuse"))):
+        folder = work if name == "plain" else beside(work, name)
+        os.makedirs(folder)
+        if name != "refused-html":
+            with open(place(folder, "one.md"), "w", encoding="utf-8") as fh:
+                fh.write(link + (raw if name == "refused" else ""))
+        if name != "refused":
+            with open(place(folder, "two.html"), "w", encoding="utf-8") as fh:
+                fh.write(FRAME_GRANTS_H5P)
+        done = convert(folder, targets, arguments=arguments, fixtures=())
+        pages = [read(folder, "html", n) if exists(folder, "html", n) else ""
+                 for n in ("one.html", "two.html")]
+        runs[name] = (done, *pages)
+    plain, plain_one, plain_two = runs["plain"]
+    stripped, one, two = runs["stripped"]
+    refused, _, _ = runs["refused"]
+    refused_html, _, _ = runs["refused-html"]
+    return [
+        ("by default the player's allow and the link's ping and policy are written as they were",
+         lambda: (plain.returncode == 0 or fail(plain.stderr[-600:]))
+         and "camera *" in plain_two and 'ping="https://example.net/count"' in plain_one
+         and 'referrerpolicy="unsafe-url"' in plain_one and "activity</a>" not in plain_two),
+        ("under --active-content strip the player is kept, its allow held to what a player needs, "
+         "its link after it, and the link loses its ping and its policy, its words kept, each "
+         "said",
+         lambda: (stripped.returncode == 0 or fail(stripped.stderr[-600:]))
+         and 'allow="autoplay; encrypted-media"' in two and "camera" not in two
+         and "microphone" not in two and 'src="https://example.h5p.com/content/1/embed"' in two
+         and re.search(r'</iframe>\s*<p><a href="https://example\.h5p\.com/content/1/embed">'
+                       r'An\s+activity</a></p>', two)
+         and "ping=" not in one and "unsafe-url" not in one and ">link</a>" in one
+         and "frames given more of the browser than a player needs" in stripped.stderr
+         and "links that report each click" in stripped.stderr
+         and "referrer policies that send another site" in stripped.stderr),
+        ("under --active-content refuse a Markdown page's raw player with the camera and its link "
+         "stop the run, the page's check naming the grant, the ping, and the policy",
+         lambda: refused.returncode != 0
+         and "frames given more of the browser than a player needs" in refused.stderr
+         and "links that report each click" in refused.stderr
+         and "referrer policies that send another site" in refused.stderr
+         and "Nothing was built" in refused.stderr
+         or print(f"  {refused.stderr[-600:]}")),
+        ("under --active-content refuse the HTML page's player stops the run in the part's report",
+         lambda: refused_html.returncode != 0
+         and "frames given more of the browser than a player needs" in refused_html.stderr
+         and "two.html" in refused_html.stderr
+         or print(f"  {refused_html.stderr[-600:]}")),
+    ]
+
+HEADED_DIVS_BANNER = """<!DOCTYPE html><html lang="en"><head><title>Course Syllabus</title></head><body><main>
+<div style="padding:2rem;background:#122B54;"><p style="color:#C7F3FF;">The Course</p><h1 style="margin:0;font-size:2.1rem;color:#FFFFFF;">A Journey</h1></div>
+<p>The syllabus.</p>
+</main></body></html>
+"""
+
+# A banner holding a label over the page's title, a div of the page's own
+# of the class the lift's mark has before it, and one holding a title alone.
+HEADED_DIVS_TITLED = """<!DOCTYPE html><html lang="en"><head><title>Lesson Two</title></head><body><main>
+<div class="own-title-place"></div>
+<div style="padding:2rem;background:#122B54;"><p style="color:#C7F3FF;">Micro-Credential</p>
+<h1 style="color:#FFFFFF;">Lesson Two</h1></div>
+<p>The lesson.</p>
+</main></body></html>
+"""
+HEADED_DIVS_ALONE = """<!DOCTYPE html><html lang="en"><head><title>Lesson Three</title></head><body><main>
+<div style="padding:1rem;background:#122B54;"><div><h1 style="color:#FFFFFF;">Lesson Three</h1></div></div>
+<p>Under it.</p>
+</main></body></html>
+"""
+
+
+def case_headed_divs(work):
+    """A div of an HTML page's own that opens with a heading styled in its
+    own right is kept as the div, the heading inside it, on a page and in
+    an EPUB (target-blocks.lua): Pandoc's writers make such a div the
+    heading's section and merge the two's attributes, the heading's first,
+    so a navy box's style gave way to its white heading's, white text on
+    the white page, and a box whose heading had no id went altogether. A
+    div whose heading has no attributes of its own is the section it was;
+    and the page read again is the same. And a page's only h1, lifted out
+    of a navy banner to be seen as the page's title (html-source.lua) and
+    left a heading of its own beside a <title> that says something else,
+    leaves its white behind, which stood white on the white page. On the
+    page it goes back in the banner, after the label it was under, made the
+    title or not, where the banner had held the label alone; a book's
+    chapter and Markdown start with it, and a box that held it alone is
+    gone there, where it was an empty band under it. A div of the page's
+    own with the class of the lift's mark is a div."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "boxes.html"), "w", encoding="utf-8") as fh:
+        fh.write(HEADED_DIVS_HTML)
+    with open(place(work, "syllabus.html"), "w", encoding="utf-8") as fh:
+        fh.write(HEADED_DIVS_BANNER)
+    with open(place(work, "lesson-two.html"), "w", encoding="utf-8") as fh:
+        fh.write(HEADED_DIVS_TITLED)
+    with open(place(work, "lesson-three.html"), "w", encoding="utf-8") as fh:
+        fh.write(HEADED_DIVS_ALONE)
+    convert(work, "targets:\n  html:\n    format: html\n  ebook:\n    format: epub3\n"
+                  "  md:\n    format: markdown\n", fixtures=())
+    page = read(work, "html", "boxes.html") if exists(work, "html", "boxes.html") else ""
+    flat = re.sub(r"\s+", " ", page)
+    syllabus = re.sub(r"\s+", " ", read(work, "html", "syllabus.html")) \
+        if exists(work, "html", "syllabus.html") else ""
+    chapter = ""
+    books = glob.glob(place(work, "ebook", "*.epub"))
+    if books:
+        with zipfile.ZipFile(books[0]) as book:
+            chapter = "".join(book.read(n).decode("utf-8") for n in book.namelist()
+                              if n.endswith(".xhtml") and "Skill Check" in
+                              book.read(n).decode("utf-8"))
+    chapter = re.sub(r"\s+", " ", chapter)
+    titled = {}
+    for stem in ("lesson-two", "lesson-three"):
+        text = read(work, "html", stem + ".html") if exists(work, "html", stem + ".html") else ""
+        md = read(work, "md", stem + ".md") if exists(work, "md", stem + ".md") else ""
+        titled[stem] = (re.sub(r"\s+", " ", text), md)
+    chapters = []
+    if books:
+        with zipfile.ZipFile(books[0]) as book:
+            chapters = [re.sub(r"\s+", " ", book.read(n).decode("utf-8"))
+                        for n in book.namelist() if n.endswith(".xhtml")]
+
+    def chapter_of(words):
+        return next((c for c in chapters if words in c), "")
+    again = beside(work, "again")
+    back = ""
+    back_syllabus = back_lesson = ""
+    if page:
+        os.makedirs(again)
+        with open(place(again, "boxes.html"), "w", encoding="utf-8") as fh:
+            fh.write(page)
+        with open(place(again, "syllabus.html"), "w", encoding="utf-8") as fh:
+            fh.write(syllabus)
+        with open(place(again, "lesson-two.html"), "w", encoding="utf-8") as fh:
+            fh.write(titled["lesson-two"][0])
+        convert(again, "targets:\n  html:\n    format: html\n", fixtures=())
+        back = read(again, "html", "boxes.html") if exists(again, "html", "boxes.html") else ""
+        if exists(again, "html", "syllabus.html"):
+            back_syllabus = re.sub(r"\s+", " ", read(again, "html", "syllabus.html"))
+        if exists(again, "html", "lesson-two.html"):
+            back_lesson = re.sub(r"\s+", " ", read(again, "html", "lesson-two.html"))
+    back = re.sub(r"\s+", " ", back)
+
+    def banner(markup):
+        # The navy banner, from its start to its end.
+        found = re.search(r'<div[^>]*background:#122B54[^>]*>(?:(?!</?div).)*'
+                          r'(?:<div[^>]*>(?:(?!</?div).)*</div>(?:(?!</?div).)*)?</div>', markup)
+        return found.group(0) if found else ""
+    lesson, lesson_md = titled["lesson-two"]
+    alone, alone_md = titled["lesson-three"]
+
+    def boxed(markup, background, heading):
+        found = re.search(r'<div[^>]*style="[^"]*' + re.escape(background) + r'[^"]*"[^>]*>'
+                          r'\s*(?:<section[^>]*>\s*)?<h\d[^>]*>' + re.escape(heading), markup)
+        return found is not None
+    return [
+        ("a navy box keeps its background around its white heading and text, its "
+         "heading's style left on the heading",
+         lambda: boxed(flat, "background:#122B54", "What Comes Next")
+         and not re.search(r'<section[^>]*style="color:#FFFFFF', flat)
+         and re.search(r'<h\d[^>]*style="color:#FFFFFF;?"[^>]*>What Comes Next', flat)
+         is not None),
+        ("a box whose heading has no id is kept, border and all",
+         lambda: boxed(flat, "border:2px solid #122B54", "Skill Check")),
+        ("a div whose heading has no attributes of its own is the section it was",
+         lambda: re.search(r'<section[^>]*class="note"[^>]*>\s*<h\d>Plain Heading', flat)
+         is not None),
+        ("in an EPUB too",
+         lambda: boxed(chapter, "background:#122B54", "What Comes Next")
+         and boxed(chapter, "border:2px solid #122B54", "Skill Check")),
+        ("an h1 lifted out of a navy banner, a heading of its own beside a <title> that "
+         "says something else, leaves the banner's white behind, its other style kept",
+         lambda: re.search(r'<h1 style="margin:0; font-size:2.1rem"[^>]*>A Journey</h1>',
+                           syllabus) is not None
+         and "Course Syllabus" in syllabus and "#FFFFFF" not in syllabus),
+        ("the page read again is the same, no div added",
+         lambda: bool(back) and back.count("background:#122B54") == 1
+         and back.count("<div") == flat.count("<div")),
+        ("on the page, an h1 lifted out of a banner goes back in it after its label, made "
+         "the page's title or not, and one alone in a box goes back in it",
+         lambda: re.search(r'<div[^>]*background:#122B54[^>]*> <p>The Course</p> '
+                           r'<h1 style="margin:0; font-size:2.1rem"[^>]*>A Journey</h1> </div>',
+                           syllabus) is not None
+         and re.search(r'<p>Micro-Credential</p> <h1[^>]*>Lesson Two</h1> </div>',
+                       banner(lesson)) is not None
+         and lesson.count("<h1") == 1
+         and re.search(r'<h1[^>]*>Lesson Three</h1> </div> </div>', banner(alone)) is not None
+         and alone.count("<h1") == 1),
+        ("a div of the page's own with the class of the lift's mark is a div, and the mark "
+         "is written nowhere",
+         lambda: lesson.find("<h1") > lesson.find("Micro-Credential") > 0
+         and not any("own-title-place" in text for pair in titled.values() for text in pair)
+         and "own-title-place" not in syllabus and "own-title-place" not in "".join(chapters)),
+        ("a book's chapter and Markdown start with the h1, a box that held it alone gone",
+         lambda: re.search(r'<h1[^>]*>Lesson Two</h1> (?:<div> </div> )?'
+                           r'<div[^>]*background:#122B54[^>]*> <p>Micro-Credential</p> </div>',
+                           chapter_of("The lesson.")) is not None
+         and re.search(r'<h1[^>]*>Lesson Three</h1> <p>Under it.</p>', chapter_of("Under it."))
+         is not None
+         and lesson_md.find("# Lesson Two") < lesson_md.find("Micro-Credential")
+         and "122B54" not in alone_md and "# Lesson Three" in alone_md),
+        ("the pages read again are the same",
+         lambda: bool(banner(syllabus)) and banner(back_syllabus) == banner(syllabus)
+         and bool(banner(lesson)) and banner(back_lesson) == banner(lesson)),
     ]
 
 
@@ -3769,23 +11144,23 @@ def case_display_style(work):
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
     os.makedirs(work)
-    with open(os.path.join(work, "integrals.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "integrals.html"), "w", encoding="utf-8") as fh:
         fh.write(DISPLAY_STYLE)
-    with open(os.path.join(work, "sums.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "sums.md"), "w", encoding="utf-8") as fh:
         fh.write("# Sums\n\nA sum, $\\displaystyle \\sum_{i=1}^{n} i$, and $\\sum_{j=1}^{n} j$.\n")
-    with open(os.path.join(work, "areas.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "areas.md"), "w", encoding="utf-8") as fh:
         fh.write("# Areas\n\n## The area $\\displaystyle \\int_0^1 x\\,dx$\n\nThe curve "
                  "![The graph of $\\displaystyle y=\\frac{1}{x}$ for positive x](dot.png) "
                  "is shown.\n")
-    with open(os.path.join(work, "dot.png"), "wb") as fh:
+    with open(place(work, "dot.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
-    with open(os.path.join(work, "project.yaml"), "w") as fh:
+    with open(place(work, "project.yaml"), "w") as fh:
         fh.write("project:\n  title: Integrals\n  identifier: org.example.integrals\n"
                  "  language: en-US\n  contents:\n    - integrals\n    - sums\n    - areas\n")
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
                  "  md:\n    format: markdown\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     md = read(work, "md", "integrals.md") if exists(work, "md", "integrals.md") else ""
     page = read(work, "html", "integrals.html") if exists(work, "html", "integrals.html") \
@@ -3793,7 +11168,7 @@ def case_display_style(work):
     sums = read(work, "html", "sums.html") if exists(work, "html", "sums.html") else ""
     areas = read(work, "html", "areas.html") if exists(work, "html", "areas.html") else ""
     chapters = areas_chapter = contents = ""
-    books = glob.glob(os.path.join(work, "epub", "*.epub"))
+    books = glob.glob(place(work, "epub", "*.epub"))
     if books:
         with zipfile.ZipFile(books[0]) as book:
             texts = {name: book.read(name).decode("utf-8") for name in book.namelist()
@@ -3805,29 +11180,29 @@ def case_display_style(work):
         contents = "".join(text for name, text in texts.items() if name.endswith(".ncx"))
     alt = 'alt="The graph of y = 1/x for positive x"'
     # The page read again, as a source of its own.
-    again = os.path.join(work, "again")
+    again = beside(work, "again")
     os.makedirs(again)
     back = ""
     if page:
-        with open(os.path.join(again, "integrals.html"), "w", encoding="utf-8") as fh:
+        with open(place(again, "integrals.html"), "w", encoding="utf-8") as fh:
             fh.write(page)
-        with open(os.path.join(again, "conversion.yaml"), "w") as fh:
+        with open(place(again, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  md:\n    format: markdown\n")
-        subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                        cwd=again, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         back = read(again, "md", "integrals.md") if exists(again, "md", "integrals.md") else ""
     # The page again, math.display_style_in_text set for one target and
     # not the other: a formula in running text that MathML sets in display
     # style, marked before Pandoc reads it, each target filtering its own.
-    kept = os.path.join(work, "kept")
+    kept = beside(work, "kept")
     os.makedirs(kept)
-    with open(os.path.join(kept, "integrals.html"), "w", encoding="utf-8") as fh:
+    with open(place(kept, "integrals.html"), "w", encoding="utf-8") as fh:
         fh.write(DISPLAY_STYLE)
-    with open(os.path.join(kept, "conversion.yaml"), "w") as fh:
+    with open(place(kept, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  md:\n    format: markdown\n    math:\n"
                  "      display_style_in_text: true\n"
                  "  plain:\n    format: markdown\n")
-    kept_run = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick"],
+    kept_run = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                               cwd=kept, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL)
     kept_md = read(kept, "md", "integrals.md") if exists(kept, "md", "integrals.md") else ""
@@ -3838,7 +11213,7 @@ def case_display_style(work):
     # a formula set in display style whose en dash math repair makes a
     # minus, its row of math-repaired.csv the same whatever the setting,
     # and kept as it was by math-keep.csv in either target.
-    varied = os.path.join(work, "varied")
+    varied = beside(work, "varied")
     os.makedirs(varied)
     half = ('<math xmlns="http://www.w3.org/1998/Math/MathML"><mstyle displaystyle="true">'
             '<mfrac><mn>1</mn><mn>2</mn></mfrac></mstyle></math>')
@@ -3846,18 +11221,18 @@ def case_display_style(work):
               '<mfrac><mrow><mi>x</mi><mo>\u2013</mo><mn>1</mn></mrow><mn>2</mn></mfrac>'
               '</mstyle></math>')
     for name, words in (("styled.html", "In shared"), ("styled.styled.html", "In variant")):
-        with open(os.path.join(varied, name), "w", encoding="utf-8") as fh:
+        with open(place(varied, name), "w", encoding="utf-8") as fh:
             fh.write("<!DOCTYPE html><html lang=\"en\"><head><title>Styled</title></head><body>"
                      "<main><h1>Styled</h1><p>%s: %s, a half.</p><p>Dashed: %s, a dash.</p>"
                      "</main></body></html>\n" % (words, half, dashed))
-    with open(os.path.join(varied, "conversion.yaml"), "w") as fh:
+    with open(place(varied, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  styled:\n    format: markdown\n    math:\n"
                  "      display_style_in_text: true\n  plain:\n    format: markdown\n")
 
     def varied_run():
         """(what the run said, the styled target's page, the plain target's,
         the rows of math-repaired.csv)."""
-        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick"],
+        done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                               cwd=varied, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL)
         pages = [read(varied, t, "styled.md") if exists(varied, t, "styled.md") else ""
@@ -3865,21 +11240,21 @@ def case_display_style(work):
         rows = read(varied, "math-repaired.csv") if exists(varied, "math-repaired.csv") else ""
         return [done.stdout + done.stderr] + pages + [rows]
     varied_said, varied_on, varied_off, varied_rows = varied_run()
-    with open(os.path.join(varied, "math-keep.csv"), "w", encoding="utf-8") as fh:
+    with open(place(varied, "math-keep.csv"), "w", encoding="utf-8") as fh:
         fh.write("Kind,Page,Before\nequation,styled,\\frac{x\u20131}{2}\n")
     kept_said, kept_on, kept_off, _ = varied_run()
     # A formula opening with \\displaystyle that texmath can't read, which
     # the page's writer warns of and writes as its TeX.
-    unread = os.path.join(work, "unread")
+    unread = beside(work, "unread")
     os.makedirs(unread)
-    with open(os.path.join(unread, "unread.md"), "w", encoding="utf-8") as fh:
+    with open(place(unread, "unread.md"), "w", encoding="utf-8") as fh:
         fh.write("# Unread\n\nA formula, $\\displaystyle \\undefinedthing x$, here.\n")
-    with open(os.path.join(unread, "project.yaml"), "w") as fh:
+    with open(place(unread, "project.yaml"), "w") as fh:
         fh.write("project:\n  title: Unread\n  identifier: org.example.unread\n"
                  "  language: en-US\n  contents:\n    - unread\n")
-    with open(os.path.join(unread, "conversion.yaml"), "w") as fh:
+    with open(place(unread, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
-    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick"],
+    done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                           cwd=unread, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     unread_said = done.stdout + done.stderr
     unread_page = read(unread, "html", "unread.html") \
@@ -3958,27 +11333,27 @@ def case_asciidoc_layout(work):
     """An AsciiDoc block's width and target don't reach an element XHTML
     forbids them on; an image block's size goes to its image."""
     os.makedirs(work)
-    with open(os.path.join(work, "ch.adoc"), "w", encoding="utf-8") as fh:
+    with open(place(work, "ch.adoc"), "w", encoding="utf-8") as fh:
         fh.write("= A chapter\n\n[width=300,float=right]\nimage::dot.png[A dot]\n\n"
                  "[source,python,width=400]\n----\nprint('hi')\n----\n\n"
                  "[width=50%,float=left]\n|===\n|Name |Count\n|a |1\n|===\n")
-    with open(os.path.join(work, "dot.png"), "wb") as fh:
+    with open(place(work, "dot.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=work, capture_output=True, text=True,
                    stdin=subprocess.DEVNULL)
     page = read(work, "html", "ch.html") if exists(work, "html", "ch.html") else ""
     import zipfile
     epub_text = ""
-    for root_dir, _, files in os.walk(os.path.join(work, "epub")):
+    for root_dir, _, files in os.walk(place(work, "epub")):
         for name in files:
             if name.endswith(".epub"):
-                with zipfile.ZipFile(os.path.join(root_dir, name)) as z:
+                with zipfile.ZipFile(place(root_dir, name)) as z:
                     epub_text = "".join(z.read(n).decode("utf-8", "replace")
                                         for n in z.namelist() if n.endswith(".xhtml"))
-    validated = epubcheck((glob.glob(os.path.join(work, "epub", "*.epub")) or [""])[0])
+    validated = epubcheck((glob.glob(place(work, "epub", "*.epub")) or [""])[0])
     bad = r"<(figure|div|pre|table)\b[^>]*\b(width|target)="
     return [
         ("no width or target on a block, in the HTML or the EPUB",
@@ -3999,19 +11374,19 @@ def case_quick(work):
     validators hidden (each variable naming a file that isn't there), so
     it asks for them and is told they're missing, without starting Java."""
     os.makedirs(work)
-    with open(os.path.join(work, "ch.md"), "w") as fh:
+    with open(place(work, "ch.md"), "w") as fh:
         fh.write("# One\n\nText.\n")
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
 
     def run(*flags, env=None):
-        result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quiet", *flags],
+        result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quiet", *flags],
                                 cwd=work, capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL, env=env)
         return result.stdout + result.stderr
     quick = run("--quick", "--wcag", "--verbose")
     unasked = run("--quick", "--verbose")
-    nowhere = os.path.join(work, "no-such-validator")
+    nowhere = place(work, "no-such-validator")
     full = run(env=dict(os.environ, EPUBCHECK_JAR=nowhere, VNU_JAR=nowhere, VERAPDF=nowhere))
     return [
         ("--quick checks the pages without the validators, and says so",
@@ -4040,9 +11415,9 @@ def case_pdf_without_latex(work):
     rather than a bare exit code. (pdf was NOT YET IMPLEMENTED until it
     was built; no format is now, so that path has no case.)"""
     os.makedirs(work)
-    with open(os.path.join(work, "ch.md"), "w") as fh:
+    with open(place(work, "ch.md"), "w") as fh:
         fh.write("# One\n\nText.\n")
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  web:\n    format: html\n  print:\n    format: pdf\n")
     # A path holding Pandoc and Python and nothing else, so LuaLaTeX
     # can't be found wherever it's installed.
@@ -4051,9 +11426,9 @@ def case_pdf_without_latex(work):
     for program in ("pandoc", "file"):
         found = shutil.which(program)
         if found:
-            os.symlink(found, os.path.join(tools, program))
+            os.symlink(found, place(tools, program))
     put_python(tools)
-    result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                             cwd=work, capture_output=True, text=True,
                             stdin=subprocess.DEVNULL,
                             env=dict(os.environ, PATH=tools))
@@ -4067,28 +11442,90 @@ def case_pdf_without_latex(work):
     ]
 
 
+def case_word_part_lies(work):
+    """A Word source with a part that holds more than its zip declares
+    (4 MB of zeros declaring 1,000 bytes) stops the run with a line
+    naming the file, not a traceback, before anything is converted."""
+    import struct
+    os.makedirs(work)
+    path = place(work, "lies.docx")
+    with zipfile.ZipFile(os.path.join(FIXTURES, "metadata.docx")) as source, \
+            zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+        for info in source.infolist():
+            out.writestr(info, source.read(info))
+        out.writestr("word/extra.xml", bytes(4 << 20))
+    raw = bytearray(open(path, "rb").read())
+    with zipfile.ZipFile(path) as zf:
+        offset = zf.getinfo("word/extra.xml").header_offset
+    struct.pack_into("<I", raw, offset + 22, 1000)
+    at = raw.find(b"PK\x01\x02")
+    while at >= 0:
+        length = struct.unpack_from("<H", raw, at + 28)[0]
+        if bytes(raw[at + 46:at + 46 + length]) == b"word/extra.xml":
+            struct.pack_into("<I", raw, at + 24, 1000)
+        at = raw.find(b"PK\x01\x02", at + 4)
+    with open(path, "wb") as fh:
+        fh.write(raw)
+    result = convert(work, fixtures=())
+    said = result.stdout + result.stderr
+    return [
+        ("a Word source whose part holds more than it declares stops the run with a line, "
+         "nothing converted",
+         lambda: result.returncode != 0 and "lies.docx can't be read as a Word file" in said
+         and "Traceback" not in said
+         and not any(f.endswith(".html") for _, _, files in os.walk(work) for f in files)
+         or fail(said[-800:])),
+    ]
+
+
+def case_word_part_ill_formed(work):
+    """A Word source whose document isn't well-formed XML, which can open
+    thousands of an element it never closes for the repairs' patterns to
+    read on from each to its end, stops the run with a line naming the
+    file and the part, not a traceback, before anything is converted."""
+    os.makedirs(work)
+    path = place(work, "unclosed.docx")
+    with zipfile.ZipFile(os.path.join(FIXTURES, "metadata.docx")) as source, \
+            zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+        for info in source.infolist():
+            data = source.read(info)
+            if info.filename == "word/document.xml":
+                data = data.replace(b"</w:body>", b"<w:p><m:oMathPara></w:body>", 1)
+            out.writestr(info, data)
+    result = convert(work, fixtures=())
+    said = result.stdout + result.stderr
+    return [
+        ("a Word source whose document isn't well-formed XML stops the run with a line naming "
+         "the part, nothing converted",
+         lambda: result.returncode != 0 and "unclosed.docx can't be read as a Word file: its "
+         "part word/document.xml isn't well-formed XML" in said and "Traceback" not in said
+         and not any(f.endswith(".html") for _, _, files in os.walk(work) for f in files)
+         or fail(said[-800:])),
+    ]
+
+
 def case_word_bookmarks(work):
     """A docx target keeps the bookmarks a link goes to, from its own page
     or another, and JAWS's table bookmarks, and drops the rest, which NVDA
     announces; bookmarks: all keeps every one."""
     os.makedirs(work)
-    with open(os.path.join(work, "a.md"), "w") as fh:
+    with open(place(work, "a.md"), "w") as fh:
         fh.write("# Alpha\n\n## Linked here {#here}\n\nSee [below](#also) and "
                  "[the other page](b.md#there).\n\n## Not linked\n\nText.\n\n"
                  "## Also linked {#also}\n\n| Year | Output |\n|------|--------|\n"
                  "| 2020 | 5 |\n\nBack to [the top](#here).\n")
-    with open(os.path.join(work, "b.md"), "w") as fh:
+    with open(place(work, "b.md"), "w") as fh:
         fh.write("# Beta\n\n## Over there {#there}\n\nText.\n\n## Nobody comes here\n\nText.\n")
 
     def build(setting):
-        with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+        with open(place(work, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  word:\n    format: docx\n" + setting)
-        result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                                 cwd=work, capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL)
         names = {}
         for page in ("a", "b"):
-            path = os.path.join(work, "word", page + ".docx")
+            path = place(work, "word", page + ".docx")
             if os.path.exists(path):
                 with zipfile.ZipFile(path) as z:
                     xml = z.read("word/document.xml").decode("utf-8")
@@ -4113,31 +11550,138 @@ def case_word_bookmarks(work):
     ]
 
 
+def case_word_page_links(work):
+    """A docx target's link to a place on another page is a link to that
+    page's Word file and its bookmark there, as Word writes one, the
+    relationship's address the file and the place the hyperlink's anchor,
+    and the bookmark kept; with merge: groups, to the file the page is in,
+    and within a file to the page's heading, its bookmark kept too. Read
+    back as a book's sources, each is a link to the page and id it was."""
+    os.makedirs(work)
+    for name, text in (
+            ("a.md", "# Alpha\n\n## Linked here {#here}\n\nSee [the other page](b.md#fs-there), "
+                     "[its top](b.md), and [below](#also).\n\n## Also {#also}\n\nText.\n"),
+            ("b.md", "# Beta\n\n## Over there {#fs-there}\n\nBack to [alpha](a.md#here).\n"),
+            ("c.md", "# Gamma\n\nTo [alpha's place](a.md#here), [beta's](b.md#fs-there), "
+                     "and [beta](b.md).\n")):
+        with open(place(work, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.links\n  title: Links\n  contents:\n"
+                 "    - title: First\n      items: [a, b]\n    - title: Second\n      items: [c]\n")
+    result = convert(work, "targets:\n  word:\n    format: docx\n  merged:\n    format: docx\n"
+                     "    merge: groups\n", project=False, fixtures=())
+
+    def word(*parts):
+        """(hyperlinks as (address, anchor), bookmark names) of a Word file."""
+        if not exists(work, *parts):
+            return [], set()
+        with zipfile.ZipFile(place(work, *parts)) as z:
+            xml = z.read("word/document.xml").decode("utf-8")
+            rels = z.read("word/_rels/document.xml.rels").decode("utf-8")
+        targets = {}
+        for tag in re.findall(r"<Relationship\b[^>]*>", rels):
+            rid, target = re.search(r'Id="([^"]*)"', tag), re.search(r'Target="([^"]*)"', tag)
+            targets[rid.group(1)] = target.group(1)
+        links = []
+        for attrs in re.findall(r"<w:hyperlink\b([^>]*)>", xml):
+            rid, anchor = re.search(r'r:id="([^"]*)"', attrs), re.search(r'w:anchor="([^"]*)"', attrs)
+            links.append((targets.get(rid.group(1)) if rid else None,
+                          anchor.group(1) if anchor else None))
+        return links, set(re.findall(r'<w:bookmarkStart w:id="\d+" w:name="([^"]+)"', xml))
+    a, b, c = word("word", "a.docx"), word("word", "b.docx"), word("word", "c.docx")
+    first, second = word("merged", "First.docx"), word("merged", "c.docx")
+
+    def lands(links, files):
+        """Every link to another file names one of them, at a bookmark it has."""
+        return links and all(
+            address is None and anchor in files["."][1]
+            or address in files and (anchor is None or anchor in files[address][1])
+            for address, anchor in links)
+
+    def back(folder):
+        """The target's Word files read back as a book: {page: (links, ids)}."""
+        again = beside(work, "back-" + folder)
+        os.makedirs(again)
+        for name in os.listdir(os.path.join(work, "output", folder)) \
+                if os.path.isdir(os.path.join(work, "output", folder)) else ():
+            if name.endswith(".docx"):
+                shutil.copy(os.path.join(work, "output", folder, name), place(again, name))
+        convert(again, "targets:\n  html:\n    format: html\n", project=False, fixtures=())
+        pages = {}
+        folder_out = os.path.join(again, "output", "html")
+        for name in sorted(os.listdir(folder_out)) if os.path.isdir(folder_out) else ():
+            if name.endswith(".html"):
+                text = read(os.path.join(folder_out, name))
+                main = text[text.find("<main"):text.find("</main>")]
+                pages[name] = ([h for h in re.findall(r'href="([^"]*)"', main)],
+                               set(re.findall(r'id="([^"]*)"', main)))
+        return pages
+    pages, merged_pages = back("word"), back("merged")
+
+    def resolves(pages):
+        """Every link between pages goes to a page and an id it has."""
+        found = [(name, h) for name, (links, _) in pages.items() for h in links
+                 if not h.startswith("http")]
+        return found and all(
+            (h.split("#")[0] or name) in pages
+            and ("#" not in h or h.split("#", 1)[1] in pages[h.split("#")[0] or name][1])
+            for name, h in found)
+    return [
+        ("the book converts", lambda: result.returncode == 0),
+        ("a Word file's link to another page's place names the page's Word file, its anchor "
+         "the bookmark the page's file has for the id, and a link to the page names the "
+         "file alone",
+         lambda: a[0] and ("b.docx", None) in a[0]
+         and sum(1 for t, n in a[0] if t == "b.docx" and n in b[1]) == 1
+         and sum(1 for t, n in c[0] if t == "b.docx" and n in b[1]) == 1
+         and sum(1 for t, n in c[0] if t == "a.docx" and n in a[1]) == 1
+         and lands(a[0], {".": a, "b.docx": b}) and lands(b[0], {".": b, "a.docx": a})
+         and lands(c[0], {".": c, "a.docx": a, "b.docx": b})),
+        ("no Word file links to a page the run writes",
+         lambda: not any(t and re.search(r"\.(?:html|md)(?:#|\Z)", t)
+                         for links, _ in (a, b, c, first, second) for t, _ in links)),
+        ("merged, a file's link to a page in another names that file, at the page's own "
+         "heading or the place, and a link within a file reaches the page's heading, each "
+         "bookmark kept",
+         lambda: len(second[0]) == 3 and all(t == "First.docx" and n in first[1]
+                                             for t, n in second[0])
+         and lands(first[0], {".": first})),
+        ("read back as a book, each link between pages is to the page and id it was",
+         lambda: resolves(pages) and "b.html#fs-there" in pages.get("a.html", ([], ()))[0]
+         and "a.html#here" in pages.get("c.html", ([], ()))[0]),
+        ("and so is the merged files'",
+         lambda: resolves(merged_pages)
+         and "First.html#fs-there" in merged_pages.get("c.html", ([], ()))[0]
+         and "First.html#b" in merged_pages.get("c.html", ([], ()))[0]),
+    ]
+
+
 def case_pdf_svg_without_converter(work):
     """A book with an SVG image and a pdf target, on a machine without
     rsvg-convert: the run stops before LaTeX, saying what to install. The
     LuaLaTeX here is a script that answers the release probe and nothing
     else, so nothing past the check could run anyway."""
     os.makedirs(work)
-    with open(os.path.join(work, "ch.md"), "w") as fh:
+    with open(place(work, "ch.md"), "w") as fh:
         fh.write("# One\n\n![A diagram](diagram.svg)\n")
-    with open(os.path.join(work, "diagram.svg"), "w") as fh:
+    with open(place(work, "diagram.svg"), "w") as fh:
         fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
                  '<rect width="10" height="10"/></svg>\n')
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  web:\n    format: html\n  print:\n    format: pdf\n")
     tools = work + "-bin"
     os.makedirs(tools)
     for program in ("pandoc", "file"):
         found = shutil.which(program)
         if found:
-            os.symlink(found, os.path.join(tools, program))
+            os.symlink(found, place(tools, program))
     put_python(tools)
-    fake = os.path.join(tools, "lualatex")
+    fake = place(tools, "lualatex")
     with open(fake, "w") as fh:
         fh.write("#!/bin/sh\necho 'OERFMT:2026-06-01'\n")
     os.chmod(fake, 0o755)
-    result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                             cwd=work, capture_output=True, text=True,
                             stdin=subprocess.DEVNULL,
                             env=dict(os.environ, PATH=tools))
@@ -4155,22 +11699,22 @@ def case_pdf_with_old_latex(work):
     fails on a test-phase package it can't find. The LuaLaTeX here is a
     script that answers the release probe and nothing else."""
     os.makedirs(work)
-    with open(os.path.join(work, "ch.md"), "w") as fh:
+    with open(place(work, "ch.md"), "w") as fh:
         fh.write("# One\n\nText.\n")
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  web:\n    format: html\n  print:\n    format: pdf\n")
     tools = work + "-bin"
     os.makedirs(tools)
     for program in ("pandoc", "file"):
         found = shutil.which(program)
         if found:
-            os.symlink(found, os.path.join(tools, program))
+            os.symlink(found, place(tools, program))
     put_python(tools)
-    fake = os.path.join(tools, "lualatex")
+    fake = place(tools, "lualatex")
     with open(fake, "w") as fh:
         fh.write("#!/bin/sh\necho 'OERFMT:2023-11-01'\n")
     os.chmod(fake, 0o755)
-    result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                             cwd=work, capture_output=True, text=True,
                             stdin=subprocess.DEVNULL,
                             env=dict(os.environ, PATH=tools))
@@ -4189,24 +11733,24 @@ def case_pdf_with_newer_latex(work):
     goes on to build. The LuaLaTeX here answers the release probe and
     fails a build, so the PDF isn't built, for that reason alone."""
     os.makedirs(work)
-    with open(os.path.join(work, "ch.md"), "w") as fh:
+    with open(place(work, "ch.md"), "w") as fh:
         fh.write("# One\n\nText.\n")
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  web:\n    format: html\n  print:\n    format: pdf\n")
     tools = work + "-bin"
     os.makedirs(tools)
     for program in ("pandoc", "file"):
         found = shutil.which(program)
         if found:
-            os.symlink(found, os.path.join(tools, program))
+            os.symlink(found, place(tools, program))
     put_python(tools)
-    fake = os.path.join(tools, "lualatex")
+    fake = place(tools, "lualatex")
     with open(fake, "w") as fh:
         fh.write("#!/bin/sh\n"
                  "case \"$*\" in *OERFMT*) echo 'OERFMT:2099-06-01'; exit 0 ;; esac\n"
                  "exit 1\n")
     os.chmod(fake, 0o755)
-    result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                             cwd=work, capture_output=True, text=True,
                             stdin=subprocess.DEVNULL,
                             env=dict(os.environ, PATH=tools))
@@ -4243,21 +11787,21 @@ def case_pdf_capacity(work):
     eight seconds to run out of strings."""
     said = {}
     for name, log in CAPACITY_LOGS.items():
-        book = os.path.join(work, name)
+        book = place(work, name)
         os.makedirs(book)
-        with open(os.path.join(book, "page.md"), "w") as fh:
+        with open(place(book, "page.md"), "w") as fh:
             fh.write("# Page\n\nText.\n")
-        with open(os.path.join(book, "conversion.yaml"), "w") as fh:
+        with open(place(book, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  pdf:\n    format: pdf\n")
         tools = book + "-bin"
         os.makedirs(tools)
         for program in ("pandoc", "file"):
             found = shutil.which(program)
             if found:
-                os.symlink(found, os.path.join(tools, program))
+                os.symlink(found, place(tools, program))
         put_python(tools)
         # The shell's own commands only: the path holds nothing else.
-        fake = os.path.join(tools, "lualatex")
+        fake = place(tools, "lualatex")
         with open(fake, "w") as fh:
             fh.write("#!/bin/sh\n"
                      "case \"$*\" in *OERFMT*) echo 'OERFMT:2026-06-01'; exit 0 ;; esac\n"
@@ -4274,7 +11818,7 @@ def case_pdf_capacity(work):
                      + " > \"$out/${name%.tex}.log\"\n"
                      "exit 1\n")
         os.chmod(fake, 0o755)
-        result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                                 cwd=book, capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL, env=dict(os.environ, PATH=tools))
         said[name] = result.stdout + result.stderr
@@ -4304,7 +11848,7 @@ def case_html_ids(work):
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
     os.makedirs(work)
-    with open(os.path.join(work, "a.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "a.html"), "w", encoding="utf-8") as fh:
         fh.write('<html lang="en"><head><title>A</title></head><body><h1>A</h1>'
                  '<h2 id="section 15">Fifteen</h2><p>See <a href="#section 15">here</a> '
                  'and <a href="#section%2015">there</a>, and <a href="' + TEXT_FRAGMENT
@@ -4312,38 +11856,38 @@ def case_html_ids(work):
                  + '">the site by its host</a>.</p>'
                  '<h2 id="caf\u00e9 1">Caf\u00e9</h2><p>To <a href="#caf%C3%A9%201">the '
                  'caf\u00e9</a>.</p><h2 id="na\u00efve">Na\u00efve</h2></body></html>')
-    with open(os.path.join(work, "b.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "b.html"), "w", encoding="utf-8") as fh:
         fh.write('<html lang="en"><head><title>B</title></head><body><h1>B</h1>'
                  '<p>Back to <a href="a.html#section 15">fifteen</a>, to <a '
                  'href="a.html#caf%C3%A9%201">the caf\u00e9</a>, and to <a '
                  'href="a.html#na%C3%AFve">the na\u00efve</a>.</p></body></html>')
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n")
-    with open(os.path.join(work, "project.yaml"), "w") as fh:
+    with open(place(work, "project.yaml"), "w") as fh:
         fh.write("project:\n  identifier: org.example.ids\n  title: Ids\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     a = read(work, "html", "a.html") if exists(work, "html", "a.html") else ""
     b = read(work, "html", "b.html") if exists(work, "html", "b.html") else ""
-    checked = open(os.path.join(work, "output-check.csv")).read() if exists(
+    checked = open(place(work, "output-check.csv")).read() if exists(
         work, "output-check.csv") else ""
-    validated = epubcheck(os.path.join(work, "epub", "org.example.ids.epub"))
+    validated = epubcheck(place(work, "epub", "org.example.ids.epub"))
     # An escaped percent sign beside a space, in a book of its own, since an
     # id holding a % isn't one an EPUB takes.
     percent = work + "-percent"
     os.makedirs(percent)
-    with open(os.path.join(percent, "c.html"), "w", encoding="utf-8") as fh:
+    with open(place(percent, "c.html"), "w", encoding="utf-8") as fh:
         fh.write('<html lang="en"><head><title>C</title></head><body><h1>C</h1>'
                  '<h2 id="100% done">Done</h2><p>All <a href="#100%25%20done">done</a>.'
                  '</p></body></html>')
-    with open(os.path.join(percent, "conversion.yaml"), "w") as fh:
+    with open(place(percent, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
-    with open(os.path.join(percent, "project.yaml"), "w") as fh:
+    with open(place(percent, "project.yaml"), "w") as fh:
         fh.write("project:\n  identifier: org.example.percent\n  title: Percent\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=percent, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     c = read(percent, "html", "c.html") if exists(percent, "html", "c.html") else ""
-    c_checked = open(os.path.join(percent, "output-check.csv")).read() if exists(
+    c_checked = open(place(percent, "output-check.csv")).read() if exists(
         percent, "output-check.csv") else ""
     return [
         ("an id's whitespace becomes a hyphen",
@@ -4383,22 +11927,22 @@ def case_inherited_variables(work):
                            "YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
 
     def build(name, **extra):
-        folder = os.path.join(work, name)
+        folder = place(work, name)
         os.makedirs(folder)
         for picture in ("plain.png", "my photo.png"):
-            with open(os.path.join(folder, picture), "wb") as fh:
+            with open(place(folder, picture), "wb") as fh:
                 fh.write(png)
-        with open(os.path.join(folder, "p.md"), "w", encoding="utf-8") as fh:
+        with open(place(folder, "p.md"), "w", encoding="utf-8") as fh:
             fh.write("# P\n\n![](plain.png)\n\n![A dot](<my photo.png>)\n\n"
                      "| A | B |\n|---|---|\n| 1 | 2 |\n")
-        with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+        with open(place(folder, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  html:\n    format: html\n")
-        with open(os.path.join(folder, "project.yaml"), "w") as fh:
+        with open(place(folder, "project.yaml"), "w") as fh:
             fh.write("project:\n  identifier: org.example.inherited\n  title: Inherited\n")
-        ran = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        ran = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                              cwd=folder, capture_output=True, text=True,
                              stdin=subprocess.DEVNULL, env=dict(os.environ, **extra))
-        page = os.path.join(folder, "html", "p.html")
+        page = place(folder, "html", "p.html")
         text = ""
         if os.path.exists(page):
             with open(page, encoding="utf-8") as fh:
@@ -4435,16 +11979,16 @@ def case_turned_pictures(work):
     exif = Image.Exif()
     exif[0x0112] = 6
     Image.new("RGB", (600, 400), (0, 120, 200)).save(
-        os.path.join(work, "phone.jpg"), quality=90, exif=exif.tobytes())
-    with open(os.path.join(work, "p.md"), "w", encoding="utf-8") as fh:
+        place(work, "phone.jpg"), quality=90, exif=exif.tobytes())
+    with open(place(work, "p.md"), "w", encoding="utf-8") as fh:
         fh.write("# P\n\n![A blue photograph, taller than wide](phone.jpg){width=100px}\n")
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
                  "  word:\n    format: docx\n"
                  "  small:\n    format: docx\n    images:\n      downsample: 2\n")
-    with open(os.path.join(work, "project.yaml"), "w") as fh:
+    with open(place(work, "project.yaml"), "w") as fh:
         fh.write("project:\n  identifier: org.example.turned\n  title: Turned\n")
-    ran = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    ran = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                          cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def pictures(path, folder):
@@ -4466,13 +12010,13 @@ def case_turned_pictures(work):
         with zipfile.ZipFile(path) as z:
             m = re.search(r'<wp:extent cx="(\d+)" cy="(\d+)"', z.read("word/document.xml").decode())
         return (int(m.group(1)), int(m.group(2))) if m else None
-    word = os.path.join(work, "word", "p.docx")
-    small = os.path.join(work, "small", "p.docx")
-    with open(os.path.join(work, "phone.jpg"), "rb") as fh:
+    word = place(work, "word", "p.docx")
+    small = place(work, "small", "p.docx")
+    with open(place(work, "phone.jpg"), "rb") as fh:
         original = fh.read()
 
     def same(*parts):
-        path = os.path.join(work, *parts)
+        path = place(work, *parts)
         if not os.path.exists(path):
             return False
         with open(path, "rb") as fh:
@@ -4490,7 +12034,7 @@ def case_turned_pictures(work):
         ("an html target keeps the author's file, which a browser turns itself",
          lambda: same("html", "phone.jpg")),
         ("and so does an EPUB",
-         lambda: pictures(os.path.join(work, "epub", "org.example.turned.epub"), "EPUB/media/")
+         lambda: pictures(place(work, "epub", "org.example.turned.epub"), "EPUB/media/")
          == [((600, 400), 6)]),
     ]
 
@@ -4503,9 +12047,9 @@ def case_html_images(work):
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
     os.makedirs(work)
-    with open(os.path.join(work, "d.png"), "wb") as fh:
+    with open(place(work, "d.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
-    with open(os.path.join(work, "p.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "p.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>P</title></head><body><h1>P</h1>'
                  '<p><img src="d.png" alt=""> empty</p>'
                  '<p><img src="d.png" role="presentation"> Canvas</p>'
@@ -4514,14 +12058,20 @@ def case_html_images(work):
                  '<p><iframe src="https://example.org/x" width="1200px" height="100%" '
                  'style="border: 0"></iframe></p>'
                  '<p><iframe src="https://example.org/y" title="Y" width="660" '
-                 'height="371.4"></iframe></p></body></html>')
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+                 'height="371.4"></iframe></p>'
+                 '<p><iframe src="https://example.org/z" title="Z" onload="alert(1)" '
+                 'ONMOUSEOVER="alert(2)" srcdoc="&lt;script&gt;alert(3)&lt;/script&gt;">'
+                 '</iframe></p>'
+                 '<p><iframe src="javascript:alert(4)" title="Script"></iframe></p>'
+                 '<p><iframe src="data:text/html,&lt;script&gt;alert(5)&lt;/script&gt;" '
+                 'title="Data"></iframe></p></body></html>')
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     page = read(work, "html", "p.html") if exists(work, "html", "p.html") else ""
     images = re.findall(r"<img[^>]*>", page)
-    report = open(os.path.join(work, "output-check.csv")).read() if exists(
+    report = open(place(work, "output-check.csv")).read() if exists(
         work, "output-check.csv") else ""
     frames = re.findall(r"<iframe[^>]*>", page) + ["", ""]
     frame = frames[0]
@@ -4538,31 +12088,103 @@ def case_html_images(work):
         ("a frame's size with a fraction of a pixel is rounded, not a style",
          lambda: 'width="660"' in frames[1] and 'height="371"' in frames[1]
          and "style=" not in frames[1]),
+        ("a frame's event handlers and srcdoc aren't written, its address and title are",
+         lambda: 'src="https://example.org/z"' in frames[2] and 'title="Z"' in frames[2]
+         and not re.search(r"(?i)\son\w+=|srcdoc", frames[2])),
+        ("and a frame whose address is a script's or data's isn't written at all, only "
+         "its link's text, the page holding no script: address",
+         lambda: len(re.findall(r"<iframe", page)) == 3
+         and not re.search(r"(?i)javascript:|data:text", page) and "alert(" not in page),
+    ]
+
+
+def case_frame_schemes(work):
+    """A frame's address is read as a browser reads it: a tab or a line
+    break in its scheme (java&#9;script:), which a browser takes out, and
+    capitals, don't make it an address with no scheme, so a page writes no
+    such frame, only its title. A Word file, where a frame is a link to
+    what it shows, writes a script's as the link's text, each frame
+    counted in fidelity.csv, and so does an EPUB; an https: frame is kept
+    in each."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    frames = [("java&#9;script:go()", "Tabbed"), ("java&#10;script:go()", "Broken"),
+              ("JavaScript:go()", "Capitals"), ("https://example.org/v", "Kept")]
+    with open(place(work, "p.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html><html lang="en"><head><title>P</title></head><body><h1>P</h1>'
+                 + "".join(f'<p><iframe src="{src}" title="{title}"></iframe></p>'
+                           for src, title in frames)
+                 + '</body></html>')
+    with open(place(work, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  word:\n    format: docx\n"
+                 "  book:\n    format: epub3\n")
+    run = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                   "--quiet"], cwd=work, capture_output=True, text=True,
+                  stdin=subprocess.DEVNULL)
+    page = read(work, "html", "p.html") if exists(work, "html", "p.html") else ""
+    written = re.findall(r"<iframe[^>]*>", page)
+    epub = ""
+    epubs = [os.path.join(d, n) for d, _, ns in os.walk(place(work, "book")) for n in ns
+             if n.endswith(".epub")] if exists(work, "book") else []
+    for path in epubs:
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                if name.endswith(".xhtml"):
+                    epub += archive.read(name).decode("utf-8")
+    word = ""
+    found = [os.path.join(d, n) for d, _, ns in os.walk(place(work, "word")) for n in ns
+             if n.endswith(".docx")] if exists(work, "word") else []
+    for path in found:
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                if name.endswith((".xml", ".rels")):
+                    word += archive.read(name).decode("utf-8")
+    report = read(work, "fidelity.csv") if exists(work, "fidelity.csv") else ""
+    scripted = r"(?i)java(\s|&#x?0*(9|a|10);)*script:"
+    return [
+        ("a page writes only the https: frame, the others their titles",
+         lambda: len(written) == 1 and 'src="https://example.org/v"' in written[0]
+         and all(title in page for _, title in frames)
+         and not re.search(scripted, page)
+         or fail(run.stderr[-2000:] + "\n" + "\n".join(written))),
+        ("a Word file has no link to a script, the frames' titles kept, the https: one "
+         "a link, and fidelity.csv counts each frame",
+         lambda: found and not re.search(scripted, word)
+         and "https://example.org/v" in word
+         and all(title in word for _, title in frames)
+         and all(f"word,p,frame,{title}" in report for _, title in frames)
+         or fail(report)),
+        ("and so has an EPUB",
+         lambda: epubs and not re.search(scripted, epub) and "https://example.org/v" in epub
+         and all(title in epub for _, title in frames)
+         or fail(run.stderr[-1500:])),
     ]
 
 
 def case_asciidoc_markdown(work):
     """An AsciiDoc chapter written as Markdown reads back as the same page."""
     os.makedirs(work)
-    with open(os.path.join(work, "ch.adoc"), "w", encoding="utf-8") as fh:
+    with open(place(work, "ch.adoc"), "w", encoding="utf-8") as fh:
         fh.write("= A chapter\n\nIntro with *strong* and a https://example.org[link].\n\n"
                  "== A section\n\n* one\n* two\n\n[source,python]\n----\nprint('hi')\n----\n\n"
                  "|===\n|Name |Count\n|a |1\n|b |2\n|===\n\nimage::dot.png[A dot]\n")
-    with open(os.path.join(work, "dot.png"), "wb") as fh:
+    with open(place(work, "dot.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n  md:\n    format: markdown\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     back = work + "-back"
     if exists(work, "md"):
-        shutil.copytree(os.path.join(work, "md"), back)
-        with open(os.path.join(back, "conversion.yaml"), "w") as fh:
+        shutil.copytree(place(work, "md"), back)
+        with open(place(back, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  html:\n    format: html\n")
-        subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                        cwd=back, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    agree = subprocess.run(["python3", os.path.join(ROOT, "util", "compare-output.py"),
-                            os.path.join(work, "html"), os.path.join(back, "html")],
+    agree = started(["python3", os.path.join(ROOT, "util", "compare-output.py"),
+                            place(work, "html"), place(back, "html")],
                            capture_output=True, text=True).stdout
     return [
         ("AsciiDoc to Markdown and back gives the same page",
@@ -4681,15 +12303,15 @@ def case_asciidoc_target(work):
     os.makedirs(work)
     for name in ("tables.docx", "metadata.docx"):
         shutil.copy(os.path.join(FIXTURES, name), work)
-    with open(os.path.join(work, "d.png"), "wb") as fh:
+    with open(place(work, "d.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
-    with open(os.path.join(work, "rich.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "rich.md"), "w", encoding="utf-8") as fh:
         fh.write(RICH_MD)
-    with open(os.path.join(work, "front.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "front.md"), "w", encoding="utf-8") as fh:
         fh.write(FRONT_MD)
-    with open(os.path.join(work, "skips.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "skips.md"), "w", encoding="utf-8") as fh:
         fh.write(SKIPS_MD)
-    with open(os.path.join(work, "cells.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "cells.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>Cells</title></head><body>'
                  '<h1>Cells</h1><table><tbody><tr><td><pre><code>data Point:\n'
                  '  | pt(x, y)\nend</code></pre></td><td>a listing</td></tr></tbody>'
@@ -4700,9 +12322,9 @@ def case_asciidoc_target(work):
                  '</body></html>')
 
     def convert_in(where, config):
-        with open(os.path.join(where, "conversion.yaml"), "w") as fh:
+        with open(place(where, "conversion.yaml"), "w") as fh:
             fh.write(config)
-        subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                        cwd=where, capture_output=True, text=True,
                        stdin=subprocess.DEVNULL)
 
@@ -4715,25 +12337,25 @@ def case_asciidoc_target(work):
     convert_in(work, both)
     back, again = work + "-back", work + "-again"
     if exists(work, "adoc"):
-        carry(os.path.join(work, "adoc"), back)
+        carry(place(work, "adoc"), back)
         convert_in(back, both)
     if exists(back, "adoc"):
-        carry(os.path.join(back, "adoc"), again)
+        carry(place(back, "adoc"), again)
         convert_in(again, "defaults:\n  heading_levels: source\n"
                           "targets:\n  adoc:\n    format: asciidoc\n")
     rich = read(work, "adoc", "rich.adoc") if exists(work, "adoc", "rich.adoc") else ""
     meta = read(work, "adoc", "metadata.adoc") if exists(work, "adoc", "metadata.adoc") else ""
     front = read(work, "adoc", "front.adoc") if exists(work, "adoc", "front.adoc") else ""
     page = read(work, "html", "rich.html") if exists(work, "html", "rich.html") else ""
-    agree = subprocess.run(["python3", os.path.join(ROOT, "util", "compare-output.py"),
-                            os.path.join(work, "html"), os.path.join(back, "html")],
+    agree = started(["python3", os.path.join(ROOT, "util", "compare-output.py"),
+                            place(work, "html"), place(back, "html")],
                            capture_output=True, text=True).stdout
 
     def fixed():
-        names = [n for n in os.listdir(os.path.join(back, "adoc")) if n.endswith(".adoc")]
+        names = [n for n in os.listdir(place(back, "adoc")) if n.endswith(".adoc")]
         return names and all(
-            open(os.path.join(back, "adoc", n), "rb").read()
-            == open(os.path.join(again, "adoc", n), "rb").read() for n in names)
+            open(place(back, "adoc", n), "rb").read()
+            == open(place(again, "adoc", n), "rb").read() for n in names)
     return [
         ("a footnote after a word, an anchor, and a decorative image are "
          "written as the reader reads them", lambda: "word{empty}footnote:" in rich
@@ -4782,18 +12404,18 @@ def case_title_id(work):
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
     os.makedirs(work)
-    with open(os.path.join(work, "sets.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "sets.md"), "w", encoding="utf-8") as fh:
         fh.write("---\ntitle: Sets\n---\n\n## Sets\n\nText.\n")
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     again = work + "-again"
     if exists(work, "html"):
-        shutil.copytree(os.path.join(work, "html"), again)
-        with open(os.path.join(again, "conversion.yaml"), "w") as fh:
+        shutil.copytree(place(work, "html"), again)
+        with open(place(again, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  html:\n    format: html\n")
-    run = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick"], cwd=again,
+    run = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=again,
                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
     page = read(again, "html", "sets.html") if exists(again, "html", "sets.html") else ""
     return [
@@ -4819,11 +12441,11 @@ def case_formula_titles(work):
     Markdown copy, read again, has its heading for its title heading, its
     declared title the heading's text."""
     os.makedirs(work)
-    with open(os.path.join(work, "01-limits.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "01-limits.md"), "w", encoding="utf-8") as fh:
         fh.write("# Limits $\\frac{a}{b}$ and $\\mathbb{R}^n$\n\nText.\n\n"
                  "## The $\\sqrt{x}$ section\n\nMore.\n\n"
                  "## The mean $\\overset{–}{X} – µ$\n\nLast.\n")
-    with open(os.path.join(work, "02-choose.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "02-choose.md"), "w", encoding="utf-8") as fh:
         fh.write("# Choosing $\\binom{n}{k}$ and $\\overset{–}{X}$\n\nText.\n")
     result = convert(work, "targets:\n  html:\n    format: html\n    pages:\n      split_level: 2\n"
                      "  epub:\n    format: epub3\n  word:\n    format: docx\n"
@@ -4835,7 +12457,7 @@ def case_formula_titles(work):
             if exists(work, "html", name) else None
         return html_lib.unescape(found.group(1)) if found else None
     chapters, leaked = {}, []
-    epub = os.path.join(work, "epub", "org.example.fixtures.epub")
+    epub = place(work, "epub", "org.example.fixtures.epub")
     if os.path.exists(epub):
         with zipfile.ZipFile(epub) as z:
             for name in z.namelist():
@@ -4848,7 +12470,7 @@ def case_formula_titles(work):
     word_titles = {}
     for name in ("01-limits", "02-choose"):
         if exists(work, "word", name + ".docx"):
-            with zipfile.ZipFile(os.path.join(work, "word", name + ".docx")) as z:
+            with zipfile.ZipFile(place(work, "word", name + ".docx")) as z:
                 word_titles[name] = html_lib.unescape(re.search(
                     r"<dc:title>(.*?)</dc:title>",
                     z.read("docProps/core.xml").decode("utf-8")).group(1))
@@ -4857,7 +12479,7 @@ def case_formula_titles(work):
     manifest = read(work, "imsmanifest.xml") if exists(work, "imsmanifest.xml") else ""
     named = [html_lib.unescape(n) for n in re.findall(r"<title>(.*?)</title>", manifest)]
     for folder in ("html", "src"):
-        for path in glob.glob(os.path.join(work, folder, "*")):
+        for path in glob.glob(place(work, folder, "*")):
             if os.path.isfile(path) and "formula-texts" in read(path):
                 leaked.append(path)
     copy = read(work, "src", "01-limits.md") if exists(work, "src", "01-limits.md") else ""
@@ -4867,7 +12489,7 @@ def case_formula_titles(work):
     os.makedirs(again)
     for name, text in (("01-limits", copy), ("02-choose", chosen)):
         if text:
-            with open(os.path.join(again, name + ".md"), "w", encoding="utf-8") as fh:
+            with open(place(again, name + ".md"), "w", encoding="utf-8") as fh:
                 fh.write(text)
     convert(again, "targets:\n  html:\n    format: html\n", fixtures=())
     read_again = read(again, "html", "01-limits.html") if exists(again, "html", "01-limits.html") \
@@ -4937,9 +12559,9 @@ def case_declared_formula_titles(work):
              "03-matrix": "---\ntitle: The $\\begin{pmatrix}a & b\\end{pmatrix}$ row\n---\n\n"
                           "Text.\n"}
     for name, text in pages.items():
-        with open(os.path.join(work, name + ".md"), "w", encoding="utf-8") as fh:
+        with open(place(work, name + ".md"), "w", encoding="utf-8") as fh:
             fh.write(text)
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.declared\n  title: Declared\n"
                  "  numbering: true\n  contents:\n    - generate: toc\n"
                  "    - title: Part One\n      items: [01-declared, 02-headed, 03-matrix]\n")
@@ -4964,12 +12586,12 @@ def case_declared_formula_titles(work):
     words, leaked = {}, []
     for name in pages:
         if exists(work, "word", name + ".docx"):
-            with zipfile.ZipFile(os.path.join(work, "word", name + ".docx")) as z:
+            with zipfile.ZipFile(place(work, "word", name + ".docx")) as z:
                 core = z.read("docProps/core.xml").decode("utf-8")
                 words[name] = [html_lib.unescape(x) for x in
                                re.findall(r"<dc:title>(.*?)</dc:title>", core)]
     chapters, headings = [], []
-    for epub in glob.glob(os.path.join(work, "epub", "*.epub")):
+    for epub in glob.glob(place(work, "epub", "*.epub")):
         with zipfile.ZipFile(epub) as z:
             for name in sorted(z.namelist()):
                 data = z.read(name)
@@ -4986,7 +12608,7 @@ def case_declared_formula_titles(work):
         else ""
     sections = re.findall(r"\\section\{(.*?)\}\\label", chapter, re.S)
     for folder in ("html", "src"):
-        for path in glob.glob(os.path.join(work, folder, "*")):
+        for path in glob.glob(place(work, folder, "*")):
             if os.path.isfile(path) and "formula-texts" in read(path):
                 leaked.append(path)
     copy = read(work, "src", "01-declared.md") if exists(work, "src", "01-declared.md") else ""
@@ -4994,13 +12616,13 @@ def case_declared_formula_titles(work):
     # A book of one page, which nothing else names, is named by its title.
     lone = work + "-one"
     os.makedirs(lone)
-    with open(os.path.join(lone, "only.md"), "w", encoding="utf-8") as fh:
+    with open(place(lone, "only.md"), "w", encoding="utf-8") as fh:
         fh.write(pages["01-declared"])
     lone_said = convert(lone, "targets:\n  epub:\n    format: epub3\n", project=False,
                         fixtures=())
     lone_said = lone_said.stdout + lone_said.stderr
     lone_title = ""
-    for epub in glob.glob(os.path.join(lone, "epub", "*.epub")):
+    for epub in glob.glob(place(lone, "epub", "*.epub")):
         with zipfile.ZipFile(epub) as z:
             opf = [n for n in z.namelist() if n.endswith(".opf")]
             found = re.search(r"<dc:title[^>]*>(.*?)</dc:title>",
@@ -5058,7 +12680,7 @@ def case_title_block_formula(work):
     pages = {"01-own": "---\nsubtitle: A subtitle\n---\n\n" + heading,
              "02-declared": "---\ntitle: Limits\nsubtitle: A subtitle\n---\n\n" + heading}
     for name, text in pages.items():
-        with open(os.path.join(work, name + ".md"), "w", encoding="utf-8") as fh:
+        with open(place(work, name + ".md"), "w", encoding="utf-8") as fh:
             fh.write(text)
     convert(work, "targets:\n  html:\n    format: html\n", fixtures=())
 
@@ -5184,41 +12806,41 @@ def case_alt_formulas(work):
     os.makedirs(work)
     for name, page in (("01-squares", ALT_FORMULAS_MD), ("02-remote", ALT_FORMULAS_REMOTE_MD),
                        ("03-choose", ALT_FORMULAS_CHOOSE_MD)):
-        with open(os.path.join(work, name + ".md"), "w", encoding="utf-8") as fh:
+        with open(place(work, name + ".md"), "w", encoding="utf-8") as fh:
             fh.write(page)
     import importlib.util
     html_read = bool(importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml"))
     if html_read:
-        with open(os.path.join(work, "04-link.html"), "w", encoding="utf-8") as fh:
+        with open(place(work, "04-link.html"), "w", encoding="utf-8") as fh:
             fh.write(ALT_FORMULAS_LINK_HTML)
-    with open(os.path.join(work, "square.png"), "wb") as fh:
+    with open(place(work, "square.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
     run = convert(work, "targets:\n  html:\n    format: html\n  ebook:\n    format: epub3\n"
                         "  word:\n    format: docx\n  md:\n    format: markdown\n"
-                        "  adoc:\n    format: asciidoc\n", fixtures=())
+                        "  adoc:\n    format: asciidoc\n", arguments=("--allow-remote-pictures",), fixtures=())
     choice = "a choice $\\binom{n}{k}$"
     # The same page in a book whose only target is a Markdown copy, which
     # keeps the formula: nothing to say.
-    alone = os.path.join(work, "markdown-alone")
+    alone = beside(work, "markdown-alone")
     os.makedirs(alone)
-    with open(os.path.join(alone, "03-choose.md"), "w", encoding="utf-8") as fh:
+    with open(place(alone, "03-choose.md"), "w", encoding="utf-8") as fh:
         fh.write(ALT_FORMULAS_CHOOSE_MD)
-    with open(os.path.join(alone, "square.png"), "wb") as fh:
+    with open(place(alone, "square.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
-    markdown_alone = convert(alone, "targets:\n  md:\n    format: markdown\n", fixtures=())
+    markdown_alone = convert(alone, "targets:\n  md:\n    format: markdown\n", arguments=("--allow-remote-pictures",), fixtures=())
     # A page's variant for the Markdown copy, whose formula no target that
     # writes alt text so has: nothing to say either.
-    variant = os.path.join(work, "variant")
+    variant = beside(work, "variant")
     os.makedirs(variant)
     for name, page in (("05-pick.md", "# Pick\n\nText.\n"),
                        ("05-pick.md.md", "# Pick\n\nAn icon ![a pick $\\binom{v}{w}$](square.png)"
                                          " here.\n")):
-        with open(os.path.join(variant, name), "w", encoding="utf-8") as fh:
+        with open(place(variant, name), "w", encoding="utf-8") as fh:
             fh.write(page)
-    with open(os.path.join(variant, "square.png"), "wb") as fh:
+    with open(place(variant, "square.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
     varied = convert(variant, "targets:\n  html:\n    format: html\n  md:\n    format: markdown\n",
-                     fixtures=())
+                     arguments=("--allow-remote-pictures",), fixtures=())
     alts = ["A square of side x²", "A square, in words of its own",
             "A square of side x², after a link", "A square of side x², with a note",
             "A square of side y²", "A plain square", "an icon of √x"]
@@ -5227,7 +12849,7 @@ def case_alt_formulas(work):
         return read(work, *parts) if exists(work, *parts) else ""
 
     def chapter(heading):
-        path = os.path.join(work, "ebook", "org.example.fixtures.epub")
+        path = place(work, "ebook", "org.example.fixtures.epub")
         if not os.path.exists(path):
             return ""
         with zipfile.ZipFile(path) as epub:
@@ -5267,7 +12889,7 @@ def case_alt_formulas(work):
         return len(found) == 6 and found[5] == (' aria-hidden="true"', "A plain square")
 
     def descriptions():
-        path = os.path.join(work, "word", "01-squares.docx")
+        path = place(work, "word", "01-squares.docx")
         if not os.path.exists(path):
             return []
         with zipfile.ZipFile(path) as docx:
@@ -5330,10 +12952,9 @@ def case_alt_formulas(work):
          and "![a pick $\\binom{p}{q}$](square.png)" in text("md", "03-choose.md")
          and markdown_alone.returncode == 0
          and "pictures' descriptions" not in markdown_alone.stderr
-         and "![a choice $\\binom{n}{k}$](square.png)" in text("markdown-alone", "md",
-                                                                  "03-choose.md")
+         and "![a choice $\\binom{n}{k}$](square.png)" in read(alone, "md", "03-choose.md")
          and varied.returncode == 0 and "pictures' descriptions" not in varied.stderr
-         and "![a pick $\\binom{v}{w}$](square.png)" in text("variant", "md", "05-pick.md")),
+         and "![a pick $\\binom{v}{w}$](square.png)" in read(variant, "md", "05-pick.md")),
         ("a Word file's description has the formulas' text",
          lambda: descriptions() == alts),
         ("Markdown keeps the formula in the description, which is the figure's caption",
@@ -5405,12 +13026,12 @@ def case_caption_notes_links(work):
     formula and a note, or a link: case_alt_formulas.)"""
     os.makedirs(work)
     for name, page in (("01-noted", NOTED_CAPTIONS_MD), ("02-remote", NOTED_CAPTIONS_REMOTE_MD)):
-        with open(os.path.join(work, name + ".md"), "w", encoding="utf-8") as fh:
+        with open(place(work, name + ".md"), "w", encoding="utf-8") as fh:
             fh.write(page)
-    with open(os.path.join(work, "square.png"), "wb") as fh:
+    with open(place(work, "square.png"), "wb") as fh:
         fh.write(ONE_PIXEL)
     run = convert(work, "targets:\n  html:\n    format: html\n  ebook:\n    format: epub3\n",
-                  fixtures=())
+                  arguments=("--allow-remote-pictures",), fixtures=())
 
     def fail(message):
         print("        " + message[:2000])
@@ -5421,7 +13042,7 @@ def case_caption_notes_links(work):
             else ""
 
     def chapter(heading):
-        path = os.path.join(work, "ebook", "org.example.fixtures.epub")
+        path = place(work, "ebook", "org.example.fixtures.epub")
         if not os.path.exists(path):
             return ""
         with zipfile.ZipFile(path) as epub:
@@ -5493,9 +13114,9 @@ def case_numbered_titles(work):
              "03-note": "# A heading with a note[^1]\n\nText.\n\n[^1]: The note.\n",
              "04-plain": "# Plain Laws\n\nText.\n"}
     for name, text in pages.items():
-        with open(os.path.join(work, name + ".md"), "w", encoding="utf-8") as fh:
+        with open(place(work, name + ".md"), "w", encoding="utf-8") as fh:
             fh.write(text)
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.numbered\n  title: Numbered\n"
                  "  numbering: true\n  contents:\n    - title: Part One\n"
                  "      items: [01-newton, 02-limits, 03-note, 04-plain]\n")
@@ -5538,10 +13159,10 @@ def case_link_titles(work):
         "adoc.adoc": '= AsciiDoc page\n\nNamed: link:https://example.org/adoc["the AsciiDoc site",title="Named in AsciiDoc"].\n',
     }
     for name, text in pages.items():
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
-    word = os.path.join(work, "word.docx")
-    subprocess.run(["pandoc", "-f", "markdown", "-o", word], input=
+    word = place(work, "word.docx")
+    started(["pandoc", "-f", "markdown", "-o", word], input=
                    "# Word page\n\nBare: [https://doi.org/10.5555/docx](https://doi.org/10.5555/docx).\n"
                    "Internal: [the heading](#word-page).\n", text=True, capture_output=True)
     with zf.ZipFile(word) as z:
@@ -5562,9 +13183,9 @@ def case_link_titles(work):
             z.writestr(info, data)
 
     def convert_in(where, config):
-        with open(os.path.join(where, "conversion.yaml"), "w") as fh:
+        with open(place(where, "conversion.yaml"), "w") as fh:
             fh.write(config)
-        subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                        cwd=where, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     convert_in(work, "targets:\n  html:\n    format: html\n  md:\n    format: markdown\n"
                      "  adoc:\n    format: asciidoc\n")
@@ -5572,14 +13193,14 @@ def case_link_titles(work):
     for t in ("md", "adoc"):
         where = work + "-" + t
         if exists(work, t):
-            shutil.copytree(os.path.join(work, t), where,
+            shutil.copytree(place(work, t), where,
                             ignore=shutil.ignore_patterns("intermediates"))
             convert_in(where, "targets:\n  html:\n    format: html\n")
         back[t] = where
 
     def titles(where):
         found = {}
-        for name in sorted(os.listdir(os.path.join(where, "html"))) if exists(where, "html") else []:
+        for name in sorted(os.listdir(place(where, "html"))) if exists(where, "html") else []:
             if name.endswith(".html"):
                 s = read(where, "html", name)
                 for m in re.finditer(r'<a\b([^>]*)>(.*?)</a>', s, re.S):
@@ -5607,7 +13228,7 @@ def case_html_table_repairs(work):
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
     os.makedirs(work)
-    with open(os.path.join(work, "t.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "t.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>T</title></head><body><h1>T</h1>'
                  '<table id="tab"><tbody id="body1"><tr id="r1"><th scope="col">Nouns</th>'
                  '<th scope="col">Not</th></tr><tr><td>Mom</td><td>mom</td></tr>'
@@ -5617,9 +13238,9 @@ def case_html_table_repairs(work):
                  '<tr><td>b</td><td>2</td></tr></table>'
                  '<div style="color: red" font-family:\'montserrat\',sans-serif;"="">Styled.</div>'
                  '</body></html>')
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     page = read(work, "html", "t.html") if exists(work, "html", "t.html") else ""
     return [
@@ -5676,7 +13297,7 @@ def case_empty_header_read_back(work):
     labeled down its first column with one label empty keeps its header
     column, and comes out as it went in."""
     os.makedirs(work)
-    with open(os.path.join(work, "labels.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "labels.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html>\n<html lang="en"><head><title>Labels</title></head><body>\n'
                  "<h1>Labels</h1>\n"
                  "<table><tbody>\n"
@@ -5690,9 +13311,9 @@ def case_empty_header_read_back(work):
                  "</tbody></table>\n</body></html>\n")
     first = convert(work, fixtures=())
     written = read(work, "html", "labels.html") if exists(work, "html", "labels.html") else ""
-    back = work + "-back"
+    back = beside(work, "back")
     os.makedirs(back)
-    with open(os.path.join(back, "labels.html"), "w", encoding="utf-8") as fh:
+    with open(place(back, "labels.html"), "w", encoding="utf-8") as fh:
         fh.write(written)
     second = convert(back, fixtures=())
     again = read(back, "html", "labels.html") if exists(back, "html", "labels.html") else ""
@@ -5703,10 +13324,12 @@ def case_empty_header_read_back(work):
         ("a page has each empty header cell as a marked data cell, the others header cells",
          lambda: first.returncode == 0 and len(tables(written)) == 2
          and [t.count('class="empty-header"') for t in tables(written)] == [1, 1]
-         and [t.count('<th scope="row"') for t in tables(written)] == [2, 2]),
+         and [t.count('<th scope="row"') for t in tables(written)] == [2, 2]
+         or fail(first.stderr[-400:] + str(tables(written)))),
         ("read as a source, the page keeps its header column and its head row's corner: "
          "the tables come out as they went in",
-         lambda: second.returncode == 0 and tables(again) == tables(written)),
+         lambda: second.returncode == 0 and tables(again) == tables(written)
+         or fail(second.stderr[-400:] + str(tables(again)))),
     ]
 
 
@@ -5723,7 +13346,7 @@ def case_head_only_tables(work):
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
     os.makedirs(work, exist_ok=True)
-    with open(os.path.join(work, "heads.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "heads.html"), "w", encoding="utf-8") as fh:
         fh.write(HEAD_ONLY)
     result = convert(work, "targets:\n  html:\n    format: html\n"
                            "  word:\n    format: docx\n", fixtures=())
@@ -5739,7 +13362,7 @@ def case_head_only_tables(work):
     corner = '<td class="empty-header"></td>'
     shape = [(rows(t, "thead"), rows(t, "tbody"), t.count("<td") - t.count(corner))
              for t in tables]
-    words = glob.glob(os.path.join(work, "word", "*.docx"))
+    words = glob.glob(place(work, "word", "*.docx"))
     repeated = []
     if words:
         with zipfile.ZipFile(words[0]) as z:
@@ -5748,7 +13371,7 @@ def case_head_only_tables(work):
                     for t in re.findall(r"<w:tbl>.*?</w:tbl>", xml, re.S)]
     found = []
     if exists(work, "output-check.csv"):
-        with open(os.path.join(work, "output-check.csv"), encoding="utf-8-sig") as fh:
+        with open(place(work, "output-check.csv"), encoding="utf-8-sig") as fh:
             found = [row["Check"] for row in csv.DictReader(fh)]
     return [
         ("a table whose head held every row has a body of its rows of data, its header "
@@ -5787,21 +13410,21 @@ def case_bare_links(work):
     the link and the source's title."""
     import csv as csvmod
     os.makedirs(work)
-    with open(os.path.join(work, "refs.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "refs.md"), "w", encoding="utf-8") as fh:
         fh.write(BARE_MD)
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
 
     def run():
-        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick"], cwd=work,
+        return started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=work,
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
     first = run()
     report = []
     if exists(work, "bare-links-new.csv"):
-        with open(os.path.join(work, "bare-links-new.csv"), encoding="utf-8-sig") as fh:
+        with open(place(work, "bare-links-new.csv"), encoding="utf-8-sig") as fh:
             report = list(csvmod.DictReader(fh))
     by_url = {r["URL"]: r for r in report}
-    with open(os.path.join(work, "bare-links.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "bare-links.csv"), "w", encoding="utf-8") as fh:
         fh.write("URL,Replacement,Title\n"
                  "https://doi.org/10.1080/08913810508443640,https://doi.org/10/b8xx35,DOI for Klein and Stern 2005\n"
                  "https://dasl.datadescription.com/datafile/cars,The Data and Story Library's cars data,\n"
@@ -5867,7 +13490,7 @@ def solid_png(path, width=40, height=20, rgb=(0, 0, 128)):
 def run_tool(cwd, args, util=False):
     """One of the pipeline's scripts, from bin/ or util/, run in cwd."""
     script = os.path.join(ROOT, "util" if util else "bin", args[0])
-    return subprocess.run([sys.executable, "-B", script] + args[1:], cwd=cwd,
+    return started([sys.executable, "-B", script] + args[1:], cwd=cwd,
                           capture_output=True, text=True)
 
 
@@ -5891,9 +13514,9 @@ def case_word_equations(work):
     """format: source writes math.repair_equations into a Word file's own
     equations, and with the setting off leaves them as they were."""
     os.makedirs(work)
-    subprocess.run(["pandoc", "-o", os.path.join(work, "eq.docx")],
+    started(["pandoc", "-o", place(work, "eq.docx")],
                    input="# Equations\n\nThe test: $a$.\n", text=True, check=True)
-    path = os.path.join(work, "eq.docx")
+    path = place(work, "eq.docx")
     with zipfile.ZipFile(path) as z:
         items = [(i, z.read(i.filename)) for i in z.infolist()]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -5910,32 +13533,32 @@ def case_word_equations(work):
         # As a conversion reads a Word file, through docxrepair's copy, or
         # as Pandoc alone does.
         if as_pipeline:
-            copy = os.path.join(work, "read-" + os.path.basename(path))
+            copy = place(work, "read-" + os.path.basename(path))
             docxrepair.repaired_copy(path, copy)
             path = copy
-        back = subprocess.run(["pandoc", "-f", "docx", "-t", "json", path],
+        back = started(["pandoc", "-f", "docx", "-t", "json", path],
                               capture_output=True, text=True)
         tex = [n["c"][1] for n in walk_json(json.loads(back.stdout)) if n.get("t") == "Math"]
         return tex[0] if tex else ""
 
     def build(setting):
-        with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+        with open(place(work, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  source:\n    format: source\n" + setting)
-        result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                                 cwd=work, capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL)
-        return result, tex_of(os.path.join(work, "source", "eq.docx"))
+        return result, tex_of(place(work, "source", "eq.docx"))
     on_result, on = build("")
-    on_alone = tex_of(os.path.join(work, "source", "eq.docx"), as_pipeline=False)
-    with zipfile.ZipFile(os.path.join(work, "source", "eq.docx")) as z:
+    on_alone = tex_of(place(work, "source", "eq.docx"), as_pipeline=False)
+    with zipfile.ZipFile(place(work, "source", "eq.docx")) as z:
         on_xml = z.read("word/document.xml").decode("utf-8")
     # The keep sidecar names the equation by its Before in the report, the
     # TeX the filter read; a second row names nothing.
-    with open(os.path.join(work, "math-repaired.csv"), encoding="utf-8-sig", newline="") as fh:
+    with open(place(work, "math-repaired.csv"), encoding="utf-8-sig", newline="") as fh:
         before = next((row["Before"] for row in csv.DictReader(fh)
                        if row["Kind"] == "equation"), "")
     off_result, off = build("    math:\n      repair_equations: false\n")
-    with open(os.path.join(work, "math-keep.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(work, "math-keep.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Kind", "Page", "Before"], ["equation", "eq", before],
                                   ["expression", "", "\u03b2 = 7"]])
     kept_result, kept = build("")
@@ -5966,7 +13589,7 @@ def case_word_equations(work):
          lambda: "\u00b5" in off and "\\overset" in off),
         ("an equation the keep sidecar names by the report's Before, its accent of "
          "the macron read as \\bar, is as it was in the copy, and the run says so",
-         lambda: "\\bar{z}" in before and kept == tex_of(os.path.join(work, "eq.docx"))
+         lambda: "\\bar{z}" in before and kept == tex_of(place(work, "eq.docx"))
          and "\\overset" in kept and "1 equation(s) kept as they were" in kept_said),
         ("a row of the keep sidecar that keeps nothing is warned about",
          lambda: "1 row(s) of math-keep.csv kept nothing" in kept_said
@@ -6023,10 +13646,10 @@ def case_word_equation_text(work):
     math-repair.lua gives its \\text{} in the page: each of the copy's
     equations, read back as a conversion reads it, is the page's."""
     os.makedirs(work)
-    subprocess.run(["pandoc", "-o", os.path.join(work, "et.docx")], check=True, text=True,
+    started(["pandoc", "-o", place(work, "et.docx")], check=True, text=True,
                    input="# Equation text\n\n" + "".join(
                        "Equation %d: $a$.\n\n" % n for n in range(len(WORD_EQUATION_TEXTS))))
-    path = os.path.join(work, "et.docx")
+    path = place(work, "et.docx")
     with zipfile.ZipFile(path) as z:
         items = [(i, z.read(i.filename)) for i in z.infolist()]
     texts = iter(WORD_EQUATION_TEXTS)
@@ -6037,19 +13660,19 @@ def case_word_equation_text(work):
                               lambda m: "<m:oMath>%s</m:oMath>" % next(texts),
                               data.decode("utf-8"), flags=re.S).encode("utf-8")
             z.writestr(info, data)
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n  source:\n    format: source\n")
-    result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                             cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     sys.path.insert(0, os.path.join(ROOT, "lib"))
     import docxrepair
-    copy = os.path.join(work, "read-et.docx")
-    docxrepair.repaired_copy(os.path.join(work, "source", "et.docx"), copy)
-    back = subprocess.run(["pandoc", "-f", "docx", "-t", "json", copy],
+    copy = place(work, "read-et.docx")
+    docxrepair.repaired_copy(place(work, "source", "et.docx"), copy)
+    back = started(["pandoc", "-f", "docx", "-t", "json", copy],
                           capture_output=True, text=True)
     copied = [n["c"][1] for n in walk_json(json.loads(back.stdout or "{}"))
               if n.get("t") == "Math"]
-    with open(os.path.join(work, "et.filtered.json"), encoding="utf-8") as fh:
+    with open(place(work, "et.filtered.json"), encoding="utf-8") as fh:
         paged = [n["c"][1] for n in walk_json(json.load(fh)) if n.get("t") == "Math"]
 
     def bare(tex):
@@ -6096,7 +13719,7 @@ def case_word_text_math(work):
     math typed as text replaced by Word's equation, what's around them kept
     as it was, and the same text in two paragraphs told apart."""
     os.makedirs(work)
-    subprocess.run(["pandoc", "-o", os.path.join(work, "tm.docx")], check=True, text=True,
+    started(["pandoc", "-o", place(work, "tm.docx")], check=True, text=True,
                    input="# Math as text\n\n"
                          "We know *μ* = 34, and **so** *H*~0~: *μ* ≠ 34, with $x$ < 5 here.\n\n"
                          "The same: $y$ < 5 here.\n\n"
@@ -6106,7 +13729,7 @@ def case_word_text_math(work):
                          "No\u00a0break before *σ* = 2 here.\n")
     # Word keeps a run of plain text together, where Pandoc writes a run a
     # word: the equation begins and ends inside this one.
-    path = os.path.join(work, "tm.docx")
+    path = place(work, "tm.docx")
     with zipfile.ZipFile(path) as z:
         items = [(i, z.read(i.filename)) for i in z.infolist()]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -6126,17 +13749,17 @@ def case_word_text_math(work):
             z.writestr(info, data)
 
     def build(setting):
-        with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+        with open(place(work, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  source:\n    format: source\n" + setting)
-        result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                                 cwd=work, capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL)
-        back = subprocess.run(["pandoc", "-f", "docx", "-t", "markdown", "--wrap=none",
-                               os.path.join(work, "source", "tm.docx")],
+        back = started(["pandoc", "-f", "docx", "-t", "markdown", "--wrap=none",
+                               place(work, "source", "tm.docx")],
                               capture_output=True, text=True)
         return result.stdout + result.stderr, back.stdout
     said, on = build("")
-    with zipfile.ZipFile(os.path.join(work, "source", "tm.docx")) as z:
+    with zipfile.ZipFile(place(work, "source", "tm.docx")) as z:
         copy = z.read("word/document.xml").decode("utf-8")
     colored = re.findall(r'<w:color w:val="C00000" /></w:rPr><w:t xml:space="preserve">([^<]*)</w:t>', copy)
     blue = re.findall(r'<w:color w:val="0000C0" /></w:rPr><w:t xml:space="preserve">([^<]*)</w:t>', copy)
@@ -6169,10 +13792,10 @@ def case_word_text_minus(work):
     written for a minus sign made one in the run it's in, the run's
     formatting kept, a range left as written, as the page beside it has
     them, a picture's description too."""
-    os.makedirs(os.path.join(work, "assets"))
+    os.makedirs(place(work, "assets"))
     for name in ("chart", "rule"):
-        solid_png(os.path.join(work, "assets", name + ".png"))
-    subprocess.run(["pandoc", "-o", "mn.docx"], cwd=work, check=True, text=True,
+        solid_png(place(work, "assets", name + ".png"))
+    started(["pandoc", "-o", "mn.docx"], cwd=work, check=True, text=True,
                    input="# Minus signs\n\n"
                          "A balance of \u2013$922.0, a slope of **\u20131.5**, and 1 \u2013 0.05 = 0.95 here.\n\n"
                          "The same: \u20132 here.\n\n"
@@ -6183,14 +13806,14 @@ def case_word_text_minus(work):
                          "![Placeholder](assets/rule.png) there.\n\n"
                          "ONE-RUN\n")
     # The second picture's description is the image-alt sidecar's.
-    with zipfile.ZipFile(os.path.join(work, "mn.docx")) as z:
+    with zipfile.ZipFile(place(work, "mn.docx")) as z:
         embeds = re.findall(r'r:embed="([^"]+)"', z.read("word/document.xml").decode("utf-8"))
-    with open(os.path.join(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
         fh.write("Image,Alt\nmn/media/%s.png,Falls to \u20135 by 2030 from 1990\u20132000 levels\n"
                  % embeds[1])
     # Word keeps a run of plain text together, where Pandoc writes a run a
     # word: two signs in this one.
-    path = os.path.join(work, "mn.docx")
+    path = place(work, "mn.docx")
     with zipfile.ZipFile(path) as z:
         items = [(i, z.read(i.filename)) for i in z.infolist()]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -6204,35 +13827,35 @@ def case_word_text_minus(work):
             z.writestr(info, data)
 
     def build(setting):
-        with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+        with open(place(work, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  html:\n    format: html\n" + setting
                      + "  source:\n    format: source\n" + setting)
-        result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                                 cwd=work, capture_output=True, text=True,
                                 stdin=subprocess.DEVNULL)
         # Without smart, an en dash read back is one, not --.
-        back = subprocess.run(["pandoc", "-f", "docx", "-t", "markdown-smart", "--wrap=none",
-                               os.path.join(work, "source", "mn.docx")],
+        back = started(["pandoc", "-f", "docx", "-t", "markdown-smart", "--wrap=none",
+                               place(work, "source", "mn.docx")],
                               capture_output=True, text=True)
         page = html_lib.unescape(read(work, "html", "mn.html")) \
             if exists(work, "html", "mn.html") else ""
         return result.stdout + result.stderr, back.stdout, page
 
     def descriptions():
-        with zipfile.ZipFile(os.path.join(work, "source", "mn.docx")) as z:
+        with zipfile.ZipFile(place(work, "source", "mn.docx")) as z:
             xml = z.read("word/document.xml").decode("utf-8")
         return xml, [html_lib.unescape(d) for d in
                      re.findall(r'<wp:docPr\b[^>]*?\sdescr="([^"]*)"', xml)]
     said, on, page = build("")
     copy, described = descriptions()
     colored = re.findall(r'<w:color w:val="C00000" /></w:rPr><w:t xml:space="preserve">([^<]*)</w:t>', copy)
-    with open(os.path.join(work, "math-repaired.csv"), encoding="utf-8-sig", newline="") as fh:
+    with open(place(work, "math-repaired.csv"), encoding="utf-8-sig", newline="") as fh:
         rows = [(r["Kind"], r["Page"], r["Before"]) for r in csv.DictReader(fh)]
     # A row of the report, copied, keeps its stretch on the page and in the copy.
-    with open(os.path.join(work, "math-keep.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(work, "math-keep.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Kind", "Page", "Before"], ["minus", "mn", "\u20132.5"]])
     kept_said, kept, kept_page = build("")
-    os.remove(os.path.join(work, "math-keep.csv"))
+    os.remove(place(work, "math-keep.csv"))
     _, off, off_page = build("    math:\n      minus_in_text: false\n")
     _, off_described = descriptions()
     return [
@@ -6276,10 +13899,10 @@ def case_source_target(work):
     target's folder, with only what a person decided in the sidecars, never
     a guess; the author's files untouched."""
     import zipfile, hashlib
-    os.makedirs(os.path.join(work, "assets"), exist_ok=True)
-    solid_png(os.path.join(work, "assets", "a.png"))
+    os.makedirs(place(work, "assets"), exist_ok=True)
+    solid_png(place(work, "assets", "a.png"))
     for n in (1, 2):
-        with open(os.path.join(work, f"ch{n}.md"), "w", encoding="utf-8") as fh:
+        with open(place(work, f"ch{n}.md"), "w", encoding="utf-8") as fh:
             fh.write(f"---\ntitle: Chapter {n}\nlang: en\n---\n\n# Chapter {n}\n\n"
                      f"| Name | Score |\n|------|------:|\n| Ana | 9{n} |\n| Ben | 8{n} |\n| Cy | 7{n} |\n\n"
                      + ("Table 2.1\n\n" if n == 2 else "See <https://doi.org/10.1000/xyz123>.\n\n"
@@ -6288,22 +13911,22 @@ def case_source_target(work):
                         # the table's caption.
                         "| Term | Count |\n|------|------:|\n| Fall | 12 |\n\nTable: Table 1.4\n\n")
                      + "![](assets/a.png)\n\nText.\n")
-        subprocess.run(["pandoc", f"ch{n}.md", "-o", f"ch{n}.docx"], cwd=work, check=True)
-        os.remove(os.path.join(work, f"ch{n}.md"))
-    shutil.rmtree(os.path.join(work, "assets"))
+        started(["pandoc", f"ch{n}.md", "-o", f"ch{n}.docx"], cwd=work, check=True)
+        os.remove(place(work, f"ch{n}.md"))
+    shutil.rmtree(place(work, "assets"))
     # Chapter 2 declares no language, for the copy to be given the book's.
-    with zipfile.ZipFile(os.path.join(work, "ch2.docx")) as z:
+    with zipfile.ZipFile(place(work, "ch2.docx")) as z:
         parts = {i: z.read(i.filename) for i in z.infolist()}
-    with zipfile.ZipFile(os.path.join(work, "ch2.docx"), "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(place(work, "ch2.docx"), "w", zipfile.ZIP_DEFLATED) as z:
         for info, data in parts.items():
             if info.filename == "word/styles.xml":
                 data = re.sub(rb"<w:lang\b[^>]*/>", b"", data)
             z.writestr(info, data)
-    with open(os.path.join(work, "notes.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "notes.md"), "w", encoding="utf-8") as fh:
         fh.write("---\ntitle: Notes\nlang: en\n---\n\n# Notes\n\nA Markdown chapter.\n")
-    os.makedirs(os.path.join(work, "img"), exist_ok=True)
-    solid_png(os.path.join(work, "img", "bar.png"), rgb=(0, 128, 128))  # teal
-    with open(os.path.join(work, "page.html"), "w", encoding="utf-8") as fh:
+    os.makedirs(place(work, "img"), exist_ok=True)
+    solid_png(place(work, "img", "bar.png"), rgb=(0, 128, 128))  # teal
+    with open(place(work, "page.html"), "w", encoding="utf-8") as fh:
         fh.write("<!DOCTYPE html>\n<html>\n<head><meta charset=\"utf-8\"><title>Scores</title></head>\n"
                  "<body>\n<h1>Scores</h1>\n<!-- the author's comment -->\n<table>\n"
                  "  <tr><td>Name</td><td>Score</td></tr>\n  <tr><td>Ana</td><td>90</td></tr>\n"
@@ -6313,23 +13936,31 @@ def case_source_target(work):
                  "<table>\n  <caption>Table 1.3</caption>\n  <tr><td>Section</td><td>Grade</td></tr>\n"
                  "  <tr><td>A</td><td>88</td></tr>\n</table>\n<p>See <a href=\"https://doi.org/10.1000/xyz123\">"
                  "https://doi.org/10.1000/xyz123</a>.</p>\n</body>\n</html>\n")
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  language: en\n")
-    digest = lambda n: hashlib.sha256(open(os.path.join(work, n), "rb").read()).hexdigest()
+    digest = lambda n: hashlib.sha256(open(place(work, n), "rb").read()).hexdigest()
     before = {n: digest(n) for n in ("ch1.docx", "ch2.docx", "page.html")}
 
     def conf(extra=""):
-        with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
             fh.write("targets:\n  html:\n    format: html\n  fixed:\n    format: source\n" + extra)
 
     def run():
-        return subprocess.run([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick"],
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                               cwd=work, capture_output=True, text=True)
 
-    def differ(n):
-        with zipfile.ZipFile(os.path.join(work, n)) as a, \
-                zipfile.ZipFile(os.path.join(work, "fixed", n)) as b:
-            return [p for p in a.namelist() if a.read(p) != b.read(p)]
+    def differ(n, properties=False):
+        """The parts the copy changed, its own properties apart, which
+        project.strip_metadata takes its editors out of; with properties,
+        those."""
+        with zipfile.ZipFile(place(work, n)) as a, \
+                zipfile.ZipFile(place(work, "fixed", n)) as b:
+            return [p for p in a.namelist() if p.startswith("docProps/") == properties
+                    and a.read(p) != b.read(p)]
+
+    def dated(n):
+        with zipfile.ZipFile(place(work, "fixed", n)) as b:
+            return b"dcterms:modified" in b.read("docProps/core.xml")
 
     conf()
     first = run()
@@ -6337,21 +13968,23 @@ def case_source_target(work):
     first_missing = read(work, "table-captions-missing.csv") if exists(
         work, "table-captions-missing.csv") else ""
     first_differ = {n: differ(n) for n in ("ch1.docx", "ch2.docx")} \
-        if os.path.exists(os.path.join(work, "fixed", "ch1.docx")) else None
-    shutil.copy(os.path.join(work, "table-headers-new.csv"), os.path.join(work, "table-headers.csv"))
-    with open(os.path.join(work, "table-headers.csv"), encoding="utf-8") as fh:
+        if os.path.exists(place(work, "fixed", "ch1.docx")) else None
+    first_properties = {n: (differ(n, True), dated(n)) for n in ("ch1.docx", "ch2.docx")} \
+        if os.path.exists(place(work, "fixed", "ch1.docx")) else None
+    shutil.copy(place(work, "table-headers-new.csv"), place(work, "table-headers.csv"))
+    with open(place(work, "table-headers.csv"), encoding="utf-8") as fh:
         rows = fh.read().splitlines()
-    with open(os.path.join(work, "table-headers.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "table-headers.csv"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(r for r in rows if "ch2.docx" not in r) + "\n")
-    with zipfile.ZipFile(os.path.join(work, "ch1.docx")) as z:
+    with zipfile.ZipFile(place(work, "ch1.docx")) as z:
         rid = re.search(r'r:embed="([^"]+)"', z.read("word/document.xml").decode()).group(1)
-    with open(os.path.join(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
         fh.write(f"Image,Alt\nch1/media/{rid}.png,A navy rectangle\nimg/bar.png,A bar chart of the scores\n")
-    with open(os.path.join(work, "table-captions.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "table-captions.csv"), "w", encoding="utf-8") as fh:
         fh.write("Label,Description\npage#table-1,Scores by student\nTable 1.2,Enrollment by term\n"
                  "ch1#table-1,Scores in chapter one\nTable 2.1,Scores in chapter two\n"
                  "Table 1.3,Grades by section\nTable 1.4,Terms by season\n")
-    with open(os.path.join(work, "bare-links.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "bare-links.csv"), "w", encoding="utf-8") as fh:
         fh.write("URL,Replacement,Title\nhttps://doi.org/10.1000/xyz123,https://doi.org/10/abcd,The source study\n")
     second = run()
     page = read(work, "fixed", "page.html") if exists(work, "fixed", "page.html") else ""
@@ -6359,26 +13992,31 @@ def case_source_target(work):
     ch1_html = read(work, "html", "ch1.html") if exists(work, "html", "ch1.html") else ""
 
     def xml(n):
-        with zipfile.ZipFile(os.path.join(work, "fixed", n)) as z:
+        with zipfile.ZipFile(place(work, "fixed", n)) as z:
             return z.read("word/document.xml").decode()
     one, two = xml("ch1.docx"), xml("ch2.docx")
     kept_compat = "word/settings.xml" not in differ("ch1.docx")
-    with zipfile.ZipFile(os.path.join(work, "fixed", "ch1.docx")) as z:
+    with zipfile.ZipFile(place(work, "fixed", "ch1.docx")) as z:
         one_rels = z.read("word/_rels/document.xml.rels").decode()
-    with zipfile.ZipFile(os.path.join(work, "fixed", "ch2.docx")) as z:
+    with zipfile.ZipFile(place(work, "fixed", "ch2.docx")) as z:
         two_styles = z.read("word/styles.xml").decode()
-    one_read = subprocess.run(["pandoc", os.path.join(work, "fixed", "ch1.docx"), "-t", "html"],
+    one_read = started(["pandoc", place(work, "fixed", "ch1.docx"), "-t", "html"],
                               capture_output=True, text=True).stdout
     conf('    compatibility_mode: "15"\n')
     third = run()
     set_compat = "word/settings.xml" in differ("ch1.docx") and 'w:name="compatibilityMode"' in \
-        zipfile.ZipFile(os.path.join(work, "fixed", "ch1.docx")).read("word/settings.xml").decode()
+        zipfile.ZipFile(place(work, "fixed", "ch1.docx")).read("word/settings.xml").decode()
     conf("  again:\n    format: source\n")
     fourth = run()
     return [
         ("a first run, with no sidecar, changes only a missing language, and says what's left to a guess",
          lambda: first_differ == {"ch1.docx": [], "ch2.docx": ["word/styles.xml"]}
          and "left as they are, with only the census's guess" in first.stderr),
+        ("and the copy's own properties lose their dates, as every output's do "
+         "(project.strip_metadata)",
+         lambda: first_properties and all("docProps/core.xml" in parts and not still
+                                          for parts, still in first_properties.values())
+         or fail(repr(first_properties))),
         ("once a table's row is adopted, its headers are written; a table with none is left alone",
          lambda: re.search(r'w:name="(?:Column|Row)?Title_\d+"', one)
          and not re.search(r'w:name="(?:Column|Row)?Title_\d+"', two)
@@ -6438,12 +14076,12 @@ def case_word_repairs(work):
     the copy the conversion reads and to a source target's copy."""
     import zipfile
     os.makedirs(work, exist_ok=True)
-    with open(os.path.join(work, "ch.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "ch.md"), "w", encoding="utf-8") as fh:
         fh.write("---\ntitle: Repairs\nlang: en\n---\n\n::: {custom-style=\"Title\"}\nModule One\n:::\n\n"
                  "# Section A\n\nKeep this.\n\nCut the extra words.\n")
-    subprocess.run(["pandoc", "ch.md", "-o", "ch.docx"], cwd=work, check=True)
-    os.remove(os.path.join(work, "ch.md"))
-    path = os.path.join(work, "ch.docx")
+    started(["pandoc", "ch.md", "-o", "ch.docx"], cwd=work, check=True)
+    os.remove(place(work, "ch.md"))
+    path = place(work, "ch.docx")
     with zipfile.ZipFile(path) as z:
         parts = {i: z.read(i.filename) for i in z.infolist()}
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -6456,11 +14094,11 @@ def case_word_repairs(work):
             z.writestr(info, data)
 
     def run(config):
-        with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
             fh.write(config)
-        result = subprocess.run([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick"],
+        result = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                                 cwd=work, capture_output=True, text=True)
-        pages = "".join(read(work, "html", f) for f in sorted(os.listdir(os.path.join(work, "html")))
+        pages = "".join(read(work, "html", f) for f in sorted(os.listdir(place(work, "html")))
                         if f.endswith(".html")) if exists(work, "html") else ""
         return result, pages
 
@@ -6470,7 +14108,7 @@ def case_word_repairs(work):
                             "targets:\n  html:\n    format: html\n  mine:\n    format: source\n")
     copy = ""
     if exists(work, "mine", "ch.docx"):
-        with zipfile.ZipFile(os.path.join(work, "mine", "ch.docx")) as z:
+        with zipfile.ZipFile(place(work, "mine", "ch.docx")) as z:
             copy = z.read("word/document.xml").decode("utf-8")
     missing, _ = run("defaults:\n  word:\n    headings: Title=Heading10\ntargets:\n  html:\n    format: html\n")
     return [
@@ -6501,9 +14139,9 @@ def case_markdown_source(work):
     where each element is, confirmed against Pandoc's reading, the rest of
     the file exactly as written."""
     import zipfile
-    os.makedirs(os.path.join(work, "img"), exist_ok=True)
+    os.makedirs(place(work, "img"), exist_ok=True)
     for name in ("my chart", "rule", "code"):
-        solid_png(os.path.join(work, "img", name + ".png"))
+        solid_png(place(work, "img", name + ".png"))
     original = (
         "---\ntitle: Chapter\n---\n\nSetext Heading\n==============\n\nSome _emphasis_ kept as written.\n\n"
         "![](img/my chart.png)\n\n![Rule](img/rule.png){ width=50% }\n\n"
@@ -6515,31 +14153,31 @@ def case_markdown_source(work):
         "| E | F |\n|---|---|\n| 5 | 6 |\n\nTable: Table 1.3\n\n"
         "| G | H |\n|---|---|\n| 7 | 8 |\n\ntable: Table 1.4\n\n"
         "| I | J |\n|---|---|\n| 9 | 0 |\n\nTable: Table 1.5 {#tbl:five}\n\nThe end.\n")
-    with open(os.path.join(work, "ch.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "ch.md"), "w", encoding="utf-8") as fh:
         fh.write(original)
 
     def run():
-        with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
             fh.write("targets:\n  html:\n    format: html\n  mine:\n    format: source\n")
-        return subprocess.run([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick"],
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                               cwd=work, capture_output=True, text=True)
 
     first = run()
     first_copy = read(work, "mine", "ch.md") if exists(work, "mine", "ch.md") else None
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  language: en\n")
-    with open(os.path.join(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
         fh.write('Image,Alt\n"img/my chart.png",A chart of the data\nimg/rule.png,[decorative]\n'
                  "img/code.png,A described code image\n")
-    with open(os.path.join(work, "bare-links.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "bare-links.csv"), "w", encoding="utf-8") as fh:
         fh.write("URL,Replacement,Title\nhttps://doi.org/10.1000/xyz123,https://doi.org/10/abcd,The study\n")
-    with open(os.path.join(work, "table-captions.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "table-captions.csv"), "w", encoding="utf-8") as fh:
         fh.write("Label,Description\nch#table-1,First table\nch#table-2,Second table\n"
                  "Table 1.2,Third table\nTable 1.3,Fourth table\nTable 1.4,Fifth table\n"
                  "Table 1.5,Sixth table\n")
     second = run()
     copy = read(work, "mine", "ch.md") if exists(work, "mine", "ch.md") else ""
-    copy_html = subprocess.run(["pandoc", "-f", "markdown", "-t", "html"], input=copy,
+    copy_html = started(["pandoc", "-f", "markdown", "-t", "html"], input=copy,
                                capture_output=True, text=True).stdout
     return [
         ("with nothing decided and no language declared, the copy is the file, byte for byte",
@@ -6570,7 +14208,7 @@ def case_markdown_source(work):
          lambda: copy.startswith("---\ntitle: Chapter\nlang: en\n---")
          and "Setext Heading\n==============\n\nSome _emphasis_ kept as written." in copy),
         ("read back, the copy's changes are only the decisions",
-         lambda: subprocess.run(["pandoc", "-f", "markdown", "-t", "plain"], input=copy,
+         lambda: started(["pandoc", "-f", "markdown", "-t", "plain"], input=copy,
                                 capture_output=True, text=True).stdout.count("First table") == 1),
     ]
 
@@ -6587,9 +14225,11 @@ def case_markdown_table_captions(work):
     filter's isn't its place in the file. Before, a description went to
     the table before its own after a note's table, and to the table after
     it after an HTML one, and in a list item or a quote it was a paragraph
-    after it (2026-11-01)."""
+    after it (2026-11-01). A label in bold or italics, a paragraph's or a
+    caption line's, is joined by its description, as a plain one is: it
+    had been taken for another label than the filter's and left out."""
     os.makedirs(work, exist_ok=True)
-    with open(os.path.join(work, "ch.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "ch.md"), "w", encoding="utf-8") as fh:
         fh.write("---\ntitle: Chapter\n---\n\n"
                  "| T1 | a |\n|----|---|\n| 1  | 2 |\n\n"
                  "+-------------------+-------+\n| Outer G           | Side  |\n"
@@ -6609,26 +14249,34 @@ def case_markdown_table_captions(work):
                  "<table>\n<tr><th>H</th><th>g</th></tr>\n<tr><td>2</td><td>2</td></tr>\n"
                  "</table>\n\n"
                  "| T7 | h |\n|----|---|\n| 3  | 3 |\n\nThe end.\n")
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n  mine:\n    format: source\n")
-    with open(os.path.join(work, "table-captions.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "table-captions.csv"), "w", encoding="utf-8") as fh:
         fh.write("Label,Description\n" + "".join(
             "ch#table-%d,For %s\n" % (n, name)
             for n, name in enumerate(("T1", "G", "N1", "T3", "T4", "T5", "T6", "TL", "TR", "TD",
                                       "H", "T7"), 1)))
-    with open(os.path.join(work, "fig.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "fig.md"), "w", encoding="utf-8") as fh:
         fh.write("| F1 | a |\n|----|---|\n| 1  | 2 |\n\n```{=html5}\n<figure id=\"f1\">\n"
                  "<table><tr><th>FH</th><th>g</th></tr><tr><td>2</td><td>2</td></tr></table>\n"
                  "<figcaption>A figure</figcaption>\n</figure>\n```\n\n"
                  "| F3 | c |\n|----|---|\n| 5  | 6 |\n")
-    with open(os.path.join(work, "table-captions.csv"), "a", encoding="utf-8") as fh:
-        fh.write("fig#table-1,For F1\nfig#table-2,For FH\nfig#table-3,For F3\n")
-    done = subprocess.run([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick"],
+    with open(place(work, "bold.md"), "w", encoding="utf-8") as fh:
+        fh.write("**Table 1.1**\n\n| B1 | a |\n|----|---|\n| 1  | 2 |\n\n"
+                 "| B2 | b |\n|----|---|\n| 3  | 4 |\n\nTable: **Table 2.1**\n\n"
+                 "| B3 | c |\n|----|---|\n| 5  | 6 |\n\n*Table 3.1*\n\nThe end.\n")
+    with open(place(work, "table-captions.csv"), "a", encoding="utf-8") as fh:
+        fh.write("fig#table-1,For F1\nfig#table-2,For FH\nfig#table-3,For F3\n"
+                 "Table 1.1,For bold\nTable 2.1,For caption\nTable 3.1,For italics\n")
+    done = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                           cwd=work, capture_output=True, text=True)
     copy = read(work, "mine", "ch.md") if exists(work, "mine", "ch.md") else ""
     fig = read(work, "mine", "fig.md") if exists(work, "mine", "fig.md") else ""
+    bold = read(work, "mine", "bold.md") if exists(work, "mine", "bold.md") else ""
+    bold_back = started(["pandoc", "-f", "markdown", "-t", "plain"], input=bold,
+                        capture_output=True, text=True).stdout
     page = read(work, "html", "ch.html") if exists(work, "html", "ch.html") else ""
-    back = subprocess.run(["pandoc", "-f", "markdown", "-t", "html"], input=copy,
+    back = started(["pandoc", "-f", "markdown", "-t", "html"], input=copy,
                           capture_output=True, text=True).stdout
 
     def captions(html):
@@ -6662,19 +14310,27 @@ def case_markdown_table_captions(work):
          and "Table: For F1" in fig and "For FH" not in fig and "For F3" not in fig
          and "4 table description(s) not written into a Markdown file: the table is "
              "written there in HTML, or comes after one" in done.stderr),
+        ("a label in bold or italics joined by its description, a paragraph's and a "
+         "caption line's",
+         lambda: "**Table 1.1** For bold\n" in bold
+         and "Table: **Table 2.1** For caption\n" in bold
+         and "*Table 3.1* For italics\n" in bold
+         and all(w in bold_back for w in ("Table 1.1 For bold", "Table 2.1 For caption",
+                                          "Table 3.1 For italics"))
+         or fail(bold)),
     ]
 
 
 def adoc_root_reads_back(work):
     """adoc/ch.adoc read back as a source gives the cube root as written:
     the index in brackets, which Pandoc's reader alone loses."""
-    back = os.path.join(work, "adoc-back")
-    shutil.copytree(os.path.join(work, "adoc"), back)
-    with open(os.path.join(back, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    back = beside(work, "adoc-back")
+    shutil.copytree(place(work, "adoc"), back)
+    with open(place(back, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
-    subprocess.run([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick"],
+    started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                    cwd=back, capture_output=True, text=True)
-    page = os.path.join(back, "html", "ch.html")
+    page = place(back, "html", "ch.html")
     return os.path.exists(page) and "<mroot>" in open(page, encoding="utf-8").read()
 
 
@@ -6682,12 +14338,12 @@ def case_fidelity_writers(work):
     """fidelity.csv for markdown and asciidoc targets: what the writing
     changes, as each run also says on the terminal."""
     os.makedirs(work, exist_ok=True)
-    with open(os.path.join(work, "ch.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "ch.md"), "w", encoding="utf-8") as fh:
         fh.write("---\ntitle: Chapter\nlang: en\n---\n\n# Chapter\n\n(@) An example.\n(@) Another.\n\n"
                  "A cube root, $\\sqrt[3]{x}$.\n")
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  md:\n    format: markdown\n  adoc:\n    format: asciidoc\n")
-    run = subprocess.run([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick"],
+    run = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                          cwd=work, capture_output=True, text=True)
     report = read(work, "fidelity.csv") if exists(work, "fidelity.csv") else ""
     return [
@@ -6709,12 +14365,12 @@ def case_cut_characters(work):
     cell = "a" * 56 + "−" + "b" * 10
     note = "c" * 59 + "−" + "d"
     example = "e" * 59 + "−" + "f"
-    with open(os.path.join(work, "cut.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "cut.md"), "w", encoding="utf-8") as fh:
         fh.write("---\ntitle: Cut\nlang: en\n---\n\n# Cut\n\n"
                  f"| {cell} | Count |\n|---|---|\n| Yes | 12 |\n\n"
                  f"A claim.[^1]\n\n[^1]: {note}\n\n    A second paragraph.\n\n"
                  f"(@) {example}\n(@) Another.\n")
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n  md:\n    format: markdown\n"
                  "  adoc:\n    format: asciidoc\n")
     run = run_in(work, "  contents:\n    - cut\n")
@@ -6737,28 +14393,29 @@ def case_fidelity_epub(work):
     target filter turns into a link or text as it writes, but not in a
     passage for another target, which it leaves out."""
     os.makedirs(work, exist_ok=True)
-    with open(os.path.join(work, "handout.pdf"), "wb") as fh:
+    with open(place(work, "handout.pdf"), "wb") as fh:
         fh.write(b"%PDF-1.4\n%%EOF\n")
     for name in ("syllabus.pdf", "reading.pdf"):
-        with open(os.path.join(work, name), "wb") as fh:
+        with open(place(work, name), "wb") as fh:
             fh.write(b"%PDF-1.4\n%%EOF\n")
-    with open(os.path.join(work, "web.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "web.md"), "w", encoding="utf-8") as fh:
         fh.write("# For the web\n\n::: {targets=\"web\"}\n"
                  "![A remote square](https://example.org/square.png)\n\n"
                  "The [syllabus](syllabus.pdf).\n:::\n\nWords for every edition, and "
                  "[![a remote circle](https://example.org/circle.png) and the "
                  "[reading list](reading.pdf)]{targets=\"web\"} in a line.\n")
     # Two pages, so the book's title is the project's, not the one page's.
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.fidelity\n  title: Fidelity\n")
-    with open(os.path.join(work, "page.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "page.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>Page</title></head><body><h1>Page</h1>'
                  '<iframe src="https://www.youtube.com/embed/abc123" title="A lecture"></iframe>'
                  '<p><img src="https://example.org/chart.png" alt="A remote chart"></p>'
                  '<p>The <a href="handout.pdf">handout</a>.</p></body></html>')
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  epub:\n    format: epub3\n  word:\n    format: docx\n")
-    run = subprocess.run([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--quick"],
+    run = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                   "--allow-remote-pictures"],
                          cwd=work, capture_output=True, text=True)
     report = read(work, "fidelity.csv") if exists(work, "fidelity.csv") else ""
     return [
@@ -6797,28 +14454,28 @@ def case_alt_text(work):
     by (lib/alttext.py), images.alt_placeholders among them, each that
     needs a person in image-alt-missing.csv with why; one a sidecar row
     says was reviewed, and one that says something, not."""
-    os.makedirs(os.path.join(work, "img"))
+    os.makedirs(place(work, "img"))
     alts = {"a": "image", "b": "IMG_2041", "c": "A dog on a lawn Description automatically "
             "generated", "d": LONG_GENERATED, "e": "chart.png", "f": "Slide figure",
             "g": "A bar chart of sales by region, highest in the west", "h": "Picture 3",
             "plot": "Plot"}
     for name in alts:
-        solid_png(os.path.join(work, "img", name + ".png"))
-    with open(os.path.join(work, "page.md"), "w", encoding="utf-8") as fh:
+        solid_png(place(work, "img", name + ".png"))
+    with open(place(work, "page.md"), "w", encoding="utf-8") as fh:
         fh.write("# Pictures\n\n" + "".join("![%s](img/%s.png)\n\n" % (alt, name)
                                              for name, alt in alts.items()))
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  title: Alt\n  identifier: org.example.alt\n  language: en-US\n")
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("defaults:\n  images:\n    alt_placeholders: [\"slide figure\"]\n"
                  "targets:\n  html:\n    format: html\n")
-    with open(os.path.join(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
         fh.write("Image,Alt\nimg/h.png,\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick"], cwd=work,
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=work,
                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
     rows = []
     if exists(work, "image-alt-missing.csv"):
-        with open(os.path.join(work, "image-alt-missing.csv"), encoding="utf-8-sig", newline="") as fh:
+        with open(place(work, "image-alt-missing.csv"), encoding="utf-8-sig", newline="") as fh:
             rows = [(r["Image"], r["Reason"], r["CurrentAlt"]) for r in csv.DictReader(fh)]
     return [
         ("alt text that says nothing, a camera's name for a file, Office's descriptions, a file "
@@ -6842,59 +14499,59 @@ def case_alt_shared(work):
     apart by their files' bytes, so the same picture in two files, or in
     two Word files' media, is one; alt text a sidecar decided is compared
     but not reported."""
-    book = os.path.join(work, "md")
-    os.makedirs(os.path.join(book, "img"))
+    book = place(work, "md")
+    os.makedirs(place(book, "img"))
     for name, rgb in (("s", (1, 1, 1)), ("up", (2, 2, 2)), ("up-copy", (2, 2, 2)),
                       ("down", (3, 3, 3)), ("dots", (4, 4, 4)), ("fall", (5, 5, 5)),
                       ("kept", (6, 6, 6))):
-        solid_png(os.path.join(book, "img", name + ".png"), rgb=rgb)
-    with open(os.path.join(book, "one.md"), "w", encoding="utf-8") as fh:
+        solid_png(place(book, "img", name + ".png"), rgb=rgb)
+    with open(place(book, "one.md"), "w", encoding="utf-8") as fh:
         fh.write("# One\n\n![Source: Roe and Doe (2020)](img/s.png)\n\n![A rising line](img/up.png)"
                  "\n\n![A rising line](img/up-copy.png)\n\n![Two dots](img/dots.png)\n\n"
                  "![A falling line](img/fall.png)\n")
-    with open(os.path.join(book, "two.md"), "w", encoding="utf-8") as fh:
+    with open(place(book, "two.md"), "w", encoding="utf-8") as fh:
         fh.write("# Two\n\n![a rising line.](img/down.png)\n\n![Two dots](img/dots.png)\n\n"
                  "![A falling line](img/kept.png)\n")
-    with open(os.path.join(book, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(book, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  title: Alike\n  identifier: org.example.alike\n  language: en-US\n")
-    with open(os.path.join(book, "image-alt.csv"), "w", encoding="utf-8") as fh:
+    with open(place(book, "image-alt.csv"), "w", encoding="utf-8") as fh:
         fh.write("Image,Alt\nimg/kept.png,\n")
 
     def fail(found):
         raise AssertionError(repr(found)[:800])
 
     def reasons(where):
-        subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick"], cwd=where,
+        started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=where,
                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
         if not exists(where, "image-alt-missing.csv"):
             return []
-        with open(os.path.join(where, "image-alt-missing.csv"), encoding="utf-8-sig",
+        with open(place(where, "image-alt-missing.csv"), encoding="utf-8-sig",
                   newline="") as fh:
             return sorted((r["Image"], r["Source"], r["Reason"]) for r in csv.DictReader(fh))
     md = reasons(book)
     # Two Word files holding one picture, with one alt text, then each
     # its own picture.
-    word = os.path.join(work, "word")
+    word = place(work, "word")
     os.makedirs(word)
     with zipfile.ZipFile(os.path.join(FIXTURES, "media-a.docx")) as z:
         alt = re.search(r'descr="([^"]*)"', z.read("word/document.xml").decode("utf-8")).group(1)
     for name in ("media-a", "media-b"):
         with zipfile.ZipFile(os.path.join(FIXTURES, name + ".docx")) as src, \
-                zipfile.ZipFile(os.path.join(word, name + ".docx"), "w") as dst:
+                zipfile.ZipFile(place(word, name + ".docx"), "w") as dst:
             for info in src.infolist():
                 data = src.read(info.filename)
                 if info.filename == "word/document.xml":
                     data = re.sub(rb'descr="[^"]*"', b'descr="%s"' % alt.encode("utf-8"), data)
                 dst.writestr(info, data)
-    with open(os.path.join(word, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(word, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  title: Alike\n  identifier: org.example.word\n  language: en-US\n")
     one = [r for r in reasons(word) if "shared" in r[2]]
-    with zipfile.ZipFile(os.path.join(word, "media-b.docx")) as src:
+    with zipfile.ZipFile(place(word, "media-b.docx")) as src:
         entries = [(info, src.read(info.filename)) for info in src.infolist()]
-    solid_png(os.path.join(work, "other.png"), width=1, height=1, rgb=(9, 9, 9))
-    with open(os.path.join(work, "other.png"), "rb") as fh:
+    solid_png(place(work, "other.png"), width=1, height=1, rgb=(9, 9, 9))
+    with open(place(work, "other.png"), "rb") as fh:
         other = fh.read()
-    with zipfile.ZipFile(os.path.join(word, "media-b.docx"), "w") as dst:
+    with zipfile.ZipFile(place(word, "media-b.docx"), "w") as dst:
         for info, data in entries:
             dst.writestr(info, other if info.filename == "word/media/image1.png" else data)
     two = [r for r in reasons(word) if "shared" in r[2]]
@@ -6923,10 +14580,10 @@ def case_formula_cells(work):
     unguarded, figures-and-tables.lua's unguarded)."""
     os.makedirs(work)
     for name in ("dash", "cold"):
-        solid_png(os.path.join(work, name + ".png"))
-    with open(os.path.join(work, "page.md"), "w", encoding="utf-8") as fh:
+        solid_png(place(work, name + ".png"))
+    with open(place(work, "page.md"), "w", encoding="utf-8") as fh:
         fh.write("# Formula cells\n\n![-](dash.png)\n\n![](cold.png)\n")
-    with open(os.path.join(work, "image-alt.csv"), "w", encoding="utf-8-sig") as fh:
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8-sig") as fh:
         fh.write("Image,Alt\ncold.png,'-40 degrees on a thermometer\n")
     result = convert(work, fixtures=())
     page = read(work, "html", "page.html") if exists(work, "html", "page.html") else ""
@@ -6951,15 +14608,15 @@ def case_highlighting(work):
     and in the EPUB, so one that scrolls scrolls by the keys too
     (target-blocks.lua)."""
     os.makedirs(work)
-    with open(os.path.join(work, "page.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "page.md"), "w", encoding="utf-8") as fh:
         fh.write("# Code\n\n```{.python .numberLines}\ntotal = 0  # a running sum\n```\n\n"
                  "```\nplain text\n```\n")
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  title: Code\n  identifier: org.example.code\n  language: en-US\n")
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
                  "  word:\n    format: docx\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick"], cwd=work,
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=work,
                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
     with open(os.path.join(BIN, "highlighting.theme"), encoding="utf-8") as fh:
         theme = json.load(fh)
@@ -6968,12 +14625,12 @@ def case_highlighting(work):
     page = read(work, "html", "page.html") if exists(work, "html", "page.html") else ""
     chapter = sheet = styles = ""
     if exists(work, "epub", "org.example.code.epub"):
-        with zipfile.ZipFile(os.path.join(work, "epub", "org.example.code.epub")) as z:
+        with zipfile.ZipFile(place(work, "epub", "org.example.code.epub")) as z:
             chapter = next((z.read(n).decode("utf-8") for n in z.namelist()
                             if n.endswith(".xhtml") and b'class="sourceCode' in z.read(n)), "")
             sheet = "".join(z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".css"))
     if exists(work, "word", "page.docx"):
-        with zipfile.ZipFile(os.path.join(work, "word", "page.docx")) as z:
+        with zipfile.ZipFile(place(work, "word", "page.docx")) as z:
             styles = z.read("word/styles.xml").decode("utf-8")
 
     def pandocs(text):
@@ -7037,17 +14694,17 @@ def case_remediate_docx(work):
     file, every other part left as it was (util/remediate.py)."""
     import zipfile
     import json
-    os.makedirs(os.path.join(work, "assets"), exist_ok=True)
+    os.makedirs(place(work, "assets"), exist_ok=True)
     for name in ("chart", "rule"):
-        solid_png(os.path.join(work, "assets", name + ".png"))
-    with open(os.path.join(work, "src.md"), "w", encoding="utf-8") as fh:
+        solid_png(place(work, "assets", name + ".png"))
+    with open(place(work, "src.md"), "w", encoding="utf-8") as fh:
         fh.write("# Remediate\n\n| Name | Score |\n|------|------:|\n| Ana | 90 |\n| Ben | 85 |\n| Cy | 70 |\n\n"
                  "![](assets/chart.png)\n\nText.\n\n![](assets/rule.png){title=\"A rule\"}\n")
-    subprocess.run(["pandoc", "src.md", "-o", "ch1.docx"], cwd=work, check=True)
-    with zipfile.ZipFile(os.path.join(work, "ch1.docx")) as z:
+    started(["pandoc", "src.md", "-o", "ch1.docx"], cwd=work, check=True)
+    with zipfile.ZipFile(place(work, "ch1.docx")) as z:
         doc = z.read("word/document.xml").decode("utf-8")
         embeds = re.findall(r'r:embed="([^"]+)"', doc)
-    with open(os.path.join(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
         fh.write("Image,Alt\nch1/media/%s.png,Scores by student\nch1/media/%s.png,[decorative]\n"
                  % (embeds[0], embeds[1]))
     headers = run_tool(work, ["table-headers.py", "ch1.docx", "--sidecar", "none.csv",
@@ -7056,34 +14713,34 @@ def case_remediate_docx(work):
     plain = run_tool(work, ["remediate.py", "ch1.docx", "--resolved", "resolved.json",
                             "--out", "plain"], util=True)
     plain_xml = ""
-    if os.path.exists(os.path.join(work, "plain", "ch1.docx")):
-        with zipfile.ZipFile(os.path.join(work, "plain", "ch1.docx")) as z:
+    if os.path.exists(place(work, "plain", "ch1.docx")):
+        with zipfile.ZipFile(place(work, "plain", "ch1.docx")) as z:
             plain_xml = z.read("word/document.xml").decode("utf-8")
     rem = run_tool(work, ["remediate.py", "ch1.docx", "--resolved", "resolved.json",
                           "--alt", "image-alt.csv", "--include-guesses", "--out", "out"], util=True)
     refused = run_tool(work, ["remediate.py", "ch1.docx", "--out", "."], util=True)
-    with open(os.path.join(work, "ansi.csv"), "w", encoding="cp1252", newline="") as fh:
+    with open(place(work, "ansi.csv"), "w", encoding="cp1252", newline="") as fh:
         fh.write("Image,Alt\r\nch1/media/%s.png,Scores \u2013 by student\r\n" % embeds[0])
     ansi = run_tool(work, ["remediate.py", "ch1.docx", "--alt", "ansi.csv", "--out", "ansi"],
                     util=True)
     ansi_xml = ""
-    if os.path.exists(os.path.join(work, "ansi", "ch1.docx")):
-        with zipfile.ZipFile(os.path.join(work, "ansi", "ch1.docx")) as z:
+    if os.path.exists(place(work, "ansi", "ch1.docx")):
+        with zipfile.ZipFile(place(work, "ansi", "ch1.docx")) as z:
             ansi_xml = z.read("word/document.xml").decode("utf-8")
     # And one that reads as neither, as "CSV (MS-DOS)" saves Müller: a
     # byte Windows-1252 has no character for, and a capital Mac OS Roman
     # reads inside a word.
-    with open(os.path.join(work, "odd.csv"), "wb") as fh:
+    with open(place(work, "odd.csv"), "wb") as fh:
         fh.write(b"Image,Alt\r\nch1/media/x.png,M\x81ller's chart\r\n")
     odd = run_tool(work, ["remediate.py", "ch1.docx", "--alt", "odd.csv", "--out", "odd"],
                    util=True)
-    out = os.path.join(work, "out", "ch1.docx")
+    out = place(work, "out", "ch1.docx")
     changed, xml = [], ""
     if os.path.exists(out):
-        with zipfile.ZipFile(os.path.join(work, "ch1.docx")) as a, zipfile.ZipFile(out) as b:
+        with zipfile.ZipFile(place(work, "ch1.docx")) as a, zipfile.ZipFile(out) as b:
             changed = [n for n in a.namelist() if a.read(n) != b.read(n)]
             xml = b.read("word/document.xml").decode("utf-8")
-    back = run_tool(os.path.join(work, "out"), ["table-headers.py", "ch1.docx", "--sidecar", "none.csv",
+    back = run_tool(place(work, "out"), ["table-headers.py", "ch1.docx", "--sidecar", "none.csv",
                                                 "--new", "new.csv", "--report", "report.csv"]) \
         if os.path.exists(out) else None
     report = read(work, "out", "report.csv") if exists(work, "out", "report.csv") else ""
@@ -7094,7 +14751,7 @@ def case_remediate_docx(work):
     # A person's row saying the table is a layout table, which Word can't hold.
     key = next((line.split(",")[0] for line in read(work, "new.csv").splitlines()[1:]),
                "x") if exists(work, "new.csv") else "x"
-    with open(os.path.join(work, "layout.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "layout.csv"), "w", encoding="utf-8") as fh:
         fh.write("key,headers\n%s,layout\n" % key)
     run_tool(work, ["table-headers.py", "ch1.docx", "--sidecar", "layout.csv",
                     "--new", "new2.csv", "--report", "report2.csv",
@@ -7102,8 +14759,8 @@ def case_remediate_docx(work):
     layout = run_tool(work, ["remediate.py", "ch1.docx", "--resolved", "layout.json",
                              "--out", "layout"], util=True)
     layout_xml = ""
-    if os.path.exists(os.path.join(work, "layout", "ch1.docx")):
-        with zipfile.ZipFile(os.path.join(work, "layout", "ch1.docx")) as z:
+    if os.path.exists(place(work, "layout", "ch1.docx")):
+        with zipfile.ZipFile(place(work, "layout", "ch1.docx")) as z:
             layout_xml = z.read("word/document.xml").decode("utf-8")
     return [
         ("a person's layout table isn't written into a Word file, which records nothing "
@@ -7204,17 +14861,17 @@ def case_own_colors(work):
     EPUB's chapter. Drawing them needs Playwright and its Chromium, and
     skips without them."""
     os.makedirs(work)
-    with open(os.path.join(work, "01-html.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "01-html.html"), "w", encoding="utf-8") as fh:
         fh.write(OWN_COLORS_HTML)
-    with open(os.path.join(work, "02-md.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "02-md.md"), "w", encoding="utf-8") as fh:
         fh.write(OWN_COLORS_MD)
     run = convert(work, "targets:\n  html:\n    format: html\n  ebook:\n    format: epub3\n",
                   fixtures=())
     page = read(work, "html", "01-html.html") if exists(work, "html", "01-html.html") else ""
     md_page = read(work, "html", "02-md.html") if exists(work, "html", "02-md.html") else ""
     chapters = {}
-    path = os.path.join(work, "ebook", "org.example.fixtures.epub")
-    unpacked = os.path.join(work, "unpacked")
+    path = place(work, "ebook", "org.example.fixtures.epub")
+    unpacked = place(work, "unpacked")
     if os.path.exists(path):
         with zipfile.ZipFile(path) as epub:
             epub.extractall(unpacked)
@@ -7223,7 +14880,7 @@ def case_own_colors(work):
                     text = epub.read(name).decode("utf-8")
                     for heading in ("From HTML", "From Markdown"):
                         if f">{heading}</h1>" in text:
-                            chapters[heading] = os.path.join(unpacked, name)
+                            chapters[heading] = place(unpacked, name)
 
     def chapter(heading):
         if heading not in chapters:
@@ -7261,8 +14918,8 @@ def case_own_colors(work):
                 browser = play.chromium.launch()
                 for scheme in ("light", "dark"):
                     view = browser.new_page(color_scheme=scheme)
-                    for name, where in (("page", os.path.join(work, "html", "01-html.html")),
-                                        ("md page", os.path.join(work, "html", "02-md.html")),
+                    for name, where in (("page", place(work, "html", "01-html.html")),
+                                        ("md page", place(work, "html", "02-md.html")),
                                         ("chapter", chapters.get("From HTML")),
                                         ("md chapter", chapters.get("From Markdown"))):
                         if where:
@@ -7325,11 +14982,11 @@ def case_side_by_side(work):
     except ImportError:
         print("  skip  Playwright not installed; pictures in a row aren't laid out")
         return []
-    os.makedirs(os.path.join(work, "img"))
+    os.makedirs(place(work, "img"))
     for name in ("left.png", "right.png"):
-        with open(os.path.join(work, "img", name), "wb") as fh:
+        with open(place(work, "img", name), "wb") as fh:
             fh.write(ONE_PIXEL)
-    with open(os.path.join(work, "pair.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "pair.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>Pair</title></head><body>'
                  "<h1>Pair</h1><figure><div class=\"row\"><figure>"
                  '<img src="img/left.png" alt="A left square" width="300" height="300"></figure>'
@@ -7338,7 +14995,7 @@ def case_side_by_side(work):
                  "</body></html>")
     result = convert(work, "targets:\n  html:\n    format: html\n", fixtures=())
     boxes = {}
-    page = os.path.join(work, "html", "pair.html")
+    page = place(work, "html", "pair.html")
     if result.returncode == 0 and os.path.exists(page):
         try:
             with sync_playwright() as play:
@@ -7423,11 +15080,11 @@ def case_formula_steps_reflow(work):
         print("  skip  Playwright not installed; steps aren't laid out")
         return []
     os.makedirs(work)
-    with open(os.path.join(work, "steps.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "steps.html"), "w", encoding="utf-8") as fh:
         fh.write(STEPS_PAGE)
     result = convert(work, "targets:\n  html:\n    format: html\n", fixtures=())
     boxes, rules, ruled, halves = {}, {}, {}, []
-    page = os.path.join(work, "html", "steps.html")
+    page = place(work, "html", "steps.html")
     if result.returncode == 0 and os.path.exists(page):
         play = None
         try:
@@ -7525,14 +15182,14 @@ def case_word_box(work):
     the paragraph's properties; a table in it keeps its own, the text
     outside it has none, and the mark that found it is gone."""
     os.makedirs(work)
-    with open(os.path.join(work, "page.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "page.md"), "w", encoding="utf-8") as fh:
         fh.write("# Boxes\n\nBefore the box.\n\n::: box\n### Example 1.1\n\nA question.\n\n"
                  "- a step\n- another\n\n$$x^2 + y^2 = z^2$$\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n"
                  "#### Solution\n\nAn answer.\n:::\n\nAfter the box.\n")
     result = convert(work, "targets:\n  word:\n    format: docx\n", fixtures=())
     xml = ""
     if exists(work, "word", "page.docx"):
-        with zipfile.ZipFile(os.path.join(work, "word", "page.docx")) as z:
+        with zipfile.ZipFile(place(work, "word", "page.docx")) as z:
             xml = z.read("word/document.xml").decode("utf-8")
     order = ("pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl",
              "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "spacing", "ind", "jc",
@@ -7576,15 +15233,16 @@ def case_docx_target(work):
     Narrator reads; and the file read back as a source gives the book
     back."""
     import zipfile as zf
-    os.makedirs(os.path.join(work, "assets"))
+    os.makedirs(place(work, "assets"))
     for name in ("chart.png", "rule.png"):
-        with open(os.path.join(work, "assets", name), "wb") as fh:
+        with open(place(work, "assets", name), "wb") as fh:
             fh.write(PNG_1PX if name == "chart.png" else PNG_1PX + b"\0")
-    with open(os.path.join(work, "one.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "one.md"), "w", encoding="utf-8") as fh:
         fh.write("---\ntitle: One\nlang: en\n---\n\n# One\n\n"
                  'See [the data](https://example.org/data "The data, as a CSV file").[^1]\n\n'
                  "![A navy bar standing for the chart](assets/chart.png)\n\n![](assets/rule.png)\n\n"
                  "![Chart of the data](assets/chart.png){#fig-chart}\n\nAs [the chart](#fig-chart) shows.\n\n"
+                 "A [key term]{#term-00001} in the text.\n\n"
                  "- one\n- two, first paragraph\n\n  two, second paragraph\n- three\n\nThen code:\n\n"
                  "- alpha\n- beta\n\n  ```\n  code in beta\n  ```\n- gamma\n\n"
                  "> Outer quote.\n>\n> ```\n> quoted code\n> ```\n>\n> > Inner quote.\n> >\n> > Inner, second paragraph.\n\n> A second quote, right after.\n\nAfter the quotes.\n\n"
@@ -7598,20 +15256,24 @@ def case_docx_target(work):
                  "Back to [the long one](#an-identifier-well-past-the-forty-characters-word-allows).\n\n"
                  '[^1]: The [source](https://example.org/source "Where the data came from") explains it,'
                  ' with its mean $\\bar{y}$.\n')
-    with open(os.path.join(work, "two.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "two.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>Two</title></head><body><h1>Two</h1>'
                  "<table><caption>Costs by year</caption><thead><tr><th>Item</th><th>2024</th>"
                  "<th>2025</th></tr></thead><tbody><tr><th>Labor</th><td>10</td><td>12</td></tr>"
                  "<tr><th>Parts</th><td>4</td><td>5</td></tr></tbody></table>"
                  '<p>See <a href="one.html#_foundations">foundations</a> and '
                  '<a href="one.html#an-identifier-well-past-the-forty-characters-word-allows">the long one</a>.</p>'
+                 '<p>See <a href="one.html#term-00001">the key term</a> and '
+                 '<a href="three.html#img-map">the map</a>.</p>'
                  "</body></html>")
-    with open(os.path.join(work, "three.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "three.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>Three</title></head><body><h1>Three</h1>'
                  '<table role="presentation"><tr><td><p>Layout, left.</p></td><td><p>Layout, right.</p></td></tr></table>'
                  '<figure><img src="assets/chart.png" alt="Before"><img src="assets/chart.png" alt="After">'
                  "<figcaption>Before and after</figcaption></figure>"
                  '<figure><img src="assets/rule.png" alt=""></figure>'
+                 '<figure id="fig-map"><img src="assets/chart.png" alt="A map" id="img-map">'
+                 "<figcaption>Map of the region</figcaption></figure>"
                  "<blockquote><p>Try these:</p><ul><li>sorting</li><li>reversing</li></ul></blockquote>"
                  "<blockquote><ul><li><ul><li>a list that opens with a list</li></ul></li></ul></blockquote>"
                  "<table><caption>Addresses used</caption><thead><tr><th>Name</th><th>IP address</th></tr></thead>"
@@ -7624,15 +15286,15 @@ def case_docx_target(work):
                  '<table><tbody><tr><td style="text-align: right">inner right</td><td>inner plain</td></tr>'
                  '</tbody></table></td><td style="text-align: right">outer right</td></tr></tbody></table>'
                  "</body></html>")
-    with open(os.path.join(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
         fh.write("Image,Alt\nassets/rule.png,[decorative]\n")
-    with open(os.path.join(work, "conversion.yaml"), "w") as fh:
+    with open(place(work, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  word:\n    format: docx\n")
-    run = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick"], cwd=work,
+    run = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=work,
                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def part(name, inside):
-        path = os.path.join(work, "word", name)
+        path = place(work, "word", name)
         if not os.path.exists(path):
             return ""
         with zf.ZipFile(path) as z:
@@ -7640,14 +15302,14 @@ def case_docx_target(work):
     one = part("one.docx", "word/document.xml") + part("one.docx", "word/footnotes.xml")
     two = part("two.docx", "word/document.xml")
     # Read the Word files back, as a book of their own.
-    back = os.path.join(work, "back")
+    back = beside(work, "back")
     os.makedirs(back)
     for name in ("one.docx", "two.docx", "three.docx"):
-        if os.path.exists(os.path.join(work, "word", name)):
-            shutil.copy(os.path.join(work, "word", name), back)
-    with open(os.path.join(back, "conversion.yaml"), "w") as fh:
+        if os.path.exists(place(work, "word", name)):
+            shutil.copy(place(work, "word", name), back)
+    with open(place(back, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick"], cwd=back,
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=back,
                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
     one_back = read(back, "html", "one.html") if exists(back, "html", "one.html") else ""
     two_back = read(back, "html", "two.html") if exists(back, "html", "two.html") else ""
@@ -7718,6 +15380,13 @@ def case_docx_target(work):
          and 'id="_foundations"' in one_back
          and 'id="an-identifier-well-past-the-forty-characters-word-allows"' in one_back
          and 'href="#_foundations"' in one_back),
+        ("a hyphenated id only another page links to, Word's hidden bookmark, reads back "
+         "as it was, and the link lands, a picture's in a figure among them",
+         lambda: 'id="term-00001"' in one_back and 'href="one.html#term-00001"' in two_back
+         and 'id="img-map"' in three_back and 'href="three.html#img-map"' in two_back),
+        ("a figure whose picture has an id reads back as a figure with its caption",
+         lambda: re.search(r"<figure\b[^>]*>(?:(?!</figure>).)*<figcaption[^>]*>(?:(?!</figcaption>).)*"
+                           r"Map of the\s+region", three_back, re.S)),
         ("so a link from another page still lands on it",
          lambda: all(f'href="one.html#{i}"' in two_back and f'id="{i}"' in one_back
                      for i in ("_foundations",
@@ -7783,24 +15452,24 @@ def case_title_heading(work):
     said = {}
 
     def book(name, pages, targets, extra="", project=""):
-        path = os.path.join(work, name)
+        path = place(work, name)
         os.makedirs(path)
         for stem, text in pages:
-            with open(os.path.join(path, stem + ".md"), "w", encoding="utf-8") as fh:
+            with open(place(path, stem + ".md"), "w", encoding="utf-8") as fh:
                 fh.write(text)
-        with open(os.path.join(path, "project.yaml"), "w", encoding="utf-8") as fh:
+        with open(place(path, "project.yaml"), "w", encoding="utf-8") as fh:
             fh.write("project:\n  title: The Book\n  identifier: org.example.%s\n"
                      "  language: en-US\n  contents:\n" % name
                      + "".join("    - %s\n" % stem for stem, _ in pages) + project)
-        with open(os.path.join(path, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        with open(place(path, "conversion.yaml"), "w", encoding="utf-8") as fh:
             fh.write("targets:\n" + targets + extra)
-        result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"], cwd=path,
+        result = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"], cwd=path,
                                 capture_output=True, text=True, stdin=subprocess.DEVNULL)
         said[name] = result.stdout + result.stderr
         return path
 
     def epub_files(path):
-        found = glob.glob(os.path.join(path, "epub", "*.epub"))
+        found = glob.glob(place(path, "epub", "*.epub"))
         if not found:
             return {}
         with zipfile.ZipFile(found[0]) as z:
@@ -7813,7 +15482,7 @@ def case_title_heading(work):
     markdown = read(one, "md", "first.md") if exists(one, "md", "first.md") else ""
     word_styles, core = [], ""
     if exists(one, "word", "first.docx"):
-        with zipfile.ZipFile(os.path.join(one, "word", "first.docx")) as z:
+        with zipfile.ZipFile(place(one, "word", "first.docx")) as z:
             document = z.read("word/document.xml").decode("utf-8")
             core = z.read("docProps/core.xml").decode("utf-8")
         word_styles = re.findall(r'<w:pStyle w:val="([^"]+)"', document)
@@ -7897,7 +15566,7 @@ def word_from_markdown(path, text, *metadata):
     command = ["pandoc", "-f", "markdown", "-t", "docx", "-o", path]
     for field in metadata:
         command += ["-M", field]
-    subprocess.run(command, input=text, text=True, check=True, capture_output=True)
+    started(command, input=text, text=True, check=True, capture_output=True)
 
 
 def word_language(path):
@@ -7933,30 +15602,30 @@ def case_page_languages(work):
     hand-written page's), else the book's, a file's that differs from the
     book's only in region the book's; what the book puts on a page in
     another language marked in the book's; the copies; and the report."""
-    os.makedirs(os.path.join(work, "_pt"))
+    os.makedirs(place(work, "_pt"))
     for name, text in LANGUAGE_PAGES.items():
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
-    word_from_markdown(os.path.join(work, "espanol.docx"),
+    word_from_markdown(place(work, "espanol.docx"),
                        "# Español\n\nUn texto bastante largo en español.\n", "lang=es-ES")
     # As OpenStax's are: Pandoc's output, its language a custom property,
     # the document's language the reference document's US English.
-    word_from_markdown(os.path.join(work, "funciones.docx"),
+    word_from_markdown(place(work, "funciones.docx"),
                        "# Funciones\n\nUna función asigna a cada entrada una salida.\n",
                        "company=OpenStax", "language=es")
-    word_from_markdown(os.path.join(work, "osterreich.docx"),
+    word_from_markdown(place(work, "osterreich.docx"),
                        "# Österreich\n\nEin Satz aus Wien.\n", "lang=de-AT")
-    with open(os.path.join(work, "_pt", "about.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "_pt", "about.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="it"><head><title>Chi siamo</title></head><body>'
                  "<h1>Chi siamo</h1><p>Un testo scritto a mano.</p></body></html>")
     # An HTML page that says it's in English, which a row corrects.
-    with open(os.path.join(work, "seite.html"), "w", encoding="utf-8") as fh:
+    with open(place(work, "seite.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html>\n<html lang="en"><head><title>Seite</title></head><body>'
                  "<h1>Seite</h1><p>Ein Absatz aus Zürich.</p></body></html>\n")
-    with open(os.path.join(work, "languages.csv"), "w", encoding="utf-8") as fh:
+    with open(place(work, "languages.csv"), "w", encoding="utf-8") as fh:
         fh.write("source,language\nchapitre,fr-CA\nseite.html,de-CH\nnothing,it\n"
                  "broken,French\n")
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.languages\n  title: Sprachen\n"
                  "  language: de\n")
     first = convert(work, 'defaults:\n  footer: "A *footer*."\n'
@@ -7968,7 +15637,7 @@ def case_page_languages(work):
              else "" for stem in ("deutsch", "chapitre", "espanol", "funciones", "osterreich")}
     sources = {stem: read(work, "md", stem + ".md") if exists(work, "md", stem + ".md") else ""
                for stem in ("deutsch", "chapitre", "espanol", "funciones", "osterreich")}
-    epub = os.path.join(work, "epub", "org.example.languages.epub")
+    epub = place(work, "epub", "org.example.languages.epub")
     chapters, package = {}, ""
     if os.path.exists(epub):
         with zipfile.ZipFile(epub) as z:
@@ -7982,13 +15651,13 @@ def case_page_languages(work):
     validated = epubcheck(epub)
     drafted, drafted_marked = [], False
     if exists(work, "languages-new.csv"):
-        with open(os.path.join(work, "languages-new.csv"), encoding="utf-8-sig", newline="") as fh:
+        with open(place(work, "languages-new.csv"), encoding="utf-8-sig", newline="") as fh:
             drafted = list(csv.reader(fh))
-        with open(os.path.join(work, "languages-new.csv"), "rb") as fh:
+        with open(place(work, "languages-new.csv"), "rb") as fh:
             drafted_marked = fh.read(3) == b"\xef\xbb\xbf"
     said = first.stdout + first.stderr
     # A person adopts the drafted rows as they stand.
-    with open(os.path.join(work, "languages.csv"), "a", encoding="utf-8", newline="") as fh:
+    with open(place(work, "languages.csv"), "a", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows(drafted[1:])
     second = convert(work, project=False, fixtures=())
     again = second.stdout + second.stderr
@@ -8015,10 +15684,10 @@ def case_page_languages(work):
          and "lang:" not in sources["deutsch"] and "lang:" not in sources["osterreich"]),
         ("a Word target's file has its page's language as its default, the book's where the "
          "page is in it, not the reference document's US English",
-         lambda: 'w:val="es-ES"' in word_language(os.path.join(work, "word", "espanol.docx"))
-         and 'w:val="es"' in word_language(os.path.join(work, "word", "funciones.docx"))
-         and 'w:val="de"' in word_language(os.path.join(work, "word", "deutsch.docx"))
-         and 'w:val="fr-CA"' in word_language(os.path.join(work, "word", "chapitre.docx"))),
+         lambda: 'w:val="es-ES"' in word_language(place(work, "word", "espanol.docx"))
+         and 'w:val="es"' in word_language(place(work, "word", "funciones.docx"))
+         and 'w:val="de"' in word_language(place(work, "word", "deutsch.docx"))
+         and 'w:val="fr-CA"' in word_language(place(work, "word", "chapitre.docx"))),
         ("the EPUB is in the book's language, and each chapter file of a page in another "
          "says so on its root, a hand-written page's its own, the footer the book's",
          lambda: "<dc:language>de</dc:language>" in package
@@ -8034,10 +15703,10 @@ def case_page_languages(work):
         ("a copy is given its row's language in place of its own, and OpenStax's property's "
          "in place of the US English its marks say; one in its own keeps it, and one that "
          "says none gets the book's",
-         lambda: 'w:val="es"' in word_language(os.path.join(work, "src", "funciones.docx"))
-         and 'w:val="en-US"' not in word_language(os.path.join(work, "src", "funciones.docx"))
-         and 'w:val="es-ES"' in word_language(os.path.join(work, "src", "espanol.docx"))
-         and 'w:val="de-AT"' in word_language(os.path.join(work, "src", "osterreich.docx"))
+         lambda: 'w:val="es"' in word_language(place(work, "src", "funciones.docx"))
+         and 'w:val="en-US"' not in word_language(place(work, "src", "funciones.docx"))
+         and 'w:val="es-ES"' in word_language(place(work, "src", "espanol.docx"))
+         and 'w:val="de-AT"' in word_language(place(work, "src", "osterreich.docx"))
          and "lang: fr-CA" in read(work, "src", "chapitre.md")
          and "lang: fr\n" not in read(work, "src", "chapitre.md")
          and "lang: de" in read(work, "src", "deutsch.md")),
@@ -8082,9 +15751,9 @@ def case_listed_languages(work):
     page, and each of its notes moved there."""
     os.makedirs(work)
     for name, text in LISTED_LANGUAGES.items():
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.listed\n  title: Aufgelistet\n"
                  "  language: de\n  contents:\n    - generate: toc\n      title: Inhalt\n"
                  "    - deutsch\n    - chapitre\n")
@@ -8093,7 +15762,7 @@ def case_listed_languages(work):
                      "  epub:\n    format: epub3\n", project=False, fixtures=())
     html_pages = {stem: read(work, "html", stem + ".html") if exists(work, "html", stem + ".html")
                   else "" for stem in ("toc", "deutsch", "chapitre", "notes")}
-    epub = os.path.join(work, "epub", "org.example.listed.epub")
+    epub = place(work, "epub", "org.example.listed.epub")
     parts = {}
     if os.path.exists(epub):
         with zipfile.ZipFile(epub) as z:
@@ -8145,9 +15814,9 @@ def case_merged_languages(work):
     os.makedirs(work)
     for name, text in dict(LANGUAGE_PAGES, **{
             "page.md": "---\ntitle: Page\nlang: fr\n---\n\nEncore une phrase.\n"}).items():
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.merged\n  title: Gemischt\n"
                  "  language: de\n  contents:\n    - title: Gemischt\n"
                  "      items: [deutsch, chapitre]\n    - title: Ganz\n      items: [page]\n")
@@ -8156,7 +15825,7 @@ def case_merged_languages(work):
     mixed = read(work, "md", "Gemischt.md") if exists(work, "md", "Gemischt.md") else ""
     # A group whose pages are all one source's file is named for it.
     whole = read(work, "md", "page.md") if exists(work, "md", "page.md") else ""
-    word = os.path.join(work, "word", "Gemischt.docx")
+    word = place(work, "word", "Gemischt.docx")
     runs = ""
     if os.path.exists(word):
         with zipfile.ZipFile(word) as z:
@@ -8173,7 +15842,7 @@ def case_merged_languages(work):
          and re.search(r'<w:lang w:val="fr"\s*/>.*Une phrase', runs, re.S)),
         ("a file of pages in one other language is in it",
          lambda: "lang: fr" in whole and ":::" not in whole
-         and 'w:val="fr"' in word_language(os.path.join(work, "word", "page.docx"))),
+         and 'w:val="fr"' in word_language(place(work, "word", "page.docx"))),
     ]
 
 
@@ -8184,9 +15853,9 @@ def case_variant_languages(work):
     for name, text in (("deutsch.md", LANGUAGE_PAGES["deutsch.md"]),
                        ("deutsch.print.md", "---\ntitle: Deutsch\nlang: fr\n---\n\nGedruckt.\n"),
                        ("nur.print.md", "---\ntitle: Nur\nlang: it\n---\n\nSolo stampato.\n")):
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.variants\n  title: Varianten\n"
                  "  language: de\n")
     result = convert(work, "targets:\n  html:\n    format: html\n  print:\n    format: html\n",
@@ -8222,26 +15891,26 @@ def case_review_columns(work):
                      + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
     os.makedirs(work)
-    png(os.path.join(work, "one.png"))
-    png(os.path.join(work, "two.png"))
-    with open(os.path.join(work, "page.md"), "w", encoding="utf-8") as fh:
+    png(place(work, "one.png"))
+    png(place(work, "two.png"))
+    with open(place(work, "page.md"), "w", encoding="utf-8") as fh:
         fh.write("# Page\n\n![](one.png)\n\n![](two.png)\n\n"
                  "| Country | GDP |\n|---|---|\n| Brazil | 3,153 |\n| Canada | 1,827 |\n\n"
                  "See <https://example.org/a-page>.\n")
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  title: Review\n  identifier: org.example.review\n"
                  "  language: en-US\n  contents:\n    - page\n    - tables\n")
     # A Word file's tables, which the header pre-pass guesses at.
     shutil.copy(os.path.join(FIXTURES, "tables.docx"), work)
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
 
     def run():
-        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"], cwd=work,
+        return started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"], cwd=work,
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def header(name):
-        path = os.path.join(work, name)
+        path = place(work, name)
         if not os.path.exists(path):
             return []
         with open(path, encoding="utf-8-sig", newline="") as fh:
@@ -8251,15 +15920,15 @@ def case_review_columns(work):
     headers = {name: header(name) for name in ("image-alt-missing.csv", "table-captions-missing.csv",
                                                "table-headers-new.csv", "bare-links-new.csv")}
     guessed = []
-    if os.path.exists(os.path.join(work, "table-headers-new.csv")):
-        with open(os.path.join(work, "table-headers-new.csv"), encoding="utf-8-sig", newline="") as fh:
+    if os.path.exists(place(work, "table-headers-new.csv")):
+        with open(place(work, "table-headers-new.csv"), encoding="utf-8-sig", newline="") as fh:
             guessed = list(csv.DictReader(fh))
     missing = []
-    if os.path.exists(os.path.join(work, "image-alt-missing.csv")):
-        with open(os.path.join(work, "image-alt-missing.csv"), encoding="utf-8-sig", newline="") as fh:
+    if os.path.exists(place(work, "image-alt-missing.csv")):
+        with open(place(work, "image-alt-missing.csv"), encoding="utf-8-sig", newline="") as fh:
             missing = [r for r in csv.reader(fh)][1:]
     # One description drafted by a model and not reviewed, one reviewed.
-    with open(os.path.join(work, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(headers.get("image-alt-missing.csv") or ["Image", "Alt"])
         for row, (alt, reviewed) in zip(missing, (("A red square", ""), ("Another red square", "RS"))):
@@ -8305,34 +15974,35 @@ def case_excel_sidecars(work):
     gone without, and never opened, which would wait for a writer."""
     import io
     os.makedirs(work)
-    solid_png(os.path.join(work, "one.png"), 4, 4, (255, 0, 0))
-    solid_png(os.path.join(work, "two.png"), 4, 4, (0, 0, 255))
-    with open(os.path.join(work, "page.md"), "w", encoding="utf-8") as fh:
+    solid_png(place(work, "one.png"), 4, 4, (255, 0, 0))
+    solid_png(place(work, "two.png"), 4, 4, (0, 0, 255))
+    with open(place(work, "page.md"), "w", encoding="utf-8") as fh:
         fh.write("# Page\n\n![](one.png)\n\n![](two.png)\n\n"
                  "| Country | GDP |\n|---|---|\n| Brazil | 3,153 |\n| Canada | 1,827 |\n\n"
                  "See <https://example.org/a-page> and <https://example.org/another>.\n")
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  title: Marks\n  identifier: org.example.marks\n"
                  "  language: en-US\n  contents:\n    - page\n    - tables\n")
     shutil.copy(os.path.join(FIXTURES, "tables.docx"), work)
-    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
 
     def run():
-        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                               cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         return done.stdout + done.stderr
 
     def reports():
-        return sorted(n for n in os.listdir(work) if n.endswith(".csv"))
+        folder = os.path.dirname(place(work, "output-check.csv"))
+        return sorted(n for n in os.listdir(folder) if n.endswith(".csv"))
 
     def marked(name):
-        with open(os.path.join(work, name), "rb") as fh:
+        with open(place(work, name), "rb") as fh:
             data = fh.read()
         return data.startswith(b"\xef\xbb\xbf") and not data[3:].startswith(b"\xef\xbb\xbf")
 
     def rows(name):
-        with open(os.path.join(work, name), encoding="utf-8-sig", newline="") as fh:
+        with open(place(work, name), encoding="utf-8-sig", newline="") as fh:
             return list(csv.reader(fh))
 
     def line(row):
@@ -8348,7 +16018,7 @@ def case_excel_sidecars(work):
         Excel saved without a header, after a mark of its own."""
         found = rows(report)
         filled = [fill(row) for row in found[1:]]
-        with open(os.path.join(work, name), "w", encoding="utf-8", newline="") as fh:
+        with open(place(work, name), "w", encoding="utf-8", newline="") as fh:
             fh.write("\ufeff" + line(found[0]) + line(filled[0])
                      + "\ufeff" + line(found[0]) + "".join(map(line, filled[1:-1]))
                      + "\ufeff" + line(filled[-1]))
@@ -8368,48 +16038,48 @@ def case_excel_sidecars(work):
     page = read(work, "html", "page.html") if exists(work, "html", "page.html") else ""
     tables = read(work, "html", "tables.html") if exists(work, "html", "tables.html") else ""
     # As Excel's plain "CSV" saves the sidecar in the US: Windows-1252.
-    with open(os.path.join(work, "image-alt.csv"), "w", encoding="cp1252", newline="") as fh:
+    with open(place(work, "image-alt.csv"), "w", encoding="cp1252", newline="") as fh:
         fh.write("Image,Alt,Source,Reason,CurrentAlt,Drafted by,Reviewed\r\n"
                  "one.png,A red square,page,missing,,claude,\r\n"
                  "two.png,A blue square \u2013 smaller,page,missing,,claude,\r\n")
-    rewritten = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    rewritten = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                                cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     rewritten_page = read(work, "html", "page.html") if exists(work, "html", "page.html") else ""
     # As Excel for Mac's plain "CSV" saves it: Mac OS Roman, its lines
     # ending with CR LF.
-    with open(os.path.join(work, "image-alt.csv"), "w", encoding="mac_roman", newline="") as fh:
+    with open(place(work, "image-alt.csv"), "w", encoding="mac_roman", newline="") as fh:
         fh.write("Image,Alt\r\none.png,A red square\r\n"
                  "two.png,The square\u2019s blue \u2013 smaller\r\n")
-    mac = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    mac = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                          cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     mac_page = read(work, "html", "page.html") if exists(work, "html", "page.html") else ""
     # And as a text editor saves it: UTF-8 without the mark, which the run
     # gives it, as Excel needs to open it as UTF-8, and nothing else.
     editor = ("Image,Alt\none.png,A red square\ntwo.png,The square\u2019s blue \u2013 smaller\n"
               .encode("utf-8"))
-    with open(os.path.join(work, "image-alt.csv"), "wb") as fh:
+    with open(place(work, "image-alt.csv"), "wb") as fh:
         fh.write(editor)
     beside_before = sorted(n for n in os.listdir(work) if n.lstrip(".").startswith("image-alt.csv"))
-    unmarked = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    unmarked = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                               cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     unmarked_page = read(work, "html", "page.html") if exists(work, "html", "page.html") else ""
     beside_after = sorted(n for n in os.listdir(work) if n.lstrip(".").startswith("image-alt.csv"))
-    with open(os.path.join(work, "image-alt.csv"), "rb") as fh:
+    with open(place(work, "image-alt.csv"), "rb") as fh:
         editor_now = fh.read()
     # And as "CSV (MS-DOS)" saves Müller: a byte Windows-1252 has no
     # character for, and a capital Mac OS Roman reads inside a word.
-    with open(os.path.join(work, "image-alt.csv"), "wb") as fh:
+    with open(place(work, "image-alt.csv"), "wb") as fh:
         fh.write(b"Image,Alt\r\none.png,A red square\r\ntwo.png,M\x81ller's blue square\r\n")
-    built = os.path.getmtime(os.path.join(work, "html", "page.html")) \
+    built = os.path.getmtime(place(work, "html", "page.html")) \
         if exists(work, "html", "page.html") else None
-    stopped = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    stopped = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                              cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    stopped_built = os.path.getmtime(os.path.join(work, "html", "page.html")) \
+    stopped_built = os.path.getmtime(place(work, "html", "page.html")) \
         if exists(work, "html", "page.html") else None
     # Every sidecar is given the mark, one of ASCII alone too, which Excel
     # reads the same either way, whether the run reads it or not.
     ascii_titles = b"Slide,Title\ndeck/slide-256,One\n"
-    with open(os.path.join(work, "slide-titles.csv"), "wb") as fh:
+    with open(place(work, "slide-titles.csv"), "wb") as fh:
         fh.write(ascii_titles)
     # Sidecars the run can't rewrite, read-only here, which a run as root
     # leaves as they are too, each as Excel's plain "CSV" saves it, in
@@ -8430,31 +16100,31 @@ def case_excel_sidecars(work):
             "bare-links.csv": "URL,Replacement,Title\r\nhttps://example.org/a-page,,Read \u2013 "
                               "a page\r\nhttps://example.org/another,,Read \u2013 a page\r\n"}
     for name, content in kept.items():
-        os.chmod(os.path.join(work, name), 0o644)
-        with open(os.path.join(work, name), "w", encoding="cp1252", newline="") as fh:
+        os.chmod(place(work, name), 0o644)
+        with open(place(work, name), "w", encoding="cp1252", newline="") as fh:
             fh.write(content)
-        os.chmod(os.path.join(work, name), 0o444)
-    os.mkfifo(os.path.join(work, "languages.csv"))
+        os.chmod(place(work, name), 0o444)
+    os.mkfifo(place(work, "languages.csv"))
     # And a link to a file that isn't there, which the run goes on without.
-    os.symlink(os.path.join(work, "gone.csv"), os.path.join(work, "reading-order.csv"))
-    kept_before = {name: open(os.path.join(work, name), "rb").read() for name in kept}
+    os.symlink(place(work, "gone.csv"), place(work, "reading-order.csv"))
+    kept_before = {name: open(place(work, name), "rb").read() for name in kept}
 
     def beside_them():
         return sorted(n for n in os.listdir(work)
                       if any(n.lstrip(".").startswith(name) and n != name for name in kept))
     beside_kept = beside_them()
-    left = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+    left = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                           cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
                           timeout=1200)
     left_page = read(work, "html", "page.html") if exists(work, "html", "page.html") else ""
-    kept_after = {name: open(os.path.join(work, name), "rb").read() for name in kept}
+    kept_after = {name: open(place(work, name), "rb").read() for name in kept}
     beside_left = beside_them()
-    with open(os.path.join(work, "slide-titles.csv"), "rb") as fh:
+    with open(place(work, "slide-titles.csv"), "rb") as fh:
         titles_now = fh.read()
     for name in kept:
-        os.chmod(os.path.join(work, name), 0o644)
-    os.remove(os.path.join(work, "languages.csv"))
-    os.remove(os.path.join(work, "reading-order.csv"))
+        os.chmod(place(work, name), 0o644)
+    os.remove(place(work, "languages.csv"))
+    os.remove(place(work, "reading-order.csv"))
     return [
         ("every report starts with one byte-order mark",
          lambda: {"image-alt-missing.csv", "table-captions-missing.csv", "table-headers-new.csv",
@@ -8528,7 +16198,8 @@ def case_excel_sidecars(work):
          "without it" in left.stdout + left.stderr),
         ("and so is a link to a file that isn't there",
          lambda: "reading-order.csv is a link to %s, which isn't there, so this run goes on "
-         "without it" % os.path.join(work, "gone.csv") in left.stdout + left.stderr),
+         "without it" % os.path.relpath(place(work, "gone.csv"), work)
+         in left.stdout + left.stderr),
         ("and one of ASCII alone is given the mark too, the run saying so",
          lambda: "slide-titles.csv had no byte-order mark: one is added" in left.stdout + left.stderr
          and titles_now == b"\xef\xbb\xbf" + ascii_titles),
@@ -8542,10 +16213,10 @@ def case_sidecar_said_once(work):
     reads page-names.csv too, doesn't say again what convert.py said
     (--sidecar-checked)."""
     os.makedirs(work)
-    with open(os.path.join(work, "econ.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "econ.md"), "w", encoding="utf-8") as fh:
         fh.write("# Economics\n\nOpening.\n\n## Caf\u00e9 Economics\n\nText.\n\n"
                  "## Costs\n\nMore text.\n")
-    names = os.path.join(work, "page-names.csv")
+    names = place(work, "page-names.csv")
     names_bytes = ("source,parents,heading,position,name\r\n"
                    "econ,,Caf\u00e9 Economics,,cafe-econ\r\n").encode("cp1252")
     with open(names, "wb") as fh:
@@ -8553,6 +16224,7 @@ def case_sidecar_said_once(work):
     os.chmod(names, 0o444)
     result = convert(work, "defaults:\n  pages:\n    split_level: 2\n"
                            "targets:\n  html:\n    format: html\n", fixtures=())
+    names = place(work, "page-names.csv")   # where the laid-out book has it
     with open(names, "rb") as fh:
         left = fh.read()
     os.chmod(names, 0o644)
@@ -8858,24 +16530,24 @@ def case_quoted_lists(work):
         os.makedirs(path)
         for name, data in files.items():
             mode = "wb" if isinstance(data, bytes) else "w"
-            with open(os.path.join(path, name), mode, **({} if mode == "wb" else {"encoding": "utf-8"})) as fh:
+            with open(place(path, name), mode, **({} if mode == "wb" else {"encoding": "utf-8"})) as fh:
                 fh.write(data)
-        with open(os.path.join(path, "project.yaml"), "w", encoding="utf-8") as fh:
+        with open(place(path, "project.yaml"), "w", encoding="utf-8") as fh:
             fh.write("project:\n  title: Quotes\n  identifier: org.example.%s\n  language: en-US\n"
                      % os.path.basename(path))
-        with open(os.path.join(path, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        with open(place(path, "conversion.yaml"), "w", encoding="utf-8") as fh:
             fh.write("targets:\n" + targets)
-        subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"], cwd=path,
+        started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"], cwd=path,
                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def markdown(path, stem):
-        json_path = os.path.join(path, stem + ".filtered.json")
+        json_path = place(path, stem + ".filtered.json")
         if not os.path.exists(json_path):
             return ""
-        return subprocess.run(["pandoc", "-f", "json", json_path, "-t", "markdown"],
+        return started(["pandoc", "-f", "json", json_path, "-t", "markdown"],
                               capture_output=True, text=True).stdout
 
-    source = os.path.join(work, "source")
+    source = place(work, "source")
     # Two quotes kept apart only by the Divs they're in, which Word doesn't
     # keep: they come back two quotes, not one.
     divs = "Before.\n\n::: one\n> Quote A.\n:::\n\n::: two\n> Quote B.\n:::\n\nAfter.\n"
@@ -8884,13 +16556,13 @@ def case_quoted_lists(work):
                   "nested.md": NESTED_HOLDING,
                   "square.png": ONE_PIXEL},
          "  word:\n    format: docx\n  html:\n    format: html\n")
-    written = os.path.join(source, "word", "page.docx")
+    written = place(source, "word", "page.docx")
     data = open(written, "rb").read() if os.path.exists(written) else b""
 
     def written_word(stem):
-        path = os.path.join(source, "word", stem + ".docx")
+        path = place(source, "word", stem + ".docx")
         return open(path, "rb").read() if os.path.exists(path) else b""
-    back = os.path.join(work, "back")
+    back = place(work, "back")
     book(back, {"page.docx": data, "divs.docx": written_word("divs"),
                 "figures.docx": written_word("figures"), "items.docx": written_word("items"),
                 "pictures.docx": written_word("pictures"), "nested.docx": written_word("nested")},
@@ -8982,7 +16654,7 @@ def case_quoted_lists(work):
                     part = re.sub(rb"<w:docVars>.*?</w:docVars>", b"", part)
                 zout.writestr(info, part)
         plain = buffer.getvalue()
-    author = os.path.join(work, "author")
+    author = place(work, "author")
     book(author, {"page.docx": plain}, "  html:\n    format: html\n")
     return [
         # And a list item's quote comes back one quote, not one a paragraph;
@@ -9083,24 +16755,24 @@ def case_html_source(work):
     what this pipeline wrote changes nothing."""
     # The fixtures and a Markdown page, converted; then their pages as the
     # sources of a second book, and that book's pages as a third's.
-    os.makedirs(os.path.join(work, "assets"), exist_ok=True)
-    with open(os.path.join(work, "long run.md"), "w", encoding="utf-8") as fh:
+    os.makedirs(place(work, "assets"), exist_ok=True)
+    with open(place(work, "long run.md"), "w", encoding="utf-8") as fh:
         fh.write(MARKDOWN.replace("assets\\Curve.png", "assets/Curve.png")
                  .replace("assets\\_under.png", "assets/_under.png"))
     for image in ("Pipe Sizes.png", "Curve.png", "_under.png"):
-        with open(os.path.join(work, "assets", image), "wb") as fh:
+        with open(place(work, "assets", image), "wb") as fh:
             fh.write(ONE_PIXEL)
-    with open(os.path.join(work, "noted.md"), "w", encoding="utf-8") as fh:
+    with open(place(work, "noted.md"), "w", encoding="utf-8") as fh:
         fh.write(NOTED)
     convert(work, "targets:\n  html:\n    format: html\n")
     second, third = work + "-second", work + "-third"
-    shutil.copytree(os.path.join(work, "html"), second)
+    shutil.copytree(place(work, "html"), second)
     again = run_in(second)
-    shutil.copytree(os.path.join(second, "html"), third)
+    shutil.copytree(place(second, "html"), third)
     run_in(third)
-    compared = subprocess.run(
+    compared = started(
         ["python3", os.path.join(ROOT, "util", "compare-output.py"),
-         os.path.join(work, "html"), os.path.join(second, "html")],
+         place(work, "html"), place(second, "html")],
         capture_output=True, text=True)
     page = read(second, "html", "long-run.html") if exists(
         second, "html", "long-run.html") else ""
@@ -9109,20 +16781,20 @@ def case_html_source(work):
     mixed = work + "-mixed"
     os.makedirs(mixed)
     shutil.copy(os.path.join(FIXTURES, "tables.docx"), mixed)
-    os.makedirs(os.path.join(mixed, "_pt"))
+    os.makedirs(place(mixed, "_pt"))
     for name in ("web.html", os.path.join("_pt", "finished.html")):
-        with open(os.path.join(mixed, name), "w", encoding="utf-8") as fh:
+        with open(place(mixed, name), "w", encoding="utf-8") as fh:
             fh.write(WEB)
     # Titles with no heading behind them: one repeats the book's name after
     # its own, one names another site, one is only the book's name.
     for name, title in (("cover", "Cover -- The Fixture Book"),
                         ("elsewhere", "Notes | Another Site"),
                         ("bookname", "The Fixture Book")):
-        with open(os.path.join(mixed, name + ".html"), "w",
+        with open(place(mixed, name + ".html"), "w",
                   encoding="utf-8") as fh:
             fh.write(f"<!DOCTYPE html><html lang=\"en\"><head><title>{title}"
                      "</title></head><body><p>Text.</p></body></html>\n")
-    with open(os.path.join(mixed, "conversion.yaml"), "w",
+    with open(place(mixed, "conversion.yaml"), "w",
               encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n"
                  "  epub:\n    format: epub3\n")
@@ -9137,12 +16809,12 @@ def case_html_source(work):
     # with two had its text twice.
     mains = work + "-mains"
     os.makedirs(mains)
-    with open(os.path.join(mains, "press.html"), "w", encoding="utf-8") as fh:
+    with open(place(mains, "press.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>Press</title></head><body>'
                  '<nav><a href="#main">Skip to the content</a></nav>'
                  '<main id="main" class="site-main"><h1>Press</h1><p>Said once.</p>'
                  '<p><a href="#main">Back to the top</a></p></main></body></html>\n')
-    with open(os.path.join(mains, "sphinx.html"), "w", encoding="utf-8") as fh:
+    with open(place(mains, "sphinx.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>Sphinx</title></head><body>'
                  '<div class="document"><div class="body" role="main"><h1>Sphinx</h1>'
                  '<p>Also said once.</p></div></div><div class="sphinxsidebar">'
@@ -9150,7 +16822,7 @@ def case_html_source(work):
     mains_run = run_in(mains, "  contents:\n    - press\n    - sphinx\n")
     mains_back = mains + "-back"
     if exists(mains, "html", "press.html"):
-        shutil.copytree(os.path.join(mains, "html"), mains_back)
+        shutil.copytree(place(mains, "html"), mains_back)
         run_in(mains_back, "  contents:\n    - press\n    - sphinx\n")
 
     def one_main(*parts):
@@ -9165,19 +16837,19 @@ def case_html_source(work):
     # source copy, which keeps the author's own <title> whatever that says.
     shorter = work + "-shorter"
     os.makedirs(shorter)
-    with open(os.path.join(shorter, "web.html"), "w", encoding="utf-8") as fh:
+    with open(place(shorter, "web.html"), "w", encoding="utf-8") as fh:
         fh.write(WEB)
-    with open(os.path.join(shorter, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(shorter, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("defaults:\n  promote_h1_to_title: shorter\ntargets:\n"
                  "  html:\n    format: html\n  copy:\n    format: source\n")
     run_in(shorter, "  contents:\n    - web\n")
     shorter_page = read(shorter, "html", "web.html") if exists(shorter, "html", "web.html") else ""
-    copies = glob.glob(os.path.join(shorter, "copy", "**", "web.html"), recursive=True)
+    copies = glob.glob(place(shorter, "copy", "**", "web.html"), recursive=True)
     shorter_copy = open(copies[0], encoding="utf-8").read() if copies else ""
     epub_page = ""
-    for name in (os.listdir(os.path.join(mixed, "epub"))
+    for name in (os.listdir(place(mixed, "epub"))
                  if exists(mixed, "epub") else []):
-        with zipfile.ZipFile(os.path.join(mixed, "epub", name)) as book:
+        with zipfile.ZipFile(place(mixed, "epub", name)) as book:
             epub_page = "".join(book.read(n).decode("utf-8")
                                 for n in book.namelist()
                                 if n.endswith(".xhtml") and "example.invalid"
@@ -9189,8 +16861,8 @@ def case_html_source(work):
         ("converting our own pages gives the same book",
          lambda: "Runs agree" in compared.stdout),
         ("the second write is the third, byte for byte",
-         lambda: same_pages(os.path.join(second, "html"),
-                            os.path.join(third, "html"))),
+         lambda: same_pages(place(second, "html"),
+                            place(third, "html"))),
         # The second write equalling the third says nothing about what the
         # first reading lost: a footnote's text once went missing between
         # the first write and the second, and the second and third agreed.
@@ -9292,15 +16964,15 @@ def case_notes(work):
     code = "    ```{.python .numberLines}\n    x = 1\n    ```\n"
 
     def build(sub, numbering, placement, title=None, footer=None):
-        d = os.path.join(work, sub)
+        d = place(work, sub)
         os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, "ch1.md"), "w", encoding="utf-8") as fh:
+        with open(place(d, "ch1.md"), "w", encoding="utf-8") as fh:
             fh.write(NOTED.replace("[^c]: Note C.\n", "[^c]: Note C, on [this section]"
                                    "(#first-section).\n\n" + code + "\n")
                      .replace("Another.[^d]\n", "Another.[^d]\n\n```python\ny = 2\n```\n")
                      .replace("[^b]: Note B.\n", "[^b]: Note B, in steps:\n\n    1. One.\n"
                               "    2. Two.\n\n"))
-        with open(os.path.join(d, "ch2.md"), "w", encoding="utf-8") as fh:
+        with open(place(d, "ch2.md"), "w", encoding="utf-8") as fh:
             fh.write("# Chapter Two\n\nTwo.[^e]\n\n[^e]: Note E.\n\n" + code)
         r = convert(d, "defaults:\n  pages:\n    split_level: 2\n  notes:\n"
                        f"    numbering: {numbering}\n    placement: "
@@ -9309,7 +16981,7 @@ def case_notes(work):
                        + (f"    footer: {footer}\n" if footer else "")
                        + "  epub:\n    format: epub3\n", fixtures=())
         nav = ""
-        e = os.path.join(d, "epub", "org.example.fixtures.epub")
+        e = place(d, "epub", "org.example.fixtures.epub")
         if os.path.exists(e):
             with zipfile.ZipFile(e) as z:
                 nav = z.read("EPUB/nav.xhtml").decode("utf-8")
@@ -9320,7 +16992,7 @@ def case_notes(work):
         one it names, or its own), and every note it goes to links back to
         the reference: two chapter files may each have an fn1."""
         import posixpath
-        e = os.path.join(d, "epub", "org.example.fixtures.epub")
+        e = place(d, "epub", "org.example.fixtures.epub")
         if not os.path.exists(e):
             return False
         with zipfile.ZipFile(e) as z:
@@ -9382,13 +17054,13 @@ def case_notes(work):
 
     def notes_chapter(d):
         """The EPUB's Notes chapter."""
-        with zipfile.ZipFile(os.path.join(d, "epub", "org.example.fixtures.epub")) as z:
+        with zipfile.ZipFile(place(d, "epub", "org.example.fixtures.epub")) as z:
             return next((t for t in (z.read(n).decode("utf-8") for n in z.namelist()
                                      if "/text/" in n) if 'id="page-notes"' in t), "")
 
     def chapters(d):
         """The EPUB's chapter files' text, together."""
-        with zipfile.ZipFile(os.path.join(d, "epub", "org.example.fixtures.epub")) as z:
+        with zipfile.ZipFile(place(d, "epub", "org.example.fixtures.epub")) as z:
             return "".join(z.read(n).decode("utf-8") for n in z.namelist() if "/text/ch" in n)
 
     def in_main(*parts):
@@ -9533,12 +17205,12 @@ def case_notes_groups(work):
                 + "".join(f"[^{i}]: {title}, note {i}.\n\n" for i in range(1, count + 1)))
 
     def build(sub, files, settings, contents=""):
-        d = os.path.join(work, sub)
+        d = place(work, sub)
         os.makedirs(d, exist_ok=True)
         for name, text in files.items():
-            with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+            with open(place(d, name), "w", encoding="utf-8") as fh:
                 fh.write(text)
-        with open(os.path.join(d, "project.yaml"), "w", encoding="utf-8") as fh:
+        with open(place(d, "project.yaml"), "w", encoding="utf-8") as fh:
             fh.write("project:\n  identifier: org.example.fixtures\n"
                      "  title: The Fixture Book\n" + contents)
         r = convert(d, "defaults:\n" + settings + "targets:\n  html:\n    format: html\n"
@@ -9549,9 +17221,9 @@ def case_notes_groups(work):
         """For the HTML pages and for the EPUB's chapter files: each
         page's title with its references' numbers and the ids of the notes
         it holds, and the Notes page's headings and notes."""
-        with zipfile.ZipFile(os.path.join(d, "epub", "org.example.fixtures.epub")) as z:
+        with zipfile.ZipFile(place(d, "epub", "org.example.fixtures.epub")) as z:
             epub = [z.read(n).decode("utf-8") for n in sorted(z.namelist()) if "/text/ch" in n]
-        html = [read(p) for p in sorted(glob.glob(os.path.join(d, "html", "*.html")))]
+        html = [read(p) for p in sorted(glob.glob(place(d, "html", "*.html")))]
         found = []
         for texts in (html, epub):
             pages, notes = {}, None
@@ -9631,13 +17303,13 @@ def case_structure(work):
     import yaml
     os.makedirs(work, exist_ok=True)
     for name, text in BOOK.items():
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
     # First run: no contents, so the guess reads the markers.
     first = convert(work, "defaults:\n  pages:\n    split_level: 2\n"
                           "targets:\n  html:\n    format: html\n"
                           "  epub:\n    format: epub3\n", fixtures=())
-    sample = yaml.safe_load(open(os.path.join(work, "project-sample.yaml"),
+    sample = yaml.safe_load(open(place(work, "project-sample.yaml"),
                                  encoding="utf-8"))["project"]["contents"]
     roles = {str(n.get("title", n.get("page"))): n.get("role")
              for n in sample if isinstance(n, dict)}
@@ -9647,19 +17319,19 @@ def case_structure(work):
     for n in sample:
         if isinstance(n, dict) and n.get("role") == "front":
             n["items"].insert(0, {"generate": "toc"})
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         yaml.safe_dump({"project": {"identifier": "org.example.fixtures",
                                     "title": "The Book", "numbering": True,
                                     "contents": sample}}, fh, sort_keys=False)
-    second = subprocess.run(
-        ["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"], cwd=work,
+    second = started(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"], cwd=work,
         capture_output=True, text=True, stdin=subprocess.DEVNULL)
     toc = read(work, "html", "toc.html") if exists(work, "html", "toc.html") \
         else ""
     entries = re.findall(r'<li><a href="([^"]*)">([^<]*)</a>', toc)
     import zipfile
     nav = ""
-    e = os.path.join(work, "epub", "org.example.fixtures.epub")
+    e = place(work, "epub", "org.example.fixtures.epub")
     if os.path.exists(e):
         with zipfile.ZipFile(e) as z:
             nav = z.read("EPUB/nav.xhtml").decode("utf-8")
@@ -9725,8 +17397,8 @@ def case_editions(work):
         # A finished page and its variant live in _pt/.
         if name.startswith("front"):
             name = os.path.join("_pt", name)
-            os.makedirs(os.path.join(work, "_pt"), exist_ok=True)
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+            os.makedirs(place(work, "_pt"), exist_ok=True)
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
     result = convert(work, "targets:\n  web:\n    format: html\n"
                            "  print:\n    format: html\n"
@@ -9767,46 +17439,46 @@ def case_markdown_target(work):
     """Markdown written back as source: read again, it gives the same
     HTML; written again, it is the same file."""
     import filecmp
-    first = os.path.join(work, "first")
+    first = place(work, "first")
     result = convert(first, "targets:\n  html:\n    format: html\n"
                             "  src:\n    format: markdown\n")
-    second = os.path.join(work, "second")
+    second = place(work, "second")
     os.makedirs(second, exist_ok=True)
-    for name in os.listdir(os.path.join(first, "src")):
-        src = os.path.join(first, "src", name)
+    for name in os.listdir(place(first, "src")):
+        src = place(first, "src", name)
         if os.path.isdir(src):
-            shutil.copytree(src, os.path.join(second, name), dirs_exist_ok=True)
+            shutil.copytree(src, place(second, name), dirs_exist_ok=True)
         else:
-            shutil.copy(src, os.path.join(second, name))
+            shutil.copy(src, place(second, name))
     for name in ("project.yaml", "conversion.yaml"):
-        shutil.copy(os.path.join(first, name), os.path.join(second, name))
-    again = subprocess.run(
-        ["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"], cwd=second,
+        shutil.copy(place(first, name), place(second, name))
+    again = started(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"], cwd=second,
         capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    compare = subprocess.run(
+    compare = started(
         ["python3", os.path.join(ROOT, "util", "compare-output.py"),
-         os.path.join(first, "html"), os.path.join(second, "html")],
+         place(first, "html"), place(second, "html")],
         capture_output=True, text=True)
     # A source from Word settles after one write (Word's whitespace,
     # grid-table widths rounded to characters); the second write is the
     # fixed point, so the third must equal it.
-    third = os.path.join(work, "third")
+    third = place(work, "third")
     os.makedirs(third, exist_ok=True)
-    for name in os.listdir(os.path.join(second, "src")):
-        src = os.path.join(second, "src", name)
+    for name in os.listdir(place(second, "src")):
+        src = place(second, "src", name)
         if os.path.isdir(src):
-            shutil.copytree(src, os.path.join(third, name), dirs_exist_ok=True)
+            shutil.copytree(src, place(third, name), dirs_exist_ok=True)
         else:
-            shutil.copy(src, os.path.join(third, name))
+            shutil.copy(src, place(third, name))
     for name in ("project.yaml", "conversion.yaml"):
-        shutil.copy(os.path.join(first, name), os.path.join(third, name))
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        shutil.copy(place(first, name), place(third, name))
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=third, capture_output=True, text=True,
                    stdin=subprocess.DEVNULL)
-    mds = [n for n in os.listdir(os.path.join(first, "src"))
+    mds = [n for n in os.listdir(place(first, "src"))
            if n.endswith(".md")]
-    same = [n for n in mds if filecmp.cmp(os.path.join(second, "src", n),
-                                          os.path.join(third, "src", n),
+    same = [n for n in mds if filecmp.cmp(place(second, "src", n),
+                                          place(third, "src", n),
                                           shallow=False)]
     md = read(first, "src", "tables.md")
     return [
@@ -9819,8 +17491,8 @@ def case_markdown_target(work):
         ("tables are pipe tables, so no width is rounded to a character",
          lambda: "|---" in md or "|:--" in md or "|--" in md),
         ("the first write is already the fixed point for a widths table",
-         lambda: filecmp.cmp(os.path.join(first, "src", "tables-b.md"),
-                             os.path.join(second, "src", "tables-b.md"),
+         lambda: filecmp.cmp(place(first, "src", "tables-b.md"),
+                             place(second, "src", "tables-b.md"),
                              shallow=False)),
         ("no scope, wrapper, or bookkeeping reaches the Markdown",
          lambda: "scope=" not in md and "table-wrapper" not in md
@@ -9894,41 +17566,41 @@ def case_list_starts(work):
     a Markdown target and back: written from one, its start an empty span
     beside it, it gives the same HTML, and the second write is the first."""
     import filecmp
-    first = os.path.join(work, "first")
+    first = place(work, "first")
     os.makedirs(first)
-    with open(os.path.join(first, "lists.md"), "w", encoding="utf-8") as fh:
+    with open(place(first, "lists.md"), "w", encoding="utf-8") as fh:
         fh.write(LIST_STARTS)
     result = convert(first, "targets:\n  html:\n    format: html\n"
                             "  src:\n    format: markdown\n", fixtures=())
     copies = []
     for name in ("second", "third"):
-        folder = os.path.join(work, name)
+        folder = place(work, name)
         os.makedirs(folder)
         source = copies[-1] if copies else first
-        if os.path.isfile(os.path.join(source, "src", "lists.md")):
-            shutil.copy(os.path.join(source, "src", "lists.md"), folder)
+        if os.path.isfile(place(source, "src", "lists.md")):
+            shutil.copy(place(source, "src", "lists.md"), folder)
         for config in ("project.yaml", "conversion.yaml"):
-            shutil.copy(os.path.join(first, config), folder)
+            shutil.copy(place(first, config), folder)
         run_in(folder)
         copies.append(folder)
-    compare = subprocess.run(
+    compare = started(
         ["python3", os.path.join(ROOT, "util", "compare-output.py"),
-         os.path.join(first, "html"), os.path.join(copies[0], "html")],
+         place(first, "html"), place(copies[0], "html")],
         capture_output=True, text=True)
     md = read(first, "src", "lists.md") if exists(first, "src", "lists.md") else ""
     page = read(copies[0], "html", "lists.html") if exists(copies[0], "html",
                                                               "lists.html") else ""
-    coded = os.path.join(work, "coded")
+    coded = place(work, "coded")
     os.makedirs(coded)
-    with open(os.path.join(coded, "code.md"), "w", encoding="utf-8") as fh:
+    with open(place(coded, "code.md"), "w", encoding="utf-8") as fh:
         fh.write(LIST_STARTS_CODE)
     coded_run = convert(coded, "targets:\n  src:\n    format: markdown\n", fixtures=())
-    coded_back = os.path.join(work, "coded-back")
+    coded_back = place(work, "coded-back")
     os.makedirs(coded_back)
     if exists(coded, "src", "code.md"):
-        shutil.copy(os.path.join(coded, "src", "code.md"), coded_back)
-    shutil.copy(os.path.join(coded, "project.yaml"), coded_back)
-    with open(os.path.join(coded_back, "conversion.yaml"), "w") as fh:
+        shutil.copy(place(coded, "src", "code.md"), coded_back)
+    shutil.copy(place(coded, "project.yaml"), coded_back)
+    with open(place(coded_back, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
     run_in(coded_back)
     code_md = read(coded, "src", "code.md") if exists(coded, "src", "code.md") else ""
@@ -9965,8 +17637,8 @@ def case_list_starts(work):
         ("and the Markdown gives the same HTML",
          lambda: "Runs agree" in compare.stdout),
         ("the second write is the fixed point: the third equals it",
-         lambda: filecmp.cmp(os.path.join(copies[0], "src", "lists.md"),
-                             os.path.join(copies[1], "src", "lists.md"), shallow=False)
+         lambda: filecmp.cmp(place(copies[0], "src", "lists.md"),
+                             place(copies[1], "src", "lists.md"), shallow=False)
          if exists(copies[1], "src", "lists.md") else False),
     ]
 
@@ -9993,9 +17665,9 @@ def case_mark_breaks(work):
     """A mark that ends in a line break, through a Markdown target and an
     AsciiDoc target and back: each mark closed before the break, so its
     reader takes it back, and a span's break left inside it."""
-    first = os.path.join(work, "first")
+    first = place(work, "first")
     os.makedirs(first)
-    with open(os.path.join(first, "marks.md"), "w", encoding="utf-8") as fh:
+    with open(place(first, "marks.md"), "w", encoding="utf-8") as fh:
         fh.write(MARK_BREAKS)
     result = convert(first, "targets:\n  src:\n    format: markdown\n"
                             "  adoc:\n    format: asciidoc\n", fixtures=())
@@ -10003,9 +17675,9 @@ def case_mark_breaks(work):
     adoc = read(first, "adoc", "marks.adoc") if exists(first, "adoc", "marks.adoc") else ""
     # A span with no attributes ending a mark, as Pandoc's HTML reader reads
     # <em><span>...<br></span></em>.
-    page = os.path.join(work, "page")
+    page = place(work, "page")
     os.makedirs(page)
-    with open(os.path.join(page, "spans.html"), "w", encoding="utf-8") as fh:
+    with open(place(page, "spans.html"), "w", encoding="utf-8") as fh:
         fh.write("<!DOCTYPE html>\n<html lang=\"en\"><head><title>Spans</title></head><body>\n"
                  "<h1>Spans</h1>\n<p>Before <em><span>for any<br></span></em>after.</p>\n"
                  # A break at a mark's start after a space, inside and at the
@@ -10024,12 +17696,12 @@ def case_mark_breaks(work):
                                        ("from-adoc", first, "adoc", "marks.adoc"),
                                        ("spans-md", page, "src", "spans.md"),
                                        ("spans-adoc", page, "adoc", "spans.adoc")):
-        folder = os.path.join(work, name)
+        folder = place(work, name)
         os.makedirs(folder)
         if exists(source, sub, written):
-            shutil.copy(os.path.join(source, sub, written), folder)
-        shutil.copy(os.path.join(source, "project.yaml"), folder)
-        with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+            shutil.copy(place(source, sub, written), folder)
+        shutil.copy(place(source, "project.yaml"), folder)
+        with open(place(folder, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n  html:\n    format: html\n")
         run_in(folder)
         html = written.rsplit(".", 1)[0] + ".html"
@@ -10116,26 +17788,26 @@ def case_wide_tables(work):
     paragraph in a cell, through a Markdown target and back: Pandoc's
     writer before 3.13 writes it as the text [TABLE], so the target
     writes it as HTML there."""
-    first = os.path.join(work, "first")
+    first = place(work, "first")
     os.makedirs(first)
-    with open(os.path.join(first, "wide.html"), "w", encoding="utf-8") as fh:
+    with open(place(first, "wide.html"), "w", encoding="utf-8") as fh:
         fh.write(WIDE_TABLES)
     result = convert(first, "targets:\n  html:\n    format: html\n"
                             "  src:\n    format: markdown\n", fixtures=())
     md = read(first, "src", "wide.md") if exists(first, "src", "wide.md") else ""
-    second = os.path.join(work, "second")
+    second = place(work, "second")
     os.makedirs(second)
     if md:
-        shutil.copy(os.path.join(first, "src", "wide.md"), second)
-    shutil.copy(os.path.join(first, "project.yaml"), second)
-    with open(os.path.join(second, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        shutil.copy(place(first, "src", "wide.md"), second)
+    shutil.copy(place(first, "project.yaml"), second)
+    with open(place(second, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n")
     again = run_in(second)
-    compare = subprocess.run(
+    compare = started(
         ["python3", os.path.join(ROOT, "util", "compare-output.py"),
-         os.path.join(first, "html"), os.path.join(second, "html")],
+         place(first, "html"), place(second, "html")],
         capture_output=True, text=True)
-    version = subprocess.run(["pandoc", "--version"], capture_output=True,
+    version = started(["pandoc", "--version"], capture_output=True,
                              text=True).stdout.split()[1]
     grid_at_any_width = tuple(int(p) for p in re.findall(r"\d+", version)[:2]) >= (3, 13)
     grids = re.findall(r"^\+=+\+", md, re.M)
@@ -10169,7 +17841,7 @@ def case_merge(work):
     """A markdown target that merges: one file per chapter."""
     os.makedirs(work, exist_ok=True)
     for name, text in MERGE_BOOK.items():
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
     result = convert(work, "defaults:\n  pages:\n    split_level: 2\n"
                            "targets:\n  src:\n    format: markdown\n"
@@ -10181,16 +17853,16 @@ def case_merge(work):
     # of the source's pages, so neither is named for it, and both survive.
     single = work + "-one-source"
     os.makedirs(single)
-    with open(os.path.join(single, "book.md"), "w", encoding="utf-8") as fh:
+    with open(place(single, "book.md"), "w", encoding="utf-8") as fh:
         fh.write("# Book\n\nIntro.\n\n## One\n\nA.\n\n## Two\n\nB.\n")
-    with open(os.path.join(single, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(single, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.halves\n  title: Halves\n"
                  "  contents:\n    - title: First Half\n      items: [book, book--one]\n"
                  "    - title: Second Half\n      items: [book--two]\n")
     convert(single, "defaults:\n  pages:\n    split_level: 2\n"
                     "targets:\n  src:\n    format: markdown\n    merge: groups\n",
             project=False, fixtures=())
-    halves = {n: read(single, "src", n) for n in os.listdir(os.path.join(single, "src"))
+    halves = {n: read(single, "src", n) for n in os.listdir(place(single, "src"))
               if n.endswith(".md")} if exists(single, "src") else {}
     return [
         ("the run succeeds", lambda: result.returncode == 0),
@@ -10230,16 +17902,16 @@ def case_book_name(work):
 
     def book(name, files):
         """A book of two pages and the files given, None leaving one out."""
-        folder = os.path.join(work, name)
+        folder = place(work, name)
         os.makedirs(folder)
         pages = {"one.md": "---\ntitle: One\nlang: en\n---\n\n# One\n\nText.\n",
                  "two.md": "---\ntitle: Two\nlang: en\n---\n\n# Two\n\nMore.\n"}
         for file, text in dict(pages, **files).items():
             if text is None:
                 continue
-            with open(os.path.join(folder, file), "w", encoding="utf-8") as fh:
+            with open(place(folder, file), "w", encoding="utf-8") as fh:
                 fh.write(text)
-        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                               cwd=folder, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL)
         return folder, done, done.stdout + done.stderr
@@ -10289,56 +17961,56 @@ def case_book_name(work):
         "conversion.yaml": both,
         "project.yaml": "project:\n  identifier: org.example.u\n  title: Untitled\n"})
     lone, lone_run, lone_said = book("lone", {"conversion.yaml": both, "two.md": None})
-    checked = os.path.join(work, "checked")
+    checked = place(work, "checked")
     os.makedirs(checked)
     for file, text in {"index.adoc": "= A Checked Book\n\ninclude::b.adoc[]\n\n"
                                      "include::a.adoc[]\n",
                        "a.adoc": "= A\n\nText.\n", "b.adoc": "= B\n\nText.\n"}.items():
-        with open(os.path.join(checked, file), "w", encoding="utf-8") as fh:
+        with open(place(checked, file), "w", encoding="utf-8") as fh:
             fh.write(text)
-    subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet", "--check-only"],
+    started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet", "--check-only"],
                    cwd=checked, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     title = ""
-    epubs = glob.glob(os.path.join(adoc, "epub", "*.epub"))
+    epubs = glob.glob(place(adoc, "epub", "*.epub"))
     if epubs:
         with zipfile.ZipFile(epubs[0]) as z:
             opf = [n for n in z.namelist() if n.endswith(".opf")]
             title = z.read(opf[0]).decode("utf-8") if opf else ""
     # --init: each sample keeps what its file sets, and the project block
     # stays where it is.
-    init = subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"),
-                           "-d", moved, "--pages", os.path.join(moved, "html"),
+    init = started(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox",
+                           "-d", moved,
                            "--init"], capture_output=True, text=True)
-    with open(os.path.join(bare, "conversion.yaml"), "a", encoding="utf-8") as fh:
+    with open(place(bare, "conversion.yaml"), "a", encoding="utf-8") as fh:
         fh.write("defaults:\n  footer: Our footer.\n")
-    conversion_init = subprocess.run(
+    conversion_init = started(
         ["python3", os.path.join(BIN, "read-conversion-config.py"), "-d", bare,
          "--init"], capture_output=True, text=True)
     before_init = read(bare, "project-sample.yaml") if exists(bare, "project-sample.yaml") else ""
-    bare_init = subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"),
-                                "-d", bare, "--pages", os.path.join(bare, "html"),
+    bare_init = started(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox",
+                                "-d", bare,
                                 "--init"], capture_output=True, text=True)
     # --init with one package chosen writes its overrides in its own block,
     # and with no pages, a project block's contents as declared.
-    two = os.path.join(work, "two-packages")
+    two = place(work, "two-packages")
     os.makedirs(two)
-    with open(os.path.join(two, "packaging.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(two, "packaging.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.two\n  title: Two\n"
                  "  contents: [b, a]\ntargets:\n  cartridge:\n"
                  "    format: common-cartridge\n    version: \"2.5\"\n"
                  "  zipped:\n    format: zip\n")
-    two_init = subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"),
+    two_init = started(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox",
                                "-d", two, "--init", "--target", "cartridge"],
                               capture_output=True, text=True)
 
     def sample(folder, name):
-        path = os.path.join(folder, name)
+        path = place(folder, name)
         return yaml.safe_load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
     return [
         ("with nothing naming the book, the EPUB isn't written, the pages are, "
          "and the run says where the title goes and ends in an error",
          lambda: bare_run.returncode != 0
-         and not glob.glob(os.path.join(bare, "epub", "*.epub"))
+         and not glob.glob(place(bare, "epub", "*.epub"))
          and exists(bare, "html", "one.html")
          and "target epub needs the book's title" in bare_said),
         ("and the first run writes project-sample.yaml, with the commands "
@@ -10350,7 +18022,7 @@ def case_book_name(work):
          "note, and the EPUB isn't written, the run saying where conversion "
          "reads the name",
          lambda: exists(moved, "imsmanifest.xml")
-         and not glob.glob(os.path.join(moved, "epub", "*.epub"))
+         and not glob.glob(place(moved, "epub", "*.epub"))
          and "where conversion reads it too" in moved_said
          and "NOTE" not in moved_said and moved_run.returncode != 0),
         ("an AsciiDoc master's title names the EPUB, and the run says so",
@@ -10383,7 +18055,7 @@ def case_book_name(work):
          and sample(two, "packaging-sample.yaml")["project"]["contents"] == ["b", "a"]),
         ("a book named in conversion.yaml's block, with no packaging.yaml, "
          "gets its EPUB, no note, and no cartridge, and that's no error",
-         lambda: glob.glob(os.path.join(conv, "epub", "*.epub"))
+         lambda: glob.glob(place(conv, "epub", "*.epub"))
          and conv_run.returncode == 0 and "NOTE" not in conv_said
          and "nothing is packaged" in conv_said
          and not exists(conv, "imsmanifest.xml")),
@@ -10406,7 +18078,7 @@ def case_book_name(work):
         ("two blocks that agree build everything, with a note that "
          "project.yaml would say it once",
          lambda: agree_run.returncode == 0 and exists(agree, "imsmanifest.xml")
-         and glob.glob(os.path.join(agree, "epub", "*.epub"))
+         and glob.glob(place(agree, "epub", "*.epub"))
          and "each describe the book in a project: block. They agree" in agree_said),
         ("two that disagree stop the run before anything is converted, "
          "naming both files",
@@ -10416,16 +18088,16 @@ def case_book_name(work):
          "packager alone stops for too",
          lambda: over_run.returncode != 0 and not exists(over, "html")
          and "project.language is 'en'" in over_said
-         and "project.language is 'en'" in subprocess.run(
-             ["python3", os.path.join(BIN, "build-cartridge.py"), "-d", over, "--init"],
+         and "project.language is 'en'" in started(
+             ["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "-d", over, "--init"],
              capture_output=True, text=True).stderr),
         ("a title left at the default names nothing: the EPUB isn't written, "
          "and the run says to set it in project.yaml",
-         lambda: not glob.glob(os.path.join(untitled, "epub", "*.epub"))
+         lambda: not glob.glob(place(untitled, "epub", "*.epub"))
          and "Set title in project.yaml" in untitled_said
          and "doesn't set the book's title" in untitled_said),
         ("a book of one page is titled by it, in the EPUB and the sample",
-         lambda: glob.glob(os.path.join(lone, "epub", "*.epub"))
+         lambda: glob.glob(place(lone, "epub", "*.epub"))
          and "as its one page says" in lone_said
          and sample(lone, "project-sample.yaml")["project"]["title"] == "One"),
         ("a master's order is written with --check-only, which packages nothing",
@@ -10445,29 +18117,39 @@ def case_include_all_html(work):
     """A page contents doesn't list, left out, and appended by
     --include-all-html, the option's name, and by --includeallhtml, its old
     name, which works, with a warning, until it goes after 1.0."""
-    os.makedirs(work)
+    # A project whose pages target holds two pages, as a run leaves them.
+    pages = os.path.join(work, "output", "html")
+    os.makedirs(os.path.join(work, "src", "book"))
+    os.makedirs(pages)
+    # The packager run by hand takes no output/ a run didn't make.
+    laidout.run_made(work)
     for name in ("one", "two"):
-        with open(os.path.join(work, name + ".html"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(pages, name + ".html"), "w", encoding="utf-8") as fh:
             fh.write('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
                      f"<title>Page {name}</title></head>\n<body><main>"
                      f"<h1>Page {name}</h1><p>Text.</p></main></body></html>\n")
-    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.adopt\n"
                  "  title: The Adopted Book\n  contents: [one]\n")
 
     def package(manifest, *options):
-        return subprocess.run(
-            ["python3", os.path.join(BIN, "build-cartridge.py"), "-d", work,
-             "-o", os.path.join(work, manifest)] + list(options),
+        """The packager run by hand, and the manifest it wrote kept under
+        the name given."""
+        done = started(
+            ["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "-d", work] + list(options),
             capture_output=True, text=True)
+        written = os.path.join(work, "output", "packages", "cartridge", "imsmanifest.xml")
+        if os.path.exists(written):
+            os.replace(written, os.path.join(work, manifest))
+        return done
     plain = package("plain.xml")
     new = package("new.xml", "--include-all-html")
     old = package("old.xml", "--includeallhtml")
-    usage = subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"), "--help"],
+    usage = started(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox", "--help"],
                            capture_output=True, text=True)
 
     def manifest(name):
-        return read(work, name) if exists(work, name) else ""
+        return read(work, name) if os.path.exists(os.path.join(work, name)) else ""
     return [
         ("a page contents doesn't list is left out, the run naming the option "
          "that appends it",
@@ -10476,7 +18158,7 @@ def case_include_all_html(work):
          and "  two.html\n  Use --include-all-html to append them." in plain.stderr),
         ("--include-all-html appends it, with no warning",
          lambda: new.returncode == 0 and "two.html" in manifest("new.xml")
-         and "WARNING" not in new.stderr),
+         and "WARNING" not in new.stderr.replace("WARNING: --no-sandbox:", "")),
         ("--includeallhtml, its old name, does the same, with one warning "
          "naming the new name",
          lambda: old.returncode == 0 and manifest("old.xml") == manifest("new.xml")
@@ -10506,11 +18188,11 @@ def case_own_files(work):
         return []
     # Pandoc's own, as the documentation says to start from them; an empty
     # data folder, so that nothing on this machine is read.
-    empty = os.path.join(work, "empty")
+    empty = place(work, "empty")
     os.makedirs(empty, exist_ok=True)
 
     def default(*argument):
-        return subprocess.run([pandoc, "--data-dir", empty, *argument],
+        return started([pandoc, "--data-dir", empty, *argument],
                               capture_output=True, check=True).stdout
 
     html5 = default("-D", "html5").decode().replace(
@@ -10537,7 +18219,7 @@ def case_own_files(work):
                  "templates/reference.docx": reference.getvalue()}
 
     def book(name, config, files=None, env=None):
-        folder = os.path.join(work, name)
+        folder = place(work, name)
         for path, data in dict({
                 "ch1.md": b"# Chapter One\n\nOpening.[^1]\n\n[^1]: A note.\n",
                 "ch2.md": b"# Chapter Two\n\nTwo.\n",
@@ -10545,11 +18227,11 @@ def case_own_files(work):
                                 b"  title: Own Files\n  contents:\n    - generate: toc\n"
                                 b"    - title: Part\n      items: [ch1, ch2]\n",
                 "conversion.yaml": config.encode()}, **(files or {})).items():
-            os.makedirs(os.path.dirname(os.path.join(folder, path)), exist_ok=True)
-            with open(os.path.join(folder, path), "wb") as fh:
+            os.makedirs(os.path.dirname(place(folder, path)), exist_ok=True)
+            with open(place(folder, path), "wb") as fh:
                 fh.write(data)
-        result = subprocess.run(
-            ["python3", os.path.join(BIN, "convert.py"), "--quick", "--quiet"],
+        result = started(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
             cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
             env=dict(os.environ, **(env or {})))
         return folder, result
@@ -10575,11 +18257,11 @@ def case_own_files(work):
         return 0 < text.find("From the book's html.css") < at < text.find("</style>", at)
 
     def styles(name):
-        with zipfile.ZipFile(os.path.join(own, "word", name)) as z:
+        with zipfile.ZipFile(place(own, "word", name)) as z:
             return z.read("word/styles.xml").decode("utf-8")
 
     def epub_css():
-        found = glob.glob(os.path.join(own, "epub", "*.epub"))
+        found = glob.glob(place(own, "epub", "*.epub"))
         if not found:
             return ""
         with zipfile.ZipFile(found[0]) as z:
@@ -10587,20 +18269,20 @@ def case_own_files(work):
                            if n.endswith(".css"))
 
     def master():
-        found = [p for p in glob.glob(os.path.join(own, "tex", "*.tex"))
+        found = [p for p in glob.glob(place(own, "tex", "*.tex"))
                  if "\\begin{document}" in read(p)]
         return read(found[0]) if len(found) == 1 else ""
 
     # Pandoc's folders, each with a template that would mark a page and an
     # init.lua that would stop Pandoc, were either read.
     marked = html5.replace("OWN-HTML-TEMPLATE", "PANDOC-FOLDER-TEMPLATE").encode()
-    user = os.path.join(work, "xdg")
-    dirs = os.path.join(work, "dirs")
-    for folder in (os.path.join(user, "pandoc"), dirs):
-        os.makedirs(os.path.join(folder, "templates"), exist_ok=True)
-        with open(os.path.join(folder, "templates", "default.html5"), "wb") as fh:
+    user = place(work, "xdg")
+    dirs = place(work, "dirs")
+    for folder in (place(user, "pandoc"), dirs):
+        os.makedirs(place(folder, "templates"), exist_ok=True)
+        with open(place(folder, "templates", "default.html5"), "wb") as fh:
             fh.write(marked)
-        with open(os.path.join(folder, "init.lua"), "w", encoding="utf-8") as fh:
+        with open(place(folder, "init.lua"), "w", encoding="utf-8") as fh:
             fh.write('error("PANDOC-FOLDER-INIT")\n')
     folders, kept_out = book("folders", "targets:\n  html:\n    format: html\n"
                              "  epub:\n    format: epub3\n",
@@ -10610,21 +18292,18 @@ def case_own_files(work):
     def anywhere(folder, word):
         for root, _, names in os.walk(folder):
             for name in names:
-                with open(os.path.join(root, name), "rb") as fh:
+                with open(place(root, name), "rb") as fh:
                     data = fh.read()
                 if word.encode() in data:
                     return True
                 if name.endswith(".epub"):
-                    with zipfile.ZipFile(os.path.join(root, name)) as z:
+                    with zipfile.ZipFile(place(root, name)) as z:
                         if any(word.encode() in z.read(n) for n in z.namelist()):
                             return True
         return False
 
     _, missing = book("missing", "targets:\n  html:\n    format: html\n"
                       "    html:\n      css: templates/none.css\n")
-    beside, sources = book("beside", "targets:\n  html:\n    format: html\n"
-                           "    html:\n      template: page.html\n",
-                           {"page.html": html5.encode()})
     return [
         ("a book's own files convert", lambda: result.returncode == 0),
         ("html.template is every page's an html target writes: its pages, its "
@@ -10662,10 +18341,115 @@ def case_own_files(work):
          lambda: missing.returncode != 0
          and "html.css is templates/none.css for target html, which doesn't exist"
          in missing.stdout + missing.stderr),
-        ("and so does one beside the sources that the run would read as a page",
-         lambda: sources.returncode != 0
-         and "which is beside the book's sources" in sources.stdout + sources.stderr
-         and not exists(beside, "html")),
+    ]
+
+
+def case_pdfa4f_notes(work):
+    """A part's own PDF that declares PDF/A-4f and holds a note in the
+    name tree, through an html target. A note in plain text whose words
+    the list doesn't have (a new LaTeX's) is kept by both options and
+    warned of, the copy keeping it (its metadata's strip aside), with a
+    row in the outcome report; a file of the note's name holding markup stops
+    --active-content refuse, and --active-content strip takes it out and
+    puts TextbookImprover's own note in its place, so the copy still
+    holds the attached file PDF/A-4f asks for."""
+    import csv
+    import io
+    try:
+        import pikepdf
+    except ImportError:
+        print("  skip  no pikepdf; a PDF/A-4f note isn't checked")
+        return []
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import activecontent
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    packet = ('<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta '
+              'xmlns:x="adobe:ns:meta/"><rdf:RDF '
+              'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description '
+              'rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">'
+              '<pdfaid:part>4</pdfaid:part><pdfaid:conformance>F</pdfaid:conformance>'
+              '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
+
+    def note_pdf(name, body):
+        doc = pikepdf.new()
+        doc.add_blank_page()
+        doc.Root.Metadata = doc.make_indirect(pikepdf.Stream(doc, packet.encode()))
+        stream = pikepdf.Stream(doc, body)
+        stream.Type = pikepdf.Name.EmbeddedFile
+        stream.Subtype = pikepdf.Name("/text/plain")
+        spec = doc.make_indirect(pikepdf.Dictionary(
+            Type=pikepdf.Name.Filespec, F=pikepdf.String("pdf-A4f.txt"),
+            UF=pikepdf.String("pdf-A4f.txt"), Desc=pikepdf.String("note about PDF/A-4F"),
+            AFRelationship=pikepdf.Name.Unspecified, EF=pikepdf.Dictionary(F=stream)))
+        doc.Root.Names = pikepdf.Dictionary(EmbeddedFiles=pikepdf.Dictionary(
+            Names=pikepdf.Array([pikepdf.String("pdf-A4f"), spec])))
+        doc.save(os.path.join(sources, name))
+    plain = (b"The document was declared to be of type PDF/A-4f but has no attachments, "
+             b"so a later LaTeX added this file.")
+    note_pdf("plain.pdf", plain)
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nThe [handout](plain.pdf).\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: A Book\n  language: en\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+
+    def outcome():
+        path = os.path.join(work, "output", "reports", "book", "active-content-outcome.csv")
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            return [(row["What"], row["Outcome"][:12]) for row in csv.DictReader(fh)]
+
+    def copy():
+        path = os.path.join(work, "output", "html", "plain.pdf")
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as fh:
+            return fh.read()
+
+    def notes(data):
+        with pikepdf.open(io.BytesIO(data)) as doc:
+            entries, _ = activecontent._name_entries(doc.Root.Names.EmbeddedFiles)
+            return [spec.EF.F.read_bytes() for _, spec in entries]
+    refused = run("--active-content", "refuse")
+    refused_outcome, refused_copy = outcome(), copy()
+    stripped = run("--active-content", "strip", "--rebuild")
+    stripped_outcome, stripped_copy = outcome(), copy()
+    note_pdf("plain.pdf", b"<script>alert(1)</script>")
+    marked_refused = run("--active-content", "refuse", "--rebuild")
+    marked = run("--active-content", "strip", "--rebuild")
+    marked_copy = copy()
+    kept = "a PDF/A-4f note in words the list doesn't have"
+    return [
+        ("a note in plain text the list doesn't know: --active-content refuse builds, warns, "
+         "and the copy keeps it, with a row in the outcome report",
+         lambda: refused.returncode == 0
+         and f"WARNING: --active-content refuse: {kept}" in refused.stdout + refused.stderr
+         and refused_copy is not None and notes(refused_copy) == [plain] and refused_outcome == [(kept, "kept as it i")]
+         or fail(refused.stdout[-1500:] + refused.stderr[-1500:] + repr(refused_outcome))),
+        ("and --active-content strip keeps it the same way, saying so",
+         lambda: stripped.returncode == 0
+         and f"WARNING: --active-content strip: {kept} (1)" in stripped.stdout + stripped.stderr
+         and "taken out of" not in stripped.stdout + stripped.stderr
+         and stripped_copy is not None and notes(stripped_copy) == [plain] and stripped_outcome == [(kept, "kept as it i")]
+         or fail(stripped.stdout[-1500:] + stripped.stderr[-1500:] + repr(stripped_outcome))),
+        ("a file of the note's name holding markup stops --active-content refuse",
+         lambda: marked_refused.returncode != 0
+         and "attached files" in marked_refused.stdout + marked_refused.stderr
+         or fail(marked_refused.stdout[-1500:] + marked_refused.stderr[-1500:])),
+        ("and --active-content strip takes it out, putting TextbookImprover's note in its "
+         "place, and says so",
+         lambda: marked.returncode == 0 and marked_copy is not None
+         and notes(marked_copy) == [activecontent.PDFA4F_NOTE]
+         and "WARNING: --active-content strip: a PDF/A-4f note (1)"
+         in marked.stdout + marked.stderr
+         or fail(marked.stdout[-1500:] + marked.stderr[-1500:])),
     ]
 
 
@@ -10681,6 +18465,18 @@ CASES = [
     ("a formula's empty row, through Markdown and AsciiDoc", case_empty_rows),
     ("a formula in display style, on a page, in an EPUB, and in Markdown",
      case_display_style),
+    ("a span set on a line of its own, and a dark background whose text color was lost",
+     case_own_line_spans),
+    ("a box that opens with a heading styled in its own right", case_headed_divs),
+    ("a course's page in Word: text written twice for two readers, a figure of lists and a "
+     "table, and a bold label's color", case_course_page),
+    ("a <details> box's own colors in dark mode", case_details_colors),
+    ("a raw tag written as the page's check read it, own-colors.lua reading only <details> "
+     "and <summary>", case_raw_tags_as_checked),
+    ("a target's pages read again before it's put in place, a source copy's stripped and an "
+     "embedded player kept", case_active_content_pages_built),
+    ("a player's grants beyond a player's, a link's ping, and a referrer policy that sends the "
+     "whole address, under each option and by default", case_frame_grants),
     ("a nested list that starts past one, through Markdown", case_list_starts),
     ("a mark that ends in a line break, through Markdown and AsciiDoc", case_mark_breaks),
     ("a table of ten columns with a line break in a cell, through Markdown", case_wide_tables),
@@ -10689,6 +18485,66 @@ CASES = [
     ("footnote numbering and placement", case_notes),
     ("footnotes grouped as the contents group the pages", case_notes_groups),
     ("a Markdown source", case_markdown),
+    ("a book laid out with src/book/ and sidecars/book/", case_tree_layout),
+    ("a book and its decks in one project, each a part", case_two_parts),
+    ("a target built beside its folder and swapped in", case_built_beside),
+    ("a target's archive and a cartridge the same bytes when built again",
+     case_archive_dates),
+    ("one moment for a run's programs, and a second run building nothing", case_one_moment),
+    ("a moment that names none, and one LuaLaTeX can't date a PDF by", case_late_moment),
+    ("the build record, of what a run built and with what", case_build_record),
+    ("the build record, of what LaTeX built a PDF with", case_build_record_latex),
+    ("the build record, of a PDF Pandoc builds itself", case_build_record_pandoc_route),
+    ("the build record, of how a package's pages were placed", case_build_record_packages),
+    ("the build record, of a program a limit stopped", case_build_record_stops),
+    ("the book's people in the cartridge", case_people_cartridge),
+    ("the book's identifiers in the cartridge", case_identified_cartridge),
+    ("the part's files Windows marks as downloaded, listed", case_downloaded_sources),
+    ("a picture's metadata taken out of the outputs", case_metadata_strip),
+    ("a part's own files stripped with --strip-sources", case_strip_sources),
+    ("a never-packed project's first run", case_source_metadata_first_run),
+    ("a strip's work folder a link into the sources", case_strip_work_links),
+    ("what the part's files can do besides be read, listed", case_active_content),
+    ("what a book's pages hold that can run, refused or stripped", case_active_content_pages),
+    ("what the run builds that can run, refused or stripped", case_active_content_built),
+    ("raw blocks and linked markup past a page's HTML, refused or stripped",
+     case_active_content_kinds),
+    ("markup a browser reads otherwise than the check's parser, refused or stripped",
+     case_active_content_browser),
+    ("a fragment a browser reads inside a MathML an earlier one left open",
+     case_active_content_foreign_open),
+    ("a Word file's number Python won't read, from a page's raw Office markup",
+     case_word_numbers_unread),
+    ("a PDF/A-4f note a part's PDF holds, kept or replaced", case_pdfa4f_notes),
+    ("a license page by page", case_page_licenses),
+    ("a colophon, the book's credits and how a copy was made", case_colophon),
+    ("a title page and a verso", case_title_page_and_verso),
+    ("an ISBN's hyphens checked against its agency's ranges", case_isbn_hyphens),
+    ("a page's author in each target's metadata, its byline shown or not", case_author_byline),
+    ("every file a run reads, in the inventory of inputs", case_inputs_traced),
+    ("contents that name none of a book part's pages, a stop", case_contents_name_no_page),
+    ("the identity check against the project's manifest", case_identity_check),
+    ("a new version, and an adaptation, proposed", case_new_version_and_adaptation),
+    ("pages for an audience in a cartridge", case_page_audience),
+    ("editions for an audience", case_audience_editions),
+    ("variant files for an audience", case_audience_variants),
+    ("the book's facts in the PDF's XMP", case_xmp_pdf),
+    ("a target built again only when what it's built from changed", case_stamps),
+    ("a page whose source is deleted or renamed is built no more, without --clean",
+     case_removed_page),
+    ("a part reads only its own sources", case_reads),
+    ("the LaTeX a book supplies reads only what its part may", case_latex_reads),
+    ("a face's file outside the part stops the PDF before LaTeX runs", case_face_reads),
+    ("LaTeX's list of what it opened checked for every run, and one written over refused",
+     case_latex_reads_every_run),
+    ("a run converts in a sandbox", case_sandbox),
+    ("what a run shows inside its sandbox", case_sandbox_shown),
+    ("a builder run by hand builds in the sandbox too", case_sandbox_by_hand),
+    ("the presets, --paranoid and --dont-blame-ti", case_presets),
+    ("a run's programs are held to its limits", case_limits),
+    ("a file that isn't what its name says stops the run", case_kinds),
+    ("a picture named by URL stops the run", case_remote_pictures),
+    ("two books in one project, each a course of its own", case_two_books),
     ("an HTML source", case_html_source),
     ("an AsciiDoc source", case_asciidoc),
     ("two files, one page", case_stem_collisions),
@@ -10700,6 +18556,9 @@ CASES = [
      case_white_marks),
     ("a link to a file in another case, or with backslashes", case_linked_paths),
     ("adopting a split book's pages", case_adopt),
+    ("a target's pages adopted as a part of a project", case_adopt_part),
+    ("packages of a project, each from its target's pages", case_packages),
+    ("samples of a project, and where each goes to be used", case_samples_moved),
     ("an HTML source's tables and the header sidecar", case_html_headers),
     ("layout tables, marked and decided", case_layout_tables),
     ("a Word layout table with a repeating header row", case_layout_word_head),
@@ -10724,13 +18583,18 @@ CASES = [
     ("a plain zip of a book's files", case_zip),
     ("formulas as MathJax 2 drew them", case_mathjax2),
     ("a formula's words", case_math_words),
+    ("\\notag written as \\nonumber", case_notag),
+    ("a picture written as raw LaTeX read as the picture", case_raw_figures),
     ("AsciiDoc layout attributes", case_asciidoc_layout),
     ("a pdf target without LuaLaTeX", case_pdf_without_latex),
     ("a pdf target with a LaTeX too old to tag", case_pdf_with_old_latex),
     ("a pdf target with a LaTeX newer than the newest tested", case_pdf_with_newer_latex),
     ("a pdf target with an SVG and no rsvg-convert", case_pdf_svg_without_converter),
     ("a pdf target whose LaTeX runs out of room", case_pdf_capacity),
+    ("a Word source whose part holds more than it declares", case_word_part_lies),
+    ("a Word source whose document isn't well-formed XML", case_word_part_ill_formed),
     ("a docx target's bookmarks", case_word_bookmarks),
+    ("a docx target's links between pages", case_word_page_links),
     ("a page's title heading, and the title page", case_title_heading),
     ("who drafted a sidecar value, and whether it's reviewed", case_review_columns),
     ("reports and sidecars as Excel opens and saves them", case_excel_sidecars),
@@ -10742,6 +18606,7 @@ CASES = [
     ("lists in quotations through Word", case_quoted_lists),
     ("ids with spaces in HTML sources", case_html_ids),
     ("decorative images and frame sizes in HTML sources", case_html_images),
+    ("a frame's scheme read as a browser reads it", case_frame_schemes),
     ("AsciiDoc to Markdown and back", case_asciidoc_markdown),
     ("an AsciiDoc target", case_asciidoc_target),
     ("a page title that is also a heading", case_title_id),
@@ -10781,6 +18646,8 @@ CASES = [
     ("alt text that says nothing, in a book", case_alt_text),
     ("alt text that is a credit, or another image's, in a book", case_alt_shared),
     ("a hand-written page", case_hand_written),
+    ("a hand-written page's license links", case_hand_written_license),
+    ("the colophon's review counts", case_review_counts),
     ("several targets", case_targets),
 ]
 
@@ -10788,7 +18655,13 @@ CASES = [
 # The longest cases, started first when they run side by side.
 SLOW = {"where the book is named", "an HTML source", "two files, one page",
         "a page's title heading, and the title page", "a Common Cartridge",
-        "roles, numbering, and a contents page"}
+        "roles, numbering, and a contents page", "a run converts in a sandbox",
+        "what a run shows inside its sandbox",
+        "the LaTeX a book supplies reads only what its part may",
+        "the book's facts in the PDF's XMP", "a picture's metadata taken out of the outputs",
+        "a colophon, the book's credits and how a copy was made",
+        "a target built again only when what it's built from changed",
+        "every file a run reads, in the inventory of inputs"}
 
 
 def run_cases(cases):
@@ -10797,7 +18670,7 @@ def run_cases(cases):
     failed = 0
     try:
         for label, case in cases:
-            directory = os.path.join(work, re.sub(r"[^\w-]+", "-", label))
+            directory = place(work, re.sub(r"[^\w-]+", "-", label))
             try:
                 checks = case(directory)
             except Exception as exc:
@@ -10826,7 +18699,7 @@ def main():
     arguments = parser.parse_args()
     if shutil.which("pandoc") is None:
         sys.exit("pandoc is not on the path.")
-    version = subprocess.run(["pandoc", "--version"], capture_output=True,
+    version = started(["pandoc", "--version"], capture_output=True,
                              text=True).stdout.split()[1]
     if tuple(int(p) for p in re.findall(r"\d+", version)[:3]) < (3, 9):
         sys.exit(f"Pandoc {version} is too old; these tests need 3.9 or "

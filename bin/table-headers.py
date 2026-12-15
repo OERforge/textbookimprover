@@ -473,7 +473,7 @@ def remove_if_present(path):
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     ap = argparse.ArgumentParser(
         description="Table-headers pre-pass: keys, guesses, sidecar, report.")
     ap.add_argument("files", nargs="+", help=".docx files")
@@ -488,11 +488,13 @@ def main():
                          "with who decided it, for a remediated source")
     ap.add_argument("--resolved", default=None,
                     help="JSON of the value in effect per table, for the filter")
-    ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--verbose", action="store_true",
+                    help="taken, and changes nothing: nothing reads it")
     # convert.py, which runs this, has made the sidecar UTF-8 already, or
     # said why it couldn't, which this would only say again.
     ap.add_argument("--sidecar-checked", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    projectpaths.name_from_project()
 
     def warn(message):
         print("table-headers: " + message, file=sys.stderr)
@@ -688,14 +690,22 @@ def main():
     else:
         remove_if_present(sample_path)
     if old_format:
+        use = projectpaths.adopt(sample_path, args.sidecar)
         print("table-headers: %s has no drafted-by or reviewed column, so its rows "
               "read as a person's decisions. %s is %s with them added: drafted-by "
               "TI on the %d row(s) that say what the guess says now, blank on the "
-              "others, which a person changed. Rename it to %s once you've looked."
+              "others, which a person changed. %s once you've looked."
               % (args.sidecar, sample_path, args.sidecar, guessed,
-                 os.path.basename(args.sidecar)), file=sys.stderr)
+                 use[0].upper() + use[1:]), file=sys.stderr)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Started by a run: the programs it starts get the run's processor
+    # time (lib/limits.py).
+    import limits
+    limits.inherit()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

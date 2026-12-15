@@ -129,7 +129,7 @@ echo "<digest>  <file>" | sha256sum -c -
 
 `sha256sum` computes the file's SHA-256 digest and compares it with the one in the line. It prints `<file>: OK` where the two are the same and `<file>: FAILED` where they differ. A file that fails isn't the file this page was written with, so don't unpack or run it: download it again, and if it fails again, [open an issue](https://github.com/OERforge/textbookimprover/issues).
 
-Each digest was computed from the file as it was downloaded on 2026-11-29. The digests of the two packages from the npm registry, the Nu checker and reveal.js, were compared with the registry's own. epubcheck's, TinyTeX's, Noto Sans Math's, and those of veraPDF's installer and modules were the same on an earlier download; Pandoc's and nvm's were computed from that one download. Two installers are checked against their projects' signatures: veraPDF's, as well as against a digest, and TeX Live's, which changes daily and so has no digest here. A signature check needs `gpg` and `gpgv` (`sudo apt install gnupg gpgv`), and each begins by checking that the downloaded key is the project's, by its fingerprint.
+Each digest was computed from the file as it was downloaded on 2026-11-29, and the Nu checker's on 2026-12-10. The digests of the two packages from the npm registry, the Nu checker and reveal.js, were compared with the registry's own. epubcheck's, TinyTeX's, Noto Sans Math's, and those of veraPDF's installer and modules were the same on an earlier download; Pandoc's and nvm's were computed from that one download. Two installers are checked against their projects' signatures: veraPDF's, as well as against a digest, and TeX Live's, which changes daily and so has no digest here. A signature check needs `gpg` and `gpgv` (`sudo apt install gnupg gpgv`), and each begins by checking that the downloaded key is the project's, by its fingerprint.
 
 Where the commands need a place for a download, they make one with `mktemp -d` and use it as `$D` or as the current folder. `mktemp -d` makes a new, empty folder that only you can read and write, under a name chosen at random. A fixed name in `/tmp` is open to anyone else who uses the machine: they could make a file of that name first, or replace it between the check and the command that unpacks or runs it. Each folder stays after its commands have run, and can be deleted then.
 
@@ -141,9 +141,10 @@ A digest is one file's. A command changed to download another release has no dig
 |---|---|---|
 | `pandoc` | Everything but a PowerPoint deck's checks and copy ([Slides](slides.md)). **Version 3.9 or later**; see below, because Ubuntu's own package is older. | from Pandoc's release page |
 | `python3` | Required, 3.9 or later. Runs the driver and every script. | present on Ubuntu |
+| bubblewrap | Required, or Landlock in its place. `convert.py` converts in its sandbox, so that a book can't make the programs it starts read your files or reach the network ([The sandbox](layout.md#the-sandbox)); without it the run uses the kernel's Landlock, which is weaker, and warns, and with neither it stops | `sudo apt install bubblewrap`; on Ubuntu 24.04, AppArmor's profile for it too ([below](#bubblewrap-on-ubuntu-2404)) |
 | PyYAML | Reading configuration | `sudo apt install python3-yaml` |
 | `file` | Detecting real image types | present on Ubuntu |
-| `html5lib` | Recommended. Parsing pages saved from the web (`unpack-site.py`), the way a browser does; without it `lxml` is used, and without either `unpack-site.py` stops | `sudo apt install python3-html5lib` |
+| `html5lib` | Recommended. Parsing pages saved from the web (`unpack-site.py`), the way a browser does; without it `lxml` is used, and without either `unpack-site.py` stops. `convert.py --active-content refuse` and `--active-content strip` read a page's markup as a browser does with it, and without it treat every raw fragment as a finding | `sudo apt install python3-html5lib` |
 | `lxml` | Optional. Full schema validation of the manifest; without it a smaller set of checks runs. | `sudo apt install python3-lxml` |
 | `pypdf` | `--toc` with a PDF, and checking a PDF the run builds or the audit reads; an EPUB needs nothing | `sudo apt install python3-pypdf`; on Ubuntu 22.04, `pip3 install --user pypdf` ([above](#which-ubuntu-you-have)) |
 | Pillow | Optional. Making images smaller: scaling down those much wider than they're shown, and writing JPEGs again at a lower quality ([`images.compress` and `images.downsample`](configuration.md#images-larger-than-theyre-shown)); without it a run with either set stops and says what to install, the warning at the defaults leaves out JPEGs' quality, and nothing else needs it | `sudo apt install python3-pil` |
@@ -156,7 +157,9 @@ A digest is one file's. A command changed to download another release has no dig
 | Python's Playwright and its Chromium | Optional. `--wcag` on pages, presentations, and EPUBs, with axe-core, which the repository has ([Checking](checking.md#axe-cores-wcag-checks)), and the suites' checks in a browser; without them, `--wcag` says so and checks the rest, and those checks skip | in a virtual environment; see [below](#optional-playwright-and-its-chromium) |
 | DAISY's Ace | Optional. `--wcag` on EPUBs, Ace's checks of each one's package (its language and the accessibility metadata EPUB Accessibility 1.1 asks for) and of the roles and page breaks in its pages ([Checking](checking.md#daisys-ace)), in Playwright's Chromium; without it, `--wcag` says so and checks the rest | Node 20 or later, from nvm, then npm, neither with `sudo`; see [below](#optional-ace-by-daisy) |
 | fontTools | Optional, and for the test suites only: the PDF suite uses it to make the variable fonts, in the CFF2 form, that some of its checks set text in, and skips those checks without it | `sudo apt install python3-fonttools` |
-| `zip` | Only if you package with the printed command instead of `--zip` | `sudo apt install zip` |
+| strace | Optional, and for the test suites and contributors only: `util/check-inputs.py` runs a conversion under it to hold the inventory of inputs to what the run reads, and the convert suite's `case_inputs_traced` skips without it | `sudo apt install strace` |
+| bagit-python and rocrate-validator | Optional, and for the test suites only: the archive suite checks the bags packing makes with bagit-python, and the crates with rocrate-validator (a build's against Process Run Crate 0.6 too, from its version 0.14.0), and skips each without it. Neither is an Ubuntu package, so both come from pip, in the environment [Playwright's section](#optional-playwright-and-its-chromium) makes (`python3 -m venv --system-site-packages ~/venv`), the suites run with it active. `--only-binary=:all:` takes only packages pip needn't build: bagit 1.9.0 comes as source alone, whose build needs a newer `packaging` than Ubuntu 22.04's, and 1.8.1, which it takes instead, checks them as well. rocrate-validator fetches RO-Crate's context from w3id.org, so its cache wants filling once with the network | `~/venv/bin/pip install --only-binary=:all: bagit roc-validator`, then `~/venv/bin/rocrate-validator cache warm` |
+| Git | Fetching a Git repository's commit, for a part's `from` or an entry of `project.fetch` that names one ([Project archives](archives.md#where-a-projects-files-are-fetched-from)), and the suites' checks of it, which skip without it. Git 2.37 or later (Ubuntu 24.04 has 2.43) is held to the addresses its host was checked at; an older one fetches without that, with a note | `sudo apt install git` |
 
 **Pandoc has to come from Pandoc.** `sudo apt install pandoc` on Ubuntu 24.04 gives 3.1.3, which this project refuses to run with: Pandoc 3.6 and older write tables without cell spans, so a table with merged cells loses them silently, and several things the filter relies on arrived later. Install the `.deb` from [Pandoc's releases](https://github.com/jgm/pandoc/releases) instead:
 
@@ -171,6 +174,18 @@ Pandoc 3.9 is a hard requirement for a book, checked before the book is read; a 
 
 **Python packages come from `apt`, not `pip`.** Ubuntu 24.04 manages its Python installation, so `pip3 install pypdf` stops with `error: externally-managed-environment` (and on a fresh WSL install `pip3` isn't there to begin with). The `python3-*` packages in the table are the ones to use. Ubuntu 22.04 doesn't stop pip, and its one gap, pypdf, comes from pip there, as [above](#which-ubuntu-you-have). If you need a version newer than Ubuntu ships, or a package it doesn't ship at all, make a virtual environment that sees Ubuntu's packages as well (`python3 -m venv --system-site-packages ~/venv && ~/venv/bin/pip install pypdf`) and run the tools with that interpreter. The one package anything here takes from pip is Playwright, which `--wcag` on pages and the suites' checks in a browser use, and nothing needs ([below](#optional-playwright-and-its-chromium)).
 
+### bubblewrap on Ubuntu 24.04
+
+Ubuntu 24.04 lets a program make a user namespace, which bubblewrap needs, only when an AppArmor profile allows it, and its `bubblewrap` package has none, so the run says bubblewrap doesn't work and falls back to Landlock. The profile comes with AppArmor's extra profiles:
+
+```bash
+sudo apt install apparmor-profiles
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Ubuntu 25.04 and later have it already. WSL doesn't run AppArmor, so bubblewrap works there as it's installed. (These steps follow Ubuntu's own notes; the sandbox was measured on another system.)
+
 ## Optional: the full validators
 
 Every run [checks its output](checking.md) with nothing but Python. Two validators know the specifications in full and are used as well when they're present; both are Java, and the Nu checker needs **Java 17 or later** (its own classes are built for 11, but it bundles a Jetty library built for 17, and Java 11 fails on that with `UnsupportedClassVersionError`). epubcheck is happy on 11. The line below installs Java 21, which Ubuntu 22.04, 24.04, and 26.04 and Debian 13 all package, where Debian 13 has no Java 17. Nothing else in the project needs Java, and a run without the validators loses only their findings.
@@ -184,10 +199,10 @@ curl -L -o "$D/epubcheck.zip" https://github.com/w3c/epubcheck/releases/download
 echo "33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  $D/epubcheck.zip" | sha256sum -c -
 unzip -o "$D/epubcheck.zip" -d ~/tools          # gives ~/tools/epubcheck-5.4.0/epubcheck.jar
 
-curl -L -o "$D/vnu-jar.tgz" https://registry.npmjs.org/vnu-jar/-/vnu-jar-26.11.20.tgz
-echo "ebd60284d4c918754d4e21204db6ac46fb59108313ea69d6cbf93e009e616e45  $D/vnu-jar.tgz" | sha256sum -c -
-mkdir -p ~/tools/vnu-26.11.20
-tar xzf "$D/vnu-jar.tgz" -C ~/tools/vnu-26.11.20 --strip-components=3 package/build/dist/vnu.jar    # gives ~/tools/vnu-26.11.20/vnu.jar
+curl -L -o "$D/vnu-jar.tgz" https://registry.npmjs.org/vnu-jar/-/vnu-jar-26.11.28.tgz
+echo "1f686452591219dbe41e81c9ae66143f347036b6cf3890e0bd6a2c8201d9c3bb  $D/vnu-jar.tgz" | sha256sum -c -
+mkdir -p ~/tools/vnu-26.11.28
+tar xzf "$D/vnu-jar.tgz" -C ~/tools/vnu-26.11.28 --strip-components=3 package/build/dist/vnu.jar    # gives ~/tools/vnu-26.11.28/vnu.jar
 ```
 
 The Nu checker's jar is taken from the checker's package in the npm registry, [`vnu-jar`](https://www.npmjs.com/package/vnu-jar), which keeps each release as one file; unpacking it needs no Node.js. The `latest` jar among the checker's [GitHub releases](https://github.com/validator/validator/releases) is replaced as the checker is rebuilt, so no digest holds for it.
@@ -196,7 +211,7 @@ Then tell the run where they are. The two lines below go in `~/.bashrc`, the fil
 
 ```bash
 export EPUBCHECK_JAR="$HOME/tools/epubcheck-5.4.0/epubcheck.jar"
-export VNU_JAR="$HOME/tools/vnu-26.11.20/vnu.jar"
+export VNU_JAR="$HOME/tools/vnu-26.11.28/vnu.jar"
 ```
 
 Open a new terminal (or run `source ~/.bashrc` in this one) and check:
@@ -208,7 +223,7 @@ java -jar "$VNU_JAR" --version
 
 The next `convert.py` reports `epubcheck ran on 1 EPUB(s)` and `The Nu HTML checker ran on N page(s)`. If `java -version` still reports 11 after installing 17 (Ubuntu keeps both), `sudo update-alternatives --config java` picks the one the run sees. A `vnu:failed` finding carries the checker's own exception, which names the cause.
 
-Two notes on versions. Ubuntu packages `epubcheck` as well (`sudo apt install epubcheck`), which the run finds on the path with no variable set; it's 4.2.6 on 24.04, several years behind, and it checks EPUB 3 well enough that either works. And the Nu checker installed above is release 26.11.20, which is the version it prints and the one to note if a finding needs discussing. A later release is installed by the same commands with its version in the address, the folder's name, and `VNU_JAR`, and with its own digest ([Checking a download](#checking-a-download)).
+Two notes on versions. Ubuntu packages `epubcheck` as well (`sudo apt install epubcheck`), which the run finds on the path with no variable set; it's 4.2.6 on 24.04, several years behind, and it checks EPUB 3 well enough that either works. And the Nu checker installed above is release 26.11.28, which is the version it prints and the one to note if a finding needs discussing. A later release is installed by the same commands with its version in the address, the folder's name, and `VNU_JAR`, and with its own digest ([Checking a download](#checking-a-download)).
 
 ## For a PDF target: LuaLaTeX
 
@@ -284,7 +299,7 @@ Before installing anything, bring `tlmgr` itself up to date, since it refuses to
 tlmgr update --self
 ```
 
-`tlmgr` downloads from a CTAN mirror chosen for you. On a network that only allows named hosts, set a fixed one first, since the chooser redirects: `tlmgr option repository https://ctan.math.illinois.edu/systems/texlive/tlnet` is the one used here.
+`tlmgr` downloads from the repository the installation was set up with: TinyTeX's bundle names one of its own, `https://tlnet.yihui.org` (measured for v2026.09 and v2026.11, November 2026), and TeX Live's own installer a CTAN mirror chosen for you. Either way `tlmgr` checks what it downloads against TeX Live's signature, where `gpg` works; without a working `gpg` it prints `(not verified: gpg unavailable)` and installs all the same (measured 2026-11-19), so look for that line. On a network that only allows named hosts, set a fixed one first, since the chooser redirects: `tlmgr option repository https://ctan.math.illinois.edu/systems/texlive/tlnet` is the one used here.
 
 ### Everything at once
 
@@ -292,7 +307,7 @@ This installs every TeX package and program anything in the project uses, the te
 
 ```bash
 tlmgr install latex-lab tagpdf luamml luatexbase selnolig luacolor lua-ul footnotehyper xurl nameref multirow cancel pict2e placeins setspace geometry koma-script plex noto noto-emoji josefin junicodevf
-tlmgr install luatex85 preview epstopdf latex-tagging-status
+tlmgr install luatex85 preview epstopdf latex-tagging-status hanging
 tlmgr install ltx-talk lua-unicode-math newcomputermodern
 tlmgr install amsfonts amsmath babel-english caption fancyhdr framed grfext mdframed
 tlmgr install pgf soul tabto-ltx tex-gyre titlesec tools ulem wasysym wrapfig
@@ -303,11 +318,13 @@ The rest of this section says what each is for.
 
 ### What each is for
 
-The first five TeX packages are the tagging code and what Pandoc's template loads for every book. (Here and below, "the PDF suite's book", "its notes book", and the like are small books the [test suites](testing.md) build, so a package they need matters only if you run the suites.) `luacolor` and `lua-ul` are for underlined or struck-out text (the statistics book, *Introductory Business Statistics 2e*, has some, and so do the PDF suite's notes book and one of the decks suite's decks), and `xurl` lets a long address break anywhere, which the template uses when it's installed. Pandoc 3.11's template also loads `footnotehyper` when it's there; 3.12's writes notes in tables itself and doesn't. `nameref` is hyperref's: Pandoc's template loads hyperref for every book, and ltx-talk for every deck, and hyperref loads `nameref`, which hyperref 7.01t, in TeX Live since November 2026, leaves to a package of its own. `tlmgr update --self --all` doesn't install it where an older hyperref was installed, as it is in the TinyTeX bundle above, and without it every PDF stops on `nameref.sty` not found. `multirow` is for a table with a cell spanning rows, which Pandoc's template loads only when a book has one; the PDF suite's book does. `pict2e` draws LaTeX's picture mode as paths in every PDF, where LaTeX would draw it with a font that maps its lines and circles to no character ([PDF](formats.md#pdf)), and `cancel` is for a formula that strikes a term out, which Pandoc's template loads it for, its strokes drawn by pict2e; neither is in TinyTeX or in TeX Live's medium scheme or a smaller one, and when either is missing, the run's advice names both. The PDF suite's notes book, one of the decks suite's decks, and one of the LaTeX suite's small books strike terms out. `pdf.figures: section` needs `placeins`. The PDF target's default page needs `geometry` for its margins and `setspace` for its line spacing, which Pandoc's template loads for them, and a type size the book class hasn't, `fontsize: 13.5pt` say, needs `koma-script`, whose `scrextend` sets it ([The PDF's page](configuration.md#the-pdfs-page)); the PDF suite's sized book has one. A book's PDF is set in IBM Plex, which TeX Live's `plex` has, its text in Plex Serif and its formulas in IBM Plex Math, unless its `pdf.metadata` file names other faces; without `plex`, the book is set in Latin Modern, and the run warns ([The faces](configuration.md#the-faces)). On Debian's and Ubuntu's own TeX Live, `texlive-fonts-extra` has Plex. An OpenStax book's PDF is set in its design's face ([Typefaces](cnx-input.md#typefaces)): IBM Plex Serif or IBM Plex Sans, with IBM Plex Math, or Noto Sans, which TeX Live's `noto` has, and which Debian's and Ubuntu's TeX Live leave to `fonts-noto-core`, with Noto Sans Math for its formulas, installed on its own ([below](#noto-sans-math)). When TeX lacks any of the first five, or of `luacolor`, `lua-ul`, `multirow`, `cancel`, `pict2e`, `geometry`, `setspace`, `koma-script`, and `plex`, the PDF suite names them, with the line that installs them, and skips; its fancy book is set in Plex Serif. Josefin Sans (`josefin`) is for the PDF and LaTeX suites' checks of how a face with a STAT table that isn't a variable font is embedded, and Junicode VF (`junicodevf`) for the PDF suite's check of a variable font's empty glyphs; each check skips without its font. The decks and slides suites name the tagging code and `luamml` among what their decks load, and skip their checks of a deck's PDF without them.
+The first five TeX packages are the tagging code and what Pandoc's template loads for every book. (Here and below, "the PDF suite's book", "its notes book", and the like are small books the [test suites](testing.md) build, so a package they need matters only if you run the suites.) `luacolor` and `lua-ul` are for underlined or struck-out text (the statistics book, *Introductory Business Statistics 2e*, has some, and so do the PDF suite's notes book and one of the decks suite's decks), and `xurl` lets a long address break anywhere, which the template uses when it's installed. Pandoc 3.11's template also loads `footnotehyper` when it's there; 3.12's writes notes in tables itself and doesn't. `nameref` is hyperref's: Pandoc's template loads hyperref for every book, and ltx-talk for every deck, and hyperref loads `nameref`, which hyperref 7.01t, in TeX Live since November 2026, leaves to a package of its own. `tlmgr update --self --all` doesn't install it where an older hyperref was installed, as it is in the TinyTeX bundle above, and without it every PDF stops on `nameref.sty` not found. `multirow` is for a table with a cell spanning rows, which Pandoc's template loads only when a book has one; the PDF suite's book does. `pict2e` draws LaTeX's picture mode as paths in every PDF, where LaTeX would draw it with a font that maps its lines and circles to no character ([PDF](formats.md#pdf)), and `cancel` is for a formula that strikes a term out, which Pandoc's template loads it for, its strokes drawn by pict2e; neither is in TinyTeX or in TeX Live's medium scheme or a smaller one, and when either is missing, the run's advice names both. The PDF suite's notes book, one of the decks suite's decks, and one of the LaTeX suite's small books strike terms out. `pdf.figures: section` needs `placeins`. The PDF target's default page needs `geometry` for its margins and `setspace` for its line spacing, which Pandoc's template loads for them, and a type size the book class hasn't, `fontsize: 13.5pt` say, needs `koma-script`, whose `scrextend` sets it ([The PDF's page](configuration.md#the-pdfs-page)); the PDF suite's sized book has one. A book's PDF is set in IBM Plex, which TeX Live's `plex` has, its text in Plex Serif and its formulas in IBM Plex Math, unless its `pdf.metadata` file names other faces; without `plex`, the book is set in Latin Modern, and the run warns ([The faces](configuration.md#the-faces)). On Debian's and Ubuntu's own TeX Live, `texlive-fonts-extra` has Plex. An OpenStax book's PDF is set in its design's face ([Typefaces](cnx-input.md#typefaces)): IBM Plex Serif or IBM Plex Sans, with IBM Plex Math, or Noto Sans, which TeX Live's `noto` has, and which Debian's and Ubuntu's TeX Live leave to `fonts-noto-core`, with Noto Sans Math for its formulas, installed on its own ([below](#noto-sans-math)). When TeX lacks any of the first five, or of `nameref`, `luacolor`, `lua-ul`, `multirow`, `cancel`, `pict2e`, `geometry`, `setspace`, `koma-script`, and `plex`, the PDF suite names them, with the line that installs them, and skips; its fancy book is set in Plex Serif. Josefin Sans (`josefin`) is for the PDF and LaTeX suites' checks of how a face with a STAT table that isn't a variable font is embedded, and Junicode VF (`junicodevf`) for the PDF suite's check of a variable font's empty glyphs; each check skips without its font. The decks and slides suites name the tagging code and `luamml` among what their decks load, and skip their checks of a deck's PDF without them.
 
 A book or a deck with SVG images needs `rsvg-convert` for its PDF, and a deck for its PowerPoint file too (`librsvg2-bin`); the run stops and says so if it's missing. DejaVu Sans, which most Linux desktops have already (`fonts-dejavu-core`), supplies characters the faces and Latin Modern Math lack, such as the circled digits of an AsciiDoc book's code callouts, and `newcomputermodern`, installed for decks, the circled letters of OpenStax's math books; `noto-emoji` has Noto Emoji, the last of them, for an emoji in a book's text (*Principles of Marketing* has two in a link's words), which without it is a blank glyph veraPDF's PDF/UA-2 profile rejects; `noto` and `noto-emoji` are needed only for OpenStax's books and the PDF suite's checks ([Optional: fonts for OpenStax's books](#optional-fonts-for-openstaxs-books)). For the PDF's table captions and empty paragraph elements, and a deck's links on the earlier steps of a slide shown in steps, `pikepdf` (`python3-pikepdf`); without it the run says so and leaves them as LaTeX tags them, and the PDF suite skips. A LaTeX book's PDF images and drawings need it too: where one of their fonts has a glyph with a name but no text mapped to it, the glyph is given the text its name stands for, since PDF/UA requires every glyph to map to text ([LaTeX sources](latex.md)). Without it they're kept as they are, and veraPDF, in the output check, reports such a glyph.
 
 A LaTeX book's PDF is built from the book's own LaTeX ([LaTeX sources](latex.md#the-pdf-target)), by `latexmk`, which TinyTeX and TeX Live include, and with the packages the book itself loads. The copy loads `unicode-math` for its formulas' MathML, which TinyTeX has; `luatex85` for a book that uses pdfTeX's own commands or tests for pdfTeX by `\pdfoutput`; and `pict2e` for its drawings in picture mode and a term it strikes out with `cancel`. A LaTeX book's drawings are each made a page of LaTeX's `preview` package, and its PDF images and drawings become SVG through `pdftocairo` (`poppler-utils`), an EPS image made a PDF first by TeX Live's `epstopdf`, which runs Ghostscript. Its PDF figures that don't embed their fonts, as R's plots don't, are rewritten in the copy with them embedded, which PDF/UA requires: by Ghostscript where it's installed, and otherwise by `pdftocairo`. `latex-tagging-status` lets the run check a book's packages against the tagging project's list of what tagging supports.
+
+`hanging` is for `hangparas`, the hanging indent a book written in Markdown often sets its references in with raw LaTeX (`\begin{hangparas}{1em}{1}` before them, `\end{hangparas}` after).
 
 `ltx-talk`, `lua-unicode-math`, and `newcomputermodern` are for a deck's PDF: ltx-talk is the presentation class a deck written in Markdown is built with, and it loads the other two, the math and the fonts it sets a deck in, which TinyTeX doesn't install with it. It needs LaTeX 2026-06-01 or later, TeX Live 2026 ([Slides](slides.md#the-pdf)). A deck's PDF needs `pict2e` as a book's does, and one that strikes a term out `cancel` too, and one with struck-out, underlined, or highlighted text `luacolor` and `lua-ul`; when they're missing, the decks and slides suites name them and skip their checks of a deck's PDF.
 
@@ -321,7 +338,7 @@ tlmgr install babel-spanish hyphen-spanish
 
 Where TeX Live is the distribution's own, Debian's or Ubuntu's, `sudo apt install texlive-lang-spanish` installs both. Most languages' packages are named the same way, German's `babel-german` and `hyphen-german`, though not all: Portuguese's are `babel-portuges` and `hyphen-portuguese`. The run's advice gives the commands that find a missing language's package, with `tlmgr` or with `apt-file`, and a full TeX Live, from its own installer, has every language.
 
-And whatever a `pdf.metadata` file's `header-includes` loads, and whatever else a book of your own loads, has to be installed too (`hanging`, say). When LuaLaTeX stops on `File 'something.sty' not found`, `tlmgr search --global --file /something.sty` names the package to install, and the run says so.
+And whatever a `pdf.metadata` file's `header-includes` loads, and whatever else a book of your own loads, has to be installed too (`tcolorbox`, say). When LuaLaTeX stops on `File 'something.sty' not found`, `tlmgr search --global --file /something.sty` names the package to install, and the run says so.
 
 ### Optional: fonts for OpenStax's books
 
@@ -341,7 +358,7 @@ These are for books unpacked from OpenStax's CNXML ([A CNXML book as the source]
 OpenStax sets each book in one of four designs, and the two it calls cardboard and corn use Noto Sans: 24 books, its math books, *Introduction to Python Programming*, and its business books among them. Such a book names Noto Sans Math for its formulas, whose letters are Noto Sans's ([Typefaces](cnx-input.md#typefaces)). LaTeX sets a formula by a math font's table of measurements, which Noto Sans Math has in its version 3.000, and TeX Live doesn't have it for LuaLaTeX, nor do Debian's and Ubuntu's `fonts-noto-core`, whose copy is version 2.001. Without it the formulas are set in Latin Modern Math, and the run warns, with these steps. On Ubuntu:
 
 ```bash
-cd ~/Downloads
+mkdir -p ~/Downloads && cd ~/Downloads
 curl -L -O https://github.com/notofonts/math/releases/download/NotoSansMath-v3.000/NotoSansMath-v3.000.zip
 echo "ac351837b41f8a897f020b97fb0f075ad574c1e9669fb5839ada1f92fd748356  NotoSansMath-v3.000.zip" | sha256sum -c -
 unzip NotoSansMath-v3.000.zip NotoSansMath/hinted/ttf/NotoSansMath-Regular.ttf
@@ -351,7 +368,7 @@ luaotfload-tool --update
 luaotfload-tool --find="file:NotoSansMath-Regular.ttf"
 ```
 
-The first three lines download [notofonts' release](https://github.com/notofonts/math/releases) and take the font out of it; the next two copy it into your own fonts folder; and `luaotfload-tool --update` has LuaTeX list its fonts again. The zip has other copies of the font too, in other formats. Take this one: the book asks for the font by this file's name, and the zip's `otf` copies are named differently.
+The first four lines download [notofonts' release](https://github.com/notofonts/math/releases), check it, and take the font out of it; the next two copy it into your own fonts folder; and `luaotfload-tool --update` has LuaTeX list its fonts again. The zip has other copies of the font too, in other formats. Take this one: the book asks for the font by this file's name, and the zip's `otf` copies are named differently.
 
 The last line says which copy LuaTeX uses, and should name the one in `~/.local/share/fonts`. Where `fonts-noto-core` is installed, it may name that package's 2.001 instead, `/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf`, however often the list is made again: luaotfload looks in the system's font folders before your own, and of two files with one name it keeps the first it finds. Then tell it to pass over that copy, with a blacklist in your own TeX folder, and make the list again from the start:
 
@@ -483,20 +500,20 @@ export REVEALJS_DIR="$HOME/tools/reveal.js-6.0.2"
 
 With `npm`, `npm install reveal.js@6` in a folder of your own does the same, `REVEALJS_DIR` then being that folder's `node_modules/reveal.js`. The run checks that it's reveal.js 6, with the files it copies, and notes a release other than the repository's, since the presentations' script relies on reveal.js's workings, which a release can change; unset, the repository's copy is used again. reveal.js is MIT-licensed, and the font its white theme embeds is under the SIL Open Font License: both licenses go with each copy.
 
-### Optional: Playwright and its Chromium
+## Optional: Playwright and its Chromium
 
 Two things use these: `--wcag`, which checks each page, presentation, and EPUB's content document with axe-core in a browser ([Checking](checking.md#axe-cores-wcag-checks)), and the suites' checks that open a page in a browser, twelve of the decks suite's (focus moving to a slide's title, slides fitted, a narrow window's page) and the check suite's of axe-core. Without them, `--wcag` says so in a line and checks the rest, and those checks skip, saying so. axe-core itself is in the repository (`vendor/axe-core`), so there's nothing more to install for it. Together they take about 570 MB. `--wcag` needs Playwright 1.48 or later, which brought `route_web_socket`, how the check takes a page's WebSockets; with an older one, a line says so. The suites pass with Playwright 1.63.0 and 1.64.1.
 
 Ubuntu doesn't package Playwright, and Ubuntu 24.04's Python won't take a package from pip ([above](#requirements)), so it goes in a virtual environment that sees Ubuntu's own packages too (`--system-site-packages`), and the tools and the suites run with that environment's Python:
 
 ```bash
-sudo apt install python3-venv
+sudo apt install python3-venv libatomic1
 python3 -m venv --system-site-packages ~/venv
 ~/venv/bin/pip install playwright
 ~/venv/bin/python -m playwright install --with-deps --only-shell chromium
 ```
 
-`--only-shell` installs only the Chromium that runs without a window, which is all `--wcag` and the suites use: about 320 MB, in `~/.cache/ms-playwright`, where Chromium in full would add 600 MB. `--with-deps` installs the libraries and fonts it needs with `apt`, which asks for your password, about 110 MB of them where none is installed yet; Playwright itself is about 130 MB (sizes measured with Playwright 1.56 and its Chromium 141). Then, with the environment active, check the setup:
+`--only-shell` installs only the Chromium that runs without a window, which is all `--wcag` and the suites use: about 320 MB, in `~/.cache/ms-playwright`, where Chromium in full would add 600 MB. `--with-deps` installs the libraries and fonts it needs with `apt`, which asks for your password, about 110 MB of them where none is installed yet; Playwright itself is about 130 MB (sizes measured with Playwright 1.56 and its Chromium 141). `libatomic1` is a library that Playwright's own program needs in order to start, so the `playwright install` line needs it too, and `--with-deps` doesn't install it for Chromium (read in Playwright 1.65.3: its program's list of the libraries it loads, and its lists of packages for Ubuntu 22.04, 24.04, and 26.04 and Debian 13). A minimal system, such as a container's image, lacks it; where it's already installed, `apt` says so and changes nothing. Then, with the environment active, check the setup:
 
 ```bash
 source ~/venv/bin/activate
@@ -506,7 +523,7 @@ python3 $T/bin/check-output.py --wcag
 With nothing to check, that checks a probe page and a probe presentation of axe-core's own, and its line says what it found, and whether Chromium's sandbox was on and the check off the network:
 
 ```
-  axe-core 4.14.0 ran its 63 rules for WCAG 2.1 AA on a probe page of its own and a probe presentation, in Playwright 1.63.0's Chromium 153, sandboxed and off the network: it found the probe's problems, the probe's script didn't run, its requests elsewhere were refused, and its refresh canceled, so pages can be checked, and presentations TextbookImprover wrote too.
+  axe-core 4.14.1 ran its 63 rules for WCAG 2.1 AA on a probe page of its own and a probe presentation, in Playwright 1.63.0's Chromium 153, sandboxed and off the network: it found the probe's problems, the probe's script didn't run, its requests elsewhere were refused, and its refresh canceled, so pages can be checked, and presentations TextbookImprover wrote too.
 ```
 
 (veraPDF's lines follow, saying whether its WCAG checks can run, [above](#optional-verapdfs-wcag-modules).) A line after it says why when either wasn't, and the check goes on without it, every page's own scripts still blocked and nothing served but its folder ([Checking](checking.md#axe-cores-wcag-checks)). The sandbox can't start for root, so run the tools as yourself; on Ubuntu 24.04, AppArmor may refuse it to a Chromium no profile of its covers, which [Chromium's notes on it](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md) describe, and the same restriction may keep the check from making the namespaces that take it off the network. Under WSL 2, as yourself, both were on, with Playwright 1.64.1's Chromium 156, as they were in a container without AppArmor; neither has been tried on Ubuntu 24.04 outside WSL, where AppArmor is on.
@@ -524,7 +541,7 @@ When these are missing, the suites say what and how to install them, and `run-al
 
 ## Optional: Ace by DAISY
 
-With `--wcag`, the output check and the audit run DAISY's [Ace](https://daisy.github.io/ace/) on each EPUB too when it's installed ([Checking](checking.md#daisys-ace)). Set up as below, Ace checks in the headless Chromium that Playwright installs for `--wcag` ([above](#optional-playwright-and-its-chromium)), so install that first. Ace is a Node.js program, and Ace 1.4.6 needs Node 20 or later, where Ubuntu 24.04 packages Node 18.19 ([`nodejs`](https://packages.ubuntu.com/noble/nodejs)). So there are three steps: a later Node, from nvm; Ace, from npm; and a line in `~/.bashrc` that gives Ace Playwright's Chromium. None of them needs `sudo`.
+With `--wcag`, the output check and the audit run DAISY's [Ace](https://daisy.github.io/ace/) on each EPUB too when it's installed ([Checking](checking.md#daisys-ace)). Set up as below, Ace checks in the headless Chromium that Playwright installs for `--wcag` ([above](#optional-playwright-and-its-chromium)), so install that first. Ace runs in a sandbox made with bubblewrap ([Requirements](#requirements)), and without one isn't run ([Checking](checking.md#daisys-ace)). Ace is a Node.js program, and Ace 1.4.6 needs Node 20 or later, where Ubuntu 24.04 packages Node 18.19 ([`nodejs`](https://packages.ubuntu.com/noble/nodejs)). It asks for npm 10 or later too, and the `npm` package of Ubuntu 26.04 and of Debian 13 is 9.2.0 (measured 2026-11-20), so Node and npm come from nvm on those as well, whatever Node the system packages. So there are three steps: a later Node, from nvm; Ace, from npm; and a line in `~/.bashrc` that gives Ace Playwright's Chromium. None of them needs `sudo`.
 
 **Node, from nvm.** [nvm](https://github.com/nvm-sh/nvm) keeps Node in your home folder, where `npm install -g` can write without `sudo`, and it's what Microsoft's [guide to Node.js on WSL](https://learn.microsoft.com/en-us/windows/dev-environment/javascript/nodejs-on-wsl) recommends. Its installer is a script, which [its README](https://github.com/nvm-sh/nvm#install-script) pipes from `curl` into `bash`. The commands below download release v0.41.0's script to a file instead, check the file, and run it only if the check passes. The check covers the script alone, not what the script and nvm then download. nvm publishes no checksum for the script, so for a later release than v0.41.0 the digest below doesn't apply, and the script is yours to read before it's run:
 
@@ -543,13 +560,15 @@ node --version
 
 The first Node nvm installs becomes its default, the one each new terminal has; `node --version` says which, and Ace needs `v20` or later.
 
-**Ace, from npm.** As Ace's packages install, two of them download a browser each, Puppeteer's Chrome and Electron. Ace is to use Playwright's Chromium instead, so the two variables skip both:
+**Ace, from npm.** A package from npm can have an install script, which npm runs as you while it installs the package. Of the packages Ace 1.4.6 installs, two have one, Puppeteer and Electron, and each script downloads a browser. Ace is to use Playwright's Chromium instead, so `--ignore-scripts` installs Ace with no package's install script run:
 
 ```bash
-ELECTRON_SKIP_BINARY_DOWNLOAD=1 PUPPETEER_SKIP_DOWNLOAD=1 npm install -g @daisy/ace
+npm install -g --ignore-scripts @daisy/ace
 ```
 
-It takes about 110 MB and installs four commands. The one to use is `ace-puppeteer`, which checks in Chromium without a window; `ace` itself runs Electron, which wants a display. npm 11.20, which Node 26.13 comes with, ends with a warning that the two packages' install scripts aren't covered by `allowScripts`, without which npm 12 won't run them: they're the two downloads, so there's nothing to allow. Its warnings of deprecated packages Ace uses, and its notice of a newer npm, don't matter here either.
+It takes about 110 MB and installs four commands. The one to use is `ace-puppeteer`, which checks in Chromium without a window; `ace` itself runs Electron, which wants a display. npm's warnings of deprecated packages Ace uses, and its notice of a newer npm, don't matter here. This page's command was `ELECTRON_SKIP_BINARY_DOWNLOAD=1 PUPPETEER_SKIP_DOWNLOAD=1 npm install -g @daisy/ace` before, which runs the two scripts and has each skip its download. The two commands install the same files (compared file by file with npm 10.9.9 and 11.21.3 on 2026-12-10), so an Ace installed that way needs nothing done. With the variables, npm 11.21 ends with a warning that the two scripts aren't covered by `allowScripts`, without which npm 12 won't run them; with `--ignore-scripts` it doesn't.
+
+If the command stops with `EACCES` on `/usr/local/lib/node_modules`, usually after warnings of `EBADENGINE` that name npm 9, the `npm` that ran is the system's and not nvm's: `command -v npm` names `/usr/bin/npm`. Don't run it again with `sudo`, as npm's message suggests, which would install Ace as root with the system's Node and npm, older than Ace asks for. Put nvm's first in that terminal instead: where `command -v nvm` says nothing, nvm isn't loaded there, and `source ~/.bashrc` loads it, its default Node first; where nvm is loaded, `nvm use --lts` puts its Node and npm first. Then run the command again.
 
 **Ace given Playwright's Chromium.** Add this line to `~/.bashrc`, as the validators' lines go in ([above](#optional-the-full-validators)):
 
@@ -581,7 +600,19 @@ python3 $T/bin/check-output.py --wcag --epub book.epub
 python3 $T/bin/audit.py --wcag book.epub
 ```
 
-Ace belongs to the Node it was installed with: a Node nvm installs later has no Ace until the `npm install -g` line runs with it. The run finds `ace-puppeteer` on the path; `ACE` names another command, or Ace's `bin/ace.js`, which runs with `node`. Ace 1.4.6 ran so under WSL 2, set up as above, on _Principles of Marketing_'s EPUB, and with Node 26.13.0 and 22.23.4 and Playwright 1.63's headless Chromium in an Ubuntu 24.04 container.
+Ace belongs to the Node it was installed with: a Node nvm installs later has no Ace until the `npm install -g` line runs with it. The run finds `ace-puppeteer` on the path; `ACE` names another command, or Ace's `bin/ace.js`, which runs with `node`. Ace 1.4.6 ran so under WSL 2 on _Principles of Marketing_'s EPUB, and with Node 26.13.0 and 22.23.4 and Playwright 1.63's headless Chromium in an Ubuntu 24.04 container, installed each time with the two variables. Installed with `--ignore-scripts`, by npm 11.21.3 with Node 26.15.0, it checked its probe EPUB in its sandbox, in Playwright 1.63.0's headless Chromium (2026-12-10).
+
+## Optional: manual pages
+
+Each program has a manual page, whose source is a Markdown file in [`man/`](../man/), readable there as it is. To read the pages with `man`, build them with Pandoc into a folder `man` searches:
+
+```bash
+python3 $T/util/man-pages.py --build ~/.local/share/man
+man textbookimprover            # the overview, which lists every page
+man textbookimprover-convert    # convert.py's
+```
+
+`--build` writes `man1/` and `man7/` under the folder it's given, replacing the pages an earlier build wrote there. On Debian and Ubuntu, `man` searches `~/.local/share/man` when `~/.local/bin` is on the path; `man -M FOLDER textbookimprover` reads from any folder. Build them again after updating TextbookImprover, since a page describes the options of the version it was built from. A link in a page to the documentation points to GitHub; `--docs-url file://$T/` points it to the clone.
 
 ## Checking the whole setup
 
@@ -591,4 +622,4 @@ From the directory you cloned into:
 bash tests/run-all.sh
 ```
 
-Twenty-one suites run, side by side, and a check that the settings pages are current. A check that needs something not installed prints `skip` with the reason and what to install, a validator whose jar isn't set, say, or the checks that open a page in a browser, without the optional Playwright, and `run-all.sh` lists every skip at its end, so a pass without Java means the pipeline is sound and the validators are simply absent.
+Twenty-two suites run, side by side, and two checks, that the settings pages and the manual pages' sources are current. Each prints a letter a check under its name, `P` for one that passed, `S` for one skipped, and `F` for one that failed, and then its count, as `60 passed, 0 failed, 0 skipped` (`--verbose` prints a line for every check). A check that needs something not installed prints `skip` with the reason and what to install, a validator whose jar isn't set, say, or the checks that open a page in a browser, without the optional Playwright, and `run-all.sh` lists every skip at its end, so a pass without Java means the pipeline is sound and the validators are simply absent.

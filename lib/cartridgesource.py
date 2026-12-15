@@ -26,6 +26,9 @@ import zipfile
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote
 
+import bags
+import htmlparse
+
 
 def local(tag):
     return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
@@ -46,7 +49,7 @@ def is_cartridge(path):
         return False
     try:
         with zipfile.ZipFile(path) as archive, archive.open("imsmanifest.xml") as fh:
-            # Only the head: a run asks this of any zip in a book's folder.
+            # Only the head: a run asks this of any zip before it's unpacked.
             head = fh.read(6000).decode("utf-8", "replace")
     except (KeyError, zipfile.BadZipFile):
         return False
@@ -65,7 +68,7 @@ class Cartridge:
     def __init__(self, path):
         self.zip = zipfile.ZipFile(path)
         self.names = set(self.zip.namelist())
-        root = ET.fromstring(self.zip.read("imsmanifest.xml"))
+        root = ET.fromstring(bags.read_member(self.zip, "imsmanifest.xml"))
         self.resources = {}
         for element in root.iter():
             if local(element.tag) != "resource":
@@ -97,7 +100,7 @@ class Cartridge:
                               if local(e.tag) == "organization"]
 
     def read(self, path):
-        return self.zip.read(path)
+        return bags.read_member(self.zip, path)
 
     def kind(self, identifier):
         """page, source, file, or the kind of activity a resource is."""
@@ -125,19 +128,28 @@ class Cartridge:
         out = []
 
         def walk(items, depth):
-            under = False
-            for item in items:
+            # In order, without calling itself: a stranger's manifest can
+            # nest its items past Python's limit. Each list keeps whether
+            # a header has come in it yet.
+            lists = [[iter(items), depth, False]]
+            while lists:
+                at = lists[-1]
+                item = next(at[0], None)
+                if item is None:
+                    lists.pop()
+                    continue
+                depth, under = at[1], at[2]
                 title = text_of(next(iter(children(item, "title")), None))
                 ref = item.get("identifierref")
                 nested = children(item, "item")
                 if not ref and not nested:
                     if title:
                         out.append((depth, title, None))
-                        under = True
+                        at[2] = True
                     continue
                 level = depth + (1 if under else 0)
                 out.append((level, title, ref))
-                walk(nested, level + 1)
+                lists.append([iter(nested), level + 1, False])
         for organization in self.organizations:
             for item in children(organization, "item"):
                 if not text_of(next(iter(children(item, "title")), None)) \
@@ -236,7 +248,19 @@ def path_in(archive_names, href):
     return decoded if decoded in archive_names else href
 
 
+# A link to a file, and where one ends, read through htmlparse.opened_matches.
+LINK = re.compile(r'<a\b[^>]*\bhref="([^"]*)"[^>]*>(.*?)</a>', re.S | re.I)
+LINK_CLOSE = re.compile(r"</a>", re.I)
+
 CONVERTIBLE = (".docx", ".md", ".adoc", ".asciidoc", ".html", ".htm")
+
+
+def _without_tags(text):
+    """text with each tag a space, as re.sub(r"<[^>]+>", " ", text) gave,
+    nothing tried past the last ">": that pattern read a run of "<" with
+    no ">" after it to its end from each."""
+    cut = text.rfind(">") + 1
+    return re.sub(r"<[^>]+>", " ", text[:cut]) + text[cut:]
 
 
 def local_links(markup, page_path):
@@ -245,8 +269,7 @@ def local_links(markup, page_path):
     resolved, a query or fragment dropped."""
     here = posixpath.dirname(page_path)
     out = []
-    for match in re.finditer(r'<a\b[^>]*\bhref="([^"]*)"[^>]*>(.*?)</a>', markup,
-                             re.S | re.I):
+    for match in htmlparse.opened_matches(LINK, markup, LINK_CLOSE):
         href = html.unescape(match.group(1))
         if not href or re.match(r"^[a-zA-Z][\w+.-]*:|^//|^#", href):
             continue
@@ -254,6 +277,6 @@ def local_links(markup, page_path):
         if not target:
             continue
         path = posixpath.normpath(posixpath.join(here, unquote(target)))
-        text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", match.group(2))).split())
+        text = " ".join(html.unescape(_without_tags(match.group(2))).split())
         out.append((path, text))
     return out

@@ -131,6 +131,9 @@ CHECKS = OrderedDict([
                               "source")),
     ("link-to-missing-fragment", ("a link's #fragment matches no id",
                                   "error", "WCAG 2.0 SC 2.4.4 (A)", "source")),
+    ("media-autoplay", ("a video, a sound, or a player's frame set to start by itself, "
+                        "which may play sound before a reader can stop it, over a screen "
+                        "reader's speech", "note", "WCAG 2.0 SC 1.4.2 (A)", "source")),
     ("epub-manifest", ("the EPUB's manifest or spine is inconsistent",
                        "error", "EPUB 3.3", "tool")),
     ("epub-metadata", ("required EPUB metadata is missing", "error",
@@ -202,6 +205,10 @@ CHECKS = OrderedDict([
     ("pptx-reading-order", ("a slide whose shapes are read in a different order from how they "
                             "sit, top to bottom and left to right (Check Reading Order)",
                             "warning", "WCAG 2.0 SC 1.3.2 (A)", "sidecar")),
+    ("pptx-reading-order-unchecked", ("a slide with more shapes to read than the check compares "
+                                      "with how they sit, whose reading order is for the author "
+                                      "to check (Check Reading Order)", "note",
+                                      "WCAG 2.0 SC 1.3.2 (A)", "manual")),
     ("pptx-media-no-captions", ("audio or video, which needs captions (Missing Audio or Video "
                                 "Subtitles)", "warning", "WCAG 2.0 SC 1.2.2 (A)", "manual")),
     ("pptx-duplicate-title", ("slides with the same title (Duplicate Slide Title)", "note",
@@ -250,7 +257,8 @@ CHECKS = OrderedDict([
     ("pptx-no-language", ("the deck's text declares no language", "warning",
                           "WCAG 2.0 SC 3.1.1 (A)", "source")),
     ("pptx-no-core-title", ("the deck's properties give no title, which a PDF made from it "
-                            "takes as its own; a copy takes the first slide's", "note",
+                            "takes as its own; a copy takes the slide-titles sidecar's row "
+                            "for the deck, or else the first slide's", "note",
                             "WCAG 2.0 SC 2.4.2 (A)", "tool")),
     ("pptx-hidden-slide", ("a hidden slide, which a PDF or a converted copy may include or "
                            "leave out", "note", "", "manual")),
@@ -260,6 +268,11 @@ CHECKS = OrderedDict([
                             "reader reads one by one; group and describe it, or replace it with "
                             "a picture with alt text", "warning", "WCAG 2.0 SC 1.1.1 (A)",
                             "manual")),
+    ("pptx-drawn-list", ("a list drawn with a shape or a number in a box of its own for each "
+                         "item, beside the item's text box, not PowerPoint's bullets or "
+                         "numbering, so a screen reader announces no list; drawn-lists.csv makes "
+                         "it a list in a converted deck, and the copy keeps it as it is",
+                         "warning", "WCAG 2.0 SC 1.3.1 (A)", "sidecar")),
     ("pptx-tab-table", ("text laid out in columns with tabs, which is read as a run of words "
                         "rather than as a table", "warning", "WCAG 2.0 SC 1.3.1 (A)", "manual")),
     ("pptx-font-restricted", ("a font the deck embeds for preview and print only, as its license "
@@ -325,6 +338,9 @@ CHECKS = OrderedDict([
                                "tool")),
     ("pdf-unreadable", ("the file could not be read as a PDF", "error", "",
                         "manual")),
+    ("zip-too-large", ("the file is a zip that says it would expand past what "
+                       "TextbookImprover reads, in all or a member more than 1,000 times "
+                       "its packed size, so it isn't read", "error", "", "manual")),
     # tools
     ("vnu:error", ("the Nu HTML checker reported an error", "error",
                    "HTML Living Standard", "tool")),
@@ -596,14 +612,26 @@ def md_text(text, heading=False):
     [text](javascript:...) (its manual's note on security), so a page's
     text had come out of audit.html as markup."""
     special = HEADING_SPECIAL if heading else MARKDOWN_SPECIAL
-    text = re.sub(r"\s*[\r\n]+\s*", " ", str(text))
+    text = one_line(str(text))
     return "".join("\\" + ch if ch in special else ch for ch in text)
+
+
+# A run of white space; one that holds a line break is made a space.
+WHITE_RUN = re.compile(r"\s+")
+
+
+def one_line(text):
+    """text with each run of white space that holds a line break made one
+    space: read run by run, where a pattern from each place in a long run
+    of spaces tried the rest of it, the run's square."""
+    return WHITE_RUN.sub(lambda m: " " if "\n" in m.group() or "\r" in m.group() else m.group(),
+                         text)
 
 
 def md_code(text):
     """A file's own text as a code span in the Markdown report, on one
     line, fenced by one backtick more than its longest run of them."""
-    text = re.sub(r"\s*[\r\n]+\s*", " ", str(text))
+    text = one_line(str(text))
     fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
     pad = " " if text[:1] == "`" or text[-1:] == "`" else ""
     return f"{fence}{pad}{text}{pad}{fence}"

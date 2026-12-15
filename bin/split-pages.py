@@ -575,9 +575,8 @@ def interleave(text):
 
 
 def main():
-    # Every message shows a control character as its escape (projectpaths.shown);
-    # standard output is the files written, a line each, read as they are.
-    projectpaths.show_messages(stdout=False)
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
     parser = argparse.ArgumentParser(
         description="Cut filtered intermediates into one page per heading.")
     parser.add_argument("files", nargs="+", help="<page>.filtered.json")
@@ -595,6 +594,7 @@ def main():
     # said why it couldn't, which this would only say again.
     parser.add_argument("--sidecar-checked", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    projectpaths.name_from_project()
 
     said, why = sidecars.rewrite_as_utf8(args.sidecar) \
         if args.sidecar and not args.sidecar_checked else ([], None)
@@ -729,4 +729,11 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Started by a run: the programs it starts get the run's processor
+    # time (lib/limits.py).
+    import limits
+    limits.inherit()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

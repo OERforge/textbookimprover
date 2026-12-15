@@ -65,6 +65,23 @@
 -- You should have received a copy of the GNU General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+-- Text without the white space at its ends, or at its end, each end
+-- found once: '^%s*(.-)%s*$' and gsub('%s+$', '') try the rest at each
+-- character they take, the square of a stranger's run of spaces.
+local function trim(text)
+  local i = text:find('%S')
+  if not i then return '' end
+  local j = #text
+  while text:find('^%s', j) do j = j - 1 end
+  return text:sub(i, j)
+end
+
+local function trim_end(text)
+  local j = #text
+  while j > 0 and text:find('^%s', j) do j = j - 1 end
+  return text:sub(1, j)
+end
+
 local M = {}
 
 -- The first of the private-use characters that stand for what's written
@@ -290,12 +307,12 @@ convert = function(tex, warned)
       i = i + #token
     end
   end
-  local written = table.concat(out):match('^%s*(.-)%s*$')
+  local written = trim(table.concat(out))
   if written == '' then return '' end
   -- One term, where the formula is a single construct that is one.
   one = one and #parts == 1 and written == utf8.char(PLACE + 1)
   local doc = pandoc.Pandoc({ pandoc.Plain({ pandoc.Math('InlineMath', written) }) })
-  local text = pandoc.write(doc, 'plain', { wrap_text = 'none' }):gsub('%s+$', '')
+  local text = trim_end(pandoc.write(doc, 'plain', { wrap_text = 'none' }))
   if text == '$' .. written .. '$' then
     table.insert(warned, written)
     return nil
@@ -340,7 +357,7 @@ end
 -- where it's left as TeX.
 function M.text(math_)
   local warned = {}
-  local text = convert(math_.text:match('^%s*(.-)%s*$'), warned)
+  local text = convert(trim(math_.text), warned)
   return text or nil, warned
 end
 

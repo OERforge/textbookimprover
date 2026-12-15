@@ -49,8 +49,9 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import epubsource
-    from unpacking import (contents_tree, outside_folder, project_yaml,
-                           write_file, write_report, summarize, zip_problem)
+    from unpacking import (Placed, add_part_option, contents_tree, outside_part,
+                           project_yaml, sort_people, write_file, write_report,
+                           summarize, zip_problem)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -84,24 +85,22 @@ def page_names(package):
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Unpack an EPUB into HTML sources, its media, and a "
                     "project.yaml with the book's metadata and contents.")
-    parser.add_argument("epub")
+    parser.add_argument("epub", help="the EPUB to unpack")
     parser.add_argument("-o", "--output",
                         help="directory to write (default: the EPUB's name)")
+    add_part_option(parser)
     args = parser.parse_args()
     out = args.output or os.path.splitext(os.path.basename(args.epub))[0]
-    if os.path.exists(out) and os.listdir(out):
-        sys.exit(f"{out} exists and is not empty; unpacking would mix two "
-                 "books. Name another directory with -o.")
-    os.makedirs(out, exist_ok=True)
-
     problem = zip_problem(args.epub)
     if problem:
         sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
     package = epubsource.Package(args.epub)
+    placed = Placed(out, args.part, args.epub, "epub", from_run=args.from_run)
+    os.makedirs(out, exist_ok=True)
     names = page_names(package)
     notes = []                           # (where, check, detail)
 
@@ -134,14 +133,14 @@ def main():
             notes.append((path, "missing-from-archive",
                           "the manifest names a file the archive lacks"))
             continue
-        relative = posixpath.relpath(path, package.root or ".")
         # Where it sat from the package's folder is where it goes in the
-        # book's: one the manifest names above that folder, or by a path
-        # from the archive's top, would land outside the book's folder.
-        if outside_folder(path) or outside_folder(relative):
+        # part's: one the manifest names above that folder, or by a path
+        # from the archive's top, would land outside the part.
+        relative = posixpath.relpath(path, package.root or ".")
+        if outside_part(path) or outside_part(relative):
             notes.append((path, "unsafe-path",
                           "the manifest names it outside the package's folder, "
-                          "so it would land outside the book's; not written"))
+                          "so it would land outside the part; not written"))
             continue
         write_file(out, relative, data)
         shown = kind.startswith("image/") or relative.lower().endswith(
@@ -171,15 +170,22 @@ def main():
                       "at the end of contents"))
 
     meta = dict(package.metadata)
+    meta["people"] = sort_people(package.people, notes)
     title = (meta["title"] or [os.path.basename(out)])[0]
-    with open(P(out).project_file(), "w", encoding="utf-8") as fh:
-        fh.write(project_yaml("unpack-epub.py from "
-                              + os.path.basename(args.epub), meta, tree,
-                              flagged, unnamed, title))
-    write_report(P(out).report("unpack-report.csv"), notes)
-    summarize(notes, out, len(names))
+    placed.write_project(project_yaml("unpack-epub.py from "
+                                      + os.path.basename(args.epub), meta, tree,
+                                      flagged, unnamed, title))
+    write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
+    summarize(notes, out, len(names), placed)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Started by a run: the programs it starts get the run's processor
+    # time (lib/limits.py).
+    import limits
+    limits.inherit()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

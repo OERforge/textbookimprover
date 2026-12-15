@@ -3,26 +3,27 @@
 When the cleanest copy of a book is its publisher's EPUB, unpack it and convert what comes out:
 
 ```bash
-python3 $T/bin/unpack-epub.py book.epub -o ~/books/infosys
+python3 $T/bin/unpack-epub.py book.epub -o ~/books/infosys --part book
 cd ~/books/infosys
 python3 $T/bin/convert.py
 ```
 
-`unpack-epub.py` reads the EPUB and never writes to it, and stops, writing nothing, at one of more than 200,000 files or 16 GB, or with a member that expands more than 1,000 times. The directory it makes holds:
+`unpack-epub.py` reads the EPUB and never writes to it, and stops, writing nothing, at one of more than 200,000 files or 16 GB, or with a member that expands more than 1,000 times, the limits a [project archive](archives.md) is held to. `-o` is a project's folder, and the part written is `book` unless `--part` names another: the sources go to `src/book/`, the EPUB is copied to `upstream/` and named in `project.yaml` as the book's `from`, and the report goes to `output/reports/book/` ([A project's folders](layout.md#unpacking-a-part-from-upstream)). The part's folder, `src/book/`, holds:
 
 - **One `.html` per content document**, named for the file it was and made safe for a link. The text is the publisher's, byte for byte, except that its references point at where things now are: a link to another file of the book is a link to that page, fragment kept; an image is at the path it had beside the package document. The navigation document isn't a page.
 - **The book's other files**, images and stylesheets, where they sat.
-- **`project.yaml`**, with what the package said about the book (title, language, authors, publisher, description, an identifier made into an XML name) and, as `contents`, what its navigation said about the order. A navigation entry with entries beneath it is a group, opened by its own page when it has one. There's no group around the whole book, which would push every page a level down in the cartridge and the EPUB's table of contents. The file is yours to edit.
+- **`project.yaml`**, with what the package said about the book (title, language, publisher, description, the people who made it, an identifier made into an XML name, and the license, by its SPDX identifier, where its rights name a Creative Commons deed's address) and, as `contents`, what its navigation said about the order. Each `dc:creator` and `dc:contributor` goes where its [MARC relator](https://www.loc.gov/marc/relators/relaterm.html) role puts it, as an EPUB 3 package's `role` refinement or an EPUB 2 package's `opf:role` gives it: `aut` in `authors`, `adp` in `adapters`, `edt` in `editors`, `fnd` in `funding`, and any other role in `contributors`, with that role. A creator with no role is an author and a contributor with none a contributor (`ctb`), as EPUB has it; a role that isn't a relator is taken as none and reported, as is a name holding a control character, which is left out. Names are kept whole, since a program can't split one into its parts safely, so the package's `file-as` isn't read: give `given` and `family` yourself where a catalog should file the person. A navigation entry with entries beneath it is a group, opened by its own page when it has one. There's no group around the whole book, which would push every page a level down in the cartridge and the EPUB's table of contents. The file is yours to edit.
 - **`unpack-report.csv`**, for what the unpacking noticed and didn't decide.
 
 | Check | What it means |
 | --- | --- |
 | `not-in-navigation` | A file in the spine that no navigation entry names. It's listed at the end of `contents`. |
+| `contents-too-deep` | Navigation entries nested more than 16 levels deep. Each is placed at the 16th level of `contents`, after the entry above it. |
 | `looks-like-contents` | A page that links to most of the book, which is usually the book's own table of contents. `generate: toc` in `contents` writes one from the book as it now is; the entry carries a comment saying so. |
 | `image-is-not-an-image` | A file the pages show as an image whose bytes aren't one. One exporter packaged a web server's `403 Forbidden` page under each of 120 image names and declared them `text/html`; the pictures aren't in that EPUB at all and have to come from the book's site. Converting such a book stops early, where the run checks that every image a page shows is on disk and is an image (the media gate), and `media-unresolved.csv` names each one as an HTML page where an image should be. |
 | `entries-inside-pages` | Navigation entries that point inside a page already named. A book that arrives as one long file has nothing else. Set `pages.split_level` and the page is cut at its headings. |
 | `not-linear`, `missing-from-archive` | The spine marks the file as outside the reading order; the manifest names a file the archive doesn't have. |
-| `unsafe-path` | The manifest names a file by a path that would land outside the directory (`../fonts/serif.otf` beside a package in `OEBPS/`, or an absolute path). It isn't written. |
+| `unsafe-path` | The manifest names a file by a path that would land outside the part's folder (`../fonts/serif.otf` beside a package in `OEBPS/`, or an absolute path). It isn't written. |
 
 ## A book that is one file
 

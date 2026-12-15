@@ -62,17 +62,29 @@ try:
 except ImportError:
     sys.exit("Cannot find the configuration library. It should be in a "
              "lib/ directory beside bin/.")
-from bookcontents import number_tree, is_generated, PAGE_TYPES  # noqa: E402
+import bags  # noqa: E402
+from bookcontents import (number_tree, is_generated, generated_kinds, leave_out,  # noqa: E402
+                          PAGE_TYPES)
+import colophon  # noqa: E402
+import editions  # noqa: E402
 import headercells  # noqa: E402
 import highlighting  # noqa: E402
+import htmlparse  # noqa: E402
 import languages  # noqa: E402
 import pagefooter  # noqa: E402
 import pandocversion  # noqa: E402
 import pandocrun
+import education  # noqa: E402
+import identifiers  # noqa: E402
+import licenses  # noqa: E402
+import lineage  # noqa: E402
+import people  # noqa: E402
 import projectpaths  # noqa: E402
+import tiversion  # noqa: E402
 from bookassembly import (  # noqa: E402
     INTERMEDIATE, page_id, load_page, inlines, header, Assembly, meta_text,
     load_documents, targets_of, plan_book, wants_title_page, formula_texts,
+    cut_edition,
     # not used here, but the EPUB tests reach them through this module
     count_images, page_title, prefix_ids, shift_headers,  # noqa: F401
 )
@@ -89,6 +101,43 @@ def meta_string(text):
 
 def meta_list(items):
     return {"t": "MetaList", "c": [meta_string(i) for i in items]}
+
+
+# What Pandoc's title page says before a creator's name, by role: its
+# template has the role only as a class (<p class="adp">).
+CREATOR_LABELS = {"adp": "Adapted by", "edt": "Edited by"}
+
+
+def creators(project):
+    """The book's people as Pandoc's EPUB writer takes them: (creators,
+    contributors), each a list of mappings with text, role, and file-as
+    where there is one. The authors, the adapters, and the editors are
+    creators, in that order, as MARC's aut, adp, and edt; contributors
+    are contributors, each in its own role, then each funder, as fnd
+    (lib/people.py), and then, for a new work based on another
+    (project.based_on), the original's authors and editors as its
+    antecedents, ant (lib/lineage.py). An adapter and an editor carry a label, which Pandoc's
+    title page shows before the name (chapter_template) and the package
+    document leaves out."""
+    def entry(person, role):
+        fields = {"text": meta_string(people.name(person)), "role": meta_string(role)}
+        filed = people.file_as(person)
+        if filed:
+            fields["file-as"] = meta_string(filed)
+        if role in CREATOR_LABELS:
+            fields["label"] = meta_string(CREATOR_LABELS[role])
+        return {"t": "MetaMap", "c": fields}
+    made = [entry(person, role) for key, role in (("authors", "aut"), ("adapters", "adp"),
+                                                  ("editors", "edt"))
+            for person in project.get(key) or [] if people.name(person)]
+    others = [entry(person, people.relator(person.get("role")))
+              for person in project.get("contributors") or []
+              if isinstance(person, dict) and people.name(person) and people.relator(
+                  person.get("role"))]
+    others += [entry(funding["funder"], "fnd") for funding in project.get("funding") or []
+               if isinstance(funding, dict) and people.name(funding.get("funder"))]
+    others += [entry(person, "ant") for person in lineage.ancestors(project)]
+    return made, others
 
 
 def accessibility_claims(found):
@@ -136,21 +185,96 @@ def derived_summary(found):
     return " ".join(parts)
 
 
-def book_metadata(project, resolved, found, paths):
+def book_metadata(project, resolved, found, paths, edition=None):
+    # The book's own identifier rather than a fresh UUID per build, so a
+    # reading system recognizes a rebuilt edition as the same book; an
+    # edition of other pages has its own, which project, the edition's
+    # view of the book (editions.view), carries, as it does its ISBNs and
+    # DOI.
+    identifier = project["identifier"]
     meta = {
         "title": meta_string(project["title"]),
         "lang": meta_string(project["language"]),
-        # The book's own identifier rather than a fresh UUID per build, so
-        # a reading system recognizes a rebuilt edition as the same book.
-        "identifier": meta_string(project["identifier"]),
+        "identifier": meta_string(identifier),
     }
-    if project.get("publisher"):
-        meta["publisher"] = meta_string(project["publisher"])
+    subtitle = str(project.get("subtitle") or "").strip()
+    if subtitle:
+        # A second title, typed subtitle, after the main one.
+        meta["title"] = {"t": "MetaList", "c": [
+            {"t": "MetaMap", "c": {"type": meta_string("main"),
+                                   "text": meta_string(project["title"])}},
+            {"t": "MetaMap", "c": {"type": meta_string("subtitle"),
+                                   "text": meta_string(subtitle)}}]}
+    # The book's other identifiers after its own, which stays the
+    # package's unique one: its DOI and the EPUB's ISBN, typed by their
+    # ONIX codes (Pandoc's schemeToOnix: DOI 06, ISBN-13 15).
+    isbn = (project.get("isbn") or {}).get("epub")
+    others = [(scheme, value) for scheme, value in (
+        ("DOI", project.get("doi")), ("ISBN-13", isbn))
+        if str(value or "").strip()]
+    # An ISBN as its 13 digits, as ONIX has it, the setting's hyphens
+    # being for a reader (the colophon).
+    others = [(scheme, identifiers.isbn(value) if scheme == "ISBN-13" else value)
+              for scheme, value in others]
+    if others:
+        meta["identifier"] = {"t": "MetaList", "c": [meta_string(identifier)] + [
+            {"t": "MetaMap", "c": {"scheme": meta_string(scheme), "text": meta_string(value)}}
+            for scheme, value in others]}
+    series = project.get("series") or {}
+    if str(series.get("name") or "").strip():
+        meta["belongs-to-collection"] = meta_string(series["name"])
+        if str(series.get("position") or "").strip():
+            meta["group-position"] = meta_string(series["position"])
+    keywords = [str(k).strip() for k in project.get("keywords") or [] if str(k).strip()]
+    # Each keyword a subject, and then each subject the book is classed
+    # under, its scheme the authority and its code the term, as Pandoc's
+    # writer takes a subject's mapping (lib/education.py).
+    subjects = [meta_string(k) for k in keywords]
+    for entry in (project.get("education") or {}).get("subjects") or []:
+        name, code, scheme = education.subject_parts(entry)
+        if not name:
+            continue
+        fields = {"text": meta_string(name)}
+        if scheme:
+            fields["authority"] = meta_string(scheme)
+        if code:
+            fields["term"] = meta_string(code)
+        subjects.append({"t": "MetaMap", "c": fields} if len(fields) > 1 else fields["text"])
+    if subjects:
+        meta["subject"] = {"t": "MetaList", "c": subjects}
+    # The copyright line and the license, by name and deed, as one
+    # statement of the book's rights (lib/licenses.py), and the credit to
+    # each work it's adapted from or based on (lib/lineage.py).
+    rights = licenses.statement(project.get("copyright"), project.get("license"),
+                                project.get("published"), noted=licenses.exceptions(
+                                    project.get("licenses"), project.get("license")))
+    rights = " ".join([rights] * bool(rights) + [
+        lineage.credit_sentence(entry) for entry in project.get("based_on") or []
+        if isinstance(entry, dict) and licenses.one_line(entry.get("title"))])
+    if rights:
+        meta["rights"] = meta_string(rights)
+    # The release's date as the book's date, which Pandoc's writer gives
+    # as dc:date and shows on its title page; without one, its dc:date is
+    # the build's moment, as before.
+    if project.get("published"):
+        meta["date"] = meta_string(str(project["published"]))
+        meta["oer-date-label"] = meta_string("Published")
+    # The place and the time the book is about as its one coverage, a
+    # semicolon apart: Pandoc's writer takes one string, and writes a
+    # list as an empty element (measured with 3.14).
+    coverage = "; ".join(t for t in (str((project.get("coverage") or {}).get(k) or "").strip()
+                                     for k in ("place", "time")) if t)
+    if coverage:
+        meta["coverage"] = meta_string(coverage)
+    if people.name(project.get("publisher")):
+        meta["publisher"] = meta_string(people.name(project["publisher"]))
     if project.get("description"):
         meta["description"] = meta_string(project["description"])
-    authors = [str(a) for a in (project.get("authors") or []) if str(a)]
-    if authors:
-        meta["creator"] = meta_list(authors)
+    made, others = creators(project)
+    if made:
+        meta["creator"] = {"t": "MetaList", "c": made}
+    if others:
+        meta["contributor"] = {"t": "MetaList", "c": others}
     for key, value in accessibility_claims(found).items():
         meta[key] = meta_list(value)
     summary = str(resolved["epub.accessibility_summary"] or "").strip()
@@ -158,7 +282,7 @@ def book_metadata(project, resolved, found, paths):
                                                derived_summary(found))
     cover = str(resolved["epub.cover_image"] or "").strip()
     if cover:
-        path = paths.named(cover)
+        path = paths.named(cover, setting="epub.cover_image")
         if not os.path.isfile(path):
             sys.exit(f"epub.cover_image is set to {cover}, which does not "
                      f"exist (looked at {os.path.abspath(path)}).")
@@ -215,6 +339,27 @@ def chapter_template(work):
     else:
         print("WARNING: Pandoc's epub3 template has no </body>; the footer "
               "setting isn't on the EPUB's pages.", file=sys.stderr)
+    # Pandoc's title page, where it's kept: a creator's label before the
+    # name (creators), the release's date as published, and no rights
+    # where a verso contents places says them (oer-verso), so that the
+    # license is said once.
+    missing = False
+    for line, labeled in (
+            ('<p class="$creator.role$">$creator.text$</p>',
+             '<p class="$creator.role$">$if(creator.label)$$creator.label$ $endif$'
+             '$creator.text$</p>'),
+            ('<p class="date">$date$</p>',
+             '<p class="date">$if(oer-date-label)$$oer-date-label$ $endif$$date$</p>'),
+            ('$if(rights)$\n  <div class="rights">$rights$</div>\n$endif$',
+             '$if(oer-verso)$$elseif(rights)$\n  <div class="rights">$rights$</div>\n$endif$')):
+        if line in template:
+            template = template.replace(line, labeled, 1)
+        else:
+            missing = True
+    if missing:
+        print("WARNING: Pandoc's epub3 template has changed its title page, so the EPUB's "
+              "may lack the labels before adapters, editors, and the date, or say the rights "
+              "a verso says too.", file=sys.stderr)
     path = os.path.join(work, "epub3.template")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(template)
@@ -256,6 +401,12 @@ def number_notes(text):
     return NOTE.sub(fix, text), count
 
 
+SUBTITLE_HEADING = re.compile(r'<h1 class="subtitle">(.*?)</h1>', re.S)
+# A heading, and where one opens and closes (htmlparse.opened_matches).
+HEADING = re.compile(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]>", re.S)
+HEADING_OPENING, HEADING_CLOSE = re.compile(r"<h[1-6]\b"), re.compile(r"</h[1-6]>")
+
+
 def retitle_chapters(path, texts=None):
     """Give each chapter file a <title> that is its heading's text, its
     footnotes their numbers, and each empty header cell of its tables a
@@ -265,9 +416,11 @@ def retitle_chapters(path, texts=None):
     WCAG 2.4.2 failure on every page and what Ace reports first. The
     archive is rewritten in place, mimetype first and stored as the
     container rules require. texts: a heading formula's TeX to its text,
-    from the pages (title-formulas.lua).
+    from the pages (title-formulas.lua). Each pattern that reads to a
+    closing reads only to the last (htmlparse.to_last), and a heading
+    each opening's ">" once (htmlparse.opened_matches): a stranger's run
+    of openings with none after cost the square of the run.
     """
-    heading = re.compile(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]>", re.S)
     title = re.compile(r"<title>.*?</title>", re.S)
     tex = re.compile(r'<annotation encoding="application/x-tex">(.*?)</annotation>', re.S)
     texts = texts or {}
@@ -278,7 +431,8 @@ def retitle_chapters(path, texts=None):
         # all, escaped; where its MathML's text alone was the formula's
         # letters run together ("ab"). A formula they didn't note is its
         # MathML still, made plain below.
-        found = tex.search(match.group(0))
+        found = tex.search(match.group(0), 0,
+                           htmlparse.to_last(match.group(0), "</annotation>"))
         key = html_unescape(found.group(1)) if found else None
         if key in texts:
             return html_escape(texts[key], quote=False)
@@ -288,23 +442,35 @@ def retitle_chapters(path, texts=None):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
             if info.filename.endswith(".xhtml") and "/text/" in info.filename:
                 text = data.decode("utf-8")
-                found = heading.search(text)
+                # The title page's subtitle, which the template's loop over
+                # the titles makes a second h1, is the paragraph Pandoc's
+                # own subtitle variable makes it (book_metadata).
+                cut = htmlparse.to_last(text, "</h1>")
+                text = SUBTITLE_HEADING.sub(r'<p class="subtitle">\1</p>', text[:cut]) \
+                    + text[cut:]
+                found = next(iter(htmlparse.opened_matches(HEADING, text, HEADING_CLOSE,
+                                                           HEADING_OPENING)), None)
                 if found:
                     # A formula's TeX, kept in its MathML as an annotation,
                     # is no part of the title's text; and the title is put in
                     # as it is, not as a pattern's template, where a
                     # backslash in it (\pmb) was an escape.
-                    words = re.sub(r"<math\b.*?</math>", formula, found.group(1),
-                                   flags=re.S)
-                    words = re.sub(r"<annotation\b.*?</annotation>", "",
-                                   words, flags=re.S)
-                    plain = " ".join(re.sub(r"<[^>]+>", "", words).split())
+                    words = found.group(1)
+                    cut = htmlparse.to_last(words, "</math>")
+                    words = re.sub(r"<math\b.*?</math>", formula, words[:cut],
+                                   flags=re.S) + words[cut:]
+                    cut = htmlparse.to_last(words, "</annotation>")
+                    words = re.sub(r"<annotation\b.*?</annotation>", "", words[:cut],
+                                   flags=re.S) + words[cut:]
+                    cut = words.rfind(">") + 1
+                    plain = " ".join((re.sub(r"<[^>]+>", "", words[:cut])
+                                      + words[cut:]).split())
                     if plain:
                         text = title.sub(lambda m: "<title>" + plain + "</title>",
                                          text, count=1)
@@ -319,6 +485,7 @@ def retitle_chapters(path, texts=None):
 
 ID = re.compile(r'\sid="([^"]+)"')
 FRAGMENT_LINK = re.compile(r'(<a\b[^>]*?\shref=")#([^"]+)(")')
+LINK_OPENING = re.compile(r"<a\b")
 # An XML file's start tags, and what has to be passed over to find them:
 # a comment, a CDATA section, a processing instruction, or a DOCTYPE with
 # its internal subset, any of which can hold text that looks like a tag.
@@ -391,7 +558,7 @@ def unique_svg_ids(path):
         for info in zin.infolist():
             if not info.filename.lower().endswith(".svg"):
                 continue
-            result, count, styled = svg_unique_ids(zin.read(info.filename))
+            result, count, styled = svg_unique_ids(bags.read_member(zin, info.filename))
             if result is not None:
                 changed[info.filename] = result
                 renamed += count
@@ -402,7 +569,7 @@ def unique_svg_ids(path):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -430,7 +597,7 @@ def link_across_chapters(path):
     with zipfile.ZipFile(path) as zin:
         for info in zin.infolist():
             if info.filename.endswith(".xhtml"):
-                text = zin.read(info.filename).decode("utf-8")
+                text = bags.read_member(zin, info.filename).decode("utf-8")
                 files[info.filename] = text
                 for ident in set(ID.findall(text)):
                     # An id in two files (each chapter's fn1) names neither.
@@ -447,7 +614,9 @@ def link_across_chapters(path):
             fixed += 1
             relative = os.path.relpath(target, os.path.dirname(name)).replace(os.sep, "/")
             return m.group(1) + relative + "#" + m.group(2) + m.group(3)
-        new = FRAGMENT_LINK.sub(fix, text)
+        # Each link read to its ">" once (htmlparse.opened_matches), not
+        # from each <a of a stranger's run to the run's end.
+        new = htmlparse.opened_sub(FRAGMENT_LINK, fix, text, None, LINK_OPENING)
         if new != text:
             changed[name] = new
     nav_math = any(name.endswith("nav.xhtml") and "<math" in text for name, text in files.items())
@@ -456,7 +625,7 @@ def link_across_chapters(path):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -492,7 +661,8 @@ def contents_formulas_as_text(path, texts):
 
     def nav_formula(match):
         nonlocal made
-        found = NAV_TEX.search(match.group(0))
+        found = NAV_TEX.search(match.group(0), 0,
+                               htmlparse.to_last(match.group(0), "</annotation>"))
         key = html_unescape(found.group(1)) if found else None
         if key not in texts:
             return match.group(0)
@@ -514,11 +684,12 @@ def contents_formulas_as_text(path, texts):
 
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
-        found = {n: archive.read(n).decode("utf-8") for n in names
+        found = {n: bags.read_member(archive, n).decode("utf-8") for n in names
                  if n.endswith(("nav.xhtml", "toc.ncx"))}
     changed = {}
     for name, text in found.items():
-        new = NAV_MATH.sub(nav_formula, text) if name.endswith("nav.xhtml") \
+        cut = htmlparse.to_last(text, "</math>")
+        new = NAV_MATH.sub(nav_formula, text[:cut]) + text[cut:] if name.endswith("nav.xhtml") \
             else NCX_LABEL.sub(ncx_label, text)
         if new != text:
             changed[name] = new
@@ -528,7 +699,7 @@ def contents_formulas_as_text(path, texts):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -552,7 +723,7 @@ def nav_without_commas(path):
     it has any. Returns how many were taken out."""
     with zipfile.ZipFile(path) as archive:
         nav_name = next((n for n in archive.namelist() if n.endswith("nav.xhtml")), None)
-        nav = archive.read(nav_name).decode("utf-8") if nav_name else ""
+        nav = bags.read_member(archive, nav_name).decode("utf-8") if nav_name else ""
     new_nav, taken = NAV_COMMA.subn("", nav)
     if not taken:
         return 0
@@ -560,7 +731,7 @@ def nav_without_commas(path):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -582,7 +753,7 @@ MATTER = {"front": "frontmatter", "main": "bodymatter", "appendix": "backmatter"
           "back": "backmatter"}
 # The pages the landmarks name besides the start of the body and the
 # contents, as EPUB's landmarks vocabulary has them.
-LANDMARK_TYPES = ("bibliography", "glossary", "index")
+LANDMARK_TYPES = ("titlepage", "bibliography", "glossary", "index")
 
 
 def section_type(value):
@@ -605,7 +776,7 @@ class EpubAssembly(Assembly):
         self.formula_texts = {}   # a heading formula's TeX -> its text, every page's
 
     def before_entry(self, entry, depth):
-        kind = "contents" if is_generated(entry) else entry[0]
+        kind = "contents" if is_generated(entry) == "toc" else entry[0]
         self.marks.append((len(self.blocks), depth, getattr(entry, "role", None),
                            getattr(entry, "type", None), kind))
 
@@ -696,6 +867,7 @@ class EpubAssembly(Assembly):
 
 
 SECTION = re.compile(r'<section\b[^>]*\bid="([^"]+)"[^>]*>')
+SECTION_OPENING = re.compile(r"<section\b")
 BODY = re.compile(r'<body\b[^>]*>')
 TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 LANDMARKS = re.compile(r'\s*<nav epub:type="landmarks"[^>]*>.*?</nav>', re.S)
@@ -707,8 +879,10 @@ def name_section(text, ident):
     section a landmark, and NVDA lists an unnamed landmark as a blank line
     in its elements list and says only "landmark" on entering it, where a
     named one is listed and announced by its name (tested, Firefox and
-    Chrome)."""
-    tag_at = re.search(r'<section\b[^>]*\bid="%s"[^>]*>' % re.escape(ident), text)
+    Chrome). Each <section read to its ">" once (htmlparse.opened_matches)."""
+    tag_at = next(iter(htmlparse.opened_matches(
+        re.compile(r'<section\b[^>]*\bid="%s"[^>]*>' % re.escape(ident)), text, None,
+        SECTION_OPENING)), None)
     if not tag_at or "aria-label" in tag_at.group(0):
         return text
     heading = re.compile(r"<h[1-6]\b([^>]*)>").search(text, tag_at.end())
@@ -743,13 +917,14 @@ def mark_divisions(path, divisions, contents_id):
         for name in [i.filename for i in zin.infolist()]:
             if not name.endswith(".xhtml"):
                 continue
-            text = zin.read(name).decode("utf-8")
+            text = bags.read_member(zin, name).decode("utf-8")
             if name.endswith("nav.xhtml"):
                 nav_name = name
                 continue
             if "/text/" not in name:
                 continue
-            section = SECTION.search(text)
+            section = next(iter(htmlparse.opened_matches(SECTION, text, None, SECTION_OPENING)),
+                           None)
             if not section:
                 continue
             # A file the assembly didn't start (a book of one page, a
@@ -785,7 +960,7 @@ def mark_divisions(path, divisions, contents_id):
             if new != text:
                 changed[name] = new
                 marked += 1
-        nav = zin.read(nav_name).decode("utf-8") if nav_name else None
+        nav = bags.read_member(zin, nav_name).decode("utf-8") if nav_name else None
     if nav is not None:
         nav_dir = os.path.dirname(nav_name)
         items = []
@@ -826,7 +1001,7 @@ def mark_divisions(path, divisions, contents_id):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -851,7 +1026,7 @@ def arrange_epub_notes(path, assembly, numbering, placement):
     with zipfile.ZipFile(path) as archive:
         names = sorted(n for n in archive.namelist()
                        if "/text/ch" in n and n.endswith(".xhtml"))
-        texts = {n: archive.read(n).decode("utf-8") for n in names}
+        texts = {n: bags.read_member(archive, n).decode("utf-8") for n in names}
     groups = {stem: (key, title) for stem, key, title
               in notes_lib.groups(assembly.tree, assembly.titles)}
     by_id = {page_id(stem): stem for stem in groups}
@@ -888,7 +1063,7 @@ def arrange_epub_notes(path, assembly, numbering, placement):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -926,6 +1101,7 @@ def chapter_stems(names, texts, stems):
 
 NAV_TOC = re.compile(r'<nav\b[^>]*\bepub:type="toc"[^>]*>.*?</nav>', re.S)
 NAV_LINK = re.compile(r'<a\b[^>]*\bhref="([^"]*)"[^>]*>')
+NAV_OPENING, NAV_CLOSE = re.compile(r"<nav\b"), re.compile(r"</nav>")
 
 
 def mark_page_languages(path, assembly, book):
@@ -944,9 +1120,9 @@ def mark_page_languages(path, assembly, book):
         return 0
     with zipfile.ZipFile(path) as archive:
         names = [n for n in archive.namelist() if "/text/" in n and n.endswith(".xhtml")]
-        texts = {n: archive.read(n).decode("utf-8") for n in names}
+        texts = {n: bags.read_member(archive, n).decode("utf-8") for n in names}
         nav_name = next((n for n in archive.namelist() if n.endswith("nav.xhtml")), None)
-        nav = archive.read(nav_name).decode("utf-8") if nav_name else None
+        nav = bags.read_member(archive, nav_name).decode("utf-8") if nav_name else None
     stems = chapter_stems(names, texts, list(assembly.languages))
     changed = {}
     if nav is not None:
@@ -962,7 +1138,10 @@ def mark_page_languages(path, assembly, book):
                 return match.group(0)
             value = html_escape(language)
             return match.group(0)[:-1] + ' lang="%s" xml:lang="%s">' % (value, value)
-        new_nav = NAV_TOC.sub(lambda toc: NAV_LINK.sub(entry, toc.group(0)), nav)
+        # Each tag read to its ">" once (htmlparse.opened_matches).
+        new_nav = htmlparse.opened_sub(
+            NAV_TOC, lambda toc: htmlparse.opened_sub(NAV_LINK, entry, toc.group(0), None,
+                                                      LINK_OPENING), nav, NAV_CLOSE, NAV_OPENING)
         if new_nav != nav:
             changed[nav_name] = new_nav
     for name, stem in stems.items():
@@ -985,7 +1164,53 @@ def mark_page_languages(path, assembly, book):
     with zipfile.ZipFile(path) as zin, \
             zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
-            data = zin.read(info.filename)
+            data = bags.read_member(zin, info.filename)
+            if info.filename == "mimetype":
+                zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
+                continue
+            if info.filename in changed:
+                data = changed[info.filename].encode("utf-8")
+            zout.writestr(info, data)
+    os.replace(tmp, path)
+    return len(changed)
+
+
+SECTION_ID = re.compile(r'<section id="([^"]+)"')
+
+
+def mark_licenses(path, project, stems):
+    """Each content document's licenses as links to their deeds in its
+    head (<link rel="license">): the licenses of the pages it holds, by
+    their sections' ids (licenses.page_licenses), or the book's where it
+    holds none of them (the title page, a group's, the notes). Returns
+    the number of files changed."""
+    by_id = {page_id(stem): stem for stem in stems}
+    own = licenses.page_licenses(project.get("licenses"), stems, project.get("license"))
+    book = [project["license"]] if licenses.known(project.get("license")) else []
+    with zipfile.ZipFile(path) as archive:
+        names = [n for n in archive.namelist() if "/text/" in n and n.endswith(".xhtml")]
+        texts = {n: bags.read_member(archive, n).decode("utf-8") for n in names}
+    changed = {}
+    for name, text in texts.items():
+        held = []
+        for ident in SECTION_ID.findall(text):
+            stem = by_id.get(ident) or max(
+                (s for s in stems if ident.startswith(page_id(s) + "--")), key=len,
+                default=None)
+            for license_id in own.get(stem, []) if stem else []:
+                if license_id not in held:
+                    held.append(license_id)
+        links = ['<link rel="license" href="%s" />' % html_escape(found[1])
+                 for found in (licenses.known(each) for each in held or book) if found]
+        if links and "</head>" in text:
+            changed[name] = text.replace("</head>", "\n".join(links) + "\n</head>", 1)
+    if not changed:
+        return 0
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(path) as zin, \
+            zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = bags.read_member(zin, info.filename)
             if info.filename == "mimetype":
                 zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
                 continue
@@ -1044,7 +1269,7 @@ def own_css(paths, resolved):
     setting = str(resolved["epub.css"] or "").strip()
     if not setting:
         return None
-    path = os.path.abspath(paths.named(setting))
+    path = os.path.abspath(paths.named(setting, setting="epub.css"))
     if not os.path.isfile(path):
         sys.exit(f"epub.css is set to {setting}, which does not exist "
                  f"(looked at {path}).")
@@ -1070,7 +1295,8 @@ def stylesheet(work, own=None):
 
 
 def output_name(resolved, project, target):
-    """<identifier>.epub unless the target names a file."""
+    """<identifier>.epub unless the target names a file: the identifier of
+    the edition project describes (editions.view)."""
     name = str(resolved["filename"] or "").strip() \
         or project["identifier"] or target
     if not name.lower().endswith(".epub"):
@@ -1099,13 +1325,31 @@ def build(paths, name, resolved, keep, intermediates=None):
     # inside them are relative to the content directory either way.
     pages_dir = paths.pages(own=intermediates)
     tree, titles, placed, numbered = plan_book(pages_dir, resolved, "EPUB")
-    real = [s for s in placed if os.path.exists(paths.page(s, own=intermediates))]
+    withheld = set()
+    if str(resolved["colophon"]) == "off":
+        withheld = generated_kinds(tree) & {"colophon"}
+        tree = leave_out(tree, "colophon")
     if numbered:
         number_tree(tree, titles)
+    # The edition the target builds, cut once the book is numbered, and
+    # the book as that edition's files describe it.
+    tree, placed, edition, _ = cut_edition(pages_dir, tree, titles, resolved, name, placed)
+    project = editions.view(project, edition)
+    note = editions.isbn_note(edition, resolved.project, "epub", "EPUB")
+    if note:
+        print(f"NOTE: {note}", file=sys.stderr)
+    real = [s for s in placed if os.path.exists(paths.page(s, own=intermediates))]
 
     assembly = EpubAssembly(pages_dir, placed, tree, titles,
                             notes_title=" ".join(str(resolved["notes.title"] or "").split())
                             or "Notes", book_language=project["language"])
+    assembly.withheld = withheld
+    # A title page, a verso, and a colophon where contents places them:
+    # the credits, and how this copy was made (lib/colophon.py).
+    if generated_kinds(tree) & set(colophon.KINDS):
+        import reviewcounts
+        assembly.fill_generated(project, colophon.this_run(), edition=editions.shown(edition),
+                                review=reviewcounts.read(paths.work_file(reviewcounts.NAME)))
     if len(tree) == 1 and tree[0][0] == "page":
         assembly.add_single_page(tree[0][1], tree[0][2])
     else:
@@ -1123,7 +1367,9 @@ def build(paths, name, resolved, keep, intermediates=None):
     document = {
         "pandoc-api-version": load_page(pages_dir,
                                         real[0])["pandoc-api-version"],
-        "meta": book_metadata(project, resolved, assembly.found, paths),
+        "meta": dict(book_metadata(project, resolved, assembly.found, paths, edition),
+                     **({"oer-verso": {"t": "MetaBool", "c": True}}
+                        if "verso" in generated_kinds(tree) else {})),
         "blocks": assembly.blocks,
     }
 
@@ -1159,6 +1405,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         if footer:
             command += ["-V", "oer-footer=" + footer]
         environment = dict(os.environ, TARGET_NAME=name,
+                           TARGET_AUDIENCE=" ".join(edition.audience or ()) if edition else "",
                            TITLE_BLOCK=str(resolved["title_block"]))
         # images.downsample and images.compress: smaller copies, which
         # Pandoc finds before the originals, the run's own or made here.
@@ -1168,7 +1415,7 @@ def build(paths, name, resolved, keep, intermediates=None):
                 plan, paths.run_dir(), [document], work, lambda line: print(line, file=sys.stderr), label)
         except RuntimeError as exc:
             sys.exit(str(exc))
-        command += downsample.resource_args(scaled)
+        command += downsample.resource_args(scaled, originals=paths.originals())
         # Run in the content directory: image paths in the intermediates
         # are relative to it.
         result = subprocess.run(command, cwd=paths.run_dir(), capture_output=True,
@@ -1176,7 +1423,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         if result.stderr.strip():
             print(result.stderr.rstrip(), file=sys.stderr)
         if result.returncode != 0:
-            sys.exit(f"pandoc failed building {out_path}.")
+            sys.exit(f"pandoc failed building {projectpaths.placed(out_path)}.")
         retitle_chapters(out_path, assembly.formula_texts)
         # Before the links are fixed, which declares MathML in the
         # navigation document where it still holds a formula's.
@@ -1188,6 +1435,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         mark_divisions(out_path, assembly.divisions(), assembly.contents_id)
         # Last, as it marks the footer the notes are placed before.
         mark_page_languages(out_path, assembly, project["language"])
+        mark_licenses(out_path, project, [page[0] for page in assembly.pages])
         pictures, renamed, left = unique_svg_ids(out_path)
         if pictures:
             print(f"{pictures} SVG picture(s) held an id more than once; the "
@@ -1209,7 +1457,7 @@ def build(paths, name, resolved, keep, intermediates=None):
     print(os.path.abspath(out_path))          # for whatever runs next
     found = assembly.found
     claims = accessibility_claims(found)
-    print(f"Wrote {out_path}: {len(assembly.pages)} page(s), "
+    print(f"Wrote {projectpaths.placed(out_path)}: {len(assembly.pages)} page(s), "
           f"{found['images']} image(s), {found['without_alt']} without "
           "alternative text.", file=sys.stderr)
     print("  Claims: accessMode " + ", ".join(claims["accessModes"])
@@ -1220,18 +1468,20 @@ def build(paths, name, resolved, keep, intermediates=None):
 
 
 def main():
-    # Every message shows a control character as its escape (projectpaths.shown);
-    # standard output is the files written, a line each, read as they are.
-    projectpaths.show_messages(stdout=False)
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
+    # A SOURCE_DATE_EPOCH that names no moment stops it here, before anything
+    # is written (tiversion.epoch).
+    tiversion.epoch()
     parser = argparse.ArgumentParser(
         description="Assemble the filtered intermediates into an EPUB3.")
     parser.add_argument("-d", "--dir", default=".",
-                        help="the content directory (default: .)")
+                        help="the project's folder (default: .)")
     parser.add_argument("--target", default=None,
                         help="build this epub3 target only")
     parser.add_argument("--intermediates", default=None,
                         help="read the filtered intermediates from here "
-                             "rather than from the content directory")
+                             "rather than from the part's work folder")
     parser.add_argument("--if-declared", action="store_true",
                         help="exit quietly when no epub3 target is declared")
     parser.add_argument("--keep", action="store_true",
@@ -1243,12 +1493,49 @@ def main():
                         help="the book's title when no configuration gives "
                              "one: convert.py passes what it read from the "
                              "sources, a master file's title, and says so")
+    projectpaths.add_part_option(parser)
+    # From convert.py, in a run that builds each target beside its folder
+    # and swaps it in: write it there.
+    parser.add_argument("--beside", action="store_true", help=argparse.SUPPRESS)
+    import sandbox
+    sandbox.add_options(parser)
     args = parser.parse_args()
-
+    # The presets, and the options they set (lib/presets.py).
+    import presets
+    settled = presets.settle(args)
+    why = projectpaths.not_a_project(args.dir)
+    if why:
+        sys.exit(f"{why} Nothing was built.")
+    projectpaths.name_from_project(args.dir)
+    try:
+        again = sandbox.started_inside(args)
+    except sandbox.Unavailable as exc:
+        sys.exit(f"{exc}. Nothing was built.")
+    if not args.beside and not again:
+        for line in settled.lines():
+            print(line, file=sys.stderr)
+        # Run by hand: the checks a run makes before it starts this, the
+        # lock it holds, and its temporary folder.
+        for note in projectpaths.by_hand(args.dir):
+            print(note, file=sys.stderr)
+        # A release's day, as a run would announce it (projectarchive.dated).
+        import projectarchive
+        for note in projectarchive.announce_by_hand(args.dir):
+            print(note, file=sys.stderr)
+        # The ISBNs' hyphens, as a run checks them before it starts this.
+        import isbnranges
+        lines, stop = isbnranges.checked(projectpaths.of(args.dir))
+        for line in lines:
+            print(line, file=sys.stderr)
+        if stop:
+            sys.exit("Stopping: an ISBN's hyphens aren't where its agency puts them, and a "
+                     "colophon would show them so. Nothing was built.")
+    projectpaths.set_part(args.part, args.dir)
+    projectpaths.build_beside(args.dir, args.beside)
     if shutil.which("pandoc") is None:
         sys.exit("pandoc is not on the path.")
 
-    paths = projectpaths.Project(args.dir)
+    paths = projectpaths.of(args.dir)
     try:
         schema, project_schema, documents = load_documents(
             paths, args.allow_unknown_keys)
@@ -1265,6 +1552,20 @@ def main():
         print("  targets:\n    epub:\n      format: epub3", file=sys.stderr)
         return 1
 
+    if not args.beside:
+        # Run by hand, it builds in the sandbox a run of convert.py builds
+        # in, started again inside it, as the run is (sandbox.build_by_hand);
+        # --beside is convert.py's, which starts it inside its own, or with
+        # --no-sandbox. After the targets are found, so --if-declared stays
+        # silent for a book with none.
+        try:
+            code = sandbox.build_by_hand(args.dir, __file__, sys.argv[1:], args,
+                                         parser=parser, paths=("--intermediates",))
+        except (sandbox.Unavailable, ValueError) as exc:
+            sys.exit(f"{exc}. Nothing was built.")
+        if code is not None:
+            return code
+
     status = 0
     for name, resolved in targets:
         if args.title:
@@ -1275,4 +1576,11 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Started by a run: the programs it starts get the run's processor
+    # time (lib/limits.py).
+    import limits
+    limits.inherit()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

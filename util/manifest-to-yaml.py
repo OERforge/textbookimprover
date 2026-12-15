@@ -45,6 +45,7 @@ BIN_DIR = os.path.join(
 LIB_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
 sys.path.insert(0, LIB_DIR)
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
 
 P = projectpaths.of
@@ -123,13 +124,15 @@ def quote(value):
 
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser()
-    parser.add_argument("manifest")
+    parser.add_argument("manifest", help="the imsmanifest.xml to read")
     parser.add_argument("-d", "--dir", default=".",
                         help="directory holding the pages; the configs are "
                              "written here too (default: .)")
     args = parser.parse_args()
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
 
     tree = ET.parse(args.manifest)
     root = tree.getroot()

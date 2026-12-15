@@ -51,12 +51,14 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import collections
 import csv
 import hashlib
 import html
 import io
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -65,6 +67,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 import zlib
 from xml.etree import ElementTree as ET
@@ -78,11 +81,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
+sys.path.insert(0, HERE)
 import deckrun  # noqa: E402
+import laidout  # noqa: E402
 import pptxcheck  # noqa: E402
 import pptxfonts  # noqa: E402
 import pptxorder  # noqa: E402
 import pptxparse  # noqa: E402
+import pptxsource  # noqa: E402
+import pptxtarget  # noqa: E402
 import pptxremediate as rem  # noqa: E402
 import pptxtitle  # noqa: E402
 
@@ -174,10 +181,18 @@ def textbox(shape_id, name, paragraphs, box, link=None, lang=None):
             % (nv("sp", shape_id, name), xfrm(*box), body(paragraphs, lang, link)))
 
 
+def painted(xml, color="DDDDDD"):
+    """A shape's XML with a solid fill of its own after its geometry, so
+    that it paints its whole box, as a shape PowerPoint draws does."""
+    return re.sub(r"(</a:prstGeom>|</a:custGeom>)",
+                  lambda m: m.group(1) + '<a:solidFill><a:srgbClr val="%s"/></a:solidFill>' % color,
+                  xml, count=1)
+
+
 def rect(shape_id, name, box, descr=None, decorative=False):
-    """A shape with no text."""
-    return ("<p:sp>%s<p:spPr>%s<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:sp>"
-            % (nv("sp", shape_id, name, descr, decorative), xfrm(*box)))
+    """A shape with no text, filled."""
+    return painted("<p:sp>%s<p:spPr>%s<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>"
+                   "</p:sp>" % (nv("sp", shape_id, name, descr, decorative), xfrm(*box)))
 
 
 def line(shape_id, box):
@@ -1452,8 +1467,8 @@ def case_order(work):
         "</p:spPr>", '<a:ln w="254000"/></p:spPr>')
     edges = deck(os.path.join(work, "edges.pptx"), [
         {"shapes": [title(2, "Touch"),
-                    textbox(4, "TextBox 3", ["Upper"], (457200, 3000000, 3000000, 600000)),
-                    textbox(5, "TextBox 4", ["Lower"], (457200, 3600000, 3000000, 600000))]},
+                    painted(textbox(4, "TextBox 3", ["Upper"], (457200, 3000000, 3000000, 600000))),
+                    painted(textbox(5, "TextBox 4", ["Lower"], (457200, 3600000, 3000000, 600000)))]},
         {"shapes": [title(2, "Thick"), thick,
                     textbox(5, "TextBox 4", ["Under"], (457200, 3150000, 3000000, 600000))]},
         {"shapes": [title(2, "Thin"), thick.replace('<a:ln w="254000"/>',
@@ -1518,17 +1533,18 @@ def case_order(work):
     def shaped(xml, prst, adjustments=()):
         guides = "".join('<a:gd name="adj%d" fmla="val %d"/>' % (n, v)
                          for n, v in enumerate(adjustments, 1))
-        return re.sub(r'<a:prstGeom prst="\w+"><a:avLst/></a:prstGeom>',
-                      lambda _m: '<a:prstGeom prst="%s"><a:avLst>%s</a:avLst></a:prstGeom>'
-                      % (prst, guides), xml, count=1)
+        return painted(re.sub(r'<a:prstGeom prst="\w+"><a:avLst/></a:prstGeom>',
+                              lambda _m: '<a:prstGeom prst="%s"><a:avLst>%s</a:avLst></a:prstGeom>'
+                              % (prst, guides), xml, count=1))
 
     def freeform(xml, points):
         path = "".join('<a:%s><a:pt x="%s" y="%s"/></a:%s>' % (verb, x, y, verb)
                        for verb, x, y in points)
-        return re.sub(r'<a:prstGeom prst="\w+"><a:avLst/></a:prstGeom>',
-                      lambda _m: '<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>'
-                      '<a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" h="100">'
-                      + path + '<a:close/></a:path></a:pathLst></a:custGeom>', xml, count=1)
+        return painted(re.sub(r'<a:prstGeom prst="\w+"><a:avLst/></a:prstGeom>',
+                              lambda _m: '<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>'
+                              '<a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" '
+                              'h="100">' + path + '<a:close/></a:path></a:pathLst></a:custGeom>',
+                              xml, count=1))
     near = textbox(5, "TextBox 4", ["Near"], (4000000, 1700000, 2000000, 400000))
     box = (457200, 1600200, 2000000, 600000)
     reach = deck(os.path.join(work, "reach.pptx"), [
@@ -1554,10 +1570,10 @@ def case_order(work):
         {"shapes": [title(2, "Plain"), textbox(4, "TextBox 3", ["Says"], box), near]},
         {"shapes": [title(2, "Cloud"), shaped(textbox(4, "Callout 3", ["Says"], box),
                                               "cloudCallout", (150000, 0)),
-                    textbox(5, "TextBox 4", ["Beyond"], (4600000, 1700000, 1000000, 400000))]},
+                    painted(textbox(5, "TextBox 4", ["Beyond"], (4600000, 1700000, 1000000, 400000)))]},
         {"shapes": [title(2, "Below"), shaped(textbox(4, "Callout 3", ["Says"], box),
                                               "cloudCallout", (0, 150000)),
-                    textbox(5, "TextBox 4", ["Under"], (457200, 2930000, 2000000, 400000))]},
+                    painted(textbox(5, "TextBox 4", ["Under"], (457200, 2930000, 2000000, 400000)))]},
         {"shapes": [title(2, "Hid"),
                     group(6, [textbox(8, "TextBox 7", ["Shown"], (0, 0, 4000000, 1200000)),
                               shaped(textbox(7, "Callout 6", ["Gone"], (0, 0, 4000000, 1200000)),
@@ -1634,6 +1650,116 @@ def drafted(path, alts=None):
     return {int(r[2].rsplit(" ", 1)[1]): (r[1], r[4])
             for r in deckrun.order_rows(path, os.path.basename(path), rem.deck_name(path), d, {},
                                         alts)}
+
+
+def case_order_text(work):
+    """Shapes that paint nothing but their text: two overlap only where
+    their text areas do (each box less its insets), so a title after its
+    body box in the tree, the two boxes a hairline apart or over each
+    other, can be read first; a fill, an outline, or an effect of a
+    shape's own, its layout's, or its style's, or text that doesn't wrap,
+    keeps the boxes' rule."""
+    head, low = (457200, 300000, 11000000, 1000000), 1300000
+
+    def pair(name, overlap, body_xml=None, title_xml=None):
+        """A slide whose title (2) follows its body (3) in the tree, the
+        body's box overlapping the title's by overlap EMU."""
+        return {"shapes": [body_xml or content(3, ["Body of " + name],
+                                               box=(457200, low - overlap, 11000000, 4000000)),
+                           title_xml or title(2, name, box=head)]}
+
+    def boxes(name, a_xml, b_xml):
+        """Text box 4 drawn after text box 5, which is above it."""
+        return {"shapes": [b_xml, a_xml]}
+
+    def tb(shape_id, text, y, height=600000, bodypr=None, extra=""):
+        xml = textbox(shape_id, "TextBox %d" % shape_id, [text], (457200, y, 6000000, height))
+        if bodypr:
+            xml = xml.replace("<a:bodyPr/>", bodypr, 1)
+        if extra:
+            xml = xml.replace("</p:spPr>", "</p:spPr>" + extra, 1)
+        return xml
+
+    style = ('<p:style><a:lnRef idx="%s"><a:schemeClr val="accent1"/></a:lnRef>'
+             '<a:fillRef idx="%s"><a:schemeClr val="accent1"/></a:fillRef>'
+             '<a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef>'
+             '<a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style>')
+    filled_title = title(2, "Own fill", box=head).replace(
+        "</p:spPr>", '<a:solidFill><a:srgbClr val="FFFFCC"/></a:solidFill></p:spPr>', 1)
+    shadow = tb(4, "Shadowed", 1899999).replace(
+        "</a:prstGeom>", '</a:prstGeom><a:effectLst><a:outerShdw blurRad="50800" dist="38100" '
+        'dir="2700000"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst>', 1)
+    zero = '<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>'
+    path = deck(os.path.join(work, "text.pptx"), [
+        pair("Hairline", 1),                                                       # 1
+        pair("Half a millimeter", 16933),                                          # 2
+        pair("Over", 600000),                                                      # 3
+        pair("Own fill", 1, title_xml=filled_title),                               # 4
+        boxes("Styled", tb(4, "Lower", 1899999, extra=style % (0, 1)),
+              tb(5, "Upper", 1300000)),                                            # 5
+        boxes("Unstyled", tb(4, "Lower", 1899999, extra=style % (0, 0)),
+              tb(5, "Upper", 1300000)),                                            # 6
+        boxes("Shadow", shadow, tb(5, "Upper", 1300000)),                          # 7
+        boxes("No insets", tb(4, "Lower", 1880000, bodypr=zero),
+              tb(5, "Upper", 1300000, bodypr=zero)),                               # 8
+        boxes("No wrap", tb(4, "Lower", 1899999, bodypr='<a:bodyPr wrap="none"/>'),
+              tb(5, "Upper", 1300000)),                                            # 9
+        boxes("Touching", tb(4, "Lower", 1900000), tb(5, "Upper", 1300000)),       # 10
+        boxes("Empty", tb(4, "Lower", 1300000).replace("<a:t>Lower</a:t>", "<a:t> </a:t>"),
+              tb(5, "Upper", 1300000)),                                            # 11
+    ])
+    d = pptxparse.read(path)
+    first = d.slides[0].shapes
+    yield "a placeholder and a text box with no fill, outline, or effect paint only their text, " \
+        "held by the default insets; a style's fill or a shadow paints", \
+        [(s.paints, s.insets) for s in first] == [(False, pptxparse.DEFAULT_INSETS)] * 2 \
+        and d.slides[4].shapes[1].paints and not d.slides[5].shapes[1].paints \
+        and d.slides[6].shapes[1].paints and d.slides[7].shapes[0].insets == (0, 0, 0, 0) \
+        and d.slides[8].shapes[1].insets is None, \
+        [[(s.id, s.paints, s.insets) for s in slide.shapes] for slide in d.slides]
+    orders = {rem.slide_key("text", slide): (["2", "3"] if slide.number <= 4 else ["4", "5"])
+              for slide in d.slides}
+    problems = []
+    counts = rem.remediate(path, os.path.join(work, "text-out.pptx"), orders=orders,
+                           problems=problems, deck="text")
+    refused = sorted(int(k.rsplit("-", 1)[1]) - 255 for k, _why in problems)
+    yield "a title after its body, the boxes a hairline or half a millimeter over each other, " \
+        "is read first; so are text boxes that touch, or one holding no text", \
+        all(n not in refused for n in (1, 2, 6, 10, 11)), (refused, problems)
+    yield "but not where the text areas meet, or one paints a fill of its own or its style's, " \
+        "a shadow, or text that doesn't wrap", refused == [3, 4, 5, 7, 8, 9] \
+        and counts["orders"] == 5, (refused, problems)
+    # A fill the layout's placeholder gives paints as the slide's own does.
+    layout = layout_xml().replace(
+        '<p:spPr>%s</p:spPr>' % xfrm(*BODY_BOX),
+        '<p:spPr>%s<a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill></p:spPr>'
+        % xfrm(*BODY_BOX), 1)
+    inherited = deck(os.path.join(work, "inherited.pptx"), [pair("Layout's fill", 1)],
+                     layout=layout)
+    e = pptxparse.read(inherited)
+    problems = []
+    counts = rem.remediate(inherited, os.path.join(work, "inherited-out.pptx"), problems=problems,
+                           orders={rem.slide_key("inherited", e.slides[0]): ["2", "3"]},
+                           deck="inherited")
+    yield "a fill the layout's placeholder gives the body keeps the boxes' rule", \
+        "solidFill" in layout and e.slides[0].shapes[0].paints and len(problems) == 1 \
+        and "3 and 2 overlap" in problems[0][1], (problems, [s.paints for s in e.slides[0].shapes])
+    # The draft reads the title first where it can.
+    folder = os.path.join(work, "run")
+    os.makedirs(folder)
+    shutil.copy(path, folder)
+    reports = {k: os.path.join(folder, v) for k, v in (
+        ("image_alt_missing", "a.csv"), ("table_headers_new", "t.csv"),
+        ("slide_titles_new", "s.csv"), ("reading_order_new", "reading-order-new.csv"),
+        ("slides_check", "check.csv"))}
+    paths = {name: os.path.join(folder, name.replace("_", "-") + ".csv")
+             for name in ("image_alt", "table_headers", "slide_titles", "reading_order")}
+    deckrun.run(folder, ["text.pptx"], [], paths, reports, check_only=True, say=lambda _l: None)
+    rows = {r[0]: r for r in rows_of(reports["reading_order_new"])}
+    drafted = {int(k.rsplit("-", 1)[1]) - 255: r[1] for k, r in rows.items()}
+    yield "the report drafts the title first for the hairline's slides, and none where the " \
+        "boxes' rule holds", drafted.get(1) == "2 3" and drafted.get(2) == "2 3" \
+        and drafted.get(3) == "" and drafted.get(4) == "", drafted
 
 
 def case_draft(work):
@@ -1746,6 +1872,60 @@ def case_draft(work):
     image = pptxparse.read(shared).slides[0].shapes[0].image[1]
     yield "but not one whose id another shape has, which a copy leaves as it is", \
         1 in drafted(shared, {rem.image_key(image): None}), ""
+
+
+def case_order_limit(work):
+    """A slide of more shapes to read than pptxorder.CHECK_LIMIT isn't
+    compared with its layout, each pair of shapes with each other, which a
+    stranger's slide of thousands made cost their square in time and
+    memory; the check notes it instead, and no order is drafted. And a
+    decided order is held to what it moves, its pairs with the shapes that
+    move alone checked for what's drawn over what."""
+    top = (457200, 100000, 8000000, 700000)
+
+    def column(count, first=10):
+        # Bottom up, so every pair is read in the opposite order from the
+        # layout's.
+        return [textbox(first + n, "TextBox %d" % n, ["Word %d" % n],
+                        (100000 + (n % 40) * 220000, 6500000 - (n // 40) * 25000, 200000, 20000))
+                for n in range(count)] + [title(2, "Many", box=top)]
+    limit = pptxorder.CHECK_LIMIT
+    path = deck(os.path.join(work, "limit.pptx"),
+                [{"shapes": column(limit)}, {"shapes": column(limit - 1)}])
+    d = pptxparse.read(path)
+    found = [(f.check, f.where, f.detail) for f in pptxcheck.check(d)
+             if f.check.startswith("pptx-reading-order")]
+    yield "past the limit a slide is noted, not compared, and no order is drafted for it; at " \
+        "the limit it's compared, as before", found == [
+            ("pptx-reading-order-unchecked", "slide 1",
+             "%d shapes to read, more than the check compares (%d)" % (limit + 1, limit)),
+            ("pptx-reading-order", "slide 2", found[-1][2] if found else None)] \
+        and sorted(drafted(path)) == [2], (found[:2], sorted(drafted(path)))
+    big = deck(os.path.join(work, "big.pptx"), [{"shapes": column(8000)}])
+    started = time.process_time()
+    d = pptxparse.read(big)
+    checks = sorted({f.check for f in pptxcheck.check(d) if f.where == "slide 1"})
+    rows = drafted(big)
+    took = time.process_time() - started
+    yield "a slide of 8,000 shapes to read read, checked, and drafted for in time (comparing " \
+        "every pair had taken 45 seconds)", \
+        "pptx-reading-order-unchecked" in checks and "pptx-reading-order" not in checks \
+        and rows == {} and took < 40, (checks, rows, round(took, 2))
+    # A decided order naming two shapes of the 8,000, the last of a row and
+    # the first of the next, which don't overlap: the pairs checked for
+    # what's drawn over what are those with the two in them (8 million
+    # pairs, 2.2 seconds, had been checked).
+    kids = pptxorder.tree(read_part(big, "ppt/slides/slide1.xml"), d.slides[0])
+    started = time.process_time()
+    arrangement, why = pptxorder.arrange(kids, ["50", "49"])
+    took = time.process_time() - started
+    problems = []
+    counts = rem.remediate(big, os.path.join(work, "out", "big.pptx"),
+                           orders={rem.slide_key("big", d.slides[0]): ["50", "49"]},
+                           problems=problems, deck="big")
+    yield "and a decided order for two of them checked in time, and written", \
+        arrangement is not None and why is None and took < 0.5 and counts["orders"] == 1 \
+        and not problems, (why, round(took, 2), counts["orders"], problems)
 
 
 def styled_title(shape_id, paragraphs):
@@ -3059,14 +3239,14 @@ def parts_deck(path):
 
 
 def case_crops(work):
-    path = parts_deck(os.path.join(work, "parts.pptx"))
+    path = parts_deck(place(work, "parts.pptx"))
     d = pptxparse.read(path)
     crops = [[s.crop for s in slide.shapes if s.image] for slide in d.slides]
     filled = rect(5, "Filled", SPOT3).replace(
         '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>',
         '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed="rId2"/>'
         '<a:srcRect t="10000" b="20000"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>')
-    odd = pptxparse.read(deck(os.path.join(work, "odd.pptx"), [{"shapes": [
+    odd = pptxparse.read(deck(place(work, "odd.pptx"), [{"shapes": [
         title(2, "Odd"), cropped(3, "rId2", SPOT, ("25.5%", "-10000", "0", "125000")),
         pic(4, "rId2", SPOT2), filled, cropped(6, "rId2", SPOT4, (None, "60000", None, "60000"))],
         "images": {"rId2": RED}}]))
@@ -3091,7 +3271,7 @@ def case_crops(work):
             ("slide 1, Picture 6", "pptx-object-no-alt"),
             ("slide 2, Picture 3", "pptx-alt-same-for-crops"),
             ("slide 2, Picture 6", "pptx-object-no-alt")], found
-    titled = pptxparse.read(deck(os.path.join(work, "titled.pptx"), [
+    titled = pptxparse.read(deck(place(work, "titled.pptx"), [
         {"shapes": [title(2, "A"), cropped(3, "rId2", SPOT, LEFT, "Icons | Freepik")],
          "images": {"rId2": PARTS}},
         {"shapes": [title(2, "B"), cropped(3, "rId2", SPOT, RIGHT, "Icons | Freepik")],
@@ -3110,15 +3290,15 @@ def case_crops(work):
                   ("slide 2, Picture 3", "pptx-alt-page-title"),
                   ("slide 4, Picture 3", "pptx-alt-same-for-crops"),
                   ("slide 5, Picture 3", "pptx-alt-same-for-crops")], found
-    folder = os.path.join(work, "decks")
-    os.makedirs(folder)
-    parts_deck(os.path.join(folder, "parts.pptx"))
-    deck(os.path.join(folder, "logo.pptx"), [
+    folder = place(work, "decks")
+    project(folder)
+    parts_deck(place(folder, "parts.pptx"))
+    deck(place(folder, "logo.pptx"), [
         {"shapes": [title(2, "Logo"), cropped(3, "rId2", SPOT, LEFT),
                     pic(4, "rId3", SPOT2, "Marketing Mix Explained | Quizlet")],
          "images": {"rId2": BLUE, "rId3": WEB}}], logo=True)
     run = convert(folder, "--check-only")
-    alt = {r[0]: r for r in rows_of(os.path.join(folder, "image-alt-missing.csv"))}
+    alt = {r[0]: r for r in rows_of(place(folder, "image-alt-missing.csv"))}
     parts_key, bare_key = (rem.image_key(hashlib.sha256(data).hexdigest()) + ".png"
                            for data in (PARTS, BARE))
     blue_key, web_key = (rem.image_key(hashlib.sha256(data).hexdigest()) + ".png"
@@ -3134,14 +3314,15 @@ def case_crops(work):
             "Two icons"] \
         and alt["parts/slide-257/shape-6"][2:5] == [
             "parts.pptx slide 2", "missing (picture)" + crop_reason % bare_key, ""] \
-        and all(os.path.isfile(os.path.join(folder, k)) for k in (parts_key, bare_key)) \
+        and all(os.path.isfile(laidout.projectpaths.of(folder).report_picture(k))
+                for k in (parts_key, bare_key)) \
         and "has a row of its own, keyed on its shape" in run.stderr, (sorted(alt), run.stderr[-600:])
     yield "a picture with a copy on a layout keeps its one row, whose key can name that copy", \
         alt.get(blue_key, [""] * 5)[2] == "logo.pptx slide 1; logo.pptx layout or master", alt.get(blue_key)
     yield "a page's title copied as alt text has a row, which says so", \
         alt.get(web_key, [""] * 5)[3] == "a web page's title", alt.get(web_key)
     alike_key = rem.image_key(hashlib.sha256(ALIKE).hexdigest()) + ".png"
-    with open(os.path.join(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Image", "Alt"], [parts_key, "Two icons, described once"],
                                   [alike_key, "A dot, described once"],
                                   [bare_key, "[decorative]"]])
@@ -3152,22 +3333,22 @@ def case_crops(work):
         "note; one for copies cropped alike, or decorative, isn't", \
         len(said) == 1 and said[0].startswith("NOTE: 1 row(s) of image-alt.csv give one alt text") \
         and parts_key[:-4] + ": parts.pptx slide 1, parts.pptx slide 2" in said[0], noted.stderr[-800:]
-    with open(os.path.join(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Image", "Alt"], [parts_key, "Two icons, described once"],
                                   ["parts/slide-256/shape-3", "The left icon"]])
     one = convert(folder, "--check-only")
     yield "nor one that gives one alt text to the only copy no row of its own describes", \
         not any(l.startswith("NOTE:") and "cropped" in l for l in one.stderr.splitlines()), \
         one.stderr[-600:]
-    with open(os.path.join(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Image", "Alt"], [parts_key, "Two icons, described once"],
                                   ["parts/slide-256/shape-3", "The left icon"],
                                   ["parts/slide-257/shape-3", "The right icon"],
                                   [bare_key, "[decorative]"], [blue_key, "[decorative]"],
                                   [web_key, "A diagram of the marketing mix"]])
     done = convert(folder)
-    copy = pptxparse.read(os.path.join(folder, "remediated", "parts.pptx"))
-    left = sorted({r[1] for r in rows_of(os.path.join(folder, "output-check.csv"))})
+    copy = pptxparse.read(place(folder, "remediated", "parts.pptx"))
+    left = sorted({r[1] for r in rows_of(place(folder, "output-check.csv"))})
     yield "rows keyed on each copy's shape give each its own alt text, over the picture's row, " \
         "and the copy's check finds nothing left of it", done.returncode == 0 \
         and [s.descr for slide in copy.slides for s in slide.shapes if s.id == "3"] == [
@@ -3288,7 +3469,7 @@ UP, DOWN, CAMERA, CAMERA2 = png(1, 2, 3), png(4, 5, 6), png(7, 8, 9), png(11, 12
 
 
 def case_shared_alt(work):
-    path = deck(os.path.join(work, "alike.pptx"), [
+    path = deck(place(work, "alike.pptx"), [
         {"shapes": [title(2, "One"), pic(3, "rId2", SPOT, "A rising line"),
                     pic(4, "rId3", SPOT2, "A rising line.")],
          "images": {"rId2": UP, "rId3": DOWN}},
@@ -3316,11 +3497,11 @@ def case_shared_alt(work):
              "a camera's or tool's name for a file: IMG_2041"),
             ("slide 4, Picture 4", "pptx-alt-placeholder",
              "a camera's or tool's name for a file: IMG_2041")], found
-    folder = os.path.join(work, "alike")
-    os.makedirs(folder)
-    shutil.copy(path, folder)
+    folder = place(work, "alike")
+    project(folder)
+    shutil.copy(path, place(folder, "alike.pptx"))
     run = convert(folder, "--check-only")
-    alt = {r[0]: r for r in rows_of(os.path.join(folder, "image-alt-missing.csv"))}
+    alt = {r[0]: r for r in rows_of(place(folder, "image-alt-missing.csv"))}
     up, down, green, camera, camera2 = (rem.image_key(hashlib.sha256(data).hexdigest()) + ".png"
                                         for data in (UP, DOWN, GREEN, CAMERA, CAMERA2))
     yield "each picture has a row that says why, one for every copy of it", \
@@ -3329,18 +3510,18 @@ def case_shared_alt(work):
                              "shared with 1 other picture"] \
         and alt[down][3] == "shared with 1 other picture" \
         and alt[green][3] == "a credit or a source", (sorted(alt.values()), run.stderr[-400:])
-    with open(os.path.join(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Image", "Alt"], [down, "A falling line"]])
     again = convert(folder, "--check-only")
-    left = sorted(r[0] for r in rows_of(os.path.join(folder, "image-alt-missing.csv")))
+    left = sorted(r[0] for r in rows_of(place(folder, "image-alt-missing.csv")))
     yield "a row describing one of them leaves the other's alt text its own, so it has no row", \
         again.returncode == 0 and left == sorted([green, camera, camera2]), \
         (left, again.stderr[-400:])
-    with open(os.path.join(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Image", "Alt"], [down, "A falling line"],
                                   [camera, "A rising line"]])
     third = convert(folder, "--check-only")
-    rows = {r[0]: r for r in rows_of(os.path.join(folder, "image-alt-missing.csv"))}
+    rows = {r[0]: r for r in rows_of(place(folder, "image-alt-missing.csv"))}
     yield "and a row giving a picture whose own alt text said nothing another's alt text is " \
         "compared as given", third.returncode == 0 and sorted(rows) == sorted([up, green, camera2]) \
         and rows[up][3] == "shared with 1 other picture", (sorted(rows.values()), third.stderr[-400:])
@@ -3477,8 +3658,59 @@ def pandoc_ok():
     return True
 
 
+SETTINGS = ("project.yaml", "conversion.yaml", "packaging.yaml")
+REPORTS = ("-new.csv", "-missing.csv", "-report.csv", "-check.csv", "-repaired.csv")
+SOURCES = (".pptx", ".ppt", ".odp", ".key", ".md", ".docx", ".png", ".jpg", ".txt")
+
+
+def project(folder, part="slides"):
+    """The folder made a project laid out with src/, its decks to go in
+    the part's sources."""
+    laidout.project(folder, part)
+    return folder
+
+
+def upstream(folder, name, settings=""):
+    """A project's upstream/ made, and its settings naming a file there
+    as what its decks are unpacked from."""
+    os.makedirs(os.path.join(folder, "upstream"))
+    with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.unpacked\n  title: Unpacked\n"
+                 "  parts:\n    slides:\n      kind: slides\n      from: upstream/%s\n%s"
+                 % (name, settings))
+
+
+def place(folder, *names):
+    """Where a project keeps a file (project() makes one): its settings
+    at its top, a sidecar and a report with its part's, a deck among the
+    part's sources, and anything else a target's folder or a file in
+    one. In any other folder, the names joined to it."""
+    if not laidout.projectpaths.is_tree(folder):
+        return os.path.join(folder, *names)
+    paths = laidout.projectpaths.of(folder)
+    first = names[0]
+    if len(names) == 1:
+        if first in SETTINGS:
+            return paths.top(first)
+        if first.endswith(REPORTS):
+            # Asking makes the reports' folder, and a run takes only an
+            # output/ it made: before a first run, the empty folders go.
+            fresh = not os.path.isdir(os.path.join(folder, "output"))
+            path = paths.report(first)
+            if fresh:
+                os.removedirs(os.path.dirname(path))
+            return path
+        if first.endswith(".csv"):
+            return paths.sidecar(first)
+        if first.endswith(SOURCES):
+            return paths.source(first)
+        return paths.target_dir(first)
+    return paths.target_file(first, os.path.join(*names[1:]))
+
+
 def convert(where, *flags):
-    return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quiet", *flags],
+    assert laidout.projectpaths.is_tree(where), where + " isn't laid out as a project"
+    return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quiet", *flags],
                           cwd=where, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
 
@@ -3490,36 +3722,36 @@ def rows_of(path):
 
 
 def case_convert(work):
-    folder = os.path.join(work, "decks")
-    os.makedirs(folder)
-    messy_deck(os.path.join(folder, "messy.pptx"))
-    clean_deck(os.path.join(folder, "clean.pptx"))
-    deck(os.path.join(folder, "numbers.pptx"), [
+    folder = place(work, "decks")
+    project(folder)
+    messy_deck(place(folder, "messy.pptx"))
+    clean_deck(place(folder, "clean.pptx"))
+    deck(place(folder, "numbers.pptx"), [
         {"shapes": [title(2, "Growth"), table(4, [["Year", "GDP"], ["2020", "1.0"], ["2021", "1.1"]],
                                               (457200, 1600200, 6000000, 1200000))]}])
-    with open(os.path.join(folder, "README.md"), "w") as fh:
+    with open(place(folder, "README.md"), "w") as fh:
         fh.write("# About these slides\n")
     first = convert(folder, "--check-only")
-    alt = rows_of(os.path.join(folder, "image-alt-missing.csv"))
+    alt = rows_of(place(folder, "image-alt-missing.csv"))
     yield "--check-only on a folder of decks: the reports, and no copies", \
-        first.returncode == 0 and alt and not os.path.exists(os.path.join(folder, "remediated")) \
-        and os.path.exists(os.path.join(folder, "slides-check.csv")), first.stderr[-600:]
+        first.returncode == 0 and alt and not os.path.exists(place(folder, "remediated")) \
+        and os.path.exists(place(folder, "slides-check.csv")), first.stderr[-600:]
     second = convert(folder)
     yield "a folder of decks alone is slides: the implied target writes a copy of each", \
-        second.returncode == 0 and sorted(os.listdir(os.path.join(folder, "remediated"))) == \
+        second.returncode == 0 and sorted(os.listdir(place(folder, "remediated"))) == \
         ["clean.pptx", "messy.pptx", "numbers.pptx"] and "Output check: 3 deck(s)" in second.stderr, \
         second.stderr[-800:]
     keys = [r[0] for r in alt]
     picture = next(k for k in keys if k.startswith("media/"))
     yield "a picture's row is keyed on its content, and its image is where the key says", \
         re.fullmatch(r"media/[0-9a-f]{16}\.png", picture) is not None \
-        and os.path.isfile(os.path.join(folder, picture)), keys
+        and os.path.isfile(laidout.projectpaths.of(folder).report_picture(picture)), keys
     yield "an object's row is keyed on its deck, slide, and shape", \
         "messy/slide-257/shape-5" in keys and "messy/slide-260/shape-6" in keys, keys
-    tables = rows_of(os.path.join(folder, "table-headers-new.csv"))
-    titles = rows_of(os.path.join(folder, "slide-titles-new.csv"))
+    tables = rows_of(place(folder, "table-headers-new.csv"))
+    titles = rows_of(place(folder, "slide-titles-new.csv"))
     by_source = {r[5]: r for r in tables}
-    merged = deckrun.census_guess(pptxparse.read(os.path.join(folder, "messy.pptx"))
+    merged = deckrun.census_guess(pptxparse.read(place(folder, "messy.pptx"))
                                   .slides[2].shapes[1].table)
     yield "a table with no header row gets a row with the census's guess, drafted by TI", \
         len(tables) == 2 and by_source["numbers.pptx slide 1"][1] in ("first-row", "both") \
@@ -3528,16 +3760,20 @@ def case_convert(work):
     yield "and a table the census can't guess gets an empty row, nobody's draft", \
         merged == "" and by_source["messy.pptx slide 3"][1:2] == [""] \
         and by_source["messy.pptx slide 3"][8] == "", (merged, tables)
+    slide_rows = [r for r in titles if "/" in r[0]]
     yield "each untitled slide gets a row, and each titled as one before it a drafted one", \
-        [r[:2] + r[3:4] for r in titles] == [
+        [r[:2] + r[3:4] for r in slide_rows] == [
             ["messy/slide-256", "", ""], ["messy/slide-257", "", ""],
             ["messy/slide-259", "Costs (2)", "TI"], ["messy/slide-262", "Words (2)", "TI"]] \
-        and titles[2][2] == "messy.pptx slide 4, titled as slide 3 is", titles
-    orders = rows_of(os.path.join(folder, "reading-order-new.csv"))
+        and slide_rows[2][2] == "messy.pptx slide 4, titled as slide 3 is", titles
+    yield "and a deck with no title slide, its properties' title not its first slide's, a " \
+        "row of its own, keyed on its name", [r[:2] + r[3:4] for r in titles if "/" not in r[0]] \
+        == [["numbers", "Growth", "TI"]], titles
+    orders = rows_of(place(folder, "reading-order-new.csv"))
     yield "a slide read out of its layout's order gets a row with an order drafted", \
         [r[:2] for r in orders] == [["messy/slide-259", "2 4"]] and orders[0][5] == "TI", orders
     # Decide everything, adopting the reports' rows as a person would.
-    with open(os.path.join(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(deckrun.ALT_COLUMNS)
         for i, row in enumerate(alt):
@@ -3546,21 +3782,21 @@ def case_convert(work):
                              "Described, number %d" % i] + row[2:])
     # The census's row adopted as it stands, a person's value where it has
     # none, as TI's draft and a person's own.
-    with open(os.path.join(folder, "table-headers.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "table-headers.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([deckrun.TABLE_COLUMNS] + [
             [r[0], r[1] or "first-row"] + r[2:] for r in tables])
-    with open(os.path.join(folder, "slide-titles.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "slide-titles.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([deckrun.TITLE_COLUMNS] + [[r[0], r[1] or "Slide %d" % i] + r[2:]
                                                             for i, r in enumerate(titles, 1)])
-    with open(os.path.join(folder, "reading-order.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "reading-order.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([deckrun.ORDER_COLUMNS] + orders)
-    with open(os.path.join(folder, "project.yaml"), "w") as fh:
+    with open(place(folder, "project.yaml"), "w") as fh:
         fh.write("project:\n  language: en-US\n")
     third = convert(folder)
-    found = rows_of(os.path.join(folder, "output-check.csv"))
+    found = rows_of(place(folder, "output-check.csv"))
     left = sorted({r[1] for r in found})
     yield "with every decision made, the reports are gone", \
-        third.returncode == 0 and not any(os.path.exists(os.path.join(folder, n)) for n in (
+        third.returncode == 0 and not any(os.path.exists(place(folder, n)) for n in (
             "image-alt-missing.csv", "table-headers-new.csv", "slide-titles-new.csv",
             "reading-order-new.csv")), third.stderr[-800:]
     decided = {"pptx-slide-no-title", "pptx-object-no-alt", "pptx-table-no-header",
@@ -3569,7 +3805,7 @@ def case_convert(work):
                "pptx-reading-order", "pptx-duplicate-title"}
     yield "and the copies' check finds nothing that was decided, but alt text kept as it was", \
         not decided & set(left) and "pptx-alt-too-long" in left, left
-    copy = pptxparse.read(os.path.join(folder, "remediated", "messy.pptx"))
+    copy = pptxparse.read(place(folder, "remediated", "messy.pptx"))
     yield "the copy has the titles, the language, the title in its properties, and the order", \
         [s.title for s in copy.slides][:2] == ["Slide 1", "Slide 2"] \
         and copy.default_language == "en-US" and copy.core_title == "Slide 1" \
@@ -3585,7 +3821,7 @@ def case_convert(work):
         "drafted by TextbookImprover or a model and not yet reviewed" in third.stderr \
         and copy.slides[2].shapes[1].table.first_row, third.stderr[-400:]
     # A row whose key no deck has is said to be stale.
-    with open(os.path.join(folder, "slide-titles.csv"), "a", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "slide-titles.csv"), "a", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerow(["messy/slide-999", "Gone"])
     fourth = convert(folder, "--check-only")
     yield "a sidecar row matching no slide is named", \
@@ -3595,42 +3831,43 @@ def case_convert(work):
 def case_folders(work):
     # A book's folder with a deck in it: the deck is left out, and said to be.
     # A book is read by Pandoc; the rest is slides, which need none.
-    book = os.path.join(work, "book")
-    os.makedirs(book)
-    with open(os.path.join(book, "one.md"), "w") as fh:
+    book = place(work, "book")
+    project(book, "book")
+    with open(place(book, "one.md"), "w") as fh:
         fh.write("---\ntitle: One\n---\n\n# One\n\nText.\n")
-    clean_deck(os.path.join(book, "talk.pptx"))
-    with open(os.path.join(book, "project.yaml"), "w") as fh:
+    clean_deck(place(book, "talk.pptx"))
+    with open(place(book, "project.yaml"), "w") as fh:
         fh.write("project:\n  identifier: org.example.slides\n  title: A Book\n")
     if pandoc_ok():
         result = convert(book, "--check-only")
         yield "a deck beside a book's pages is left out, and the run says so", \
             result.returncode == 0 and "1 PowerPoint deck(s) here are left out (talk.pptx)" \
-            in result.stderr and not os.path.exists(os.path.join(book, "slides-check.csv")), \
+            in result.stderr and not os.path.exists(place(book, "slides-check.csv")), \
             result.stderr[-500:]
     # project.kind: slides makes it slides, where Markdown is a deck too: a
     # folder of both kinds stops, nothing written.
-    with open(os.path.join(book, "project.yaml"), "w") as fh:
+    with open(place(book, "project.yaml"), "w") as fh:
         fh.write("project:\n  identifier: org.example.slides\n  title: A Book\n  kind: slides\n")
     result = convert(book, "--check-only")
     yield "project.kind: slides with a deck of each kind stops, and says to part them", \
         result.returncode != 0 and "1 PowerPoint deck(s) and 1 written in Markdown " \
-        "(talk.pptx, one.md)" in result.stderr and "folder of its own" in result.stderr \
-        and not os.path.exists(os.path.join(book, "slides-check.csv")), result.stderr[-500:]
+        "(talk.pptx, one.md)" in result.stderr and "part of its own" in result.stderr \
+        and not os.path.exists(place(book, "slides-check.csv")), result.stderr[-500:]
     # A Word file in a folder of PowerPoint decks is left out, and said to be.
-    os.remove(os.path.join(book, "one.md"))
-    shutil.copy(clean_deck(os.path.join(work, "word-stand-in.pptx")),
-                os.path.join(book, "notes.docx"))
+    os.remove(place(book, "one.md"))
+    shutil.copy(clean_deck(place(work, "word-stand-in.pptx")),
+                place(book, "notes.docx"))
     result = convert(book, "--check-only")
     yield "project.kind: slides makes it slides, with the pages left out", \
         result.returncode == 0 and "1 file(s) here are left out (notes.docx)" in result.stderr \
         and "decks, PowerPoint or Markdown" in result.stderr \
-        and os.path.exists(os.path.join(book, "slides-check.csv")), result.stderr[-500:]
+        and os.path.exists(place(book, "slides-check.csv")), result.stderr[-500:]
     # Decks in a zip, wrapped in a folder, with macOS's leftovers.
-    zipped = os.path.join(work, "zipped")
-    os.makedirs(zipped)
-    clean = clean_deck(os.path.join(work, "clean.pptx"))
-    with zipfile.ZipFile(os.path.join(zipped, "slides.zip"), "w") as z:
+    zipped = place(work, "zipped")
+    project(zipped)
+    clean = clean_deck(place(work, "clean.pptx"))
+    upstream(zipped, "slides.zip")
+    with zipfile.ZipFile(os.path.join(zipped, "upstream", "slides.zip"), "w") as z:
         z.write(clean, "Slides/clean.pptx")
         z.writestr("__MACOSX/Slides/._clean.pptx", b"junk")
         link = zipfile.ZipInfo("Slides/elsewhere")
@@ -3638,16 +3875,19 @@ def case_folders(work):
         z.writestr(link, "/etc/passwd")
     result = convert(zipped)
     yield "decks in a zip are unpacked and remediated, a link in it refused and reported", \
-        result.returncode == 0 and os.path.exists(os.path.join(zipped, "clean.pptx")) \
-        and os.path.exists(os.path.join(zipped, "remediated", "clean.pptx")) \
-        and not os.path.lexists(os.path.join(zipped, "elsewhere")) \
-        and rows_of(os.path.join(zipped, "unpack-report.csv")) == [
+        result.returncode == 0 and os.path.exists(place(zipped, "clean.pptx")) \
+        and os.path.exists(place(zipped, "remediated", "clean.pptx")) \
+        and not os.path.lexists(laidout.projectpaths.of(zipped).source("elsewhere")) \
+        and rows_of(place(zipped, "unpack-report.csv")) == [
             ["Slides/elsewhere", "not-a-file", "a link or a special file, not a file; not extracted"]] \
-        and "1 PowerPoint deck(s), which are the slides" in result.stderr, result.stderr[-500:]
+        and "upstream/slides.zip unpacked into" in result.stderr \
+        and "unpack-report.csv lists what it held that wasn't written" in result.stderr, \
+        result.stderr[:500]
     # Decks in a .tgz, its link refused; the copies packed, and left alone after.
-    tarred = os.path.join(work, "tarred")
-    os.makedirs(tarred)
-    with tarfile.open(os.path.join(tarred, "slides.tgz"), "w:gz") as t:
+    tarred = place(work, "tarred")
+    project(tarred)
+    upstream(tarred, "slides.tgz")
+    with tarfile.open(os.path.join(tarred, "upstream", "slides.tgz"), "w:gz") as t:
         t.add(clean, "Slides/clean.pptx")
         link = tarfile.TarInfo("Slides/elsewhere")
         link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
@@ -3655,57 +3895,57 @@ def case_folders(work):
         junk = tarfile.TarInfo("Slides/._clean.pptx")
         junk.size = 4
         t.addfile(junk, io.BytesIO(b"junk"))
-    with open(os.path.join(tarred, "conversion.yaml"), "w") as fh:
+    with open(place(tarred, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  fixed:\n    format: source\n    archive: zip\n")
     result = convert(tarred)
-    report = rows_of(os.path.join(tarred, "unpack-report.csv"))
+    report = rows_of(place(tarred, "unpack-report.csv"))
     yield "decks in a tgz are unpacked, a link in it refused and reported", \
-        result.returncode == 0 and os.path.exists(os.path.join(tarred, "clean.pptx")) \
-        and not os.path.lexists(os.path.join(tarred, "elsewhere")) \
-        and not os.path.exists(os.path.join(tarred, "._clean.pptx")) \
+        result.returncode == 0 and os.path.exists(place(tarred, "clean.pptx")) \
+        and not os.path.lexists(laidout.projectpaths.of(tarred).source("elsewhere")) \
+        and not os.path.exists(laidout.projectpaths.of(tarred).source("._clean.pptx")) \
         and report == [["Slides/elsewhere", "not-a-file",
                         "a link or a special file, not a file; not extracted"]], \
         (report, result.stderr[-400:])
-    with zipfile.ZipFile(os.path.join(tarred, "fixed.zip")) as z:
+    with zipfile.ZipFile(place(tarred, "fixed.zip")) as z:
         packed = z.namelist()
     again = convert(tarred)
     yield "archive: zip packs the target's folder beside it, and a later run lets it be", \
         packed == ["fixed/clean.pptx"] and again.returncode == 0 \
-        and "fixed.zip" not in again.stderr.replace("packed into fixed.zip", ""), \
+        and "fixed.zip" not in again.stderr.replace("packed into output/fixed.zip", ""), \
         (packed, again.stderr[-300:])
     # A deck that can't be read: the copies that could be written are, and
     # nothing is archived, so a whole-looking archive is never half the set.
-    os.remove(os.path.join(tarred, "fixed.zip"))
-    with open(os.path.join(tarred, "broken.pptx"), "wb") as fh:
+    os.remove(place(tarred, "fixed.zip"))
+    with open(place(tarred, "broken.pptx"), "wb") as fh:
         fh.write(b"not a deck")
     broken = convert(tarred)
     yield "with a deck that can't be read, nothing is archived, and the run says so", \
-        broken.returncode == 1 and not os.path.exists(os.path.join(tarred, "fixed.zip")) \
-        and os.path.exists(os.path.join(tarred, "fixed", "clean.pptx")) \
+        broken.returncode == 1 and not os.path.exists(place(tarred, "fixed.zip")) \
+        and os.path.exists(place(tarred, "fixed", "clean.pptx")) \
         and "nothing was archived" in broken.stderr \
         and "broken.pptx couldn't be read as a PowerPoint deck: it isn't a PowerPoint file" \
         in broken.stderr, broken.stderr[-400:]
     # The audit reads a deck, and remediate.py writes one.
-    audited = os.path.join(work, "audited")
+    audited = place(work, "audited")
     result = subprocess.run(["python3", os.path.join(BIN, "audit.py"), clean, "-o", audited,
                              "--no-cache", "--quick"], capture_output=True, text=True)
-    rows = rows_of(os.path.join(audited, "audit.csv"))
+    rows = rows_of(place(audited, "audit.csv"))
     yield "audit.py reads a deck, and finds a clean one clean", \
         result.returncode == 0 and rows == [] and "clean.pptx: 0 finding(s)" in result.stderr, \
         result.stderr[-300:]
-    messy = messy_deck(os.path.join(work, "messy.pptx"))
-    sidecar = os.path.join(work, "titles.csv")
+    messy = messy_deck(place(work, "messy.pptx"))
+    sidecar = place(work, "titles.csv")
     with open(sidecar, "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Slide", "Title"], ["messy/slide-256", "Opening"],
                                   ["messy/slide-260", "Video"]])
-    order = os.path.join(work, "order.csv")
+    order = place(work, "order.csv")
     with open(order, "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["messy/slide-259", "2 4"], ["messy/slide-260", "6 4 4"]])
     result = subprocess.run(["python3", os.path.join(ROOT, "util", "remediate.py"), messy,
                              "--slide-titles", sidecar, "--reading-order", order,
-                             "--out", os.path.join(work, "util-out")],
+                             "--out", place(work, "util-out")],
                             capture_output=True, text=True)
-    copy = pptxparse.read(os.path.join(work, "util-out", "messy.pptx"))
+    copy = pptxparse.read(place(work, "util-out", "messy.pptx"))
     yield "remediate.py writes a deck's decisions too, the reading order among them", \
         result.returncode == 0 and copy.slides[0].title == "Opening" \
         and copy.slides[4].title == "Media" and "slides: 1 slide-titles row(s) not used: each " \
@@ -3717,55 +3957,55 @@ def case_folders(work):
         "twice" in result.stderr, result.stderr[-500:]
     # A deck's bare links and equations, beside a page with the same link:
     # the slides line counts the decks' alone.
-    maths = deck(os.path.join(work, "maths.pptx"), [
+    maths = deck(place(work, "maths.pptx"), [
         {"shapes": [title(2, "Means"), equation(4, BAR_OMML)]}])
-    page = os.path.join(work, "page.html")
+    page = place(work, "page.html")
     with open(page, "w", encoding="utf-8") as fh:
         fh.write('<html lang="en"><head><title>Page</title></head><body><p>'
                  '<a href="https://example.org">https://example.org</a></p></body></html>')
-    links = os.path.join(work, "links.csv")
+    links = place(work, "links.csv")
     with open(links, "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["URL", "Replacement", "Title"],
                                   ["https://example.org", "Example", "An example"]])
     result = subprocess.run(["python3", os.path.join(ROOT, "util", "remediate.py"), messy, maths,
                              page, "--links", links, "--repair-equations",
-                             "--out", os.path.join(work, "util-links")],
+                             "--out", place(work, "util-links")],
                             capture_output=True, text=True)
-    copy = pptxparse.read(os.path.join(work, "util-links", "messy.pptx"))
+    copy = pptxparse.read(place(work, "util-links", "messy.pptx"))
     found = [(l.text, l.target, l.tooltip) for s in copy.slides for shape in s.all_shapes()
              for l in shape.links if l.external]
     yield "remediate.py writes a deck's bare links and equations, and counts the decks' alone", \
         result.returncode == 0 and found == [("Example", "https://example.org", "An example")] \
-        and read_part(os.path.join(work, "util-links", "maths.pptx"),
+        and read_part(place(work, "util-links", "maths.pptx"),
                       "ppt/slides/slide1.xml").count("<m:t>¯</m:t>") == 2 \
         and "1 bare link(s) given a replacement; 1 equation(s) repaired;" in result.stderr \
-        and "Example</a>" in open(os.path.join(work, "util-links", "page.html"),
+        and "Example</a>" in open(place(work, "util-links", "page.html"),
                                   encoding="utf-8").read(), (found, result.stderr[-600:])
 
 
 def case_no_pandoc(work):
     """convert.py with no Pandoc on the PATH: a slides run reads and writes
     its decks itself, and a book says what it needs."""
-    tools = os.path.join(work, "bin")
+    tools = place(work, "bin")
     os.makedirs(tools)
     put_python(tools)
 
     def bare_run(where):
-        return subprocess.run([os.path.join(tools, "python3"), os.path.join(BIN, "convert.py"),
+        return subprocess.run([place(tools, "python3"), os.path.join(BIN, "convert.py"), "--no-sandbox",
                                "--quiet"], cwd=where, env=dict(os.environ, PATH=tools),
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    decks = os.path.join(work, "decks")
-    os.makedirs(decks)
-    messy_deck(os.path.join(decks, "messy.pptx"))
+    decks = place(work, "decks")
+    project(decks)
+    messy_deck(place(decks, "messy.pptx"))
     result = bare_run(decks)
     yield "a slides run needs no Pandoc: the reports and the copies", \
-        result.returncode == 0 and os.path.exists(os.path.join(decks, "remediated", "messy.pptx")) \
-        and os.path.exists(os.path.join(decks, "image-alt-missing.csv")), result.stderr[-500:]
-    book = os.path.join(work, "book")
-    os.makedirs(book)
-    with open(os.path.join(book, "one.md"), "w") as fh:
+        result.returncode == 0 and os.path.exists(place(decks, "remediated", "messy.pptx")) \
+        and os.path.exists(place(decks, "image-alt-missing.csv")), result.stderr[-500:]
+    book = place(work, "book")
+    project(book, "book")
+    with open(place(book, "one.md"), "w") as fh:
         fh.write("---\ntitle: One\n---\n\n# One\n\nText.\n")
-    with open(os.path.join(book, "project.yaml"), "w") as fh:
+    with open(place(book, "project.yaml"), "w") as fh:
         fh.write("project:\n  identifier: org.example.book\n  title: A Book\n")
     result = bare_run(book)
     yield "and a book's run says it needs Pandoc 3.9 or later", \
@@ -4043,7 +4283,7 @@ def reader_sidecars(folder, path):
              "slide-titles.csv": "Slide,Title\nReader/slide-%d,A Heading\n" % (SLIDE_ID + 11),
              "reading-order.csv": "Slide,Order\nReader/slide-%d,2 3 4\n" % (SLIDE_ID + 12)}
     for name, text in files.items():
-        with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+        with open(place(folder, name), "w", encoding="utf-8") as fh:
             fh.write(text)
     return blue
 
@@ -4395,11 +4635,11 @@ targets:
 
 def converted_folder(work, config=CONVERTING):
     """A folder holding reader_deck, its sidecars, and a configuration."""
-    folder = os.path.join(work, "decks")
-    os.makedirs(folder)
-    reader_deck(os.path.join(folder, "Reader.pptx"))
-    reader_sidecars(folder, os.path.join(folder, "Reader.pptx"))
-    with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+    folder = place(work, "decks")
+    project(folder)
+    reader_deck(place(folder, "Reader.pptx"))
+    reader_sidecars(folder, place(folder, "Reader.pptx"))
+    with open(place(folder, "conversion.yaml"), "w") as fh:
         fh.write(config)
     return folder
 
@@ -4431,11 +4671,11 @@ def case_deck_languages(work):
     its own where it declares no default; its page in it."""
     if not pandoc_ok():
         return
-    folder = os.path.join(work, "decks")
-    os.makedirs(folder)
+    folder = place(work, "decks")
+    project(folder)
 
     def one(name, words, lang, default):
-        return deck(os.path.join(folder, name + ".pptx"), [
+        return deck(place(folder, name + ".pptx"), [
             {"shapes": [title(2, words[0], lang=lang), content(3, [words[1]], lang=lang)]}],
             default_lang=default, core_title=words[0])
     with_custom(one("openstax-es", ("Funciones", "Una función"), "en-US", "en-US"),
@@ -4443,27 +4683,27 @@ def case_deck_languages(work):
     one("francais", ("Bonjour", "Une phrase"), "fr-FR", None)
     one("row", ("Zeile", "Ein Satz"), "en-US", "en-US")
     one("english", ("English", "A sentence"), "en-US", "en-US")
-    with open(os.path.join(folder, "languages.csv"), "w", encoding="utf-8") as fh:
+    with open(place(folder, "languages.csv"), "w", encoding="utf-8") as fh:
         fh.write("source,language\nrow,de\n")
-    with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+    with open(place(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  copy:\n    format: source\n  pages:\n    format: html\n")
     checked = convert(folder, "--check-only")
-    first_drafted = rows_of(os.path.join(folder, "languages-new.csv"))
+    first_drafted = rows_of(place(folder, "languages-new.csv"))
     result = convert(folder, "--quick")
     said = result.stderr
 
     def part(name, inner):
-        path = os.path.join(folder, "copy", name + ".pptx")
+        path = place(folder, "copy", name + ".pptx")
         return read_part(path, inner) if os.path.isfile(path) else ""
 
     def page(name):
-        path = os.path.join(folder, "pages", name + ".html")
+        path = place(folder, "pages", name + ".html")
         if not os.path.isfile(path):
             return None
         with open(path, encoding="utf-8") as fh:
             found = re.search(r'<html\b[^>]*\slang="([^"]*)"', fh.read())
         return found.group(1) if found else None
-    drafted = rows_of(os.path.join(folder, "languages-new.csv"))
+    drafted = rows_of(place(folder, "languages-new.csv"))
     yield "checked only, the decks' languages are reported, as a slides run writes its " \
         "reports before it converts", \
         checked.returncode == 0 and "3 pages are in a different language than the book" \
@@ -4514,17 +4754,17 @@ def case_converting(work):
     folder = converted_folder(work)
     result = convert(folder, "--quick")
     out = result.stderr
-    read = lambda *names: open(os.path.join(folder, *names), encoding="utf-8").read()  # noqa
+    read = lambda *names: open(place(folder, *names), encoding="utf-8").read()  # noqa
     yield "the decks are checked and copied, then converted, as the run says", \
         result.returncode == 0 and "Slides: 1 PowerPoint deck(s), each checked and remediated" \
         in out and "Slides: 1 PowerPoint deck(s), each converted on its own: pages (html), " \
-        "md (markdown)." in out and os.path.isfile(os.path.join(folder, "copy", "Reader.pptx")), \
+        "md (markdown)." in out and os.path.isfile(place(folder, "copy", "Reader.pptx")), \
         out[-800:]
     yield "a pptx target on a PowerPoint deck writes nothing without a template, and says what " \
         "the copy is and what a template would do", \
         "target again is format pptx, and nothing is written for it" in out \
         and "slides.reference_doc names" in out and not os.path.exists(
-            os.path.join(folder, "again")), out[:1200]
+            place(folder, "again")), out[:1200]
     page = read("pages", "Reader.html")
     flat = " ".join(page.split())
     yield "the page is titled by the title slide, its sections and slides below it", \
@@ -4554,13 +4794,13 @@ def case_converting(work):
         "beside it", \
         all(s in md for s in ("**bold**", "*italic*", "~2~", "^2^", "{.decorative}",
                               "$\\bar{x} = 1$")) \
-        and os.path.isdir(os.path.join(folder, "md", "media")), md[:600]
-    alt = rows_of(os.path.join(folder, "image-alt-missing.csv"))
+        and os.path.isdir(place(folder, "md", "media")), md[:600]
+    alt = rows_of(place(folder, "image-alt-missing.csv"))
     yield "the reports are the deck's, as its checks write them, not the filter's of the " \
         "intermediate", \
         alt and all(row[2].startswith("Reader.pptx slide") for row in alt) \
-        and not os.path.exists(os.path.join(folder, "table-captions-missing.csv")), alt
-    checks = {row[1] for row in rows_of(os.path.join(folder, "output-check.csv"))}
+        and not os.path.exists(place(folder, "table-captions-missing.csv")), alt
+    checks = {row[1] for row in rows_of(place(folder, "output-check.csv"))}
     yield "the output check holds the copy's findings and the page's", \
         any(c.startswith("pptx-") for c in checks) \
         and any(not c.startswith("pptx-") for c in checks), sorted(checks)
@@ -4578,35 +4818,36 @@ def case_converting(work):
     yield "a check-only run converts nothing", \
         checked.returncode == 0 and "each converted on its own" not in checked.stderr, \
         checked.stderr[-300:]
-    alone = converted_folder(os.path.join(work, "alone"), "targets:\n  pages:\n    format: html\n")
+    alone = converted_folder(place(work, "alone"), "targets:\n  pages:\n    format: html\n")
     paged = convert(alone, "--quick")
     yield "with no format: source target, the decks are checked and converted, and no copy " \
         "is made", \
         paged.returncode == 0 and "Slides: 1 PowerPoint deck(s), each checked on its own, since " \
-        "they're all this folder holds." in paged.stderr \
-        and os.path.isfile(os.path.join(alone, "pages", "Reader.html")) \
-        and sorted(n for n in os.listdir(alone) if n.endswith(".pptx")) == ["Reader.pptx"] \
-        and not os.path.exists(os.path.join(alone, "remediated")), paged.stderr[:400]
-    zipped = converted_folder(os.path.join(work, "zipped"), "targets:\n  pages:\n    format: html\n"
+        "they're all src/slides/ holds." in paged.stderr \
+        and os.path.isfile(place(alone, "pages", "Reader.html")) \
+        and sorted(n for n in os.listdir(laidout.projectpaths.of(alone).sources())
+                   if n.endswith(".pptx")) == ["Reader.pptx"] \
+        and not os.path.exists(place(alone, "remediated")), paged.stderr[:400]
+    zipped = converted_folder(place(work, "zipped"), "targets:\n  pages:\n    format: html\n"
                               "    archive: zip\n  copy:\n    format: source\n    archive: zip\n")
     packed = convert(zipped, "--quick")
     names = []
     for name in ("pages.zip", "copy.zip"):
-        if os.path.isfile(os.path.join(zipped, name)):
-            with zipfile.ZipFile(os.path.join(zipped, name)) as z:
+        if os.path.isfile(place(zipped, name)):
+            with zipfile.ZipFile(place(zipped, name)) as z:
                 names += z.namelist()
     yield "archive: zip packs the copy's folder and the page's when the decks are converted", \
         packed.returncode == 0 and "copy/Reader.pptx" in names and "pages/Reader.html" in names, \
         (names, packed.stderr[-300:])
     for name in ("pages.zip", "copy.zip"):
-        os.remove(os.path.join(zipped, name))
-    with open(os.path.join(zipped, "broken.pptx"), "wb") as fh:
+        os.remove(place(zipped, name))
+    with open(place(zipped, "broken.pptx"), "wb") as fh:
         fh.write(b"not a deck")
     broken = convert(zipped, "--quick")
     yield "and with a deck that can't be read, the others are converted, nothing is archived, " \
         "and the run says so once", \
-        broken.returncode == 1 and os.path.isfile(os.path.join(zipped, "pages", "Reader.html")) \
-        and not any(os.path.exists(os.path.join(zipped, n)) for n in ("pages.zip", "copy.zip")) \
+        broken.returncode == 1 and os.path.isfile(place(zipped, "pages", "Reader.html")) \
+        and not any(os.path.exists(place(zipped, n)) for n in ("pages.zip", "copy.zip")) \
         and broken.stderr.count("nothing was archived") == 1, broken.stderr[-400:]
 
 
@@ -4619,34 +4860,34 @@ def case_converting_math(work):
     either warned about."""
     if not pandoc_ok():
         return
-    folder = os.path.join(work, "decks")
-    os.makedirs(folder)
-    deck(os.path.join(folder, "Two Words.pptx"), [
+    folder = place(work, "decks")
+    project(folder)
+    deck(place(folder, "Two Words.pptx"), [
         {"shapes": [title(2, "Scores"), equation(4, Z_OMML)]},
         {"shapes": [title(2, "Means"),
                     textbox(5, "TextBox 5", ["The mean \u03bc = 34 here."],
                             (457200, 1600200, 4000000, 600000))]}])
-    with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+    with open(place(folder, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  pages:\n    format: html\n  copy:\n    format: source\n")
-    report = os.path.join(folder, "math-repaired.csv")
     first = convert(folder, "--quick")
+    report = place(folder, "math-repaired.csv")
     rows = rows_of(report)
     yield "the report has the copy's equation and the page's text made an equation, in TeX, " \
         "under the deck's name, the equation once, as the page repaired it, though both did", \
         first.returncode == 0 and sorted(rows) == sorted([
             ["equation", "Two Words", Z_TEX, "z = \\frac{x-\u03bc}{\\sigma}"],
             ["expression", "Two Words", "\u03bc = 34", "\u03bc=34"]]), (rows, first.stderr[-600:])
-    with open(os.path.join(folder, "math-keep.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "math-keep.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Kind", "Page", "Before", "After"],
                                   ["equation", "Two Words", Z_TEX],
                                   ["equation", "Two Words", "z=(x\u2013\u00b5)/\u03c3"],
                                   ["expression", "Two Words", "\u03bc = 34"],
                                   ["symbol", "Two Words", "\u03b2"]])
     again = convert(folder, "--quick")
-    page = html.unescape(open(os.path.join(folder, "pages", "Two-Words.html"),
+    page = html.unescape(open(place(folder, "pages", "Two-Words.html"),
                               encoding="utf-8").read()) \
-        if os.path.exists(os.path.join(folder, "pages", "Two-Words.html")) else ""
-    copy = os.path.join(folder, "copy", "Two Words.pptx")
+        if os.path.exists(place(folder, "pages", "Two-Words.html")) else ""
+    copy = place(folder, "copy", "Two Words.pptx")
     yield "rows copied from it keep the equation in the copy and on the page, and the text " \
         "as text, by the deck's name; the report is gone", \
         again.returncode == 0 and not os.path.exists(report) \
@@ -4668,17 +4909,17 @@ def case_display_paragraph(work):
     page; Pandoc's Word reader reads such a paragraph as one formula."""
     if not pandoc_ok():
         return
-    folder = os.path.join(work, "decks")
-    os.makedirs(folder)
-    deck(os.path.join(folder, "Lines.pptx"), [
+    folder = place(work, "decks")
+    project(folder)
+    deck(place(folder, "Lines.pptx"), [
         {"shapes": [title(2, "Two Lines"),
                     display_paragraph(4, "<m:r><m:t>x\u2013\u00b5=1</m:t></m:r>",
                                       "<m:r><m:t>y=\u00b5</m:t></m:r>")]}])
-    with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+    with open(place(folder, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  pages:\n    format: html\n  copy:\n    format: source\n")
-    report = os.path.join(folder, "math-repaired.csv")
     first = convert(folder, "--quick")
-    page_path = os.path.join(folder, "pages", "Lines.html")
+    report = place(folder, "math-repaired.csv")
+    page_path = place(folder, "pages", "Lines.html")
     page = html.unescape(open(page_path, encoding="utf-8").read()) \
         if os.path.exists(page_path) else ""
     annotations = re.findall(r'<annotation encoding="application/x-tex">([^<]*)</annotation>',
@@ -4688,7 +4929,7 @@ def case_display_paragraph(work):
         first.returncode == 0 and page.count('display="block"') == 2 \
         and annotations == ["x-\u03bc = 1", "y = \u03bc"], (annotations, first.stderr[-600:])
     rows = rows_of(report)
-    intermediate = os.path.join(folder, "Lines.json")
+    intermediate = os.path.join(laidout.projectpaths.of(folder).pages(), "Lines.json")
     blocks = json.load(open(intermediate, encoding="utf-8"))["blocks"] \
         if os.path.exists(intermediate) else []
     yield "each a paragraph of its own, as Pandoc's PowerPoint writer writes it, so the deck " \
@@ -4697,13 +4938,13 @@ def case_display_paragraph(work):
     yield "and each has a row of its own in the report, the copy's and the page's once", \
         sorted(rows) == sorted([["equation", "Lines", "x\u2013\u00b5 = 1", "x-\u03bc = 1"],
                                 ["equation", "Lines", "y = \u00b5", "y = \u03bc"]]), rows
-    with open(os.path.join(folder, "math-keep.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(folder, "math-keep.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Kind", "Page", "Before", "After"],
                                   ["equation", "Lines", "y = \u00b5"]])
     again = convert(folder, "--quick")
     page = html.unescape(open(page_path, encoding="utf-8").read()) \
         if os.path.exists(page_path) else ""
-    copy = os.path.join(folder, "copy", "Lines.pptx")
+    copy = place(folder, "copy", "Lines.pptx")
     slide = read_part(copy, "ppt/slides/slide1.xml") if os.path.exists(copy) else ""
     yield "a row copied from it keeps its equation in the copy and on the page, the other " \
         "repaired in both, and nothing is warned about", \
@@ -4720,25 +4961,25 @@ def case_math_pandoc_and_stop(work):
     conversion stops before its pages are made."""
     if not pandoc_ok():
         return
-    folder = os.path.join(work, "old")
+    folder = place(work, "old")
     os.makedirs(folder)
-    deck(os.path.join(folder, "maths.pptx"), [
+    deck(place(folder, "maths.pptx"), [
         {"shapes": [title(2, "Scores"), equation(4, Z_OMML)]}])
-    reports = {k: os.path.join(folder, v) for k, v in (
+    reports = {k: place(folder, v) for k, v in (
         ("image_alt_missing", "a.csv"), ("table_headers_new", "t.csv"),
         ("slide_titles_new", "s.csv"), ("slides_check", "check.csv"),
         ("output_check", "output-check.csv"), ("math_repaired", "math-repaired.csv"))}
-    paths = {k: os.path.join(folder, v) for k, v in (
+    paths = {k: place(folder, v) for k, v in (
         ("image_alt", "image-alt.csv"), ("table_headers", "table-headers.csv"),
         ("slide_titles", "slide-titles.csv"), ("math_keep", "math-keep.csv"))}
     target = type("Target", (), {"format": "source", "name": "fixed",
-                                 "output_dir": os.path.join(folder, "fixed"),
+                                 "output_dir": place(folder, "fixed"),
                                  "__getitem__": lambda self, key: key == "math.repair_equations"})()
-    tools = os.path.join(work, "old-pandoc")
+    tools = place(work, "old-pandoc")
     os.makedirs(tools)
-    with open(os.path.join(tools, "pandoc"), "w") as fh:
+    with open(place(tools, "pandoc"), "w") as fh:
         fh.write("#!/bin/sh\necho 'pandoc 2.19.2'\n")
-    os.chmod(os.path.join(tools, "pandoc"), 0o755)
+    os.chmod(place(tools, "pandoc"), 0o755)
     path, said = os.environ["PATH"], []
     os.environ["PATH"] = tools + os.pathsep + path
     del deckrun._tex_pandoc[:]
@@ -4759,13 +5000,13 @@ def case_math_pandoc_and_stop(work):
         and rows_of(reports["math_repaired"])[0][2] == Z_TEX \
         and not any("is older than" in s for s in said), \
         (rows_of(reports["math_repaired"]), said[-6:])
-    stops = os.path.join(work, "stops")
-    os.makedirs(stops)
+    stops = place(work, "stops")
+    project(stops)
     for name in ("Two Words.pptx", "Two-Words.pptx"):
-        deck(os.path.join(stops, name), [{"shapes": [title(2, "Scores"), equation(4, Z_OMML)]}])
-    with open(os.path.join(stops, "conversion.yaml"), "w") as fh:
+        deck(place(stops, name), [{"shapes": [title(2, "Scores"), equation(4, Z_OMML)]}])
+    with open(place(stops, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  pages:\n    format: html\n  copy:\n    format: source\n")
-    with open(os.path.join(stops, "math-keep.csv"), "w", encoding="utf-8", newline="") as fh:
+    with open(place(stops, "math-keep.csv"), "w", encoding="utf-8", newline="") as fh:
         csv.writer(fh).writerows([["Kind", "Page", "Before", "After"],
                                   ["equation", "Two Words", Z_TEX],
                                   ["equation", "Two Words", "q"],
@@ -4836,7 +5077,7 @@ def case_converting_more(work):
     if not problem:
         sys.path.insert(0, HERE)
         import pdftext
-        pdf = os.path.join(folder, "pdf", "Reader.pdf")
+        pdf = place(folder, "pdf", "Reader.pdf")
         yield "a pdf target writes each deck's PDF through ltx-talk, a page for its title " \
             "slide, each section, and each slide shown", \
             "Wrote 1 PDF(s)" in out and "through ltx-talk: 13 page(s)" in out, out[-600:]
@@ -4850,7 +5091,7 @@ def case_converting_more(work):
                 "A Course of Talks" in text and "Ask who paid" not in text \
                 and "Not shown." not in text, text[-600:]
     if present:
-        page = os.path.join(folder, "present", "Reader.html")
+        page = place(folder, "present", "Reader.html")
         shown = open(page, encoding="utf-8").read() if os.path.isfile(page) else ""
         yield "a revealjs target writes each deck's presentation, its slides the deck's, its " \
             "notes in the speaker view", \
@@ -4878,10 +5119,10 @@ def case_rebuild(work):
     folder = converted_folder(work, "targets:\n  again:\n    format: pptx\n    slides:\n"
                                     "      reference_doc: template.pptx\n  plain:\n"
                                     "    format: pptx\n")
-    reference_deck(os.path.join(folder, "template.pptx"))
+    reference_deck(laidout.projectpaths.of(folder).top("template.pptx"))
     result = convert(folder, "--quick")
     out = result.stderr
-    rebuilt = os.path.join(folder, "again", "Reader.pptx")
+    rebuilt = place(folder, "again", "Reader.pptx")
     if rebuilds:
         yield "the deck is rebuilt on the template, and the run says what's lost and what " \
             "it's for", result.returncode == 0 and os.path.isfile(rebuilt) \
@@ -4893,16 +5134,50 @@ def case_rebuild(work):
             titles[:3] == ["A Course of Talks", "Part One", "Formatting"], titles
     yield "and the target without one writes nothing", \
         "target plain is format pptx, and nothing is written for it" in out \
-        and not os.path.exists(os.path.join(folder, "plain")), out[:600]
-    alone = os.path.join(work, "alone")
-    os.makedirs(alone)
-    clean_deck(os.path.join(alone, "clean.pptx"))
-    with open(os.path.join(alone, "conversion.yaml"), "w") as fh:
+        and not os.path.exists(place(folder, "plain")), out[:600]
+    alone = place(work, "alone")
+    project(alone)
+    clean_deck(place(alone, "clean.pptx"))
+    with open(place(alone, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  again:\n    format: pptx\n")
     result = convert(alone)
     yield "a run whose only target is a pptx target with no template stops, nothing written", \
         result.returncode != 0 and "Every target here is format pptx" in result.stderr \
-        and not os.path.exists(os.path.join(alone, "slides-check.csv")), result.stderr[-400:]
+        and not os.path.exists(place(alone, "slides-check.csv")), result.stderr[-400:]
+
+
+def case_ill_formed_parts(work):
+    """A deck one of whose XML parts isn't well-formed XML is refused,
+    naming the part, before the deck code reads it as text, where it could
+    open thousands of an element it never closes; and so is a template
+    (slides.reference_doc) whose layout isn't, before the footer or
+    Pandoc's writer reads it."""
+    bad = place(work, "bad")
+    project(bad)
+    deck_path = clean_deck(place(bad, "clean.pptx"))
+    with zipfile.ZipFile(deck_path, "a") as z:
+        z.writestr("customXml/item1.xml", "<a>" + "<b>" * 3 + "</a>")
+    result = convert(bad)
+    yield "a deck with a part that isn't well-formed XML isn't read, the run naming the part", \
+        result.returncode != 0 and "clean.pptx couldn't be read as a PowerPoint deck: its part " \
+        "customXml/item1.xml isn't well-formed XML" in result.stderr, result.stderr[-400:]
+    if not pptx_pandoc_ok():
+        return
+    folder = converted_folder(work, "targets:\n  again:\n    format: pptx\n    slides:\n"
+                                    "      reference_doc: template.pptx\n")
+    template = laidout.projectpaths.of(folder).top("template.pptx")
+    with zipfile.ZipFile(reference_deck(place(work, "reference.pptx"))) as zin, \
+            zipfile.ZipFile(template, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info)
+            if info.filename == "ppt/slideLayouts/slideLayout1.xml":
+                data = data.replace(b"</p:cSld>", b"<p:sp></p:cSld>", 1)
+            zout.writestr(info, data)
+    result = convert(folder, "--quick")
+    yield "a template whose layout isn't well-formed XML stops the run, naming the part", \
+        result.returncode != 0 and "whose part ppt/slideLayouts/slideLayout1.xml isn't " \
+        "well-formed XML" in result.stderr and not os.path.exists(place(folder, "again")), \
+        result.stderr[-400:]
 
 
 def pptx_pandoc_ok():
@@ -4965,7 +5240,7 @@ def case_round_trip(work):
     # each nested in an item and starting past one, one in the notes, which
     # the Markdown target writes from one with its start beside it; and a
     # link in the notes, which Pandoc's PowerPoint writer takes out.
-    deck(os.path.join(folder, "Cut.pptx"), [
+    deck(place(folder, "Cut.pptx"), [
         {"shapes": [title(2, "Cut Apart", "ctrTitle", box=TITLE_BOX)]},
         {"shapes": [pic(2, "rId2", SPOT, "A red square"),
                     shape(3, "TextBox 2", [p(r("Words after it."))], box=SPOT4)],
@@ -4994,25 +5269,26 @@ def case_round_trip(work):
          "notes_links": {"rId3": FIELD}}],
         master=bulleted_master())
     first = convert(folder, "--quick")
-    trip = os.path.join(work, "trip")
-    shutil.copytree(os.path.join(folder, "md"), trip)
-    with open(os.path.join(trip, "project.yaml"), "w") as fh:
+    trip = project(place(work, "trip"))
+    shutil.copytree(place(folder, "md"), laidout.projectpaths.of(trip).sources(),
+                    dirs_exist_ok=True)
+    with open(place(trip, "project.yaml"), "w") as fh:
         fh.write("project:\n  identifier: org.example.trip\n  title: Trip\n  kind: slides\n")
-    with open(os.path.join(trip, "conversion.yaml"), "w") as fh:
+    with open(place(trip, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  decks:\n    format: pptx\n")
     second = convert(trip, "--quick")
-    original = os.path.join(folder, "Reader.pptx")
-    tripped = os.path.join(trip, "decks", "Reader.pptx")
+    original = place(folder, "Reader.pptx")
+    tripped = place(trip, "decks", "Reader.pptx")
     yield "the deck goes to Markdown and back to PowerPoint", \
         first.returncode == 0 and second.returncode == 0 and os.path.isfile(tripped), \
         (first.stderr + second.stderr)[-600:]
     if not os.path.isfile(tripped):
         return
     # The original as its conversion read it, with its sidecars' decisions.
-    a = deckcompare.read(original, work, alts=rem.alt_rows(os.path.join(folder, "image-alt.csv")),
-                         tables=rem.header_rows(os.path.join(folder, "table-headers.csv")),
-                         titles=rem.title_rows(os.path.join(folder, "slide-titles.csv")),
-                         orders=rem.order_rows(os.path.join(folder, "reading-order.csv")))
+    a = deckcompare.read(original, work, alts=rem.alt_rows(place(folder, "image-alt.csv")),
+                         tables=rem.header_rows(place(folder, "table-headers.csv")),
+                         titles=rem.title_rows(place(folder, "slide-titles.csv")),
+                         orders=rem.order_rows(place(folder, "reading-order.csv")))
     b = deckcompare.read(tripped, work)
     found = deckcompare.compare(a, b)
     what = sorted((d.where, d.what) for d in found)
@@ -5029,9 +5305,9 @@ def case_round_trip(work):
     yield "and the table's, its merged cell", \
         cells is not None and cells.first[0][-1] == "spans" and cells.second[0][-1] == "", \
         cells
-    cut_trip = os.path.join(trip, "decks", "Cut.pptx")
+    cut_trip = place(trip, "decks", "Cut.pptx")
     cut_b = deckcompare.read(cut_trip, work) if os.path.isfile(cut_trip) else {"blocks": []}
-    cut_found = deckcompare.compare(deckcompare.read(os.path.join(folder, "Cut.pptx"), work),
+    cut_found = deckcompare.compare(deckcompare.read(place(folder, "Cut.pptx"), work),
                                     cut_b)
     cut_titles = [s.title for s in deckcompare.slides_of(cut_b)[3]]
     yield "a deck the trip changes by design comes back the same: a slide with no title that " \
@@ -5042,8 +5318,8 @@ def case_round_trip(work):
         cut_titles == ["", "", "", "", "Results (Panel)", "Continued"] and not cut_found, \
         (cut_titles, cut_found)
     cut_md = ""
-    if os.path.isfile(os.path.join(folder, "md", "Cut.md")):
-        with open(os.path.join(folder, "md", "Cut.md"), encoding="utf-8") as fh:
+    if os.path.isfile(place(folder, "md", "Cut.md")):
+        with open(place(folder, "md", "Cut.md"), encoding="utf-8") as fh:
             cut_md = fh.read()
     yield "the Markdown writes such a list from one, its start an empty span at its first item, " \
         "and a list in no item from its own start", \
@@ -5054,8 +5330,9 @@ def case_round_trip(work):
     yield "and the link in the notes as a link, underlined as Google Slides writes one", \
         "Source: [[the data]{.underline}](%s)." % FIELD in cut_md, cut_md[-400:]
     read_back = {}
-    if os.path.isfile(os.path.join(trip, "Cut.filtered.json")):
-        with open(os.path.join(trip, "Cut.filtered.json"), encoding="utf-8") as fh:
+    cut_read = laidout.projectpaths.of(trip).page("Cut")
+    if os.path.isfile(cut_read):
+        with open(cut_read, encoding="utf-8") as fh:
             read_back = json.load(fh)
     starts = [(b["c"][0][0], b["c"][0][1]["t"]) for b in of_kind(read_back, "OrderedList")]
     left = [s for s in of_kind(read_back, "Span") if any(k == "start" for k, _v in s["c"][0][2])]
@@ -5086,7 +5363,7 @@ def case_round_trip(work):
     before = {(d.where, d.what, repr(d.second)) for d in found}
     seen = []
     for n, (label, old, replacement, *where) in enumerate(changes):
-        changed = os.path.join(work, "changed-%d.pptx" % n)
+        changed = place(work, "changed-%d.pptx" % n)
         made = 0
         with zipfile.ZipFile(tripped) as zin, zipfile.ZipFile(changed, "w") as zout:
             for info in zin.infolist():
@@ -5100,44 +5377,58 @@ def case_round_trip(work):
         seen.append((label, made > 0, sorted({(w, k) for w, k, _ in after - before})))
     # util/round-trip-decks.py makes the same trip of a folder's decks.
     tool = subprocess.run(["python3", os.path.join(ROOT, "util", "round-trip-decks.py"), folder,
-                           "--keep", os.path.join(work, "kept")], capture_output=True, text=True)
+                           "--keep", place(work, "kept")], capture_output=True, text=True)
     yield "util/round-trip-decks.py makes the trip of a folder's decks and reports the same", \
         tool.returncode == 1 and "Reader.pptx: 1 difference(s)" in tool.stdout \
         and "Cut.pptx: the same" in tool.stdout and "slide 4 (Links)" not in tool.stdout \
         and "slide 5 (A Table), content:" in tool.stdout \
-        and os.path.isfile(os.path.join(work, "kept", "trip", "decks", "Reader.pptx")), \
+        and os.path.isfile(place(place(work, "kept", "trip"), "decks", "Reader.pptx")), \
         (tool.stdout + tool.stderr)[-600:]
+    # A folder whose settings hold a date that isn't a real day, in a
+    # setting that takes text: the trip is made, with no traceback.
+    dated = place(work, "dated-decks")
+    os.makedirs(dated)
+    shutil.copy(place(folder, "Cut.pptx"), dated)
+    with open(place(dated, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.dated\n  title: Dated\n"
+                 "  subtitle: 2026-02-30\n  language: en\n")
+    dated_trip = subprocess.run(["python3", os.path.join(ROOT, "util", "round-trip-decks.py"),
+                                 dated], capture_output=True, text=True)
+    yield "and makes the trip of a folder whose settings hold 2026-02-30 as a subtitle", \
+        dated_trip.returncode == 0 and "Cut.pptx: the same" in dated_trip.stdout \
+        and "Traceback" not in dated_trip.stderr, \
+        (dated_trip.stdout + dated_trip.stderr)[-600:]
     # A folder whose sidecar Excel's plain "CSV" saved, in Windows-1252.
-    ansi = os.path.join(work, "ansi-decks")
+    ansi = place(work, "ansi-decks")
     os.makedirs(ansi)
-    shutil.copy(os.path.join(folder, "Cut.pptx"), ansi)
-    with open(os.path.join(ansi, "slide-titles.csv"), "w", encoding="cp1252", newline="") as fh:
+    shutil.copy(place(folder, "Cut.pptx"), ansi)
+    with open(place(ansi, "slide-titles.csv"), "w", encoding="cp1252", newline="") as fh:
         fh.write("Slide,Title,Source,Drafted by,Reviewed\r\nCut/slide-256,Caf\u00e9,,,\r\n")
     rewrote = subprocess.run(["python3", os.path.join(ROOT, "util", "round-trip-decks.py"), ansi],
                              capture_output=True, text=True)
-    with open(os.path.join(ansi, "slide-titles.csv"), "rb") as fh:
+    with open(place(ansi, "slide-titles.csv"), "rb") as fh:
         rewritten = fh.read()
     yield "and rewrites a sidecar Excel saved as plain CSV, in Windows-1252, as UTF-8 first, " \
         "the folder's own file, keeping it as it was beside it", \
-        rewrote.returncode in (0, 1) and os.path.join(ansi, "slide-titles.csv") \
+        rewrote.returncode in (0, 1) and place(ansi, "slide-titles.csv") \
         + " wasn't UTF-8" in rewrote.stderr and "Traceback" not in rewrote.stderr \
         and rewritten == ("\ufeffSlide,Title,Source,Drafted by,Reviewed\r\n"
                           "Cut/slide-256,Caf\u00e9,,,\r\n").encode("utf-8") \
-        and os.path.isfile(os.path.join(ansi, "slide-titles.csv.windows-1252")), \
+        and os.path.isfile(place(ansi, "slide-titles.csv.windows-1252")), \
         (rewrote.stdout + rewrote.stderr)[-400:]
     # And one that reads as neither, as "CSV (MS-DOS)" saves Müller: a
     # byte Windows-1252 has no character for, and a capital Mac OS Roman
     # reads inside a word.
     stopping = b"Slide,Title\r\nCut/slide-256,M\x81ller's title\r\n"
-    with open(os.path.join(ansi, "slide-titles.csv"), "wb") as fh:
+    with open(place(ansi, "slide-titles.csv"), "wb") as fh:
         fh.write(stopping)
     stopped = subprocess.run(["python3", os.path.join(ROOT, "util", "round-trip-decks.py"), ansi],
                              capture_output=True, text=True)
-    with open(os.path.join(ansi, "slide-titles.csv"), "rb") as fh:
+    with open(place(ansi, "slide-titles.csv"), "rb") as fh:
         left = fh.read()
     yield "and stops on one that reads as neither, saying how each reads it, the file left as " \
         "it was", \
-        stopped.returncode not in (0, None) and os.path.join(ansi, "slide-titles.csv") \
+        stopped.returncode not in (0, None) and place(ansi, "slide-titles.csv") \
         + " isn't UTF-8, and doesn't read as Windows-1252" in stopped.stderr \
         and "Traceback" not in stopped.stderr and left == stopping, \
         (stopped.stdout + stopped.stderr)[-400:]
@@ -5152,7 +5443,7 @@ def case_round_trip(work):
 # format runs without LibreOffice: its arguments logged, and --convert-to
 # pptx --outdir DIR FILE answered with the deck FAKE_SOFFICE_DECK names,
 # copied to DIR under FILE's name; FAKE_SOFFICE_MODE fail exits 1 saying
-# why, nothing exits 0 having written nothing, garbage writes a file that
+# why after Java's warning, nothing exits 0 having written nothing, garbage writes a file that
 # isn't PowerPoint's, and hang starts a program of its own, as soffice
 # starts soffice.bin, its process id in FAKE_SOFFICE_LOG.pid, and waits.
 FAKE_SOFFICE = r'''#!/usr/bin/env python3
@@ -5162,6 +5453,9 @@ with open(os.environ["FAKE_SOFFICE_LOG"], "a") as fh:
     fh.write("\t".join(args) + "\n")
 mode = os.environ.get("FAKE_SOFFICE_MODE", "ok")
 if mode == "fail":
+    # Java's warning first, as LibreOffice gives it on most machines.
+    print("Warning: failed to launch javaldx - java may not function correctly",
+          file=sys.stderr)
     print("Error: source file could not be loaded", file=sys.stderr)
     sys.exit(1)
 if mode == "nothing":
@@ -5248,29 +5542,403 @@ def case_saved_title(work):
         None, None, ["Just a Slide", "Next"], False), title_slide(empty)
 
 
+def case_untitled_deck_title(work):
+    """A deck with no title slide and no title in its properties is titled
+    in its outputs' metadata as its copy's properties are: by its first
+    slide's title, the slide-titles sidecar's where the slide has none of
+    its own. Its properties' title, where it has one, comes first."""
+    import pptxparse
+    import pptxremediate
+    import pptxsource
+    heading = '<a:p><a:r><a:rPr lang="en-US"/><a:t>Week One Overview</a:t></a:r></a:p>'
+    slides = [{"shapes": [shape(2, "TextBox 1", [heading], box=TITLE_BOX),
+                          content(3, ["What we cover"])]},
+              {"shapes": [title(2, "Next", box=TITLE_BOX), content(3, ["Text"])]}]
+    path = os.path.join(work, "untitled.pptx")
+    deck(path, slides, core_title=None)
+    key = pptxremediate.slide_key("untitled", pptxparse.read(path).slides[0])
+    decided = {key: "Week One Overview"}
+
+    def meta_title(where, titles=None):
+        doc, _record = pptxsource.read(where, work, work, titles=titles)
+        found = doc["meta"].get("title-meta")
+        return found and found["c"]
+    yield "a deck with no title slide and none in its properties is titled by its first " \
+        "slide's title, the sidecar's", meta_title(path, decided) == "Week One Overview", \
+        meta_title(path, decided)
+    yield "and by nothing where the sidecar gives the slide none", \
+        meta_title(path) is None, meta_title(path)
+    named = os.path.join(work, "named.pptx")
+    deck(named, slides, core_title="From the Properties")
+    yield "its properties' title comes first, as the copy keeps it", \
+        meta_title(named, {key.replace("untitled", "named"): "Week One Overview"}) \
+        == "From the Properties", meta_title(named)
+    if not pandoc_ok():
+        return
+    folder = project(place(work, "project"))
+    deck(place(folder, "untitled.pptx"), slides, core_title=None)
+    with open(place(folder, "slide-titles.csv"), "w", encoding="utf-8") as fh:
+        fh.write("Slide,Title\n%s,Week One Overview\n" % key)
+    with open(place(folder, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  copy:\n    format: source\n  pages:\n    format: html\n")
+    result = convert(folder, "--quick")
+    page = open(place(folder, "pages", "untitled.html"), encoding="utf-8").read() \
+        if os.path.isfile(place(folder, "pages", "untitled.html")) else ""
+    with zipfile.ZipFile(place(folder, "copy", "untitled.pptx")) as z:
+        core = z.read("docProps/core.xml").decode("utf-8")
+    checks = {row[1] for row in rows_of(place(folder, "output-check.csv"))}
+    yield "the page's <title> is the first slide's title, the copy's properties' title too, and " \
+        "the page isn't named by its file", \
+        result.returncode == 0 and "<title>Week One Overview</title>" in page \
+        and "<dc:title>Week One Overview</dc:title>" in core \
+        and "title-is-file-name" not in checks, (re.findall(r"<title>.*?</title>", page),
+                                                 sorted(checks), result.stderr[-400:])
+
+
+def case_deck_title_row(work):
+    """A deck's own title, from a row of the slide-titles sidecar keyed on
+    its name alone: its outputs take it, its copy's properties take it in
+    place of theirs, written by parsing the part (a title in a comment
+    isn't its title, one under another prefix is replaced and not added
+    to, a part that doesn't parse is left and said), and the report
+    drafts the row where its properties' title isn't its first slide's."""
+    import pptxparse
+    import pptxremediate
+    import pptxsource
+    dc = 'xmlns:dc="http://purl.org/dc/elements/1.1/"'
+    cp = 'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"'
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    stale = head + '<cp:coreProperties %s %s><!-- <dc:title>Not this</dc:title> -->' \
+        '<dc:title>Old Edition</dc:title><dc:creator>Test</dc:creator></cp:coreProperties>' % (cp, dc)
+    other = head + '<cp:coreProperties %s xmlns:purl="http://purl.org/dc/elements/1.1/">' \
+        '<purl:title>Old Edition</purl:title></cp:coreProperties>' % cp
+    bare = head + '<cp:coreProperties %s xmlns:purl="http://purl.org/dc/elements/1.1/">' \
+        '<purl:creator>Test</purl:creator></cp:coreProperties>' % cp
+    nasty = "Costs <of> R&D\x07 now"
+    new, n, why = pptxremediate.set_core_title(stale, "New Edition", replace=True)
+    kept, kept_n, _ = pptxremediate.set_core_title(stale, "New Edition")
+    yield "a stale title is replaced in place, and one in a comment left as it is, the part's " \
+        "declaration kept; without replace it's left", n == 1 and why is None \
+        and new.startswith(head.strip()) and "<dc:title>New Edition</dc:title>" in new \
+        and "<!-- <dc:title>Not this</dc:title> -->" in new and new.count("<dc:title>") == 2 \
+        and kept == stale and kept_n == 0, new
+    under, n2, _ = pptxremediate.set_core_title(other, "New Edition", replace=True)
+    added, n3, _ = pptxremediate.set_core_title(bare, "New Edition")
+    yield "a title under another prefix bound to Dublin Core is replaced, not added beside, " \
+        "and one added uses that prefix", n2 == 1 and under.count("<purl:title>") == 1 \
+        and "<purl:title>New Edition</purl:title>" in under \
+        and "dc:title" not in under and n3 == 1 and "<purl:title>New Edition</purl:title>" in added, \
+        (under, added)
+    odd, n4, _ = pptxremediate.set_core_title(stale, nasty, replace=True)
+    yield "a title holding <, &, and a control character is written as text, the control out", \
+        n4 == 1 and "<dc:title>Costs &lt;of&gt; R&amp;D now</dc:title>" in odd \
+        and "\x07" not in odd, odd
+    broken = head + "<cp:coreProperties %s %s><dc:title>Old" % (cp, dc)
+    typed = head + '<!DOCTYPE x [<!ENTITY e "Old">]><cp:coreProperties %s %s><dc:title>&e;' \
+        '</dc:title></cp:coreProperties>' % (cp, dc)
+    left = [pptxremediate.set_core_title(x, "New Edition", replace=True) for x in (broken, typed)]
+    yield "a part that doesn't parse, or declares a document type, is left as it is, and why said", \
+        [(x == y, n) for (x, n, _), y in zip(left, (broken, typed))] == [(True, 0), (True, 0)] \
+        and all(w for _x, _n, w in left), left
+    sidecar = os.path.join(work, "titles.csv")
+    with open(sidecar, "w", encoding="utf-8") as fh:
+        fh.write("Slide,Title\nweek-1,  The \u202eNew\x07  Title \nweek-2,\nweek-2/slide-256,\n")
+    read = pptxremediate.title_rows(sidecar)
+    yield "the sidecar reads a deck's row by its name alone, cleaned, a blank one kept as a " \
+        "decision, and a slide's blank row as no row", \
+        read == {"week-1": "The New Title", "week-2": ""}, read
+    slides = [{"shapes": [title(2, "Chapter 1 An Introduction", box=TITLE_BOX),
+                          content(3, ["What we cover"])]},
+              {"shapes": [title(2, "Next", box=TITLE_BOX), content(3, ["Text"])]}]
+    path = os.path.join(work, "week-1.pptx")
+    deck(path, slides, core_title="Sociology 2nd Edition - Chapter 1")
+    doc, _record = pptxsource.read(path, work, work, titles={"week-1": "Chapter 1 An Introduction"})
+    meta = {k: doc["meta"].get(k, {}).get("c") for k in ("title-meta", "pagetitle")}
+    yield "a conversion gives the deck's row as its outputs' title, its page's too", \
+        meta == {"title-meta": "Chapter 1 An Introduction",
+                 "pagetitle": "Chapter 1 An Introduction"}, meta
+    problems = []
+    out = os.path.join(work, "week-1-copy.pptx")
+    rem.remediate(path, out, titles={"week-1": "Chapter 1 An Introduction"}, problems=problems)
+    copied = pptxparse.read(out).core_title
+    broken_deck = os.path.join(work, "broken.pptx")
+    with zipfile.ZipFile(path) as z, zipfile.ZipFile(broken_deck, "w") as w:
+        for info in z.infolist():
+            w.writestr(info, broken.encode("utf-8") if info.filename == "docProps/core.xml"
+                       else z.read(info))
+    problems_broken = []
+    rem.remediate(broken_deck, os.path.join(work, "broken-copy.pptx"),
+                  titles={"broken": "Chapter 1 An Introduction"}, problems=problems_broken)
+    yield "the copy's properties take the deck's row in place of their stale title; a part " \
+        "that doesn't parse is left, and the copy says so", \
+        copied == "Chapter 1 An Introduction" and not problems \
+        and [k for k, _w in problems_broken] == ["broken"], (copied, problems, problems_broken)
+    rows = deckrun.deck_title_rows("week-1.pptx", "week-1", pptxparse.read(path), {})
+    none = deckrun.deck_title_rows("week-1.pptx", "week-1", pptxparse.read(path), {"week-1": ""})
+    yield "the report drafts the deck's row, its first slide's title, where its properties' " \
+        "title isn't that, and none once a row decides it", \
+        [r[:2] + r[3:4] for r in rows] == [["week-1", "Chapter 1 An Introduction", "TI"]] \
+        and "Sociology 2nd Edition - Chapter 1" in rows[0][2] and none == [], (rows, none)
+    if not pandoc_ok():
+        return
+    folder = project(place(work, "project"))
+    deck(place(folder, "week-1.pptx"), slides, core_title="Sociology 2nd Edition - Chapter 1")
+    with open(place(folder, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  copy:\n    format: source\n  pages:\n    format: html\n")
+    first = convert(folder, "--quick")
+    drafted = [r for r in rows_of(place(folder, "slide-titles-new.csv")) if r[0] == "week-1"]
+    with open(place(folder, "slide-titles.csv"), "w", encoding="utf-8") as fh:
+        fh.write("Slide,Title\nweek-1,Chapter 1 An Introduction\n")
+    second = convert(folder, "--quick")
+    page = open(place(folder, "pages", "week-1.html"), encoding="utf-8").read()
+    with zipfile.ZipFile(place(folder, "copy", "week-1.pptx")) as z:
+        core = z.read("docProps/core.xml").decode("utf-8")
+    after = [r for r in rows_of(place(folder, "slide-titles-new.csv")) if r[0] == "week-1"]
+    yield "through a run: the row drafted; decided, the page's <title> and the copy's " \
+        "properties are the row's, and the row is off the report", \
+        first.returncode == 0 and second.returncode == 0 and len(drafted) == 1 \
+        and "<title>Chapter 1 An Introduction</title>" in page \
+        and "<dc:title>Chapter 1 An Introduction</dc:title>" in core and not after, \
+        (drafted, re.findall(r"<title>.*?</title>", page), core[-300:], second.stderr[-400:])
+
+
+def case_untargeted_part(work):
+    """A project's slides part that no target names, its decks a zip in
+    upstream/: a run builds the book, then unpacks the decks and checks
+    them, their reports written and nothing built, saying so; a run with
+    --check-only unpacks nothing, as before."""
+    def made(name):
+        folder = os.path.join(work, name)
+        os.makedirs(os.path.join(folder, "src", "book"))
+        os.makedirs(os.path.join(folder, "upstream"))
+        with open(os.path.join(folder, "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nText.\n")
+        with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  identifier: org.example.two\n  title: Two\n  language: en\n"
+                     "  parts:\n    book:\n      kind: book\n    slides:\n      kind: slides\n"
+                     "      from: upstream/decks.zip\n")
+        with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n  pages:\n    format: html\n")
+        loose = os.path.join(work, name + "-talk.pptx")
+        deck(loose, [{"shapes": [content(3, ["No title here"])]}])
+        with zipfile.ZipFile(os.path.join(folder, "upstream", "decks.zip"), "w") as z:
+            z.write(loose, "talk.pptx")
+        return folder
+    if not pandoc_ok():
+        return
+    folder = made("two")
+    result = convert(folder)
+    said = result.stdout + result.stderr
+    reports = os.path.join(folder, "output", "reports", "slides")
+    yield "a run builds the book, then unpacks the slides part no target names and checks it, " \
+        "saying so, its reports written", result.returncode == 0 \
+        and os.path.isfile(os.path.join(folder, "output", "pages", "one.html")) \
+        and os.path.isfile(os.path.join(folder, "src", "slides", "talk.pptx")) \
+        and "which no target names: checked" in said \
+        and os.path.isfile(os.path.join(reports, "slides-check.csv")) \
+        and os.path.isfile(os.path.join(reports, "slide-titles-new.csv")), \
+        (result.returncode, said[-600:], sorted(os.listdir(os.path.join(folder, "output"))))
+    yield "and builds nothing from it", \
+        sorted(n for n in os.listdir(os.path.join(folder, "output"))
+               if not n.startswith(".") and n not in ("reports", "work", "ti-build.yaml",
+                                                      "packages")) == ["pages"], \
+        sorted(os.listdir(os.path.join(folder, "output")))
+    other = made("check")
+    checked = convert(other, "--check-only")
+    yield "a run with --check-only unpacks nothing, and says the part isn't checked", \
+        checked.returncode == 0 and not os.path.exists(os.path.join(other, "src", "slides",
+                                                                    "talk.pptx")) \
+        and "isn't checked" in checked.stdout + checked.stderr, \
+        (checked.returncode, (checked.stdout + checked.stderr)[-600:])
+
+
+def drawn_list_slides():
+    """Three slides: four items drawn with a small square for each bullet,
+    on a card behind them (slide 1); three with a box for each number, 03
+    to 05 (slide 2); and what isn't a list (slide 3): a lone mark beside a
+    text box, an icon with two text boxes beside it, and a hidden text
+    box."""
+    pt = 12700
+
+    def rows(first_id, items, mark, top=1600000):
+        shapes = []
+        for n, text in enumerate(items):
+            y = top + n * 600000
+            sid = first_id + 2 * n
+            if mark is None:
+                shapes.append(rect(sid, "Bullet %d" % sid, (600000, y + 140000, 12 * pt, 12 * pt)))
+            else:
+                shapes.append(textbox(sid, "Number %d" % sid, ["%02d" % (mark + n)],
+                                      (600000, y, 30 * pt, 400000)))
+            right = 600000 + (12 if mark is None else 30) * pt + 10 * pt
+            shapes.append(textbox(sid + 1, "Item %d" % (sid + 1), [text], (right, y, 6000000, 400000)))
+        return shapes
+    card = rect(3, "Card", (500000, 1500000, 7500000, 2600000))
+    return [{"shapes": [title(2, "Goals", box=TITLE_BOX), card]
+             + rows(4, ["Confidentiality first", "Integrity next", "Availability always",
+                        "Accountability too"], None)},
+            {"shapes": [title(2, "Steps", box=TITLE_BOX)]
+             + rows(4, ["Find the assets", "Name the threats", "Choose the controls"], 3)},
+            {"shapes": [title(2, "Neither", box=TITLE_BOX),
+                        rect(4, "Bullet 4", (600000, 1740000, 12 * pt, 12 * pt)),
+                        textbox(5, "Alone", ["One thing only"], (879400, 1600000, 6000000, 400000)),
+                        rect(6, "Icon", (600000, 3000000, 12 * pt, 12 * pt)),
+                        textbox(7, "Upper", ["Above the middle"], (879400, 2900000, 3000000, 400000)),
+                        textbox(8, "Lower", ["Beside it as well"], (879400, 2950000, 3000000,
+                                                                   400000)),
+                        textbox(9, "Secret", ["Hidden words"], (879400, 4000000, 3000000, 400000))
+                        .replace('name="Secret"', 'name="Secret" hidden="1"')]}]
+
+
+def many_marks_slide(count):
+    """A slide of count boxes holding 1, each beside count tall text boxes
+    that span every one of them: no list, and every mark's neighbors to
+    read."""
+    pt = 12700
+    shapes = [title(2, "Many", box=TITLE_BOX)]
+    for n in range(count):
+        shapes.append(textbox(3 + 2 * n, "Number", ["1"], (600000, 1600000 + n * 1000, 30 * pt,
+                                                            1000)))
+        shapes.append(textbox(4 + 2 * n, "Tall", ["tall"], (600000 + 40 * pt, 1500000, 3000000,
+                                                            4000000)))
+    return {"shapes": shapes}
+
+
+def case_drawn_lists(work):
+    """A list drawn with a shape or a number in a box of its own for each
+    item, not PowerPoint's bullets: found, and not read as a drawn diagram;
+    drafted into drawn-lists-new.csv; and, once a row decides it, read as
+    a list in a page, a numbered one from its first number, its marks left
+    out, while the copy keeps it as it's drawn. A blank row leaves the
+    slide as it is; a row naming shapes the slide hasn't is said."""
+    path = os.path.join(work, "drawn.pptx")
+    deck(path, drawn_list_slides())
+    parsed = pptxparse.read(path)
+    lists = [pptxcheck.drawn_lists(slide) for slide in parsed.slides]
+    found = [(f.check, f.where) for f in pptxcheck.check(parsed)]
+    yield "a column of small shapes, and one of numbers in boxes, each beside a text box, are " \
+        "found as lists, and a lone mark or a mark beside two boxes isn't", \
+        [[(one.kind, [s.id for s in one.items], [s.id for s in one.marks], one.start)
+          for one in ones] for ones in lists] == [
+            [("bulleted", ["5", "7", "9", "11"], ["4", "6", "8", "10"], 1)],
+            [("numbered", ["5", "7", "9"], ["4", "6", "8"], 3)], []], lists
+    pieces = [s.name for s in pptxcheck.drawn(parsed.slides[0])]
+    yield "each is a pptx-drawn-list finding, and neither a list's marks and items nor the card " \
+        "behind them are a drawn diagram's pieces", \
+        sorted(c for c, _ in found if c in ("pptx-drawn-list", "pptx-drawn-diagram")) \
+        == ["pptx-drawn-list", "pptx-drawn-list"] and pieces == [], (found, pieces)
+    many = os.path.join(work, "many.pptx")
+    deck(many, [many_marks_slide(1500)])
+    slide = pptxparse.read(many).slides[0]
+    started = time.process_time()
+    none = pptxcheck.drawn_lists(slide)
+    took = time.process_time() - started
+    yield "1,500 boxes of a number, each beside 1,500 tall text boxes, read in time and no list " \
+        "(each mark's neighbors found by where they start, not by reading every box for each, " \
+        "nor every mark for each neighbor)", none == [] and took < 5, (len(none), round(took, 2))
+    junk = {"other/slide-%d/shape-%d" % (n // 50, n % 50): (["5"], "bulleted", ["4"])
+            for n in range(100000)}
+    junk["drawn/slide-256/shape-11"] = (["11"], "bulleted", ["10"])
+    reader = pptxsource.Reader(path, work, lists=junk)
+    started = time.process_time()
+    asked = [len(reader.drawn_lists(s)) for _ in range(1400) for s in reader.deck.slides]
+    took = time.process_time() - started
+    reader.zip.close()
+    yield "a sidecar of 100,000 rows for another deck's slides, a slide's rows found for each " \
+        "of 4,200 slides in time, by its key", asked == [1, 0, 0] * 1400 and took < 1, \
+        (asked[:3], round(took, 2))
+    if not pandoc_ok():
+        return
+    folder = project(place(work, "project"))
+    deck(place(folder, "drawn.pptx"), drawn_list_slides())
+    with open(place(folder, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  copy:\n    format: source\n  pages:\n    format: html\n")
+    result = convert(folder, "--quick")
+    drafted = rows_of(place(folder, "drawn-lists-new.csv"))
+    yield "drawn-lists-new.csv drafts a row for each, keyed on its first item, with its items, " \
+        "kind, and marks, drafted by TI", result.returncode == 0 and \
+        [row[:4] + row[6:7] for row in drafted] == [
+            ["drawn/slide-256/shape-5", "5 7 9 11", "bulleted", "4 6 8 10", "TI"],
+            ["drawn/slide-257/shape-5", "5 7 9", "numbered", "4 6 8", "TI"]], \
+        (drafted, result.stderr[-400:])
+    if len(drafted) != 2:
+        return
+
+    def page():
+        where = place(folder, "pages", "drawn.html")
+        return open(where, encoding="utf-8").read() if os.path.isfile(where) else ""
+    before = page()
+    yield "undecided, the items are read one by one, the numbers as text", \
+        "<li>" not in before and "<p>03</p>" in before, re.findall(r"<(?:ul|ol|li)[^>]*>", before)
+    with open(place(folder, "drawn-lists.csv"), "w", encoding="utf-8") as fh:
+        fh.write("List,Items,Kind,Marks\n" + "".join(",".join(row[:4]) + "\n" for row in drafted))
+    result = convert(folder, "--quick")
+    after = page()
+    with zipfile.ZipFile(place(folder, "copy", "drawn.pptx")) as z:
+        copied = z.read("ppt/slides/slide1.xml").decode("utf-8")
+    yield "decided, a page reads each as a list, a numbered one from its first number, its " \
+        "marks left out", result.returncode == 0 \
+        and re.search(r"<ul>\s*<li>Confidentiality first</li>\s*<li>Integrity next</li>"
+                      r"\s*<li>Availability always</li>\s*<li>Accountability too</li>\s*</ul>",
+                      after) is not None \
+        and re.search(r'<ol start="3" type="1">\s*<li>Find the assets</li>', after) is not None \
+        and "<p>03</p>" not in after and "<p>Confidentiality first</p>" not in after \
+        and not rows_of(place(folder, "drawn-lists-new.csv")), \
+        (re.findall(r"<(?:ul|ol|li|p)[^>]*>[^<]*", after), result.stderr[-400:])
+    yield "and the copy keeps the list as it's drawn", 'name="Bullet 4"' in copied \
+        and 'name="Item 11"' in copied, copied[:300]
+    with open(place(folder, "drawn-lists.csv"), "w", encoding="utf-8") as fh:
+        fh.write("List,Items,Kind,Marks\n%s,,,\n%s,5 7 99,numbered,4 6 8\n"
+                 "drawn/slide-258/shape-7,7 8,bulleted,6\n"
+                 "drawn/slide-258/shape-9,9 5,bulleted,4\n"
+                 % (drafted[0][0], drafted[1][0]))
+    result = convert(folder, "--quick")
+    after = page()
+    said = result.stdout + result.stderr
+    yield "a blank row leaves its slide as it is, and off the report; a row naming a shape the " \
+        "slide hasn't is said, and its items read one by one", result.returncode == 0 \
+        and "<li>Confidentiality first" not in after and "<li>Find the assets" not in after \
+        and "<p>Integrity next</p>" in after and "<p>04</p>" in after \
+        and not rows_of(place(folder, "drawn-lists-new.csv")) \
+        and "drawn-lists.csv naming shapes a slide hasn't" in said \
+        and "drawn/slide-257/shape-5" in said, (re.findall(r"<(?:ul|ol|li)[^>]*>", after), said[-600:])
+    yield "a row a person wrote for a list the drafts don't find is read, and not said to match " \
+        "nothing; one naming a hidden shape as an item is left as it is and said, its words not " \
+        "read", re.search(r"<ul>\s*<li>Above the middle</li>\s*<li>Beside it as well</li>\s*</ul>",
+                          after) is not None \
+        and "match no list drawn with marks" not in said \
+        and "drawn/slide-258/shape-9" in said and "Hidden words" not in after \
+        and "<p>One thing only</p>" in after, \
+        (re.findall(r"<(?:ul|ol|li|p)[^>]*>[^<]*", after), said[-600:])
+
+
 def case_other_formats(work):
     """Decks in other formats, an ODP or a PowerPoint 97-2003 deck, saved as
-    PowerPoint beside them through LibreOffice before a slides run reads
-    them (decksave.py), with a stand-in for LibreOffice that answers with a
-    deck of the suite's, so it runs without one."""
+    PowerPoint into the part's work folder through LibreOffice before a
+    slides run reads them (decksave.py), with a stand-in for LibreOffice
+    that answers with a deck of the suite's, so it runs without one."""
     import decksave
     import time
-    tools = os.path.join(work, "tools")
+    tools = place(work, "tools")
     os.makedirs(tools)
-    fake = os.path.join(tools, "soffice")
+    fake = place(tools, "soffice")
     with open(fake, "w") as fh:
         fh.write(FAKE_SOFFICE)
     os.chmod(fake, 0o755)
-    log = os.path.join(work, "soffice.log")
-    answer = os.path.join(work, "answer.pptx")
+    log = place(work, "soffice.log")
+    answer = place(work, "answer.pptx")
     saved_deck(answer)
     env = dict(os.environ, LIBREOFFICE=fake, FAKE_SOFFICE_LOG=log, FAKE_SOFFICE_DECK=answer)
-    missing = os.path.join(tools, "missing")
+    missing = place(tools, "missing")
 
     def run(where, *flags, **extra):
-        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quiet", *flags],
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quiet", *flags],
                               cwd=where, env=dict(env, **extra), capture_output=True, text=True,
                               stdin=subprocess.DEVNULL)
+
+    def kept(folder, name):
+        """Where a run keeps a deck it saved as PowerPoint."""
+        return os.path.join(folder, "output", "work", "parts", "slides", name)
 
     def calls():
         if not os.path.exists(log):
@@ -5279,10 +5947,10 @@ def case_other_formats(work):
             return [line.rstrip("\n").split("\t") for line in fh]
 
     def folder_of(name, *decks):
-        where = os.path.join(work, name)
-        os.makedirs(where)
+        where = place(work, name)
+        project(where)
         for deck_name in decks:
-            path = os.path.join(where, deck_name)
+            path = place(where, deck_name)
             if deck_name.endswith(".odp"):
                 odp_file(path)
             elif deck_name.endswith(".ppt"):
@@ -5293,15 +5961,19 @@ def case_other_formats(work):
         return where
 
     folder = folder_of("decks", "talk.odp")
-    odp = os.path.join(folder, "talk.odp")
+    odp = place(folder, "talk.odp")
     with open(odp, "rb") as fh:
         before = fh.read()
     result = run(folder)
-    yield "a deck in ODP is saved as PowerPoint beside it, and the run reads that as the deck", \
-        result.returncode == 0 and os.path.exists(os.path.join(folder, "talk.pptx")) \
-        and "Saved 1 deck(s) as PowerPoint through LibreOffice, each beside its original " \
-        "(talk.odp as talk.pptx): from now on each PowerPoint file is the deck" in result.stderr \
-        and os.path.exists(os.path.join(folder, "remediated", "talk.pptx")), result.stderr[-700:]
+    yield "a deck in ODP is saved as PowerPoint into the part's work folder, not among the " \
+        "sources, and the run reads that in its place", \
+        result.returncode == 0 and os.path.isfile(kept(folder, "talk.pptx")) \
+        and not os.path.exists(place(folder, "talk.pptx")) \
+        and "Saved 1 deck(s) as PowerPoint through LibreOffice, into output/work/parts/slides/ " \
+        "(talk.odp as talk.pptx): the run reads each PowerPoint file in its original's place, " \
+        "and the sidecars' rows name it. Correct the original, or the sidecars; a run saves a " \
+        "deck again once its original changes." in result.stderr \
+        and os.path.exists(place(folder, "remediated", "talk.pptx")), result.stderr[-700:]
     with open(odp, "rb") as fh:
         yield "the original is left as it is", fh.read() == before, ""
     asked = calls()
@@ -5316,60 +5988,90 @@ def case_other_formats(work):
         os.path.dirname(asked[0][asked[0].index("--outdir") + 1])), asked
     result = run(folder)
     yield "a later run reads the PowerPoint file, and doesn't save the original again", \
-        result.returncode == 0 and len(calls()) == 1 and "1 deck(s) here aren't read, each " \
-        "one's PowerPoint file beside it being the deck in its place, saved from it or its " \
-        "other export (talk.pptx for talk.odp)" in result.stderr \
-        and "newer" not in result.stderr, result.stderr[-700:]
-    later = os.path.getmtime(os.path.join(folder, "talk.pptx")) + 60
+        result.returncode == 0 and len(calls()) == 1 and "NOTE: 1 deck(s) here are read as " \
+        "the PowerPoint file a run saved from each, kept in output/work/parts/slides/ " \
+        "(talk.odp as talk.pptx), the original being as it was then" in result.stderr \
+        and os.path.exists(place(folder, "remediated", "talk.pptx")), result.stderr[-700:]
+    later = os.path.getmtime(kept(folder, "talk.pptx")) + 60
     os.utime(odp, (later, later))
     result = run(folder)
-    yield "an original newer than its PowerPoint file is warned of", \
-        "WARNING: talk.odp is newer than talk.pptx, which is read in its place: if talk.odp " \
-        "has changes talk.pptx hasn't, delete talk.pptx and run again" in result.stderr, \
-        result.stderr[-500:]
-    old = os.path.join(folder, "older.ppt")
+    yield "an original touched, but no different, isn't saved again", \
+        result.returncode == 0 and len(calls()) == 1, result.stderr[-500:]
+    with zipfile.ZipFile(odp, "a") as zf:
+        zf.writestr("changed.txt", "a change")
+    result = run(folder)
+    yield "one that has changed is saved again, said so", \
+        result.returncode == 0 and len(calls()) == 2 and "a run saves a deck again once its " \
+        "original changes, as talk.odp had." in result.stderr, result.stderr[-500:]
+    os.remove(os.path.join(os.path.dirname(kept(folder, "talk.pptx")), "saved-decks.json"))
+    result = run(folder)
+    yield "and so is one whose record of what it was saved from is gone", \
+        result.returncode == 0 and len(calls()) == 3, result.stderr[-500:]
+    export = place(folder, "export.odp")
+    odp_file(export)
+    clean_deck(place(folder, "export.pptx"))
+    later = os.path.getmtime(place(folder, "export.pptx")) + 60
+    os.utime(export, (later, later))
+    result = run(folder)
+    yield "a deck whose PowerPoint file is beside it among the sources isn't saved, the file " \
+        "read in its place", result.returncode == 0 and len(calls()) == 3 \
+        and "NOTE: 1 deck(s) here aren't read, each one's PowerPoint file beside it being the " \
+        "deck in its place, saved from it or its other export (export.pptx for export.odp)" \
+        in result.stderr and not os.path.exists(kept(folder, "export.pptx")), \
+        result.stderr[-700:]
+    yield "and an original newer than that file is warned of", \
+        "WARNING: export.odp is newer than export.pptx, which is read in its place: if " \
+        "export.odp has changes export.pptx hasn't, delete export.pptx and run again" \
+        in result.stderr, result.stderr[-500:]
+    os.remove(export)
+    os.remove(place(folder, "export.pptx"))
+    old = place(folder, "older.ppt")
     with open(old, "wb") as fh:
         fh.write(deckrun.OLE + b"\0" * 504)
     result = run(folder, "--check-only")
     yield "--check-only says what it would save, and saves nothing", \
-        result.returncode == 0 and not os.path.exists(os.path.join(folder, "older.pptx")) \
-        and len(calls()) == 1 and "1 deck(s) here would be saved as PowerPoint through " \
-        "LibreOffice, each beside its original (older.ppt as older.pptx), and then checked; " \
-        "a --check-only run saves nothing." in result.stderr, result.stderr[-500:]
+        result.returncode == 0 and not os.path.exists(kept(folder, "older.pptx")) \
+        and len(calls()) == 3 and "1 deck(s) here would be saved as PowerPoint through " \
+        "LibreOffice, into output/work/parts/slides/ (older.ppt as older.pptx), and then " \
+        "checked; a --check-only run saves nothing." in result.stderr, result.stderr[-500:]
     result = run(folder, "--check-only", LIBREOFFICE=missing)
     yield "and without LibreOffice, how to save one by hand", \
         result.returncode == 0 and "LibreOffice is needed for that, and LIBREOFFICE names " \
         "%s, which isn't a program here: sudo apt install libreoffice-impress. Or save each " \
         "as PowerPoint yourself" % missing in result.stderr, result.stderr[-500:]
     result = run(folder, FAKE_SOFFICE_MODE="fail")
-    yield "a deck LibreOffice can't save is named, saying why, with nothing left beside it, " \
-        "and the rest are read, the run's status 1", \
+    yield "a deck LibreOffice can't save is named, saying why, past its warning about Java, " \
+        "with nothing left beside it, and the rest are read, the run's status 1", \
         result.returncode == 1 and "ERROR: older.ppt couldn't be saved as PowerPoint: " \
         "LibreOffice wrote no PowerPoint file (exit status 1; Error: source file could not be " \
         "loaded; a deck saved with a password can't be, and LibreOffice needs its Impress " \
         "(libreoffice-impress) for any)." in result.stderr \
         and "Slides: 1 PowerPoint deck(s)" in result.stderr \
-        and not os.path.exists(os.path.join(folder, "older.pptx")), result.stderr[-600:]
+        and not os.path.exists(kept(folder, "older.pptx")), result.stderr[-600:]
     result = run(folder, FAKE_SOFFICE_MODE="nothing")
     yield "and so is one LibreOffice writes nothing for, though it says nothing either", \
         result.returncode == 1 and "ERROR: older.ppt couldn't be saved as PowerPoint: " \
         "LibreOffice wrote no PowerPoint file." in result.stderr \
-        and not os.path.exists(os.path.join(folder, "older.pptx")), result.stderr[-500:]
+        and not os.path.exists(kept(folder, "older.pptx")), result.stderr[-500:]
     result = run(folder, FAKE_SOFFICE_MODE="garbage")
     yield "and one whose PowerPoint file isn't one", \
         result.returncode == 1 and "ERROR: older.ppt couldn't be saved as PowerPoint: " \
         "LibreOffice wrote no PowerPoint file." in result.stderr \
-        and not os.path.exists(os.path.join(folder, "older.pptx")), result.stderr[-500:]
+        and not os.path.exists(kept(folder, "older.pptx")), result.stderr[-500:]
     os.remove(old)
+    os.remove(odp)
+    result = run(folder, "--check-only")
+    yield "a deck saved earlier whose original is gone isn't read", \
+        result.returncode != 0 and "talk.pptx" not in result.stderr, result.stderr[-500:]
 
     bad = folder_of("bad", "clean.pptx")
-    with open(os.path.join(bad, "empty.odp"), "wb"):
+    with open(place(bad, "empty.odp"), "wb"):
         pass
-    with open(os.path.join(bad, "text.odp"), "w") as fh:
+    with open(place(bad, "text.odp"), "w") as fh:
         fh.write("not a deck")
-    odp_file(os.path.join(bad, "locked.odp"), encrypted=True)
-    clean_deck(os.path.join(bad, "renamed.ppt"))
-    clean_deck(os.path.join(bad, "misnamed.odp"))
+    odp_file(place(bad, "locked.odp"), encrypted=True)
+    clean_deck(place(bad, "renamed.ppt"))
+    clean_deck(place(bad, "misnamed.odp"))
     asked = len(calls())
     result = run(bad)
     yield "a file that isn't a deck of its kind is named before LibreOffice sees it, and the " \
@@ -5383,8 +6085,9 @@ def case_other_formats(work):
                 "97-2003 deck (it's a PowerPoint file: renamed .pptx, it can be read).",
                 "ERROR: misnamed.odp couldn't be saved as PowerPoint: it isn't an OpenDocument "
                 "presentation (it's a PowerPoint file: renamed .pptx, it can be read).")) \
-        and os.path.exists(os.path.join(bad, "remediated", "clean.pptx")) \
-        and not any(n.endswith(".pptx") and n != "clean.pptx" for n in os.listdir(bad)), \
+        and os.path.exists(place(bad, "remediated", "clean.pptx")) \
+        and not any(n.endswith(".pptx") and n != "clean.pptx" for n in os.listdir(bad)) \
+        and not any(n.endswith(".pptx") for n in os.listdir(os.path.dirname(kept(bad, "x")))), \
         result.stderr[-900:]
 
     alone = folder_of("alone", "talk.odp")
@@ -5395,63 +6098,68 @@ def case_other_formats(work):
         "here" % missing in result.stderr \
         and "File > Save As, PowerPoint 2007-365" in result.stderr \
         and "Nothing was converted." in result.stderr and "left out" not in result.stderr \
-        and not os.path.exists(os.path.join(alone, "talk.pptx")), result.stderr[-500:]
-    clean_deck(os.path.join(alone, "clean.pptx"))
+        and not os.path.exists(kept(alone, "talk.pptx")), result.stderr[-500:]
+    clean_deck(place(alone, "clean.pptx"))
     result = run(alone, LIBREOFFICE=missing)
     yield "beside a PowerPoint deck, it's left out with a warning, and the deck is read", \
         result.returncode == 0 and "They're left out." in result.stderr \
-        and os.path.exists(os.path.join(alone, "remediated", "clean.pptx")) \
-        and not os.path.exists(os.path.join(alone, "remediated", "talk.pptx")), \
+        and os.path.exists(place(alone, "remediated", "clean.pptx")) \
+        and not os.path.exists(place(alone, "remediated", "talk.pptx")), \
         result.stderr[-500:]
-    os.remove(os.path.join(alone, "clean.pptx"))
+    os.remove(place(alone, "clean.pptx"))
     result = run(alone, LIBREOFFICE="soffice", PATH=tools + os.pathsep + os.environ["PATH"])
     yield "LIBREOFFICE can name a command on the path", result.returncode == 0 \
-        and os.path.exists(os.path.join(alone, "talk.pptx")), result.stderr[-400:]
+        and os.path.exists(kept(alone, "talk.pptx")), result.stderr[-400:]
 
     clash = folder_of("clash", "a.odp", "a.ppt", "clean.pptx")
     result = run(clash)
     yield "two decks that would each be saved under one name are neither saved", \
         result.returncode == 0 and "WARNING: a.odp and a.ppt would each be saved as a.pptx, " \
-        "so none is" in result.stderr and not os.path.exists(os.path.join(clash, "a.pptx")), \
+        "so none is" in result.stderr and not os.path.exists(kept(clash, "a.pptx")), \
         result.stderr[-500:]
-    os.remove(os.path.join(clash, "clean.pptx"))
+    os.remove(place(clash, "clean.pptx"))
     result = run(clash)
     yield "and with nothing else to read, the run stops", \
         result.returncode != 0 and "No deck here can be read, as the lines above say." \
         in result.stderr, result.stderr[-300:]
 
     blocked = folder_of("blocked", "folder.odp", "linked.odp", "clean.pptx")
-    os.makedirs(os.path.join(blocked, "folder.pptx"))
-    os.symlink(os.path.join(work, "nowhere.pptx"), os.path.join(blocked, "linked.pptx"))
+    os.makedirs(place(blocked, "folder.pptx"))
+    # A link to nothing in the decks' own folder: one leading out of it
+    # stops the run before any deck is looked at (projectpaths.outside_links).
+    os.symlink("nowhere.pptx", place(blocked, "linked.pptx"))
     result = run(blocked)
     yield "a folder or a link to nothing at a deck's PowerPoint name keeps it from being " \
         "saved, said so", result.returncode == 0 and all(
             "WARNING: %s.odp isn't saved as PowerPoint: %s.pptx is here already, and isn't a " \
             "file" % (n, n) in result.stderr for n in ("folder", "linked")) \
-        and os.path.isdir(os.path.join(blocked, "folder.pptx")), result.stderr[-600:]
+        and os.path.isdir(place(blocked, "folder.pptx")), result.stderr[-600:]
 
     looked = folder_of("looked", "template.odp", "clean.pptx")
-    clean_deck(os.path.join(looked, "template.pptx"))
-    with open(os.path.join(looked, "conversion.yaml"), "w") as fh:
+    clean_deck(laidout.projectpaths.of(looked).top("template.pptx"))
+    with open(place(looked, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  remediated:\n    format: source\n    slides:\n"
                  "      reference_doc: template.pptx\n")
     result = run(looked)
-    yield "an original whose PowerPoint name is the decks' reference document isn't read", \
-        "NOTE: template.odp isn't read: template.pptx, the name it would be saved as, is the " \
-        "decks' reference document" in result.stderr and "newer" not in result.stderr, \
-        result.stderr[-500:]
+    yield "the decks' reference document, at the project's top, doesn't keep a deck of its " \
+        "name from being saved among the sources", \
+        result.returncode == 0 and "template.odp as template.pptx" in result.stderr \
+        and "NOTE: template.odp isn't read" not in result.stderr \
+        and os.path.isfile(kept(looked, "template.pptx")), \
+        result.stderr[:500]
 
-    archive = os.path.join(work, "archived")
-    os.makedirs(archive)
-    odp_file(os.path.join(work, "one.odp"))
-    with zipfile.ZipFile(os.path.join(archive, "decks.zip"), "w") as zf:
-        zf.write(os.path.join(work, "one.odp"), "one.odp")
+    archive = place(work, "archived")
+    project(archive)
+    odp_file(place(work, "one.odp"))
+    upstream(archive, "decks.zip")
+    with zipfile.ZipFile(os.path.join(archive, "upstream", "decks.zip"), "w") as zf:
+        zf.write(place(work, "one.odp"), "one.odp")
     result = run(archive)
     yield "an archive's decks in other formats are unpacked, then saved as PowerPoint", \
-        result.returncode == 0 and "Unpacked decks.zip: 1 deck(s) to save as PowerPoint, which " \
-        "are the slides from now on, as the PowerPoint files they're saved as next. Correct " \
-        "those, not the archive" in result.stderr \
-        and os.path.exists(os.path.join(archive, "one.pptx")), result.stderr[-600:]
+        result.returncode == 0 and "upstream/decks.zip unpacked into" in result.stderr \
+        and "Saved 1 deck(s) as PowerPoint through LibreOffice, into output/work/parts/slides/ " \
+        "(one.odp as one.pptx)" in result.stderr \
+        and os.path.exists(kept(archive, "one.pptx")), result.stderr[-600:]
 
     decksave_timeout, decksave.TIMEOUT = decksave.TIMEOUT, 1
     hung = folder_of("hung", "slow.odp")
@@ -5461,7 +6169,7 @@ def case_other_formats(work):
         os.environ.update(FAKE_SOFFICE_LOG=log, FAKE_SOFFICE_DECK=answer, FAKE_SOFFICE_MODE="hang")
         started = time.monotonic()
         try:
-            decksave.save([fake], os.path.join(hung, "slow.odp"), os.path.join(hung, "slow.pptx"))
+            decksave.save([fake], place(hung, "slow.odp"), place(hung, "slow.pptx"))
             why = None
         except decksave.SaveError as exc:
             why = str(exc)
@@ -5484,39 +6192,146 @@ def case_other_formats(work):
         time.sleep(0.05)
     yield "a save that takes too long stops LibreOffice and what it started, at once", \
         why == "LibreOffice took more than 1 seconds" and gone and took < 15 \
-        and not os.path.exists(os.path.join(hung, "slow.pptx")), (why, child, gone, took)
+        and not os.path.exists(place(hung, "slow.pptx")), (why, child, gone, took)
 
     if pandoc_ok():
-        book = os.path.join(work, "book")
-        os.makedirs(book)
-        with open(os.path.join(book, "one.md"), "w") as fh:
+        book = place(work, "book")
+        project(book, "book")
+        with open(place(book, "one.md"), "w") as fh:
             fh.write("---\ntitle: One\n---\n\n# One\n\nText.\n")
-        odp_file(os.path.join(book, "talk.odp"))
+        odp_file(place(book, "talk.odp"))
         asked = len(calls())
         result = run(book, "--check-only")
         yield "in a book's folder, a deck in another format is left out, and isn't saved", \
             "NOTE: 1 deck(s) in other formats here are left out (talk.odp): a deck isn't a " \
             "page of a book" in result.stderr and not os.path.exists(
-                os.path.join(book, "talk.pptx")) and len(calls()) == asked, result.stderr[-500:]
-        markdown = os.path.join(work, "markdown")
-        os.makedirs(markdown)
-        with open(os.path.join(markdown, "lecture.md"), "w") as fh:
+                place(book, "talk.pptx")) and len(calls()) == asked, result.stderr[-500:]
+        markdown = place(work, "markdown")
+        project(markdown, "book")
+        with open(place(markdown, "lecture.md"), "w") as fh:
             fh.write("---\ntitle: A Lecture\n---\n\n## One\n\nText.\n")
-        odp_file(os.path.join(markdown, "lecture.odp"))
-        with open(os.path.join(markdown, "project.yaml"), "w") as fh:
+        odp_file(place(markdown, "lecture.odp"))
+        with open(place(markdown, "project.yaml"), "w") as fh:
             fh.write("project:\n  kind: slides\n  title: Lectures\n  identifier: org.example.l\n")
         result = run(markdown, "--check-only")
         yield "beside decks written in Markdown, one in another format is left out, and they're " \
             "read", result.returncode == 0 and "NOTE: 1 deck(s) in other formats here are left " \
-            "out (lecture.odp): this folder's slides are its decks written in Markdown" \
+            "out (lecture.odp): the part book's slides are its decks written in Markdown" \
             in result.stderr and len(calls()) == asked \
-            and not os.path.exists(os.path.join(markdown, "lecture.pptx")), result.stderr[-600:]
+            and not os.path.exists(place(markdown, "lecture.pptx")), result.stderr[-600:]
+
+    # util/swap-in-pptx.py: the PowerPoint file a run saved made the deck.
+    swap = folder_of("swap", "talk.odp")
+    tool = os.path.join(ROOT, "util", "swap-in-pptx.py")
+
+    def swapping(*flags, where=swap):
+        return subprocess.run(["python3", tool, *flags], cwd=where, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+
+    original = place(swap, "talk.odp")
+    stored = os.path.join(swap, "upstream", "slides")
+    result = swapping("talk.odp")
+    yield "swap-in-pptx.py stops on a deck no run has saved yet, changing nothing", \
+        result.returncode == 1 and "no run has saved it as PowerPoint yet" in result.stdout \
+        and os.path.isfile(original) and not os.path.exists(stored), result.stdout[-500:]
+    result = run(swap)
+    asked = len(calls())
+    result = swapping("--dry-run", "talk.odp")
+    yield "with --dry-run it says what it would do, and does nothing", \
+        result.returncode == 0 and "talk.odp: output/work/parts/slides/talk.pptx copied to " \
+        "src/slides/talk.pptx, and talk.odp moved to upstream/slides/talk.odp." in result.stdout \
+        and os.path.isfile(original) and not os.path.exists(place(swap, "talk.pptx")), \
+        result.stdout[-500:]
+    with open(original, "rb") as fh:
+        before = fh.read()
+    with open(kept(swap, "talk.pptx"), "rb") as fh:
+        saved = fh.read()
+    result = swapping("talk.odp")
+    with open(place(swap, "talk.pptx"), "rb") as fh:
+        swapped = fh.read()
+    with open(os.path.join(stored, "talk.odp"), "rb") as fh:
+        moved = fh.read()
+    with open(os.path.join(stored, "replaced-decks.csv"), encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    yield "it copies the run's PowerPoint file into the sources and moves the original to " \
+        "upstream/<part>/, recording both by hash", result.returncode == 0 \
+        and swapped == saved and moved == before and not os.path.exists(original) \
+        and len(rows) == 1 and rows[0]["deck"] == "talk.odp" and rows[0]["now"] == "talk.pptx" \
+        and rows[0]["sha256"] == hashlib.sha256(before).hexdigest() \
+        and rows[0]["now_sha256"] == hashlib.sha256(saved).hexdigest() \
+        and rows[0]["from"] == "output/work/parts/slides/talk.pptx", result.stdout[-500:]
+    result = run(swap)
+    yield "and a run then reads that PowerPoint file as the deck, LibreOffice not asked", \
+        result.returncode == 0 and len(calls()) == asked and "deck(s) here are read as the " \
+        "PowerPoint file" not in result.stderr and "Saved 1 deck" not in result.stderr \
+        and os.path.exists(place(swap, "remediated", "talk.pptx")), result.stderr[-600:]
+    odp_file(original)
+    result = swapping("talk.odp")
+    yield "a deck whose PowerPoint file is among the sources already is left alone", \
+        result.returncode == 1 and "src/slides/talk.pptx is there already" in result.stdout \
+        and os.path.isfile(original), result.stdout[-500:]
+    os.remove(place(swap, "talk.pptx"))
+    result = swapping("talk.odp")
+    yield "and so is one whose original is in upstream/<part>/ already, which is never replaced", \
+        result.returncode == 1 and "upstream/slides/talk.odp is there already" in result.stdout, \
+        result.stdout[-500:]
+    os.remove(original)
+    second = place(swap, "second.odp")
+    odp_file(second)
+    run(swap)
+    with zipfile.ZipFile(second, "a") as zf:
+        zf.writestr("changed.txt", "a change")
+    result = swapping("second.odp")
+    yield "one changed since a run saved it isn't swapped, since the saved file is out of date", \
+        result.returncode == 1 and "the original has changed since a run saved it" \
+        in result.stdout and os.path.isfile(second), result.stdout[-500:]
+    mine = place(work, "mine.pptx")
+    clean_deck(mine)
+    result = swapping("second.odp", "--from", mine)
+    yield "--from takes a PowerPoint file of one's own, and says to check rows keyed by number", \
+        result.returncode == 0 and os.path.isfile(place(swap, "second.pptx")) \
+        and os.path.isfile(os.path.join(stored, "second.odp")) \
+        and "check the sidecars' rows that name a slide or a shape by its number" \
+        in result.stdout, result.stdout[-500:]
+    third = place(swap, "third.odp")
+    odp_file(third)
+    notdeck = place(work, "not-a-deck.pptx")
+    with open(notdeck, "w") as fh:
+        fh.write("text")
+    result = swapping("third.odp", "--from", notdeck)
+    yield "a --from file that isn't a PowerPoint file is refused", result.returncode == 1 \
+        and "isn't a PowerPoint file" in result.stdout and os.path.isfile(third), \
+        result.stdout[-500:]
+    linked = place(swap, "linked.odp")
+    os.symlink(third, linked)
+    result = swapping("linked.odp", "--from", mine)
+    yield "nor is a deck that's a link", result.returncode == 1 and "is a link" \
+        in result.stdout, result.stdout[-500:]
+    os.remove(linked)
+    other = folder_of("swap-other", "talk.odp")
+    run(other)
+    os.makedirs(os.path.join(other, "upstream", "slides"))
+    with open(os.path.join(other, "upstream", "slides", "page.html"), "w") as fh:
+        fh.write("<p>an upstream folder</p>")
+    result = swapping("talk.odp", where=other)
+    yield "an upstream/<part>/ that isn't this tool's is left alone", result.returncode == 1 \
+        and "without this tool's record" in result.stdout \
+        and os.path.isfile(place(other, "talk.odp")), result.stdout[-500:]
+    named = folder_of("swap-named", "talk.odp")
+    run(named)
+    with open(place(named, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.named\n  title: Named\n  parts:\n"
+                 "    slides:\n      kind: slides\n      from: upstream/slides/decks.zip\n")
+    result = swapping("talk.odp", where=named)
+    yield "and so is one a part's from names", result.returncode == 1 \
+        and "a part's from names upstream/slides/decks.zip" in result.stdout, \
+        result.stdout[-500:]
 
     # What decksave.py finds for itself.
-    plain = os.path.join(work, "plan")
+    plain = place(work, "plan")
     os.makedirs(plain)
     for name in ("b.ODP", "C.odp", "c.PPTX", "d.ppt", ".~lock.d.ppt#", "~$e.ppt", "notes.txt"):
-        with open(os.path.join(plain, name), "wb") as fh:
+        with open(place(plain, name), "wb") as fh:
             fh.write(b"x")
     found = decksave.plan(plain)
     yield "the plan: the decks to save and their names, a PowerPoint file in any case taken " \
@@ -5524,7 +6339,7 @@ def case_other_formats(work):
         found.to_save == [("b.ODP", "b.pptx"), ("d.ppt", "d.pptx")] \
         and found.in_place == [("C.odp", "c.PPTX")] and found.clashes == {} \
         and found.blocked == [] and found.looks == [], vars(found)
-    ole = os.path.join(work, "ole.pptx")
+    ole = place(work, "ole.pptx")
     frame = ('<p:graphicFrame>%s<p:xfrm><a:off x="0" y="0"/><a:ext cx="9" cy="9"/></p:xfrm>'
              '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/'
              '2006/ole">%%s</a:graphicData></a:graphic></p:graphicFrame>'
@@ -5554,8 +6369,7 @@ def case_other_formats_libreoffice(work):
         return
     if not pandoc_ok():
         return
-    folder = os.path.join(work, "decks")
-    os.makedirs(folder)
+    folder = project(os.path.join(work, "decks"))
     made = os.path.join(work, "made")
     os.makedirs(made)
     source = os.path.join(made, "talk.md")
@@ -5566,14 +6380,20 @@ def case_other_formats_libreoffice(work):
     profile = tempfile.mkdtemp(prefix="profile-", dir=work)
     subprocess.run(decksave.libreoffice() + [
         "--headless", "--norestore", "-env:UserInstallation=file://" + profile,
-        "--convert-to", "odp", "--outdir", folder, os.path.join(made, "talk.pptx")],
+        "--convert-to", "odp", "--outdir", laidout.projectpaths.of(folder).sources(),
+        os.path.join(made, "talk.pptx")],
         capture_output=True, check=True)
-    result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quiet"], cwd=folder,
+    # In the sandbox where there's one here, as a run has it.
+    import sandbox
+    inside = sandbox.available()[0] is not None
+    result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quiet"]
+                            + ([] if inside else ["--no-sandbox"]), cwd=folder,
                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    saved = os.path.join(folder, "talk.pptx")
-    yield "LibreOffice saves the ODP as PowerPoint beside it, and the run reads and copies it", \
+    saved = os.path.join(folder, "output", "work", "parts", "slides", "talk.pptx")
+    yield "LibreOffice saves the ODP as PowerPoint into the part's work folder%s, and the run " \
+        "reads and copies it" % (", in the sandbox" if inside else ""), \
         result.returncode == 0 and os.path.exists(saved) \
-        and os.path.exists(os.path.join(folder, "remediated", "talk.pptx")), result.stderr[-600:]
+        and os.path.exists(place(folder, "remediated", "talk.pptx")), result.stderr[-600:]
     doc, record = pptxsource.read(saved, work, work)
     meta = doc["meta"]
     yield "its title slide is the deck's title and subtitle", \
@@ -5583,6 +6403,25 @@ def case_other_formats_libreoffice(work):
     notes = [b for b in doc["blocks"] if b["t"] == "Div" and "notes" in b["c"][0][1]]
     yield "and its list and notes are read", len(lists) == 1 and len(lists[0]["c"]) == 2 \
         and len(notes) == 1, [b["t"] for b in doc["blocks"]]
+    # Under Landlock, where bubblewrap isn't here or works: LibreOffice
+    # makes its socket in /tmp, which a run gives it alone, and reads what
+    # Debian keeps of it in /var/spool/libreoffice.
+    if sandbox.landlock_version():
+        odp = os.path.join(laidout.projectpaths.of(folder).sources(), "talk.odp")
+        target = os.path.join(folder, "output", "work", "landlock-talk.pptx")
+        temporary = os.path.join(folder, "output", "work", "tmp")
+        os.makedirs(temporary, exist_ok=True)
+        saving = ("import sys; sys.path.insert(0, sys.argv[1]); import decksave; "
+                  "decksave.save(decksave.libreoffice(), sys.argv[2], sys.argv[3])")
+        inside_env = dict(sandbox.environment(folder, "landlock"), TMPDIR=temporary)
+        shown, _ = sandbox.shown(folder, inside_env)
+        code = sandbox.run("landlock", [sys.executable, "-c", saving, os.path.join(ROOT, "lib"),
+                                        odp, target], folder, inside_env, shown,
+                           sandbox.LIBREOFFICE_SOCKETS)
+        yield "under Landlock, LibreOffice saves it too, with /tmp for its socket alone", \
+            code == 0 and os.path.exists(target), code
+    else:
+        print("  skip  no Landlock here, so LibreOffice isn't tried under it")
 
 
 def case_blank_rows(work):
@@ -5929,20 +6768,20 @@ def case_minus_signs(work):
     given them too; and none with the setting off."""
     if not pandoc_ok():
         return
-    folder = os.path.join(work, "decks")
-    os.makedirs(folder)
-    minus_deck(os.path.join(folder, "Minus.pptx"))
+    folder = place(work, "decks")
+    project(folder)
+    minus_deck(place(folder, "Minus.pptx"))
     green = rem.image_key(hashlib.sha256(GREEN).hexdigest()) + ".png"
-    with open(os.path.join(folder, "image-alt.csv"), "w", encoding="utf-8") as fh:
+    with open(place(folder, "image-alt.csv"), "w", encoding="utf-8") as fh:
         fh.write("Image,Alt\n%s,Falls to \u20135 by 2030 from 1990\u20132000 levels\n" % green)
-    copy = os.path.join(folder, "copy", "Minus.pptx")
-    report = os.path.join(folder, "math-repaired.csv")
+    copy = place(folder, "copy", "Minus.pptx")
+    report = place(folder, "math-repaired.csv")
 
     def build(pages="", copy_setting="", keep=None):
-        with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+        with open(place(folder, "conversion.yaml"), "w") as fh:
             fh.write("targets:\n" + ("  pages:\n    format: html\n" + pages if pages is not None
                                      else "") + "  copy:\n    format: source\n" + copy_setting)
-        keep_path = os.path.join(folder, "math-keep.csv")
+        keep_path = place(folder, "math-keep.csv")
         if keep:
             with open(keep_path, "w", encoding="utf-8", newline="") as fh:
                 csv.writer(fh).writerows([["Kind", "Page", "Before"]] + keep)
@@ -5956,7 +6795,7 @@ def case_minus_signs(work):
         if os.path.exists(copy):
             with zipfile.ZipFile(copy) as z:
                 parts = {n: z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".xml")}
-        page_path = os.path.join(folder, "pages", "Minus.html")
+        page_path = place(folder, "pages", "Minus.html")
         page = html.unescape(open(page_path, encoding="utf-8").read()) \
             if pages is not None and os.path.exists(page_path) else ""
         if os.path.exists(page_path):
@@ -6055,18 +6894,18 @@ def case_minus_signs(work):
         and "\u2212" not in re.sub(r"<math.*?</math>", "", off_page.split("<body")[-1],
                                    flags=re.S), off_said.stderr[-400:]
     # A deck whose only en dash is in the alt text the sidecar gives it.
-    given = os.path.join(work, "given")
-    os.makedirs(given)
-    deck(os.path.join(given, "Given.pptx"), [
+    given = place(work, "given")
+    project(given)
+    deck(place(given, "Given.pptx"), [
         {"shapes": [title(2, "Given"), pic(5, "rId2", (457200, 4200000, 900000, 900000),
                                             "A placeholder")], "images": {"rId2": BLUE}}])
     blue = rem.image_key(hashlib.sha256(BLUE).hexdigest()) + ".png"
-    with open(os.path.join(given, "image-alt.csv"), "w", encoding="utf-8") as fh:
+    with open(place(given, "image-alt.csv"), "w", encoding="utf-8") as fh:
         fh.write("Image,Alt\n%s,A dip to \u20132 percent\n" % blue)
-    with open(os.path.join(given, "conversion.yaml"), "w") as fh:
+    with open(place(given, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  copy:\n    format: source\n")
     gave = convert(given, "--quick")
-    given_slide = read_part(os.path.join(given, "copy", "Given.pptx"), "ppt/slides/slide1.xml") \
+    given_slide = read_part(place(given, "copy", "Given.pptx"), "ppt/slides/slide1.xml") \
         if gave.returncode == 0 else ""
     yield "a deck whose only en dash is in the alt text the sidecar gives it gets its sign", \
         descriptions(given_slide) == ["A dip to \u22122 percent"], gave.stderr[-400:]
@@ -6110,33 +6949,32 @@ def case_minus_signs(work):
         and changed == {"paragraphs": {}, "pictures": {}}, (found, changed)
     # A picture whose id another shape on its slide has, which no decision
     # is written for, and a run with no Pandoc, which can't make them.
-    clash = os.path.join(work, "clash")
-    os.makedirs(clash)
-    deck(os.path.join(clash, "Clash.pptx"), [
+    clash = place(work, "clash")
+    project(clash)
+    deck(place(clash, "Clash.pptx"), [
         {"shapes": [title(2, "Clash"), pic(5, "rId2", (457200, 4200000, 900000, 900000),
                                             "Down to \u20139 here"),
                     textbox(5, "TextBox 5", ["Up \u20131 and down."], WIDE)],
          "images": {"rId2": RED}}])
-    with open(os.path.join(clash, "conversion.yaml"), "w") as fh:
+    with open(place(clash, "conversion.yaml"), "w") as fh:
         fh.write("targets:\n  copy:\n    format: source\n")
     clashed = convert(clash, "--quick")
-    with zipfile.ZipFile(os.path.join(clash, "copy", "Clash.pptx")) as z:
+    with zipfile.ZipFile(place(clash, "copy", "Clash.pptx")) as z:
         slide = z.read("ppt/slides/slide1.xml").decode("utf-8")
     yield "a picture whose id another shape has keeps its en dash, and the run says how many " \
         "it couldn't write, the text beside it given its sign", \
         descriptions(slide) == ["Down to \u20139 here"] and "Up \u22121 and down." in texts(slide) \
         and "WARNING: copy: 1 minus sign(s) a deck's page makes of an en dash not written into " \
         "its copy" in clashed.stdout + clashed.stderr, (texts(slide), clashed.stderr[-600:])
-    tools = os.path.join(work, "bin")
+    tools = place(work, "bin")
     os.makedirs(tools)
     put_python(tools)
-    bare = os.path.join(work, "bare")
-    os.makedirs(bare)
-    minus_deck(os.path.join(bare, "Minus.pptx"))
-    run_bare = subprocess.run([os.path.join(tools, "python3"), os.path.join(BIN, "convert.py"),
+    bare = project(place(work, "bare"))
+    minus_deck(place(bare, "Minus.pptx"))
+    run_bare = subprocess.run([place(tools, "python3"), os.path.join(BIN, "convert.py"), "--no-sandbox",
                                "--quiet"], cwd=bare, env=dict(os.environ, PATH=tools),
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    bare_copy = os.path.join(bare, "remediated", "Minus.pptx")
+    bare_copy = place(bare, "remediated", "Minus.pptx")
     bare_slide = read_part(bare_copy, "ppt/slides/slide1.xml") if os.path.exists(bare_copy) else ""
     yield "with no Pandoc, the copy keeps its en dashes, and the run says why", \
         run_bare.returncode == 0 and "\u20134 units." in bare_slide \
@@ -6145,12 +6983,465 @@ def case_minus_signs(work):
         in run_bare.stdout + run_bare.stderr, run_bare.stderr[-600:]
 
 
+def with_fonts(path, faces, size, used=False, panose=None, others=()):
+    """The deck at path with an embedded font list of an entry for each
+    of faces, every one naming one font file of size bytes, an Embedded
+    OpenType header whose license restricts it, then zeros; used, the
+    faces named in a run on the first slide too. panose: {face: its
+    PANOSE}, written beside each entry; others: [(typeface, PANOSE)], named
+    in runs on the first slide beside them, embedded nowhere."""
+    panose = panose or {}
+    head = bytearray(82)
+    struct.pack_into("<I", head, 8, 0x00020001)
+    struct.pack_into("<H", head, 32, 0x0002)
+    struct.pack_into("<H", head, 34, 0x504C)
+    data = bytes(head) + struct.pack("<H", 8) + "Face".encode("utf-16-le")
+    data += b"\0" * max(0, size - len(data))
+    entries = "".join('<p:embeddedFont><p:font typeface="%s"%s/><p:regular r:id="rIdFont"/>'
+                      '</p:embeddedFont>' % (face, ' panose="%s"' % panose[face]
+                                             if face in panose else "") for face in faces)
+    runs = "".join('<a:r><a:rPr><a:latin typeface="%s"/></a:rPr><a:t>x</a:t></a:r>' % face
+                   for face in (faces if used else ()))
+    runs += "".join('<a:r><a:rPr><a:latin typeface="%s" panose="%s"/></a:rPr><a:t>x</a:t></a:r>'
+                    % pair for pair in others)
+    with zipfile.ZipFile(path) as z:
+        members = [(i.filename, z.read(i.filename)) for i in z.infolist()]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, part in members:
+            text = part.decode("utf-8") if name.endswith((".xml", ".rels")) else None
+            if name == "ppt/presentation.xml":
+                text = text.replace("<p:presentation ", '<p:presentation embedTrueTypeFonts="1" ', 1)
+                text = text.replace("<p:defaultTextStyle>", "<p:embeddedFontLst>%s"
+                                    "</p:embeddedFontLst><p:defaultTextStyle>" % entries, 1)
+            elif name == "ppt/_rels/presentation.xml.rels":
+                text = text.replace("</Relationships>", '<Relationship Id="rIdFont" Type="%sfont" '
+                                    'Target="fonts/font1.fntdata"/></Relationships>' % REL)
+            elif name == "ppt/slides/slide1.xml" and runs:
+                text = text.replace("</p:spTree>", "<p:sp>%s<p:spPr>%s</p:spPr><p:txBody>"
+                                    "<a:bodyPr/><a:lstStyle/><a:p>%s</a:p></p:txBody></p:sp>"
+                                    "</p:spTree>" % (nv("sp", 9, "Faces"),
+                                                     xfrm(0, 0, 900000, 900000), runs), 1)
+            z.writestr(name, text.encode("utf-8") if text is not None else part)
+        z.writestr("ppt/fonts/font1.fntdata", data)
+    return path
+
+
+def case_deck_loops(work):
+    """What a deck's decisions write, and what reading it reads, made in
+    one pass over a part however many shapes, copies, slides, or fonts a
+    stranger's deck gives it, never the part read again for each: a
+    slide's thousands of shapes given alt text, tables given headers,
+    descriptions' minus signs, a heading with thousands of copies made a
+    title, a layout read for each of thousands of slides, a picture's image
+    or a font's file read for each of thousands that name it, thousands of
+    fonts replaced, and thousands of placeholders' chains read."""
+    many, boxes, tables, signs = os.path.join(work, "many.pptx"), 8000, 2000, 2000
+    shapes = [textbox(10 + n, "Box %d" % n, ["Words"], (0, n * 600, 400000, 300000))
+              for n in range(boxes)]
+    shapes += [table(20000 + n, [[None], ["x"]], (500000, n * 600, 400000, 300000))
+               for n in range(tables)]
+    shapes += ["<p:sp>%s<p:spPr>%s</p:spPr>%s</p:sp>"
+               % (nv("sp", 40000 + n, "Sign %d" % n, descr="1 – 2"),
+                  xfrm(900000, n * 600, 400000, 300000), body(["Sign"])) for n in range(signs)]
+    deck(many, [{"shapes": shapes}])
+    d = pptxparse.read(many)
+    slide = d.slides[0]
+    alts = {rem.object_key("many", slide, s): "Box %s words" % s.id for s in slide.shapes
+            if s.name.startswith("Box ")}
+    key = next(s.table.key() for s in slide.shapes if s.table is not None)
+    minus = {"pictures": {slide.part: {str(40000 + n): ([1], 1) for n in range(signs)}}}
+    started = time.process_time()
+    counts = rem.remediate(many, os.path.join(work, "out", "many.pptx"), alts=alts,
+                           tables={key: "first-row"}, deck="many", minus=minus)
+    took = time.process_time() - started
+    copy = read_part(os.path.join(work, "out", "many.pptx"), "ppt/slides/slide1.xml")
+    yield "a slide's 8,000 shapes given alt text, 2,000 tables given headers past their blank " \
+        "rows, and 2,000 descriptions' minus signs, in one pass, in time (4,000 described had " \
+        "cost a slides run 27 seconds, 4,000 tables 103)", \
+        counts["described"] == boxes and counts["header_rows"] == tables \
+        and counts["blank_rows"] == tables and counts["text_minus"] == signs \
+        and copy.count('words"') == boxes and copy.count('firstRow="1"') == tables \
+        and copy.count("1 − 2") == signs and took < 30, \
+        ({k: counts[k] for k in ("described", "header_rows", "blank_rows", "text_minus")},
+         round(took, 2))
+
+    # A frame that holds another decided table's id, which no deck's table
+    # does: neither table is edited over the other.
+    shared = os.path.join(work, "shared.pptx")
+    first = table(20, [["A"], ["1"]], (0, 0, 900000, 600000)).replace(
+        "<a:tbl>", '<p:cNvPr id="21" name="Stray"/><a:tbl>', 1)
+    deck(shared, [{"shapes": [first, table(21, [["A"], ["1"]], (0, 900000, 900000, 600000))]}])
+    d = pptxparse.read(shared)
+    key = next(s.table.key() for s in d.slides[0].shapes if s.table is not None)
+    problems = []
+    counts = rem.remediate(shared, os.path.join(work, "out", "shared.pptx"), deck="shared",
+                           tables={key: "first-row"}, problems=problems)
+    copy = read_part(os.path.join(work, "out", "shared.pptx"), "ppt/slides/slide1.xml")
+    yield "two tables decided, one's frame holding the other's id, left as they are, each said", \
+        counts["header_rows"] == 0 and 'firstRow="1"' not in copy \
+        and [why.endswith(rem.SHARED_FRAME) for _deck, why in problems] == [True, True], \
+        (counts["header_rows"], problems)
+
+    # A heading made a title where the deck's default text style gives
+    # every level one set of properties (a:defPPr alone): its first
+    # level's defaults aren't written into the others.
+    plain = os.path.join(work, "plain.pptx")
+    deck(plain, [{"shapes": [textbox(5, "Heading", ["Intro"], (457200, 274320, 8229600, 1143000))]}])
+    with zipfile.ZipFile(plain) as z:
+        members = [(i.filename, z.read(i.filename)) for i in z.infolist()]
+    with zipfile.ZipFile(plain, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, part in members:
+            if name == "ppt/presentation.xml":
+                part = re.sub(rb"<a:lvl1pPr>.*?</a:lvl1pPr>", b"", part, count=1)
+            z.writestr(name, part)
+    d = pptxparse.read(plain)
+    counts = rem.remediate(plain, os.path.join(work, "out", "plain.pptx"), deck="plain",
+                           titles={rem.slide_key("plain", d.slides[0]): "Intro"})
+    copy = read_part(os.path.join(work, "out", "plain.pptx"), "ppt/slides/slide1.xml")
+    levels = dict(re.findall(r"<a:lvl(\d)pPr\b([^>]*>.*?)</a:lvl\dpPr>", copy))
+    yield "a heading made a title, the default text style a:defPPr alone: its first level " \
+        "given the title's defaults, the others not", \
+        counts["titles_in_place"] == 1 and 'sz="1800"' in levels.get("1", "") \
+        and "sz=" not in levels.get("2", "sz=") and "algn" not in levels.get("2", "algn"), levels
+
+    copies, intro = 4000, os.path.join(work, "intro.pptx")
+    heading = textbox(5, "Heading", ["Intro"], (457200, 274320, 8229600, 1143000))
+    deck(intro, [{"shapes": [heading] + [
+        alternate(textbox(100 + n, "Other %d" % n, ["Other"], (0, 2000000 + n, 900000, 300000)),
+                  heading) for n in range(copies)]}])
+    d = pptxparse.read(intro)
+    started = time.process_time()
+    counts = rem.remediate(intro, os.path.join(work, "out", "intro.pptx"),
+                           titles={rem.slide_key("intro", d.slides[0]): "Intro"}, deck="intro")
+    took = time.process_time() - started
+    copy = read_part(os.path.join(work, "out", "intro.pptx"), "ppt/slides/slide1.xml")
+    yield "a heading with 4,000 copies in Fallbacks made the slide's title in place, every copy, " \
+        "in time (1,000 had cost a slides run 50 seconds)", \
+        counts["titles_in_place"] == 1 and copy.count(pptxtitle.TITLE_PH) == copies + 1 \
+        and took < 20, (counts["titles_in_place"], copy.count(pptxtitle.TITLE_PH), round(took, 2))
+
+    slides, laid = 1000, os.path.join(work, "laid.pptx")
+    layout = layout_xml().replace("</p:spTree>", "".join(
+        textbox(1000 + n, "L %d" % n, ["Layout"], (0, n * 600, 400000, 300000))
+        for n in range(2000)) + "</p:spTree>")
+    deck(laid, [{"shapes": []}] * slides, layout=layout)
+    started = time.process_time()
+    d = pptxparse.read(laid)
+    took = time.process_time() - started
+    yield "1,000 slides on a layout of 2,000 shapes read in time, the layout once (read for " \
+        "each, it had cost a slides run 99 seconds)", \
+        len(d.slides) == slides and {s.layout for s in d.slides} == {"Title and Content"} \
+        and took < 10, (len(d.slides), round(took, 2))
+    pictured = os.path.join(work, "pictured.pptx")
+    deck(pictured, [{"shapes": [pic(10 + n, "rId2", (n * 600, 0, 300000, 300000))
+                                for n in range(1000)],
+                     "images": {"rId2": png(0, 0, 0) + b"\0" * (4 << 20)}}])
+    started = time.process_time()
+    d = pptxparse.read(pictured)
+    took = time.process_time() - started
+    yield "1,000 pictures of an image of 4 MB read in time, the image hashed once (5.5 seconds, " \
+        "hashed for each)", \
+        len(d.images) == 1 and len(list(d.pictures())) == 1000 and took < 2, round(took, 2)
+    fonted = with_fonts(deck(os.path.join(work, "fonted.pptx"), [{"shapes": [title(2, "F")]}]),
+                        ["Face %d" % n for n in range(4000)], 4 << 20)
+    started = time.process_time()
+    d = pptxparse.read(fonted)
+    took = time.process_time() - started
+    said = []
+    started = time.process_time()
+    deckrun.font_report([("fonted", fonted, d)], d.fonts.restricted(), [], said.append)
+    reported = time.process_time() - started
+    yield "4,000 fonts embedded from one file of 4 MB read in time, the file's header once (a " \
+        "slides run had taken 11 seconds at 1,000, read whole for each), and the run's word " \
+        "on each in time (a slides run had taken 10 at 4,000, the deck's fonts read again " \
+        "for each)", \
+        len(d.fonts.embedded) == 4000 and all(e.restricted for e in d.fonts.embedded.values()) \
+        and len(said) == 4000 and "1 embed it" in said[0] and took < 2 and reported < 1.5, \
+        (len(d.fonts.embedded), len(said), round(took, 2), round(reported, 2))
+
+    url, links = "https://example.org/x", os.path.join(work, "links.pptx")
+    linked = [textbox(10 + n, "Link %d" % n, [url], (0, n * 600, 400000, 300000), link="rId5")
+              for n in range(4000)]
+    linked += [alternate(textbox(10000 + n, "Alt %d" % n, [url], (500000, n * 600, 400000, 300000),
+                                 link="rId5"),
+                         textbox(10000 + n, "Alt %d" % n, [url], (500000, n * 600, 400000, 300000),
+                                 link="rId5")) for n in range(4000)]
+    deck(links, [{"shapes": linked, "links": {"rId5": url}}])
+    started = time.process_time()
+    counts = rem.remediate(links, os.path.join(work, "out", "links.pptx"), deck="links",
+                           links={url: ("", "Example")})
+    took = time.process_time() - started
+    copy = read_part(os.path.join(work, "out", "links.pptx"), "ppt/slides/slide1.xml")
+    yield "8,000 bare links, 4,000 of them in AlternateContent, given their ScreenTips in one " \
+        "pass, in time (4,000 with 4,000 Fallbacks had taken 13 seconds)", \
+        counts["links"] == 8000 and copy.count('tooltip="Example"') == 12000 and took < 10, \
+        (counts["links"], copy.count('tooltip="Example"'), round(took, 2))
+
+    fitted = os.path.join(work, "fitted.pptx")
+    deck(fitted, [{"shapes": [textbox(10 + n, "B%d" % n, ["Words " * 40] * 3,
+                                      (0, n * 600, 300000, 100000)) for n in range(4000)]}])
+    d = pptxparse.read(fitted)
+    master = read_part(fitted, "ppt/slideMasters/slideMaster1.xml")
+    found = collections.Counter()
+    started = time.process_time()
+    xml = pptxtarget.fit_text(read_part(fitted, "ppt/slides/slide1.xml"), d.slides[0],
+                              pptxtarget.text_styles(master), {}, found)
+    took = time.process_time() - started
+    yield "a target's 4,000 text boxes, each too much for its box, fitted in one pass in time " \
+        "(42.9 seconds, the slide read and copied again for each)", \
+        found["text_overflow"] == 4000 and xml.count("<a:normAutofit") == 4000 and took < 20, \
+        (dict(found), xml.count("<a:normAutofit"), round(took, 2))
+
+    # A list's animation given the shape holding it, against the old
+    # search written plainly: each run of steps compared with each shape
+    # after the last one given, the slide edited at each place in turn.
+    def targets_plainly(xml):
+        timing = xml.find("<p:timing>")
+        if timing < 0:
+            return xml, 0
+        shapes, groups = pptxtarget._text_shapes(xml), []
+        for match in pptxtarget.TARGET.finditer(xml, timing):
+            spid, first, last = match.group(1), int(match.group(2)), int(match.group(3))
+            if groups and groups[-1][0] == spid and first > groups[-1][3]:
+                groups[-1][1].append(match)
+                groups[-1][2].append((first, last))
+                groups[-1][3] = last
+            else:
+                groups.append([spid, [match], [(first, last)], last])
+        used, edits, ids, renamed = -1, [], [], 0
+        for spid, matches, ranges, _last in groups:
+            new = spid
+            for k in range(used + 1, len(shapes)):
+                listed = shapes[k][1]
+                if all(last < len(listed) and all(listed[first:last + 1])
+                       for first, last in ranges):
+                    used, new = k, shapes[k][0]
+                    break
+            ids.append(new)
+            renamed += new != spid
+            edits += [(m.start(1), m.end(1), new) for m in matches]
+        builds = list(pptxtarget.BUILD.finditer(xml, timing))
+        edits += [(m.start(2), m.end(2), new) for m, new in zip(builds, ids)]
+        for start, end, new in sorted(edits, reverse=True):
+            xml = xml[:start] + new + xml[end:]
+        return xml, renamed
+
+    def listed_shape(n, paragraphs, kind="sp", heading=False):
+        ph = '<p:nvPr><p:ph type="title"/></p:nvPr>' if heading else "<p:nvPr/>"
+        text = "".join("<a:p><a:r><a:t>x</a:t></a:r></a:p>" if listed else
+                       "<a:p><a:pPr><a:buNone/></a:pPr><a:r><a:t>x</a:t></a:r></a:p>"
+                       for listed in paragraphs)
+        body = "<p:txBody><a:bodyPr/>%s</p:txBody>" % text if kind == "sp" else ""
+        return ('<p:%s><p:nvSpPr><p:cNvPr id="%d" name="S%d"/><p:cNvSpPr/>%s</p:nvSpPr>'
+                '<p:spPr/>%s</p:%s>' % (kind, n, n, ph, body, kind))
+
+    def step(spid, first, last):
+        return ('<p:par><p:spTgt spid="%s"><p:txEl><p:pRg st="%s" end="%s"/></p:txEl>'
+                '</p:spTgt></p:par>' % (spid, first, last))
+
+    def animated_slide(shapes, steps, builds):
+        timing = "" if steps is None else "<p:timing>%s<p:bldLst>%s</p:bldLst></p:timing>" % (
+            "".join(steps), "".join('<p:bldP spid="%s" grpId="0" build="p"/>' % b
+                                    for b in builds))
+        return ('<p:sld %s><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/>'
+                '<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>%s</p:spTree></p:cSld>'
+                '%s</p:sld>' % (NS, "".join(shapes), timing))
+    rng, differ, trials, renamed = random.Random(85), [], 0, 0
+    for trial in range(400):
+        pool = rng.sample(range(2, 40), rng.randint(1, 8))
+        shapes = [listed_shape(rng.choice(pool), [rng.random() < 0.8 for _ in range(
+            rng.randint(0, 6))], kind=rng.choice(("sp", "sp", "sp", "pic")),
+            heading=rng.random() < 0.1) for _ in range(rng.randint(0, 8))]
+        steps = None if rng.random() < 0.05 else [
+            step(rng.choice(pool), *(lambda a: (a, a if rng.random() < 0.7 else rng.randint(0, 7)))(
+                rng.randint(0, 7))) for _ in range(rng.randint(0, 14))]
+        builds = [rng.choice(pool) for _ in range(rng.randint(0, 5))]
+        xml = animated_slide(shapes, steps, builds)
+        counts = collections.Counter()
+        found = pptxtarget.animation_targets(xml, counts)
+        trials += 1
+        plain, n = targets_plainly(xml)
+        renamed += n
+        if (found, counts["animations"], counts["animations_unsearched"]) != (plain, n, 0):
+            differ.append(trial)
+    yield "each list's animation given the shape the plain search gives it, on 400 random " \
+        "slides, runs of steps and build lists naming shapes that do and don't hold lists", \
+        trials == 400 and renamed > 100 and not differ, (renamed, differ[:5])
+
+    # Fifty runs, each of a list of its own, named for the shape before
+    # it, then 4,000 of eleven steps that no shape holds as a list, and as
+    # many shapes of eleven paragraphs, the last not a list's.
+    eleven = [True] * 10 + [False]
+    shapes = [listed_shape(10 + n, [True] * 3) for n in range(50)]
+    shapes += [listed_shape(100 + n, eleven) for n in range(4000)]
+    steps = [step(9 + n, k, k) for n in range(50) for k in range(3)]
+    steps += [step(100 + n, k, k) for n in range(4000) for k in range(11)]
+    xml = animated_slide(shapes, steps, [9 + n for n in range(50)])
+    counts = collections.Counter()
+    started = time.process_time()
+    found = pptxtarget.animation_targets(xml, counts)
+    took = time.process_time() - started
+    ids = re.findall(r'<p:spTgt spid="(\d+)"', found)
+    yield "a slide of 4,000 runs of eleven steps and as many shapes, none holding them as a " \
+        "list, searched within ANIMATION_WORK's comparisons, in time, the runs found first " \
+        "given their shapes and the rest counted and left as they were (83 seconds, each " \
+        "compared with each)", \
+        counts["animations"] == 50 and 3000 < counts["animations_unsearched"] < 4000 \
+        and ids[:150] == [str(10 + n) for n in range(50) for _ in range(3)] \
+        and ids[150:] == [str(100 + n) for n in range(4000) for _ in range(11)] \
+        and re.findall(r'<p:bldP spid="(\d+)"', found) == [str(10 + n) for n in range(50)] \
+        and took < 8, (dict(counts), round(took, 2))
+    spent = collections.Counter()
+    left = pptxtarget.animation_targets(xml, spent, [0])
+    long = animated_slide([listed_shape(10, [True])],
+                          [step(11, "1" * 5000, "0" * 4000 + "1" * 5000)], [11])
+    yield "a deck's comparisons spent, a slide's runs keep the shapes they name and are " \
+        "counted; and a step's number of 5,000 digits read past every paragraph, not refused " \
+        "as int() refuses one of more than 4,300", \
+        left == xml and spent["animations_unsearched"] == 50 + 4000 \
+        and spent["animations"] == 0 \
+        and pptxtarget.animation_targets(long, collections.Counter()) == long \
+        and pptxtarget._step_number("0" * 30 + "7") == 7 \
+        and pptxtarget._step_number("9" * 19) == pptxtarget.STEP_PAST, dict(spent)
+
+    # Shapes that overlap, against the old check written plainly: each
+    # pair of boxes compared, a point or more each way.
+    Box = pptxparse.Box
+    differ, overlapping = [], 0
+    for trial in range(3000):
+        boxes = [Box(*(rng.randint(-4, 16) * 6350 for _ in range(2)),
+                     *(rng.randint(-1, 12) * 6350 + rng.choice((0, 0, 1, -1)) for _ in range(2)))
+                 for _ in range(rng.randint(0, 9))]
+        plain = any(pptxtarget._overlap(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
+        overlapping += plain
+        if pptxtarget.any_overlap(boxes) != plain:
+            differ.append(trial)
+    apart = [Box(0, 26000 * n, 900000, 13000) for n in range(16000)]
+    started = time.process_time()
+    found = (pptxtarget.any_overlap(apart), pptxtarget.any_overlap(
+        apart + [Box(800000, 26000 * 15999 + 300, 400000, 12700)]),
+        pptxtarget.any_overlap(apart + [Box(887301, 26000 * 15999 + 300, 400000, 12700)]))
+    took = time.process_time() - started
+    yield "shapes that overlap found as the plain check finds them, on 3,000 random slides of " \
+        "boxes touching, apart, and less than a point across; and 16,000 apart checked in one " \
+        "sweep, in time (8,000 had cost a run 32 million comparisons, 10 seconds)", \
+        not differ and 500 < overlapping < 2500 and found == (False, True, False) and took < 5, \
+        (differ[:5], overlapping, found, round(took, 2))
+
+    faces, fonted = ["Face %d" % n for n in range(4000)], os.path.join(work, "fonts.pptx")
+    deck(fonted, [{"shapes": [title(2, "Fonts")]}])
+    with_fonts(fonted, faces, 1000, used=True)
+    replaced = []
+    started = time.process_time()
+    counts = rem.remediate(fonted, os.path.join(work, "out", "fonts.pptx"), deck="fonts",
+                           fonts={face: "Arial" for face in faces}, replaced=replaced)
+    took = time.process_time() - started
+    copy = read_part(os.path.join(work, "out", "fonts.pptx"), "ppt/slides/slide1.xml")
+    pres = read_part(os.path.join(work, "out", "fonts.pptx"), "ppt/presentation.xml")
+    yield "4,000 fonts replaced and their entries taken out of the embedded list in one pass " \
+        "each, in time (a pass for each had cost 25 seconds and 77)", \
+        counts["fonts_replaced"] == 4000 and counts["fonts_unembedded"] == 4000 \
+        and "Face " not in copy and copy.count('typeface="Arial"') == 4000 \
+        and "embeddedFont" not in pres and [r[2] for r in replaced] == [1] * 4000 \
+        and took < 20, ({k: counts[k] for k in ("fonts_replaced", "fonts_unembedded")},
+                        round(took, 2))
+
+    # The nearest font by PANOSE, against the old search written plainly:
+    # every typeface compared with every candidate, the least distance,
+    # then the first name.
+    class Embedded:
+        def __init__(self, restricted, panose):
+            self.restricted, self.panose = restricted, panose
+
+    class Named:
+        def __init__(self, used, embedded, numbers):
+            self.used, self.embedded, self.numbers = used, embedded, numbers
+
+        def panose(self, typeface):
+            return self.numbers.get(typeface)
+
+    def plainly(fonts, typefaces, avoid):
+        out = {}
+        for typeface in typefaces:
+            found = [(pptxfonts.distance(fonts.panose(typeface), fonts.panose(other)), other)
+                     for other in sorted(set(fonts.used) | set(fonts.embedded))
+                     if other != typeface and other not in avoid
+                     and not (other in fonts.embedded and fonts.embedded[other].restricted)]
+            found = [f for f in found if f[0] is not None]
+            out[typeface] = min(found)[1] if found else None
+        return out
+    rng, differ, trials = random.Random(84), [], 0
+    for trial in range(300):
+        names = ["F%d" % n for n in range(rng.randint(1, 30))]
+        # Few digits that vary, so numbers are shared and distances tie.
+        varied = rng.sample(range(1, 10), rng.choice((1, 2, 3)))
+        numbers = {n: "".join("%02X" % (rng.choice((2, 2, 3, 0, 1)) if k == 0 else
+                                        rng.choice((0, 1, 2)) if k in varied else 0)
+                              for k in range(10)) for n in names if rng.random() < 0.9}
+        embedded = {n: Embedded(rng.random() < 0.5, numbers.get(n))
+                    for n in names if rng.random() < 0.6}
+        used = {n: 1 for n in names if n not in embedded or rng.random() < 0.5}
+        fonts = Named(used, embedded, numbers)
+        typefaces = [n for n in names if rng.random() < 0.6]
+        avoid = {n for n in names if rng.random() < 0.2}
+        trials += 1
+        found = dict(pptxfonts.nearest_all(fonts, typefaces, avoid))
+        if found != plainly(fonts, typefaces, avoid):
+            differ.append(trial)
+    yield "the nearest font by PANOSE as the plain search finds it, on 300 random sets of " \
+        "fonts, numbers shared and typefaces among the candidates", \
+        trials == 300 and not differ, differ[:5]
+    faces = ["Face%d" % n for n in range(4000)]
+    numbered = with_fonts(
+        deck(os.path.join(work, "numbered.pptx"), [{"shapes": [title(2, "N")]}]), faces, 1000,
+        panose={face: "020B06%014X" % n for n, face in enumerate(faces)},
+        others=[("Used%d" % n, "020B05%014X" % n) for n in range(4000)])
+    d = pptxparse.read(numbered)
+    said = []
+    started = time.process_time()
+    deckrun.font_report([("numbered", numbered, d)], d.fonts.restricted(), [], said.append)
+    reported = time.process_time() - started
+    near = pptxfonts.nearest_all(d.fonts, faces, d.fonts.restricted())
+    first = [f for f in faces if f not in near.unsearched]
+    yield "4,000 restricted fonts and 4,000 others, each of its own PANOSE, the nearest looked " \
+        "for within NEAREST_WORK's comparisons, the rest named as not looked for (a slides " \
+        "run had taken 23 seconds, each compared with each)", \
+        reported < 12 and near.unsearched and first and len(first) + len(near.unsearched) == 4000 \
+        and {f: near[f] for f in first[:20]} == plainly(d.fonts, first[:20], d.fonts.restricted()) \
+        and "(Used0)" in said[0] and "not looked for in 1 deck(s) naming more fonts than the " \
+        "search for the nearest compares" in said[-1], \
+        (round(reported, 2), len(first), len(near.unsearched), said[-1][-260:])
+    problems = []
+    rem.remediate(numbered, os.path.join(work, "out", "numbered.pptx"), deck="numbered",
+                  fonts={face: None for face in faces}, problems=problems)
+    yield "a font whose nearest wasn't looked for isn't replaced, and the run says why", \
+        any("Face3999 isn't replaced: the deck names more fonts than the search for the "
+            "nearest by PANOSE compares" in why for _deck, why in problems) \
+        and not any("Face0 isn't replaced" in why for _deck, why in problems), problems[-1:]
+
+    held, placed = 1600, os.path.join(work, "placed.pptx")
+    deck(placed, [{"shapes": [content(10 + n, ["Item"], (0, n * 600, 400000, 300000)).replace(
+        '<p:ph idx="1"/>', '<p:ph idx="%d"/>' % (10 + n)) for n in range(held)]}], layout=layout)
+    started = time.process_time()
+    reader = pptxsource.Reader(placed, os.path.join(work, "placed"))
+    try:
+        doc = reader.read()
+    finally:
+        reader.close()
+    took = time.process_time() - started
+    yield "a slide's 1,600 placeholders, each of an idx of its own, on a layout of 2,000 shapes, " \
+        "their chains read for the page in time (400 had cost a slides run 59 seconds)", \
+        json.dumps(doc).count('"Item"') == held and took < 20, round(took, 2)
+
+
 CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("captions on video and audio", case_captions),
          ("the copy", case_remediate), ("the copy, more", case_remediate_more),
          ("the sidecars", case_sidecars), ("what a review found", case_edges),
          ("what PowerPoint made of Pandoc's decks", case_powerpoint),
-         ("the reading order", case_order), ("drafting an order", case_draft),
+         ("the reading order", case_order),
+         ("an order where shapes paint only their text", case_order_text), ("drafting an order", case_draft),
+         ("a reading order past what the check compares", case_order_limit),
          ("titles another slide has", case_retitle),
          ("a heading made a slide's title", case_set_title),
          ("a heading styled by the theme made a slide's title", case_styled_title),
@@ -6175,13 +7466,20 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("each deck's language", case_deck_languages),
          ("a converted deck's PDF and presentation", case_converting_more),
          ("a deck rebuilt on a template", case_rebuild),
+         ("a deck or a template with a part that isn't well-formed XML", case_ill_formed_parts),
          ("the round trip", case_round_trip),
          ("the title slide as LibreOffice saves one", case_saved_title),
+         ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),
+         ("a deck's own title from the slide-titles sidecar", case_deck_title_row),
+         ("a slides part no target names unpacked and checked", case_untargeted_part),
+         ("a list drawn with marks found, drafted, and read as a list", case_drawn_lists),
          ("decks in other formats", case_other_formats),
          ("a deck in ODP, saved by LibreOffice", case_other_formats_libreoffice),
          ("a table's blank rows at the top", case_blank_rows),
          ("a table decided to have its headers in its first column", case_first_column),
-         ("a deck's minus signs in its copy", case_minus_signs)]
+         ("a deck's minus signs in its copy", case_minus_signs),
+         ("a deck's thousands of shapes, copies, slides, pictures, and fonts",
+          case_deck_loops)]
 
 
 def main():

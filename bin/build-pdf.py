@@ -57,6 +57,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import projectpaths  # noqa: E402
+import tiversion  # noqa: E402
 
 P = projectpaths.of
 
@@ -69,18 +70,26 @@ except ImportError:
              "lib/ directory beside bin/.")
 from bookassembly import (  # noqa: E402
     INTERMEDIATE, Assembly, load_documents, targets_of, plan_book, load_page,
-    page_id, page_title, stringify, wants_title_page,
+    page_id, page_title, stringify, wants_title_page, cut_edition,
 )
-from bookcontents import flatten_pages, is_generated, role_of  # noqa: E402
+from bookcontents import (flatten_pages, is_generated, generated_kinds, leave_out,  # noqa: E402
+                          role_of, number_tree, number_value, joined)
+import colophon  # noqa: E402
+import editions  # noqa: E402
 import highlighting  # noqa: E402
 import languages  # noqa: E402
 import latexbuild  # noqa: E402
+import latextrust  # noqa: E402
 from latexbuild import (  # noqa: E402
     ENGINE, PDF_MACROS as HEADER, UA1_LINKS, is_ua1, label_prefixes, math_setup,
 )
 import pagefooter  # noqa: E402
+import identifiers  # noqa: E402
+import people  # noqa: E402
 import pdfparagraphs  # noqa: E402
+import pdfheadings  # noqa: E402
 import pdfretag  # noqa: E402
+import texreads  # noqa: E402
 from names import safe_stem  # noqa: E402
 
 DIVISIONS = {"front": "\\frontmatter", "main": "\\mainmatter",
@@ -171,13 +180,15 @@ RAGGED_RIGHT = ("\\makeatletter\n"
 # of Sociology's contents in 13.5pt type), or over a chapter's title.
 PAGE_NUMBER_ROOM = ("\\makeatletter\\ifdefined\\@pnumwidth"
                     "\\def\\@pnumwidth{2.5em}\\def\\@tocrmarg{3.5em}\\fi\\makeatother\n")
+# An optional argument's text, read in one pass (latexsource.OPTION).
+_OPTION = r"(?:[^][{}]|\{(?:[^{}]|\{[^{}]*\})*\})*"
 # A metadata file's own LaTeX that sets what the page's geometry or
 # linestretch would: loading geometry, and loading setspace or setting the
 # line spacing (book_metadata).
-OWN_GEOMETRY = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*"
-                          r"\{[^}]*\bgeometry\b")
-OWN_SPACING = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*"
-                         r"\{[^}]*\bsetspace\b|\\(?:linespread|setstretch|onehalfspacing"
+OWN_GEOMETRY = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[" + _OPTION + r"\])?\s*"
+                          r"\{[^{}]*\bgeometry\b")
+OWN_SPACING = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[" + _OPTION + r"\])?\s*"
+                         r"\{[^{}]*\bsetspace\b|\\(?:linespread|setstretch|onehalfspacing"
                          r"|doublespacing|singlespacing)(?![A-Za-z@])")
 # And one that sets a math font, as a range of symbols from another font
 # is set (\setmathfont[range=...]), which unicode-math takes only after a
@@ -211,18 +222,73 @@ OWN_MATH_FONT = re.compile(r"\\setmathfont(?![A-Za-z@])")
 # ends one with a globe, books, and a smiling face), which none of the
 # others has but DejaVu Sans's faces (the smiling one); without it, each
 # was the font's .notdef, which PDF/UA-2 forbids (veraPDF's 8.4.5.9-1).
-FALLBACK = ("\\def\\OERFallbackFonts{\"Latin Modern Math:mode=harf;\"}\n"
-            "\\IfFontExistsTF{DejaVu Sans}\n"
-            "  {\\edef\\OERFallbackFonts{\\OERFallbackFonts, "
-            "\"DejaVu Sans:mode=harf;\"}}{}\n"
+# A sans-serif face has those fallbacks in another order (oersansfallback):
+# DejaVu Sans first, then New Computer Modern Sans, before Latin Modern
+# Math, whose symbols are drawn in the serif design of TeX's own, so that
+# a symbol the face lacks is drawn sans-serif where one of them has it.
+# It's the sans-serif family's, and the text's where its face's name says
+# Sans (SANS_FACE), as OpenStax's are, IBM Plex Sans and Noto Sans: TeX
+# Live's Noto Sans has no minus sign, less-than-or-equal, element-of, or
+# implies, and each was drawn from Latin Modern Math, as IBM Plex Sans's
+# element-of and implies were (measured with fontTools and a book in Noto
+# Sans, 2026-12-10). New Computer Modern Sans, which TeX Live has where
+# DejaVu Sans isn't installed, as on Windows and macOS, has the minus sign
+# and the arrows, not the rest. And the monospaced family's fallbacks
+# (oermonofallback) begin with DejaVu Sans Mono, then New Computer Modern
+# Mono, before the serif order, so that a symbol its face lacks takes a
+# character's width as the face's own do and a block of code keeps its
+# columns: IBM Plex Mono has no Greek, element-of, implies, or star, each
+# drawn from Latin Modern Math or DejaVu Sans, 0.56 to 1 em wide (an
+# alpha 0.641, implies 1) where Plex Mono's characters are 0.6, and DejaVu
+# Sans Mono's are 0.602 (measured with fontTools, 2026-12-10). New Computer
+# Modern Mono, for a TeX without DejaVu, has the Greek, its letters 0.525
+# of an em, each as wide as the next. Each name is written with the comma
+# after it, which Lua's table takes after its last.
+FALLBACK = ("\\def\\OERFallbackRest{}\n"
             "\\IfFontExistsTF{NewCMMath-Book.otf}\n"
-            "  {\\edef\\OERFallbackFonts{\\OERFallbackFonts, "
-            "\"NewCMMath-Book.otf:mode=harf;\"}}{}\n"
+            "  {\\edef\\OERFallbackRest{\\OERFallbackRest "
+            "\"NewCMMath-Book.otf:mode=harf;\",}}{}\n"
             "\\IfFontExistsTF{NotoEmoji-Regular.ttf}\n"
-            "  {\\edef\\OERFallbackFonts{\\OERFallbackFonts, "
-            "\"NotoEmoji-Regular.ttf:mode=harf;\"}}{}\n"
+            "  {\\edef\\OERFallbackRest{\\OERFallbackRest "
+            "\"NotoEmoji-Regular.ttf:mode=harf;\",}}{}\n"
+            "\\def\\OERFallbackDejaVu{}\n"
+            "\\IfFontExistsTF{DejaVu Sans}\n"
+            "  {\\def\\OERFallbackDejaVu{\"DejaVu Sans:mode=harf;\",}}{}\n"
+            "\\def\\OERFallbackSans{}\n"
+            "\\IfFontExistsTF{NewCMSans10-Regular.otf}\n"
+            "  {\\def\\OERFallbackSans{\"NewCMSans10-Regular.otf:mode=harf;\",}}{}\n"
+            "\\def\\OERFallbackMono{}\n"
+            "\\IfFontExistsTF{DejaVu Sans Mono}\n"
+            "  {\\def\\OERFallbackMono{\"DejaVu Sans Mono:mode=harf;\",}}{}\n"
+            "\\IfFontExistsTF{NewCMMono10-Regular.otf}\n"
+            "  {\\edef\\OERFallbackMono{\\OERFallbackMono "
+            "\"NewCMMono10-Regular.otf:mode=harf;\",}}{}\n"
             "\\directlua{luaotfload.add_fallback(\"oerfallback\", "
-            "{\\OERFallbackFonts})}\n")
+            "{\"Latin Modern Math:mode=harf;\", \\OERFallbackDejaVu\\OERFallbackRest})}\n"
+            "\\directlua{luaotfload.add_fallback(\"oersansfallback\", "
+            "{\\OERFallbackDejaVu\\OERFallbackSans\"Latin Modern Math:mode=harf;\", "
+            "\\OERFallbackRest})}\n"
+            "\\directlua{luaotfload.add_fallback(\"oermonofallback\", "
+            "{\\OERFallbackMono\"Latin Modern Math:mode=harf;\", "
+            "\\OERFallbackDejaVu\\OERFallbackRest})}\n")
+# A face whose name says it's sans-serif: Sans, sans, or SANS, not
+# followed by a small letter, so NotoSans, IBM Plex Sans, NotoSansDisplay,
+# and opensans-regular.ttf, not Sansita. A face named otherwise, Arial
+# say, keeps the serif order.
+SANS_FACE = re.compile(r"(?:Sans|sans|SANS)(?![a-z])")
+
+
+def fallback_of(field, name=""):
+    """The fallback a family's face is given: oermonofallback for the
+    monospaced family's, oersansfallback for the sans-serif family's, and
+    the text's where its face's name (name) says Sans; oerfallback
+    otherwise."""
+    sans = field == "sansfont" or (field == "mainfont" and SANS_FACE.search(name))
+    chain = "oermonofallback" if field == "monofont" else "oersansfallback" if sans \
+        else "oerfallback"
+    return "RawFeature={fallback=" + chain + "}"
+
+
 # The default's faces: IBM Plex, its Serif for the text, its Sans and Mono
 # for the sans-serif and monospaced families, and IBM Plex Math for
 # formulas, whose letters are Plex Serif's (the default since 2026-10-27,
@@ -397,28 +463,32 @@ def default_faces(meta):
     the default's faces (FAMILIES): IBM Plex where TeX has every file they
     take, and Latin Modern where it lacks any, a line in LaTeX's log for
     each file it lacks (FACE_MISSING) and a warning for one who builds the
-    LaTeX by hand. '' where the metadata names them all."""
+    LaTeX by hand. '' where the metadata names them all. A file TeX lacks
+    defines \\OERPlexLacks, and \\ifdefined chooses after: a \\newif switch
+    set false inside the check's braces, as this set it, makes Pandoc's
+    LaTeX reader (3.14, and 3.1.3) run to the end of the file wherever a
+    conditional it doesn't know follows, so the latex target's master
+    didn't read back where SOURCE_DATE_EPOCH put Pandoc's trailer ID after
+    it."""
     families, math = defaults_of(meta)
     if not families:
         return ""
     files = [f"{stem}-{shape}.otf" for _field, _command, stem, _latin in families
              for _key, shape in PLEX_SHAPES] + ([PLEX_MATH] if math else [])
-    options = ",".join(["Extension=.otf"] + [f"{key}=*-{shape}" for key, shape in PLEX_SHAPES]
-                       + ["RawFeature={fallback=oerfallback}"])
+    options = ",".join(["Extension=.otf"] + [f"{key}=*-{shape}" for key, shape in PLEX_SHAPES])
     faces, said = latin_modern_said(families, math)
-    return ("\\newif\\ifOERPlex\\OERPlextrue\n"
-            + "".join(f"\\IfFontExistsTF{{{name}}}{{}}"
-                      f"{{\\OERPlexfalse\\typeout{{TextbookImprover face: no {name}}}}}\n"
-                      for name in files)
-            + "\\ifOERPlex\n"
-            + "".join(f"  {command}{{{stem}}}[{options}]\n"
-                      for _field, command, stem, _latin in families)
-            + (f"  \\setmathfont{{{PLEX_MATH}}}\n" if math else "")
-            + "\\else\n"
-            + "".join(f"  {command}{{{latin}}}[RawFeature={{fallback=oerfallback}}]\n"
-                      for _field, command, _stem, latin in families)
+    return ("".join(f"\\IfFontExistsTF{{{name}}}{{}}"
+                    f"{{\\def\\OERPlexLacks{{}}\\typeout{{TextbookImprover face: no {name}}}}}\n"
+                    for name in files)
+            + "\\ifdefined\\OERPlexLacks\n"
+            + "".join(f"  {command}{{{latin}}}[{fallback_of(field)}]\n"
+                      for field, command, _stem, latin in families)
             + f"  \\PackageWarningNoLine{{TextbookImprover}}{{TeX lacks the default's faces, "
               f"{faces},\\MessageBreak so {said}}}\n"
+            + "\\else\n"
+            + "".join(f"  {command}{{{stem}}}[{options},{fallback_of(field)}]\n"
+                      for field, command, stem, _latin in families)
+            + (f"  \\setmathfont{{{PLEX_MATH}}}\n" if math else "")
             + "\\fi\n")
 
 
@@ -687,8 +757,9 @@ def raw_latex(text):
 # verbatim, each line as it is, and such a line that was a mark split the
 # target there and named the file what followed was written to, at any
 # path, since os.path.join keeps an absolute name whole (measured: a
-# page's code wrote a .tex in a folder outside the project). split_book
-# reads only the run's marks, each naming a file file_name gave.
+# page's code wrote a .tex in a folder outside the project, at
+# --no-sandbox). split_book reads only the run's marks, each naming a
+# file file_name gave.
 FILE_MARK = "%%TextbookImproverFile:%s:%s"
 
 
@@ -809,7 +880,7 @@ class PdfAssembly(Assembly):
 
     def __init__(self, *args, title_page=None, book_title="",
                  divisions=True, toc_depth=2, mark_files=False, contents=True,
-                 book_language=None, **kwargs):
+                 book_language=None, chapters=True, **kwargs):
         super().__init__(*args, **kwargs)
         # The book's language, the PDF's: a page in another is a div in its
         # own (in_language), which pdf-target.lua tags.
@@ -835,6 +906,15 @@ class PdfAssembly(Assembly):
         self.file_names = set()
         # The latex target's marks' token, made fresh, which no page knows.
         self.mark_token = secrets.token_hex(16) if mark_files else ""
+        # Whether a generated page placed holds the production statement,
+        # whose line of faces the preamble counts (colophon.FACES).
+        self.production_placed = False
+        # What generates the top-level entry before this one and this one,
+        # for a verso after the title page (add_generated).
+        self.previous_top = self.current_top = None
+        # The counters of a top-level entry's heading and of a page's under
+        # it, for an edition that skips numbers (before_entry).
+        self.counters = ("chapter", "section") if chapters else ("section", "subsection")
 
     def add_page(self, stem, title_override, depth, heading=True,
                  number=None):
@@ -875,6 +955,8 @@ class PdfAssembly(Assembly):
                                                       self.blocks[start:]]}]
 
     def before_entry(self, entry, depth):
+        if depth == 1:
+            self.previous_top, self.current_top = self.current_top, is_generated(entry)
         # For the latex target, each top-level entry is a file of its own,
         # and what comes between them (a division command, the contents)
         # stays in the master; marks say which is which.
@@ -883,6 +965,14 @@ class PdfAssembly(Assembly):
         self._division(entry, depth)
         if depth == 1 and self.mark_files and not is_generated(entry):
             self.blocks.append(raw_latex(FILE_MARK % (self.mark_token, self.file_name(entry))))
+        # An edition that skips numbers (keep_counts): the heading's
+        # counter set to one less than its number, so LaTeX gives it the
+        # number it has in the book, after the division command, since
+        # \appendix sets the chapter's to none.
+        count = getattr(entry, "latex_count", None)
+        if count and depth <= len(self.counters):
+            self.blocks.append(raw_latex("\\setcounter{%s}{%d}" % (self.counters[depth - 1],
+                                                                    count - 1)))
 
     def file_name(self, entry):
         """A top-level entry's file, without .tex: a page's own stem, a
@@ -899,8 +989,11 @@ class PdfAssembly(Assembly):
 
     def _division(self, entry, depth):
         # A generated contents page belongs to whatever division it sits
-        # in; it has no role of its own to change it.
-        if depth != 1 or is_generated(entry):
+        # in; it has no role of its own to change it. A colophon is back
+        # matter, as its type says, but for the latex target, which
+        # writes none (add_generated).
+        if depth != 1 or is_generated(entry) == "toc" or (is_generated(entry)
+                                                          and self.mark_files):
             return
         role = role_of(entry)
         if role == self.division:
@@ -910,7 +1003,29 @@ class PdfAssembly(Assembly):
         self.division = role
 
     def add_generated(self, entry, depth):
-        if entry.generate == "toc" and not self.contents:
+        if entry.generate in colophon.KINDS:
+            # Not in the latex target's source (mark_files), which reads
+            # back as the book: a title page, a verso, or a colophon there
+            # would come back a page of it, out of date.
+            if not self.mark_files and entry.generate in self.generated:
+                # A verso right after the title page is on its back, the
+                # book class otherwise starting each on a right-hand page:
+                # its openright off for the verso's heading alone
+                # (VERSO_OPEN, VERSO_CLOSE).
+                after_title = depth == 1 and entry.generate == "verso" \
+                    and self.previous_top == "title" and "title" in self.generated
+                if after_title:
+                    self.blocks.append(raw_latex(VERSO_OPEN))
+                super().add_generated(entry, depth)
+                if after_title:
+                    self.blocks.append(raw_latex(VERSO_CLOSE))
+                if entry.generate == "title":
+                    # No page number on the title page, as on Pandoc's.
+                    self.blocks.append(raw_latex("\\thispagestyle{empty}"))
+                self.production_placed = self.production_placed or (
+                    entry.generate in self.generated and "production" in colophon.parts(
+                        entry.generate, self.placed))
+        elif entry.generate == "toc" and not self.contents:
             self.toc_dropped = True
         elif entry.generate == "toc":
             # As the template writes it, depth and all.
@@ -938,7 +1053,7 @@ def own_template(base, resolved):
     setting = str(resolved["pdf.template"] or "").strip()
     if not setting:
         return None
-    path = os.path.abspath(P(base).named(setting))
+    path = os.path.abspath(P(base).named(setting, setting="pdf.template"))
     if not os.path.isfile(path):
         sys.exit(f"pdf.template is set to {setting}, which does not exist "
                  f"(looked at {path}).")
@@ -950,7 +1065,7 @@ def metadata_file(base, setting):
     # Whole, since Pandoc runs in the book's folder: a path relative to a
     # folder given relative to where the build runs (-d book) had Pandoc
     # look for book/book/meta.yaml.
-    path = os.path.abspath(P(base).named(setting))
+    path = os.path.abspath(P(base).named(setting, setting="pdf.metadata"))
     if not os.path.isfile(path):
         sys.exit(f"pdf.metadata is set to {setting}, which does not exist "
                  f"(looked at {path}).")
@@ -965,12 +1080,148 @@ def metadata_file(base, setting):
                             text=True, cwd=P(base).run_dir())
     if result.returncode != 0:
         sys.exit(f"pandoc could not read {path}:\n{result.stderr}")
-    return json.loads(result.stdout).get("meta", {})
+    try:
+        return pandocrun.loads(result.stdout).get("meta", {})
+    except pandocrun.TooDeep:
+        # The walks that write it out call themselves at each level.
+        sys.exit(f"{path} nests more than {pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc reads "
+                 "it, deeper than a book's metadata nests and than this build reads.")
 
 
-def book_metadata(project, resolved, base, numbered):
+# A value LaTeX's XMP code reads as one in a language (pdfmanagement.ltx's
+# \l__pdfmeta_xmp_lang_regex): a tag in brackets at its start.
+XMP_LANGUAGE = re.compile(r"\[[A-Za-z-]+\]")
+
+
+def xmp_text(value, language):
+    """A setting's text as a hyperref key's value for LaTeX's XMP code: one
+    line, its control characters out, since a blank line would end a
+    paragraph, which the keys don't take; escaped as texremediate.escape
+    does a key's, but for ^ and ~, which the XMP code wrote as
+    \\textasciicircum's name, each its character, \\string's; and, where it
+    starts with what the XMP code would read as a language's tag ([Draft]),
+    the book's language's tag before it, so it's read as written."""
+    import licenses
+    import texremediate
+    line = licenses.one_line(value)
+    if not line:
+        return ""
+    escaped = texremediate.escape(line).replace(
+        "\\textasciicircum{}", "\\string^").replace("\\textasciitilde{}", "\\string~")
+    if XMP_LANGUAGE.match(escaped) and re.fullmatch(r"[A-Za-z-]+", language or ""):
+        escaped = "[%s]%s" % (language, escaped)
+    return escaped
+
+
+def xmp_setup(project, own=None):
+    """The book's facts as LaTeX's own XMP code takes them, through
+    hyperref's keys (pdfmanagement.ltx): the title as dc:title and each
+    author a dc:creator, in place of Pandoc's template's pdftitle and
+    pdfauthor, which the code splits at a comma ("Principles, 3e" two
+    titles) and which give every author as one (the document
+    information's Author hyperref's, the names a comma apart, where
+    Pandoc's had a semicolon); the subtitle as
+    prism:subtitle; the publisher as dc:publisher; the PDF's own ISBN as
+    dc:identifier, a urn:isbn:; the DOI as prism:doi; the address as
+    prism:url; the release's date (project.published) as dc:date; the
+    work as prism:aggregationType, book for a Book and other for the rest;
+    the copyright line as dc:rights; and the license's deed as
+    xmpRights:WebStatement. A value the code takes as a list, split at its
+    commas, is braced whole. The title, the authors, and the subtitle are
+    the metadata file's where it gives them (own), as Pandoc's template
+    would take them, and an author-meta of its own is left to the
+    template. Set as the document begins, once hyperref is
+    loaded and after the template's keys, and only where
+    \\DocumentMetadata loaded that code, which declares the keys. Each
+    value is xmp_text's, the deed's address made of the characters a
+    deed's address holds."""
+    import licenses
+    own = own or {}
+    language = str(project.get("language") or "")
+    keys = []
+
+    def key(name, value, listed=False):
+        text = xmp_text(value, language)
+        if text:
+            keys.append(("%s={{%s}}" if listed else "%s={%s}") % (name, text))
+    own_title = own.get("title-meta") or own.get("title")
+    key("pdftitle", meta_plain(own_title) if own_title else project.get("title"), listed=True)
+    if "author" in own:
+        names = [meta_plain(a) for a in meta_items(own["author"])]
+    else:
+        names = people.names(project.get("authors"))
+    authors = [a for a in (xmp_text(n, language) for n in names) if a]
+    if authors and "author-meta" not in own:
+        keys.append("pdfauthor={%s}" % ",".join("{%s}" % a for a in authors))
+    key("pdfsubtitle", meta_plain(own["subtitle"]) if "subtitle" in own
+        else project.get("subtitle"))
+    key("pdfpublisher", people.name(project.get("publisher")), listed=True)
+    # An edition's own, project being its view of the book (editions.view).
+    isbn = (project.get("isbn") or {}).get("pdf")
+    # A URN's ISBN is its 13 digits, the setting's hyphens being for a
+    # reader (the colophon).
+    key("pdfidentifier", "urn:isbn:" + identifiers.isbn(isbn) if isbn else "")
+    key("pdfdoi", project.get("doi"))
+    key("pdfurl", project.get("url"))
+    # The copyright line, and where some pages have a license of their
+    # own, the book's "except where otherwise noted" after it, their
+    # sentences being in the text (project.licenses).
+    noted = licenses.exceptions(project.get("licenses"), project.get("license"))
+    key("pdfcopyright", licenses.statement(project.get("copyright"), project.get("license"),
+                                           project.get("published"), noted=True) if noted
+        else licenses.copyright_line(project.get("copyright"), project.get("published")),
+        listed=True)
+    # The release's date as the XMP's dc:date, in the PDF date form the
+    # code reads (D:YYYYMMDD), where it would otherwise be the build's.
+    published = str(project.get("published") or "")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", published):
+        keys.append("pdfdate={D:%s}" % published.replace("-", ""))
+    found = licenses.known(project.get("license"))
+    if found and re.fullmatch(r"[A-Za-z0-9:/._-]+", found[1]):
+        keys.append("pdflicenseurl={%s}" % found[1])
+    # The aggregation type PRISM names: book for a Book, other for every
+    # other type of work (lib/worktypes.py).
+    keys.append("pdfpubtype={%s}" % ("book" if (project.get("work_type") or "Book") == "Book"
+                                     else "other"))
+    return ("\\AtBeginDocument{\\IfDocumentMetadataTF{\\hypersetup{%s}}{}}\n"
+            % ",".join(keys))
+
+
+# A verso's heading on the back of the title page: the book class's
+# openright, where it's on, off for that heading alone, so that it clears
+# to the next page and not the next right-hand one. Written with \csname,
+# since @ is no letter in the document, and nothing where the class has
+# no openright.
+VERSO_OPEN = ("\\expandafter\\ifx\\csname if@openright\\endcsname\\iftrue"
+              "\\csname @openrightfalse\\endcsname"
+              "\\gdef\\OERVersoOpened{\\csname @openrighttrue\\endcsname}"
+              "\\else\\gdef\\OERVersoOpened{}\\fi")
+VERSO_CLOSE = "\\OERVersoOpened"
+
+# The labels of the people Pandoc's LaTeX title page names after the
+# authors.
+TITLE_LINES = (("adapters", "Adapted by"), ("editors", "Edited by"))
+
+
+def title_lines(lines):
+    """Lines of text as one field's inlines, a line break (\\\\) between
+    each, LaTeX's own words escaped by the writer."""
+    out = []
+    for index, line in enumerate(lines):
+        if index:
+            out.append({"t": "RawInline", "c": ["latex", "\\\\"]})
+        for at, word in enumerate(line.split()):
+            if at:
+                out.append({"t": "Space"})
+            out.append({"t": "Str", "c": word})
+    return {"t": "MetaInlines", "c": out}
+
+
+def book_metadata(project, resolved, base, numbered, labeled=True):
     """project.yaml's facts, then this target's settings, then whatever
-    the metadata file says, which wins."""
+    the metadata file says, which wins. labeled: the title page's lines
+    after the authors (TITLE_LINES), which the latex target, whose files
+    read back as the book, leaves out, so that its date stays a date."""
     meta = {"title": meta_string(project["title"]),
             "lang": meta_string(project["language"]),
             # Inlines, not a MetaString: the writer decides whether the
@@ -980,10 +1231,32 @@ def book_metadata(project, resolved, base, numbered):
             # level too low.
             "documentclass": {"t": "MetaInlines",
                               "c": [{"t": "Str", "c": "book"}]}}
-    authors = [str(a) for a in (project.get("authors") or []) if str(a)]
+    # The authors' names alone: a PDF's author is its title page's and its
+    # XMP's dc:creator, neither of which has a place for a role or an iD
+    # (lib/people.py).
+    authors = people.names(project.get("authors"))
     if authors:
         meta["author"] = {"t": "MetaList",
                           "c": [meta_string(a) for a in authors]}
+    # The subtitle on the title page, after the title (Pandoc's template's
+    # \subtitle), and the keywords as the PDF's (its pdfkeywords), each a
+    # MetaString, which the writer escapes as LaTeX's text.
+    subtitle = str(project.get("subtitle") or "").strip()
+    if subtitle:
+        meta["subtitle"] = meta_string(subtitle)
+    keywords = [str(k).strip() for k in project.get("keywords") or [] if str(k).strip()]
+    if keywords:
+        meta["keywords"] = {"t": "MetaList", "c": [meta_string(k) for k in keywords]}
+    # Pandoc's title page has no place for the adapters and the editors,
+    # and says the release's date with no label: they go in its \date,
+    # each a line, the date last as published, the metadata file's date
+    # taking its place where it gives one (TITLE_LINES).
+    lines = [label + " " + joined(people.names(project.get(key)))
+             for key, label in TITLE_LINES if labeled and people.names(project.get(key))]
+    if project.get("published"):
+        lines.append(("Published " if labeled else "") + str(project["published"]))
+    if lines:
+        meta["date"] = title_lines(lines)
     standards = [str(s) for s in (resolved["pdf.standard"] or []) if str(s)]
     if standards:
         meta["pdfstandard"] = {"t": "MetaList",
@@ -1126,6 +1399,7 @@ def book_metadata(project, resolved, base, numbered):
     # The footer setting at the foot of every page, its words alone
     # (pagefooter: LaTeX's tagging marks the foot an artifact).
     ours += pagefooter.latex_preamble(resolved["footer"], base)
+    ours += xmp_setup(project, own)
     # The template loads amssymb before unicode-math, which leaves the
     # names unicode-math lacks drawn as control characters.
     ours += "\\ifdefined\\directlua\n" + latexbuild.UM_ALIASES + "\\fi\n"
@@ -1157,7 +1431,7 @@ def book_metadata(project, resolved, base, numbered):
             # Set again, as the template set it, with the fallbacks: for
             # the text's face, babel's too, which the template gives the
             # language the book is in, and which is the one the text gets.
-            options = ",".join(given(field) + ["RawFeature={fallback=oerfallback}"])
+            options = ",".join(given(field) + [fallback_of(field, name)])
             faces.append(f"{command}{{{name}}}[{options}]\n")
             if field == "mainfont":
                 faces.append(f"\\ifdefined\\babelfont\\babelfont{{rm}}[{options}]{{{name}}}\\fi\n")
@@ -1217,7 +1491,8 @@ def book_metadata(project, resolved, base, numbered):
     return meta
 
 
-COLORLET = re.compile(r"\\colorlet\s*(?:\[[^]]*\])?\s*\{[^{}]*\}\s*(?:\[[^]]*\])?"
+COLORLET = re.compile(r"\\colorlet\s*(?:\[" + _OPTION + r"\])?\s*\{[^{}]*\}\s*(?:\[" + _OPTION
+                      + r"\])?"
                       r"\s*\{([^{}]*)\}")
 
 
@@ -1416,6 +1691,8 @@ def repair(path, resolved, blocks):
         repair_tables(path, blocks)
     if resolved["pdf.remove_empty_paragraphs"]:
         remove_empty_paragraphs(path)
+    if pdfheadings.pikepdf is not None:
+        pdfheadings.plain_from(path)
 
 
 def repair_tables(path, blocks):
@@ -1446,10 +1723,27 @@ def remove_empty_paragraphs(path):
         print(f"Empty paragraph elements removed: {count}.", file=sys.stderr)
 
 
+def keep_counts(tree, counted, depth=1):
+    """The numbers number_tree gave a tree taken off its entries, which the
+    PDF doesn't write into a title, LaTeX numbering its headings; where
+    an edition skips some (counted), each kept as the count its heading's
+    counter is set to (PdfAssembly.before_entry): a top-level entry's,
+    and a page's under it, numbered N.k. A group's opening page has the
+    group's number and its heading."""
+    for entry in tree:
+        number = entry.number
+        entry.latex_count = number_value(number) if counted and number \
+            and str(number).count(".") == depth - 1 else None
+        entry.number = None
+        if entry[0] == "group":
+            keep_counts(entry[2], counted, depth + 1)
+
+
 def output_name(resolved, project, target):
-    """<identifier>.pdf unless the target names a file. The extension is
-    added to a filename given without one, and always to an identifier,
-    which may end in anything (org.example.pdf is a fine identifier)."""
+    """<identifier>.pdf unless the target names a file: the identifier of
+    the edition project describes (editions.view). The extension is added to a
+    filename given without one, and always to an identifier, which may
+    end in anything (org.example.pdf is a fine identifier)."""
     name = str(resolved["filename"] or "").strip()
     if name:
         return name if name.lower().endswith(".pdf") else name + ".pdf"
@@ -1505,16 +1799,18 @@ NOTE_MARKS = (
     + "\\setcounter{footnote}{0}}\\makeatother\n")
 
 
-def measure_page(document, filters, environment, base):
+def measure_page(document, filters, environment, base, trust="yes"):
     """(OER_MEASURES for the PDF filter, as bin/measure-page.lua writes it,
     None): the book's page and faces, measured by LuaLaTeX on a document of
     the book's metadata (document's) that sets count-formulas.txt's
     formulas, run in the book's folder, base, as Pandoc runs LaTeX, so that
-    a file the metadata's LaTeX reads, a font its options give a Path, or
-    the footer's picture is found; or (None, why they couldn't be
-    measured), and the filter counts in characters, as before. Run in a
-    folder of its own, the measuring stopped where the book's PDF built,
-    on a header-includes' \\input{macros.tex} (a review)."""
+    a file the metadata's LaTeX reads or a font its options give a Path
+    is found; or (None, why they couldn't be measured), and the filter
+    counts in characters, as before. Run in a folder of its own, the
+    measuring stopped where the book's PDF built, on a header-includes'
+    \\input{macros.tex} (a review). Below --trust-latex yes (trust), where
+    the book supplies none of that, it runs in a folder of its own, as the
+    book's own run does (latexbuild.own_run)."""
     if not (os.path.isfile(COUNT_FORMULAS) and os.path.isfile(MEASURE_PAGE)):
         return None, ("its files, bin/measure-page.lua and bin/count-formulas.txt, aren't "
                       "both installed")
@@ -1556,12 +1852,19 @@ def measure_page(document, filters, environment, base):
                 latex.stderr.strip().splitlines() or ["no reason given"])[-1]
         shutil.copy(MEASURE_PAGE, work)
         out = os.path.join(work, "measure-page.txt")
+        # With the sources on TeX's search paths where they aren't the
+        # folder it runs in, as the book's own build has them; below yes,
+        # in a folder of its own and none of the book's.
+        cwd, env = (P(base).run_dir(), P(base).tex_env(environment)) if trust == "yes" \
+            else latexbuild.own_run(environment, work)
         try:
             done = subprocess.run(
-                [ENGINE, "-interaction=nonstopmode", "-halt-on-error", "-output-directory",
-                 work, os.path.join(work, "measure.tex")],
-                cwd=P(base).run_dir(), env=dict(environment, OER_MEASURE_LUA=os.path.join(
-                    work, "measure-page.lua"), OER_MEASURE_OUT=out),
+                [ENGINE, *latextrust.engine_options(trust), "-interaction=nonstopmode",
+                 "-halt-on-error", "-output-directory", work,
+                 os.path.join(work, "measure.tex")],
+                cwd=cwd, env=dict(
+                    env, OER_MEASURE_LUA=os.path.join(work, "measure-page.lua"),
+                    OER_MEASURE_OUT=out),
                 capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
                 timeout=600)
         except OSError:
@@ -1713,14 +2016,21 @@ LATEX_JOB = "input"
 LATEX_RUNS = 4
 
 
-def latex_images(document, base, out_dir, dpi=96, copies=None):
+def latex_images(document, base, out_dir, dpi=96, copies=None, every=None):
     """document with each local picture LaTeX can't read pointed at a copy
     it can, made under out_dir at the picture's own relative path with
     LaTeX's extension after its own (an SVG a PDF, anything else a PNG),
     from the smaller copy in copies (images.downsample) where there's one,
     or document itself where there's none; None where a picture isn't a
     local file, which only Pandoc's own route fetches, or where one
-    couldn't be converted."""
+    couldn't be converted. every, below --trust-latex yes, the folder of
+    upright copies (downsample.upright) or "" where there are none: each
+    picture LaTeX reads as it is is pointed at a link under out_dir too,
+    to the upright copy, the smaller one, or the book's own file, so that
+    LaTeX looks in no folder of the book's (latexbuild.own_run); the
+    links under linked/ and the copies under made/, since a copy's name
+    can be a picture's own (a.svg's copy is a.svg.pdf), and the copy was
+    written through the link, over the book's file."""
     todo, remote = [], []
 
     def walk(value):
@@ -1729,7 +2039,7 @@ def latex_images(document, base, out_dir, dpi=96, copies=None):
                 src = value["c"][2][0]
                 if "://" in src or src.startswith("data:"):
                     remote.append(src)
-                elif not src.lower().endswith(LATEX_READS):
+                elif every is not None or not src.lower().endswith(LATEX_READS):
                     todo.append(value["c"][2])
             for v in value.values():
                 walk(v)
@@ -1753,16 +2063,31 @@ def latex_images(document, base, out_dir, dpi=96, copies=None):
         # folder is a folder named "up", so the copy stays in out_dir.
         parts = [("up" if part == os.pardir else part)
                  for part in os.path.normpath(src).split(os.sep) if part]
-        parts[-1] += ".pdf" if ext == ".svg" else ".png"
+        as_is = src.lower().endswith(LATEX_READS)
+        if not as_is:
+            parts[-1] += ".pdf" if ext == ".svg" else ".png"
+        if every is not None:
+            parts.insert(0, "linked" if as_is else "made")
         new = "/".join(parts)
         out = os.path.join(out_dir, *parts)
         os.makedirs(os.path.dirname(out), exist_ok=True)
         # The smaller copy images.downsample made, which Pandoc's route
-        # finds before the original.
-        given = os.path.join(copies, src) if copies else None
-        given = given if given and os.path.isfile(given) else P(base).referenced(src)
+        # finds before the original, and an upright one before either.
+        given = None
+        for folder in (every, copies):
+            if folder and os.path.isfile(os.path.join(folder, src)):
+                given = os.path.join(folder, src)
+                break
+        given = given or P(base).referenced(src)
         try:
-            if ext == ".svg":
+            if as_is:
+                # A link to a file alone: a link to a folder, a page naming
+                # one, would have had the next picture's link made in it.
+                if not os.path.isfile(given):
+                    return None
+                if not os.path.lexists(out):
+                    os.symlink(os.path.abspath(given), out)
+            elif ext == ".svg":
                 subprocess.run(["rsvg-convert", "-f", "pdf", "-a", "--dpi-x", str(dpi),
                                 "--dpi-y", str(dpi), "-o", out, given],
                                capture_output=True, check=True)
@@ -1775,6 +2100,94 @@ def latex_images(document, base, out_dir, dpi=96, copies=None):
             return None
         target[0] = new
     return copy
+
+
+def whole_paths(document, base, copies=None, upright=None):
+    """A copy of document with each local picture named by its whole
+    path: the upright copy's (downsample.upright), the smaller copy's
+    (images.downsample), or the book's own, for Pandoc's own route below
+    --trust-latex yes, which then needs no folder of the book's on its
+    resource path, nor on LaTeX's, which Pandoc gives it."""
+    copy = json.loads(json.dumps(document))
+
+    def walk(value):
+        if isinstance(value, dict):
+            if value.get("t") == "Image":
+                target = value["c"][2]
+                src = target[0]
+                if not ("://" in src or src.startswith("data:")):
+                    given = next((os.path.join(f, src) for f in (upright, copies)
+                                  if f and os.path.isfile(os.path.join(f, src))), None)
+                    given = given or P(base).referenced(src)
+                    if given:
+                        target[0] = os.path.abspath(given)
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+    walk(copy["blocks"])
+    return copy
+
+
+def trusted(base, resolved, pages_dir, stems, trust, as_latex=False):
+    """Below --trust-latex yes (trust), what the book supplies held to the
+    level: the pages' formulas and raw LaTeX (lib/latextrust.py), the
+    footer setting's as it's written at the foot of every page
+    (pagefooter.latex_document), and a pdf.metadata file and a
+    pdf.template refused, since each is LaTeX of the book's own; the
+    build stops where any is refused. Returns the
+    LaTeX that loads the packages the layout list's entries the pages use
+    need, by their paths in TeX's tree, or "": for a latex target
+    (as_latex), whose LaTeX is built elsewhere, and at yes, by their
+    names. A LaTeX
+    book is refused, as convert.py refuses it: its drawings are LaTeX's
+    to render from its own preamble, and its color statements and its
+    page went into the PDF's preamble as it writes them (latex_book)."""
+    if trust == "yes":
+        # A layout entry's package by its name: a page taken in at onlysafe
+        # (import-pages.py's default) may use one the book doesn't load,
+        # and loading one twice by its name loads it once.
+        used = set()
+        for stem in stems:
+            latextrust.refused(load_page(pages_dir, stem), "onlysafe", used=used)
+        return "".join(f"\\usepackage{{{p}}}\n" for p in latextrust.packages(used))
+    lines = []
+    if latex_book(base, resolved)[0] is not None:
+        lines.append(f"  the part is a LaTeX book, and --trust-latex {trust} builds none: "
+                     "its color statements and its page are LaTeX of its own")
+    for setting in ("pdf.metadata", "pdf.template"):
+        value = str(resolved[setting] or "").strip()
+        if value:
+            lines.append(f"  {setting} is {value}: --trust-latex {trust} takes no file of LaTeX "
+                         "or Pandoc's variables of the book's own")
+    # The footer's formulas reach LaTeX as they come back from its round
+    # trip through MathML (with Pandoc 3.14, as the setting wrote them,
+    # \text{^^5c...} among them, which TeX reads as a backslash): held to
+    # the level as a page's are, as they'll be written.
+    footer = pagefooter.latex_document(resolved["footer"], base)
+    if footer is not None:
+        lines += latextrust.refusal_lines(latextrust.refused(footer, trust),
+                                          "the footer setting")
+    used = set()
+    for stem in stems:
+        found = latextrust.refused(load_page(pages_dir, stem), trust, used=used)
+        lines += latextrust.refusal_lines(found, f"the page {stem}")
+    loads = ""
+    if as_latex:
+        loads = "".join(f"\\usepackage{{{p}}}\n" for p in latextrust.packages(used))
+    elif not lines:
+        try:
+            loads = latextrust.package_latex(latextrust.package_paths(used))
+        except ValueError as exc:
+            lines.append(f"  {exc}")
+    if lines:
+        what = "The LaTeX" if as_latex else "The PDF"
+        sys.exit(f"--trust-latex {trust} refuses what the book supplies:\n" + "\n".join(lines)
+                 + f"\n{what} wasn't built, and an earlier one is as it was. Take out what's "
+                 "refused, or give a level that takes it (yes runs the book's LaTeX: for a "
+                 "book you trust).")
+    return loads
 
 
 def pandoc_warnings(log):
@@ -1915,6 +2328,8 @@ def latex_stopped(code, run, log, said, source, tex_dir, pages):
                 "finished the PDF"
                 + (", as a system kills a program when memory runs out, and as a time limit "
                    "or a person can" if stopped == signal.SIGKILL else "")
+                + (", the processor time a program of the run may use being spent (convert.py's "
+                   "--max-time, two hours by default)" if stopped == signal.SIGXCPU else "")
                 + ". LaTeX reported no error of its own, and what it left half written "
                 "wasn't read again. " + pages_then(log, said)]
     block = error_block(log) or error_block(said)
@@ -1936,8 +2351,114 @@ def latex_stopped(code, run, log, said, source, tex_dir, pages):
             "the last of what it said:"] + last
 
 
+# The faces a metadata file names, each with the field of its options, as
+# Pandoc's template writes them into fontspec's commands; and the fields
+# of fallbacks, each entry luaotfload's request.
+FACES = (("mainfont", "mainfontoptions"), ("sansfont", "sansfontoptions"),
+         ("monofont", "monofontoptions"), ("mathfont", "mathfontoptions"),
+         ("CJKmainfont", "CJKoptions"), ("CJKsansfont", "CJKoptions"),
+         ("CJKmonofont", "CJKoptions"))
+FALLBACKS = ("mainfontfallback", "sansfontfallback", "monofontfallback")
+
+
+def faces_read(meta, where, starts, readable):
+    """Findings for the faces a metadata file (meta) names by where their
+    files are (texreads.face_files, texreads.request_file): a file that
+    leads outside what the part reads stops the build, as a name in its
+    LaTeX does, since LuaLaTeX reads a face set in HarfBuzz mode where
+    its own list of what it opened doesn't show it. A face named by its
+    name alone is the system's or TeX's."""
+    def items(field):
+        value = meta.get(field)
+        if not isinstance(value, dict):
+            return []
+        if value.get("t") == "MetaList":
+            return [written(v) for v in value["c"] if isinstance(v, dict)]
+        return [written(value)]
+    found = texreads.Findings()
+    read = [(face, name) for face, options in FACES for item in items(face)
+            for name in texreads.face_files(item, items(options))]
+    read += [(field, texreads.request_file(item)) for field in FALLBACKS
+             for item in items(field)]
+    for field, name in read:
+        if name is None:
+            found.notes.append((where, None, "made", field))
+        elif name:
+            why = texreads.resolve(name, "font", starts, readable)
+            if why:
+                found.stops.append((where, None, field, name, why))
+    return found
+
+
+def scan_supplied(base, resolved, pages_dir, stems):
+    """The LaTeX the book supplies, read before LaTeX runs for the files
+    it names (texreads): each page's raw LaTeX, formulas, and front
+    matter, the file pdf.metadata names and the faces it names (faces_read),
+    and the book's own template and its partials. A name leading outside
+    what the part reads stops the build; what the scan can't follow is
+    warned of. TextbookImprover's own LaTeX isn't read: it names no file
+    of the book's."""
+    project = P(base)
+    starts = [project.run_dir(), project.sources()]
+    readable = texreads.rule(project)
+    found = texreads.Findings()
+    for stem in stems:
+        found.extend(texreads.scan_document(load_page(pages_dir, stem),
+                                            f"the page {stem}'s raw LaTeX", starts, readable,
+                                            f"the page {stem}'s formula"))
+    setting = str(resolved["pdf.metadata"] or "").strip()
+    if setting:
+        meta = metadata_file(base, setting)
+        found.extend(texreads.scan_document({"meta": meta}, f"{setting} (pdf.metadata)",
+                                            starts, readable))
+        found.extend(faces_read(meta, f"{setting} (pdf.metadata)", starts, readable))
+    own = own_template(base, resolved)
+    if own:
+        for path in texreads.template_files(own):
+            found.extend(texreads.scan_file(path, texreads.shown(project.top(), path), starts, readable))
+    for line in texreads.note_lines(found.notes):
+        print(line, file=sys.stderr)
+    if found.stops:
+        sys.exit(texreads.stop_message(found.stops, texreads.part_of(project),
+                                       "The PDF wasn't built, and an earlier one is as it was."))
+
+
+# The exit codes of a program a signal ended: the processor time
+# --max-time gives it (SIGXCPU, then SIGKILL at the hard limit), or
+# another killing it (the kernel short of memory).
+KILLED = {-signal.SIGXCPU, -signal.SIGKILL, 128 + signal.SIGXCPU, 128 + signal.SIGKILL}
+
+
+def record_stop(base, code):
+    """LaTeX ended by a signal, for the build record a run of convert.py
+    writes (buildrecord.write_stop)."""
+    if not projectpaths.builds_beside():
+        return
+    import buildrecord
+    try:
+        buildrecord.write_stop(base, texreads.part_of(P(base)) or "book", ENGINE, code,
+                               "It may have used more than its processor time "
+                               "(--max-time), or been killed.")
+    except OSError:
+        pass
+
+
+def record_tex(base, key, fls, pdf, log, listed=None):
+    """What LaTeX built the PDF with, for the build record a run of
+    convert.py writes (lib/texrecord.py); listed, the files LaTeX's
+    output names, where there's no recorder's list (Pandoc's own route)."""
+    if not projectpaths.builds_beside():
+        return
+    import texrecord
+    try:
+        texrecord.write(base, key, fls, pdf, log, ENGINE, listed)
+    except OSError as exc:
+        print(f"NOTE: the build record won't say what LaTeX built {key} with: {exc}.",
+              file=sys.stderr)
+
+
 def pdf_via_latex(book_json, filters, searched, out_path, base, work, environment, seed,
-                  pages=None, kept=None):
+                  pages=None, kept=None, trust="yes"):
     """Build out_path from book_json as Pandoc's -t pdf would, with LaTeX
     run here, but for a run that fails, which is the last: Pandoc runs
     LaTeX again while there's a contents file, and reports the later
@@ -1946,7 +2467,10 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
     its stderr; what LaTeX's last run said; the LaTeX it read). After a
     failed run, LaTeX's log and the LaTeX it read are left in the folder
     kept, as book.log and book.tex, and pages ({label: stem}) names the
-    page an error is on."""
+    page an error is on. Below --trust-latex yes (trust), LaTeX runs in a
+    folder of its own and finds its files in TeX's tree, never in the
+    book's folders, the pictures it draws being links and copies in
+    searched (latex_images' every), and without shell escape."""
     tex_dir = os.path.join(work, "latex")
     os.makedirs(tex_dir, exist_ok=True)
     tex = os.path.join(tex_dir, LATEX_JOB + ".tex")
@@ -1957,20 +2481,40 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
         return wrote, "", ""
     with open(tex, encoding="utf-8") as fh:
         source = fh.read()
-    env = dict(environment)
-    env["TEXINPUTS"] = os.pathsep.join([tex_dir] + [d for d in searched if d]
-                                       + [environment.get("TEXINPUTS", "")])
+    if trust == "yes":
+        cwd, env = P(base).run_dir(), dict(environment)
+        # After the copies, the part's own pictures where they aren't in
+        # the folder LaTeX runs in.
+        originals = [os.path.abspath(os.path.join(P(base).run_dir(), folder))
+                     for folder in P(base).originals() if folder != "."]
+        env["TEXINPUTS"] = os.pathsep.join([tex_dir] + [d for d in searched if d] + originals
+                                           + [environment.get("TEXINPUTS", "")])
+        # And a face's file, which fontspec's Path names from the book's own
+        # folder: LuaTeX looks for one on these paths, not on TEXINPUTS.
+        if originals:
+            for name in projectpaths.FONT_PATHS:
+                env[name] = os.pathsep.join(originals + [environment.get(name, "")])
+    else:
+        cwd, env = latexbuild.own_run(environment, tex_dir, searched)
     env["TEXMFOUTPUT"] = tex_dir
     if env.get("SOURCE_DATE_EPOCH"):
         # LaTeX writes the PDF's dates in local time, with the zone's offset.
         env["TZ"] = "UTC"
-    command = [ENGINE, "-halt-on-error", "-interaction", "nonstopmode", "-jobname", LATEX_JOB,
+    # -recorder: LaTeX's own list of the files it opened, checked after
+    # (texreads), as the scan before can't follow a name a macro or Lua
+    # makes.
+    command = [ENGINE, *latextrust.engine_options(trust), texreads.RECORDER, "-halt-on-error",
+               "-interaction", "nonstopmode", "-jobname", LATEX_JOB,
                "-output-directory", tex_dir, f"\\setrandomseed {seed} \\input{{{tex}}}"]
     log_path = os.path.join(tex_dir, LATEX_JOB + ".log")
+    fls = os.path.join(tex_dir, LATEX_JOB + ".fls")
     said, log, code = "", "", 1
+    # Every run's list, as each writes its own afresh (texreads.Runs).
+    runs = texreads.Runs()
     for run in range(1, LATEX_RUNS + 1):
-        done = subprocess.run(command, cwd=P(base).run_dir(), capture_output=True, env=env)
+        done = subprocess.run(command, cwd=cwd, capture_output=True, env=env)
         code = done.returncode
+        runs.add(fls)
         said = done.stdout.decode("utf-8", "replace")
         try:
             with open(log_path, encoding="utf-8", errors="replace") as fh:
@@ -1983,6 +2527,8 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
             break
     made = os.path.join(tex_dir, LATEX_JOB + ".pdf")
     stderr = wrote.stderr
+    if code in KILLED:
+        record_stop(base, code)
     if code or not os.path.exists(made):
         lines = latex_stopped(code or 43, run, log, said, source, tex_dir, pages or {}) if code \
             else [f"LaTeX finished its {ORDINALS[run - 1]} run and made no PDF; the last of "
@@ -1993,30 +2539,62 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
             with open(os.path.join(kept, "book.log"), "w", encoding="utf-8") as fh:
                 fh.write(log or said)
             shutil.copyfile(tex, os.path.join(kept, "book.tex"))
-            there = os.path.relpath(kept, P(base).run_dir())
+            # From the project's folder, where the person is, not the
+            # folder LaTeX ran in.
+            there = os.path.relpath(kept, P(base).top())
             lines.append(f"LaTeX's log is kept as {os.path.join(there, 'book.log')}, and the "
                          f"LaTeX it read, whose lines the log names, as "
                          f"{os.path.join(there, 'book.tex')}.")
         return subprocess.CompletedProcess(command, code or 43, "",
                                            stderr + "\n".join(lines) + "\n"), said, source
+    outside = runs.outside(texreads.rule(P(base), also=[work] + [d for d in searched if d]))
+    if outside:
+        return subprocess.CompletedProcess(
+            command, 44, "", stderr + texreads.recorder_stop(
+                outside, lambda path: texreads.shown(P(base).top(), path),
+                part=texreads.part_of(P(base))) + "\n"), said, source
+    record_tex(base, environment.get("TARGET_NAME") or "pdf",
+               runs.write(os.path.join(work, LATEX_JOB + "-runs.fls")), made, log)
     shutil.copyfile(made, out_path)
     return subprocess.CompletedProcess(command, 0, "", stderr + pandoc_warnings(log)), said, source
 
 
 def build(base, name, resolved, keep, intermediates=None, latex_only=False,
-          as_latex=False):
+          as_latex=False, trust="yes"):
     project = resolved.project
     for warning in resolved.warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
-    pages_dir = intermediates or base
+    pages_dir = P(base).pages(own=intermediates)
     tree, titles, placed, numbered = plan_book(pages_dir, resolved, "PDF")
+    withheld = set()
+    if str(resolved["colophon"]) == "off":
+        withheld = generated_kinds(tree) & {"colophon"}
+        tree = leave_out(tree, "colophon")
+    # The edition the target builds (a latex target builds none), cut once
+    # the book is numbered, so that each page keeps its number: LaTeX
+    # numbers the chapters and sections itself, so where the edition skips
+    # a number, each counter is set before its heading (counted). Then the
+    # book as that edition's files describe it.
+    if numbered:
+        number_tree(tree, titles)
+    tree, placed, edition, skipped = cut_edition(pages_dir, tree, titles, resolved,
+                                                 name, placed)
+    keep_counts(tree, bool(numbered and skipped))
+    project = editions.view(project, edition)
+    note = editions.isbn_note(edition, resolved.project, "pdf", "PDF")
+    if note:
+        print(f"NOTE: {note}", file=sys.stderr)
+    audience = " ".join(edition.audience or ()) if edition else ""
     real = [s for s in placed if os.path.exists(
         os.path.join(pages_dir, s + INTERMEDIATE))]
+    # Below --trust-latex yes, what the book supplies held to the level,
+    # and the packages the layout list's entries it uses need.
+    loads = trusted(base, resolved, pages_dir, real, trust, as_latex)
 
     setting = str(resolved["pdf.metadata"] or "").strip()
     title_page = safe_stem(os.path.splitext(os.path.basename(setting))[0]) \
         if setting else None
-    meta = book_metadata(project, resolved, base, numbered)
+    meta = book_metadata(project, resolved, base, numbered, labeled=not as_latex)
     claimed = meta.get("pdfstandard")
     claimed = [meta_plain(c) for c in claimed["c"]] if claimed and claimed.get("t") == "MetaList" \
         else ([meta_plain(claimed)] if claimed else [])
@@ -2032,8 +2610,19 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         notes_title=" ".join(str(resolved["notes.title"] or "").split()) or "Notes",
         book_title=meta_plain(meta.get("title")),
         divisions=document_class(meta) in FRONTMATTER_CLASSES,
+        chapters=document_class(meta) in CHAPTER_CLASSES,
         toc_depth=toc_depth, mark_files=as_latex, contents=contents,
         book_language=meta_plain(meta.get("lang")))
+    assembly.withheld = withheld
+    if generated_kinds(tree) & set(colophon.KINDS) and not as_latex:
+        # A title page, a verso, and a colophon where contents places them,
+        # the production statement naming the TeX and the faces LaTeX set
+        # the pages in (lib/colophon.py).
+        import reviewcounts
+        assembly.fill_generated(project, colophon.this_run(), latex=True,
+                                edition=editions.shown(edition),
+                                review=reviewcounts.read(projectpaths.of(base).work_file(
+                                    reviewcounts.NAME)))
     if len(tree) == 1 and tree[0][0] == "page":
         # The divisions are written where the role changes, between entries,
         # so a book of one page never reached its main matter: numbered i in
@@ -2073,6 +2662,16 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         # project.contents put the contents somewhere; it is there, and
         # not also where the template would put it.
         meta["toc"] = meta_bool(False)
+    if assembly.production_placed:
+        # What the colophon's line of faces is counted by, and set with.
+        meta.setdefault("header-includes", {"t": "MetaList", "c": []})
+        meta["header-includes"]["c"].append({"t": "MetaBlocks", "c": [
+            raw_latex(colophon.FACES)]})
+    if loads:
+        # A layout entry's package, by its path in TeX's tree (by its
+        # name at yes, and in a latex target's LaTeX).
+        meta.setdefault("header-includes", {"t": "MetaList", "c": []})
+        meta["header-includes"]["c"].append({"t": "MetaBlocks", "c": [raw_latex(loads)]})
     if assembly.toc_dropped:
         print("The book has no contents page: the pdf.metadata file says toc: false, and "
               "the one project.contents generates is left out too.", file=sys.stderr)
@@ -2095,6 +2694,8 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     if as_latex:
         return write_latex(base, name, resolved, project, document, out_dir,
                            assembly.mark_token, assembly.file_names)
+    if not latex_only:
+        scan_supplied(base, resolved, pages_dir, real)
 
     work = projectpaths.mkdtemp(prefix="build-pdf-")
     try:
@@ -2104,7 +2705,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         filters = ["--lua-filter", os.path.join(HERE, "target-blocks.lua"),
                    "--lua-filter", os.path.join(HERE, "footnote-code.lua"),
                    "--lua-filter", os.path.join(HERE, "pdf-target.lua")] + highlighting.ARGS
-        environment = dict(os.environ, TARGET_NAME=name,
+        environment = dict(os.environ, TARGET_NAME=name, TARGET_AUDIENCE=audience,
                            TITLE_BLOCK=str(resolved["title_block"]),
                            **label_prefixes(resolved))
         # Pandoc's template, or the book's own (pdf.template), with the font
@@ -2114,7 +2715,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         template = latexbuild.book_template(work, source=own)
         measures, why = given_measures() if os.environ.get("OER_MEASURES") \
             else measure_page(document, filters + (["--template", template] if own else []),
-                              environment, base)
+                              environment, base, trust)
         environment["OER_MEASURES"] = measures or "none"
         if not measures and why:
             print(unmeasured_warning(why), file=sys.stderr)
@@ -2160,7 +2761,8 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         # route, which is there to compare the two.
         images_dir = os.path.join(work, "images")
         for_latex = None if os.environ.get("OER_PDF_VIA") == "pandoc" \
-            else latex_images(document, base, images_dir, copies=scaled)
+            else latex_images(document, base, images_dir, copies=scaled,
+                              every=None if trust == "yes" else turned or "")
         # A failed build's log (pdf_via_latex), which only that build leaves.
         stale = os.path.join(out_dir, "book.log")
         if os.path.exists(stale):
@@ -2172,21 +2774,43 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
                 with open(latex_json, "w", encoding="utf-8") as fh:
                     json.dump(for_latex, fh)
             result, said, source = pdf_via_latex(
-                latex_json, filters, [turned, scaled, images_dir], os.path.abspath(out_path), base, work,
+                latex_json, filters,
+                [turned, scaled, images_dir] if trust == "yes" else [images_dir],
+                os.path.abspath(out_path), base, work,
                 environment, latexbuild.latex_seed(project, name),
                 pages={page_id(stem): stem for stem, _t, _d in assembly.pages},
-                kept=os.path.abspath(out_dir))
+                kept=os.path.abspath(out_dir), trust=trust)
         else:
-            command += downsample.resource_args(scaled, turned)
             # Pandoc's log, as JSON: LaTeX's input and what each run of it said,
             # which names the lines it couldn't fit (overfull_lines).
             log_path = os.path.join(work, "pandoc-log.json")
             command += ["--log", log_path]
-            # Run in the content directory: image paths in the intermediates
-            # are relative to it.
-            result = subprocess.run(command, cwd=P(base).run_dir(), capture_output=True,
+            if trust == "yes":
+                command += downsample.resource_args(scaled, turned,
+                                                    originals=P(base).originals())
+                # Run in the content directory: image paths in the
+                # intermediates are relative to it.
+                cwd = P(base).run_dir()
+            else:
+                # Pandoc puts its resource path on LaTeX's, and LaTeX runs
+                # where Pandoc does: each local picture named by its whole
+                # path instead, which Pandoc copies into its own folder,
+                # and Pandoc run in the run's (latexbuild.own_run).
+                whole = os.path.join(work, "whole.json")
+                with open(whole, "w", encoding="utf-8") as fh:
+                    json.dump(whole_paths(document, base, scaled, turned), fh)
+                command[command.index(book_json)] = whole
+                command.append("--pdf-engine-opt=" + latextrust.NO_SHELL_ESCAPE)
+                cwd = work
+            result = subprocess.run(command, cwd=cwd, capture_output=True,
                                     text=True, env=environment)
             said, source = latex_said(log_path)
+            if result.returncode == 0 and os.path.isfile(out_path):
+                # Pandoc ran LaTeX in a folder of its own, which it took
+                # away, the recorder's list with it: what LaTeX's output
+                # names stands in for it.
+                record_tex(base, environment.get("TARGET_NAME") or "pdf", None,
+                           os.path.abspath(out_path), said, texreads.opened(said))
         # The PDF's own pages, which the last line counts beside the book's.
         printed = latexbuild.pages_written(said)
         # The default's faces given way to Latin Modern (default_faces),
@@ -2245,7 +2869,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
             for advice in latexbuild.failure_advice(result.stderr):
                 print(advice, file=sys.stderr)
             by = "LaTeX" if result.args and result.args[0] == ENGINE else "pandoc"
-            sys.exit(f"{by} failed building {out_path}.")
+            sys.exit(f"{by} failed building {projectpaths.placed(out_path)}.")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -2254,7 +2878,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     # The PDF's pages, where LaTeX said how many, and the book's, which
     # hold the images: the book's alone had been "page(s)", a PDF's 7 pages
     # said as the book's 2.
-    print(f"Wrote {out_path}: " + (f"{printed} page(s); " if printed else "")
+    print(f"Wrote {projectpaths.placed(out_path)}: " + (f"{printed} page(s); " if printed else "")
           + f"the book's {len(assembly.pages)} page(s) hold "
           f"{found['images']} image(s), {found['without_alt']} without "
           "alternative text.", file=sys.stderr)
@@ -2278,7 +2902,7 @@ def write_latex(base, name, resolved, project, document, out_dir, token="", file
                    "--lua-filter", os.path.join(HERE, "footnote-code.lua"),
                    "--lua-filter", os.path.join(HERE, "pdf-target.lua"),
                    "--lua-filter", os.path.join(HERE, "latex-target.lua")] + highlighting.ARGS
-        environment = dict(os.environ, TARGET_NAME=name,
+        environment = dict(os.environ, TARGET_NAME=name, TARGET_AUDIENCE="",
                            TITLE_BLOCK=str(resolved["title_block"]),
                            **label_prefixes(resolved))
         # Measured as the PDF target measures its page, where TeX is here,
@@ -2306,8 +2930,16 @@ def write_latex(base, name, resolved, project, document, out_dir, token="", file
         # PDF target's is.
         template = latexbuild.book_template(work, source=own_template(base, resolved))
         record_path = os.path.join(work, "pdf-record.json")
+        # Under SOURCE_DATE_EPOCH, Pandoc's template names the PDF's ID,
+        # in conditionals Pandoc's LaTeX reader stops on in this master
+        # (though not in a short file of Pandoc's own): the LaTeX names it
+        # only under yours, not the moment a run gives itself
+        # (tiversion.one_moment), as before the run had one.
+        import tiversion
+        steady = [] if tiversion.given_epoch() else ["-V", "pdf-trailer-id="]
         done = subprocess.run([*pandocrun.PANDOC, "-f", "json", "-t", "latex", "-s", book_json]
-                              + filters + (["--template", template] if template else []),
+                              + filters + steady
+                              + (["--template", template] if template else []),
                               cwd=P(base).run_dir(), env=dict(environment, OER_PDF_RECORD=record_path),
                               capture_output=True, text=True)
         said, note = bookmark_said(done.stderr, record_path,
@@ -2371,18 +3003,27 @@ def inherited_notes(environ, pdf=True):
 
 
 def main():
-    # Every message shows a control character as its escape (projectpaths.shown);
-    # standard output is the files written, a line each, read as they are.
-    projectpaths.show_messages(stdout=False)
+    # Every message shows a control character as its escape (projectpaths.shown).
+    projectpaths.name_from_project()
+    # A SOURCE_DATE_EPOCH that names no moment stops it here, before anything
+    # is written (tiversion.epoch).
+    tiversion.epoch()
+    # Run by hand, it says itself that LuaLaTeX can't date the PDF by a moment
+    # past 2038; a run that starts it has said so (latexbuild.late_moment).
+    late = latexbuild.late_moment(tiversion.epoch())
+    if late and not os.environ.get(latexbuild.DATE_SAID):
+        print(f"WARNING: {late}.", file=sys.stderr)
+        # Said once, not again by itself started inside the sandbox.
+        os.environ[latexbuild.DATE_SAID] = "1"
     parser = argparse.ArgumentParser(
         description="Assemble the filtered intermediates into a tagged PDF.")
     parser.add_argument("-d", "--dir", default=".",
-                        help="the content directory (default: .)")
+                        help="the project's folder (default: .)")
     parser.add_argument("--target", default=None,
                         help="build this pdf target only")
     parser.add_argument("--intermediates", default=None,
                         help="read the filtered intermediates from here "
-                             "rather than from the content directory")
+                             "rather than from the part's work folder")
     parser.add_argument("--if-declared", action="store_true",
                         help="exit quietly when no pdf target is declared")
     parser.add_argument("--keep", action="store_true",
@@ -2401,8 +3042,65 @@ def main():
                         help="the book's title when no configuration gives "
                              "one: convert.py passes what it read from the "
                              "sources, a master file's title, and says so")
+    projectpaths.add_part_option(parser)
+    # From convert.py, in a run that builds each target beside its folder
+    # and swaps it in: write it there.
+    parser.add_argument("--beside", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--allow-read", action="append", default=[], metavar="FOLDER",
+                        help="let LaTeX read the book's own LaTeX files (a package, a "
+                        "class, a bibliography, an \\input) in FOLDER, outside the "
+                        "project, for this run; may be given again. Not a picture, nor "
+                        "the system's folders, the home folder, or a dot folder. A build "
+                        "made with it can't be packed")
+    parser.add_argument("--allow-read-anyway", action="append", default=[], metavar="FOLDER",
+                        help="as --allow-read, for a folder it refuses (a system folder, a "
+                        "drive's, one behind a dot name), with your eyes open: never the "
+                        "whole file system, the home folder or one holding it, nor /root")
+    latextrust.add_option(parser)
+    import sandbox
+    sandbox.add_options(parser)
     args = parser.parse_args()
-
+    # The presets, and the options they set (lib/presets.py).
+    import presets
+    settled = presets.settle(args)
+    if args.trust_latex == "no":
+        sys.exit(f"{settled.named(args, 'trust_latex')} runs no TeX, so "
+                 f"{'a latex' if args.latex_target else 'a pdf'} "
+                 "target isn't built; a level above it builds one, holding what the book "
+                 "supplies to what that level takes. Nothing was built.")
+    why = projectpaths.not_a_project(args.dir)
+    if why:
+        sys.exit(f"{why} Nothing was built.")
+    projectpaths.name_from_project(args.dir)
+    try:
+        again = sandbox.started_inside(args)
+    except sandbox.Unavailable as exc:
+        sys.exit(f"{exc}. Nothing was built.")
+    if not args.beside and not again:
+        for line in settled.lines():
+            print(line, file=sys.stderr)
+        # Run by hand: the checks a run makes before it starts this, the
+        # lock it holds, and its temporary folder.
+        for note in projectpaths.by_hand(args.dir):
+            print(note, file=sys.stderr)
+        # A release's day, as a run would announce it (projectarchive.dated).
+        import projectarchive
+        for note in projectarchive.announce_by_hand(args.dir):
+            print(note, file=sys.stderr)
+        # The ISBNs' hyphens, as a run checks them before it starts this.
+        import isbnranges
+        lines, stop = isbnranges.checked(projectpaths.of(args.dir))
+        for line in lines:
+            print(line, file=sys.stderr)
+        if stop:
+            sys.exit("Stopping: an ISBN's hyphens aren't where its agency puts them, and a "
+                     "colophon would show them so. Nothing was built.")
+    projectpaths.set_part(args.part, args.dir)
+    projectpaths.build_beside(args.dir, args.beside)
+    try:
+        texreads.allow(args.allow_read, anyway=args.allow_read_anyway)
+    except ValueError as exc:
+        sys.exit(f"{exc}. Nothing was built.")
     for program in ("pandoc",) if args.latex_only or args.latex_target else ("pandoc", ENGINE):
         if shutil.which(program) is None:
             sys.exit(f"{program} is not on the path; a pdf target needs it "
@@ -2429,6 +3127,22 @@ def main():
         print("  targets:\n    pdf:\n      format: pdf", file=sys.stderr)
         return 1
 
+    if not args.beside:
+        # Run by hand, it builds in the sandbox a run of convert.py builds
+        # in, started again inside it, as the run is (sandbox.build_by_hand);
+        # --beside is convert.py's, which starts it inside its own, or with
+        # --no-sandbox. After the targets are found, so --if-declared stays
+        # silent for a book with none.
+        try:
+            code = sandbox.build_by_hand(
+                args.dir, __file__, sys.argv[1:], args, parser=parser,
+                paths=("--intermediates", "--allow-read", "--allow-read-anyway"),
+                also=texreads.ALLOWED)
+        except (sandbox.Unavailable, ValueError) as exc:
+            sys.exit(f"{exc}. Nothing was built.")
+        if code is not None:
+            return code
+
     for note in inherited_notes(os.environ, pdf=not args.latex_target):
         print(note, file=sys.stderr)
     status = 0
@@ -2437,9 +3151,16 @@ def main():
             resolved.project["title"] = args.title
         status = build(args.dir, name, resolved, args.keep,
                        args.intermediates, args.latex_only,
-                       as_latex=args.latex_target) or status
+                       as_latex=args.latex_target, trust=args.trust_latex) or status
     return status
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Started by a run: the programs it starts get the run's processor
+    # time (lib/limits.py).
+    import limits
+    limits.inherit()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

@@ -7,16 +7,35 @@ and books, one output per target, and hand off to the packager.
     python3 convert.py --zip            # ... and build the cartridge archive
     python3 convert.py --toc book.pdf   # passed through to the packager
     python3 convert.py --quiet          # without the command trace
+    python3 convert.py econ-1.2.tiproj  # a project archive, extracted into ./econ-1.2/
+                                        # and built there
 
-Run in the directory holding the .docx files. That directory keeps the
-sources, the intermediates, the sidecars, and the reports; every target
-writes into a directory of its own, html/ for the one implied when no
-configuration says otherwise. A page the author wrote by hand -- an
-.html here with no .docx behind it -- is copied into every HTML
-target's directory as it stands, with the local files it refers to, and
+Run in the project's folder, or give it with -d: the settings at its
+top, each part's sources in src/<part>/ (src/book/ for a book), its
+sidecars in sidecars/<part>/, and everything a run writes under output/,
+every target in a folder of its own there, output/html/ for the one
+implied when no configuration says otherwise. A folder that isn't a
+project stops the run (util/move-to-src.py moves a book kept in one
+folder, as versions through 0.11 read it). A page the author wrote by
+hand -- an .html with no .docx behind it -- is copied into every HTML
+target's folder as it stands, with the local files it refers to, and
 read into an intermediate so the EPUB has it too. Such a page lives in
-the pass-through directory (_pt/ unless project.yaml says otherwise); an
-.html beside the sources is a source, read like any other.
+the part's pass-through folder (_pt/ unless project.yaml says
+otherwise); an .html beside the sources is a source, read like any
+other.
+
+A project archive (pack-project.py), given first, is checked as
+unpack-project.py checks one and extracted into a new folder named after
+it in the current one, or the folder --into names, which mustn't be
+there or must be empty; the run then builds there as though given -d
+with that folder, a path given to another option read from it. An
+archive with outputs is extracted without them, since the run makes its
+own. A thin one is completed only with --fetch (--store, --insecure-urls,
+and --no-sandbox as unpack-project.py takes them), which fetches before
+anything is built, saying first from where; the conversion itself never
+touches the network. Another tool's bag becomes a project whose one
+part, book, is its payload, refused where it's incomplete or holds a
+name beginning with a dot.
 
 THE RUN
 
@@ -63,20 +82,25 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import csv
 import re
 import shutil
+import signal
 import copy
 import subprocess
 import sys
+import zipfile
+import zlib
 from collections import Counter, OrderedDict
 from html import unescape as html_unescape
 from urllib.parse import unquote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import bags  # noqa: E402
 import projectpaths  # noqa: E402
 
 # Where a project's files are is lib/projectpaths.py's to say: a function
@@ -84,10 +108,13 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import alttext
+    import archivedates
+    import tiversion
     import decksave
     import docxrepair
     import docxremediate
     import htmlremediate
+    import htmlparse
     import mdremediate
     import texremediate
     import docxtarget
@@ -96,19 +123,31 @@ try:
     import highlighting
     import htmlrepair
     import languages
+    import latextrust
     import mathjax
+    import reviewcounts
     import mathstyle
     import notes as notes_lib
     import pagefooter
     import pandocversion
     import pandocrun
+    import presets
     import oerconfig
     from bookcontents import (guess_contents, walk_contents, number_tree,
                               is_generated, toc_blocks, stem_title, declared_titles,
-                              expand_split_sources, contents_from_tree, opener_types)
-    from names import safe_path, safe_stem, is_safe, output_path
+                              expand_split_sources, contents_from_tree, opener_types,
+                              flatten_pages, leave_out, passage_problems, edition_of,
+                              edition_notes, edition_link_note, links_to, passage_wants,
+                              page_audiences, generated_kinds, titled_pages)
+    import editions
+    from names import safe_path, safe_stem, is_safe, output_path, by_url
     import sidecars
     from sidecars import math_keep_rows
+    import texreads
+    import sandbox
+    import isbnranges
+    import limits
+    import filekinds
     import wcag
 except ImportError:
     sys.exit("Cannot find the configuration library. It should be in a "
@@ -168,9 +207,6 @@ SOURCE_EXTENSIONS = (".docx", ".md", ".html", ".adoc", ".asciidoc")
 DECK_EXTENSIONS = (".pptx",)
 # Decks a slides run saves as PowerPoint before it reads them (decksave.py).
 OTHER_DECK_EXTENSIONS = decksave.EXTENSIONS
-# A tar, compressed or not, which a plain archive of a book's files can be
-# as well as a zip.
-TAR_EXTENSIONS = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
 PAGE_CSS = os.path.join(HERE, "page.css")
 HEADERS_TOOL = os.path.join(HERE, "table-headers.py")
 SPLIT_TOOL = os.path.join(HERE, "split-pages.py")
@@ -242,7 +278,7 @@ def extract_zip(path, work):
     convert.py finds them; what macOS and Windows leave behind is left out;
     and an entry that would land outside the book -- an absolute path, or
     one with .. in it -- is refused rather than written. One holding more
-    than an unpacker takes (unpacking.zip_problem) stops the run before
+    than a project archive may (unpacking.zip_problem) stops the run before
     anything is written. Returns the report's rows."""
     import stat
     import zipfile
@@ -280,9 +316,9 @@ def extract_tar(path, work):
     """A tar's files, compressed or not, written into work as a zip's are
     (extract_zip). Only files: a link, a device, or a pipe is nothing a
     book is made of, and a link could point anywhere, so each is left out
-    and reported. One holding more files or bytes than an unpacker takes
-    (unpacking.over_limits) stops the run as soon as its headers say so,
-    before anything is written. Returns the report's rows."""
+    and reported. One holding more files or bytes than a project archive
+    may (unpacking.over_limits) stops the run as soon as its headers say
+    so, before anything is written. Returns the report's rows."""
     import tarfile
     import unpacking
     notes, entries = [], []
@@ -315,27 +351,16 @@ def extract_tar(path, work):
     return notes
 
 
-def archive_stem(path):
-    """An archive's path without its extension: remediated.tar.gz ->
-    remediated."""
-    lower = path.lower()
-    for ext in sorted(TAR_EXTENSIONS + (".zip", ".imscc"), key=len, reverse=True):
-        if lower.endswith(ext):
-            return path[:-len(ext)]
-    return path
-
-
 def archive_targets(targets, base):
     """Each target whose archive setting asks for it packed into one file
     beside its folder and named after it (html.zip, remediated.tar.gz),
     the folder inside it. Written whole, then put in place, so a run that
     stops leaves the last one, never half of one."""
-    import tarfile
     import zipfile
     for target in targets:
         kind = str(target["archive"] or "none")
         folder = os.path.abspath(target.output_dir)
-        if kind == "none" or not os.path.isdir(folder):
+        if kind == "none" or not os.path.isdir(folder) or target.current:
             continue
         if folder == os.path.abspath(P(base).sources()) or \
                 os.path.abspath(P(base).sources()).startswith(folder + os.sep):
@@ -357,16 +382,16 @@ def archive_targets(targets, base):
         handle, temp = projectpaths.of().temp_file(".archive-", beside=folder)
         os.close(handle)
         try:
+            # Each member dated SOURCE_DATE_EPOCH's moment where it's set,
+            # with a mode of its own and no owner (archivedates.py).
+            members = [(os.path.join(folder, rel), root + "/" + rel.replace(os.sep, "/"))
+                       for rel in files]
             if kind == "zip":
                 with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as archive:
-                    for rel in files:
-                        archive.write(os.path.join(folder, rel),
-                                      root + "/" + rel.replace(os.sep, "/"))
+                    for path_in, name in members:
+                        archivedates.write_file(archive, path_in, name)
             else:
-                with tarfile.open(temp, "w:gz") as archive:
-                    for rel in files:
-                        archive.add(os.path.join(folder, rel),
-                                    root + "/" + rel.replace(os.sep, "/"), recursive=False)
+                archivedates.write_tar_gz(temp, members)
             # mkstemp's file is the owner's alone; an archive is for handing on
             mask = os.umask(0o022)
             os.umask(mask)
@@ -397,7 +422,8 @@ def browser_save(directory):
 
 def pass_on(run):
     """An unpacker's notes and warnings, which say something worth knowing
-    even when it succeeds (that lxml, not html5lib, parsed the pages)."""
+    even when it succeeds (that lxml, not html5lib, parsed the pages; where
+    the settings it would have written are, the project's being kept)."""
     for line in (run.stderr or "").splitlines():
         if line.startswith(("NOTE", "WARNING")):
             say(line)
@@ -419,183 +445,6 @@ def latex_book_here(base):
     return False
 
 
-def unpack_archives(base, check_only=False, linked_documents=False):
-    """A web archive -- a WARC, compressed or not, or a WACZ, recognized
-    by its first bytes -- or a Common Cartridge, recognized by its
-    manifest, or a plain .zip or tar (.tar.gz, .tgz, ...) of a book's
-    files or a set of slides, in a directory with no sources is unpacked
-    there first, as unpack-site.py or unpack-cartridge.py would or by
-    extracting the archive, and its sources are then converted. From then
-    on they're the book: they're where corrections are made, so a later
-    run, finding sources, never reads the archive again. A project.yaml or
-    conversion.yaml already here is kept, and the archive's is written
-    beside it (project-unpacked.yaml). For an unpacker's own options (a
-    profile, whole pages), run it yourself. A plain archive is known by
-    its name, since Word files, slide decks, EPUBs, and cartridges are
-    zips too, and a compressed WARC is a gzip as a .tar.gz is."""
-    import sitesource
-    import cartridgesource
-    import tarfile
-    skip = SOURCE_EXTENSIONS + DECK_EXTENSIONS + OTHER_DECK_EXTENSIONS + (
-        ".yaml", ".yml", ".csv", ".json", ".css", ".lua", ".txt", ".pdf", ".epub")
-    candidates = sorted(p for p in glob.glob(P(base).source("*"))
-                        if os.path.isfile(p) and not p.lower().endswith(skip))
-    cartridges = [p for p in candidates if cartridgesource.is_cartridge(p)]
-    archives = [p for p in candidates
-                if p not in cartridges and sitesource.is_warc(p)]
-    import zipfile
-    zips = [p for p in candidates
-            if p not in cartridges and p not in archives
-            and p.lower().endswith(".zip") and zipfile.is_zipfile(p)]
-    tars = [p for p in candidates
-            if p not in cartridges and p not in archives
-            and p.lower().endswith(TAR_EXTENSIONS) and tarfile.is_tarfile(p)]
-    zips += tars        # a plain archive either way, extracted alike
-    unused = ("--linked-documents applies when a run unpacks a cartridge, "
-              "and this one doesn't: ")
-    if not archives and not cartridges and not zips:
-        if linked_documents:
-            say(unused + "there's no cartridge here.")
-        return
-    # A directory with sources is a book already: nothing in it is read,
-    # however many archives sit there (a cartridge --zip built, say, beside
-    # the download it came from). A LaTeX book's are its masters, here or
-    # where latex.main names them (FINC 308's src/), whose own cartridge,
-    # built beside them, was taken for a book to unpack.
-    if any(p.lower().endswith(SOURCE_EXTENSIONS + DECK_EXTENSIONS + OTHER_DECK_EXTENSIONS)
-           for p in glob.glob(P(base).source("*"))) or latex_book_here(base):
-        # Beside a folder of its own name, an archive is that folder
-        # packed, as a target's archive setting packs one: the run's own
-        # output, which needs no word on every run.
-        found = [p for p in cartridges + zips + archives
-                 if not (archive_stem(p) != p and os.path.isdir(archive_stem(p)))]
-        if not found:
-            return
-        slides_here = not any(p.lower().endswith(SOURCE_EXTENSIONS)
-                              for p in glob.glob(P(base).source("*"))) \
-            and not latex_book_here(base)
-        say(", ".join(os.path.basename(p) for p in found)
-            + ": not read, since this directory has sources, which are the "
-            + ("slides" if slides_here else "book") + " once an archive is unpacked. To unpack "
-            + ("it afresh, " if len(found) == 1 else "one afresh, ")
-            + ("extract it into a new directory." if len(found) == 1 and zips
-               else "use unpack-cartridge.py or unpack-site.py, or extract "
-               "it, into a new directory." if len(found) > 1 else
-               f"use {'unpack-cartridge.py' if cartridges else 'unpack-site.py'}"
-               " into a new directory."))
-        if linked_documents:
-            say(unused + "the pages here are the book already, and "
-                "unpacking again into a new directory is how to change that.")
-        return
-    if (cartridges or zips) and (archives or len(cartridges + zips) > 1):
-        die("More than one thing to unpack here ("
-            + ", ".join(os.path.basename(p) for p in cartridges + zips + archives)
-            + "); a book comes from one cartridge, zip, or tar, or from web "
-            "archives. Unpack them into directories of their own.")
-    tool = ("unpack-cartridge.py" if cartridges else
-            "tar" if tars else "zip" if zips else "unpack-site.py")
-    archives = cartridges or zips or archives
-    if linked_documents and tool != "unpack-cartridge.py":
-        say(unused + ("an archive's files are the book as they are." if zips
-                      else "a web archive's pages keep their links to files."))
-    names = ", ".join(os.path.basename(p) for p in archives)
-    if check_only:
-        say(f"{names} would be unpacked here and its pages converted.")
-        return
-    work = P(base).unpack_dir()
-    try:
-        if tool in ("zip", "tar"):
-            notes = (extract_tar if tool == "tar" else extract_zip)(archives[0], work)
-            # A zip of pages a browser saved is a capture of a site, like a
-            # WARC: unpack-site.py strips the site's chrome and names pages
-            # from their addresses, where converting the saved files would
-            # keep "| Site" in every title and the browser's file names.
-            if browser_save(work):
-                site = P(base).unpack_dir()
-                run = subprocess.run([sys.executable,
-                                      os.path.join(HERE, "unpack-site.py"),
-                                      work, "-o", site],
-                                     capture_output=True, text=True)
-                if run.returncode != 0:
-                    shutil.rmtree(site, ignore_errors=True)
-                    die(f"Unpacking the pages saved in {names} failed:\n"
-                        + (run.stderr.strip() or run.stdout.strip()))
-                pass_on(run)
-                shutil.rmtree(work, ignore_errors=True)
-                work = site
-                say(f"{names} holds pages saved from a browser; they're "
-                    "unpacked as unpack-site.py unpacks a browser's save.")
-            held = sorted(os.listdir(work))
-            if not any(n.lower().endswith(SOURCE_EXTENSIONS + DECK_EXTENSIONS
-                                          + OTHER_DECK_EXTENSIONS)
-                       for n in held):
-                inside = [n for n in held if n.lower().endswith(
-                    (".imscc", ".warc", ".gz", ".wacz", ".epub", ".zip")
-                    + TAR_EXTENSIONS)]
-                die(f"{names} holds no source convert.py reads at its top "
-                    "(" + (", ".join(held[:8]) + (", ..." if len(held) > 8
-                                                   else "") or "nothing")
-                    + ")." + (" To convert " + ", ".join(inside) + ", put it "
-                              "in a directory of its own." if inside else ""))
-            if notes:
-                with open(os.path.join(work, "unpack-report.csv"), "w",
-                          newline="", encoding=sidecars.CSV_ENCODING) as fh:
-                    writer = sidecars.csv_writer(fh)
-                    writer.writerow(["Where", "Check", "Detail"])
-                    writer.writerows(notes)
-        else:
-            run = subprocess.run([sys.executable, os.path.join(HERE, tool),
-                                  *archives, "-o", work]
-                                 + (["--linked-documents"] if linked_documents
-                                    and tool == "unpack-cartridge.py" else []),
-                                 capture_output=True, text=True)
-            if run.returncode != 0:
-                die(f"Unpacking {names} failed:\n"
-                    + (run.stderr.strip() or run.stdout.strip()))
-            pass_on(run)
-        kept = {"project.yaml": "project-unpacked.yaml",
-                "conversion.yaml": "conversion-unpacked.yaml"}
-        # Every name is checked before anything moves, so a clash leaves
-        # the directory as it was, not half unpacked.
-        moves = []
-        for name in sorted(os.listdir(work)):
-            target = P(base).source(name)
-            if name in kept and os.path.exists(target):
-                target = P(base).source(kept[name])
-            if os.path.exists(target):
-                die(f"{os.path.basename(target)} is already here; unpacking "
-                    f"{names} would overwrite it. Unpack it into a new "
-                    "directory instead.")
-            moves.append((name, target))
-        for name, target in moves:
-            if name in kept and os.path.basename(target) == kept[name]:
-                say(f"{name} was already here and is kept; the archive's is "
-                    f"{kept[name]}.")
-            shutil.move(os.path.join(work, name), target)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    sources = sum(1 for p in glob.glob(P(base).source("*"))
-                  if p.lower().endswith(SOURCE_EXTENSIONS))
-    decks = sum(1 for p in glob.glob(P(base).source("*"))
-                if p.lower().endswith(DECK_EXTENSIONS))
-    # Decks in other formats are slides once they're saved as PowerPoint
-    # (save_other_decks), which says what to correct then; in a book's
-    # folder they're left out, and that says so.
-    others = 0 if sources else len(decksave.other_decks(base))
-    kinds = " and ".join(part for part in (f"{decks} PowerPoint deck(s)" if decks else "",
-                                           f"{others} deck(s) to save as PowerPoint"
-                                           if others else "") if part)
-    held = (f"{kinds}, which are the slides" if kinds and not sources
-            else f"{sources} source(s)" + (f" and {kinds}" if kinds else "")
-            + ", which are the book")
-    say(f"Unpacked {names}: {held} from now on"
-        + (", as the PowerPoint files they're saved as next. Correct those"
-           if others else ". Correct them")
-        + ", not the archive: later runs don't read it again."
-        + (" unpack-report.csv says what the unpacking found."
-           if os.path.exists(P(base).report("unpack-report.csv")) else ""))
-
-
 # How many decks a run couldn't save as PowerPoint (save_other_decks),
 # which makes its exit status 1, as a deck that can't be read does.
 SAVE_FAILED = 0
@@ -603,17 +452,19 @@ SAVE_FAILED = 0
 
 def save_other_decks(base, alone, looks=(), check_only=False):
     """Each deck here in another format, an OpenDocument presentation
-    (.odp) or a PowerPoint 97-2003 deck (.ppt), saved as PowerPoint beside
-    it through LibreOffice, once (decksave.py): from then on the PowerPoint
-    file is the deck, as an archive's files are the book once it's
-    unpacked, and a later run reads it in the original's place. A deck
-    that can't be saved is named with the reason, and the rest go on, as
-    a deck that can't be read is. alone says the folder has no PowerPoint
-    deck besides, so a run left with nothing to read stops; looks are the
-    decks' reference documents. Returns how many decks a --check-only run
-    would have saved, having saved none."""
+    (.odp) or a PowerPoint 97-2003 deck (.ppt), saved as PowerPoint through
+    LibreOffice into the part's work folder, not among the sources, which
+    the run doesn't write (decksave.py): the run reads the PowerPoint file
+    in the original's place, and a later run reads it again, saving the
+    original anew only once it has changed. A deck that can't be saved is
+    named with the reason, and the rest go on, as a deck that can't be
+    read is. alone says the folder has no PowerPoint deck besides, so a
+    run left with nothing to read stops; looks are the decks' reference
+    documents. Returns how many decks a --check-only run would have
+    saved, having saved none."""
     global SAVE_FAILED
     found = decksave.plan(base, looks)
+    kept = os.path.relpath(P(base).run_dir(), P(base).top()).replace(os.sep, "/") + "/"
 
     def listing(pairs):
         return ", ".join(f"{a} as {b}" for a, b in pairs[:4]) + (", ..." if len(pairs) > 4 else "")
@@ -625,10 +476,16 @@ def save_other_decks(base, alone, looks=(), check_only=False):
             + (", ..." if len(found.in_place) > 4 else "") + "). To save one as PowerPoint "
             "again, delete its PowerPoint file.")
         for name, pptx in found.in_place:
-            original, saved = P(base).source(name), P(base).media(pptx)
+            original, saved = P(base).source(name), P(base).source(pptx)
             if os.path.getmtime(original) > os.path.getmtime(saved):
                 say(f"WARNING: {name} is newer than {pptx}, which is read in its place: if {name} "
                     f"has changes {pptx} hasn't, delete {pptx} and run again, which saves it anew.")
+    if found.saved:
+        say(f"NOTE: {len(found.saved)} deck(s) here are read as the PowerPoint file a run saved "
+            f"from each, kept in {kept} ({listing(found.saved)}), the original being as it was "
+            "then: a run saves one again once its original changes, and an edit made to the "
+            "PowerPoint file is lost then. To edit a deck in PowerPoint, make its PowerPoint "
+            "file the deck: python3 util/swap-in-pptx.py NAME (docs/slides.md).")
     for name, look in found.looks:
         say(f"NOTE: {name} isn't read: {look}, the name it would be saved as, is the decks' "
             "reference document (slides.reference_doc), which isn't a deck.")
@@ -648,7 +505,7 @@ def save_other_decks(base, alone, looks=(), check_only=False):
             to_save.append((name, target))
     nothing = "No deck here can be read, as the lines above say. Nothing was converted."
     if not to_save:
-        if alone:
+        if alone and not found.saved:
             die(nothing)
         return 0
     program = decksave.libreoffice()
@@ -660,42 +517,48 @@ def save_other_decks(base, alone, looks=(), check_only=False):
                "Save As, PowerPoint Presentation; from Google Slides, File > Download, Microsoft "
                "PowerPoint.")
     if check_only:
-        say(f"{len(to_save)} deck(s) here would be saved as PowerPoint through LibreOffice, each "
-            f"beside its original ({listing(to_save)}), and then checked; a --check-only run "
-            "saves nothing." + ("" if program else f" LibreOffice is needed for that, and "
+        say(f"{len(to_save)} deck(s) here would be saved as PowerPoint through LibreOffice, into "
+            f"{kept} ({listing(to_save)}), and then checked; a --check-only run saves nothing." + ("" if program else f" LibreOffice is needed for that, and "
                                 f"{missing}: {by_hand}"))
         return len(to_save)
     if program is None:
         why = (f"{len(to_save)} deck(s) here are read once they're saved as PowerPoint ("
                + ", ".join(name for name, _ in to_save[:4]) + (", ..." if len(to_save) > 4 else "")
                + f"), which LibreOffice does, and {missing}: {by_hand}")
-        if alone:
+        if alone and not found.saved:
             die(why + " Nothing was converted.")
         say("WARNING: " + why + " They're left out.")
         return 0
     saved = []
     for name, target in to_save:
         try:
-            decksave.save(program, P(base).source(name), P(base).media(target))
-        except decksave.SaveError as exc:
+            decksave.save(program, P(base).source(name), decksave.saved_path(base, target))
+            decksave.remember(base, name, target)
+        except (decksave.SaveError, OSError) as exc:
             say(f"ERROR: {name} couldn't be saved as PowerPoint: {exc}.")
             SAVE_FAILED += 1
             continue
         saved.append((name, target))
     if saved:
-        say(f"Saved {len(saved)} deck(s) as PowerPoint through LibreOffice, each beside its "
-            f"original ({listing(saved)}): from now on each PowerPoint file is the deck, and its "
-            "original isn't read again. Correct the PowerPoint file, or the sidecars, not the "
-            "original; to save one again, delete its PowerPoint file.")
+        again = [name for name, _ in saved if name in found.again]
+        say(f"Saved {len(saved)} deck(s) as PowerPoint through LibreOffice, into {kept} "
+            f"({listing(saved)}): the run reads each PowerPoint file in its original's place, "
+            "and the sidecars' rows name it. Correct the original, or the sidecars; a run "
+            "saves a deck again once its original changes"
+            + (f", as {', '.join(again[:4])}{', ...' if len(again) > 4 else ''} had." if again
+               else ".")
+            + " To edit a deck in PowerPoint instead, make its PowerPoint file the deck: "
+            "python3 util/swap-in-pptx.py NAME (docs/slides.md).")
     for name, target in saved:
-        objects = decksave.objects_without_pictures(P(base).media(target))
+        objects = decksave.objects_without_pictures(decksave.saved_path(base, target))
         if objects:
             say(f"NOTE: LibreOffice gave {objects} embedded object(s) in {target} no picture, "
                 "so they're left out, as the run says of each"
                 + (": a PowerPoint 97-2003 deck's equations are such objects. PowerPoint's own "
-                   f"Save As keeps their pictures: {name} saved as PowerPoint there, in place of "
-                   f"{target}, keeps them." if name.lower().endswith(".ppt") else "."))
-    if alone and not saved:
+                   f"Save As keeps their pictures: {name} saved as PowerPoint there, and put "
+                   f"beside it as {target}, is read in place of this one, and keeps them."
+                   if name.lower().endswith(".ppt") else "."))
+    if alone and not saved and not found.saved:
         die(nothing)
     return 0
 
@@ -729,10 +592,207 @@ def run(command, env=None, cwd=None, check=True, capture=False):
         say("+ " + " ".join(shell_quote(c) for c in command))
     result = subprocess.run(command, env=env, cwd=cwd, text=True,
                             capture_output=capture)
+    reading = None if result.returncode else pandocrun.json_reading(command)
+    if reading:
+        stop_if_deep(os.path.join(cwd or ".", reading[1]), reading[0])
     if check and result.returncode:
+        why = LIMITS.why(result.returncode, command[0])
+        if why:
+            record_stop(command[0], result.returncode, why)
         die(f"{os.path.basename(command[0])} failed with exit code "
-            f"{result.returncode}.")
+            f"{result.returncode}.{why}")
     return result
+
+
+def stop_if_deep(path, source):
+    """The run stopped where Pandoc read source into JSON at path nested
+    deeper than the run's own readers of it go (pandocrun.MAX_JSON_DEPTH),
+    which walk it by calling themselves at each level."""
+    if pandocrun.too_deep(path):
+        name = projectpaths.shown(os.path.basename(source)) if source else "A source"
+        die(f"{name} nests more than {pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc reads it, "
+            "deeper than a book's pages nest and than this run reads. Nothing more was "
+            "converted.")
+
+
+def built_pages(target, folder):
+    """What can run, as a browser reads it, in a target's pages as this run
+    built them, as files and inside its EPUB (lib/activecontent.py's
+    check_pages). Each was written from a page the run had checked, but a
+    filter that runs as a target is written can still make markup that
+    check never saw. A book's embedded player stops nothing, here as
+    anywhere (activecontent.PLAYERS). A reveal.js target's pages carry
+    reveal.js's scripts and TextbookImprover's, which the run wrote: each
+    is read with those set aside (revealtarget.own_script), and anything
+    else that can run in it stops the run as in any page."""
+    import activecontent
+    if target.format == "revealjs":
+        import revealtarget
+        return activecontent.check_pages(folder, own_script=revealtarget.own_script)
+    return activecontent.check_pages(folder)
+
+
+def stop_for_pages(target, rows, option):
+    """The run stopped for what can run in a target's pages (built_pages),
+    recorded (note_active), the target not put in place."""
+    for where, member, what, count, example in rows:
+        note_active(f"{target.name}: {where}" + (f", {member}" if member else ""),
+                    [(what, count, example)], stopped=True)
+    named = sorted({where + (f" ({member})" if member else "") for where, member, *_ in rows})
+    kinds = []
+    for _, _, what, _, _ in rows:
+        if what not in kinds:
+            kinds.append(what)
+    die(f"{option}: {len(named)} of {target.name}'s pages hold what can run as a browser "
+        "reads them (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
+        + (", ..." if len(named) > 6 else "") + ". Each page was checked before the target "
+        "was written from it, so this was put there after that check, by a step of "
+        f"TextbookImprover's: report it, with the page's source. {target.name} wasn't put "
+        "in place.")
+
+
+def refuse_active_target(target, folder):
+    """Under --active-content refuse, the SVGs and PDFs in a target's folder
+    as this run built it, as files and inside its EPUBs and Word and
+    PowerPoint files (lib/activecontent.py's check_folder), and those Word
+    and PowerPoint files themselves (check_office), checked before it's
+    put in place: the run's own PDFs, where a page's raw LaTeX, or a
+    link to a run: or file: address, which LaTeX writes as an action, can
+    put what the pages' check doesn't see; and its pages (built_pages).
+    What can run in any stops the run, recorded (note_active), the folder
+    not put in place."""
+    import activecontent
+    pages = built_pages(target, folder)
+    if pages:
+        stop_for_pages(target, pages, ACTIVE_OPTION["refuse"])
+    rows = activecontent.check_folder(folder) + activecontent.check_office(folder)
+    # A notice (a PDF/A-4f note in plain text the list doesn't know) is
+    # kept and said, and stops nothing.
+    notices = [row for row in rows if row[2] in activecontent.NOTICES]
+    rows = [row for row in rows if row[2] not in activecontent.NOTICES]
+    for where, member, what, count, example in notices:
+        shown = where + (f" ({member})" if member else "")
+        note_active(f"{target.name}: {where}" + (f", {member}" if member else ""),
+                    [(what, count, example)])
+        say(f"WARNING: {ACTIVE_OPTION['refuse']}: {what} in {target.name}'s {shown}: "
+            f"{activecontent.done(what)}.")
+    if not rows:
+        return
+    for where, member, what, count, example in rows:
+        note_active(f"{target.name}: {where}" + (f", {member}" if member else ""),
+                    [(what, count, example)], stopped=True)
+    named = sorted({where + (f" ({member})" if member else "") for where, member, *_ in rows})
+    kinds = []
+    for _, _, what, _, _ in rows:
+        if what not in kinds:
+            kinds.append(what)
+    die(f"{ACTIVE_OPTION['refuse']}: {len(named)} of {target.name}'s files hold what can run as "
+        "they're read (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
+        + (", ..." if len(named) > 6 else "") + ". A page's raw LaTeX can put it in a PDF the "
+        "run makes, and so can a link to a run: or file: address, which LaTeX writes as an "
+        "action, and a page's raw Office markup in a Word or PowerPoint file: take it out of "
+        f"the page's source. {target.name} wasn't put in place.")
+
+
+def strip_active_target(target, folder):
+    """Under --active-content strip, what can run taken out of the SVGs
+    and PDFs in a target's folder as this run built it, as files and
+    inside its EPUBs and Word and PowerPoint files (lib/activecontent.py's
+    strip_folder): an author's copies, the SVGs Pandoc puts in a Word or
+    PowerPoint file, and the run's own PDFs, which a page's raw LaTeX can
+    give a script; and a source target's pages, copies of the book's own
+    (lib/activecontent.py's strip_pages), where another target's pages
+    holding what can run stop the run (built_pages). Said kind by kind
+    and recorded (note_active); one that can't be stripped stops the run,
+    the folder not put in place."""
+    import activecontent
+    taken, left = activecontent.strip_folder(folder)
+    # A source target's pages are copies of the book's own, stripped as raw
+    # HTML is; another target's were written from pages already stripped,
+    # so what can run in one stops the run (built_pages).
+    if target.format == "source":
+        some, kept = activecontent.strip_pages(folder)
+        taken += some
+        left += kept
+    else:
+        pages = built_pages(target, folder)
+        if pages:
+            stop_for_pages(target, pages, ACTIVE_OPTION["strip"])
+    # A Word or PowerPoint file can't be stripped as a whole: what's in one
+    # the run wrote came from the pages, whose raw Office markup the strip
+    # took out, so anything still there stops the run.
+    left += [(where, member, f"{what} ({example})" if example else what)
+             for where, member, what, count, example in activecontent.check_office(folder)]
+    found = {}
+    for where, member, what, count, example in taken:
+        place = f"{target.name}: {where}" + (f", {member}" if member else "")
+        note_active(place, [(what, count, example)])
+        found.setdefault(what, [0, []])
+        found[what][0] += count
+        found[what][1].append(where + (f" ({member})" if member else ""))
+    gone = {what: entry for what, entry in found.items()
+            if what not in activecontent.NOTICES}
+    if gone:
+        say(f"{ACTIVE_OPTION['strip']}: taken out of "
+            f"{len({row[0] for row in taken if row[2] in gone})} of "
+            f"{target.name}'s files: "
+            + ", ".join(f"{what} ({count})" for what, (count, _) in gone.items()) + ".")
+    if found:
+        warn_stripped({what: (count, places) for what, (count, places) in found.items()},
+                      f"{target.name}'s")
+    if left:
+        for where, member, why in left:
+            note_active(f"{target.name}: {where}" + (f", {member}" if member else ""),
+                        [(why, 1, "")], stopped=True)
+        named = [where + (f" ({member})" if member else "") + f": {why}"
+                 for where, member, why in left]
+        die(f"{ACTIVE_OPTION['strip']}: {len(named)} of {target.name}'s files hold what can run "
+            "as they're read and can't be stripped: " + "; ".join(named[:6])
+            + ("; ..." if len(named) > 6 else "") + ". Take it out of each, or leave the file "
+            f"out of the book. {target.name} wasn't put in place.")
+
+
+def strip_target(target, folder):
+    """The pictures in a target's folder as this run built it, their
+    metadata stripped at project.strip_metadata (lib/metastrip.py), as
+    files and inside the EPUBs, Office files, cartridges, and PDFs it
+    holds, a Word or PowerPoint target's own dates kept; what went is the
+    part's metadata-stripped.csv, written again with each target, and said
+    in one line."""
+    import metastrip
+    level, keep = STRIP
+    # A Word file or a deck's PowerPoint file a writer made here is dated
+    # by the run's moment, which isn't about a person, and is kept; a
+    # copy's (format: source) dates are its editors'. A pdf target's PDFs
+    # are the run's, their metadata as the run wrote it; a PDF in any
+    # other target is a copy of an author's file.
+    rows = metastrip.strip_folder(folder, level, keep,
+                                  own_dates=target.format in ("docx", "pptx"),
+                                  own_pdfs=target.format == "pdf")
+    STRIPPED[:] = [row for row in STRIPPED if row[0] != target.name]
+    STRIPPED.extend((target.name, where, member, level, "; ".join(removed))
+                    for where, member, removed in rows)
+    report = P(target.base).report("metadata-stripped.csv")
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    with open(report, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
+        writer = sidecars.csv_writer(fh)
+        writer.writerow(["Target", "File", "Inside", "Level", "Taken out"])
+        writer.writerows(STRIPPED)
+    if rows:
+        verb = "would be taken out at private" if level == "report" else "taken out"
+        files = len({where for where, _member, _removed in rows})
+        say(f"{target.name}: metadata {verb} of {files} file(s) "
+            f"({os.path.relpath(report, target.base)}).")
+
+
+def record_stop(program, code, why):
+    """A program a limit may have stopped, for the build record."""
+    if PART_BASE is not None and projectpaths.builds_beside():
+        import buildrecord
+        try:
+            buildrecord.write_stop(PART_BASE, PART, program, code, why)
+        except OSError:
+            pass
 
 
 def shell_quote(value):
@@ -753,8 +813,14 @@ class Target:
         self.name = name
         self.resolved = resolved
         self.format = resolved["format"]
+        # Where its build writes, and where its folder is kept: one
+        # folder, but in a run that builds each target beside its folder
+        # and swaps it in when it's built (put_in_place).
         self.output_dir = os.path.normpath(
             P(base).target_dir(name, resolved["output_dir"]))
+        self.place = os.path.normpath(
+            P(base).target_place(name, resolved["output_dir"]))
+        self.base = base
         self.fingerprint = None      # set once every target is known
         # tables.bands: auto derives from the format, and is resolved here,
         # before targets are compared, so two targets that differ in it
@@ -765,11 +831,296 @@ class Target:
                                             ("markdown", "asciidoc", "docx")
                                             else "split")
         self.pages_dir = None        # where its filtered intermediates are
+        # What it's built from (stamp_targets), where that's recorded, and
+        # whether this run built it.
+        self.stamp = None
+        self.stamp_path = None
+        self.swapped = False
+        self.current = False         # up to date, and not built this run
+
+    def put_in_place(self, written=()):
+        """The target's folder as this run built it, its pictures' metadata
+        stripped first (strip_metadata), put where it's kept
+        (projectpaths.put_in_place), and written, the files the build
+        named in it, as they're named there."""
+        built = os.path.abspath(self.output_dir)
+        if os.path.lexists(built) and projectpaths.builds_beside():
+            # What's stripped and checked here, outside the sandbox, is
+            # the folder the build wrote and no link put where it was.
+            projectpaths.own_folder(self.base, built)
+        if os.path.isdir(built) and STRIP is not None:
+            strip_target(self, built)
+        if os.path.isdir(built) and ACTIVE == "strip":
+            strip_active_target(self, built)
+        elif os.path.isdir(built) and ACTIVE == "refuse":
+            refuse_active_target(self, built)
+        # Built, and so swapped in: its stamp is recorded once the part's
+        # run has succeeded (record_stamps), never for a folder an
+        # earlier run left.
+        self.swapped = self.swapped or os.path.isdir(built)
+        self.output_dir = os.path.normpath(
+            P(self.base).put_in_place(self.name, self.resolved["output_dir"]))
+        if os.path.abspath(self.output_dir) == built:
+            return list(written)
+        return [os.path.join(self.output_dir, os.path.relpath(os.path.abspath(path), built))
+                if os.path.abspath(path).startswith(built + os.sep) else path
+                for path in written]
 
     def __getitem__(self, key):
         if key in self.derived:
             return self.derived[key]
         return self.resolved[key]
+
+
+# --------------------------------------------------------------------------
+# 0.5 what's built: each target's stamp
+# --------------------------------------------------------------------------
+
+def target_named_files(target, base, schema, latex_book=False):
+    """Each file a target's settings name and its build reads, as the
+    inventory of inputs gives it (lib/inputs.py), which the stamp counts
+    by: its path settings in the sections it reads, a header or footer
+    that names a file, and latex.macros. One the settings may not name,
+    or that isn't there, is counted by its path, as missing."""
+    import inputs
+    return inputs.named_files(base, target.resolved, target.format, PART, schema, latex_book)
+
+
+def stamp_targets(base, targets, latex_book=False):
+    """Each target's stamp, its five digests (lib/stamps.py), and where
+    it's recorded: settings, the part's sources, what it reads at the
+    project's top, the software, and its options. latex_book for a LaTeX
+    book's, every one of which TeX's programs draw for."""
+    import stamps
+    schema = oerconfig.load_schema(os.path.join(HERE, "schema-conversion.yaml"))
+    project_schema = oerconfig.load_schema(
+        os.path.join(os.path.dirname(HERE), "lib", "schema-project.yaml"))
+    root = os.path.abspath(P(base).top())
+    # The dot files the run reads, and no others: a LaTeX book's
+    # .latexmkrc with --trust-latexmkrc.
+    sources = stamps.tree_digest(P(base).sources(),
+                                 allow=LATEXMKRC_NAMES[:1] if LATEXMKRC else (), root=root)
+    # packaging.yaml's project: block, which conversion holds the book's
+    # names to, and reads for them where project.yaml isn't there.
+    packaged = oerconfig.inline_project(P(base).packaging_file()) or {}
+    import projectarchive
+    said_inputs = projectarchive.run_inputs()
+    for target in targets:
+        extra = {"derived": target.derived, "packaging_project": packaged,
+                 "environment": stamps.environment_values(target.format)}
+        # --allow-read's folders are what LaTeX may read, so they count
+        # for a target whose build runs LaTeX with the book's files: a PDF,
+        # and every target of a LaTeX book, whose drawings it sets.
+        allowed = texreads.ALLOWED if ran_latex(target, latex_book) else []
+        target.stamp = stamps.Stamp(
+            settings=stamps.settings_digest(schema, project_schema, target.resolved, root,
+                                            target.format, extra=extra),
+            sources=sources,
+            top=stamps.top_digest(root, PART, target_named_files(target, base, schema,
+                                                                 latex_book)),
+            software=stamps.software_digest(stamps.software(target.format, latex_book)),
+            # --trust-latexmkrc changes a LaTeX book's own PDF, --allow-read
+            # what a target's LaTeX may read, --allow-remote-pictures
+            # whether a page's remote pictures are fetched, and
+            # --trust-latex what a PDF takes; nothing else of this
+            # script's changes a target: the packager's options are
+            # counted in a package's stamp. The folders --allow-read gave
+            # are kept in the stamp's file too, for the packager to refuse.
+            options=stamps.options_digest(dict(
+                {"--latexmkrc": True} if LATEXMKRC and target.format == "pdf" else {},
+                **({"--allow-read": sorted(allowed)} if allowed else {}),
+                **({"--allow-remote-pictures": True} if ALLOW_REMOTE else {}),
+                # What a PDF's or a latex target's build takes of the
+                # book's LaTeX: one built at another level is built again,
+                # and held to this one.
+                **({"--trust-latex": TRUST} if TRUST != "yes"
+                   and target.format in TEX_FORMATS else {}),
+                # Either changes what a target writes, or whether it's
+                # written: a target built without it is built again.
+                **({"--active-content": ACTIVE} if ACTIVE else {}),
+                # What the sandbox was given besides its own: a variable by
+                # its name and a hash of its value, a path by its name.
+                **({"--sandbox-env": {name: hashlib.sha256(
+                    os.environ.get(name, "").encode("utf-8")).hexdigest()[:16]
+                    for name in sorted(SANDBOX_ENV)}} if SANDBOX_ENV else {}),
+                **({"--sandbox-read": sorted(SANDBOX_READ)} if SANDBOX_READ else {}),
+                # What the colophon says of the inputs: a release's digest,
+                # or a draft (lib/projectarchive.py).
+                **({"inputs": " ".join(said_inputs)} if said_inputs
+                   and said_inputs[0] in ("release", "draft") else {}))),
+            allowed=allowed)
+        target.stamp_path = P(base).stamp_file(stamps.stamp_name("target", target.name))
+
+
+def ran_latex(target, latex_book=False):
+    """Whether a target's build runs LaTeX with the book's files, which
+    --allow-read lets read outside the project: a PDF's, a LaTeX
+    target's, and every target's of a LaTeX book (stamps.TEX_FORMATS)."""
+    import stamps
+    return target.format in stamps.TEX_FORMATS or bool(latex_book)
+
+
+def target_present(target):
+    """Whether what a target's last build left is where it's kept: its
+    folder, and the archive its archive setting asks for."""
+    if not os.path.isdir(target.place) or os.path.islink(target.place):
+        return False
+    kind = str(target["archive"] or "none")
+    return kind == "none" or os.path.isfile(
+        target.place + (".zip" if kind == "zip" else ".tar.gz"))
+
+
+def targets_to_build(targets, rebuild=False, together=()):
+    """The targets this run builds, and those up to date: a target whose
+    stamp is the one recorded at its last successful build, and whose
+    folder is there, isn't built, unless rebuild (--rebuild). A target of
+    a format in together is built whenever another is, since it's made
+    in the same step as the part's reports (a PowerPoint deck's copies).
+    Each one built is said to be, and why; each up to date is marked
+    current, and its folder left as it is."""
+    import stamps
+    if rebuild:
+        for target in targets:
+            say(f"{target.name}: built, since --rebuild asks for it.")
+        return list(targets), []
+    build, current, why = [], [], {}
+    for target in targets:
+        old = stamps.read_stamp(target.stamp_path)
+        if old is not None and not stamps.changed(old, target.stamp) \
+                and target_present(target):
+            current.append(target)
+        else:
+            build.append(target)
+            why[target.name] = stamps.why(old, target.stamp)
+    if build:
+        for target in [t for t in current if t.format in together]:
+            current.remove(target)
+            build.append(target)
+            why[target.name] = "the part's other targets are, and its copies are made with them"
+    for target in targets:
+        if target.name in why:
+            say(f"{target.name}: built, since {why[target.name]}.")
+    for target in current:
+        target.current = True
+    if current:
+        one = len(current) == 1
+        say("Up to date, and not built: " + ", ".join(t.name for t in current)
+            + (" (its stamp is its last build's; --rebuild builds it anyway)." if one else
+               " (their stamps are their last builds'; --rebuild builds them anyway)."))
+    return build, current
+
+
+def record_stamps(targets, base=None):
+    """Each stamp of a target this run built and put in place, recorded
+    once the part's run has succeeded, so a build that fails records
+    none and is tried again next time; and what the part's run knows for
+    the build record (lib/buildrecord.py)."""
+    import stamps
+    for target in targets:
+        if target.stamp is not None and target.swapped and target_present(target):
+            stamps.write_stamp(target.stamp_path, target.stamp)
+    if base is not None:
+        if projectpaths.builds_beside():
+            import texrecord
+            for target in targets:
+                if target.stamp is not None and target.swapped and target_present(target):
+                    try:
+                        texrecord.promote(base, target.name)
+                    except OSError as exc:
+                        say(f"NOTE: the build record won't say what LaTeX built {target.name} "
+                            f"with: {exc}.")
+        record_part(base, targets)
+
+
+def record_part(base, targets):
+    """This part's piece of the build record (lib/buildrecord.py)."""
+    if projectpaths.builds_beside():
+        import buildrecord
+        try:
+            buildrecord.write_part(base, PART, targets, LIMITS, SANDBOX_ENV, SANDBOX_READ,
+                                   texreads.ALLOWED,
+                                   len({pair for part, remote in REMOTE_SAID if part == PART
+                                        for pair in remote}))
+        except OSError as exc:
+            say(f"NOTE: the build record won't say what the part {PART} built: {exc}.")
+
+
+def kept_outputs(target):
+    """What the output check reads of a target this run didn't build,
+    from its folder, so the part's report still covers every target:
+    its pages, EPUBs, PDFs, or PowerPoint files."""
+    wanted = {"html": ".html", "revealjs": ".html", "epub3": ".epub", "pdf": ".pdf",
+              "pptx": ".pptx"}.get(target.format)
+    if not wanted or not os.path.isdir(target.place):
+        return []
+    found = []
+    for here, dirs, names in os.walk(target.place):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(here, d)))
+        found += [os.path.join(here, n) for n in sorted(names)
+                  if n.lower().endswith(wanted) and os.path.isfile(os.path.join(here, n))]
+    return found
+
+
+# What the output check finds depends on, beside the outputs: its flags,
+# and which validators the environment names.
+CHECK_VARIABLES = ("EPUBCHECK_JAR", "VNU_JAR", "VERAPDF", "VERAPDF_WCAG")
+
+
+def check_record(args):
+    """What the part's output check was last run with, as recorded beside
+    the stamps: a run whose targets are all up to date checks them again
+    only when this has changed (recheck_outputs)."""
+    return {"flags": output_check_flags(args, True),
+            "environment": {name: os.environ.get(name) for name in CHECK_VARIABLES}}
+
+
+def check_record_path(base):
+    return P(base).stamp_file(f"check-{PART}.json")
+
+
+def write_check_record(base, args):
+    import stamps
+    stamps._write_json(check_record_path(base), check_record(args))
+
+
+def recheck_outputs(base, targets, args, slides=False):
+    """A part whose targets are all up to date isn't read, and its reports
+    aren't written again, but for the output check's, when it's asked
+    for with other flags or other validators than it was last run with
+    (--wcag after a run without, say): the targets' folders are checked
+    as they are, into the part's report. A part of decks says so, and
+    --rebuild checks them."""
+    import stamps
+    last = stamps.read_json(check_record_path(base))
+    if last == check_record(args) or not os.path.isfile(CHECK_TOOL):
+        return
+    if slides:
+        say("NOTE: the output check isn't run again on the decks' outputs, which are up to "
+            "date; --rebuild builds them and checks them as asked.")
+        return
+    found = {fmt: [p for t in targets if t.format == fmt for p in kept_outputs(t)]
+             for fmt in ("html", "epub3", "pdf")}
+    report = P(base).report(targets[0]["reports.output_check"])
+    command = [sys.executable, CHECK_TOOL, "--report", report] \
+        + output_check_flags(args, any(found.values())) + found["html"]
+    for epub in found["epub3"]:
+        command += ["--epub", epub]
+    for pdf in found["pdf"]:
+        command += ["--pdf", pdf]
+    run(command, check=False)
+    write_check_record(base, args)
+
+
+def kept_losses(report, targets):
+    """The rows of the fidelity report an earlier run wrote for targets
+    this run didn't build, as write_fidelity takes them, so the report
+    still covers them."""
+    names = {t.name for t in targets}
+    if not names or not os.path.isfile(report):
+        return []
+    with open(report, encoding=sidecars.CSV_ENCODING, newline="") as fh:
+        rows = list(csv.reader(fh))
+    return [tuple(row[:4]) for row in rows[1:] if len(row) >= 4 and row[0] in names]
 
 
 def book_sources(base):
@@ -782,16 +1133,17 @@ def book_sources(base):
 
 
 def named_as_options(base):
-    """The sources at the top of base, and the LaTeX masters anywhere in
-    it (latex.main), whose names begin with "-": the run stops on them
-    before anything is read. A program reads such a name as one of its
-    options, so Pandoc took a page named --lua-filter=notes.md for an
-    order to run notes.md as a Lua program. Every name the run gives a
-    program itself is ./NAME where it begins with "-"
-    (projectpaths.argument), but a master's goes on from latexmk to the
-    programs it runs, BibTeX's and makeindex's among them."""
+    """The sources at the top of the part's folder, and the LaTeX masters
+    anywhere in it (latex.main), whose names begin with "-": the run
+    stops on them before anything is read. A program reads such a name
+    as one of its options, so Pandoc took a master named
+    --lua-filter=notes.tex for an order to run notes.tex as a Lua
+    program. Every name the run gives a program itself is ./NAME where it
+    begins with "-" (projectpaths.argument), but a master's goes on from
+    latexmk to the programs it runs, BibTeX's and makeindex's among
+    them."""
     import deckrun
-    found = [name for name in book_sources(base) + deckrun.deck_sources(base)
+    found = [name for name in book_sources(base) + deckrun.deck_sources(base, saved=False)
              + decksave.other_decks(base) if name.startswith("-")]
     return found + [master for master in latex_masters(base, quiet=True)
                     if os.path.basename(master).startswith("-") and master not in found]
@@ -814,12 +1166,12 @@ def slides_run(base, decks, targets, project, paths, reports, args, first, archi
     if others:
         say(f"NOTE: {len(others)} file(s) here are left out ("
             + ", ".join(others[:4]) + (", ..." if len(others) > 4 else "")
-            + "): this folder is slides (project.kind), and a slides run reads "
+            + f"): the part {PART} is slides (project.kind), and a slides run reads "
             "decks, PowerPoint or Markdown.")
     say(f"Slides: {len(decks)} PowerPoint deck(s), each checked"
         + (" and remediated" if any(t.format == "source" for t in targets) else "")
         + " on its own" + (" (project.kind)." if KIND_DECLARED == "slides" else
-                           ", since they're all this folder holds."))
+                           f", since they're all src/{PART}/ holds."))
     import pptxremediate
     import zipfile
     # Each deck's language, decided as a book's pages' are, its sidecar
@@ -850,10 +1202,18 @@ def slides_run(base, decks, targets, project, paths, reports, args, first, archi
         code = code or 1
     report_languages(project, reports, paths)
     warn_unreviewed(paths)
+    if not args.check_only:
+        # The copies, checked where they were written, in their folders.
+        for target in targets:
+            if target.format == "source":
+                target.put_in_place()
     if not archive:
         return code
     if not args.check_only and code == 0:
         archive_targets([t for t in targets if t.format == "source"], base)
+        record_stamps(targets, base)
+        if projectpaths.builds_beside():
+            write_check_record(base, args)
     elif not args.check_only and any(str(t["archive"] or "none") != "none" for t in targets):
         say("NOTE: nothing was archived, since a deck couldn't be read or a copy couldn't be "
             "read back; the copies that were written are in their folders.")
@@ -869,6 +1229,917 @@ def declared_kind(documents):
         if (doc.project or {}).get("kind") is not None:
             kind = str(doc.project["kind"])
     return kind
+
+
+def project_parts(base):
+    """A project's parts and the kind of each, in the order built, and the
+    part a target with no part: is made from.
+
+    The parts are the ones project.yaml names (project.parts). A project
+    that names none has one, the folder src/ holds, which is a book or
+    slides as project.kind or its sources say; more than one folder there
+    stops the run, since nothing says what each is and a folder isn't a
+    part for being there. A part of kind files travels with the project
+    and is never built."""
+    import yaml
+    try:
+        with open(P(base).project_file(), encoding="utf-8") as fh:
+            data = oerconfig.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError):
+        data = {}                 # load_targets says what's wrong with it
+    block = data.get("project") if isinstance(data, dict) else None
+    declared = block.get("parts") if isinstance(block, dict) else None
+    if isinstance(declared, dict) and declared:
+        parts = {str(name): (str(value.get("kind") or "book")
+                             if isinstance(value, dict) else "book")
+                 for name, value in declared.items()}
+    else:
+        found = [name for name in sorted(os.listdir(P(base).top("src")))
+                 if os.path.isdir(P(base).top("src", name)) and not name.startswith(".")]
+        if len(found) > 1:
+            def looks(name):
+                files = [f for f in os.listdir(P(base).top("src", name))
+                         if not f.startswith(".") and os.path.isfile(P(base).top("src", name, f))]
+                decks = [f for f in files if f.lower().endswith(
+                    (".pptx", ".ppt", ".odp", ".key"))]
+                return "slides" if name == "slides" or (decks and len(decks) == len(files)) \
+                    else "book"
+            die(f"src/ holds {len(found)} folders ({', '.join(found)}) and {PROJECT_NAME} "
+                "doesn't say what each is. A project of more than one part names them, in "
+                f"{PROJECT_NAME}:\n\nproject:\n  parts:\n"
+                + "".join(f"    {name}:\n      kind: {looks(name)}\n" for name in found)
+                + "\nEach kind above is a guess from the folder's name and files: book, "
+                "slides, or files for a folder no target is made from. Nothing was "
+                "converted.")
+        parts = {name: None for name in found}
+    built = {name: kind for name, kind in parts.items() if kind != "files"}
+    default = projectpaths.BOOK if projectpaths.BOOK in built or len(built) != 1 \
+        else next(iter(built))
+    return built, default
+
+
+def old_places(base):
+    """The sidecars: and reports: settings a project's conversion.yaml
+    still has, as dotted names. In a project with a folder for each part
+    a sidecar has its name in sidecars/<part>/ and a report in
+    output/reports/<part>/, so neither setting says anything a run may
+    follow."""
+    import yaml
+    try:
+        with open(P(base).config_file(), encoding="utf-8") as fh:
+            data = oerconfig.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    found = []
+    blocks = [("defaults", data.get("defaults"))] if isinstance(data, dict) else []
+    targets = data.get("targets") if isinstance(data, dict) else None
+    if isinstance(targets, dict):
+        blocks += [(f"targets.{name}", block) for name, block in targets.items()]
+    for where, block in blocks:
+        if isinstance(block, dict):
+            found += [f"{where}.{section}" for section in ("sidecars", "reports")
+                      if block.get(section) is not None]
+    return found
+
+
+def isbn_hyphens(base):
+    """The hyphens of the project's ISBNs checked against the ISBN
+    agency's ranges, outside the sandbox, where the range message can be
+    read from its cache or fetched (lib/isbnranges.py): a warning said for
+    each that can't be checked, and the run stopped for each whose hyphens
+    are elsewhere. A setting that isn't an ISBN is the settings check's to
+    report. An ISBN written without hyphens is shown as written, and the
+    run says how the agency's ranges hyphenate it, for the author to
+    write in. An edition's ISBNs are checked as the book's are
+    (isbnranges.checked, which build-epub.py, build-pdf.py, and
+    build-cartridge.py run by hand make too)."""
+    lines, stop = isbnranges.checked(P(base))
+    for line in lines:
+        say(line)
+    if stop:
+        die("Stopping: an ISBN's hyphens aren't where its agency puts them, and a colophon "
+            "would show them so. Nothing was converted.")
+
+
+def part_setting(base, part, key):
+    """What project.yaml says for one of a part's own settings, or None."""
+    import yaml
+    try:
+        with open(P(base).project_file(), encoding="utf-8") as fh:
+            data = oerconfig.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError):
+        return None
+    try:
+        return data["project"]["parts"][part].get(key)
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+# The unpacker for each name a part's from may give (oerconfig.UNPACKERS);
+# "archive" is a plain zip or tar, unpacked here.
+UNPACKER_SCRIPTS = {"cartridge": "unpack-cartridge.py", "cnx": "unpack-cnx.py",
+                    "epub": "unpack-epub.py", "jekyll": "unpack-jekyll.py",
+                    "site": "unpack-site.py"}
+# A tar, compressed or not, which a plain archive of a book's files can be
+# as well as a zip.
+TAR_ENDINGS = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
+# A part's upstream file isn't among what a run makes or what a part is
+# made of.
+NOT_UPSTREAM = ("src", "output", "sidecars", "originals")
+
+
+def metadata_kept(base):
+    """project.keep_metadata as a list, and a sentence where it, or
+    project.yaml, can't be read (else None)."""
+    import metastrip
+    import yaml
+    try:
+        with open(P(base).project_file(), encoding="utf-8") as fh:
+            data = oerconfig.safe_load(fh) or {}
+    except FileNotFoundError:
+        data = {}
+    except (OSError, yaml.YAMLError) as exc:
+        return [], f"{PROJECT_NAME} can't be read ({exc})."
+    block = data.get("project") if isinstance(data, dict) else None
+    keep = (block or {}).get("keep_metadata") if isinstance(block, dict) else None
+    keep = keep if isinstance(keep, list) else [] if keep in (None, "") else [keep]
+    keep = [str(k).strip() for k in keep if str(k).strip()]
+    problems = metastrip.check_keep(keep)
+    if problems:
+        return keep, f"{PROJECT_NAME}: project.keep_metadata: {problems[0]}."
+    return keep, None
+
+
+def first_run_unpacked(base):
+    """Whether this is a never-packed project's first run: no manifest at
+    its top (projectarchive.NAME), and no build record in output/, which
+    every run writes when it ends."""
+    import buildrecord
+    import projectarchive
+    top = P(base).top()
+    return not os.path.lexists(projectarchive.path_of(top)) \
+        and not os.path.lexists(os.path.join(top, "output", buildrecord.NAME))
+
+
+def report_source_metadata(base, part, run=None):
+    """A never-packed project's first run (first_run_unpacked): what the
+    strip's default level, private, would take out of the part's own
+    files, project.keep_metadata kept, listed in the part's
+    source-metadata.csv and said in a line naming --strip-sources; nothing
+    changed, the files parsed as --strip-sources parses them, in the
+    sandbox (run). A part with a from, whose files its upstream file
+    gives and --strip-sources refuses, isn't looked at, and neither is
+    one whose keep_metadata the run will stop on."""
+    import sourcestrip
+    if part_upstream(base, part) is not None:
+        return
+    keep, problem = metadata_kept(base)
+    if problem:
+        return
+    work = os.path.join(P(base).top(), "output", "work", "source-metadata", part)
+    try:
+        found = sourcestrip.would_strip(P(base).sources(part), work, "private", keep, run,
+                                        under=os.path.join(P(base).top(), "output", "work"))
+    except (sourcestrip.Stop, OSError) as exc:
+        say(f"NOTE: the part's own files weren't looked at for metadata the strip would take "
+            f"out ({exc}).")
+        return
+    report = P(base).report("source-metadata.csv")
+    if not found:
+        return
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    with projectpaths.open_below(P(base).top(), report, encoding=sidecars.CSV_ENCODING,
+                                 newline="") as fh:
+        writer = sidecars.csv_writer(fh)
+        writer.writerow(["File", "Inside", "What would go"])
+        for below, what in found:
+            for member, removed in what:
+                writer.writerow([below, member, removed])
+    say(f"NOTE: {len(found)} of the part's own files carry metadata that every output is "
+        "stripped of, at the default level, private: a camera's position or serial number, "
+        f"an editor's name, and the like ({os.path.relpath(report, P(base).top())}). The "
+        "sources keep it, and an archive packed from them would hold it; --strip-sources "
+        f"takes it out of them, each original kept in originals/{part}/. Said on a project's "
+        "first run, before it's packed.")
+
+
+def strip_sources(base, part, level, run=None):
+    """--strip-sources: the part's own files stripped of their metadata at
+    the level, project.keep_metadata kept, each original kept in
+    originals/<part>/ and each mark of a download moved there
+    (lib/sourcestrip.py), a deck's sidecar keys moved to its stripped
+    pictures, and said; outside the sandbox, where the sources are
+    read-only, the files parsed inside it by run (None: here, with
+    --no-sandbox). A part with a from is refused: its sources are what
+    its upstream file unpacks to."""
+    import sourcestrip
+    if part_upstream(base, part) is not None:
+        die(f"--strip-sources changes a part's own files, and project.parts.{part}.from "
+            f"names the upstream file src/{part}/ is unpacked from, which would no longer "
+            "match it. Nothing was stripped or converted.")
+    keep, problem = metadata_kept(base)
+    if problem:
+        die(f"{problem} Nothing was stripped or converted.")
+    # A deck's keys are given its stripped pictures' in sidecars made
+    # UTF-8 first, as the run makes them anyway.
+    make_sidecars_utf8(base)
+    top = P(base).top()
+    originals = os.path.join(top, "originals", part)
+    work = os.path.join(top, "output", "work", "strip-sources", part)
+    try:
+        done = sourcestrip.strip_sources(P(base).sources(part), originals,
+                                         os.path.join(top, "sidecars", part), work, level, keep,
+                                         run, under=os.path.join(top, "output", "work"))
+    except (sourcestrip.Stop, OSError) as exc:
+        die(f"--strip-sources: {exc}. What was stripped before it stopped is in "
+            f"originals/{part}/{sourcestrip.RECORD}. Nothing was converted.")
+    record = f"originals/{part}/{sourcestrip.RECORD}"
+    if done["files"]:
+        say(f"--strip-sources: metadata taken out of {len(done['files'])} of the part's files at "
+            f"{level}, each original kept in originals/{part}/ and what went in {record}.")
+    else:
+        say(f"--strip-sources: nothing to take out of the part's files at {level}.")
+    if done["marks"]:
+        say(f"--strip-sources: {len(done['marks'])} mark(s) of a download "
+            f"(name:Zone.Identifier) moved to originals/{part}/, each in {record}.")
+    if done["keys"]:
+        say(f"--strip-sources: {len(done['keys'])} key(s) of a deck's picture in the part's "
+            f"sidecars given the stripped picture's, each in {record}.")
+    for name in done["unkeyed"]:
+        say(f"WARNING: --strip-sources: sidecars/{part}/{name} isn't UTF-8, so its keys of a "
+            f"deck's picture weren't given the stripped picture's; {record} doesn't list them. "
+            "Make it UTF-8 and key its rows by the new pictures, as the run's report names them.")
+    for below, why in done["left"]:
+        say(f"NOTE: --strip-sources: src/{part}/{below}: {why}.")
+
+
+def report_active_content(base, part):
+    """What the part's files can do besides be read (lib/activecontent.py):
+    macros, scripts, actions, embedded objects, and the like, each file's
+    a row of the part's active-content.csv, with where a file marked as
+    downloaded came from, and said in one line; the report taken away
+    when there's nothing. Read in the sandbox, where the run is; nothing
+    in a file is run or taken out."""
+    import activecontent
+    import stamps
+    import zonemarks
+    sources = P(base).sources(part)
+    top = P(base).top()
+    rows = []
+    for root, dirs, names in os.walk(sources):
+        dirs[:] = sorted(d for d in dirs if not stamps.skipped(d, True)
+                         and not os.path.islink(os.path.join(root, d)))
+        for name in sorted(names):
+            path = os.path.join(root, name)
+            if stamps.skipped(name) or os.path.islink(path) or not os.path.isfile(path) \
+                    or not activecontent.checked(name, path):
+                continue
+            found = activecontent.check(path)
+            if not found:
+                continue
+            mark = zonemarks.read_mark(path + zonemarks.SUFFIX) \
+                if os.path.isfile(path + zonemarks.SUFFIX) \
+                and not os.path.islink(path + zonemarks.SUFFIX) else None
+            came = ""
+            if mark is not None:
+                came = zonemarks.zone_name(mark["zone"]) \
+                    + (f", {mark['address']}" if mark["address"] else "")
+            where = os.path.relpath(path, top).replace(os.sep, "/")
+            rows += [(where, inside, what, count, example, came)
+                     for inside, what, count, example in found]
+    report = P(base).report("active-content.csv")
+    if not rows:
+        if os.path.isfile(report) and not os.path.islink(report):
+            os.remove(report)
+        return
+    with open(report, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
+        writer = sidecars.csv_writer(fh)
+        writer.writerow(["File", "Inside", "What", "Count", "Example", "Downloaded"])
+        writer.writerows(rows)
+    files = len({row[0] for row in rows})
+    internet = len({row[0] for row in rows if row[5].startswith("the internet")})
+    # --active-content refuse stops for any but a notice, a book's embedded
+    # player among them (activecontent.PLAYERS). --active-content strip takes what
+    # can run out of a page as it's read (active_pages) and out of an SVG
+    # or a PDF in each target's copy (strip_active_target), and stops for
+    # the rest, which are copied as they are: a picture of another kind,
+    # a deck, an Office file a page links to, and any file in the
+    # pass-through folder.
+    # A notice stops nothing: each target's copy says it (refuse_active_target,
+    # strip_active_target).
+    rows_stopping = [row for row in rows if row[2] not in activecontent.NOTICES]
+    stopping = rows_stopping if ACTIVE == "refuse" else [
+        row for row in rows_stopping
+        if not ((row[0].lower().endswith(SOURCE_EXTENSIONS)
+                 or activecontent.strippable(os.path.join(top, row[0])))
+                and not (PASSTHROUGH and f"/{PASSTHROUGH}/" in "/" + row[0]))] \
+        if ACTIVE == "strip" else []
+    if stopping:
+        named = sorted({row[0] for row in stopping})
+        what = sorted({row[2] for row in stopping})
+        for row in stopping:
+            note_active(row[0] + (f", {row[1]}" if row[1] else ""), [(row[2], row[3], row[4])],
+                        stopped=True)
+        die(f"{ACTIVE_OPTION[ACTIVE]}: "
+            f"{len(named)} of the part's files hold what can run as they're read ("
+            + ", ".join(what[:4]) + "): " + ", ".join(named[:6])
+            + (", ..." if len(named) > 6 else "") + f" ({os.path.relpath(report, top)}). "
+            + ("Take it out of each, or leave the file out of the book. "
+               if ACTIVE == "refuse" else "The run copies these as they are and can't take "
+               "it out of them: take it out of each, or leave the file out of the book. ")
+            + "Nothing was converted.")
+    say(f"NOTE: {files} of the part's files hold what a document can do besides be read: "
+        "macros, scripts, actions, or embedded objects"
+        + (f", {internet} of them downloaded from the internet" if internet else "")
+        + f" ({os.path.relpath(report, top)}). The check reads their structure and runs "
+        "nothing in them, and it isn't a virus scan: look at each before you publish the "
+        "book.")
+
+
+# What --active-content refuse stopped the run for, or --active-content strip
+# took out, in this part: (where, what, count, example, what was done),
+# kept as the run goes in the part's active-content-outcome.csv and its
+# piece of the build record (record_active), so what shows the book can
+# say a page isn't as its source would have made it, and why.
+ACTIVE_OUTCOME = []
+ACTIVE_OUTCOME_HEADER = ["Where", "What", "Count", "Example", "Outcome"]
+
+
+def note_active(where, rows, stopped=False):
+    """rows, [(what, count, example)] found in where, added to the part's
+    outcome (ACTIVE_OUTCOME) and recorded; stopped: the run stops for
+    them, under either option."""
+    import activecontent
+    for what, count, example in rows:
+        ACTIVE_OUTCOME.append((where, what, count, example,
+                               "stopped the run" if stopped or (
+                                   ACTIVE == "refuse" and what not in activecontent.NOTICES)
+                               else activecontent.done(what)))
+    record_active()
+
+
+def record_active():
+    """The part's active-content-outcome.csv, written again from
+    ACTIVE_OUTCOME, or taken away when there's nothing in it, and its
+    piece of the build record (lib/buildrecord.py's write_active)."""
+    if PART_BASE is None:
+        return
+    report = P(PART_BASE).report("active-content-outcome.csv")
+    if not ACTIVE_OUTCOME:
+        if os.path.isfile(report) and not os.path.islink(report):
+            os.remove(report)
+    else:
+        os.makedirs(os.path.dirname(report), exist_ok=True)
+        with open(report, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
+            writer = sidecars.csv_writer(fh)
+            writer.writerow(ACTIVE_OUTCOME_HEADER)
+            writer.writerows(ACTIVE_OUTCOME)
+    if projectpaths.builds_beside():
+        import buildrecord
+        try:
+            buildrecord.write_active(PART_BASE, PART,
+                                     f"--active-content {ACTIVE}" if ACTIVE else None,
+                                     ACTIVE_OUTCOME)
+        except OSError as exc:
+            say(f"NOTE: the build record won't say what was done with what can run in the "
+                f"part {PART}'s pages: {exc}.")
+
+
+def warn_stripped(found, where):
+    """Under --active-content strip, a WARNING for each kind of thing taken
+    out, saying what was done with it: found, {what: (count, [where])}."""
+    import activecontent
+    for what, (count, places) in found.items():
+        places = sorted(set(places))
+        shown = ", ".join(places[:6]) + (", ..." if len(places) > 6 else "")
+        say(f"WARNING: {ACTIVE_OPTION['strip']}: {what} ({count}) in {where}"
+            + (f" {shown}" if shown else "") + f": {activecontent.done(what)}.")
+
+
+def report_downloads(base, part):
+    """The part's files Windows marks as downloaded (name:Zone.Identifier,
+    lib/zonemarks.py), its upstream file's among them, listed in the
+    part's downloaded-sources.csv, and said in one line; the report taken
+    away when there are none. The marks themselves are no file of the
+    book's, and no output holds them."""
+    import zonemarks
+    top = P(base).top()
+    rows = zonemarks.marks(P(base).sources(part), top)
+    upstream = part_upstream(base, part)
+    if upstream is not None and os.path.isdir(upstream[1]):
+        rows += zonemarks.marks(upstream[1], os.path.realpath(top))
+    elif upstream is not None:
+        mark = upstream[1] + zonemarks.SUFFIX
+        if os.path.isfile(mark) and not os.path.islink(mark):
+            rows.append((upstream[0].replace(os.sep, "/"), zonemarks.read_mark(mark)
+                         or {"zone": None, "address": "", "referrer": ""}))
+    report = P(base).report("downloaded-sources.csv")
+    if not rows:
+        if os.path.isfile(report) and not os.path.islink(report):
+            os.remove(report)
+        return
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    with projectpaths.open_below(P(base).top(), report, encoding=sidecars.CSV_ENCODING,
+                                 newline="") as fh:
+        writer = sidecars.csv_writer(fh)
+        writer.writerow(["File", "Zone", "Address", "Referrer"])
+        for marked, mark in rows:
+            writer.writerow([marked, zonemarks.zone_name(mark["zone"]), mark["address"],
+                             mark["referrer"]])
+    internet = sum(1 for _, mark in rows if mark["zone"] == 3)
+    say(f"NOTE: {len(rows)} of the part's files carry Windows' mark of a download"
+        + (f", {internet} from the internet" if internet else "")
+        + f" ({os.path.relpath(report, top)}). The marks (name:Zone.Identifier) aren't "
+        "files of the book's: no output holds them.")
+
+
+def part_upstream(base, part):
+    """A part's upstream file, as project.yaml's from names it: (path in
+    the project, its real path, unpacker, options), or None when the part
+    names none. The path is checked here, since it's read and handed to a
+    program: it stays in the project, links followed, outside the folders
+    a run makes and the parts' own. An unpacker left out is told from the
+    file, where that can be told."""
+    named = part_setting(base, part, "from")
+    if not named:
+        return None
+    what = f"project.parts.{part}.from"
+    if isinstance(named, dict) and "address" in named:
+        return fetched_upstream(base, part, named, what)
+    name = str(named.get("file") if isinstance(named, dict) else named)
+    unpacker = named.get("unpacker") if isinstance(named, dict) else None
+    options = named.get("options") if isinstance(named, dict) else None
+    options = [str(o) for o in (options if isinstance(options, list) else
+                                [options] if options else [])]
+    pieces = [piece for piece in name.replace("\\", "/").split("/") if piece not in ("", ".")]
+    root = os.path.realpath(P(base).top())
+    real = os.path.realpath(os.path.join(root, *pieces))
+    if os.path.isabs(name) or ".." in pieces or not pieces \
+            or any(piece.startswith(".") for piece in pieces) \
+            or pieces[0].lower() in NOT_UPSTREAM \
+            or real == root or os.path.commonpath([root, real]) != root \
+            or os.path.relpath(real, root).split(os.sep)[0].lower() in NOT_UPSTREAM:
+        die(f"{what} is {name!r}, which a run doesn't read as a part's upstream file: it's a "
+            "path inside the project, from its top (upstream/book.zip), that leads nowhere "
+            "else when links are followed, not into src/, output/, sidecars/, or originals/, "
+            "and not a name beginning with a dot. Nothing was converted.")
+    # The rest of from as loading the settings checks it, now: an option
+    # the unpacker isn't to take here would reach its command line, and
+    # unpacking comes before the settings are loaded, and the sandbox.
+    problems = oerconfig.from_problems(named, what)
+    if problems:
+        die("\n".join(problems) + "\nNothing was unpacked or converted.")
+    if not os.path.exists(real):
+        # A project archive packed without --with-upstream records the
+        # file and holds the part's sources, which are then the part's.
+        held = os.listdir(P(base).sources(part)) if os.path.isdir(P(base).sources(part)) else []
+        if held:
+            return name, real, str(unpacker or ""), options
+        die(f"{what} names {name}, which isn't there. Nothing was converted.")
+    if unpacker is None:
+        import cartridgesource
+        low = real.lower()
+        if os.path.isdir(real):
+            unpacker = ("cnx" if os.path.isfile(os.path.join(real, "META-INF", "books.xml"))
+                        else "jekyll" if os.path.isfile(os.path.join(real, "_config.yml"))
+                        else None)
+        elif cartridgesource.is_cartridge(real):
+            unpacker = "cartridge"
+        elif low.endswith(".epub"):
+            unpacker = "epub"
+        elif low.endswith((".warc", ".warc.gz", ".wacz", ".mhtml", ".mht")):
+            unpacker = "site"
+        elif low.endswith((".zip",) + TAR_ENDINGS):
+            unpacker = "archive"
+        if unpacker is None:
+            die(f"{what} names {name}, and what unpacks it can't be told from the file. Say "
+                f"which, as a block:\n\n      from:\n        file: {name}\n        unpacker: "
+                "cartridge    # or cnx, epub, jekyll, site, archive\n\nNothing was converted.")
+    return name, real, str(unpacker), options
+
+
+def fetched_upstream(base, part, named, what):
+    """part_upstream for a from naming a repository's address and commit:
+    the commit's files as bin/fetch-project.py fetched them, in
+    output/work/fetched/<part>/. A run never fetches: where they aren't
+    there, the part's own folder is read as it is if it holds files (an
+    archive's), and otherwise the run stops, naming the fetch."""
+    import fetchsettings
+    problems = oerconfig.from_problems(named, what)
+    if problems:
+        die("\n".join(problems) + "\nNothing was unpacked or converted.")
+    top = os.path.realpath(P(base).top())
+    real = fetchsettings.fetched_folder(top, part)
+    name = os.path.relpath(real, top).replace(os.sep, "/")
+    unpacker = named.get("unpacker")
+    if not fetchsettings.repository_current(top, part, str(named["address"]),
+                                            str(named["commit"])):
+        held = os.listdir(P(base).sources(part)) if os.path.isdir(P(base).sources(part)) else []
+        if held:
+            return name, real, str(unpacker or ""), []
+        die(f"{what} names a repository's address and commit, which a run doesn't fetch: "
+            f"bin/fetch-project.py fetches the commit into {name}/, saying first from where. "
+            "Nothing was converted.")
+    if unpacker is None:
+        unpacker = ("cnx" if os.path.isfile(os.path.join(real, "META-INF", "books.xml"))
+                    else "jekyll" if os.path.isfile(os.path.join(real, "_config.yml"))
+                    else None)
+        if unpacker is None:
+            die(f"{what} names a repository, and what unpacks it can't be told from its "
+                "files: give unpacker (cnx or jekyll). Nothing was converted.")
+    return name, real, str(unpacker), []
+
+
+def run_unpacker(base, part, upstream, into=None):
+    """Unpack a part's upstream file into its sources' folder, which is
+    empty, or, with into, as a part of a project made there for the
+    record's sake. Stops the run when the unpacker does."""
+    import unpacking
+    name, real, unpacker, options = upstream
+    project = into or base
+    if unpacker == "archive":
+        sources = os.path.join(project, "src", part) if into else P(base).sources(part)
+        os.makedirs(sources, exist_ok=True)
+        notes = (extract_tar if real.lower().endswith(TAR_ENDINGS) else extract_zip)(real, sources)
+        if browser_save(sources):
+            # An archive of pages a browser saved is a capture of a site,
+            # like a WARC: unpack-site.py strips the site's chrome and
+            # names pages from their addresses, where converting the saved
+            # files would keep "| Site" in every title and the browser's
+            # file names.
+            held = projectpaths.mkdtemp(prefix="saved-pages-")
+            try:
+                saved = os.path.join(held, "pages")
+                shutil.move(sources, saved)
+                done = subprocess.run(
+                    [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS["site"]), saved]
+                    + options + ["-o", project, "--part", part, "--from-run"],
+                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            finally:
+                shutil.rmtree(held, ignore_errors=True)
+            if done.returncode != 0:
+                die(f"Unpacking the pages saved in {name} for the part {part} failed:\n"
+                    + (done.stderr.strip() or done.stdout.strip()) + "\nNothing was converted.")
+            pass_on(done)
+            if not into:
+                unpacking.write_record(base, part, unpacker, options, name)
+                say(f"{name} holds pages saved from a browser; they're unpacked as "
+                    "unpack-site.py unpacks a browser's save.")
+                if notes:
+                    say(f"NOTE: {len(notes)} thing(s) in {name} weren't extracted: a link, "
+                        "or a path leading out of the folder.")
+            return None
+        if not into:
+            unpacking.write_record(base, part, unpacker, options, name)
+            if notes:
+                # What the archive held that wasn't written (a link, a path
+                # leading out of the folder), where a person will see it.
+                report = P(base).report("unpack-report.csv", part)
+                os.makedirs(os.path.dirname(report), exist_ok=True)
+                with projectpaths.open_below(P(base).top(), report, newline="",
+                                             encoding=sidecars.CSV_ENCODING) as fh:
+                    writer = sidecars.csv_writer(fh)
+                    writer.writerow(["Where", "Check", "Detail"])
+                    writer.writerows(notes)
+                return report
+        return None
+    # The run's own options last, where no option of the part's can come
+    # after them and name another folder to write.
+    command = [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS[unpacker]), real] \
+        + options + ["-o", project, "--part", part, "--from-run"]
+    if unpacker == "cnx":
+        # A run asks nothing of the network: the exercises come from the
+        # cache, as far as it has them, and none is asked for again.
+        command = [c for c in command if c != "--update-exercises"] + ["--offline"]
+    done = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if done.returncode != 0:
+        die(f"Unpacking {name} for the part {part} failed:\n"
+            + (done.stderr.strip() or done.stdout.strip()) + "\nNothing was converted.")
+    pass_on(done)
+    return None
+
+
+def latexmkrc_files(folder):
+    """The latexmkrc files under folder, by their paths from it: latexmk
+    runs one as Perl, in whichever folder it builds a master from."""
+    found = []
+    for here, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        found += sorted(os.path.relpath(os.path.join(here, n), folder).replace(os.sep, "/")
+                        for n in files if n in LATEXMKRC_NAMES)
+    return found
+
+
+def outline_given(passthrough):
+    """The file --toc names among the options passed to the packager, or
+    None."""
+    for i, arg in enumerate(passthrough):
+        if arg == "--toc" and i + 1 < len(passthrough):
+            return passthrough[i + 1]
+        if arg.startswith("--toc="):
+            return arg[len("--toc="):]
+    return None
+
+
+def outline_problem(base, passthrough):
+    """Why the outline --toc names can't be read, or None: it isn't a
+    file, or it's outside the project or in output/. Every file a run
+    reads is inside the project (the sandbox shows the packager nothing
+    else), so one outside stops the run here, before anything is built,
+    where the packager would otherwise fail on it."""
+    given = outline_given(passthrough)
+    if given is None:
+        return None
+    top = P(base).top()
+    path = given if os.path.isabs(given) else os.path.join(top, given)
+    if not os.path.isfile(path):
+        return f"--toc names {given}, which isn't a file in the project."
+    real, root = os.path.realpath(path), os.path.realpath(top)
+    if not real.startswith(root + os.sep):
+        return (f"--toc names {given}, which is outside the project, and a run reads only "
+                "files inside the project's folder. Copy it into the project, at its top "
+                "say, and give --toc that copy.")
+    if os.path.relpath(real, root).split(os.sep)[0] in ("output", "originals"):
+        return (f"--toc names {given}, which is in a folder a run writes or a tool keeps "
+                "what it took out in. Copy it to the project's top and give --toc that copy.")
+    return None
+
+
+def unpack_upstream(base, part, check_only=False, status=False):
+    """A part's upstream file and its sources. Into a part's folder that
+    holds nothing, the file is unpacked, and what it held is recorded;
+    one that holds its sources already is compared with the record, made
+    again from the file when it's gone, and the run says when the folder
+    no longer matches. With status, what was added, changed, and removed
+    is listed and the run ends (--src-status). Where the upstream file
+    isn't there and the folder holds the sources, as in an archive packed
+    without it, the folder is read as it is. Returns whether a check-only
+    run found the folder empty, with nothing of the part's to check."""
+    import unpacking
+    upstream = part_upstream(base, part)
+    sources = P(base).sources(part)
+    where = os.path.join("src", part) + os.sep
+    if upstream is None:
+        if status:
+            say(f"The part {part} names no upstream file (project.parts.{part}.from), so "
+                f"everything in {where} is its own.")
+        return
+    name = upstream[0]
+    held = [n for n in os.listdir(sources)] if os.path.isdir(sources) else []
+    if held and not os.path.exists(upstream[1]):
+        say(f"{name} isn't in the project, so {where} is read as it is, its files the part's "
+            "own" + (": nothing to compare them with." if status else
+                     " (a project archive records the file without holding it)."))
+        return
+    if not held:
+        if status:
+            say(f"{where} is empty: {name} would be unpacked into it.")
+            return False
+        if check_only:
+            say(f"{where} is empty: {name} would be unpacked into it, so the part {part} "
+                "isn't checked. A --check-only run unpacks nothing; a run that builds "
+                "unpacks the file and checks the part as it reads it.")
+            return True
+        report = run_unpacker(base, part, upstream)
+        count = len(unpacking.hashes(sources))
+        say(f"{name} unpacked into {where} ({count} file(s)), which was empty."
+            + (f" {report} lists what it held that wasn't written."
+               if report else ""))
+        return
+    record = unpacking.read_record(base, part)
+    if record is None:
+        work = projectpaths.mkdtemp(prefix="unpacked-again-")
+        try:
+            run_unpacker(base, part, upstream, into=work)
+            unpacking.write_record(base, part, upstream[2], upstream[3], name,
+                                   folder=os.path.join(work, "src", part))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        record = unpacking.read_record(base, part)
+    added, changed, removed = unpacking.changed(record[1], unpacking.hashes(sources))
+    if status:
+        if not (added or changed or removed):
+            say(f"{where} is what {name} unpacks to, file for file ({len(record[1])}): it "
+                "could be deleted and unpacked again by the next run.")
+        else:
+            say(f"{where} against what {name} unpacks to:")
+            for label, names in (("added", added), ("changed", changed), ("removed", removed)):
+                say(f"  {label}: {len(names)}")
+                for one in names:
+                    say(f"    {one}")
+            if not (changed or removed):
+                say(f"What {name} held is all there, unchanged; the added files are the "
+                    "project's own.")
+        return
+    if added or changed or removed:
+        say(f"{where} no longer matches what {name} unpacks to: {len(added)} file(s) "
+            f"added, {len(changed)} changed, {len(removed)} removed (--src-status lists "
+            "them). The run reads the folder as it is.")
+
+
+def identity_check(base, parts, draft=False):
+    """The identity check: where a manifest (ti-archive.yaml) is at the
+    project's top, the project's inputs compared with those it records,
+    which stops the run where they differ under its identifier and
+    version, or where the identifier is the default and a target carries
+    it, unless draft. A part whose folder is empty is unpacked from its
+    upstream file first, as its run would. What was found is kept for the
+    build record (RUN_INPUTS) and set for the programs the run starts,
+    for the colophon (projectarchive.announce)."""
+    import inputs
+    import projectarchive
+    global RUN_INPUTS
+    os.environ.pop(projectarchive.RUN_INPUTS, None)
+    try:
+        kept = projectarchive.read(base)
+    except projectarchive.Newer as exc:
+        die(f"{projectarchive.NAME} at the project's top is in a later version of its "
+            f"format than this TextbookImprover reads: {exc}. Upgrade TextbookImprover to "
+            "build this project; this one would take every file for changed. Nothing was "
+            "built.")
+    except projectarchive.Problem as exc:
+        die(f"{projectarchive.NAME} at the project's top can't be read as its manifest: "
+            f"{exc}. TextbookImprover writes it when a project is packed, and it's what a "
+            "run compares the book's inputs with; take it out of the project's folder to "
+            "build without the comparison. Nothing was built.")
+    if kept is None and not draft:
+        return
+    for part in parts:
+        unpack_upstream(base, part)
+    try:
+        now = projectarchive.manifest(base)
+        carries = any(str(resolved["format"]) in ("epub", "html")
+                      for _, resolved, _ in inputs.targets(base))
+    except oerconfig.ConfigError:
+        # The settings stop the run once a part reads them, saying why.
+        return
+    said = projectarchive.check(kept, now, draft, carries)
+    try:
+        report = projectarchive.write_changes(base, said.changes)
+    except OSError as exc:
+        report = None
+        say(f"NOTE: {projectarchive.CHANGES} wasn't written: {exc}.")
+    if said.stop:
+        die(said.stop)
+    if said.note:
+        say(said.note)
+    elif draft:
+        say("--draft: this build is a draft, not a release; the build record and the "
+            "colophon say so.")
+    if report and said.state != "changed":
+        say(f"The files that differ from the manifest's are listed in "
+            f"{projectpaths.placed(report)}.")
+    RUN_INPUTS = (said.state, now["digests"]["inputs"], now["digests"]["files"], draft)
+    # A release's day dates its outputs where project.published isn't set
+    # (projectarchive.dated); a draft is dated by the build, as before.
+    projectarchive.announce("draft" if draft else said.state, now["digests"]["inputs"],
+                            day=projectarchive.release_day(kept, now))
+
+
+def propose(base, args):
+    """--new-version, --new-adapter, and --new-author: the settings a new
+    release or an adaptation would have, written beside the files they'd
+    replace (lib/proposal.py), and the run stopped, having built
+    nothing. --publisher, --editor, --title, --relicense, --holder, and
+    --permission (or --permission-file) go with the last two."""
+    import proposal
+    adapting = args.new_adapter or args.new_author
+    extras = [flag for flag, given in (("--publisher", args.publisher),
+                                       ("--editor", args.editor), ("--title", args.title),
+                                       ("--relicense", args.relicense),
+                                       ("--holder", args.holder),
+                                       ("--permission", args.permission),
+                                       ("--permission-file", args.permission_file))
+              if given]
+    if extras and not adapting:
+        die(f"{', '.join(extras)} go with --new-adapter or --new-author, for the "
+            "adaptation they describe. Nothing was converted.")
+    if not adapting and args.new_version is None:
+        return
+    if args.check_only or args.src_status or args.draft:
+        die("--new-version, --new-adapter, and --new-author write a proposal and build "
+            "nothing, so they don't go with --check-only, --src-status, or --draft. "
+            "Nothing was converted.")
+    relicense = statement = ""
+    if adapting:
+        import lineage
+        permission = args.permission or ""
+        if args.permission_file:
+            if args.permission:
+                die("--permission and --permission-file both give the permission; give one "
+                    "of them. Nothing was converted.")
+            try:
+                with open(args.permission_file, encoding="utf-8-sig") as fh:
+                    permission = fh.read(1 << 16)
+            except (OSError, UnicodeDecodeError) as exc:
+                die(f"{projectpaths.shown(args.permission_file)} can't be read ({exc}). "
+                    "Nothing was converted.")
+        relicense, statement, problems = lineage.rights_statement(
+            args.relicense or "", args.holder or "", permission)
+        if problems:
+            die("; ".join(problems) + ". Nothing was converted.")
+    try:
+        if adapting:
+            written, said = proposal.adapt(base, args.new_adapter, args.new_author,
+                                           args.editor, args.publisher or "",
+                                           args.title or "", args.new_version or "",
+                                           relicense=relicense, permission=statement)
+        else:
+            written, said = proposal.revise(base, args.new_version)
+    except proposal.Refused as exc:
+        die(f"Nothing was proposed: {exc}. Nothing was converted.")
+    except OSError as exc:
+        die(f"Nothing was proposed: a proposal couldn't be written ({exc}). Nothing was "
+            "converted.")
+    say(said)
+    sys.exit(0)
+
+
+def unpacked_elsewhere(base):
+    """What to say of a part with nothing to convert whose folder, or the
+    project's upstream/, holds a file a run unpacks: such a file is read
+    from upstream/ when project.yaml names it as the part's from, and
+    never from among the sources."""
+    import cartridgesource
+
+    def unpackable(path):
+        low = path.lower()
+        try:
+            return os.path.isfile(path) and (
+                low.endswith((".zip", ".epub", ".warc", ".warc.gz", ".wacz", ".mhtml", ".mht")
+                             + TAR_ENDINGS) or cartridgesource.is_cartridge(path))
+        except OSError:
+            return False
+
+    def held(folder):
+        try:
+            return sorted(n for n in os.listdir(folder)
+                          if not n.startswith(".") and unpackable(os.path.join(folder, n)))
+        except OSError:
+            return []
+
+    def block(name):
+        return (f"\n\nproject:\n  parts:\n    {PART}:\n      kind: book\n      from: "
+                f"upstream/{name}\n\n")
+
+    def listed(names):
+        return ", ".join(names[:4]) + (", ..." if len(names) > 4 else "")
+
+    if part_setting(base, PART, "from"):
+        return ""
+    where = os.path.join("src", PART) + os.sep
+    among = held(P(base).sources())
+    if among:
+        return (f" {where} holds {len(among)} file(s) a run unpacks ({listed(among)}), but "
+                "not from among the sources: move the file to the project's upstream/ and "
+                f"name it in {PROJECT_NAME}:" + block(among[0])
+                + f"The next run unpacks it into {where}, which is empty by then.")
+    kept = held(P(base).top("upstream"))
+    if kept:
+        return (f" upstream/ holds {len(kept)} file(s) a run unpacks ({listed(kept)}), and "
+                f"the part {PART} names none. Name it in {PROJECT_NAME}:" + block(kept[0])
+                + f"The next run unpacks it into {where}.")
+    return ""
+
+
+def part_folders(base):
+    """Make the folder of each part project.yaml names with a from, in a
+    project that has none yet (unpacking.part_folders)."""
+    import unpacking
+    unpacking.part_folders(P(base).top())
+    projectpaths.forget(base)
+
+
+def without_dir(arguments):
+    """A command line's arguments less -d DIR, for a run started in the
+    folder itself."""
+    kept, skip = [], False
+    for argument in arguments:
+        if skip:
+            skip = False
+        elif argument in ("-d", "--dir"):
+            skip = True
+        elif not (argument.startswith("--dir=")
+                  or (argument.startswith("-d") and not argument.startswith("--"))):
+            kept.append(argument)
+    return kept
+
+
+def targets_parts(base, default):
+    """The part each target conversion.yaml declares is made from, in the
+    file's order; one target of the default part when it declares none or
+    can't be read (load_targets says why)."""
+    import yaml
+    try:
+        with open(P(base).config_file(), encoding="utf-8") as fh:
+            data = oerconfig.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError):
+        data = {}
+    declared = data.get("targets") if isinstance(data, dict) else None
+    if not isinstance(declared, dict) or not declared:
+        return [default]
+    return [(str(block.get("part") or "").strip() or default)
+            if isinstance(block, dict) else default for block in declared.values()]
 
 
 def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
@@ -918,7 +2189,7 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
     # into the author's files only then, never the schema's default.
     global LANGUAGE_DECLARED, TITLE_DECLARED, DECLARED_PROJECT, KIND_DECLARED, DECK_RUN
     LANGUAGE_DECLARED = any((doc.project or {}).get("language") for doc in documents)
-    KIND_DECLARED = declared_kind(documents)
+    KIND_DECLARED = PART_KIND or declared_kind(documents)
     # Markdown is a deck only where the project says the folder is slides:
     # Pandoc's slide Markdown is ordinary Markdown. A folder of both kinds
     # of deck is stopped once the targets are read.
@@ -936,6 +2207,18 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
         documents.insert(0, oerconfig.Document(
             {"targets": {"remediated": {"format": "source"}}}, "(the implied target)"))
         declared = ["remediated"]
+    if UNTARGETED and PART:
+        # A part no target names is checked as the target it would have
+        # on its own: a copy for PowerPoint decks, pages otherwise. The run
+        # is a check, so nothing is built for it.
+        implied = "no-target"
+        while implied in declared:
+            implied += "-"
+        documents.append(oerconfig.Document(
+            {"targets": {implied: {"format": "source" if pptx_slides else "html",
+                                   "part": PART}}}, "(the target a part no target names is "
+                                                     "checked as)"))
+        declared = list(declared) + [implied]
     # Whether the book is named where conversion reads: an EPUB or a PDF
     # needs a title, and the schema's default, "Untitled", names nothing.
     DECLARED_PROJECT = oerconfig.declared_project(documents)
@@ -980,6 +2263,14 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
             targets.append(Target(name, resolved, base))
     except oerconfig.ConfigError as exc:
         die(str(exc))
+    if PART:
+        # A run builds one part: the targets made from it.
+        targets = [t for t in targets
+                   if (str(t["part"] or "").strip() or DEFAULT_PART) == PART]
+        if not targets:
+            die(f"No target is built from the part {PART}: a target says which part it's "
+                f"made from with part:, and one that doesn't is made from {DEFAULT_PART}. "
+                "Nothing was converted.")
     # A PowerPoint deck's own PowerPoint file is its copy, format source,
     # which keeps its design. A pptx target rebuilds the deck from what the
     # reader keeps, through Pandoc's PowerPoint writer, which keeps none of
@@ -1028,6 +2319,16 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
         die("Every target here is a format that is NOT YET IMPLEMENTED "
             f"({', '.join(NOT_YET_IMPLEMENTED)}); add an html, epub3, or "
             "markdown target to conversion.yaml.")
+    if TRUST == "no":
+        # TeX never runs: what only LaTeX builds is refused, and with it
+        # the run, rather than a book left with targets quietly unbuilt.
+        refused = [t for t in targets if t.format in TEX_FORMATS]
+        if refused:
+            die(f"{TRUST_SAID} runs no TeX, and target(s) "
+                + ", ".join(f"{t.name} ({t.format})" for t in refused)
+                + " can't be built without it. Give a level above no, which holds what the "
+                "book supplies to what it takes, or build the other targets in a project "
+                "whose conversion.yaml has none of these. Nothing was converted.")
     if DECK_RUN or pptx_slides:
         # What a deck is written as: a page, a PDF, a PowerPoint file,
         # Markdown again, or a copy of its source. An EPUB or a Word file
@@ -1054,8 +2355,7 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
                 warned.append(warning)
                 say(f"WARNING: {warning}")
     # Two targets writing into one folder would each empty or overwrite
-    # the other's files. The book's own folder (output_dir: .) is warned of
-    # above, and the next release's layout ends it.
+    # the other's files.
     folders = {}
     for target in targets:
         folder = str(target["output_dir"])
@@ -1081,16 +2381,25 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
             stages[node.path] = node.stage
     walk(schema.root)
     names = {t.name for t in targets}
+    reserved = sorted(names & set(AUDIENCE_NAMES))
+    if reserved:
+        die(f"A target is named {reserved[0]}, a reader's name, which a variant file's name "
+            f"(<page>.{reserved[0]}.docx) would then mean twice: rename the target. "
+            "Nothing was converted.")
     for target in targets:
         values = {path: target[path] for path, stage in stages.items()
                   if stage == "filter"}
         # A variant source for this target -- <stem>.<target>.md -- makes
         # its intermediates its own, so it goes into the fingerprint.
-        target.variants = variant_sources(base, target.name)
+        target.variants = variant_sources(base, target)
         values["variants"] = sorted(target.variants.values())
         target.fingerprint = json.dumps(values, sort_keys=True, default=str)
+    # A variant for an audience is never a page of its own, whether or not
+    # an edition takes it.
     all_variants = {os.path.basename(p) for t in targets
-                    for p in t.variants.values()}
+                    for p in t.variants.values()} | {
+        os.path.basename(p) for files in audience_variants(base).values()
+        for p in files.values()}
     for target in targets:
         target.variant_files = all_variants
     globals()["VARIANT_FILES"] = all_variants
@@ -1100,13 +2409,19 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
         if target.fingerprint not in owners:
             owners[target.fingerprint] = target
             target.pages_dir = P(base).pages() if len(owners) == 1 else \
-                os.path.join(target.output_dir, "intermediates")
+                P(base).target_pages(target.name, target.resolved["output_dir"])
         else:
             target.pages_dir = owners[target.fingerprint].pages_dir
+    # The release's day, where the check found the release the manifest
+    # records and project.published isn't set: every target's to date its
+    # outputs by, and the programs the run starts find it the same way.
+    import projectarchive
+    for target in targets:
+        projectarchive.dated(target.resolved.project)
     return targets, targets[0].resolved.project
 
 
-def resolve_path(base, name):
+def resolve_path(base, name, setting=None):
     """A setting's path: absolute as given, otherwise against the
     content directory.
 
@@ -1116,7 +2431,7 @@ def resolve_path(base, name):
     to a path that did not exist.
     """
     name = str(name)
-    return P(base).named(name)
+    return P(base).named(name, setting=setting)
 
 
 # A book's own template, stylesheet, or Word reference document, kept with
@@ -1135,7 +2450,7 @@ def own_file(target, setting, base):
     name = str(target[setting] or "").strip()
     if not name:
         return None
-    path = os.path.abspath(resolve_path(base, name))
+    path = os.path.abspath(resolve_path(base, name, setting))
     if not os.path.isfile(path):
         die(f"{setting} is {name} for target {target.name}, which doesn't exist "
             f"(looked at {path}). Nothing was converted.")
@@ -1154,6 +2469,10 @@ def html_template(target, base):
     """Pandoc's --template for a standalone page of an html target: the
     book's own (html.template), or nothing, for Pandoc's."""
     path = own_file(target, "html.template", base)
+    if path and ACTIVE:
+        copy = P(base).run_work("active", f"template-{target.name}.html")
+        os.makedirs(os.path.dirname(copy), exist_ok=True)
+        path = active_markup(path, copy, f"html.template for target {target.name}")
     return ["--template", path] if path else []
 
 
@@ -1164,6 +2483,16 @@ def page_header(target, base, work, shared):
     own = own_file(target, "html.css", base)
     if not own:
         return shared
+    if ACTIVE:
+        # Inside the page's <style>, where </style> would end it and begin
+        # markup of the stylesheet's own.
+        with open(own, encoding="utf-8", errors="replace") as fh:
+            if re.search(r"</\s*style", fh.read(), re.I):
+                note_active(f"html.css for target {target.name}",
+                            [("the end of a stylesheet (</style)", 1, "")], stopped=True)
+                die(f"{ACTIVE_OPTION[ACTIVE]}: html.css "
+                    f"for target {target.name} holds </style, which in a page's <style> ends "
+                    "it and begins markup of its own. Take it out. Nothing was converted.")
     path = os.path.join(work, f"head-{target.name}.html")
     with open(path, "w", encoding="utf-8") as fh, \
             open(PAGE_CSS, encoding="utf-8") as css, \
@@ -1191,15 +2520,16 @@ def check_sidecar(path, setting, default, base):
     if os.path.isdir(path):
         die(f"ERROR: {setting} is set to {path}, which is a folder, not a file.\n"
             f"       Name the sidecar's file, or remove the setting to use ./{default}.")
-    named = not (os.path.basename(path) == default and
-                 os.path.dirname(os.path.abspath(path)) == os.path.abspath(P(base).settings_folder()))
+    named = os.path.abspath(path) != os.path.abspath(P(base).sidecar(default))
     # A link to nothing at the default name is gone without, said to be;
     # a setting naming one stops the run, as one naming nothing does.
     if os.path.exists(path) or (os.path.lexists(path) and not named):
         said, why = sidecars.rewrite_as_utf8(path)
         if why:
             die("ERROR: " + why)
-        for line in said:
+        # In the sandbox, where sidecars/ is read-only, the run before it
+        # said what it did and couldn't do (make_sidecars_utf8).
+        for line in [] if os.environ.get(sandbox.INSIDE) else said:
             say(line)
         return
     if not named:
@@ -1227,6 +2557,14 @@ LANGUAGE_DECLARED = False
 # by its master, as its preamble gives it. LANGUAGES: each page's
 # languages.Decision, by its name, worked out once for every target.
 PAGE_SOURCES = {}
+# The book's Word files, by name: (the page's name, the file's map of the
+# ids the Word target hashed), for a link from one to another.
+WORD_PAGES = {}
+# media.fix_names: whether a name in the sources that doesn't name its file
+# as every reader would is read as its file (portable_media_paths), or
+# stops the run; and the names met, for the stop.
+FIX_NAMES = False
+NAME_SLIPS = []
 # How many formulas in running text each HTML page sets in display style,
 # which math.display_style_in_text keeps: by a page's stem, and by the path
 # of a target's variant of one (read_variants).
@@ -1237,6 +2575,68 @@ LATEX_LANGUAGES = {}
 LATEX_PAGE_FILES = {}
 LANGUAGES = {}
 KIND_DECLARED = None        # project.kind as a file gives it, if one does
+# In a project with a folder for each part: the part this run builds, the
+# part a target with no part: is built from, the kind the part is when the
+# project says (project.parts) or its folder's name does (slides), and
+# the option that tells each script the run starts which part it is.
+PART = None
+# The project of the part this run builds, once it's chosen.
+PART_BASE = None
+# project.strip_metadata and keep_metadata, once the part's settings are
+# read, and what each target's strip took out (strip_target).
+STRIP = None
+STRIPPED = []
+# Each deck's license by its short name, as its page has it, for its
+# slides' footer where a target's slides.license_footer asks for it.
+DECK_LICENSES = {}
+# Each deck's <link rel="license"> elements, as its page has them
+# (license_links), for its reveal.js presentation's head.
+DECK_LICENSE_LINKS = {}
+DEFAULT_PART = None
+PART_KIND = None
+PART_ARGS = []
+# Whether this run is of a part no target names, which is unpacked and
+# checked, the target it would have on its own implied, nothing built.
+UNTARGETED = False
+# For a builder the run starts, in a run that builds each target beside
+# its folder: build it there too.
+BESIDE_ARGS = []
+# --allow-read, passed on to build-pdf.py (texreads.ALLOWED holds the
+# folders for this run).
+ALLOW_ARGS = []
+# --trust-latex: how far LaTeX the book supplies is trusted
+# (lib/latextrust.py), passed on to build-pdf.py and a deck's PDF; at no,
+# the targets only TeX builds are refused, and below yes a LaTeX book.
+TRUST = "yes"
+# How the level is said: --trust-latex no, or --paranoid's --trust-latex no.
+TRUST_SAID = "--trust-latex yes"
+# What the build record says of the run's trust (lib/buildrecord.py's
+# _trust): its level, its preset, and each option looser than it.
+TRUST_RECORD = {}
+TEX_FORMATS = ("pdf", "latex")
+# --allow-remote-pictures: a picture or a medium a page names by URL is
+# left for the writers and the readers to fetch, warned of once a part
+# (REMOTE_SAID), where it otherwise stops the run (check_remote).
+ALLOW_REMOTE = False
+REMOTE_SAID = []
+# --sandbox-env NAME and --sandbox-read PATH: a variable the sandbox's
+# environment keeps, and a path it shows read-only, besides its own
+# (enter_sandbox); each counted in the targets' stamps.
+SANDBOX_ENV = []
+SANDBOX_READ = []
+# What each program the run starts may use, and how many run side by side
+# (--max-memory, --max-time, --max-file-size, --max-processes, --jobs;
+# lib/limits.py).
+LIMITS = limits.Limits()
+# The run's one moment and where it came from (tiversion.one_moment).
+MOMENT = (None, None)
+# The project whose build record this run writes when it ends, or None,
+# and which of the checkers its output check ran (buildrecord._checkers).
+RECORD_BASE = None
+RECORD_CHECKS = "full"
+# What the identity check found, (state, inputs digest, files digest,
+# draft), for the build record; None where it made none (identity_check).
+RUN_INPUTS = None
 # A slides run of decks written in Markdown: each .md a deck, read and
 # filtered as a page is, and written by the formats a deck has; or of
 # PowerPoint decks converted for a target of another format than source,
@@ -1271,34 +2671,268 @@ LATEX_COLORS = []
 LATEX_LAYOUT = {}
 LATEX_BOOK = []
 # A LaTeX book's latexmk settings, which latexmk reads from the folder it
-# runs in and runs as Perl: read only with --latexmkrc (LATEXMKRC).
+# runs in and runs as Perl: read only with --trust-latexmkrc (LATEXMKRC).
 LATEXMKRC_NAMES = (".latexmkrc", "latexmkrc")
 LATEXMKRC = False
+# What the run does with what a book holds that can run in a reader's
+# browser (lib/activecontent.py): None, the report alone; "refuse"
+# (--active-content refuse), stop; "strip" (--active-content strip), take it
+# out of what the run writes, stopping only for what it can't.
+ACTIVE = None
+# --active-content's values; allow, the default, is ACTIVE None.
+ACTIVE_CHOICES = ("refuse", "strip", "allow")
+# How each is said in a message: the option, or the preset that set it
+# (main).
+ACTIVE_OPTION = {"refuse": "--active-content refuse", "strip": "--active-content strip"}
 # A PDF figure written with its fonts embedded (latexbuild.embed_figure_fonts),
 # by its path in the book, for the next copy that needs it.
 EMBEDDED_FIGURES = {}
 
 
-def variant_sources(base, target_name):
+def variant_sources(base, target):
     """{stem: path} of the files that replace a source for one target:
-    <stem>.<target>.md, .docx, or .html. The page keeps the stem, so
-    contents, links, and sidecars don't know which file produced it."""
+    <stem>.<target>.md, .docx, .html, or .adoc, and for a target whose
+    edition's audience names instructors or mentors, <stem>.instructors.<ext>
+    or <stem>.mentors.<ext>, or for one whose names learners,
+    <stem>.learners.<ext>, where the target has none of its own. The page
+    keeps the stem, so contents, links, and sidecars don't know which file
+    produced it. An edition whose audience matches more than one of a
+    page's variants takes the one for instructors, then the one for
+    mentors, then the learners'."""
+    name = target.name if hasattr(target, "name") else str(target)
     found, clashes = {}, []
-    where = [P(base).sources()] + ([P(base).source(PASSTHROUGH)] if PASSTHROUGH
-                      else [])
-    for directory in where:
-        for ext in SOURCE_EXTENSIONS:
-            for path in sorted(glob.glob(os.path.join(
-                    directory, f"*.{target_name}{ext}"))):
-                stem = os.path.basename(path)[:-len(f".{target_name}{ext}")]
-                if safe_stem(stem) in found:
-                    clashes.append((found[safe_stem(stem)], path))
-                found[safe_stem(stem)] = path
+    for stem, path in _named_variants(base, name):
+        if stem in found:
+            clashes.append((found[stem], path))
+        found[stem] = path
     for one, other in clashes:
         die(f"{os.path.relpath(one, P(base).sources())} and {os.path.relpath(other, P(base).sources())} "
-            f"are both target {target_name}'s variant of the same page. "
+            f"are both target {name}'s variant of the same page. "
             "Keep one. Nothing was converted.")
+    readers = variant_audience(target)
+    if not readers:
+        return found
+    by_audience = audience_variants(base)
+    for stem in sorted({s for files in by_audience.values() for s in files}):
+        if stem in found:
+            continue                    # the target's own variant is more specific
+        for audience in AUDIENCE_ORDER:
+            if audience in readers and stem in by_audience[audience]:
+                found[stem] = by_audience[audience][stem]
+                break
     return found
+
+
+# The readers a variant file can be for, <stem>.<audience>.<ext>, in the
+# order an edition for several takes them: an instructor's version holds
+# a mentor's and more, and a mentor's a learner's.
+AUDIENCE_ORDER = ("instructors", "mentors", "learners")
+AUDIENCE_NAMES = ("learners", "instructors", "mentors")
+
+
+def _variant_dirs(base):
+    return [P(base).sources()] + ([P(base).source(PASSTHROUGH)] if PASSTHROUGH else [])
+
+
+def _named_variants(base, name):
+    """(stem, path) for each <stem>.<name>.<ext> among the sources."""
+    for directory in _variant_dirs(base):
+        for ext in SOURCE_EXTENSIONS:
+            for path in sorted(glob.glob(os.path.join(directory, f"*.{name}{ext}"))):
+                yield safe_stem(os.path.basename(path)[:-len(f".{name}{ext}")]), path
+
+
+def audience_variants(base):
+    """{audience: {stem: path}} of the variant files for an audience,
+    <stem>.learners.<ext>, <stem>.instructors.<ext>, <stem>.mentors.<ext>.
+    Two for one audience and one page (ch03.instructors.md and
+    ch03.instructors.docx) stop the run."""
+    out = {}
+    for audience in AUDIENCE_NAMES:
+        found = {}
+        for stem, path in _named_variants(base, audience):
+            if stem in found:
+                die(f"{os.path.relpath(found[stem], P(base).sources())} and "
+                    f"{os.path.relpath(path, P(base).sources())} are both the {audience}' "
+                    "variant of the same page. Keep one. Nothing was converted.")
+            found[stem] = path
+        out[audience] = found
+    return out
+
+
+def variant_media(name):
+    """The folder a Word variant's pictures are extracted into, named by
+    the variant's file: ch03.instructors.docx's in ch03.instructors/media,
+    beside the page's own in ch03/media."""
+    return os.path.splitext(os.path.basename(name))[0]
+
+
+def variant_key(path):
+    """The name a variant file is known by apart from its page, its own
+    without the extension (ch03.instructors): the filter's SOURCE_FILE_STEM,
+    the rows a remediated copy is written from, the folder its pictures and
+    its reading are in, and its own rows in table-captions.csv
+    (ch03.instructors#table-2)."""
+    return variant_media(path)
+
+
+def every_variant(base, targets, stems):
+    """[(stem, path)] of every variant file of this run's pages, each
+    target's own and each audience's, once, in order of path: what a
+    source target writes again beside its pages."""
+    found = {}
+    for target in targets:
+        for stem, path in _named_variants(base, target.name):
+            found[os.path.abspath(path)] = (stem, path)
+    for files in audience_variants(base).values():
+        for stem, path in files.items():
+            found[os.path.abspath(path)] = (stem, path)
+    return [pair for _, pair in sorted(found.items())
+            if pair[0] in stems and not (pair[1].endswith(".html")
+                                         and in_passthrough(base, pair[1]))]
+
+
+def variant_alt_rows(base, variants, alt_file, work):
+    """The image-alt sidecar a filter reads, with a row for each picture a
+    Word variant (variants: (stem, path) pairs) holds that has none of its
+    own and is the same picture, byte for byte, as one of the page's own
+    that has one: the page's row, under the variant's name for it. A name
+    the two files share can be another picture, so it's the bytes that
+    match. alt_file itself where nothing is added: a copy in work
+    otherwise."""
+    variants = [(stem, path) for stem, path in variants if path.endswith(".docx")]
+    if not variants or not alt_file or not os.path.isfile(alt_file):
+        return alt_file
+    with sidecars.opened(alt_file) as fh:
+        rows = list(sidecars.dict_rows(fh))
+    if not rows:
+        return alt_file
+    by_image = {(r.get("Image") or "").strip(): r for r in rows}
+    run_dir = P(base).run_dir()
+
+    def digests(folder):
+        out = {}
+        for path in sorted(glob.glob(os.path.join(run_dir, folder, "media", "*"))):
+            if os.path.isfile(path) and not os.path.islink(path):
+                with open(path, "rb") as fh:
+                    out.setdefault(hashlib.sha256(fh.read()).hexdigest(),
+                                   f"{folder}/media/{os.path.basename(path)}")
+        return out
+    added = []
+    for stem, path in sorted(variants):
+        own = digests(stem)
+        mine = variant_media(path)
+        for digest, image in digests(mine).items():
+            if image in by_image or digest not in own:
+                continue
+            row = by_image.get(own[digest])
+            if row and (row.get("Alt") or "").strip():
+                added.append(dict(row, Image=image))
+    if not added:
+        return alt_file
+    handle, copy = projectpaths.mkstemp(prefix="image-alt-", suffix=".csv", dir=work)
+    fields = [name for name in rows[0].keys() if name is not None]
+    # Guarded as the sidecar was: the filter takes the apostrophe off
+    # again as it reads, so a text the rows hold unguarded, one beginning
+    # with an apostrophe before a minus sign say, reads back as it was.
+    with os.fdopen(handle, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
+        writer = sidecars.csv_writer(fh)
+        writer.writerow(fields)
+        writer.writerows([row.get(name) for name in fields] for row in rows + added)
+    return copy
+
+
+def variant_audience(target):
+    """The readers of the edition a target builds, for its variant files:
+    None for a target that builds none, or whose edition isn't one (the
+    run stops on that before anything is built, edition_problems)."""
+    if getattr(target, "edition", None) is not None:
+        return target.edition.audience
+    if not hasattr(target, "resolved"):
+        return None
+    try:
+        edition = editions.for_target(target.resolved.project, target["edition"],
+                                      target.format, bool(DECK_RUN))
+    except (ValueError, KeyError):
+        return None
+    return edition.audience if edition is not None else None
+
+
+def audience_variant_problems(base):
+    """Stop a run with a variant file for an audience that stands in for no
+    page, before anything is converted: ch03.instructors.docx beside no
+    ch03 would be a page in no edition but the instructors'."""
+    wrong = []
+    for audience, files in audience_variants(base).items():
+        for stem, path in files.items():
+            if not any(os.path.isfile(os.path.join(d, stem + ext))
+                       for d in _variant_dirs(base) for ext in SOURCE_EXTENSIONS):
+                wrong.append(os.path.relpath(path, P(base).sources()))
+    if wrong:
+        die(f"{', '.join(wrong[:3])}{' and more' if len(wrong) > 3 else ''}: a variant for an "
+            "audience stands in for a page of the same name, which isn't there. For a page in "
+            "some editions alone, name it as a page and give it its audience in contents. "
+            "Nothing was converted.")
+
+
+def contents_names(nodes):
+    """Every name contents gives a page, at any depth: an entry that's a
+    name, or a mapping's page."""
+    found = set()
+    if isinstance(nodes, str):
+        found.add(nodes)
+    elif isinstance(nodes, list):
+        for node in nodes:
+            found |= contents_names(node)
+    elif isinstance(nodes, dict):
+        if isinstance(nodes.get("page"), str):
+            found.add(nodes["page"])
+        for value in nodes.values():
+            if isinstance(value, (list, dict)):
+                found |= contents_names(value)
+    return found
+
+
+def orphan_variant_problems(base, targets, project):
+    """Stop a run with a file named as a target's variant of a page,
+    <page>.<name>.<ext> beside <page>, where no target here is named
+    <name> and contents doesn't name it as a page of its own: one.teach.md
+    beside one.md, its teach target gone or never declared, had been a
+    page, a chapter of a book whose contents is guessed, or a page beside
+    one with contents. Whether it's meant for a target or for the book
+    can't be told, so the run asks. <name> is one a target could have
+    (oerconfig.NAME_RE), so a page named Chapter 1.Draft or 1.2 isn't
+    taken for one."""
+    if DECK_RUN:
+        return
+    declared = {t.name for t in targets} | set(AUDIENCE_NAMES)
+    listed = contents_names(project.get("contents"))
+    wrong = []
+    for directory in _variant_dirs(base):
+        if not os.path.isdir(directory):
+            continue
+        for name in sorted(os.listdir(directory)):
+            stem, ext = os.path.splitext(name)
+            if ext not in SOURCE_EXTENSIONS or "." not in stem:
+                continue
+            page, own = stem.rsplit(".", 1)
+            if own in declared or not oerconfig.NAME_RE.match(own) or not page:
+                continue
+            if not any(os.path.isfile(os.path.join(directory, page + e))
+                       for e in SOURCE_EXTENSIONS):
+                continue
+            if safe_stem(stem) in listed or stem in listed:
+                continue
+            wrong.append((os.path.relpath(os.path.join(directory, name), P(base).sources()),
+                          safe_stem(page), own, safe_stem(stem)))
+    if wrong:
+        shown = wrong[:3]
+        die("; ".join(f"{path} is named as target {own}'s variant of the page {page}, and no "
+                      f"target here is named {own}" for path, page, own, _ in shown)
+            + (f"; and {len(wrong) - 3} more" if len(wrong) > 3 else "")
+            + ". Declare the target in conversion.yaml for a variant, or, for a page of its own, "
+            "list it in contents (" + ", ".join(stem for *_, stem in shown) + "), or rename "
+            "it. Nothing was converted.")
 
 
 def in_passthrough(base, path):
@@ -1427,6 +3061,27 @@ def latex_masters(base, quiet=False, skip=()):
 
 
 LATEXMATH = re.compile(r"latexmath:\[((?:\\.|[^\]\\])*)\]")
+LATEXMATH_OPENING = re.compile(r"latexmath:\[")
+LATEXMATH_READ = re.compile(r"(?:\\.|[^\]\\])*")
+
+
+def latexmath_sub(function, text):
+    """LATEXMATH.sub(function, text), each macro's TeX read once: the
+    pattern read on from each latexmath:[ to the next ] it doesn't escape,
+    so a stranger's run of them with none after cost the run's square. A
+    macro inside another's TeX is read from its [ as the other's is, a
+    plain character before it, so where the other's fails it fails too."""
+    pieces, last, after = [], 0, 0
+    for opening in LATEXMATH_OPENING.finditer(text):
+        if opening.start() < after:
+            continue
+        found = LATEXMATH.match(text, opening.start())
+        if found:
+            pieces += [text[last:found.start()], function(found)]
+            last = after = found.end()
+        else:
+            after = LATEXMATH_READ.match(text, opening.end()).end()
+    return "".join(pieces) + text[last:]
 
 
 def adoc_root_index_text(path):
@@ -1447,8 +3102,58 @@ def adoc_root_index_text(path):
         if "\\]" not in tex:
             return m.group(0)
         return "latexmath:[" + tex.replace("\\]", "&#93;").replace("[", "&#91;") + "]"
-    fixed = LATEXMATH.sub(fix, text)
+    fixed = latexmath_sub(fix, text)
     return fixed if fixed != text else None
+
+
+def passages_left(count):
+    """What the run says of a LaTeX book's inline commands that
+    latexsource.inline_passages left as they were, past its work."""
+    import latexsource
+    return (f"{count} inline command(s) (\\foreignlanguage, \\enquote, \\textbf, \\mbox, and "
+            "their kin) left as the book wrote them, their words not read for a paragraph "
+            "break or a list: reading and writing again the commands inside them came to "
+            f"more than {latexsource.PASSAGE_WORK} times their file's length, as commands "
+            "nested hundreds deep do. Pandoc stops on one whose words hold either.")
+
+
+def macro_calls_left(count):
+    """What the run says of the calls of a LaTeX book's own macros that
+    latexsource.macro_calls or written_calls left as they were, past
+    their work."""
+    import latexsource
+    return (f"{count} call(s) of the book's own macros (for an image, a citation, an "
+            "\\include, or a list's item) left as the book wrote them, not written out: "
+            "reading their arguments or writing out the calls came to more than "
+            f"{latexsource.MACRO_WORK} times the book's length, as calls nested in each "
+            "other's arguments thousands deep, a macro that names its argument thousands of "
+            "times, or one that calls another many times over, make them. "
+            "What the copy does with such a call's picture, citation, file, or item isn't "
+            "done for these.")
+
+
+def definitions_unread(count):
+    """What the run says of a LaTeX book's definitions that latexsource
+    read as of no interest, past what reading them may cost."""
+    import latexsource
+    return (f"{count} of the book's own definitions of macros or environments read as of no "
+            "interest, their code not read: reading the definitions' code came to more than "
+            f"{latexsource.DEFINITION_WORK} times the book's length, as definitions nested "
+            "hundreds deep in each other make it. What the copy does with a call of the book's "
+            "macro for an image, a citation, an \\include, or a block, and with its "
+            "environments, isn't done for these; Pandoc's reader expands them.")
+
+
+def floats_left(count):
+    """What the run says of a LaTeX book's floats that
+    latexsource.split_floats left as they were, past its work."""
+    import latexsource
+    return (f"{count} figure or table float(s) left as the book wrote them, not read for "
+            "captions of their own: reading the book's floats came to more than "
+            f"{latexsource.FLOAT_WORK} times its length, as floats nested hundreds deep, or "
+            "captions in as many wrappers nested around them, make it. A float of these "
+            "with two captions or more is one float with the last caption, as Pandoc reads "
+            "it.")
 
 
 LATEX_READ_CHANGES = (
@@ -1668,6 +3373,60 @@ def stop_alone(base, prep, master, place, env):
     return None
 
 
+# A LaTeX book's own packages and classes, which LaTeX finds from the
+# folder it runs in whatever file loads them.
+PACKAGE_EXTENSIONS = (".sty", ".cls", ".clo", ".def", ".cfg", ".fd", ".bbx", ".cbx", ".lbx")
+
+
+def scan_latex_book(base, masters):
+    """A LaTeX book's files read for the files they name before LaTeX or
+    Pandoc's reader runs (texreads): each master and every file it reaches,
+    from the master's own folder, as LaTeX finds a name from where it runs;
+    the part's packages and classes; and the latex.macros file, which the
+    copies are given. A name that leads outside what the part reads stops
+    the run, naming the override; what the scan can't follow is warned
+    of."""
+    import latexsource
+    project = P(base)
+    readable = texreads.rule(project)
+    found = texreads.Findings()
+    packages = [f for f in texreads.tex_files(project.sources())
+                if os.path.splitext(f)[1].lower() in PACKAGE_EXTENSIONS]
+    seen = set()
+
+    def scan(names, starts):
+        for name in names:
+            if (name, starts[0]) in seen or not os.path.isfile(project.source(name)):
+                continue
+            seen.add((name, starts[0]))
+            found.extend(texreads.scan_file(project.source(name), f"src/{PART}/{name}",
+                                            starts, readable))
+    refused = None
+    for master in masters:
+        starts = [project.source(os.path.dirname(master))]
+        scan([master] + packages, starts)
+        try:
+            files, _ = latexsource.reached(base, master)
+        except projectpaths.Refused as exc:
+            # A file the master reaches names one outside, which the
+            # reader's resolver met first: the part's files are scanned
+            # for it, to name its line, and the resolver's stop stands
+            # where the scan finds nothing.
+            refused = refused or exc
+            files = texreads.tex_files(project.sources())
+        scan([f for f in files if f != master], starts)
+    macros = project.named(LATEX_MACROS, setting="latex.macros") if LATEX_MACROS else ""
+    if macros and os.path.isfile(macros):
+        found.extend(texreads.scan_file(
+            macros, LATEX_MACROS, [project.source(os.path.dirname(masters[0]))], readable))
+    try:
+        texreads.report(found, say, PART, "Nothing was converted.")
+    except SystemExit as exc:
+        die(str(exc))
+    if refused is not None:
+        raise refused
+
+
 def read_latex_to_json(base, masters, env, work, titles=None):
     """A LaTeX book, read whole through each of its masters by Pandoc,
     from a copy put right where Pandoc's reader can't take it
@@ -1680,6 +3439,7 @@ def read_latex_to_json(base, masters, env, work, titles=None):
     import latexsource
     if isinstance(masters, str):
         masters = [masters]
+    scan_latex_book(base, masters)
     stems, order, header, parts, preps, counts = [], [], {}, [], [], {}
     untitled = []
     for index, master in enumerate(masters):
@@ -1745,6 +3505,9 @@ def read_latex_to_json(base, masters, env, work, titles=None):
                    + ". LaTeX can't build it as it is either, if it's in the preamble "
                    "(\"Loading a class or package in a group\"). Match it in the "
                    "book's file, and run again." if braces else "")
+                + (" " + passages_left(prep["counts"]["passages_left"])
+                   + " It may be where Pandoc stopped." if prep["counts"].get("passages_left")
+                   else "")
                 + " Nothing was converted.")
         # A book's citations Pandoc's citeproc makes: one under biblatex, or
         # with no BibTeX here to make its bibliography as it does.
@@ -1988,10 +3751,19 @@ def read_latex_to_json(base, masters, env, work, titles=None):
         say(f"WARNING: {counts['ifthenelse_left']} \\ifthenelse with a "
             "condition other than a boolean, which Pandoc drops, both "
             "branches with it.")
+    if counts.get("passages_left"):
+        say("WARNING: " + passages_left(counts["passages_left"]))
+    if counts.get("macro_calls_left"):
+        say("WARNING: " + macro_calls_left(counts["macro_calls_left"]))
+    if counts.get("definitions_unread"):
+        say("WARNING: " + definitions_unread(counts["definitions_unread"]))
+    if counts.get("floats_left"):
+        say("WARNING: " + floats_left(counts["floats_left"]))
     suggested, left, alt = latexsource.macro_sample(base, preps, LATEX_FILTER,
                                                     LATEX_MACROS, say)
     if suggested or left or alt:
-        say(f"Wrote {latexsource.SAMPLE}: "
+        sample = os.path.relpath(P(base).report(latexsource.SAMPLE))
+        say(f"Wrote {sample}: "
             + (f"{suggested + left} macro(s) whose formulas texmath can't make "
                f"MathML of, with a definition suggested for {suggested} and {left} "
                "for a person to define" if suggested or left else "")
@@ -2000,7 +3772,7 @@ def read_latex_to_json(base, masters, env, work, titles=None):
                + ", ".join("\\" + n for n in alt) + ") with an argument they don't "
                "use, which most calls give a phrase in, as alt text might be, and the "
                "definition that would pass it on" if alt else "")
-            + f". Check it, then save it as {LATEX_MACROS}.")
+            + f". Check it, then save it as {latexsource.saved_as(base, LATEX_MACROS)}.")
     return stems, order, header, parts
 
 
@@ -2039,6 +3811,17 @@ def asciidoc_sources(base):
     return sources, order, imagesdir, header
 
 
+def without_address(part):
+    """part without the <address> it ends with and the space around it, as
+    re.sub(r"\\s*<[^>]*>\\s*$", "", part) gave, found from its end: that
+    pattern tried each place in a long run of space or of "<"."""
+    text = part.rstrip()
+    if not text.endswith(">"):
+        return part
+    opened = text.find("<", text.rfind(">", 0, len(text) - 1) + 1)
+    return text[:opened].rstrip() if opened >= 0 else part
+
+
 def asciidoc_header(text):
     """What a master file's header says about the book: its = title, the
     author line beneath it (names separated by ";", an email in angle
@@ -2051,8 +3834,7 @@ def asciidoc_header(text):
             found["title"] = line[2:].strip()
             after = lines[index + 1].strip() if index + 1 < len(lines) else ""
             if after and not after.startswith((":", "//", "=")):
-                names = [re.sub(r"\s*<[^>]*>\s*$", "", part).strip()
-                         for part in after.split(";")]
+                names = [without_address(part).strip() for part in after.split(";")]
                 found["authors"] = [n for n in names if n]
             break
     m = re.search(r"^:lang:\s*(\S+)\s*$", text, re.M)
@@ -2061,17 +3843,64 @@ def asciidoc_header(text):
     return found
 
 
+ADOC_INCLUDE = re.compile(r"^include::([^\[\n]+)\[", re.M)
+
+
+def check_adoc_includes(base, paths):
+    """Pandoc's AsciiDoc reader opens each file an include:: names as it
+    reads, from the including file's folder, wherever the name leads; so
+    each is checked first, and the files those include, against what the
+    part may read (projectpaths' unreadable). A name built from an
+    attribute ({chapters}/one.adoc) can't be checked before the reader
+    makes it, and stops the run too, the name to be written out."""
+    project = P(base)
+    if not hasattr(project, "unreadable"):
+        return
+    problems, seen, queue = [], set(), [os.path.abspath(p) for p in paths]
+    while queue:
+        path = queue.pop()
+        if path in seen or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        for target in ADOC_INCLUDE.findall(text):
+            target = target.strip()
+            if re.match(r"^[a-zA-Z][\w+.-]*://", target):
+                continue                # the reader leaves a URL alone
+            name = os.path.relpath(path, os.path.abspath(project.sources()))
+            if "{" in target:
+                problems.append(f"{name} includes {target}, a name made from an attribute, "
+                                "which can't be checked before it's read; write the name "
+                                "out")
+                continue
+            included = os.path.join(os.path.dirname(path), target)
+            why = project.unreadable(included)
+            if why:
+                problems.append(f"{name} includes {target}, {why}")
+            else:
+                queue.append(os.path.abspath(included))
+    if problems:
+        for line in problems:
+            say(f"ERROR: {line}.")
+        die(f"Stopping: {len(problems)} include:: line(s) name what the part doesn't read, "
+            f"its own sources (src/{PART}/). Copy each file there and include it from there. "
+            "Nothing was converted.")
+
+
 def read_asciidoc_to_json(base, docs, env, imagesdir=""):
     """An AsciiDoc source, read into the same intermediate a .docx gets.
     asciidoc-source.lua applies imagesdir, moves the sections below the
     title, and drops Asciidoctor's own settings from the metadata."""
     stems = []
     env = dict(env, ASCIIDOC_IMAGESDIR=imagesdir)
+    check_adoc_includes(base, [P(base).source(name) for name in docs])
     for name in docs:
         stem = safe_stem(os.path.splitext(name)[0])
         fixed = adoc_root_index_text(P(base).source(name))
         if fixed is None:
-            run([*pandocrun.PANDOC, "-f", "asciidoc", "-t", "json", projectpaths.argument(name),
+            run([*pandocrun.PANDOC, "-f", "asciidoc", "-t", "json",
+                 P(base).source_arg(name),
                  "-o", stem + ".json", "--lua-filter=" + MARKDOWN_HTML_FILTER,
                  "--lua-filter=" + ASCIIDOC_FILTER,
                  "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
@@ -2090,6 +3919,7 @@ def read_asciidoc_to_json(base, docs, env, imagesdir=""):
             sys.stderr.write(done.stderr)
             if done.returncode:
                 die(f"pandoc couldn't read {name}.")
+            stop_if_deep(P(base).raw(stem), name)
         portable_media_paths(P(base).raw(stem), base, name)
         stems.append(stem)
         PAGE_SOURCES[stem] = ("asciidoc", name)
@@ -2366,7 +4196,17 @@ def portable_media_paths(path, base, name):
     A link to a local file that isn't a page (linked_file), which a target
     copies beside its pages as it does an image, is found the same way,
     its fragment or query kept: one that names no file as written was
-    copied by no target, and its page linked to nothing."""
+    copied by no target, and its page linked to nothing.
+
+    And a picture of one kind under another kind's name (a PNG named
+    .jpg, filekinds), which a page or an EPUB declares by its name: copied
+    into the part's work folder under its own kind's extension, where a
+    target finds it before the source, and named so.
+
+    Each is a naming slip: with media.fix_names the intermediate takes
+    the name that works and the run warns; without, it's kept in
+    NAME_SLIPS, and the run stops once every source is read
+    (stop_on_slips)."""
     from names import case_match
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
@@ -2377,9 +4217,10 @@ def portable_media_paths(path, base, name):
         if os.path.isfile(P(base).referenced(unquote(ref))):
             return None
         if "%" not in ref and not os.path.isabs(ref):
-            cased = case_match(base, ref)
-            if cased:
-                return cased.replace(os.sep, "/"), "case"
+            for folder in P(base).reference_folders():
+                cased = case_match(folder, ref)
+                if cased:
+                    return cased.replace(os.sep, "/"), "case"
         return None
 
     def candidate(ref):
@@ -2390,7 +4231,8 @@ def portable_media_paths(path, base, name):
         if swapped != ref and os.path.isfile(
                 P(base).referenced(unquote(swapped))):
             return swapped, "windows"
-        for entry in sorted(os.listdir(P(base).run_dir())):
+        for entry in sorted({e for folder in P(base).reference_folders()
+                             for e in os.listdir(folder)}):
             rest = ref[len(entry):]
             if ref.startswith(entry) and rest \
                     and os.path.isdir(P(base).referenced(entry)) \
@@ -2402,43 +4244,184 @@ def portable_media_paths(path, base, name):
             return cased[0], "windows" if swapped != ref else "case"
         return None
 
+    def kind(ref):
+        """ref, or the name candidate() gives it, as a picture of another
+        kind: (the copy's name, "kind", what it is), the copy made under
+        media.fix_names; or None."""
+        named = unquote(ref)
+        # A name the part may not read is check_reads' to stop on: it isn't
+        # opened here, and nothing is written for it.
+        if os.path.isabs(named) or named.startswith(("\\", "~")) \
+                or re.match(r"^[a-zA-Z]:", named):
+            return None
+        path = P(base).referenced(named)
+        if P(base).unreadable(path) or not os.path.isfile(path):
+            return None
+        found = filekinds.mismatch(path)
+        if not found or not filekinds.picture_slip(found[0], found[1]):
+            return None
+        renamed = os.path.splitext(named)[0] + filekinds.EXTENSION_OF[found[0]]
+        if FIX_NAMES:
+            work = os.path.realpath(P(base).run_dir())
+            copy = os.path.join(work, renamed)
+            if not os.path.realpath(os.path.dirname(copy)).startswith(work + os.sep) \
+                    and os.path.realpath(os.path.dirname(copy)) != work:
+                NAME_SLIPS.append(
+                    f"src/{PART}/{name} names {ref}, "
+                    f"{filekinds.WORDS.get(found[0], found[0])} under another kind's name, "
+                    "which media.fix_names can't copy under its own, the name climbing out "
+                    "of the part's folder: name it from the part's folder")
+                return None
+            if not (os.path.exists(copy) and os.path.samefile(copy, path)):
+                os.makedirs(os.path.dirname(copy), exist_ok=True)
+                if os.path.lexists(copy):
+                    os.remove(copy)
+                shutil.copyfile(path, copy)
+        return renamed.replace(os.sep, "/"), "kind", filekinds.WORDS.get(found[0], found[0])
+
+    def better_name(ref):
+        better = candidate(ref)
+        sort = kind(better[0] if better else ref)
+        if better and sort:
+            return sort[0], better[1] + "+kind", sort[2]
+        return sort or (better + (None,) if better else None)
+
     def walk(node):
         if isinstance(node, dict):
             if node.get("t") == "Image":
                 ref = node["c"][2][0]
                 better = None if ref.lower().startswith(EXTERNAL_REF) \
-                    else candidate(ref)
+                    else better_name(ref)
                 if better:
-                    fixed.append(("image", ref, better[0], better[0], better[1]))
-                    node["c"][2][0] = better[0]
+                    fixed.append(("image", ref, better[0], better[0], better[1], better[2]))
+                    if FIX_NAMES:
+                        node["c"][2][0] = better[0]
             elif node.get("t") == "Link":
                 ref = node["c"][2][0]
                 parts = linked_file(ref)
-                better = candidate(parts[0]) if parts else None
+                better = better_name(parts[0]) if parts else None
                 if better:
-                    fixed.append(("link", ref, better[0] + parts[1], better[0], better[1]))
-                    node["c"][2][0] = better[0] + parts[1]
+                    fixed.append(("link", ref, better[0] + parts[1], better[0], better[1],
+                                  better[2]))
+                    if FIX_NAMES:
+                        node["c"][2][0] = better[0] + parts[1]
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
             for value in node:
                 walk(value)
     walk(doc["blocks"])
-    if fixed:
+    if not fixed:
+        return []
+    lines = []
+    for sort, ref, better, file, how, what in fixed:
+        names = f"names an image {ref}" if sort == "image" else f"links to {ref}"
+        said = []
+        if how.startswith("case"):
+            missed = "Pandoc doesn't" if sort == "image" \
+                else "a server that tells case apart doesn't"
+            said.append(f"and the file is {file}, a name in another case, which macOS and "
+                        f"Windows find and {missed}")
+        elif how.startswith("windows"):
+            said.append("a path only Windows resolves")
+        if how.endswith("kind"):
+            said.append(f"{what} under another kind's name, which a page or an EPUB "
+                        "declares by its name")
+        lines.append((f"src/{PART}/{name} {names}, " + "; and ".join(said), better))
+    if not FIX_NAMES:
+        NAME_SLIPS.extend(line for line, _ in lines)
+        return []
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh)
+    for line, better in lines:
+        say(f"WARNING: {line}; read as {better} (media.fix_names). Changing it in the "
+            "source is the fix.")
+    return [(ref, better) for _, ref, better, _, _, _ in fixed]
+
+
+def stop_on_slips():
+    """Stop, once every source is read, on the names that don't name their
+    files as every reader would (portable_media_paths), unless
+    media.fix_names reads each as its file."""
+    if not NAME_SLIPS:
+        return
+    for line in dict.fromkeys(NAME_SLIPS):
+        say(f"ERROR: {line}.")
+    die(f"Stopping: {len(set(NAME_SLIPS))} name(s) in the sources don't name their files as "
+        "every reader would. Name each file as it is in the source, or set media.fix_names: "
+        f"true under defaults: in {CONFIG_NAME}, and the run reads each as its file and "
+        "names its copies so, the sources as they are. Nothing was converted.")
+
+
+def raw_figures(path, base, env):
+    """Each picture a Markdown page writes as raw LaTeX in one of the forms
+    lib/rawfigure.py reads (knitr's figure, an \\includegraphics alone or
+    in center) read as the Markdown picture it stands for, in place, so
+    that HTML and EPUB have it and no LaTeX of the book's reaches LaTeX: its
+    picture named as a path from the part's folder, with the extension
+    LaTeX would have found where it names none, its caption, identifier,
+    size, and alt text kept. Pandoc reads the pictures as Markdown, as the
+    import writes them into a page's source."""
+    import rawfigure
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+
+    def found(name):
+        full = P(base).referenced(*name.split("/"))
+        return not P(base).unreadable(full) and os.path.isfile(full)
+
+    def made(figures):
+        text = "\n\n".join(rawfigure.markdown(f, rawfigure.resolve(f.path, found))
+                            for f in figures) + "\n"
+        done = subprocess.run([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json",
+                               "--lua-filter=" + MARKDOWN_HTML_FILTER,
+                               "--lua-filter=" + MEDIA_FILTER],
+                              input=text, text=True, capture_output=True, env=env,
+                              cwd=P(base).run_dir())
+        if done.returncode:
+            sys.stderr.write(done.stderr)
+            die("pandoc couldn't read the pictures written as raw LaTeX.")
+        try:
+            blocks = pandocrun.loads(done.stdout)["blocks"]
+        except pandocrun.TooDeep:
+            die(f"{projectpaths.shown(os.path.basename(path))}'s pictures written as raw LaTeX "
+                f"nest more than {pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc reads them. "
+                "Nothing more was converted.")
+        return blocks
+    if rawfigure.replace(doc, made):
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
-        for kind, ref, better, file, how in fixed:
-            names = f"names an image {ref}" if kind == "image" else f"links to {ref}"
-            if how == "case":
-                missed = "Pandoc doesn't" if kind == "image" \
-                    else "a server that tells case apart doesn't"
-                say(f"WARNING: {name} {names}, and the file is {file}, a name in another "
-                    f"case, which macOS and Windows find and {missed}; read as {better}. "
-                    "Changing it in the source is the fix.")
-            else:
-                say(f"WARNING: {name} {names}, a path only Windows resolves; read as "
-                    f"{better}. Changing it in the source is the fix.")
-    return [(ref, better) for _, ref, better, _, _ in fixed]
+
+
+def alt_attributes(node):
+    """Each picture with no description but an alt attribute, as Markdown
+    writes one that isn't a figure (![](p.png){alt="..."}), given the
+    attribute as its description, which is its alt text everywhere a run
+    reads it: Pandoc's reader moves it so for a figure's picture and
+    leaves it an attribute for any other. Returns how many."""
+    count = 0
+    if isinstance(node, dict):
+        if node.get("t") == "Image" and isinstance(node.get("c"), list) \
+                and len(node["c"]) == 3 and not node["c"][1]:
+            attrs = node["c"][0][2]
+            alt = next((v for k, v in attrs if k == "alt"), None)
+            if alt is not None and alt.strip():
+                words = alt.split()
+                inlines = []
+                for word in words:
+                    if inlines:
+                        inlines.append({"t": "Space"})
+                    inlines.append({"t": "Str", "c": word})
+                node["c"][1] = inlines
+                node["c"][0][2] = [[k, v] for k, v in attrs if k != "alt"]
+                count += 1
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                count += alt_attributes(value)
+    elif isinstance(node, list):
+        for value in node:
+            count += alt_attributes(value)
+    return count
 
 
 def settle_markdown(path, base, name, decks=False, report=True):
@@ -2446,7 +4429,8 @@ def settle_markdown(path, base, name, decks=False, report=True):
     paths as they name files here (portable_media_paths); a one-item YAML
     list where Pandoc wants a value (title:\\n- The Title), which Pandoc's
     writers lose, made the value; and, for a deck, its slide level recorded
-    (decks.mark). What a deck says about itself is gathered in
+    (decks.mark); a picture's alt attribute made its description
+    (alt_attributes). What a deck says about itself is gathered in
     DECK_FINDINGS for the run to report once, unless report is off (a
     target's variant of a deck)."""
     import decks as decklib
@@ -2455,6 +4439,8 @@ def settle_markdown(path, base, name, decks=False, report=True):
         doc = json.load(fh)
     meta = doc.setdefault("meta", {})
     changed = decklib.single_values(meta)
+    if alt_attributes(doc.get("blocks")):
+        changed.append("alt")
     if decks:
         level = decklib.mark(doc)
         untitled = decklib.untitled_slides(doc.get("blocks", []), level)
@@ -2526,10 +4512,11 @@ def read_markdown_to_json(base, docs, env, decks=False):
         # page 01-BigPicture.
         stem = safe_stem(os.path.basename(name)[:-3])
         run([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json",
-             projectpaths.argument(name),
+             P(base).source_arg(name),
              "-o", stem + ".json", "--lua-filter=" + MARKDOWN_HTML_FILTER,
              "--lua-filter=" + MEDIA_FILTER],
             env=env, cwd=P(base).run_dir())
+        raw_figures(P(base).raw(stem), base, env)
         settle_markdown(P(base).raw(stem), base, name, decks)
         stems.append(stem)
         PAGE_SOURCES[stem] = ("markdown", name)
@@ -2548,19 +4535,22 @@ def read_pptx_to_json(base, decks, env, work, paths):
     decorative mark, a table's headers, a slide's title, its reading
     order. A deck that can't be read was named by its checks; it's left
     out here too. Returns the decks' page names."""
+    import deckrun
     import pptxremediate
     import pptxsource
     alts = pptxremediate.alt_rows(paths.get("image_alt"))
     tables = pptxremediate.header_rows(paths.get("table_headers"))
     titles = pptxremediate.title_rows(paths.get("slide_titles"))
     orders = pptxremediate.order_rows(paths.get("reading_order"))
+    lists = pptxremediate.list_rows(paths.get("drawn_lists"))
     version = pptxsource.api_version()
     stems, records = [], []
     for name in decks:
         stem = safe_stem(name[:-5])
         try:
-            doc, record = pptxsource.read(P(base).source(name), base, work, alts, tables,
-                                          titles, orders, api_version=version, env=env)
+            doc, record = pptxsource.read(deckrun.deck_path(base, name), base, work, alts, tables,
+                                          titles, orders, api_version=version, env=env,
+                                          lists=lists)
         except Exception:               # its checks said why
             continue
         with open(P(base).raw(stem), "w", encoding="utf-8") as fh:
@@ -2683,7 +4673,12 @@ def read_html_to_json(base, docs, env, work):
         # the rendering still holds; see lib/mathjax.py.
         with open(repaired, encoding="utf-8") as fh:
             markup = fh.read()
-        markup, counts = mathjax.rebuilt(markup)
+        try:
+            markup, counts = mathjax.rebuilt(markup)
+        except mathjax.hp.Unread as why:
+            say(f"WARNING: {name}'s formulas as MathJax drew them aren't read back, since the "
+                f"page can't be read whole here: {why}. Pandoc reads it as it is.")
+            counts = {}
         if any(counts.values()):
             # The MathML a rendering gave up, from an attribute or rebuilt,
             # has its words made text as the page's own MathML has.
@@ -2746,10 +4741,25 @@ def read_to_json(base, docs, env, work):
         # sees a difference.
         repaired = os.path.join(repaired_dir, name)
         notes = []
-        moved = docxrepair.repaired_copy(P(base).source(name), repaired,
-                                         WORD_HEADINGS, WORD_DELETIONS, notes)
+        # Every part is read here first, each held to the size its zip
+        # declares (bags.read_member): one that holds more, or is damaged,
+        # stops the run with a line, not a traceback.
+        try:
+            moved = docxrepair.repaired_copy(P(base).source(name), repaired,
+                                             WORD_HEADINGS, WORD_DELETIONS, notes)
+        except (zipfile.BadZipFile, zlib.error, EOFError) as error:
+            die(f"{name} can't be read as a Word file: a part of it holds more than the "
+                f"file says, or is damaged ({error}). Nothing was converted.")
+        except ValueError as error:
+            die(f"{name} can't be read as a Word file: {error}. Nothing was converted.")
         for note in notes:
             say(f"WARNING: {name}: word.headings not applied: {note}.")
+        linked = docxrepair.linked_pictures(P(base).source(name))
+        if linked:
+            say(f"WARNING: {name} shows {len(linked)} picture(s) linked to a file outside "
+                f"it ({', '.join(linked[:3])}{', ...' if len(linked) > 3 else ''}), which "
+                "aren't read, and are left out of its page: in Word, insert each picture "
+                "into the document (Insert > Pictures), not as a link to its file.")
         if moved and TRACE:
             say(f"# {name}: {moved} bookmark(s) moved into the paragraphs "
                 "they precede")
@@ -2776,6 +4786,14 @@ def read_to_json(base, docs, env, work):
             say(f"# {name}: {tips} ScreenTip(s) kept as link titles")
         stems.append(stem)
         PAGE_SOURCES[stem] = ("docx", name)
+    # A link to another of the Word files, to a place in it as Word links
+    # one or as a Word target writes one, is a link to its page, the
+    # place named again from that file's own map of the ids it hashed.
+    WORD_PAGES.clear()
+    WORD_PAGES.update({name: (safe_stem(name[:-5]), docxrepair.id_map(
+        os.path.join(repaired_dir, name))) for name in docs})
+    for name, (stem, _) in WORD_PAGES.items():
+        docxrepair.page_links(P(base).raw(stem), WORD_PAGES)
     return stems
 
 
@@ -2834,19 +4852,80 @@ def local_references(path):
     return refs
 
 
-def copy_hand_pages(base, hand, target_dir, variants=None):
+def head_with_links(markup, links):
+    """A hand-written page's markup with links (license_links') just
+    inside its <head>: the same markup where it links a license of its
+    own anywhere, or where links is empty; None where it has no <head>
+    (an HTML parser finds both, so a tag in a comment or a script
+    doesn't count)."""
+    from html.parser import HTMLParser
+
+    class Finder(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=False)
+            self.head = None
+            self.licensed = False
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "head" and self.head is None:
+                self.head = (self.getpos(), self.get_starttag_text() or "")
+            if tag == "link" and any(
+                    name == "rel" and "license" in str(value or "").lower().split()
+                    for name, value in attrs):
+                self.licensed = True
+
+        handle_startendtag = handle_starttag
+
+    if not links:
+        return markup
+    finder = Finder()
+    finder.feed(markup)
+    finder.close()
+    if finder.licensed:
+        return markup
+    if finder.head is None:
+        return None
+    (line, column), text = finder.head
+    lines = markup.split("\n")           # the parser counts lines by "\n" alone
+    at = sum(len(one) + 1 for one in lines[:line - 1]) + column + len(text)
+    if markup[at - len(text):at] != text:
+        return None
+    return markup[:at] + "\n" + links + markup[at:]
+
+
+def copy_hand_pages(base, hand, target_dir, variants=None, links=None):
     """A hand-written page and what it refers to, byte for byte, into a
     target's directory; the target's own variant of it when there is
-    one. A page linking another page of the book is left to that page; a
-    file that isn't there is reported and skipped."""
+    one. Where the page links no license of its own, its copy links its
+    licenses' deeds in its head as a converted page's does (links, from
+    license_links, by page), and nothing else of it changes. A page
+    linking another page of the book is left to that page; a file that
+    isn't there is reported and skipped."""
     variants = variants or {}
     os.makedirs(target_dir, exist_ok=True)
     copied = []
     for stem in hand:
         source = variants.get(stem) if str(variants.get(stem, "")).endswith(
             ".html") else hand_path(base, stem)
-        shutil.copy2(source, os.path.join(target_dir, stem + ".html"))
-        copied.append(os.path.join(target_dir, stem + ".html"))
+        dest = os.path.join(target_dir, stem + ".html")
+        shutil.copy2(source, dest)
+        copied.append(dest)
+        own = (links or {}).get(stem)
+        if own:
+            with open(source, "rb") as fh:
+                data = fh.read()
+            try:
+                markup = data.decode("utf-8")
+            except UnicodeDecodeError:
+                markup = None
+            linked = head_with_links(markup, own) if markup is not None else None
+            if linked is None:
+                say(f"WARNING: {stem}.html, written by hand, has no <head> this run "
+                    "can read, so its copy doesn't link its license; add "
+                    + " ".join(own.split("\n")) + " to its head.")
+            elif linked != markup:
+                with open(dest, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(linked)
         for ref in local_references(source):
             if ref.endswith(".html"):
                 continue
@@ -2874,14 +4953,18 @@ def read_hand_pages(base, hand, pages_dir, env, variants=None):
     out = []
     for stem in hand:
         target = os.path.join(pages_dir, stem + INTERMEDIATE)
-        source = variants.get(stem) if str(variants.get(stem, "")).endswith(
-            ".html") else os.path.relpath(hand_path(base, stem), P(base).sources())
+        # Named from the folder Pandoc runs in, which isn't the sources'.
+        source = os.path.relpath(
+            os.path.abspath(variants.get(stem) if str(variants.get(stem, "")).endswith(
+                ".html") else hand_path(base, stem)), os.path.abspath(P(base).run_dir()))
         # raw_html, or the reader fetches every <iframe> over the network
         # to read it into the page (Readers/HTML.hs, pIframe).
         run([*pandocrun.PANDOC, "-f", "html+raw_html", "-t", "json", source,
              "-o", target, "--lua-filter=" + HTML_RAW_FILTER],
             env=env, cwd=P(base).run_dir())
         out.append(target)
+    stop_on_slips()
+    check_reads(base, out)
     return out
 
 
@@ -2890,55 +4973,85 @@ def read_variants(base, target, work, env):
     filter_pages can take them instead of the shared ones."""
     raw = {}
     for stem, path in target.variants.items():
-        name = os.path.basename(path)
-        if name.endswith(".html") and in_passthrough(base, path):
+        if os.path.basename(path).endswith(".html") and in_passthrough(base, path):
             continue                    # a hand page: copied, not read
-        out_dir = os.path.join(work, "variants", target.name)
-        os.makedirs(out_dir, exist_ok=True)
-        out = os.path.join(out_dir, stem + ".json")
-        if name.endswith(".docx"):
-            repaired = os.path.join(out_dir, name)
-            docxrepair.repaired_copy(path, repaired, WORD_HEADINGS, WORD_DELETIONS)
-            run([*pandocrun.PANDOC, "-f", "docx", "-t", "json", repaired, "-o", out,
-                 "--lua-filter=" + MEDIA_FILTER, "--extract-media=" + stem],
-                env=env, cwd=P(base).run_dir())
-            docxrepair.apply_screentips(repaired, P(base).media(out)
-                                        if not os.path.isabs(out) else out)
-            docxrepair.apply_decorative(repaired, P(base).media(out)
-                                        if not os.path.isabs(out) else out)
-            docxrepair.apply_quoted_code(path, P(base).media(out)
-                                         if not os.path.isabs(out) else out)
-            docxrepair.apply_definition_terms(P(base).media(out)
-                                              if not os.path.isabs(out) else out)
-            docxrepair.apply_id_map(repaired, P(base).media(out)
-                                    if not os.path.isabs(out) else out)
-            docxrepair.apply_list_tables(repaired, P(base).media(out)
-                                         if not os.path.isabs(out) else out)
-            docxrepair.apply_number_lines(repaired, P(base).media(out)
-                                          if not os.path.isabs(out) else out)
-            portable_media_paths(out, base, name)
-        elif name.endswith((".adoc", ".asciidoc")):
-            run([*pandocrun.PANDOC, "-f", "asciidoc", "-t", "json", path, "-o", out,
-                 "--lua-filter=" + MARKDOWN_HTML_FILTER,
-                 "--lua-filter=" + ASCIIDOC_FILTER,
-                 "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
-            portable_media_paths(out, base, name)
-        elif name.endswith(".html"):
-            repaired = os.path.join(out_dir, name)
-            htmlrepair.repaired_copy(path, repaired)
-            DISPLAY_STYLE_VARIANTS[path] = display_style_marked(repaired)
-            run([*pandocrun.PANDOC, "-f", "html+raw_html+epub_html_exts", "-t", "json",
-                 repaired, "-o", out, "--lua-filter=" + HTML_RAW_FILTER,
-                 "--lua-filter=" + HTML_SOURCE_FILTER,
-                 "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
-            portable_media_paths(out, base, name)
-        else:
-            run([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json", path, "-o", out,
-                 "--lua-filter=" + MARKDOWN_HTML_FILTER,
-                 "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
-            settle_markdown(out, base, name, DECK_RUN, report=False)
-        raw[stem] = out
+        raw[stem] = read_variant(base, stem, path, work, env)
+    stop_on_slips()
+    check_reads(base, list(raw.values()))
     return raw
+
+
+VARIANT_READS = {}      # (work, path): the raw JSON a variant was read to
+
+
+def read_variant(base, stem, path, work, env):
+    """A variant file read to raw JSON, once in a run whichever targets take
+    it: work/variants/<its name>/<page>.json, the page's name the file's,
+    since the filter keys a page by it (variant_key gives the filter the
+    variant's own)."""
+    key = (os.path.abspath(work), os.path.abspath(path))
+    if key in VARIANT_READS:
+        return VARIANT_READS[key]
+    name = os.path.basename(path)
+    out_dir = os.path.join(work, "variants", variant_key(path))
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, stem + ".json")
+    if name.endswith(".docx"):
+        repaired = os.path.join(out_dir, name)
+        try:
+            docxrepair.repaired_copy(path, repaired, WORD_HEADINGS, WORD_DELETIONS)
+        except (zipfile.BadZipFile, zlib.error, EOFError, ValueError) as error:
+            die(f"{name} can't be read as a Word file: {error}.")
+        # Its pictures in a folder of the variant's own (ch03.instructors/
+        # media), not the page's: Pandoc names a Word file's pictures by
+        # its relationship ids, which another Word file reuses for other
+        # pictures, so in the page's folder one file's pictures took the
+        # other's place, and their rows in image-alt.csv were one.
+        run([*pandocrun.PANDOC, "-f", "docx", "-t", "json", repaired, "-o", out,
+             "--lua-filter=" + MEDIA_FILTER,
+             "--extract-media=" + variant_media(name)],
+            env=env, cwd=P(base).run_dir())
+        docxrepair.apply_screentips(repaired, P(base).media(out)
+                                    if not os.path.isabs(out) else out)
+        docxrepair.apply_decorative(repaired, P(base).media(out)
+                                    if not os.path.isabs(out) else out)
+        docxrepair.apply_quoted_code(path, P(base).media(out)
+                                     if not os.path.isabs(out) else out)
+        docxrepair.apply_definition_terms(P(base).media(out)
+                                          if not os.path.isabs(out) else out)
+        docxrepair.apply_id_map(repaired, P(base).media(out)
+                                if not os.path.isabs(out) else out)
+        docxrepair.apply_list_tables(repaired, P(base).media(out)
+                                     if not os.path.isabs(out) else out)
+        docxrepair.apply_number_lines(repaired, P(base).media(out)
+                                      if not os.path.isabs(out) else out)
+        docxrepair.page_links(P(base).media(out) if not os.path.isabs(out) else out,
+                              WORD_PAGES)
+        portable_media_paths(out, base, name)
+    elif name.endswith((".adoc", ".asciidoc")):
+        check_adoc_includes(base, [path])
+        run([*pandocrun.PANDOC, "-f", "asciidoc", "-t", "json", path, "-o", out,
+             "--lua-filter=" + MARKDOWN_HTML_FILTER,
+             "--lua-filter=" + ASCIIDOC_FILTER,
+             "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
+        portable_media_paths(out, base, name)
+    elif name.endswith(".html"):
+        repaired = os.path.join(out_dir, name)
+        htmlrepair.repaired_copy(path, repaired)
+        DISPLAY_STYLE_VARIANTS[path] = display_style_marked(repaired)
+        run([*pandocrun.PANDOC, "-f", "html+raw_html+epub_html_exts", "-t", "json",
+             repaired, "-o", out, "--lua-filter=" + HTML_RAW_FILTER,
+             "--lua-filter=" + HTML_SOURCE_FILTER,
+             "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
+        portable_media_paths(out, base, name)
+    else:
+        run([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json", path, "-o", out,
+             "--lua-filter=" + MARKDOWN_HTML_FILTER,
+             "--lua-filter=" + MEDIA_FILTER], env=env, cwd=P(base).run_dir())
+        raw_figures(out, base, env)
+        settle_markdown(out, base, name, DECK_RUN, report=False)
+    VARIANT_READS[key] = out
+    return out
 
 
 def warn_about_leftovers(base, stems, fragments, web=()):
@@ -3002,6 +5115,401 @@ def media_references(path):
                                                "data:")))
 
 
+# What a page's raw HTML names a file by: an element's src, href, data,
+# and poster, each candidate of a srcset, and a stylesheet's url(), in a
+# style attribute or a <style> element.
+RAW_NAMED = re.compile(r"""\b(src|href|data|poster|srcset)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""",
+                       re.I)
+CSS_URL = re.compile(r"""url\(\s*("[^"]*"|'[^']*'|[^)\s]*)\s*\)""", re.I)
+CSS_URL_OPENING = re.compile(r"url\(\s*", re.I)
+CSS_URL_QUOTED = re.compile(r"""("[^"]*"|'[^']*')\s*\)""")
+CSS_URL_BARE = re.compile(r"[^)\s]*")
+CSS_URL_CLOSE = re.compile(r"\s*\)")
+
+
+def css_urls(text):
+    """CSS_URL.findall(text), each url('s value read once where it isn't
+    quoted: the pattern read on from each url( to the next ) or space, so
+    a stranger's run of url( with neither after cost the run's square.
+    Each url( inside another's value ends that value where the other's
+    ends, and is closed or not as it is."""
+    found, after, bare, closed = [], 0, (-1, -1), {}
+    for opening in CSS_URL_OPENING.finditer(text):
+        if opening.start() < after:
+            continue
+        value = opening.end()
+        quoted = CSS_URL_QUOTED.match(text, value)
+        if quoted:
+            found.append(quoted.group(1))
+            after = quoted.end()
+            continue
+        if not bare[0] <= value <= bare[1]:
+            bare = (value, CSS_URL_BARE.match(text, value).end())
+        end = bare[1]
+        if end not in closed:
+            close = CSS_URL_CLOSE.match(text, end)
+            closed[end] = close.end() if close else None
+        if closed[end] is not None:
+            found.append(text[value:end])
+            after = closed[end]
+    return found
+
+
+NAMED_KEYS = ("src", "srcset", "data", "poster")
+
+
+# The raw HTML a writer fetches what it names from: Pandoc 3.14's EPUB
+# writer fetched an <img>'s src, a <video>'s src and poster, an <audio>'s
+# src, and a <source>'s src, and not an <iframe>, <embed>, <object>,
+# <track>, srcset, or a style's url() (measured); srcset is a picture a
+# reader's browser fetches all the same.
+SHOWN_BY_URL = {"img": ("src", "srcset"), "video": ("src", "poster"), "audio": ("src",),
+                "source": ("src", "srcset")}
+SHOWN_TAG = re.compile(r"<(img|video|audio|source)\b([^>]*)>", re.I)
+SHOWN_OPENING = re.compile(r"<(?:img|video|audio|source)\b", re.I)
+
+
+def shown_by_url(text):
+    """What a piece of HTML shows that it names by URL (by_url): a
+    picture's, a medium's, or a poster's, as written. Each tag is read
+    to its ">" once (htmlparse.opened_matches), not from each opening to
+    the text's end where none follows."""
+    found = []
+    for tag in htmlparse.opened_matches(SHOWN_TAG, text or "", None, SHOWN_OPENING):
+        keys = SHOWN_BY_URL[tag.group(1).lower()]
+        for name, value in RAW_NAMED.findall(tag.group(2)):
+            if name.lower() not in keys:
+                continue
+            value = html_unescape(value.strip("'\""))
+            words = [c.strip().split(" ")[0] for c in value.split(",")] \
+                if name.lower() == "srcset" else [value.strip()]
+            found.extend(w for w in words if w and by_url(w))
+    return found
+
+
+def named_in_html(text):
+    """Every local file a piece of HTML names, as written: what's after a
+    scheme (http:, data:, mailto:) or begins // or # isn't the book's.
+    An href is a file only where it names one that isn't a page, as a
+    link is (linked_file)."""
+    found = []
+
+    def add(value, link=False):
+        value = html_unescape(value.strip().strip("'\""))
+        if not value or re.match(r"^[a-zA-Z][\w+.-]*:(?!\\)|^//|^#", value) \
+                and not re.match(r"^[a-zA-Z]:[\\/]", value):
+            return
+        if link:
+            parts = linked_file(value)
+            if parts:
+                found.append(parts[0])
+            return
+        found.append(re.match(r"([^#?]*)", value).group(1))
+    for name, value in RAW_NAMED.findall(text or ""):
+        value = value.strip("'\"")
+        if name.lower() == "srcset":
+            for candidate in value.split(","):
+                add(candidate.strip().split(" ")[0] if candidate.strip() else "")
+        else:
+            add(value, link=name.lower() == "href")
+    for value in css_urls(text or ""):
+        add(value)
+    return [f for f in found if f]
+
+
+def page_reads(path, urls=False):
+    """Every local file a page as Pandoc read it names, which a run or a
+    program it starts may open: each picture, each file a link names,
+    and what the page's raw HTML and its elements' style, src, srcset,
+    data, and poster name. As written, %20 and the rest still escaped.
+    With urls, what it shows that it names by URL instead (by_url): a
+    picture, and what raw HTML shows (shown_by_url), not a link."""
+    refs = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            kind = node.get("t")
+            content = node.get("c")
+            try:
+                if kind == "Image":
+                    refs.append(content[2][0])
+                elif kind == "Link" and not urls:
+                    parts = linked_file(content[2][0])
+                    if parts:
+                        refs.append(parts[0])
+                elif kind in ("RawBlock", "RawInline") and \
+                        str(content[0]).lower() in ("html", "html5", "html4"):
+                    refs.extend(shown_by_url(content[1]) if urls
+                                else named_in_html(content[1]))
+                if not urls and kind in ("Image", "Link", "Span", "Div", "Code", "CodeBlock",
+                            "Header", "Table", "Figure"):
+                    attr = content[1] if kind == "Header" else content[0]
+                    for key, value in (attr[2] if isinstance(attr, list) and len(attr) > 2
+                                       else []):
+                        if key.lower() == "style":
+                            refs.extend(named_in_html(f'style="{value}"'))
+                        elif key.lower() in NAMED_KEYS:
+                            refs.extend(named_in_html(f'{key}="{value}"'))
+            except (KeyError, IndexError, TypeError):
+                pass
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    with open(path, encoding="utf-8") as fh:
+        walk(json.load(fh))
+    if urls:
+        return sorted(r for r in set(refs) if by_url(r))
+    return sorted(r for r in set(refs)
+                  if not by_url(r) and not re.match(r"^[a-zA-Z][\w+.-]*:(?![\\/])|^//|^#", r))
+
+
+def kind_problems(paths, shown):
+    """(stops, slips) for files that aren't what their names say
+    (filekinds): a line for each file another kind of file than its name
+    says, which stops the run, and for each picture of another kind of
+    picture, which it warns of. shown(path) is how a file is named."""
+    stops, slips = [], []
+    for path in paths:
+        found = filekinds.mismatch(path)
+        # A deck's own reading names one that isn't a deck of its kind,
+        # saying what it is, and converts the others (decksave, deckrun).
+        if found is None or found[1] == "deck":
+            continue
+        line = filekinds.said(path, *found, shown=shown(path)) + "."
+        (slips if filekinds.picture_slip(found[0], found[1]) else stops).append(line)
+    return stops, slips
+
+
+def say_kinds(stops, slips):
+    """Warn of the slips, and stop on the rest (kind_problems)."""
+    for line in slips:
+        say(f"WARNING: {line} A program that reads the picture by its bytes shows it, "
+            "but a page or an EPUB declares it by its name: save it under its own kind's "
+            "extension, and name it so.")
+    if stops:
+        for line in stops:
+            say("ERROR: " + line)
+        die(f"Stopping: {len(stops)} file(s) aren't what their names say, and the programs "
+            "that open a picture, a medium, or a source trust its name: a web page saved "
+            "under a picture's name, a program, or an archive is opened as what it isn't. "
+            "Put the file it was meant to be in its place. Nothing was converted.")
+
+
+def check_kinds(base):
+    """Every file among the part's sources whose name this run knows read
+    for its first bytes before any program opens it (filekinds): a
+    picture, a medium, or a source that's another kind of file stops the
+    run, with no way past; a picture of another kind is a naming slip
+    where a page names it. Dot names are passed over, as the part's
+    reading passes over them."""
+    project = P(base)
+    folder = project.sources()
+    paths = []
+    for top, folders, files in os.walk(folder):
+        folders[:] = sorted(f for f in folders if not f.startswith(".")
+                            and not os.path.islink(os.path.join(top, f)))
+        paths += [os.path.join(top, n) for n in sorted(files) if not n.startswith(".")]
+    # A picture of another kind is a naming slip where a page names it
+    # (portable_media_paths), and nothing opens one no page names.
+    stops, _slips = kind_problems(paths, lambda path: f"src/{PART}/"
+                                  + os.path.relpath(path, folder))
+    say_kinds(stops, [])
+
+
+def check_reads(base, pages):
+    """A page may name only what its part may read (projectpaths'
+    unreadable): its own sources, and what the run extracted or rendered
+    for it. Every page as Pandoc read it is checked before a filter, a
+    builder, or a writer opens what it names, and one that names a file
+    outside, behind a link that leads outside, or under a dot name stops
+    the run, naming each. No setting or option lets one through: a
+    project's pages are read on someone else's machine too, and one
+    naming ../../.ssh/id_rsa would put it in the EPUB (measured with
+    Pandoc 3.14, 2026-11-23)."""
+    project = P(base)
+    if not hasattr(project, "unreadable"):
+        return
+    problems, made, remote = [], [], []
+
+    def source_of(page):
+        stem = os.path.basename(page)
+        stem = stem[:-len(INTERMEDIATE)] if stem.endswith(INTERMEDIATE) else \
+            os.path.splitext(stem)[0]
+        source = PAGE_SOURCES.get(stem, (None, None))[1]
+        return f"src/{PART}/{source}" if source else f"The page {stem}"
+    sources = os.path.realpath(project.sources())
+    for page in pages:
+        if not os.path.isfile(page):
+            continue
+        # A picture or a medium named by URL: a file: URL is a full path,
+        # and one over the network is fetched as a Word, PDF, or PowerPoint
+        # target builds (measured with Pandoc 3.14; an EPUB links to it). An
+        # <iframe>'s page, a link, and a style's url() aren't fetched.
+        for ref in page_reads(page, urls=True):
+            if by_url(ref) == "file":
+                line = (f"{source_of(page)} names {ref}, a file: URL, which names a file by "
+                        "its full path.")
+                if line not in problems:
+                    problems.append(line)
+            elif (source_of(page), ref) not in remote:
+                remote.append((source_of(page), ref))
+        for ref in page_reads(page):
+            name = unquote(ref)
+            if os.path.isabs(name) or name.startswith(("\\", "~")) \
+                    or re.match(r"^[a-zA-Z]:", name):
+                why = "a full path, where a page names a file from its part's folder"
+            else:
+                path = project.referenced(name)
+                why = project.unreadable(path)
+                # What the run extracted or rendered for the part, which
+                # check_kinds didn't read among the sources.
+                real = os.path.realpath(path)
+                if not why and os.path.isfile(path) and real not in made \
+                        and not real.startswith(sources + os.sep):
+                    made.append(real)
+            if why:
+                line = f"{source_of(page)} names {ref}, {why}."
+                if line not in problems:
+                    problems.append(line)
+    if problems:
+        for line in problems:
+            say("ERROR: " + line)
+        die(f"Stopping: {len(problems)} file(s) a page names are outside what the part "
+            f"reads, its own sources (src/{PART}/). Copy each file into src/{PART}/, keeping "
+            "no link to where it was, and name it there (util/import-files.py --from FOLDER "
+            "does both). Nothing was converted.")
+    check_remote(remote)
+    top = os.path.realpath(project.top())
+    say_kinds(*kind_problems(made, lambda path: os.path.relpath(path, top)))
+
+
+def sandbox_names(names):
+    """--sandbox-env's names, each a variable's name, or the run stops
+    (sandbox.env_names, which the builders run by hand share)."""
+    try:
+        return sandbox.env_names(names)
+    except ValueError as exc:
+        die(f"{exc}. Nothing was converted.")
+
+
+def sandbox_paths(paths):
+    """--sandbox-read's paths as real paths: each there, and none the whole
+    file system, the home folder, or a folder holding it, whose showing
+    would undo the sandbox's empty home folder; or the run stops
+    (sandbox.read_paths, which the builders run by hand share)."""
+    try:
+        return sandbox.read_paths(paths)
+    except ValueError as exc:
+        die(f"{exc}. Nothing was converted.")
+
+
+def make_sidecars_utf8(base):
+    """Every sidecar of the part made UTF-8 with the byte-order mark now,
+    outside the sandbox, where sidecars/ is read-only (check_sidecar does
+    it again inside, finding nothing to do)."""
+    for default in ("table-captions.csv", "image-alt.csv", "bare-links.csv",
+                    "table-headers.csv", "page-names.csv", "math-keep.csv",
+                    "slide-titles.csv", "reading-order.csv", "drawn-lists.csv", "languages.csv"):
+        path = P(base).sidecar(default)
+        # As check_sidecar has it: a pipe, or a link to nothing, said to be
+        # gone without; a folder left for it to stop on.
+        if os.path.lexists(path) and not os.path.isdir(path):
+            said, why = sidecars.rewrite_as_utf8(path)
+            if why:
+                die("ERROR: " + why)
+            for line in said:
+                say(line)
+
+
+def enter_sandbox(base, args, before=None):
+    """Start this run again inside the sandbox, and wait: its exit code; or
+    None to go on here, inside it already or with --no-sandbox. bubblewrap
+    where it works, else Landlock, with a warning of what's weaker; with
+    neither the run stops (sandbox.py says what each shows)."""
+    try:
+        here = sandbox.inside()
+        if here:
+            # Under Landlock, the programs it starts see no /proc.
+            sandbox.narrow_started()
+    except sandbox.Unavailable as exc:
+        die(f"{exc}. Nothing was converted.")
+    if here:
+        return None
+    if args.no_sandbox:
+        say("WARNING: --no-sandbox: this run isn't sandboxed, so a book's LaTeX, Lua, and "
+            "pictures can make the programs it starts read any file you can, and fetch from "
+            "the network. Use it only for a book you trust.")
+        if before:
+            before(None)
+        return None
+    kind, why = sandbox.available()
+    if kind is None:
+        die(f"No sandbox can be had here: {why}, and the kernel has no Landlock. A run "
+            "converts in a sandbox, so that a book can't make the programs it starts read "
+            "your files or reach the network. Install bubblewrap (sudo apt install "
+            "bubblewrap; on Ubuntu 24.04, AppArmor's bwrap-userns-restrict profile from "
+            "apparmor-profiles too), or run with --no-sandbox, for a book you trust. Nothing "
+            "was converted.")
+    if kind == "landlock":
+        say(sandbox.landlock_warning(why))
+    else:
+        say("Converting in a sandbox (bubblewrap): the programs the run starts see the "
+            "project, the system's programs and fonts, and nothing else of yours, write only "
+            "output/, and have no network.")
+    for name in SANDBOX_ENV:
+        say(f"WARNING: --sandbox-env {name}: kept inside the sandbox"
+            + ("" if name in os.environ else ", though it isn't set") + ".")
+    for path in SANDBOX_READ:
+        say(f"WARNING: --sandbox-read {path}: shown inside the sandbox, read-only.")
+    make_sidecars_utf8(base)
+    inside = sandbox.environment(base, kind, SANDBOX_ENV)
+    paths, left = sandbox.shown(base, inside, also=texreads.ALLOWED + SANDBOX_READ)
+    for path in left:
+        say(f"NOTE: {path} isn't shown inside the sandbox: {sandbox.left_why(path)}.")
+    command = [sys.executable, os.path.abspath(__file__), "--part", PART, "--locked"] \
+        + without_dir(sys.argv[1:])
+    # LibreOffice, saving a deck in another format, makes its socket in
+    # /tmp, which under Landlock a run may do only when it has such a deck.
+    try:
+        saves = bool(decksave.other_decks(base))
+    except OSError:
+        saves = False
+    sockets = sandbox.LIBREOFFICE_SOCKETS if kind == "landlock" and saves else ()
+    if before:
+        before(lambda program: sandbox.run(kind, program, base, inside, paths))
+    return sandbox.run(kind, command, base, inside, paths, sockets)
+
+
+def check_remote(remote):
+    """Stop on the pictures and media a page names by URL ((source, URL)
+    pairs, check_reads), unless --allow-remote-pictures, which warns of
+    them once. A Word, PDF, or PowerPoint target fetches such a picture
+    as it builds, from wherever it names, a server on the person's own
+    network too, and a page's readers fetch it each time they read it;
+    an EPUB links to it."""
+    if not remote:
+        return
+    shown = [f"{source} names {url}" for source, url in remote]
+    if ALLOW_REMOTE:
+        if (PART, tuple(remote)) not in REMOTE_SAID:
+            REMOTE_SAID.append((PART, tuple(remote)))
+            say(f"WARNING: --allow-remote-pictures: {len(remote)} picture(s) or media a page "
+                "names by URL are left as they are, for a Word, PDF, or PowerPoint target to "
+                "fetch as it builds and a page's readers each time they read it: "
+                + "; ".join(shown[:5]) + (f"; and {len(shown) - 5} more" if len(shown) > 5
+                                          else "") + ".")
+        return
+    for line in shown:
+        say(f"ERROR: {line}, a picture or a medium named by URL.")
+    die(f"Stopping: {len(remote)} picture(s) or media are named by URL, which a Word, PDF, or "
+        "PowerPoint target fetches as it builds, from wherever it names, and a page's "
+        "readers each time they read it. util/import-files.py --fetch saves each into "
+        f"src/{PART}/ and names it there; or --allow-remote-pictures leaves them as they are "
+        "for this run. Nothing was converted.")
+
+
 def media_gate(base, stems, media_rows, report_path, namings=((True, False),)):
     """A dead image link is invisible in the generated HTML -- Pandoc
     emits an <embed> rather than an <img> for an extension it does not
@@ -3025,6 +5533,8 @@ def media_gate(base, stems, media_rows, report_path, namings=((True, False),)):
     # the first under every page that shows either. A file is told from
     # another as the file system tells it, so one named in two ways, as a
     # file system that ignores case finds it, is one.
+    stop_on_slips()
+    check_reads(base, [P(base).raw(stem) for stem in stems])
     written = {naming: {} for naming in namings if any(naming)}
     for stem in stems:
         intermediate = P(base).raw(stem)
@@ -3133,6 +5643,34 @@ def render_fragment(source, out):
         return None
     run([*pandocrun.PANDOC, "-f", "markdown-implicit_figures", "-t", "html5",
          "--ascii", source, "-o", out] + pandocversion.mathml())
+    active_markup(out, out, "the header or footer setting")
+    return out
+
+
+def active_markup(path, out, what):
+    """A file of HTML the run puts on every page (the header or footer,
+    rendered; the book's html.template), under --active-content refuse or
+    --active-content strip: what can run in it stops the run, or is
+    taken out of out, its copy. Returns out, or path where nothing's
+    asked of it."""
+    if not ACTIVE:
+        return path
+    import activecontent
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    cleaned, rows = activecontent.clean_html(text)
+    if rows:
+        note_active(what, rows)
+    if rows and ACTIVE == "refuse":
+        die(f"{ACTIVE_OPTION['refuse']}: {what} holds what can run in a reader's browser ("
+            + ", ".join(f"{w}, {c}" for w, c, _ in rows[:4]) + "). Take it out. Nothing was "
+            "built.")
+    if rows:
+        say(f"{ACTIVE_OPTION['strip']}: taken out of {what}: "
+            + ", ".join(f"{w}, {c}" for w, c, _ in rows[:4]) + ".")
+        warn_stripped({w: (c, []) for w, c, _ in rows}, what)
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(cleaned)
     return out
 
 
@@ -3444,6 +5982,10 @@ def filter_env(target, base, paths, env, reads=None):
                                          else ""),
         "TABLE_CAPTIONS": reads["table_captions"],
         "IMAGE_ALT": reads["image_alt"],
+        # Where a file a page names is: the filter lists an image's folder
+        # there, to know whether another file shares the image's stem.
+        "REFERENCE_FOLDERS": os.pathsep.join(
+            os.path.abspath(folder) for folder in P(base).reference_folders()),
         "IMAGE_ALT_NAME": paths["image_alt"],
         "BARE_LINKS": reads["bare_links"],
         "TABLE_HEADERS": paths["table_headers"],
@@ -3466,7 +6008,7 @@ def filter_env(target, base, paths, env, reads=None):
     return out
 
 
-def filter_pages(base, stems, target, env, raw=None):
+def filter_pages(base, stems, target, env, raw=None, variants=None, pages_dir=None):
     """Two Pandoc runs per page rather than one. The filter writes its
     result back out as JSON -- <page>.filtered.json -- and the HTML writer
     reads that. The extra run costs a fraction of a second per page and
@@ -3474,8 +6016,14 @@ def filter_pages(base, stems, target, env, raw=None):
     already been remediated, on disk, in a form any writer can consume.
     The filter is per-page by design -- its sidecar keys, its table
     numbering, and its title promotion all assume one document -- so it
-    cannot simply be run over the assembled book."""
-    pages_dir = target.pages_dir
+    cannot simply be run over the assembled book.
+
+    variants: {stem: variant_key} of the pages read from a variant file,
+    whose filter is told the file's own name (SOURCE_FILE_STEM) and where
+    the page's reading is (PAGE_SOURCE), for the rows a remediated copy is
+    written from and the variant's own sidecar keys. pages_dir: where the
+    filtered pages go, the target's own unless given."""
+    pages_dir = pages_dir or target.pages_dir
     os.makedirs(pages_dir, exist_ok=True)
     written = []
     for stem in stems:
@@ -3486,12 +6034,186 @@ def filter_pages(base, stems, target, env, raw=None):
                 os.remove(old)
         out = os.path.join(pages_dir, stem + INTERMEDIATE)
         source = (raw or {}).get(stem) or P(base).raw(stem)
+        page_env = env
+        if stem in (variants or {}):
+            page_env = dict(env, SOURCE_FILE_STEM=variants[stem],
+                            PAGE_SOURCE=P(base).raw(stem))
         run([*pandocrun.PANDOC, "-f", "json", "-t", "json", source, "-o", out,
              "--lua-filter=" + FIGURE_FILTER,
              "--lua-filter=" + MATH_FILTER,
-             "--lua-filter=" + TITLE_FILTER], env=env, cwd=P(base).run_dir())
+             "--lua-filter=" + TITLE_FILTER], env=page_env, cwd=P(base).run_dir())
         written.append(out)
     return written
+
+
+def active_pages(pages, base):
+    """Each filtered page, under --active-content refuse or
+    --active-content strip (lib/activecontent.py): what can run in a
+    reader's browser in its own markup (raw HTML, an element's
+    attributes, a link's or a picture's address) stops the run, naming
+    the pages, or is taken out of the page every target is written from,
+    said in one line."""
+    if not ACTIVE:
+        return
+    import activecontent
+    found = {}
+    for page in pages:
+        with open(page, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        if ACTIVE == "refuse":
+            rows = activecontent.page_rows(doc)
+        else:
+            doc, rows = activecontent.strip_page(doc)
+            if rows:
+                with open(page, "w", encoding="utf-8") as fh:
+                    json.dump(doc, fh, ensure_ascii=False)
+        stem = os.path.basename(page)[:-len(INTERMEDIATE)]
+        if rows:
+            note_active(f"page {stem}", rows)
+        for what, count, _example in rows:
+            found.setdefault(what, [0, set()])
+            found[what][0] += count
+            found[what][1].add(stem)
+    if not found:
+        return
+    said = ", ".join(f"{what} ({count})" for what, (count, _) in found.items())
+    names = sorted(set().union(*(stems for _, stems in found.values())))
+    shown = ", ".join(names[:6]) + (", ..." if len(names) > 6 else "")
+    if ACTIVE == "refuse":
+        die(f"{ACTIVE_OPTION['refuse']}: {len(names)} page(s) hold what can run in a reader's "
+            f"browser: {said}; in {shown}. Take it out of each page's source. Nothing was "
+            "built.")
+    say(f"{ACTIVE_OPTION['strip']}: taken out of {len(names)} page(s): {said}; in {shown}.")
+    warn_stripped({what: (count, stems) for what, (count, stems) in found.items()},
+                  "the page(s)")
+
+
+def filter_source_variants(base, targets, stems, target, fenv, work, env):
+    """Every variant file of this run's pages filtered once more, for a
+    source target's remediated copy of it, whether or not an edition here
+    takes it: what the copy is written from (the captions given, where each
+    formula is) is recorded under the variant's own name. Its pages are
+    put by, not built. [(stem, path, variant_key)]."""
+    pairs = every_variant(base, targets, set(stems))
+    raw = {path: read_variant(base, stem, path, work, env) for stem, path in pairs}
+    stop_on_slips()
+    if not pairs:
+        return []
+    venv = dict(fenv)
+    venv["IMAGE_ALT"] = variant_alt_rows(base, pairs, fenv.get("IMAGE_ALT"), work)
+    out = []
+    for stem, path in pairs:
+        key = variant_key(path)
+        filter_pages(base, [stem], target, venv, {stem: raw[path]}, {stem: key},
+                     os.path.join(work, "variant-pages", key))
+        out.append((stem, path, key))
+    return out
+
+
+def license_inlines(entry):
+    """The sentence an entry of project.licenses gives, as Pandoc's
+    inlines (licenses.tasl_parts): the work's title emphasized and linked
+    to its source, the license linked to its deed, each as text the
+    writers escape, the addresses checked as http or https already."""
+    import licenses
+
+    def words(text):
+        out = []
+        for index, word in enumerate(re.split(r"( )", text)):
+            if word == " ":
+                out.append({"t": "Space"})
+            elif word:
+                out.append({"t": "Str", "c": word})
+        return out
+    out = []
+    for text, kind, address in licenses.tasl_parts(entry):
+        runs = words(text)
+        if kind == "title":
+            runs = [{"t": "Emph", "c": runs}]
+        if address:
+            runs = [{"t": "Link", "c": [["", [], []], runs, [address, ""]]}]
+        out += runs
+    return out
+
+
+def add_license_statements(project, pages, decks=False):
+    """Each entry of project.licenses (a part's own in its run) as its
+    sentence at the end of the last of its pages in the book's order, or
+    of each with each_page: a div of class oer-license, marked English
+    where the page isn't, since the sentence's fixed form is; a deck's on
+    a slide of their own at its end, "Credits", and in a run of decks at
+    the end of each deck it names, whatever each_page says, since each
+    deck is a file of its own. An entry
+    that names none of the pages stops the run, a page left without the
+    credit its license asks for being worse than no build. Returns the
+    pages given one."""
+    import licenses
+    entries = project.get("licenses") or []
+    if not entries:
+        return []
+    stems = [os.path.basename(p)[:-len(INTERMEDIATE)] for p in pages]
+    missing = licenses.unmatched(entries, stems)
+    if missing:
+        import people
+        die("ERROR: " + "; ".join(
+            f"{people.entry('licenses', index)} names no page of this part "
+            f"({', '.join(entries[index - 1]['pages'])})" for index in missing)
+            + ". A page is named as the run names it (its file's name without "
+            "the extension, or a piece of a split page's, ch03--intro), or by a "
+            "pattern (ch03-*).")
+    known = set(stems)
+    order = [stem for stem in flatten_pages(unsaid_tree(project, pages)[0]) if stem in known]
+    order += sorted(known - set(order))
+    by_stem = dict(zip(stems, pages))
+    placed = licenses.statement_pages(entries, order, each=decks)
+    for stem, chosen in placed.items():
+        with open(by_stem[stem], encoding="utf-8") as fh:
+            doc = json.load(fh)
+        language = meta_text(doc.get("meta", {}), "lang") or str(project.get("language") or "")
+        attributes = [] if language.lower().split("-")[0] == "en" else [["lang", "en"]]
+        credits = [{"t": "Div", "c": [["", ["oer-license"], attributes],
+                                      [{"t": "Para", "c": license_inlines(entry)}]]}
+                   for entry in chosen]
+        # A deck's credits are a slide of their own at its end, headed at
+        # its slide level, where on a page they'd end its last slide; a
+        # deck that makes no heading a slide (level 0) is given a rule.
+        level = meta_text(doc.get("meta", {}), "deck-slide-level")
+        if level.isdigit():
+            level = int(level)
+            heading = [{"t": "HorizontalRule"}] if level < 1 else []
+            heading.append({"t": "Header", "c": [max(level, 1), ["oer-credits", ["oer-credits"],
+                                                                 attributes],
+                                                 [{"t": "Str", "c": "Credits"}]]})
+            credits = heading + credits
+        doc["blocks"] = doc.get("blocks", []) + credits
+        with open(by_stem[stem], "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False)
+    return sorted(placed)
+
+
+def deck_license(project, stem):
+    """A deck's licenses by their short names, "CC BY 4.0", or two
+    joined, as its page has them (licenses.page_licenses): what
+    slides.license_footer puts on each of its slides. Empty where the
+    part names no license."""
+    import licenses
+    own = licenses.page_licenses(project.get("licenses"), [stem],
+                                 project.get("license")).get(stem, [])
+    return licenses.names_joined([licenses.short_name(one) for one in own])
+
+
+def license_links(project, stem):
+    """A page's <link rel="license"> elements, one for each of its
+    licenses that has a deed (licenses.page_licenses), for its head."""
+    import licenses
+    own = licenses.page_licenses(project.get("licenses"), [stem],
+                                 project.get("license")).get(stem, [])
+    links = []
+    for license_id in own:
+        found = licenses.known(license_id)
+        if found:
+            links.append('<link rel="license" href="%s" />' % html_escape(found[1]))
+    return "\n".join(links)
 
 
 PUBLISHER_PAGE = re.compile(r"^https?://[^/]+/books/[^/]+/pages/([^#?/]+)([#?].*)?$")
@@ -3543,6 +6265,23 @@ def rewrite_publisher_links(pages):
             total += count
     if total:
         say(f"{total} publisher link(s) now point at pages of this book.")
+
+
+def drop_stale_pages(folder, pages):
+    """Take out of folder, the run's own under output/work/, each
+    intermediate that isn't one of this run's pages, and the reading
+    beside it: an earlier run's, of a source since deleted or renamed,
+    which the builders, reading every intermediate there
+    (bookassembly.page_stems), would take for a page of the book. A
+    hand-written page's is written again after this."""
+    kept = {os.path.basename(p) for p in pages}
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith(INTERMEDIATE) or name in kept:
+            continue
+        for gone in (name, name[:-len(INTERMEDIATE)] + ".json"):
+            path = os.path.join(folder, gone)
+            if os.path.lexists(path) and not os.path.isdir(path):
+                os.remove(path)
 
 
 def split_pages(target, pages, paths, reports, splitting=False):
@@ -3660,10 +6399,10 @@ def shift_headers(blocks, by):
                                   else [value], by)
 
 
-def retarget_links(blocks, where):
+def retarget_links(blocks, where, extension=".md"):
     """A link to a page becomes a link to the file that page is in:
     inside this file, just the fragment; in another, that file and the
-    page's anchor."""
+    page's anchor, the file named with extension."""
     def walk(node, here):
         if isinstance(node, dict):
             if node.get("t") == "Link":
@@ -3677,7 +6416,7 @@ def retarget_links(blocks, where):
                         node["c"][2][0] = fragment or (
                             "" if names_file else "#" + stem)
                     else:
-                        node["c"][2][0] = holder + ".md" + (
+                        node["c"][2][0] = holder + extension + (
                             fragment or ("" if names_file else "#" + stem))
             for value in node.values():
                 walk(value, here)
@@ -3780,12 +6519,13 @@ def unique_within_file(body, seen):
     return len(renamed)
 
 
-def merged_document(members, title, where, holder, base, book_language=None):
+def merged_document(members, title, where, holder, base, book_language=None,
+                    extension=".md"):
     """One document from several pages: the group's title as its own
     heading, each page a section under it, every page anchored by its
-    stem so a link can still name it. Its language is its pages', when
-    they're all in one, else the book's, and a page in another is a div
-    in its own."""
+    stem so a link can still name it, a link to another file naming it
+    with extension. Its language is its pages', when they're all in
+    one, else the book's, and a page in another is a div in its own."""
     api, blocks, seen, moved = None, [], set(), 0
     docs = []
     for stem, _, _ in members:
@@ -3831,7 +6571,7 @@ def merged_document(members, title, where, holder, base, book_language=None):
             part = [{"t": "Div", "c": [["", [], [["lang", own]]], part]}]
         blocks += part
     where = dict(where); where["__here__"] = holder
-    retarget_links(blocks, where)
+    retarget_links(blocks, where, extension)
     if moved:
         say(f"  {holder}: {moved} id(s) renamed where two pages used one")
     meta = {"title": {"t": "MetaString", "c": title}}
@@ -3868,18 +6608,12 @@ def noheader(text):
 
 
 # Where each sidecar keeps its value, and its Drafted by and Reviewed
-# columns, by position, since the readers read by position: the report
-# a sidecar's rows are pasted from puts them last.
-REVIEW_COLUMNS = {
-    "image_alt": ((1,), 5, 6),
-    "table_captions": ((1,), 4, 5),
-    "table_headers": ((1,), 8, 9),
-    "bare_links": ((1, 2), 5, 6),
-    "slide_titles": ((1,), 3, 4),
-    "reading_order": ((1,), 5, 6),
-    "languages": languages.REVIEW,
-}
-HEADER_WORDS = {"image", "label", "table", "file", "key", "url", "slide", "source"}
+# columns (lib/reviewcounts.py).
+REVIEW_COLUMNS = reviewcounts.COLUMNS
+HEADER_WORDS = reviewcounts.HEADER_WORDS
+# The part's counts of drafted and checked values, once its run has
+# counted them (reviewcounts.counts), for a colophon that asks.
+REVIEW_COUNTS = []
 
 
 def unreviewed_rows(path, columns):
@@ -3930,22 +6664,6 @@ def warn_title_numbers(found):
             f"heading puts before it (\"{heading}\" is titled \"{title}\"), in <title> "
             "and in the names a cartridge gives its pages; promote_h1_to_title: always "
             "titles them with the number.")
-
-
-def passage_wants(spec, target):
-    """Whether a passage whose targets attribute is spec is kept for the
-    target named, as target-blocks.lua's wanted() decides: a name keeps,
-    "!name" leaves out, and a list of exclusions alone keeps the rest."""
-    keep, plain = False, False
-    for word in spec.split():
-        if word.startswith("!"):
-            if word[1:] == target:
-                return False
-        else:
-            plain = True
-            if word == target:
-                keep = True
-    return keep if plain else True
 
 
 def say_title_formulas(found, alt_targets=()):
@@ -4034,7 +6752,7 @@ def deck_math_keep(paths, work):
     stems = {name: stem for stem, name in LANGUAGE_NAMES.items()}
     out = os.path.join(work, "math-keep-pages.csv")
     with open(out, "w", encoding="utf-8", newline="") as fh:
-        writer = csv.writer(fh, lineterminator="\n")
+        writer = sidecars.plain_writer(fh, lineterminator="\n")
         writer.writerow(["Kind", "Page", "Before"])
         for kind, page, before in math_keep_rows(paths["math_keep"]):
             writer.writerow([kind, stems.get(page, page), before])
@@ -4059,7 +6777,7 @@ def deck_math_report(collected, reports, paths, targets, work):
         rows.setdefault((kind, deck, before), after)
     merged = os.path.join(work, "math-merged")
     with open(merged, "w", encoding="utf-8", newline="") as fh:
-        csv.writer(fh, lineterminator="\n").writerows(
+        sidecars.plain_writer(fh, lineterminator="\n").writerows(
             [key + (after,) for key, after in rows.items()])
     import deckrun
     write_report(merged, reports["math_repaired"], "Kind,Page,Before,After", "math repair(s)",
@@ -4105,7 +6823,8 @@ def warn_math_keep(sidecar, kept_file, off=()):
 
 
 def remediate_sources(target, base, docs, paths, env, html_stems=(), language=None,
-                      work=None, markdown=(), latex_parts=(), outputs=(), book_language=None):
+                      work=None, markdown=(), latex_parts=(), outputs=(), book_language=None,
+                      variants=()):
     """A target with format source: the book's own files, remediated, one
     copy each in the target's folder under the source's name. A Word file
     gets what a person decided in the sidecars written into it, and nothing
@@ -4118,13 +6837,20 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
     page's language where it isn't the copy's, for its tagging to read
     (book_language, the book's, the copy's where it says none). AsciiDoc
     sources aren't written yet. outputs: the targets' folders, which hold
-    no file of the book's."""
+    no file of the book's. variants: (stem, path, variant_key) of the
+    page's variant files (filter_source_variants), each written again
+    beside it under its own name, from what the filter found in it: its
+    own rows, and its page's where it has none of its own (a Word
+    variant's pictures, matched by their bytes; its tables' captions, by
+    their cells)."""
     os.makedirs(target.output_dir, exist_ok=True)
     resolved = {}
     if env.get("TABLE_HEADERS_RESOLVED") and os.path.exists(env["TABLE_HEADERS_RESOLVED"]):
         with open(env["TABLE_HEADERS_RESOLVED"], encoding="utf-8") as fh:
             resolved = json.load(fh)
-    alts = docxremediate.alt_rows(paths["image_alt"])
+    alts = docxremediate.alt_rows(
+        variant_alt_rows(base, [(s, p) for s, p, _ in variants], paths["image_alt"], work)
+        if variants and work else paths["image_alt"])
     titles = docxremediate.link_titles(paths["bare_links"])
     links = htmlremediate.link_rows(paths["bare_links"])
     captions = htmlremediate.caption_rows(os.path.join(work, "captions_applied")) if work else {}
@@ -4135,32 +6861,38 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
     keep_rows = math_keep_rows(paths.get("math_keep"))
     written, totals = [], {}
 
-    def copy_language(name):
+    def copy_language(name, page=None):
         """(language, replacing) for a file's copy: its page's, as decided
         once for every target (languages.for_copy), or language."""
-        decision = LANGUAGES.get(page_name_of(name))
+        decision = LANGUAGES.get(page or page_name_of(name))
         return languages.for_copy(decision, LANGUAGE_DECLARED) if decision else (language, None)
 
-    for name in docs:
-        stem = os.path.splitext(name)[0]
-        out = os.path.join(target.output_dir, name)
-        own, replacing = copy_language(name)
-        counts = docxremediate.remediate(P(base).source(name), out, resolved.get(stem, []),
-                                         alts.get(stem, {}), titles,
+    def word_copy(source, out, stem, key, own, replacing):
+        """A Word file remediated, by what the filter found in the file
+        read, key (its page's name, or a variant's own), and the keep
+        sidecar's rows for its page, stem."""
+        counts = docxremediate.remediate(source, out, resolved.get(key, []),
+                                         alts.get(key, {}), titles,
                                          str(target["compatibility_mode"]) == "15",
-                                         captions=captions.get(stem, []),
+                                         captions=captions.get(key, []),
                                          replacements={u: r for u, (r, _) in links.items() if r},
                                          language=own, replace_language=replacing,
                                          headings=WORD_HEADINGS,
                                          deletions=WORD_DELETIONS,
                                          equations=bool(target["math.repair_equations"]),
-                                         places=places.get(stem, []),
-                                         minus=minus.get(stem, []),
+                                         places=places.get(key, []),
+                                         minus=minus.get(key, []),
                                          keep_equations={b for k, p, b in keep_rows
                                                          if k == "equation" and p in ("", stem)})
-        for key, n in counts.items():
-            totals[key] = totals.get(key, 0) + n
+        for counted, n in counts.items():
+            totals[counted] = totals.get(counted, 0) + n
         written.append(out)
+
+    for name in docs:
+        stem = os.path.splitext(name)[0]
+        own, replacing = copy_language(name)
+        word_copy(P(base).source(name), os.path.join(target.output_dir, name), stem, stem,
+                  own, replacing)
     resolved_html = {}
     html_json = os.path.join(work, "table-headers-html.json") if work else ""
     if html_json and os.path.exists(html_json):
@@ -4193,6 +6925,33 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
             totals[key] = totals.get(key, 0) + n
         written.append(os.path.join(target.output_dir, name))
         md_files += 1
+    # Each page's variants, beside it under their own names. An AsciiDoc
+    # variant isn't written, as an AsciiDoc page isn't.
+    word_variants = copied_variants = 0
+    for stem, path, key in variants:
+        name = os.path.basename(path)
+        out = os.path.join(target.output_dir, name)
+        own, replacing = copy_language(name, stem)
+        if name.endswith(".docx"):
+            word_copy(path, out, stem, key, own, replacing)
+            word_variants += 1
+        elif name.endswith((".html", ".md")):
+            if name.endswith(".html"):
+                counts = htmlremediate.remediate(path, out, resolved_html.get(key, []),
+                                                 page_alts, links, own, captions.get(key, []),
+                                                 replace_language=replacing is not None)
+                pages += 1
+            else:
+                counts = mdremediate.remediate(path, out, page_alts, links,
+                                               captions.get(key, []), own,
+                                               replace=replacing is not None)
+                md_files += 1
+            for counted, n in counts.items():
+                totals[counted] = totals.get(counted, 0) + n
+            written.append(out)
+        else:
+            continue
+        copied_variants += 1
     if latex_parts:
         import latexsource
         master = latex_parts[0][0]
@@ -4200,7 +6959,7 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
         mathml = str(target["latex_mathml"]) == "on"
         pictures = str(target["picture_paths"]) == "on"
         definitions = None
-        macros_path = P(base).named(LATEX_MACROS) if LATEX_MACROS else ""
+        macros_path = P(base).named(LATEX_MACROS, setting="latex.macros") if LATEX_MACROS else ""
         if str(target["latex_definitions"]) == "on" and os.path.isfile(macros_path):
             definitions = latexsource.read_text(macros_path)
         # Each master the book is read through (latex.main's, in order), with
@@ -4427,12 +7186,14 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
         written.extend(os.path.join(target.output_dir, f) for f in files)
         if tagging:
             written.extend(embed_figures(
-                target, base, target.output_dir,
+                target, P(base).sources(), target.output_dir,
                 list(outputs) + [P(base).media(latexsource.RENDERED)], "the copy"))
     others = sorted(f for f in os.listdir(P(base).sources()) if f.endswith(".adoc") and not f.startswith("."))
-    if docs or pages or md_files or not latex_parts:
-        say(f"{target.name}: {len(docs)} Word file(s), {pages} HTML page(s), and "
-            f"{md_files} Markdown file(s) remediated: "
+    if docs or pages or md_files or word_variants or not latex_parts:
+        say(f"{target.name}: {len(docs) + word_variants} Word file(s), {pages} HTML page(s), "
+            f"and {md_files} Markdown file(s) remediated"
+            + (f", {copied_variants} of them a page's variant" if copied_variants else "")
+            + ": "
             f"{totals.get('header_rows', 0)} table(s) given header rows and "
             f"{totals.get('header_columns', 0)} a header column from the sidecar, "
             f"{totals.get('captions', 0)} caption(s) added and "
@@ -4807,19 +7568,6 @@ def pdf_env():
     return env
 
 
-def latexmkrc_files(folder, others=(), outputs=()):
-    """The latexmkrc files under folder, by their paths from it, but in
-    the folders named others or those outputs holds: latexmk runs one as
-    Perl, in whichever folder it builds a master from."""
-    found = []
-    for here, dirs, files in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if d not in others
-                         and os.path.abspath(os.path.join(here, d)) not in outputs)
-        found += sorted(os.path.relpath(os.path.join(here, n), folder).replace(os.sep, "/")
-                        for n in files if n in LATEXMKRC_NAMES)
-    return found
-
-
 def latex_book_pdf(target, base, latex_parts, paths, work, language, project, targets):
     """A LaTeX book's PDF, built by LaTeX from the book's own files
     (pdf.from: book): the book's folder copied, the files its master
@@ -4857,38 +7605,24 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
     outputs = {os.path.abspath(t.output_dir) for t in targets} | {
         os.path.abspath(P(base).media(latexsource.RENDERED))}
 
-    # A version control folder and an operating system's own files aren't
-    # the book's to build from, and neither is a latexmkrc, in any folder,
-    # which latexmk runs as Perl, unless --latexmkrc says the book's own is
-    # wanted; latexmk is given -norc besides, so it reads none of the rc
-    # files it would look for.
-    others = (".git", ".hg", ".svn", ".DS_Store", "__MACOSX")
-    rc = latexmkrc_files(P(base).sources(), others, outputs)
+    # A dot file or folder isn't the book's to build from (a version
+    # control folder, an operating system's own files), and neither is a
+    # latexmkrc, in any folder, which latexmk runs as Perl, unless
+    # --trust-latexmkrc says the book's own is wanted; latexmk is given -norc
+    # besides, so it reads none of the rc files it would look for. A link
+    # among the sources leads inside them, or the run has stopped
+    # (projectpaths.outside_links), so the copy's links find their copies.
+    rc = latexmkrc_files(P(base).sources())
     if rc and not LATEXMKRC:
-        say(f"NOTE: {rc[0]} isn't read: latexmk would run it as a program. "
-            "--latexmkrc builds the book with it, for a book of your own.")
+        say(f"NOTE: src/{PART}/{rc[0]} isn't read: latexmk would run it as a program. "
+            "--trust-latexmkrc builds the book with it, for a book of your own.")
 
     def leave_out(directory, names):
-        return [n for n in names if n in others or (n in LATEXMKRC_NAMES and not LATEXMKRC)
+        return [n for n in names
+                if (n.startswith(".") and not (n in LATEXMKRC_NAMES and LATEXMKRC))
+                or (n in LATEXMKRC_NAMES and not LATEXMKRC) or n == "__MACOSX"
                 or os.path.abspath(os.path.join(directory, n)) in outputs]
     shutil.copytree(P(base).sources(), build, ignore=leave_out, symlinks=True)
-    # A link the book makes to something beside it (figs -> ../shared/figs)
-    # would point beside the copy, where nothing is: it points where the
-    # book's did. A link inside the book still finds its copy.
-    root = os.path.abspath(P(base).sources())
-    for folder, dirs, names in os.walk(build):
-        for name in dirs + names:
-            link = os.path.join(folder, name)
-            if not os.path.islink(link):
-                continue
-            pointed = os.readlink(link)
-            if os.path.isabs(pointed):
-                continue
-            original = os.path.join(root, os.path.relpath(folder, build))
-            resolved = os.path.normpath(os.path.join(original, pointed))
-            if resolved != root and not resolved.startswith(root + os.sep):
-                os.remove(link)
-                os.symlink(resolved, link)
 
     resolved_html = {}
     html_json = os.path.join(work, "table-headers-html.json")
@@ -4896,7 +7630,7 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         with open(html_json, encoding="utf-8") as fh:
             resolved_html = json.load(fh)
     definitions = None
-    macros_path = P(base).named(LATEX_MACROS) if LATEX_MACROS else ""
+    macros_path = P(base).named(LATEX_MACROS, setting="latex.macros") if LATEX_MACROS else ""
     if os.path.isfile(macros_path):
         definitions = latexsource.read_text(macros_path)
     alts = htmlremediate.alt_rows(paths["image_alt"])
@@ -4942,36 +7676,67 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
     # build to the next.
     seed_rc = latexbuild.latexmk_seed_rc(os.path.join(work, f"pdf-{target.name}-seed.rc"),
                                          latexbuild.latex_seed(project, target.name))
+    # Each LaTeX run's list of what it opened, gathered by a hook of
+    # latexmk's into a file outside the copy, as each run writes its own
+    # afresh (texreads.Runs).
+    runs_rc = latexbuild.latexmk_runs_rc(os.path.join(work, f"pdf-{target.name}-runs.rc"))
 
     def one(master):
         folder = os.path.join(build, os.path.dirname(master))
         # The PDF and the log where they're looked for, whatever the book's
         # .latexmkrc says ($out_dir); the command line wins over it.
+        # -recorder (latexmk's default, which the book's own rc file could
+        # turn off): LaTeX's list of the files it opened, checked after.
         # -norc, so latexmk reads no rc file of its own finding (the book's,
         # the user's, or the system's), only those -r names. With
-        # --latexmkrc, the book's own beside the master, the one latexmk
+        # --trust-latexmkrc, the book's own beside the master, the one latexmk
         # would have found there, is read first, where latexmk would have
-        # read it, so the options after it win over it as they did.
+        # read it, so the options after it win over it as they did. The
+        # master given as ./name, so a name beginning with - isn't taken
+        # for an option.
         own = [n for n in LATEXMKRC_NAMES if os.path.isfile(os.path.join(folder, n))]
-        if own and not LATEXMKRC:
-            # Only in a folder the book links to beside it, which the copy
-            # leaves where it is: the copy has no latexmkrc of its own.
-            beside = os.path.join(os.path.dirname(master), own[0]).replace(os.sep, "/")
-            say(f"NOTE: {beside} isn't read: latexmk would run it as a program. "
-                "--latexmkrc builds the book with it, for a book of your own.")
         command = (["latexmk", "-norc"] + (["-r", own[0]] if LATEXMKRC and own else [])
-                   + ["-lualatex", "-outdir=.", "-auxdir=.",
+                   + ["-lualatex", texreads.RECORDER, "-outdir=.", "-auxdir=.",
                       "-interaction=nonstopmode", "-halt-on-error", "-file-line-error",
-                      "-r", seed_rc, projectpaths.argument(os.path.basename(master))])
+                      "-r", seed_rc, "-r", runs_rc, "./" + os.path.basename(master)])
         if TRACE:
             say("+ (in a copy of the book) " + " ".join(shell_quote(c) for c in command))
+        gathered = projectpaths.mkdtemp(prefix=f"pdf-{target.name}-runs-", dir=work)
+        listed = os.path.join(gathered, "runs.fls")
         result = subprocess.run(command, cwd=folder, capture_output=True, text=True,
-                                errors="replace", stdin=subprocess.DEVNULL)
+                                errors="replace", stdin=subprocess.DEVNULL,
+                                env=dict(os.environ, **{latexbuild.RUNS_VARIABLE: listed}))
         stem = os.path.splitext(os.path.basename(master))[0]
         log_path = os.path.join(folder, stem + ".log")
         log = latexsource.read_text(log_path) if os.path.exists(log_path) else ""
         pdf = os.path.join(folder, stem + ".pdf")
         ok = result.returncode == 0 and os.path.exists(pdf)
+        if ok:
+            runs, fls = texreads.Runs(), os.path.join(folder, stem + ".fls")
+            if os.path.isfile(listed):
+                runs.add(listed, fls)
+            else:
+                # A latexmk without hooks: the last run's list alone.
+                runs.add(fls)
+                say(f"NOTE: {target.name}: this latexmk has no hooks (add_hook), so only "
+                    f"LaTeX's last run's list of the files it opened is checked for {master}, "
+                    "not an earlier run's. A newer latexmk (TeX Live's) checks every run's.")
+            outside = runs.outside(texreads.rule(P(base), also=[build, work]))
+            if outside:
+                refused[master] = texreads.recorder_stop(
+                    outside, lambda path: texreads.shown(P(base).top(), path),
+                    f"the PDF for target {target.name}", part=PART)
+                shutil.rmtree(gathered, ignore_errors=True)
+                return master, False, pdf, log or result.stdout
+            if projectpaths.builds_beside():
+                import texrecord
+                key = target.name if len(latex_parts) == 1 else f"{target.name} ({master})"
+                try:
+                    texrecord.write(base, key, runs.write(os.path.join(gathered, "every.fls")),
+                                    pdf, log, latexbuild.ENGINE)
+                except OSError as exc:
+                    say(f"NOTE: the build record won't say what LaTeX built {key} with: {exc}.")
+        shutil.rmtree(gathered, ignore_errors=True)
         if not ok:
             # What latexmk itself said last, for a build that stopped with
             # no error in LaTeX's log (LuaLaTeX ended by the system, a file
@@ -4981,13 +7746,16 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
                 if line.strip()][:LATEXMK_SAID])
         return master, ok, pdf, log or result.stdout
 
-    stopped = {}
+    stopped, refused = {}, {}
     masters = [m for m, _ in latex_parts]
-    workers = max(1, min(len(masters), os.cpu_count() or 1, 4))
+    workers = LIMITS.latex_jobs(len(masters))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(one, masters))
     failed = [(m, log) for m, ok, _, log in results if not ok]
     for master, log in failed:
+        if master in refused:
+            say(refused[master])
+            continue
         if len(masters) > 1:
             say(f"LaTeX stopped on {master}:")
         errors = latexbuild.first_errors(log)
@@ -5059,8 +7827,8 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
             "the name of one of babel's own locales, or one imported for it "
             "(\\babelprovide[import=...]), would give it one.")
     if written:
-        say((f"Wrote {written[0]}: " if len(masters) == 1 else
-             f"Wrote {len(written)} PDF(s) in {target.output_dir}, one for each of the "
+        say((f"Wrote {projectpaths.placed(written[0])}: " if len(masters) == 1 else
+             f"Wrote {len(written)} PDF(s) in {target.place}, one for each of the "
              "book's documents, named as its page is: ")
             + (f"{pages} page(s){' in all' if len(masters) > 1 else ''}, " if pages else "")
             + "built by LaTeX from the book's own files, made to build with LaTeX's "
@@ -5125,12 +7893,184 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
              f"{len(failed)} of the {len(masters)} PDFs for target {target.name} weren't "
              "built (" + ", ".join(m for m, _ in failed[:4])
              + (", ..." if len(failed) > 4 else "") + ")")
-            + ": LaTeX stopped on the book's own files, made to build with LaTeX's "
-            "tagging. A book can need changes of its own to build that way "
-            "(docs/latex.md says which the copy makes); pdf.from: pages builds the "
-            "PDF from the converted pages instead.")
+            + (": LaTeX read files outside the part, as said above."
+               if all(m in refused for m, _ in failed) else
+               ": LaTeX stopped on the book's own files, made to build with LaTeX's "
+               "tagging. A book can need changes of its own to build that way "
+               "(docs/latex.md says which the copy makes); pdf.from: pages builds the "
+               "PDF from the converted pages instead."))
     unplaced_warning(target.name, counts, paths, "the PDF")
     return written
+
+
+# What a production statement's paragraphs begin with (lib/colophon.py),
+# by which a colophon a deck holds, from a target's output made the deck,
+# is found when the deck is read.
+COLOPHON_STARTS = ("Made with TextbookImprover", "Built from the inputs of the release",
+                   "A draft, not a release, built from the inputs",
+                   "Of the text added to make this book accessible",
+                   "None of the text added to make this book accessible")
+COLOPHON_TITLES = ("Colophon", "Credits")
+DECK_COLOPHON_TITLE = "Colophon"
+# {(target, deck page's stem): its intermediate with the colophon}, for a
+# target whose slides.colophon is on (deck_colophons).
+DECK_COLOPHON_PAGES = {}
+
+
+def deck_intermediate(target, stem):
+    """The intermediate a deck's writer reads for a target: the copy with
+    its colophon where the target asks for one, else the page's own."""
+    return DECK_COLOPHON_PAGES.get((target.name, stem)) or os.path.join(
+        target.pages_dir, stem + INTERMEDIATE)
+
+
+def _plain_text(node):
+    if isinstance(node, list):
+        return "".join(_plain_text(n) for n in node)
+    if not isinstance(node, dict):
+        return ""
+    kind = node.get("t")
+    if kind == "Str":
+        return node.get("c", "")
+    if kind in ("Space", "SoftBreak", "LineBreak"):
+        return " "
+    content = node.get("c")
+    if kind in ("Link", "Span", "Image"):
+        return _plain_text(content[1] if kind != "Span" else content[1])
+    if kind in ("Quoted", "Cite"):
+        return _plain_text(content[1] if kind == "Quoted" else content[1])
+    return _plain_text(content) if isinstance(content, list) else ""
+
+
+def _is_statement(block):
+    """Whether a block is a production statement's paragraph, or its div."""
+    if block.get("t") == "Div":
+        classes = block["c"][0][1]
+        if "oer-colophon" in classes:
+            return True
+        inner = block["c"][1]
+        return bool(inner) and all(_is_statement(b) for b in inner)
+    if block.get("t") in ("Para", "Plain"):
+        return " ".join(_plain_text(block["c"]).split()).startswith(COLOPHON_STARTS)
+    return False
+
+
+def strip_deck_colophon(doc):
+    """A deck's blocks without the colophon a target wrote into it, as a
+    deck made from a target's output holds one: each production
+    statement's paragraph or div taken out, and a slide titled Colophon
+    or Credits that held only them taken out with its title. Returns
+    whether anything went."""
+    blocks = doc.get("blocks", [])
+    kept, removed = [], False
+    for block in blocks:
+        if isinstance(block, dict) and _is_statement(block):
+            removed = True
+            continue
+        kept.append(block)
+    if not removed:
+        return False
+    out = []
+    for i, block in enumerate(kept):
+        if block.get("t") == "Header" and " ".join(
+                _plain_text(block["c"][2]).split()) in COLOPHON_TITLES:
+            following = kept[i + 1] if i + 1 < len(kept) else None
+            if following is None or (following.get("t") == "Header"
+                                     and following["c"][0] <= block["c"][0]):
+                continue            # left empty by the statement's going
+        out.append(block)
+    doc["blocks"] = out
+    return True
+
+
+def strip_deck_colophons(pages_by_dir):
+    """The decks a colophon was found in and taken out of, as they're
+    read (strip_deck_colophon), every target's pages, said once."""
+    found = set()
+    for pages in pages_by_dir.values():
+        for page in pages:
+            with open(page, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            if strip_deck_colophon(doc):
+                with open(page, "w", encoding="utf-8") as fh:
+                    json.dump(doc, fh, ensure_ascii=False)
+                found.add(os.path.basename(page)[:-len(INTERMEDIATE)])
+    if found:
+        say(f"NOTE: {len(found)} deck(s) held a colophon from an earlier build "
+            f"({', '.join(sorted(found)[:4])}" + (", ..." if len(found) > 4 else "")
+            + "), taken out as they were read; a target's slides.colophon writes a new one.")
+
+
+def deck_colophons(target, pages, project, work, decks):
+    """For a target whose slides.colophon is on or review, each deck's
+    last page given the colophon (DECK_COLOPHON_PAGES), as a copy in the
+    run's work folder: the production statement, with the review counts
+    for review, at the end of its credits slide where it ends with one,
+    else on a slide of its own titled Colophon at its slide level, marked
+    English where the deck isn't. A split deck's last page is its last in
+    the part's order. Returns the pages for the target, the copies in
+    their pages' places."""
+    import colophon
+    asked = str(target["slides.colophon"] or "off")
+    stems = [os.path.basename(p)[:-len(INTERMEDIATE)] for p in pages]
+    order = [s for s in flatten_pages(unsaid_tree(project, pages)[0]) if s in stems]
+    order += [s for s in stems if s not in order]
+    last = {}
+    for stem in order:
+        deck = max((d for d in decks if stem == d or stem.startswith(d + "--")), key=len,
+                   default=stem)
+        last[deck] = stem
+    made = colophon.this_run()
+    folder = os.path.join(work, "deck-colophon", target.name)
+    os.makedirs(folder, exist_ok=True)
+    by_stem = dict(zip(stems, pages))
+    out = list(pages)
+    for stem in last.values():
+        with open(by_stem[stem], encoding="utf-8") as fh:
+            doc = json.load(fh)
+        meta = doc.get("meta", {})
+        language = meta_text(meta, "lang") or str(project.get("language") or "")
+        attributes = [] if language.lower().split("-")[0] == "en" else [["lang", "en"]]
+        statement = colophon.production(*made, review=list(REVIEW_COUNTS)
+                                        if asked == "review" else None)
+        added = [{"t": "Div", "c": [["", [], attributes], [statement]]}] if attributes \
+            else [statement]
+        blocks = doc.get("blocks", [])
+        headings = [b for b in blocks if b.get("t") == "Header"]
+        credited = headings and "oer-credits" in (headings[-1]["c"][1][0],
+                                                  *headings[-1]["c"][1][1])
+        level = meta_text(meta, "deck-slide-level")
+        if not credited and level.isdigit():
+            level = int(level)
+            heading = [{"t": "HorizontalRule"}] if level < 1 else []
+            heading.append({"t": "Header", "c": [max(level, 1), [
+                "oer-deck-colophon", ["oer-deck-colophon"], attributes],
+                [{"t": "Str", "c": DECK_COLOPHON_TITLE}]]})
+            added = heading + added
+        doc["blocks"] = blocks + added
+        copy = os.path.join(folder, stem + INTERMEDIATE)
+        with open(copy, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False)
+        DECK_COLOPHON_PAGES[(target.name, stem)] = copy
+        out[out.index(by_stem[stem])] = copy
+    return out
+
+
+def deck_footers(target, stems):
+    """{deck: the text of each of its slides' footer} for a target whose
+    slides.license_footer is on, each deck's license (DECK_LICENSES), and
+    none for one that's off. A deck with no license gets no footer, which
+    the run notes."""
+    if not target["slides.license_footer"]:
+        return {}
+    footers = {stem: DECK_LICENSES.get(stem, "") for stem in stems}
+    bare = sorted(stem for stem, text in footers.items() if not text)
+    if bare:
+        say(f"NOTE: slides.license_footer is on for target {target.name}, but "
+            f"{len(bare)} deck(s) have no license to show ({', '.join(bare[:4])}"
+            + (", ..." if len(bare) > 4 else "") + "): project.license, or a licenses "
+            "entry naming the deck, gives one.")
+    return {stem: text for stem, text in footers.items() if text}
 
 
 def deck_pdfs(target, stems, names, base, language):
@@ -5150,7 +8090,7 @@ def deck_pdfs(target, stems, names, base, language):
     if shutil.which("rsvg-convert") is None:
         shown = []
         for stem in stems:
-            with open(os.path.join(target.pages_dir, stem + INTERMEDIATE), encoding="utf-8") as fh:
+            with open(deck_intermediate(target, stem), encoding="utf-8") as fh:
                 svgs = decklib.svg_images(json.load(fh))
             if svgs:
                 shown.append((stem, svgs[0]))
@@ -5173,17 +8113,18 @@ def deck_pdfs(target, stems, names, base, language):
     filters = [TARGET_FILTER, FOOTNOTE_CODE_FILTER, DECK_PDF_FILTER, PDF_TARGET_FILTER]
     # The captions settings' words, which tell pdf-target.lua a caption
     # that carries its own label, as for a book's PDF.
-    env = dict(os.environ, TARGET_NAME=target.name, TITLE_BLOCK=str(target["title_block"]),
+    env = dict(os.environ, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target), TITLE_BLOCK=str(target["title_block"]),
                DOWNSAMPLED=DOWNSAMPLED.get(target.name, ""),
                **latexbuild.label_prefixes(target.resolved))
     # A deck's tables are counted in characters, and its LaTeX says
     # nothing of it (pdf-target.lua's counted).
     env.pop("OER_MEASURES", None)
     os.makedirs(target.output_dir, exist_ok=True)
+    footers = deck_footers(target, stems)
 
     def one(stem):
         return stem, decklib.build_pdf(
-            os.path.join(target.pages_dir, stem + INTERMEDIATE), base,
+            deck_intermediate(target, stem), base,
             os.path.join(target.output_dir, stem + ".pdf"),
             template=DECK_TEMPLATE, filters=filters, language=language,
             standards=standards or ["ua-2"], ua1_math=str(target["pdf.ua1_math"]),
@@ -5192,20 +8133,31 @@ def deck_pdfs(target, stems, names, base, language):
             remove_empty_paragraphs=bool(target["pdf.remove_empty_paragraphs"]), env=env,
             trace=(lambda c: say("+ " + " ".join(shell_quote(p) for p in c[:12]) + " ..."))
             if TRACE else None, picture_paths=str(target["picture_paths"]) == "on",
-            code_wrap=target["code_wrap"])
+            code_wrap=target["code_wrap"], footer=footers.get(stem, ""),
+            record=f"{target.name} ({stem})", trust=TRUST)
 
-    workers = max(1, min(len(stems), os.cpu_count() or 1, 4))
+    workers = LIMITS.latex_jobs(len(stems))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(one, stems))
+    for stem, result in results:
+        if result.get("unrecorded"):
+            say(f"NOTE: the build record won't say what LaTeX built {target.name} ({stem}) "
+                f"with: {result['unrecorded']}.")
     written, failed, pages, missing, dropped, ratios = [], [], 0, {}, [], {}
-    kept, cff2 = {}, []
+    kept, cff2, held = {}, [], []
     unmatched, beamer, one_level, unlinked, untagged_blocks = [], {}, [], [], []
     untied, step_links, unsettled = {}, {}, []
+    notes = [n for _stem, result in results for n in result.get("scan_notes") or []]
+    for line in texreads.note_lines(notes):
+        say(line)
     for stem, result in results:
         for command in result["beamer_commands"]:
             beamer.setdefault(command, []).append(stem)
         if not result["ok"]:
             failed.append(stem)
+            if result.get("refused"):
+                say(result["refused"])
+                continue
             if result["svg_failed"]:
                 say(f"{stem}'s PDF wasn't built: LaTeX can't show an SVG image, and "
                     + "; ".join(f"{src} couldn't be made a PDF ({why})"
@@ -5237,6 +8189,9 @@ def deck_pdfs(target, stems, names, base, language):
         for option in (result["talkify"] or {}).get("dropped", []):
             if option not in dropped:
                 dropped.append(option)
+        for name in result.get("held") or []:
+            if name not in held:
+                held.append(name)
         if result["retag"] is not None and not result["retag"]["matched"]:
             unmatched.append(stem)
         if result["unsettled"]:
@@ -5252,7 +8207,7 @@ def deck_pdfs(target, stems, names, base, language):
         if result["tidied"] and result["tidied"]["step_links"]:
             step_links[stem] = result["tidied"]["step_links"]
     if written:
-        say(f"Wrote {len(written)} PDF(s) in {target.output_dir}, one for each deck, "
+        say(f"Wrote {len(written)} PDF(s) in {target.place}, one for each deck, "
             f"through ltx-talk: {pages} page(s); the slides "
             + "; ".join(f"{shape} for {len(which)}" for shape, which in ratios.items())
             + ".")
@@ -5267,8 +8222,12 @@ def deck_pdfs(target, stems, names, base, language):
     if cff2:
         say(latexbuild.cff2_warning(cff2, "Load one in a deck's header-includes."))
     if dropped:
-        say("NOTE: frame options ltx-talk has no key for were left out of the PDFs: "
-            + ", ".join(dropped) + ".")
+        say("NOTE: frame options ltx-talk has no key for, or whose values aren't of the form "
+            "it takes, were left out of the PDFs: " + ", ".join(dropped) + ".")
+    if held:
+        say("NOTE: attributes the slides' LaTeX would hold as they are were left out of the "
+            "PDFs, their values not a width, a length, a number, or a word as each takes: "
+            + ", ".join(held) + ".")
     if beamer:
         named = sorted({stem for which in beamer.values() for stem in which})
         say("NOTE: beamer's " + ", ".join("\\" + c for c in sorted(beamer))
@@ -5349,6 +8308,7 @@ def deck_pptxs(target, stems, names, base, language, work):
     import zipfile
     from collections import Counter
     import decks as decklib
+    import pptxparse
     import pptxtarget
     version = subprocess.run(pandocrun.VERSION, capture_output=True,
                              text=True).stdout.split()[1]
@@ -5363,10 +8323,10 @@ def deck_pptxs(target, stems, names, base, language, work):
     slide_size = str(target["slides.size"] or "widescreen")
     reference = str(target["slides.reference_doc"] or "").strip()
     if reference:
-        reference = resolve_path(base, reference)
+        reference = resolve_path(base, reference, "slides.reference_doc")
         if not os.path.isfile(reference):
             die(f"slides.reference_doc is {reference} for target {target.name}, which doesn't "
-                "exist. A relative name resolves against the folder converted.")
+                "exist: a file a setting names is read from the project's top.")
         try:
             size = pptxtarget.reference_size(reference)
         except (OSError, KeyError, zipfile.BadZipFile):
@@ -5374,6 +8334,17 @@ def deck_pptxs(target, stems, names, base, language, work):
         if not size:
             die(f"slides.reference_doc is {reference} for target {target.name}, which isn't a "
                 "PowerPoint file (.pptx) whose slides have a size.")
+        # Its parts are read as text before Pandoc's writer reads them
+        # (pptxtarget.footer_reference), where one that isn't well-formed
+        # can open thousands of an element it never closes.
+        try:
+            with zipfile.ZipFile(reference) as z:
+                wrong = pptxparse.ill_formed_part(z)
+        except (OSError, zipfile.BadZipFile, zlib.error, EOFError) as error:
+            wrong = ("", str(error))
+        if wrong:
+            die(f"slides.reference_doc is {reference} for target {target.name}, whose part "
+                f"{wrong[0]} isn't well-formed XML ({wrong[1]}).")
         unread = [name for name, given in (("slides.aspect_ratio", ratio != "auto"),
                                            ("slides.size", slide_size != "widescreen"))
                   if given]
@@ -5393,7 +8364,7 @@ def deck_pptxs(target, stems, names, base, language, work):
     if shutil.which("rsvg-convert") is None:
         shown = []
         for stem in stems:
-            with open(os.path.join(target.pages_dir, stem + INTERMEDIATE), encoding="utf-8") as fh:
+            with open(deck_intermediate(target, stem), encoding="utf-8") as fh:
                 svgs = decklib.svg_images(json.load(fh))
             if svgs:
                 shown.append((stem, svgs[0]))
@@ -5404,7 +8375,7 @@ def deck_pptxs(target, stems, names, base, language, work):
                 "docs/installation.md).")
     jobs, spoken = [], {}
     for stem in stems:
-        intermediate = os.path.join(target.pages_dir, stem + INTERMEDIATE)
+        intermediate = deck_intermediate(target, stem)
         with open(intermediate, encoding="utf-8") as fh:
             doc = json.load(fh)
         level = decklib.level_of(doc)
@@ -5417,9 +8388,11 @@ def deck_pptxs(target, stems, names, base, language, work):
     references = {shape: pptxtarget.reference_doc(shape, os.path.join(
         work, f"reference-{target.name}-{shape.replace(':', 'x')}-{slide_size}.pptx"),
         slide_size) for shape in sorted({job[3] for job in jobs if job[3]})}
-    env = dict(os.environ, TARGET_NAME=target.name, TITLE_BLOCK=str(target["title_block"]),
+    env = dict(os.environ, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target), TITLE_BLOCK=str(target["title_block"]),
                DOWNSAMPLED=DOWNSAMPLED.get(target.name, ""))
     os.makedirs(target.output_dir, exist_ok=True)
+
+    footers = deck_footers(target, stems)
 
     def one(job):
         stem, intermediate, level, shape, _why = job
@@ -5428,16 +8401,17 @@ def deck_pptxs(target, stems, names, base, language, work):
             filters=[TARGET_FILTER, DECK_PPTX_FILTER], reference=reference or references[shape],
             level=level, language=spoken[stem],
             title=os.path.splitext(os.path.basename(names.get(stem, stem)))[0],
-            notes=str(target["slides.notes"]), env=env)
+            notes=str(target["slides.notes"]), footer=footers.get(stem, ""), env=env)
 
-    workers = max(1, min(len(jobs), os.cpu_count() or 1, 4))
+    workers = LIMITS.pandoc_jobs(len(jobs))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(one, jobs))
     written, failed, slides, ratios, layouts = [], [], 0, {}, set()
+    footerless = set()
     counts, found = Counter(), {key: [] for key in (
         "cut", "pauses", "inline_images", "languages", "unlinked", "column_blocks", "notes",
         "notes_unlinked", "notes_math", "notes_tex", "not_rendered", "overlaps", "small",
-        "overflow", "warnings")}
+        "overflow", "warnings", "animations_unsearched")}
     left_out = Counter()
     for (stem, _intermediate, _level, shape, why), result in results:
         if not result["ok"]:
@@ -5468,18 +8442,22 @@ def deck_pptxs(target, stems, names, base, language, work):
             found["not_rendered"].append((stem, len(result["not_rendered"])))
             left_out.update(kind for kind, _ in result["not_rendered"])
         layouts.update(result["layouts"])
+        footerless.update(result["footerless"])
         found["warnings"] += [(stem, message) for message in result["warnings"]]
         for what in ("small", "overflow"):
             numbers = sorted({n for kind, n in result["notes"] if kind == what})
             if numbers:
                 found[what].append((stem, "slide(s) " + ", ".join(map(str, numbers[:6]))
                                     + (", ..." if len(numbers) > 6 else "")))
+        if result["counts"].get("animations_unsearched"):
+            found["animations_unsearched"].append(
+                (stem, result["counts"]["animations_unsearched"]))
         if result["overlaps"]:
             found["overlaps"].append((stem, None))
             found.setdefault("overlap_slides", []).append(
                 (stem, ", ".join(map(str, result["overlaps"][:6]))))
     if written:
-        say(f"Wrote {len(written)} PowerPoint file(s) in {target.output_dir}, one for each "
+        say(f"Wrote {len(written)} PowerPoint file(s) in {target.place}, one for each "
             f"deck, through Pandoc's PowerPoint writer: {slides} slide(s), "
             + (f"each the size of {os.path.basename(reference)}'s" if reference else
                "; ".join(f"{shape} for {len(which)}" for shape, which in ratios.items()))
@@ -5583,6 +8561,14 @@ def deck_pptxs(target, stems, names, base, language, work):
                 f"{stem} {which}" for stem, which in found["overflow"][:4])
             + (", ..." if len(found["overflow"]) > 4 else "") + "), so it runs off the "
             "slide; cutting the slide in two in the deck is the fix.")
+    if found["animations_unsearched"]:
+        say(f"WARNING: {sum(n for _, n in found['animations_unsearched'])} list(s) shown a step "
+            f"at a time in {len(found['animations_unsearched'])} deck(s) are left tied to the "
+            "shape Pandoc's writer tied them to, which may not hold them ("
+            + named_decks(found["animations_unsearched"]) + "): the deck's slides name more "
+            "shapes and steps than the search for each list's shape compares ("
+            f"{pptxtarget.ANIMATION_WORK:,} comparisons a deck), which only raw OpenXML puts "
+            "on a slide.")
     if found["column_blocks"]:
         say(f"WARNING: {sum(n for _, n in found['column_blocks'])} block(s) in the columns of "
             f"{len(found['column_blocks'])} deck(s) are left out of the PowerPoint files ("
@@ -5606,6 +8592,12 @@ def deck_pptxs(target, stems, names, base, language, work):
             "layout of that name in Pandoc's own reference document instead, which may not "
             "match the look or the size of the reference document's slides: name a layout so "
             "in PowerPoint's Slide Master view (see docs/slides.md).")
+    if footerless:
+        say(f"WARNING: the reference document of target {target.name}'s PowerPoint files has "
+            "no footer placeholder in its layout(s) " + ", ".join(
+                f'"{name}"' for name in sorted(footerless)) + ", so a slide that takes one "
+            "has no footer, and slides.license_footer's license isn't on it: give the layout "
+            "a footer in PowerPoint's Slide Master view (Master Layout, Footers).")
     if found["warnings"]:
         say(f"WARNING: Pandoc's PowerPoint writer warned of {len(found['warnings'])} thing(s) "
             "writing the PowerPoint files:")
@@ -5662,7 +8654,7 @@ def deck_presentations(target, stems, base, language):
             f"target {target.name}'s presentations, which are a deck's PowerPoint file's.")
     jobs = []
     for stem in stems:
-        intermediate = os.path.join(target.pages_dir, stem + INTERMEDIATE)
+        intermediate = deck_intermediate(target, stem)
         with open(intermediate, encoding="utf-8") as fh:
             doc = json.load(fh)
         level = decklib.level_of(doc)
@@ -5670,10 +8662,11 @@ def deck_presentations(target, stems, base, language):
             level = decklib.slide_level(doc.get("blocks", []))
         shape, why = decklib.aspect_ratio(doc.get("meta") or {}, ratio)
         jobs.append((stem, intermediate, level, shape, why))
-    env = dict(os.environ, TARGET_NAME=target.name, TITLE_BLOCK=str(target["title_block"]),
+    env = dict(os.environ, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target), TITLE_BLOCK=str(target["title_block"]),
                MEDIA_SAFE="1", MEDIA_LOWERCASE="1" if target["media.lowercase"] else "")
     os.makedirs(target.output_dir, exist_ok=True)
     notes = str(target["slides.notes"])
+    footers = deck_footers(target, stems)
 
     def one(job):
         stem, intermediate, level, shape, _why = job
@@ -5681,9 +8674,10 @@ def deck_presentations(target, stems, base, language):
             intermediate, base, os.path.join(target.output_dir, stem + ".html"),
             filters=[DECK_HTML_FILTER, DECK_REVEALJS_FILTER, TARGET_FILTER, SAFE_MEDIA_FILTER,
                      HEADER_FILTER],
-            level=level, language=language, shape=shape, notes=notes, env=env)
+            level=level, language=language, shape=shape, notes=notes,
+            footer=footers.get(stem, ""), head=DECK_LICENSE_LINKS.get(stem, ""), env=env)
 
-    workers = max(1, min(len(jobs), os.cpu_count() or 1, 4))
+    workers = LIMITS.pandoc_jobs(len(jobs))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(one, jobs))
     written, failed, slides, ratios, warnings = [], [], 0, {}, []
@@ -5710,12 +8704,12 @@ def deck_presentations(target, stems, base, language):
     if written:
         revealtarget.copy_revealjs(folder, target.output_dir)
         copy_media(base, target.output_dir,
-                   [os.path.join(target.pages_dir, stem + INTERMEDIATE)
+                   [deck_intermediate(target, stem)
                     for stem in stems if os.path.join(
                         target.output_dir, stem + ".html") in written],
                    lower=bool(target["media.lowercase"]),
                    scaled=DOWNSAMPLED.get(target.name))
-        say(f"Wrote {len(written)} presentation(s) in {target.output_dir}, one for each deck, "
+        say(f"Wrote {len(written)} presentation(s) in {target.place}, one for each deck, "
             f"through Pandoc's reveal.js writer and reveal.js "
             f"{revealtarget.revealjs_version(folder)}, copied beside them: {slides} slide(s); "
             + "; ".join(f"{shape} for {len(which)}" for shape, which in ratios.items())
@@ -5736,13 +8730,49 @@ def deck_presentations(target, stems, base, language):
     return written
 
 
-def render_markdown(target, pages, base, work, project, env, losses=None):
+def colophon_documents(target, pages, work, project, withheld=()):
+    """[(file stem, intermediate)] for the title page, the verso, and the
+    colophon contents places, as a docx target writes them: each a file of
+    its own, whatever merge says, since it's no page of the book's
+    (lib/colophon.py). withheld: the kinds the target leaves out (its
+    colophon: off), whose parts stay theirs."""
+    import colophon
+    tree, titles, api, _problems, _expanded = unsaid_tree(project, pages)
+    placed = generated_kinds(tree) & set(colophon.KINDS)
+    if not placed - set(withheld):
+        return []
+    made = colophon.this_run()
+    out = []
+    for entry in generated_pages(tree):
+        if entry.generate not in placed - set(withheld):
+            continue
+        review = list(REVIEW_COUNTS) if getattr(entry, "review", False) else None
+        _kind, name, title = entry
+        doc = {"pandoc-api-version": api,
+               "meta": {"title": {"t": "MetaString",
+                                  "c": colophon.heading(entry.generate, project, title)},
+                        "lang": {"t": "MetaString", "c": project["language"]}},
+               "blocks": colophon.page(entry.generate, project, *made, placed=placed,
+                                       edition=editions.shown(getattr(target, "edition", None)),
+                                       pages=titled_pages(tree, titles), review=review)}
+        source = os.path.join(work, f"{target.name}-generated-{name}.json")
+        with open(source, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        out.append((name, source))
+    return out
+
+
+def render_markdown(target, pages, base, work, project, env, losses=None, left=()):
     """Markdown or AsciiDoc files as source: what the author decided, in
     Pandoc's own flavor of each, and nothing the filter derived. Or Word
     files, from the same intermediates, finished by docxtarget. One file
     per page, or with merge: groups, one per top-level entry of the book's
-    contents, each page a section under it."""
-    env = dict(env, TARGET_NAME=target.name)
+    contents, each page a section under it. left: the pages a Word
+    edition for an audience leaves out (edition_cut), which the book's
+    tree is still read over, so the rest keep their numbers."""
+    env = dict(env, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target))
+    every = pages
+    pages = [p for p in pages if os.path.basename(p)[:-len(INTERMEDIATE)] not in left]
     os.makedirs(target.output_dir, exist_ok=True)
     jobs = [(os.path.basename(p)[:-len(INTERMEDIATE)], p) for p in pages]
     # media.lowercase: the copy's references to its files lowercased, the
@@ -5752,18 +8782,9 @@ def render_markdown(target, pages, base, work, project, env, losses=None):
     if target["media.lowercase"]:
         lowered = ["--lua-filter=" + SAFE_MEDIA_FILTER]
         env = dict(env, MEDIA_SAFE="0", MEDIA_LOWERCASE="1")
-    # bookmarks: linked keeps the bookmarks a link anywhere in the book goes
-    # to, within its page or from another, and the Word target's own.
-    keep = None
-    if str(target["format"]) == "docx" and str(target["bookmarks"]) == "linked":
-        docs = []
-        for path in pages:
-            with open(path, encoding="utf-8") as fh:
-                docs.append(json.load(fh))
-        keep = docxtarget.keep_bookmarks(docxtarget.linked_ids(docs))
     if str(target["merge"]) == "groups":
-        tree, titles, _ = book_tree(project, pages,
-                                    numbering_for(target, project))
+        tree, titles, _ = book_tree(project, every, numbering_for(target, project),
+                                    target_audience(target))
         plan = merge_plan(tree, titles, pages)
         where = {stem: holder for holder, _, members in plan
                  for stem, _, _ in members}
@@ -5773,8 +8794,11 @@ def render_markdown(target, pages, base, work, project, env, losses=None):
             where.setdefault(holder, holder)
         jobs = []
         for holder, title, members in plan:
+            # A Word file's link to another is written once each file's
+            # name is known (docxtarget.page_links), from the page's.
             document = merged_document(members, title, where, holder,
-                                       os.path.dirname(pages[0]), project["language"])
+                                       os.path.dirname(pages[0]), project["language"],
+                                       ".html" if target.format == "docx" else ".md")
             if target.format == "docx":
                 # Word's outline opens at Heading 1, the group's title, as
                 # a page's does (target-blocks.lua), not at its pages'
@@ -5790,6 +8814,24 @@ def render_markdown(target, pages, base, work, project, env, losses=None):
     written = []
     asciidoc = target.format == "asciidoc"
     word = target.format == "docx"
+    if word:
+        jobs += colophon_documents(target, pages, work, project, withheld={"colophon"} if str(
+            target["colophon"]) == "off" else ())
+    # A Word file's link to a page in another is to that file and the
+    # bookmark there (docxtarget.page_links), not to the page the run
+    # writes, which no Word file has beside it.
+    files = {stem for stem, _ in jobs} if word else set()
+    # bookmarks: linked keeps the bookmarks a link anywhere in the book goes
+    # to, within its file or from another, and the Word target's own: read
+    # from the files' documents, where a merged file's link to a page in
+    # it, or in another, goes to the page's own heading.
+    keep = None
+    if word and str(target["bookmarks"]) == "linked":
+        docs = []
+        for _, path in jobs:
+            with open(path, encoding="utf-8") as fh:
+                docs.append(json.load(fh))
+        keep = docxtarget.keep_bookmarks(docxtarget.linked_ids(docs))
     added = {"compat": 0, "tooltips": 0, "decorative": 0, "first_columns": 0}
     # The footer setting on every page (pagefooter): a Word file's own
     # footer, its words; the end of a Markdown or AsciiDoc file's text,
@@ -5815,8 +8857,9 @@ def render_markdown(target, pages, base, work, project, env, losses=None):
             if losses is not None:
                 losses.extend((target.name, stem, kind, detail)
                               for kind, detail in docxtarget.losses(source))
+            linked = docxtarget.page_links(source, files)
             marked, marks = docxtarget.mark_blocks(source)
-            if marks:
+            if marks or linked:
                 page = os.path.join(work, f"{target.name}-{stem}.docx.json")
                 with open(page, "w", encoding="utf-8") as fh:
                     json.dump(marked, fh)
@@ -5832,10 +8875,23 @@ def render_markdown(target, pages, base, work, project, env, losses=None):
                     # A picture whose EXIF orientation turns it, which Word
                     # doesn't read as a browser does: a copy drawn that way.
                     downsample.upright(base, [source], os.path.join(work, f"upright-{target.name}"),
-                                       DOWNSAMPLED.get(target.name))),
+                                       DOWNSAMPLED.get(target.name)),
+                    originals=P(base).originals()),
                 env=dict(env, FIDELITY_FOUND=found, TITLE_WRITER="docx"), cwd=P(base).run_dir())
             collect_losses(found, target.name, stem, losses)
-            for key, n in docxtarget.finish(out, page, keep, footer).items():
+            # The writer copies a page's raw OpenXML, and the reference
+            # document's parts, as they are, so a mark of the target's own
+            # or an indent can hold a number Python won't read (more than
+            # 4,300 digits): the file isn't kept, and the run stops saying
+            # why, where it stopped with a traceback.
+            try:
+                finished = docxtarget.finish(out, page, keep, footer, files)
+            except (ValueError, ArithmeticError) as exc:
+                os.remove(out)
+                die(f"{stem}'s Word file for target {target.name} wasn't written: a number in it "
+                    f"can't be read ({docxtarget.unread_said(exc)}): the writer copies a page's raw "
+                    "OpenXML, and the reference document's parts, as they are.")
+            for key, n in finished.items():
                 added[key] = added.get(key, 0) + n
             written.append(out)
             continue
@@ -5900,6 +8956,9 @@ H1_ELEMENT = re.compile(r"(<h1(?:\s[^>]*)?>)(.*?)(</h1>)", re.S)
 FORMULA_ELEMENT = re.compile(r"<math\b.*?</math>", re.S)
 TEX_ANNOTATION = re.compile(r'<annotation encoding="application/x-tex">(.*?)</annotation>', re.S)
 NOTE_MARK = re.compile(r'<a\b[^>]*\bclass="footnote-ref"[^>]*>.*?</a>', re.S)
+# Where each opens and closes, for htmlparse.opened_matches.
+H1_OPENING, H1_CLOSE = re.compile(r"<h1(?=[\s>])"), re.compile(r"</h1>")
+NOTE_OPENING, NOTE_CLOSE = re.compile(r"<a\b"), re.compile(r"</a>")
 
 
 def html_title_text(fragment, texts=None):
@@ -5907,15 +8966,20 @@ def html_title_text(fragment, texts=None):
     title-formulas.lua noted for it, by the TeX its MathML keeps (texts),
     else that TeX; a note's mark, the tags, and the entities gone, so that
     a page Pandoc wrote with --ascii, Newton&#x2019;s, says its title as
-    the title is written."""
+    the title is written. Each read only to its last closing (htmlparse.to_last),
+    or its marks' and tags' ">" (htmlparse.opened_matches)."""
     texts = texts or {}
 
     def formula(match):
-        found = TEX_ANNOTATION.search(match.group(0))
+        found = TEX_ANNOTATION.search(match.group(0), 0,
+                                      htmlparse.to_last(match.group(0), "</annotation>"))
         tex = html_unescape(found.group(1)) if found else ""
         return html_escape(texts.get(tex, tex))
-    text = FORMULA_ELEMENT.sub(formula, NOTE_MARK.sub("", fragment))
-    return " ".join(html_unescape(re.sub(r"<[^>]+>", "", text)).split())
+    text = htmlparse.opened_sub(NOTE_MARK, lambda m: "", fragment, NOTE_CLOSE, NOTE_OPENING)
+    cut = htmlparse.to_last(text, "</math>")
+    text = FORMULA_ELEMENT.sub(formula, text[:cut]) + text[cut:]
+    cut = text.rfind(">") + 1
+    return " ".join(html_unescape(re.sub(r"<[^>]+>", "", text[:cut]) + text[cut:]).split())
 
 
 def page_formula_texts(pages):
@@ -5964,10 +9028,10 @@ def number_page_headings(target, tree, titles, texts=None):
                 return found.group(1) + number + " " + found.group(2) + found.group(3)
             new = text
             # Either may be wrapped across lines by the writer.
-            found = TITLE_ELEMENT.search(new)
+            found = TITLE_ELEMENT.search(new, 0, htmlparse.to_last(new, "</title>"))
             if found and html_title_text(found.group(2)) == title:
                 new = new[:found.start()] + numbered(found) + new[found.end():]
-            for found in H1_ELEMENT.finditer(new):
+            for found in htmlparse.opened_matches(H1_ELEMENT, new, H1_CLOSE, H1_OPENING):
                 if html_title_text(found.group(2), own) == title:
                     new = new[:found.start()] + numbered(found) + new[found.end():]
                     break
@@ -5979,8 +9043,8 @@ def number_page_headings(target, tree, titles, texts=None):
     return changed
 
 
-def render_html(target, pages, base, fragments, language, env):
-    env = dict(env, TARGET_NAME=target.name,
+def render_html(target, pages, base, fragments, language, env, project=None):
+    env = dict(env, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target),
                TITLE_BLOCK=str(target["title_block"]), TITLE_WRITER="html",
                MEDIA_SAFE="1", MEDIA_LOWERCASE="1" if target["media.lowercase"] else "")
     """--lua-filter figures-and-tables ran already; what remains is the
@@ -6033,6 +9097,9 @@ def render_html(target, pages, base, fragments, language, env):
             text = fh.read()
         headed = notes_lib.titled(text, " ".join(str(target["notes.title"] or "").split()))
         headed = headercells.empty_as_data(headed, marked=True)[0]
+        links = license_links(project or {}, stem)
+        if links and "</head>" in headed:
+            headed = headed.replace("</head>", links + "\n</head>", 1)
         if headed != text:
             with open(out, "w", encoding="utf-8") as fh:
                 fh.write(headed)
@@ -6225,12 +9292,146 @@ def numbering_for(target, project):
     return bool(project.get("numbering"))
 
 
-def book_tree(project, pages, numbered=None):
+def book_tree(project, pages, numbered=None, audience=None):
     """The book's structure over this run's pages: project.contents when
     declared, else the guess from names and provenance; numbered when
-    the project says so. Returns (tree, titles, api), api being the
-    Pandoc API version the intermediates carry, for a document the run
-    writes itself."""
+    the project says so; and for an edition, the pages its audience
+    leaves out taken from it once it's numbered (edition_of). Returns
+    (tree, titles, api), api being the Pandoc API version the
+    intermediates carry, for a document the run writes itself."""
+    tree, titles, api, problems, expanded = unsaid_tree(project, pages)
+    if expanded:
+        write_contents_sample(project, tree)
+    for problem in problems:
+        say(f"WARNING: {problem}")
+    opener_types(tree, titles)
+    if project.get("numbering") if numbered is None else numbered:
+        number_tree(tree, titles)
+    return edition_of(tree, audience)[0], titles, api
+
+
+def edition_problems(targets, slides, project):
+    """Stop a run whose project.editions has an edition that isn't one,
+    or with a target that names an edition the project doesn't give or
+    one it can't build, before anything is built: a target meant for
+    learners that kept the answer keys would be published as one that
+    didn't. Each target is given the edition it builds (target.edition,
+    lib/editions.py), None for one that builds none."""
+    wrong = editions.problems(project)
+    for target in targets:
+        try:
+            target.edition = editions.for_target(project, target["edition"], target.format,
+                                                 slides)
+        except ValueError as exc:
+            target.edition = None
+            wrong.append(f"target {target.name} {exc}" if str(exc).startswith("names ")
+                         else f"target {target.name}: {exc}")
+    if wrong:
+        die("; ".join(wrong[:3]) + (f"; and {len(wrong) - 3} more" if len(wrong) > 3 else "")
+            + ". An edition is named in project.editions, with the readers it's for "
+            "(learners, instructors, or mentors, or a list of them), and built by a target "
+            "with format " + ", ".join(editions.FORMATS[:-1])
+            + f", or {editions.FORMATS[-1]} that names it. Nothing was built.")
+
+
+def target_audience(target):
+    """The readers of the edition a target builds, or None for one that
+    builds none (edition_problems)."""
+    edition = getattr(target, "edition", None)
+    return edition.audience if edition is not None else None
+
+
+def audience_env(target):
+    """TARGET_AUDIENCE for target-blocks.lua: the edition's readers, or
+    empty for a target that builds no edition."""
+    return " ".join(target_audience(target) or ())
+
+
+def passage_check(pages_by_dir):
+    """Stop a run with a passage whose audience isn't one (::: {audience=
+    "instructor"}), before any target is built: a typo would leave an
+    answer in front of learners or out of every edition."""
+    wrong = []
+    for pages in pages_by_dir.values():
+        for path in pages:
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            for problem in passage_problems(doc.get("blocks", [])):
+                line = f"{os.path.basename(path)[:-len(INTERMEDIATE)]}: {problem}"
+                if line not in wrong:
+                    wrong.append(line)
+    if wrong:
+        die("; ".join(wrong[:3]) + (f"; and {len(wrong) - 3} more" if len(wrong) > 3 else "")
+            + ". A passage's audience names who it's for: learners, instructors, or mentors, "
+            "or a list of them. Nothing was built.")
+
+
+def edition_cut(target, project, pages):
+    """The pages the edition a target builds leaves out (edition_of), as
+    stems, said once for the target: which pages, which numbers its
+    numbering skips, and each link from a page it keeps to one of them,
+    which stays as written. An empty set for a target that builds none."""
+    edition = getattr(target, "edition", None)
+    if edition is None:
+        return set()
+    tree, titles = unsaid_tree(project, pages)[:2]
+    opener_types(tree, titles)
+    if numbering_for(target, project):
+        number_tree(tree, titles)
+    readers = page_audiences(tree)
+    kept, left = edition_of(tree, edition.audience)
+    stems = set(flatten_pages(left))
+    described = editions.described(edition)
+    for note in edition_notes(left, titles, target.name, described):
+        say(f"NOTE: {note}")
+    by_stem = {os.path.basename(p)[:-len(INTERMEDIATE)]: p for p in pages}
+    for stem in flatten_pages(kept):
+        if stem not in by_stem:
+            continue
+        with open(by_stem[stem], encoding="utf-8") as fh:
+            doc = json.load(fh)
+        for linked in links_to(doc.get("blocks", []), stems, target.name, edition.audience):
+            say("WARNING: " + edition_link_note(target.name, described, stem, linked, titles,
+                                                readers.get(linked)))
+    return stems
+
+
+def contents_name_a_page(base, project, pages):
+    """Stop a run whose contents name none of the part's pages, before
+    any target is built: every target would hold the generated pages
+    alone, and a cartridge none. A second book part with no contents of
+    its own takes the project's, which name the first book's pages, so
+    the message says where they came from and how to give it its own."""
+    contents = project.get("contents") or []
+    if not contents or not pages:
+        return
+    tree = unsaid_tree(project, pages)[0]
+    generated = {entry[1] for entry in generated_pages(tree)}
+    if any(stem not in generated and stem != "notes" for stem in flatten_pages(tree)):
+        return
+    stems = sorted(os.path.basename(p)[:-len(INTERMEDIATE)] for p in pages)
+    shown = ", ".join(stems[:5]) + (f", and {len(stems) - 5} more" if len(stems) > 5 else "")
+    own = PART and part_setting(base, PART, "contents") is not None
+    if own:
+        where = f"project.parts.{PART}.contents names"
+        fix = "Name the part's pages there"
+    elif PART and PART != DEFAULT_PART:
+        where = (f"The part {PART} has no contents of its own, so it takes the "
+                 "project's, and project.contents names")
+        fix = (f"Give the part its own under project.parts.{PART}.contents, or "
+               f"contents: [] there for the order a book with none is given")
+    else:
+        where = "project.contents names"
+        fix = "Name the book's pages there"
+    whose = "this part's" if PART and PART != DEFAULT_PART else "the book's"
+    die(f"{where} none of {whose} pages ({shown}), so every target would "
+        f"hold no page of it and its cartridge none. {fix}. Nothing was built.")
+
+
+def unsaid_tree(project, pages):
+    """book_tree's structure, saying nothing and writing nothing: (tree,
+    titles, api, the problems it found, whether contents named a source
+    that was split)."""
     titles, parts, roles = {}, {}, {}
     stems = []
     api = None
@@ -6258,24 +9459,30 @@ def book_tree(project, pages, numbered=None):
     available, used, problems = set(stems), set(), []
     available.add("notes")          # a page the run may write itself
     contents = project.get("contents") or []
+    split = False
     if contents:
         expanded = expand_split_sources(contents, stems, titles, parts, roles)
         tree = walk_contents(expanded, available, used, problems,
                              suffix=INTERMEDIATE)
-        if expanded is not contents:
-            write_contents_sample(project, tree)
+        split = expanded is not contents
     else:
         tree = walk_contents(guess_contents(stems, None, titles, parts, roles),
                              available, used, problems, suffix=INTERMEDIATE)
-    for problem in problems:
-        say(f"WARNING: {problem}")
-    opener_types(tree, titles)
-    if project.get("numbering") if numbered is None else numbered:
-        number_tree(tree, titles)
-    return tree, titles, api
+    return tree, titles, api, problems, split
 
 
 PROJECT_SAMPLE = "project-sample.yaml"
+
+
+def project_sample_path():
+    """Where a run writes project-sample.yaml, as a message names it."""
+    return os.path.relpath(P(os.getcwd()).report(PROJECT_SAMPLE))
+
+
+def use_project_sample(verb=None):
+    """What to do with project-sample.yaml to use it (projectpaths.adopt)."""
+    return projectpaths.adopt(project_sample_path(),
+                              os.path.relpath(P(os.getcwd()).project_file()), verb)
 
 
 def write_project_sample(project, contents, notes=(), hint_contents=False):
@@ -6287,7 +9494,7 @@ def write_project_sample(project, contents, notes=(), hint_contents=False):
         os.path.join(os.path.dirname(HERE), "lib", "schema-project.yaml"))
     values, extra, used = oerconfig.project_sample_values(
         project, DECLARED_PROJECT, BOOK_HINT, contents, hint_contents, notes)
-    path = os.path.join(os.getcwd(), PROJECT_SAMPLE)
+    path = project_sample_path()
     oerconfig.write_project(project_schema, values, path, notes=extra)
     return path, used
 
@@ -6311,7 +9518,7 @@ def early_project_sample(base, project, targets, check_only):
 def metadata_title(base, setting):
     """The title in the file pdf.metadata names, as build-pdf.py reads it,
     which a PDF takes over project.yaml's."""
-    path = P(base).named(setting)
+    path = P(base).named(setting, setting="pdf.metadata")
     if not os.path.isfile(path):
         return ""
     if path.lower().endswith((".yaml", ".yml")):
@@ -6324,8 +9531,11 @@ def metadata_title(base, setting):
                             text=True, cwd=P(base).run_dir())
     if result.returncode:
         return ""
-    return " ".join(meta_text(json.loads(result.stdout).get("meta", {}),
-                              "title").split())
+    try:
+        meta = pandocrun.loads(result.stdout).get("meta", {})
+    except pandocrun.TooDeep:
+        return ""                 # nested past what meta_text reads
+    return " ".join(meta_text(meta, "title").split())
 
 
 BOOK_KINDS = {"epub3": "EPUB", "pdf": "PDF", "latex": "LaTeX"}
@@ -6385,7 +9595,7 @@ def name_book_target(target, base, pages):
             f"{PROJECT_NAME}: its identifier and title.")
         return True, guess
     where = (f"Set title in {PROJECT_NAME}" if has_project else
-             f"{PROJECT_NAME} names it, with its identifier: {PROJECT_SAMPLE} "
+             f"{PROJECT_NAME} names it, with its identifier: {project_sample_path()} "
              "has every project setting to fill in" if not packaged else
              f"Set title in {PACKAGING_NAME}'s project: block and name the "
              f"book where conversion reads it too: in {PROJECT_NAME}, which "
@@ -6410,8 +9620,8 @@ def write_contents_sample(project, tree):
     write_project_sample(project, contents_from_tree(tree), [
         "contents names a page the split cut, so the page stood for its "
         "pieces. The contents below are what it resolved to."])
-    say(f"contents names a page the split cut; {PROJECT_SAMPLE} has the "
-        "contents it resolved to, to rename to project.yaml if you mean to "
+    say(f"contents names a page the split cut; {project_sample_path()} has the "
+        f"contents it resolved to: {use_project_sample()} if you mean to "
         "arrange the pieces yourself.")
 
 
@@ -6429,19 +9639,37 @@ def generated_pages(tree):
 
 
 def write_generated(target, tree, titles, api, base, work, fragments,
-                    language, env, others=None):
+                    language, env, others=None, project=None, withheld=()):
     """The pages contents asks the run to write: a contents page, as a
     nested list of links, numbered when the book is, an entry's link in
     the language of its title where others (other_languages) gives one
-    other than the book's."""
+    other than the book's; and a title page, a verso, and a colophon, the
+    book's credits and how this copy was made, each with what the others
+    leave to it (lib/colophon.py). A title page's heading is the book's
+    title; its entry in the menu and the contents is its own. withheld:
+    the kinds the target leaves out (its colophon: off), whose parts stay
+    theirs."""
+    import colophon
     written = []
+    placed = (generated_kinds(tree) & set(colophon.KINDS)) | set(withheld)
+    made = colophon.this_run() if generated_kinds(tree) & set(colophon.KINDS) else None
     for entry in generated_pages(tree):
         kind, name, title = entry
-        if entry.generate != "toc":
+        heading = title
+        if entry.generate == "toc":
+            body = toc_blocks(tree, titles, lambda s: s + ".html", others)
+        elif entry.generate in colophon.KINDS:
+            body = colophon.page(entry.generate, project or {}, *made, placed=placed,
+                                 edition=editions.shown(getattr(target, "edition", None)),
+                                 pages=titled_pages(tree, titles),
+                                 review=list(REVIEW_COUNTS) if getattr(entry, "review", False)
+                                 else None)
+            heading = colophon.heading(entry.generate, project or {}, title)
+        else:
             continue
         doc = {"pandoc-api-version": api,
-               "meta": {"title": {"t": "MetaString", "c": title}},
-               "blocks": toc_blocks(tree, titles, lambda s: s + ".html", others)}
+               "meta": {"title": {"t": "MetaString", "c": heading}},
+               "blocks": body}
         source = os.path.join(work, f"{target.name}-{name}.json")
         with open(source, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
@@ -6582,6 +9810,14 @@ def copy_media(base, output_dir, pages, safe=True, lower=False, scaled=None):
             # a markdown target writes source, whose references are the
             # author's, so its copies keep the author's names.
             dest = os.path.join(output_dir, output_path(unquote(ref), safe, lower))
+            # Never outside the target's folder, whatever the page says:
+            # the read check has stopped a page naming a file outside its
+            # part, and this is the second net.
+            inside = os.path.abspath(output_dir)
+            if not os.path.abspath(dest).startswith(inside.rstrip(os.sep) + os.sep):
+                die(f"A page names {ref}, which would be copied to {dest}, outside the "
+                    "target's folder. Name the file from the part's folder, without "
+                    "../ past it. Nothing more was written.")
             if os.path.abspath(dest) == os.path.abspath(src):
                 continue
             smaller = os.path.join(scaled, unquote(ref)) if scaled else None
@@ -6736,7 +9972,7 @@ def judge_alt_text(seen_file, rows_file, placeholders=(), base=".", per_source=F
         changed = True
     if changed:
         with open(rows_file, "w", encoding="utf-8", newline="") as fh:
-            csv.writer(fh, lineterminator="\n").writerows(rows)
+            sidecars.plain_writer(fh, lineterminator="\n").writerows(rows)
 
 
 def write_report(rows_file, report, header, noun, sidecar=None, hint=None):
@@ -6788,6 +10024,10 @@ SOURCE_TARGET_LOSSES = {
     "frame": "a frame becomes a link to what it shows, a video's own page for a video",
     "remote-image": "an image on another server becomes a link to it, named by its alt text",
     "file-link": "a link to a local file keeps only its text (the output check lists it too)",
+    # Word, and any writer without styles or ARIA (target-blocks.lua)
+    "screen-reader-pair": "text hidden from a screen reader beside the same said for a "
+                          "screen reader alone is left out, since the file can hide neither: "
+                          "the screen reader's words are kept, for every reader",
     # AsciiDoc and Word (target-blocks.lua)
     "alt-formula": "a formula in an image's alt text is written as its text, which an "
                    "alt text holds alone: read back, it's text",
@@ -6874,25 +10114,276 @@ def write_bare_links(rows_file, report, sidecar):
 
 # --------------------------------------------------------------------------
 
+ARCHIVE_FLAGS = ("--fetch", "--insecure-urls")
+ARCHIVE_VALUED = ("--store", "--into")
+
+
+def given_archive(arguments):
+    """The archive a command line's arguments give first, or None: the
+    path to a project archive comes before every option, so that it's
+    never taken for the value of one convert.py passes to
+    build-cartridge.py (--toc FILE, --package NAME)."""
+    return arguments[0] if arguments and not arguments[0].startswith("-") else None
+
+
+def archive_option_started(arguments):
+    """(the argument, the options it starts, joined by "or") for the first
+    argument that is the start of an option extracting an archive (--fet
+    for --fetch), or None: the parser takes options only in full, and
+    such a start is a mistake, never build-cartridge.py's."""
+    for argument in arguments:
+        name = argument.split("=", 1)[0]
+        if not name.startswith("--") or len(name) < 3:
+            continue
+        started = [o for o in ARCHIVE_FLAGS + ARCHIVE_VALUED if o != name and o.startswith(name)]
+        if started:
+            return argument, " or ".join(sorted(started))
+    return None
+
+
+def without_archive_options(arguments):
+    """A command line's arguments less the options that only say how an
+    archive is extracted, for the run in the folder it's extracted into."""
+    kept, skip = [], False
+    for argument in arguments:
+        if skip:
+            skip = False
+        elif argument in ARCHIVE_FLAGS:
+            pass
+        elif argument in ARCHIVE_VALUED:
+            skip = True
+        elif not argument.startswith(tuple(f"{v}=" for v in ARCHIVE_VALUED)):
+            kept.append(argument)
+    return kept
+
+
+def from_archive(path, args):
+    """The archive at path checked and extracted for this run (the
+    module's description): the folder it's extracted into. Stops the run
+    where it can't be."""
+    import archives
+    if args.fetch:
+        import fetching
+        store = os.path.abspath(args.store) if args.store else None
+
+        def fetch(data, manifest):
+            wanted = fetching.wanted(data, manifest)
+            for line in fetching.plan_lines(wanted, store, args.insecure_urls):
+                say(line)
+            try:
+                fetching.complete(data, wanted, store=store, sandboxed=not args.no_sandbox,
+                                  insecure=args.insecure_urls)
+            except fetching.Stop as error:
+                raise archives.Stop(str(error))
+            say(f"Fetched and checked {len(wanted)} file(s).")
+    else:
+        fetch = None
+    shown = projectpaths.shown(path)
+    if os.path.isdir(path):
+        die(f"{shown} is a folder: give a project's folder with -d, and unpack-project.py "
+            "--check checks a bag's. Nothing was converted.")
+    try:
+        checked, folder = archives.extract(path, args.into, fetch=fetch, outputs=False,
+                                           as_sources="book")
+    except archives.Stop as error:
+        die(f"{shown}: {error}".replace("Nothing was extracted.",
+                                        "Nothing was extracted or converted."))
+    for warning in checked.warnings:
+        say(f"WARNING: {warning}")
+    where = os.path.relpath(folder) if not os.path.relpath(folder).startswith("..") \
+        else folder
+    if checked.kind == "project":
+        project = checked.manifest.get("project", {})
+        outputs = sum(1 for e in checked.manifest.get("files", [])
+                      if e.get("role") == archives.projectarchive.OUTPUT_ROLE)
+        say(f"{shown}: a project archive of {projectpaths.shown(project.get('identifier', ''))} "
+            f"version {projectpaths.shown(project.get('version', ''))}, extracted into "
+            f"{projectpaths.shown(where)}{os.sep}; building it there."
+            + (f" Its {outputs} output(s) weren't extracted, since this run makes its own: "
+               "unpack-project.py extracts them, and --replicate compares a build with them."
+               if outputs else ""))
+    else:
+        say(f"{shown}: a BagIt bag without TextbookImprover's manifest, its files extracted "
+            f"as the sources of the part book, in {projectpaths.shown(where)}{os.sep}src"
+            f"{os.sep}book{os.sep}; building it there.")
+    return folder
+
+
 def main():
-    global TRACE, DECK_RUN, PPTX_RUN, DECK_MATH, MATH_KEEP_PAGES, LATEXMKRC
+    global TRACE, DECK_RUN, PPTX_RUN, DECK_MATH, MATH_KEEP_PAGES
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
+    # Options only in full: what this parser doesn't know is passed to
+    # build-cartridge.py, so an abbreviation it took (--check for
+    # --check-only, --fet for --fetch) would never reach it, or would be
+    # taken here and still given to the runs this one starts.
     parser = argparse.ArgumentParser(
-        description="Convert the .docx files here, one output per target.",
+        allow_abbrev=False,
+        usage="%(prog)s [ARCHIVE] [options]",
+        description="Convert the .docx files here, one output per target; or, given a "
+                    "project archive first (ARCHIVE), extract it into a folder of its own "
+                    "and build it there.",
         epilog="Anything else is passed to build-cartridge.py: --zip, "
                "--toc FILE, --check, --include-all-html.")
+    projectpaths.add_part_option(parser)
+    # A part's run started by the run of the whole project, which holds
+    # the project's lock already.
+    parser.add_argument("--locked", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--untargeted", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("-d", "--dir", default=None, metavar="DIR",
+                        help="the project's folder (default: the current one); a path "
+                             "given to another option is then read from DIR")
     parser.add_argument("--quiet", action="store_true",
                         help="don't trace each command as it runs")
-    parser.add_argument("--linked-documents", action="store_true",
-                        help="when this run unpacks a Common Cartridge, make "
-                        "each document its pages link to that can be "
-                        "converted a page of the book (unpack-cartridge.py "
-                        "--linked-documents)")
+    parser.add_argument("--into", metavar="FOLDER",
+                        help="with a project archive given first, the folder it's extracted "
+                             "into and built in (default: one named after it, in the current "
+                             "folder), which mustn't be there or must be empty")
+    parser.add_argument("--fetch", action="store_true",
+                        help="with a thin project archive given first, fetch the files it "
+                             "lists by URL before anything is built, saying first from where "
+                             "(lib/fetching.py)")
+    parser.add_argument("--store", metavar="FOLDER",
+                        help="with --fetch, where fetched files are kept by hash "
+                             "(~/.cache/textbookimprover/fetched)")
+    parser.add_argument("--insecure-urls", action="store_true", default=None,
+                        help="with --fetch, take http: addresses and certificates that aren't "
+                             "valid; each file is still checked by its hash")
+    parser.add_argument("--linked-documents", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--src-status", action="store_true",
+                        help="say how each part's sources differ from what its upstream "
+                             "file (project.parts.<part>.from) unpacks to, the files added, "
+                             "changed, and removed, and stop")
+    parser.add_argument("--strip-sources", nargs="?", const="private",
+                        choices=("private", "bare"), metavar="LEVEL",
+                        help="take the metadata about its people out of the part's own "
+                             "files in src/<part>/ (private, or bare), each original kept "
+                             "in originals/<part>/, and move Windows' marks of a download "
+                             "there: once, on a part with no from, before remediating")
     parser.add_argument("--check-only", action="store_true",
                         help="read, gate, pre-pass, filter, and write the "
                              "reports, then stop: no output directory is "
                              "written and nothing is packaged")
+    presets.add_options(parser)
+    parser.add_argument("--trust-latexmkrc", action="store_true", default=None,
+                        help="build a LaTeX book's own PDF with the book's .latexmkrc or "
+                             "latexmkrc, which latexmk runs as Perl: for a book of your own, "
+                             "never one from elsewhere; with --trust-latex yes")
+    parser.add_argument("--latexmkrc", action="store_true",
+                        help="--trust-latexmkrc's old name, kept until after 1.0")
+    latextrust.add_option(parser, help=latextrust.HELP.replace(
+        "(the default)", "(the default, but onlysafe for a project archive given first)"))
+    parser.add_argument("--active-content", choices=ACTIVE_CHOICES, default=None,
+                        metavar="HOW",
+                        help="what the run does where the book holds what can run in a "
+                             "reader's browser or a document's reader: a script, an event "
+                             "handler, a frame's own page, a script's address, a frame given "
+                             "the camera or more, a page's whole address sent to another "
+                             "site, a link's ping, raw Office markup that fetches or runs, "
+                             "any file the active-content report lists, or an SVG or a PDF "
+                             "in a target once it's built, the run's own PDFs among them. "
+                             "refuse stops the run; strip takes it out of the pages, the "
+                             "header and footer, the template the run writes, and each "
+                             "target's SVGs and PDFs, inside its EPUB, Word, and PowerPoint "
+                             "files too, a WARNING saying what was done with each kind, and "
+                             "stops for a file it copies as it is that holds what it can't "
+                             "take out (an Office file, a deck, one in the pass-through "
+                             "folder); allow (the default) keeps it, the report naming it. "
+                             "refuse or strip for a book from elsewhere")
+    parser.add_argument("--allow-read", action="append", default=[], metavar="FOLDER",
+                        help="let a LaTeX book's LaTeX, and the LaTeX a page supplies, read "
+                             "LaTeX's own files (a package, a class, a bibliography, an "
+                             "\\input) in FOLDER, outside the project, for this run; may be "
+                             "given again. Not a picture, nor the system's folders, the home "
+                             "folder, or a dot folder. A build made with it can't be packed")
+    parser.add_argument("--allow-read-anyway", action="append", default=[], metavar="FOLDER",
+                        help="as --allow-read, for a folder it refuses (a system folder, a "
+                             "drive's, one behind a dot name), with your eyes open: never "
+                             "the whole file system, your home folder or one holding it, nor /root; "
+                             "may be given again")
+    parser.add_argument("--allow-remote-pictures", action="store_true", default=None,
+                        help="leave a picture or a medium a page names by URL for a Word, "
+                             "PDF, or PowerPoint target to fetch as it builds, and the "
+                             "pages' readers as they read, where it otherwise stops the run; "
+                             "util/import-files.py --fetch saves each into the project "
+                             "instead")
+    parser.add_argument("--no-sandbox", action="store_true", default=None,
+                        help="convert without the sandbox (bubblewrap, or Landlock) that "
+                             "keeps a run to the project, its programs, and output/, with no "
+                             "network; for a book you trust, on a machine where neither "
+                             "works")
+    parser.add_argument("--sandbox-env", action="append", default=[], metavar="NAME",
+                        help="keep the environment variable NAME inside the sandbox, which "
+                             "keeps only TextbookImprover's own list; may be given again")
+    parser.add_argument("--sandbox-read", action="append", default=[], metavar="PATH",
+                        help="show the file or folder PATH inside the sandbox, read-only, "
+                             "for a program that needs it; may be given again. The read "
+                             "checks still take only what a part may read, and --allow-read")
+    parser.add_argument("--max-memory", metavar="SIZE",
+                        help="the memory each program the run starts may use (6G, 6000M; 0 "
+                             "for no limit); by default three quarters of the machine's")
+    parser.add_argument("--max-time", metavar="TIME",
+                        help="the processor time each program the run starts may use (7200, "
+                             "90m, 2h; 0 for no limit); by default 2h")
+    parser.add_argument("--max-file-size", metavar="SIZE",
+                        help="the largest file each program the run starts may write (8G, "
+                             "500M; 0 for no limit); by default 8G")
+    parser.add_argument("--max-processes", metavar="N",
+                        help="how many more processes and threads than you have when the "
+                             "run begins its programs may start (0 for no limit); by "
+                             "default 2048")
+    parser.add_argument("--jobs", type=int, metavar="N",
+                        help="how many LaTeX builds, or Pandoc conversions, run side by "
+                             "side; by default as many as fit in three quarters of the "
+                             "machine's memory, at 4 GB a build and 2 GB a conversion, up to "
+                             "the processors and four")
+    parser.add_argument("--draft", action="store_true",
+                        help="build where the project's manifest (ti-archive.yaml) would "
+                             "stop the run, its inputs changed under the release it "
+                             "records, and mark the build a draft, not a release, in the "
+                             "build record and the colophon")
+    parser.add_argument("--new-version", nargs="?", const="", default=None, metavar="V",
+                        help="write project-revised.yaml beside project.yaml, with "
+                             "project.version V or, without V, the manifest's version (or "
+                             "the project's) with its last number raised, and stop: for a "
+                             "new release of your own book")
+    parser.add_argument("--new-adapter", action="append", default=[], metavar="NAME",
+                        help="write project-adapted.yaml beside project.yaml, making the "
+                             "book an adaptation with NAME its adapter: a new identifier, "
+                             "the original in project.based_on, its authors kept; and stop. "
+                             "May be given again; with --publisher, --editor, --title, and "
+                             "--new-version V for the adaptation's own")
+    parser.add_argument("--new-author", action="append", default=[], metavar="NAME",
+                        help="as --new-adapter, for changes that make a new work: NAME its "
+                             "author in place of the original's, who are credited as the "
+                             "work it's based on")
+    parser.add_argument("--publisher", metavar="NAME",
+                        help="with --new-adapter or --new-author, the adaptation's "
+                             "publisher; without it, none")
+    parser.add_argument("--editor", action="append", default=[], metavar="NAME",
+                        help="with --new-adapter or --new-author, an editor of the "
+                             "adaptation's; may be given again")
+    parser.add_argument("--title", metavar="TITLE",
+                        help="with --new-adapter or --new-author, the adaptation's title, "
+                             "where it isn't the original's")
+    parser.add_argument("--relicense", metavar="LICENSE",
+                        help="with --new-adapter or --new-author, the adaptation's license "
+                             "in place of the original's; with --holder or --permission")
+    parser.add_argument("--holder", metavar="NAME",
+                        help="with --new-adapter or --new-author, the original's copyright "
+                             "holder, whom you are or act for: it's theirs to adapt and "
+                             "relicense, whatever its license")
+    parser.add_argument("--permission", metavar="TEXT",
+                        help="with --new-adapter or --new-author, the holder's permission to "
+                             "adapt or relicense the original, as it should be printed")
+    parser.add_argument("--permission-file", metavar="FILE",
+                        help="as --permission, read from FILE")
+    parser.add_argument("--rebuild", action="store_true",
+                        help="build every target and package, whatever its stamp says "
+                             "(as make -B does), keeping the caches in output/work/")
+    parser.add_argument("--clean", action="store_true",
+                        help="empty output/ first, its caches too, and build everything; "
+                             "only an output/ a run made, never through a link")
     parser.add_argument("--allow-unknown-keys", action="store_true",
                         help="report settings this version does not know "
                              "about instead of refusing them")
@@ -6911,36 +10402,337 @@ def main():
                         help="with --wcag, a note for each element axe-core names and each "
                              "check veraPDF failed, where each rule's are otherwise counted "
                              "in one (check-output.py --verbose)")
-    parser.add_argument("--latexmkrc", action="store_true",
-                        help="build a LaTeX book's own PDF with the book's .latexmkrc or "
-                             "latexmkrc, which latexmk runs as Perl: for a book of your own, "
-                             "never one from elsewhere")
+    archive = given_archive(sys.argv[1:])
+    if archive is not None:
+        del sys.argv[1]
     args, passthrough = parser.parse_known_args()
     TRACE = not args.quiet
-    LATEXMKRC = args.latexmkrc
-    if args.verbose and not args.wcag:
+    # One moment for the whole run, given to every program it starts as
+    # SOURCE_DATE_EPOCH: the person's, or the run's start, so its outputs
+    # are dated alike (lib/tiversion.py).
+    global MOMENT
+    try:
+        MOMENT = tiversion.one_moment()
+    except tiversion.BadMoment as exc:
+        die(f"{exc}. Nothing was converted.")
+    # And one answer for the copy's commit, which the colophon and the
+    # build record both name, found here, outside the sandbox.
+    tiversion.one_commit()
+    global LATEXMKRC, ALLOW_ARGS, ALLOW_REMOTE, ACTIVE, TRUST, TRUST_SAID, TRUST_RECORD
+    # A run in the sandbox, or a part's, is this one started again: what
+    # it said before isn't said twice.
+    again = bool(os.environ.get(sandbox.INSIDE))
+    if args.latexmkrc:
+        if not (again or args.locked):
+            say("WARNING: --latexmkrc is --trust-latexmkrc's old name, kept until after 1.0; "
+                "give --trust-latexmkrc.")
+        args.trust_latexmkrc = True
+    # The presets and the options they set (lib/presets.py): a project
+    # archive is built at --trust-latex onlysafe unless told otherwise,
+    # and a looser level given is said, as against a preset.
+    settled = presets.settle(
+        args, {"trust_latex": "onlysafe" if archive is not None else "yes"},
+        against={"trust_latex": "onlysafe"} if archive is not None else None,
+        against_source="a project archive's default")
+    if args.trust_latex != "yes" and args.trust_latexmkrc:
+        if "trust_latexmkrc" in settled.explicit:
+            die(f"--trust-latexmkrc runs a LaTeX book's own latexmk settings, and "
+                f"{settled.named(args, 'trust_latex')} builds no LaTeX book; give one or the "
+                "other. Nothing was converted.")
+        args.trust_latexmkrc = False
+    for line in [] if again or args.locked else settled.lines():
+        say(line)
+    LATEXMKRC = args.trust_latexmkrc
+    TRUST = args.trust_latex
+    TRUST_SAID = settled.named(args, "trust_latex")
+    TRUST_RECORD = {"level": TRUST, "preset": settled.preset,
+                    "looser": settled.looser_written()}
+    ACTIVE = None if args.active_content == "allow" else args.active_content
+    for how in ("refuse", "strip"):
+        ACTIVE_OPTION[how] = settled.named(args, "active_content") if ACTIVE == how \
+            else f"--active-content {how}"
+    # The list of files LaTeX attaches that the checks keep, read once
+    # here, where a list that doesn't read stops the run before anything
+    # is built, not in the middle of a check (lib/knownattachments.py).
+    import activecontent
+    import knownattachments
+    try:
+        activecontent.known_files()
+    except knownattachments.Problem as exc:
+        die(f"The list of files LaTeX attaches to a PDF doesn't read: {exc}. "
+            "Nothing was converted.")
+    if ACTIVE:
+        os.environ[pagefooter.ACTIVE_VARIABLE] = ACTIVE
+    else:
+        os.environ.pop(pagefooter.ACTIVE_VARIABLE, None)
+    ALLOW_REMOTE = args.allow_remote_pictures
+    # The limits first, so that every program this run starts, and the run
+    # in the sandbox, has them: the memory for this run too, the processor
+    # time for the programs it starts alone (lib/limits.py).
+    global LIMITS
+    try:
+        LIMITS = limits.Limits.given(args.max_memory, args.max_time, args.jobs,
+                                     args.max_file_size, args.max_processes)
+    except ValueError as exc:
+        die(f"{exc}. Nothing was converted.")
+    # The processes counted once, outside the sandbox, whose own count is
+    # its own; the run inside it inherits the limit.
+    LIMITS.apply(count_processes=not os.environ.get(sandbox.INSIDE))
+    if not os.environ.get(sandbox.INSIDE):
+        for line in LIMITS.warnings():
+            say(line)
+    SANDBOX_ENV[:] = sandbox_names(args.sandbox_env)
+    SANDBOX_READ[:] = sandbox_paths(args.sandbox_read)
+    # Before the run moves to the project's folder, so a folder given
+    # from where it was started is that one.
+    try:
+        allowed = texreads.allow(args.allow_read, anyway=args.allow_read_anyway)
+    except ValueError as exc:
+        die(f"{exc}. Nothing was converted.")
+    ALLOW_ARGS = [a for folder in allowed
+                  for a in ("--allow-read-anyway" if folder in texreads.OVERRIDDEN
+                            else "--allow-read", folder)]
+    for folder, why in [] if again else texreads.OVERRIDDEN.items():
+        say(f"WARNING: --allow-read-anyway {folder}: --allow-read would refuse it, since "
+            f"{why}. LaTeX may read its own files there for this run, as you asked.")
+    for folder in [] if again else allowed:
+        say(f"WARNING: --allow-read: LaTeX may read its own files (packages, classes, "
+            f"bibliographies, \\input files, not pictures) in {folder}, outside the project, "
+            "for this run. A target whose build runs LaTeX (a PDF, and every target of a "
+            "LaTeX book) can't be packaged once it's built so, since the project doesn't "
+            "hold what it read: build-cartridge.py refuses it until it's built again "
+            "without --allow-read.")
+    if args.clean and (args.check_only or args.src_status):
+        die(f"--clean empties output/ to build everything, and "
+            f"{'--check-only' if args.check_only else '--src-status'} builds nothing. "
+            "Nothing was converted.")
+    if args.verbose and not args.wcag and not again:
         import pdfcheck
         say(pdfcheck.WCAG_ALONE)
-    if wcag.choices_given(args) and not args.wcag:
+    if wcag.choices_given(args) and not args.wcag and not again:
         say(wcag.CHOICES_ALONE)
+    # A range message's file named from where the run was started.
+    ranges = os.environ.get(isbnranges.VARIABLE, "")
+    if ranges.strip() and ranges.strip().lower() != "off":
+        os.environ[isbnranges.VARIABLE] = os.path.abspath(ranges)
+    shortened = archive_option_started(passthrough)
+    if shortened:
+        die(f"{projectpaths.shown(shortened[0])} isn't an option; give {shortened[1]} in "
+            "full. Nothing was converted.")
+    stray = [a for a in passthrough if not a.startswith("-") and a.lower().endswith(
+        (".tiproj", ".tiproj.zip"))]
+    if archive is None and stray:
+        die(f"{projectpaths.shown(stray[0])} looks like a project archive: give it first, "
+            f"before every option (convert.py {projectpaths.shown(stray[0])} --quick). "
+            "Nothing was converted.")
+    if archive is None and (args.fetch or args.store or args.into
+                            or "insecure_urls" in settled.explicit):
+        die("--into, --fetch, --store, and --insecure-urls are for a project archive given "
+            "first, before every option (fetch-project.py fetches for a project's folder). "
+            "Nothing was converted.")
+    if archive is not None:
+        if args.dir is not None:
+            die(f"-d names a project's folder, and {projectpaths.shown(archive)} is an archive "
+                "to build in a folder of its own (--into); give one or the other. Nothing "
+                "was converted.")
+        if (args.store or "insecure_urls" in settled.explicit) and not args.fetch:
+            die("--store and --insecure-urls are --fetch's. Nothing was converted.")
+        args.dir = from_archive(archive, args)
+        # The runs this one starts, and its record, see the folder as -d,
+        # and the level an archive is built at, which they'd otherwise take
+        # for a project folder's.
+        sys.argv[1:] = ["-d", args.dir] + without_archive_options(sys.argv[1:]) + (
+            [latextrust.OPTION, args.trust_latex]
+            if "trust_latex" not in settled.explicit and not settled.preset else [])
+    if args.dir is not None:
+        try:
+            os.chdir(args.dir)
+        except OSError as exc:
+            die(f"-d {args.dir}: {exc.strerror or exc}. Nothing was converted.")
     base = os.getcwd()
+    # A run started among a project's sources or outputs is told where
+    # the project is: it doesn't take the folder it's in for a book, and
+    # doesn't adopt the project it finds above.
+    above = projectpaths.inside_project(base)
+    if above:
+        die(f"{base} is inside the project {above}, among its sources or its outputs. Run "
+            f"this from the project's folder, or give it with -d {above}. Nothing was "
+            "converted.")
+    if args.linked_documents:
+        die("--linked-documents is unpack-cartridge.py's option, and a run takes it from "
+            "the part's from in project.yaml:\n\n      from:\n        file: "
+            "upstream/course.imscc\n        options: [--linked-documents]\n\nNothing was "
+            "converted.")
+    part_folders(base)
+    why = projectpaths.not_a_project(base)
+    if why:
+        die(f"{why} Nothing was converted.")
+    # From here on a file of the project's is named from its folder, by
+    # this run and by the tools it starts.
+    projectpaths.name_from_project(base, stdout=True)
+    # Everything in a project's folder is the project's to read, so some
+    # folders can't be one.
+    why = projectpaths.refused_root(base)
+    if why:
+        die(f"{base} can't be a project's folder: {why}. Nothing was converted.")
+    try:
+        laid = sorted(e.name for e in os.scandir(P(base).top("src")))
+    except OSError:
+        laid = []
+    why = projectpaths.refused_link(base, laid) or projectpaths.outward_link(base)
+    if why:
+        die(f"{why}. Nothing was converted.")
+    why = outline_problem(base, passthrough)
+    if why:
+        die(f"{why} Nothing was converted.")
+    if not again:
+        propose(base, args)
 
     for required in (FIGURE_FILTER, MATH_FILTER, TITLE_FILTER, MEDIA_FILTER,
                      HEADER_FILTER, PAGE_CSS):
         if not os.path.isfile(required):
             die(f"Missing {required} -- save it alongside this script.")
+    # A run builds one part, so a project whose targets are made from
+    # more than one is a run of each, started here, one after another.
+    global PART, DEFAULT_PART, PART_KIND, PART_ARGS, BESIDE_ARGS
+    parts, DEFAULT_PART = project_parts(base)
+    old = old_places(base)
+    if old:
+        die(f"{CONFIG_NAME} sets {', '.join(old)}, which isn't read: a part's sidecars are "
+            "in sidecars/<part>/ under their standard names, and its drafts and reports "
+            "are written to output/reports/<part>/. Take the setting out, and move a "
+            "sidecar it named to sidecars/<part>/ under its standard name. Nothing was "
+            "converted.")
+    # Before the parts' runs and the sandbox, once: the ISBN agency's
+    # ranges are in a cache outside the project, or fetched.
+    if not (args.locked or again or args.src_status):
+        isbn_hyphens(base)
+    if not args.locked:
+        # output/ is the run's own, and one run at a time writes it.
+        projectpaths.claim_output(base)
+        projectpaths.lock(base)
+        if args.clean:
+            # Emptied by the run that holds the lock, before anything is
+            # put in it; a part's run that a project's run started finds
+            # it emptied.
+            emptied = projectpaths.clean_output(base)
+            say(f"--clean: output/ is emptied ({emptied} thing(s) in it, caches too), "
+                "and everything is built.")
+    # The run's temporary files, and those of every program it starts,
+    # are kept in the project and cleared by the next run.
+    projectpaths.use_tmp(base, empty=not args.locked)
+    # Each target is built beside its folder and swapped in when it's
+    # built; what a stopped run left of its builds is put right first.
+    if not args.locked:
+        for name in projectpaths.settle(base):
+            say(f"NOTE: output/{name}/ is put back as it was: an earlier run stopped "
+                "while replacing it, and this run builds it again.")
+    if projectpaths.build_beside(base):
+        BESIDE_ARGS = ["--beside"]
+    # The build record is the run's that holds the lock, written when it
+    # ends (lib/buildrecord.py); a part's run leaves its own part.
+    global RECORD_BASE, RECORD_CHECKS
+    if not (args.locked or args.check_only or args.src_status) \
+            and projectpaths.builds_beside():
+        import buildrecord
+        buildrecord.clear_fragments(base)
+        RECORD_BASE = base
+        RECORD_CHECKS = "quick" if args.quick else "wcag" if args.wcag else "full"
+    # The release the project's manifest records, compared with its inputs
+    # before any part is read (lib/projectarchive.py), by the run that
+    # holds the lock.
+    if not (args.locked or args.check_only or args.src_status):
+        identity_check(base, parts, args.draft)
+    wanted = [name for name in parts if name in targets_parts(base, DEFAULT_PART)]
+    # A part no target names is still unpacked and checked, its reports
+    # written for its sidecars, nothing built: its decisions can be made
+    # before anything is built from it.
+    untargeted = [name for name in parts if name not in wanted] if not args.part else []
+    global UNTARGETED
+    UNTARGETED = args.untargeted
+    if args.part:
+        if args.part not in parts:
+            die(f"--part {args.part}: the project's parts are "
+                f"{', '.join(parts) or 'none'}. Nothing was converted.")
+        PART = args.part
+    elif len(wanted) > 1 or untargeted:
+        worst = 0
+        for name in wanted:
+            say(f"\nPart {name} (src/{name}/):")
+            done = subprocess.run([sys.executable, os.path.abspath(__file__),
+                                   "--part", name, "--locked"]
+                                  + without_dir(sys.argv[1:]))
+            worst = max(worst, done.returncode)
+        for name in untargeted:
+            say(f"\nPart {name} (src/{name}/), which no target names: checked, its reports "
+                f"written, nothing built. A target with part: {name} builds it.")
+            done = subprocess.run([sys.executable, os.path.abspath(__file__),
+                                   "--part", name, "--locked", "--untargeted"]
+                                  + without_dir(sys.argv[1:]))
+            worst = max(worst, done.returncode)
+        return worst
+    else:
+        PART = wanted[0] if wanted else DEFAULT_PART
+    PART_KIND = parts.get(PART)
+    if PART != DEFAULT_PART and PART_KIND not in ("slides", None) and not again \
+            and not part_setting(base, PART, "identifier"):
+        say(f"WARNING: the part {PART} has no identifier of its own (project.parts."
+            f"{PART}.identifier), so what's packaged from it carries the project's: an "
+            f"LMS would take its cartridge and {DEFAULT_PART}'s for one course, the "
+            "second imported over the first.")
+    PART_ARGS = ["--part", PART]
+    projectpaths.set_part(PART, base)
+    global PART_BASE
+    PART_BASE = base
+
     # What of Pandoc's data folders a run leaves alone (lib/pandocrun.py).
-    for line in pandocrun.notices():
+    for line in [] if again else pandocrun.notices():
         say(line)
 
-    unpack_archives(base, check_only=args.check_only,
-                    linked_documents=args.linked_documents)
+    # Unpacked before the sandbox, which shows the sources read-only.
+    # A part no target names is unpacked as a run that builds would, unless
+    # the person asked for --check-only, and then checked (UNTARGETED).
+    asked_check_only = args.check_only
+    if UNTARGETED:
+        args.check_only = True
+    if not again and unpack_upstream(base, PART, check_only=asked_check_only,
+                                     status=args.src_status):
+        # Nothing of the part's is there to check until a run unpacks it.
+        return 0
+    if args.src_status:
+        return 0
+    # A part reads only its own folders: a link among its sources or its
+    # sidecars that leads out of them stops the run before anything is
+    # read through it.
+    linked = projectpaths.outside_links(base, PART)
+    if linked:
+        for link, real in linked:
+            say(f"ERROR: {link} is a link to {real}, which leads out of the part's own "
+                "folder.")
+        die(f"Stopping: {len(linked)} link(s) among the part's sources or sidecars lead out of "
+            f"them, and a part reads only its own folders (src/{PART}/, sidecars/{PART}/). "
+            "Put a copy of each file in the link's place. Nothing was converted.")
+    check_kinds(base)
+
+    def before(run):
+        # Outside the sandbox, where the sources can be written, once the
+        # sandbox is known: --strip-sources parses the files in it (run).
+        if args.strip_sources:
+            strip_sources(base, PART, args.strip_sources, run)
+        elif first_run_unpacked(base):
+            report_source_metadata(base, PART, run)
+        report_downloads(base, PART)
+    # What's left is read and built inside the sandbox: this run starts
+    # itself again there, and waits.
+    code = enter_sandbox(base, args, before)
+    if code is not None:
+        return code
     import deckrun
     # A deck's reference document beside the decks is their look, not a
     # deck (slides.reference_doc).
     looks = {os.path.normcase(os.path.abspath(resolve_path(base, name)))
              for name in oerconfig.reference_docs(P(base).config_file())}
-    decks = [name for name in deckrun.deck_sources(base)
+    decks = [name for name in deckrun.deck_sources(base, saved=False)
              if os.path.normcase(os.path.abspath(P(base).source(name))) not in looks]
     # Decks in another format, saved as PowerPoint before they're read
     # (save_other_decks), are PowerPoint decks for what the folder is,
@@ -6953,41 +10745,67 @@ def main():
                                     decks_only=bool(decks or others) and not book_here,
                                     pptx_decks=bool(decks or (others and not markdown_here)),
                                     markdown_decks=bool(markdown_here))
+    # LuaLaTeX can't date a PDF by a moment past 2038 (latexbuild.late_moment).
+    import latexbuild
+    late = latexbuild.late_moment(MOMENT[0]) \
+        if any(target.format == "pdf" for target in targets) else None
+    if late:
+        say(f"WARNING: {late}.")
+        os.environ[latexbuild.DATE_SAID] = "1"
+    # An audience that isn't one stops the run before anything is built:
+    # a page meant for instructors alone would otherwise go to learners.
+    from bookcontents import audience_problems
+    wrong = audience_problems(project.get("contents"))
+    if wrong:
+        die("; ".join(wrong[:3]) + (f"; and {len(wrong) - 3} more" if len(wrong) > 3 else "")
+            + ". An audience names who a page or group is for: learners, instructors, or "
+            "mentors, or a list of them. Nothing was built.")
+    global STRIP
+    if not args.check_only:
+        STRIP = (project.get("strip_metadata") or "private", project.get("keep_metadata") or [])
+    ACTIVE_OUTCOME.clear()
+    record_active()
+    report_active_content(base, PART)
     # A folder is a book or a set of slides: slides when project.kind says
     # so, or when it says nothing and the folder holds decks alone.
     slides = KIND_DECLARED == "slides" or (KIND_DECLARED is None and bool(decks or others)
                                            and not book_here)
+    edition_problems(targets, slides, project)
     if decks and not slides:
         say(f"NOTE: {len(decks)} PowerPoint deck(s) here are left out ("
             + ", ".join(decks[:4]) + (", ..." if len(decks) > 4 else "")
-            + "): a deck isn't a page of a book. In a folder of their own, decks "
-            "are slides, each checked and remediated (project.kind: slides).")
+            + "): a deck isn't a page of a book. In a part of their own, decks are "
+            "slides, each checked and remediated: a folder beside this one in src/, "
+            f"named in {PROJECT_NAME} under project.parts with kind: slides.")
     if others and not slides:
         say(f"NOTE: {len(others)} deck(s) in other formats here are left out ("
             + ", ".join(others[:4]) + (", ..." if len(others) > 4 else "")
-            + "): a deck isn't a page of a book. In a folder of their own, decks "
-            "are slides, each saved as PowerPoint, checked, and remediated "
-            "(project.kind: slides).")
+            + "): a deck isn't a page of a book. In a part of their own, decks are "
+            "slides, each saved as PowerPoint, checked, and remediated: a folder beside "
+            f"this one in src/, named in {PROJECT_NAME} under project.parts with kind: "
+            "slides.")
     if slides and others and markdown_here and not decks:
         say(f"NOTE: {len(others)} deck(s) in other formats here are left out ("
             + ", ".join(others[:4]) + (", ..." if len(others) > 4 else "")
-            + "): this folder's slides are its decks written in Markdown, and a slides run "
-            "reads one kind of deck for now.")
+            + f"): the part {PART}'s slides are its decks written in Markdown, and a slides "
+            "run reads one kind of deck for now.")
         others = []
     if slides and decks and markdown_here:
         # The two kinds' runs write the same reports, PowerPoint decks'
         # from the decks themselves (deckrun.py) and Markdown decks' from
-        # the filter, so a folder holds one kind.
-        die(f"This folder is slides, with {len(decks)} PowerPoint deck(s) and "
+        # the filter, so a part holds one kind.
+        die(f"The part {PART} is slides, with {len(decks)} PowerPoint deck(s) and "
             f"{len(markdown_here)} written in Markdown ({decks[0]}, {markdown_here[0]}). "
-            "Put each kind in a folder of its own: a slides run reads one kind of deck "
-            "for now. Nothing was converted.")
+            "Put each kind in a part of its own, a folder in src/ named in "
+            f"{PROJECT_NAME} under project.parts with kind: slides: a slides run reads "
+            "one kind of deck for now. Nothing was converted.")
     if slides and others:
-        if save_other_decks(base, alone=not decks, looks=looks,
-                            check_only=args.check_only) and not decks:
-            sys.exit(0)
+        would = save_other_decks(base, alone=not decks, looks=looks,
+                                 check_only=args.check_only)
         decks = [name for name in deckrun.deck_sources(base)
                  if os.path.normcase(os.path.abspath(P(base).source(name))) not in looks]
+        if would and not decks:
+            sys.exit(0)
     # Pandoc 3.9 introduced the options this script relies on. Earlier
     # versions accept most of the command line and quietly do something
     # else: 3.6 and older write grid tables without cell spans, so a table
@@ -7008,8 +10826,13 @@ def main():
             die(f"Pandoc {version} is too old; 3.9 or later is required." + why)
     global PASSTHROUGH
     PASSTHROUGH = str(project.get("passthrough", "_pt") or "").strip("/")
+    audience_variant_problems(base)
+    orphan_variant_problems(base, targets, project)
+    globals()["VARIANT_FILES"] = VARIANT_FILES | {
+        os.path.basename(p) for files in audience_variants(base).values()
+        for p in files.values()}
     for target in targets:
-        target.variants = variant_sources(base, target.name)
+        target.variants = variant_sources(base, target)
         for setting in OWN_FILES:
             own_file(target, setting, base)
     language = project["language"]
@@ -7020,6 +10843,8 @@ def main():
                   if str(entry).strip()]
     LATEX_MACROS = str(first["latex.macros"] or "").strip()
     WORD_DELETIONS = str(first["word.tracked_deletions"] or "accept")
+    global FIX_NAMES
+    FIX_NAMES = bool(first["media.fix_names"])
     #                           which the configuration keeps out of targets
     # A source a program would take for one of its options, before any is
     # read (named_as_options).
@@ -7043,10 +10868,10 @@ def main():
             else:
                 seen_sources[mode] = target.name
 
-    paths = {key: resolve_path(base, first[f"sidecars.{key}"])
+    paths = {key: P(base).sidecar(first[f"sidecars.{key}"])
              for key in ("table_captions", "image_alt", "table_headers",
                          "page_names", "bare_links", "math_keep", "slide_titles",
-                         "reading_order", "languages")}
+                         "reading_order", "drawn_lists", "languages")}
     for key, default in (("table_captions", "table-captions.csv"),
                          ("image_alt", "image-alt.csv"),
                          ("bare_links", "bare-links.csv"),
@@ -7055,16 +10880,45 @@ def main():
                          ("math_keep", "math-keep.csv"),
                          ("slide_titles", "slide-titles.csv"),
                          ("reading_order", "reading-order.csv"),
+                         ("drawn_lists", "drawn-lists.csv"),
                          ("languages", "languages.csv")):
         check_sidecar(paths[key], f"sidecars.{key}", default, base)
-    reports = {key: resolve_path(base, first[f"reports.{key}"])
+    # How many of the sidecars' values were drafted, and checked, for a
+    # colophon whose entry asks (review: true), here and in the EPUB's
+    # and the PDF's builds, which read them from the part's work folder.
+    REVIEW_COUNTS[:] = reviewcounts.counts(paths)
+    counted = P(base).work_file(reviewcounts.NAME)
+    os.makedirs(os.path.dirname(counted), exist_ok=True)
+    with projectpaths.open_below(P(base).top(), counted, encoding="utf-8") as fh:
+        json.dump([list(item) for item in REVIEW_COUNTS], fh)
+    # What's built, once a deck in another format is saved as PowerPoint
+    # into the work folder and the sidecars are UTF-8: a target whose stamp matches
+    # its last build's isn't, and a part whose targets are all up to date
+    # isn't read, though its package is still asked whether it is.
+    # A part with a target to build is read for all of them, so that its
+    # reports cover every one; the up-to-date ones aren't built.
+    every = list(targets)
+    current = []
+    if projectpaths.builds_beside() and not args.check_only:
+        stamp_targets(base, targets, latex_book_here(base))
+        build, current = targets_to_build(
+            targets, rebuild=args.rebuild,
+            together=("source",) if slides and not DECK_RUN else ())
+        if not build:
+            recheck_outputs(base, every, args, slides=slides)
+            record_part(base, every)
+            if slides:
+                return 1 if SAVE_FAILED else 0
+            return package_book(base, every, [], project, passthrough, args)
+    reports = {key: P(base).report(first[f"reports.{key}"])
                for key in ("table_captions_missing", "image_alt_missing",
                            "bare_links_new", "fidelity",
                            "table_headers_new", "table_headers_report",
                            "page_names_new", "page_names_report",
                            "media_unresolved", "spacer_images",
                            "output_check", "math_repaired", "ids_renamed",
-                           "slide_titles_new", "reading_order_new", "slides_check",
+                           "slide_titles_new", "reading_order_new", "drawn_lists_new",
+                           "slides_check",
                            "languages_new")}
     pptx_code, pptx_targets = 0, targets
     if slides and not DECK_RUN:
@@ -7083,7 +10937,7 @@ def main():
         if latex_book_here(base):
             others.append("its LaTeX")
         if others:
-            say(f"NOTE: what else this folder holds is left out ("
+            say(f"NOTE: what else src/{PART}/ holds is left out ("
                 + ", ".join(others[:4]) + (", ..." if len(others) > 4 else "")
                 + "): it's slides (project.kind), and its decks are the files "
                 "written in Markdown.")
@@ -7155,6 +11009,13 @@ def main():
         output_dirs = [t.output_dir for t in targets]
         latex_main = [] if DECK_RUN else latex_masters(base, skip=output_dirs)
         master = latex_main[0] if latex_main else None
+        if master and TRUST != "yes":
+            # Its drawings are LaTeX's to render, for every target, and its
+            # preamble and macros are LaTeX of its own.
+            die(f"The part is a LaTeX book ({master}), and {TRUST_SAID} builds "
+                "none: LaTeX renders its drawings for every target, from its own preamble "
+                "and macros. --trust-latex yes runs its LaTeX, for a book you trust. Nothing "
+                "was converted.")
         # images.downsample and images.compress make their copies with
         # Pillow: without it, said before a page is read rather than once
         # they all are.
@@ -7236,15 +11097,30 @@ def main():
             for name in docs:
                 with zipfile.ZipFile(P(base).source(name)) as z:
                     if "word/document.xml" in z.namelist() and wordrepairs.count_deletions(
-                            z.read("word/document.xml").decode("utf-8", "replace")):
+                            bags.read_member(z, "word/document.xml").decode("utf-8", "replace")):
                         with_deletions.append(name)
             if with_deletions:
                 say(f"WARNING: {len(with_deletions)} Word file(s) have text deleted with tracked "
                     "changes, which won't appear: " + ", ".join(with_deletions[:5])
                     + (", ..." if len(with_deletions) > 5 else "")
                     + ". word.tracked_deletions: strike keeps it, struck through.")
-        prepass = list(docs) + [P(base).raw(s)
+        prepass = [P(base).source_arg(d) for d in docs] + [P(base).raw(s)
                                 for s in list(html_stems) + (tex_stems if master else [])]
+        # Each variant's tables too, under the variant's own name, which
+        # its filter looks them up by (SOURCE_FILE_STEM): a Word variant's
+        # tables had been judged against its page's, place by place. An
+        # HTML variant's reading goes by a copy named for the variant.
+        if not DECK_RUN:
+            for stem, path in every_variant(base, targets, set(stems)):
+                if path.endswith(".docx"):
+                    prepass.append(os.path.abspath(path))
+                elif path.endswith(".html"):
+                    read = read_variant(base, stem, path, work, env)
+                    named = os.path.join(work, "prepass", variant_key(path) + ".json")
+                    os.makedirs(os.path.dirname(named), exist_ok=True)
+                    shutil.copyfile(read, named)
+                    prepass.append(named)
+            stop_on_slips()
         if prepass:
             env["TABLE_HEADERS_RESOLVED"] = os.path.join(work,
                                                         "table-headers.json")
@@ -7262,7 +11138,7 @@ def main():
                            {os.path.abspath(o) for o in output_dirs}
                            for m in latexsource.masters(P(base).source(d)))
             die("No .docx, .md, .adoc, .html, or LaTeX files here, so there is "
-                "nothing to convert."
+                "nothing to convert." + unpacked_elsewhere(base)
                 + (f" {len(below)} whole LaTeX document(s) are in a folder below: "
                    + ", ".join(below[:4]) + (", ..." if len(below) > 4 else "")
                    + ". latex.main can name them, by path or pattern "
@@ -7300,6 +11176,7 @@ def main():
                 open(PAGE_CSS, encoding="utf-8") as css:
             fh.write("<style>\n" + css.read() + "</style>\n")
         pages_by_dir = {}
+        source_variants = []
         for target in targets:
             if target.pages_dir in pages_by_dir:
                 continue
@@ -7309,15 +11186,23 @@ def main():
             fenv["TITLE_TARGETS"] = " ".join(t.name for t in targets
                                              if t.pages_dir == target.pages_dir)
             raw = read_variants(base, target, work, env)
+            fenv["IMAGE_ALT"] = variant_alt_rows(base, target.variants.items(),
+                                                 fenv["IMAGE_ALT"], work)
             variant_languages(base, target, raw, project)
             variant_stems = [s for s in raw if s not in stems]
             pages = filter_pages(base, stems + variant_stems, target, fenv,
-                                 raw)
+                                 raw, {s: variant_key(target.variants[s]) for s in raw})
+            active_pages(pages, base)
+            if not DECK_RUN and any(t.format == "source" and not t.current
+                                    and t.pages_dir == target.pages_dir for t in targets):
+                source_variants = filter_source_variants(base, targets, stems, target,
+                                                         fenv, work, env)
             if target["links.rewrite_publisher"]:
                 rewrite_publisher_links(pages)
             pages_by_dir[target.pages_dir] = split_pages(
                 target, pages, paths, reports,
                 splitting=any(int(t["pages.split_level"]) > 0 for t in targets))
+            drop_stale_pages(target.pages_dir, pages_by_dir[target.pages_dir])
         report_languages(project, reports, paths, wholes=whole_book_outputs(
             targets, bool(master), book_packaged(targets, base)))
         # Formulas in running text the pages set in display style, kept so
@@ -7346,6 +11231,46 @@ def main():
                         os.path.basename(path)[:-len(INTERMEDIATE)]])
                 pages_by_dir[target.pages_dir] += written_hand
         hand_stems = set(hand)
+        if not DECK_RUN:
+            for pages in pages_by_dir.values():
+                contents_name_a_page(base, project, pages)
+
+        # ---- 4.62 each license entry's sentence, at the end of its pages ----
+        # The book's license beside its originals' (project.based_on): a
+        # reading of the licenses, said, not a stop.
+        import lineage
+        for problem in lineage.license_problems(project):
+            say(f"WARNING: {problem}. This is a reading of the license, not legal advice.")
+        if DECK_RUN:
+            # A colophon a deck holds, from a target's output made the
+            # deck, goes before its credits are added (strip_deck_colophon).
+            strip_deck_colophons(pages_by_dir)
+        credited = set()
+        for pages in pages_by_dir.values():
+            credited.update(add_license_statements(project, pages, decks=DECK_RUN))
+        if credited:
+            say(f"{len(credited)} page(s) given the sentence their licenses entry "
+                "asks for: " + ", ".join(sorted(credited)))
+        DECK_LICENSES.clear()
+        DECK_LICENSE_LINKS.clear()
+        if DECK_RUN:
+            DECK_LICENSES.update({stem: deck_license(project, stem) for stem in stems})
+            DECK_LICENSE_LINKS.update({stem: license_links(project, stem) for stem in stems})
+        DECK_COLOPHON_PAGES.clear()
+        for target in targets if DECK_RUN else []:
+            if target.current or str(target["slides.colophon"] or "off") == "off":
+                continue
+            if target.format in ("html", "revealjs", "pptx", "pdf"):
+                deck_colophons(target, pages_by_dir[target.pages_dir], project, work,
+                               [s for s in stems if s not in hand_stems])
+            else:
+                say(f"NOTE: slides.colophon is for a target with format html, revealjs, "
+                    f"pptx, or pdf; target {target.name}'s {target.format} writes none.")
+        if credited & hand_stems:
+            say("WARNING: " + ", ".join(sorted(credited & hand_stems)) + ": a "
+                "hand-written page's HTML is copied as it is, so it doesn't get the "
+                "sentence its licenses entry asks for; the EPUB and the PDF do. Write "
+                "it into the page.")
 
         # ---- 4.65 images wider than they're shown (images.downsample) -------
         prepare_downsampled(targets, pages_by_dir, base, work, latex_book=bool(master))
@@ -7354,41 +11279,59 @@ def main():
         written = {}
         losses = []
         renv = dict(env, HEADER_INCLUDES_FILE=css_header)
+        passage_check(pages_by_dir)
+        book_project = project
         for target in targets:
+            if target.current:
+                continue
+            # The edition the target builds leaves out the pages its
+            # audience doesn't name (edition_cut), from every file it
+            # writes, and its files carry the edition's identifier, ISBNs,
+            # and DOI (editions.view).
+            project = editions.view(book_project, getattr(target, "edition", None))
+            left = edition_cut(target, project, pages_by_dir[target.pages_dir]) \
+                if target.format in ("html", "docx") else set()
             if target.format == "source":
                 written[target.name] = remediate_sources(
                     target, base, docs, paths, env, html_stems,
                     language if LANGUAGE_DECLARED else None, work, markdown,
-                    latex_parts, [t.output_dir for t in targets], project["language"])
+                    latex_parts, [t.output_dir for t in targets], project["language"],
+                    source_variants)
             if target.format in SOURCE_TARGETS or target.format == "docx":
                 written[target.name] = render_markdown(
                     target, [p for p in pages_by_dir[target.pages_dir]
                              if os.path.basename(p)[:-len(INTERMEDIATE)]
                              not in hand_stems], base, work, project, renv,
-                    losses)
+                    losses, left)
             if target.format == "html":
-                rendered = [p for p in pages_by_dir[target.pages_dir]
+                rendered = [deck_intermediate(target, os.path.basename(p)[:-len(INTERMEDIATE)])
+                            if DECK_RUN else p for p in pages_by_dir[target.pages_dir]
                             if os.path.basename(p)[:-len(INTERMEDIATE)]
-                            not in hand_stems]
+                            not in hand_stems | left]
                 # Its pages' stylesheet: page.css, then the book's own
                 # (html.css), where it has one.
                 tenv = dict(renv, HEADER_INCLUDES_FILE=page_header(
                     target, base, work, css_header))
                 written[target.name] = render_html(
                     target, rendered, base, fragments[target.name], language,
-                    tenv)
+                    tenv, project)
                 written[target.name] += copy_hand_pages(
-                    base, hand, target.output_dir, target.variants)
+                    base, [s for s in hand if s not in left], target.output_dir,
+                    target.variants, {s: license_links(project, s) for s in hand})
                 tree, titles, api = book_tree(
                     project, pages_by_dir[target.pages_dir],
-                    numbering_for(target, project))
+                    numbering_for(target, project), target_audience(target))
+                withheld = set()
+                if str(target["colophon"]) == "off":
+                    withheld = generated_kinds(tree) & {"colophon"}
+                    tree = leave_out(tree, "colophon")
                 if numbering_for(target, project):
                     number_page_headings(target, tree, titles, page_formula_texts(
                         pages_by_dir[target.pages_dir]))
                 others = other_languages(pages_by_dir[target.pages_dir], language)
                 written[target.name] += write_generated(
                     target, tree, titles, api, base, work,
-                    fragments[target.name], language, tenv, others)
+                    fragments[target.name], language, tenv, others, project, withheld)
                 for path in arrange_notes(target, rendered, base, work,
                                           fragments[target.name], language,
                                           tenv, tree, titles, others):
@@ -7400,6 +11343,9 @@ def main():
                 for path in written[target.name]:
                     if path.endswith(".html") and os.path.basename(path)[:-5] not in hand_stems:
                         mark_book_parts(path, language)
+            if target.name in written:
+                written[target.name] = target.put_in_place(written[target.name])
+        project = book_project
 
         # ---- 5. reports, once per book ----------------------------------------
         # A PowerPoint deck's are its checks', about the deck itself, written
@@ -7456,7 +11402,7 @@ def main():
         # ---- 5.5 EPUBs, per epub3 target -------------------------------------
         epubs = []
         for target in targets:
-            if target.format != "epub3":
+            if target.format != "epub3" or target.current:
                 continue
             found = os.path.join(work, f"fidelity-{target.name}.tsv")
             if os.path.exists(found):
@@ -7465,7 +11411,7 @@ def main():
                                             pages_by_dir[target.pages_dir])
             if not named:
                 continue
-            result = run(["python3", EPUB_TOOL, "-d", base,
+            result = run(["python3", EPUB_TOOL, "-d", base, *PART_ARGS, *BESIDE_ARGS,
                           "--target", target.name,
                           "--intermediates", target.pages_dir]
                          + (["--title", title] if title else []),
@@ -7476,20 +11422,21 @@ def main():
             sys.stderr.write(result.stderr)
             if result.returncode:
                 die(f"The EPUB for target {target.name} wasn't built.")
-            epubs += [line for line in result.stdout.split("\n")
-                      if line.strip()]
+            epubs += target.put_in_place([line for line in result.stdout.split("\n")
+                                          if line.strip()])
             # The EPUB is built from the whole book in one run, so its rows
             # name the item, not the page.
             collect_losses(found, target.name, "(book)", losses)
         # ---- 5.6 PDFs, per pdf target ----------------------------------------
         pdfs = []
         for target in targets:
-            if target.format != "pdf":
+            if target.format != "pdf" or target.current:
                 continue
             if DECK_RUN:
                 # A PDF per deck, not one of the whole folder.
-                pdfs += deck_pdfs(target, [s for s in stems if s not in hand_stems],
-                                  DECK_SOURCES, base, language)
+                pdfs += target.put_in_place(deck_pdfs(
+                    target, [s for s in stems if s not in hand_stems],
+                    DECK_SOURCES, base, language))
                 continue
             # A LaTeX book's own build titles its PDF as its \title does.
             own_build = master and str(target["pdf.from"]) == "book"
@@ -7498,11 +11445,12 @@ def main():
             if not named:
                 continue
             if own_build:
-                pdfs += latex_book_pdf(target, base, latex_parts, paths, work,
-                                       language if LANGUAGE_DECLARED else None,
-                                       project, targets)
+                pdfs += target.put_in_place(latex_book_pdf(
+                    target, base, latex_parts, paths, work,
+                    language if LANGUAGE_DECLARED else None, project, targets))
                 continue
-            result = run(["python3", PDF_TOOL, "-d", base,
+            result = run(["python3", PDF_TOOL, "-d", base, *PART_ARGS, *BESIDE_ARGS, *ALLOW_ARGS,
+                          latextrust.OPTION, TRUST,
                           "--target", target.name,
                           "--intermediates", target.pages_dir]
                          + (["--title", title] if title else []),
@@ -7512,12 +11460,12 @@ def main():
             sys.stderr.write(result.stderr)
             if result.returncode:
                 die(f"The PDF for target {target.name} wasn't built.")
-            pdfs += [line for line in result.stdout.split("\n")
-                     if line.strip()]
+            pdfs += target.put_in_place([line for line in result.stdout.split("\n")
+                                         if line.strip()])
         # ---- 5.61 PowerPoint files, per pptx target: a deck's own --------
         pptxs = []
         for target in targets:
-            if target.format == "pptx":
+            if target.format == "pptx" and not target.current:
                 if PPTX_RUN:
                     say(f"WARNING: target {target.name} rebuilds {len(stems)} PowerPoint "
                         f"deck(s) on slides.reference_doc, "
@@ -7529,24 +11477,27 @@ def main():
                         "transitions, and what the conversion leaves out of every target. "
                         "It's for moving decks onto a template; a format: source target's "
                         "copy is the deck itself, its design kept.")
-                pptxs += deck_pptxs(target, [s for s in stems if s not in hand_stems],
-                                    DECK_SOURCES, base, language, work)
+                pptxs += target.put_in_place(deck_pptxs(
+                    target, [s for s in stems if s not in hand_stems],
+                    DECK_SOURCES, base, language, work))
         # ---- 5.62 reveal.js presentations, per revealjs target -----------
         presentations = []
         for target in targets:
-            if target.format == "revealjs":
-                presentations += deck_presentations(
-                    target, [s for s in stems if s not in hand_stems], base, language)
+            if target.format == "revealjs" and not target.current:
+                presentations += target.put_in_place(deck_presentations(
+                    target, [s for s in stems if s not in hand_stems], base, language))
         # ---- 5.65 LaTeX, per latex target: the PDF target's own LaTeX,
         # a master and a file per chapter, for an author to go on with.
         for target in targets:
-            if target.format != "latex":
+            if target.format != "latex" or target.current:
                 continue
             named, title = name_book_target(target, base,
                                             pages_by_dir[target.pages_dir])
             if not named:
                 continue
-            result = run(["python3", PDF_TOOL, "-d", base, "--latex-target",
+            result = run(["python3", PDF_TOOL, "-d", base, *PART_ARGS, *BESIDE_ARGS, *ALLOW_ARGS,
+                          latextrust.OPTION, TRUST,
+                          "--latex-target",
                           "--target", target.name,
                           "--intermediates", target.pages_dir]
                          + (["--title", title] if title else []),
@@ -7554,8 +11505,10 @@ def main():
             sys.stderr.write(result.stderr)
             if result.returncode:
                 die(f"The LaTeX for target {target.name} wasn't written.")
-        # After the EPUBs, which report their losses as they're built.
-        write_fidelity(losses, reports["fidelity"])
+            target.put_in_place()
+        # After the EPUBs, which report their losses as they're built; an
+        # up-to-date target's are the last run's.
+        write_fidelity(kept_losses(reports["fidelity"], current) + losses, reports["fidelity"])
 
         # ---- 5.7 check, per target -------------------------------------------
         # Findings go to one report beside the others and never stop the
@@ -7564,6 +11517,14 @@ def main():
         # as Playwright, for --wcag on pages, may be installed.
         checked = [p for pages in written.values() for p in pages if p.endswith(".html")] \
             + list(presentations)
+        # The targets up to date are checked as their folders hold them,
+        # so the part's report covers every target, not this run's alone.
+        for target in current:
+            kept = kept_outputs(target)
+            if target.format in ("html", "revealjs"):
+                checked += kept
+            elif kept:
+                {"epub3": epubs, "pdf": pdfs, "pptx": pptxs}[target.format].extend(kept)
         command = [sys.executable, CHECK_TOOL, "--report", reports["output_check"]] \
             + output_check_flags(args, bool(checked or epubs or pdfs))
         # A PowerPoint deck's copies were checked before it was converted,
@@ -7586,6 +11547,8 @@ def main():
             command += ["--pptx", pptx]
         if os.path.isfile(CHECK_TOOL):
             run(command, check=False)
+            if projectpaths.builds_beside():
+                write_check_record(base, args)
         if args.wcag and not (checked or epubs or pdfs):
             # After the check's verdict, where the WCAG checks' lines go.
             say("  The WCAG checks not run: the run made no page, EPUB, or PDF.")
@@ -7598,12 +11561,23 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
     if not PPTX_RUN:
         archive_targets(targets, base)
+        record_stamps(targets, base)
     elif pptx_code == 0:
         archive_targets(pptx_targets, base)
+        record_stamps(pptx_targets, base)
     elif any(str(t["archive"] or "none") != "none" for t in pptx_targets):
         say("NOTE: nothing was archived, since a deck couldn't be read or a copy couldn't be "
             "read back; what was written is in each target's folder.")
+    return package_book(base, every, targets, project, passthrough, args,
+                        pages_by_dir=pages_by_dir, code=pptx_code)
 
+
+def package_book(base, every, built, project, passthrough, args, pages_by_dir=None, code=0):
+    """The run's last step, its packages: each built by build-cartridge.py
+    from the pages of the html target its includes names, which asks
+    each package's stamp whether it's up to date. every is the part's
+    targets, built those this run built (none when every one was up to
+    date); code is what the run returns otherwise."""
     # ---- 6. the cartridge --------------------------------------------------
     # Handed off to build-cartridge.py, which is read-only with respect to
     # page content and can be run on its own against any directory of
@@ -7616,8 +11590,10 @@ def main():
         # Decks are packaged beside a book, or as a course of their own,
         # once a package can hold more than one target (ROADMAP.md).
         say("Slides aren't packaged yet; each target's folder holds its decks.")
-        return unnamed or pptx_code
-    html_targets = [t for t in targets if t.format == "html"]
+        return unnamed or code
+    # The part's html targets, built this run or up to date, whose pages
+    # are in their folders.
+    html_targets = [t for t in every if t.format == "html"]
     if not os.path.isfile(CARTRIDGE_TOOL) or not html_targets:
         say(f"No {CARTRIDGE_TOOL}, so skipping the manifest."
             if not os.path.isfile(CARTRIDGE_TOOL) else
@@ -7631,12 +11607,12 @@ def main():
                 P(base).packaging_file())
         if unnamed_here:
             contents = project.get("contents") or contents_from_tree(
-                book_tree(project, pages_by_dir[targets[0].pages_dir])[0])
+                book_tree(project, pages_by_dir[built[0].pages_dir])[0])
             path, used = write_project_sample(
                 project, contents, hint_contents=not project.get("contents"))
             say(f"Wrote {path}" + (f", with {', '.join(used)} from "
                                    f"{BOOK_HINT.get('source')}" if used else "")
-                + ". Edit it, rename it to project.yaml, and run again. The "
+                + f". Edit it, {use_project_sample()}, and run again. The "
                 "conversion settings have a sample of their own: python3 "
                 f"{os.path.join(HERE, 'read-conversion-config.py')} -d . --init "
                 "writes conversion-sample.yaml.")
@@ -7653,9 +11629,48 @@ def main():
             f"{PROJECT_NAME}, or a {PACKAGING_NAME} with a project: block, "
             "would build the cartridge.")
         return unnamed
-    command = ["python3", CARTRIDGE_TOOL, "-d", base]
-    if os.path.abspath(html_targets[0].output_dir) != os.path.abspath(P(base).sources()):
-        command += ["--pages", html_targets[0].output_dir]
+    command = ["python3", CARTRIDGE_TOOL, "-d", base, *PART_ARGS, *BESIDE_ARGS] \
+        + (["--rebuild"] if args.rebuild else [])
+    # Each package, one run of the packager. In the layout with src/ the
+    # packager finds a package's pages itself, in the folder of the html
+    # target its includes names (or the project's first), so this run
+    # builds the packages whose pages it made; a package the command line
+    # names (--package) is the one asked for.
+    # A package of pages a target's LaTeX built with --allow-read isn't
+    # built (texreads.not_packaged), the run going on.
+    allowed = {t.name: t.stamp.allowed for t in every
+               if getattr(t, "stamp", None) is not None and t.stamp.allowed}
+    packages = [None]
+    named = any(a in ("--package", "--target") or a.startswith(("--package=", "--target="))
+                for a in passthrough)
+    if not named:
+        declared = oerconfig.declared_targets(P(base).packaging_file())
+        if not declared and html_targets[0].name in allowed:
+            say("NOTE: " + texreads.not_packaged("The cartridge", html_targets[0].name,
+                                                 allowed[html_targets[0].name], PART))
+            return unnamed or code
+        if declared:
+            packages, made = [], {t.name for t in html_targets}
+            for name, block in declared.items():
+                includes = block.get("includes")
+                try:
+                    found = oerconfig.pages_target(
+                        P(base).config_file(), includes if isinstance(includes, list) else [],
+                        DEFAULT_PART, DEFAULT_PART)
+                except oerconfig.ConfigError as exc:
+                    die(str(exc))
+                if found and found[2] == PART and found[0] in made:
+                    if found[0] in allowed:
+                        say("NOTE: " + texreads.not_packaged(
+                            f"The package {name}", found[0], allowed[found[0]], PART))
+                        continue
+                    packages.append(name)
+            if not packages and any(name in allowed for name in made):
+                return unnamed or code
+            if not packages:
+                say(f"No package in {PACKAGING_NAME} is made from this part's pages, so "
+                    "nothing is packaged here.")
+                return unnamed
     # What the sources said about the book, for the packager's sample.
     hint = None
     if BOOK_HINT:
@@ -7663,13 +11678,71 @@ def main():
         with os.fdopen(handle, "w", encoding="utf-8") as fh:
             json.dump(BOOK_HINT, fh)
         command += ["--project-hint", hint]
+    worst = 0
     try:
-        result = run(command + passthrough, check=False)
+        for package in packages:
+            result = run(command + (["--package", package] if package else []) + passthrough,
+                         check=False)
+            worst = max(worst, result.returncode)
     finally:
         if hint:
             os.remove(hint)
-    return result.returncode or unnamed
+    return worst or unnamed
+
+
+def write_record(code):
+    """The build record, when this run holds the project's lock and built
+    (RECORD_BASE): output/ti-build.yaml (lib/buildrecord.py)."""
+    if RECORD_BASE is None:
+        return
+    import buildrecord
+    try:
+        path = buildrecord.write(RECORD_BASE, sys.argv[1:], MOMENT[0], MOMENT[1], code or 0,
+                                 RECORD_CHECKS, inputs=RUN_INPUTS, trust=TRUST_RECORD)
+        say(f"Build record: {projectpaths.placed(path)}.")
+    except (OSError, ValueError) as exc:
+        say(f"NOTE: the build record wasn't written: {exc}.")
+
+
+def stopped(signum, frame):
+    raise Stopped(signum)
+
+
+class Stopped(KeyboardInterrupt):
+    """The run told to end by a signal other than the keyboard's."""
+
+
+def stoppable():
+    """main(), but for a run a person or a program stops (Ctrl-C, or a
+    signal to end): one line and no traceback, the status a shell gives
+    for the signal. What the run was building is in output/work/, which
+    the next run clears. A run of one part that
+    a project's run started says nothing; the project's does."""
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), stopped)
+    try:
+        try:
+            code = main()
+        except SystemExit as exc:
+            write_record(exc.code if isinstance(exc.code, int) else 1)
+            raise
+        write_record(code)
+        return code
+    except KeyboardInterrupt as exc:
+        signum = exc.args[0] if isinstance(exc, Stopped) and exc.args else signal.SIGINT
+        if isinstance(exc, Stopped) and hasattr(os, "killpg") and os.getpgrp() == os.getpid():
+            # Told alone, where the keyboard tells every program the run
+            # started: pass it on to them, the run's own group.
+            signal.signal(signum, signal.SIG_IGN)
+            os.killpg(os.getpgrp(), signum)
+        if "--locked" not in sys.argv[1:]:
+            say("\nStopped at your request. " + (
+                "What was being built is discarded; each target's folder is as its last "
+                "finished build left it." if projectpaths.builds_beside() else
+                "What was being written may be incomplete."))
+        return 128 + int(signum)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(stoppable())

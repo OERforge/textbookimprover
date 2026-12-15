@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-move-to-src.py -- move a book from the layout earlier versions read into
-the one the next release reads: each part's sources in src/<part>/, its
+move-to-src.py -- move a book kept in one folder, as versions through
+0.11 read it, into a project: each part's sources in src/<part>/, its
 sidecars in sidecars/<part>/, and the settings files at the top.
 
     python3 util/move-to-src.py --dry-run          # say what it would do
@@ -10,17 +10,18 @@ sidecars in sidecars/<part>/, and the settings files at the top.
 
 Run it from the book's folder, or give -d. That folder becomes the
 project's: the settings files stay at its top, and so does every file a
-setting names (a template, a stylesheet, a cover). This version's
-convert.py still reads the old layout, so run the move when you take up
-the release that reads the new one, or with --dry-run to see what it
-would do.
+setting names (a template, a stylesheet, a cover). convert.py reads only
+a project, and stops in a folder that isn't one, naming this utility;
+--dry-run shows what the move would do.
 
 WHERE THE SOURCES GO
 
 A folder of one kind goes whole: a book's into src/book/, a folder of
 decks alone into src/slides/ (or when project.kind says slides), and a
 LaTeX book that keeps its sources in its own src/ has that folder's
-files in src/book/. A folder holding a book and decks is split, each
+files in src/book/. A folder of Markdown alone is one book, decks written
+in Markdown among it too, unless --slides names the decks or
+project.kind says slides. A folder holding a book and decks is split, each
 source placed by the first of these that places it:
 
   1. By its type: a PowerPoint or Impress file is a deck, a Word file the
@@ -36,14 +37,15 @@ If a Markdown or LaTeX source is left unplaced, it moves nothing and
 names them. Split, each part gets a copy of every file its sources name,
 so a picture both use is in both and no reference is rewritten; a file
 no source names is named and left where it is. A LaTeX book takes its
-.latexmkrc, its file of definitions (latex.macros), and any package,
-class, or bibliography style it keeps beside its sources.
+.latexmkrc and any package, class, or bibliography style it keeps beside
+its sources; its file of definitions for reading (latex.macros) is a
+setting's file and stays at the top.
 
 SIDECARS
 
 Each sidecar goes to sidecars/<part>/ under its standard name, and the
-sidecars: and reports: settings come out of conversion.yaml, since the
-next release keeps them at fixed names. One outside the book's folder is
+sidecars: and reports: settings come out of conversion.yaml, since a
+project keeps them at fixed names. One outside the book's folder is
 copied in and the original named. Split, a sidecar's rows are divided by
 what they're keyed on: a row keyed by a file goes to the part with the
 file, or to both where both have it; one keyed by a page the split cut
@@ -105,6 +107,7 @@ except ImportError:
 
 import bookcontents                                  # noqa: E402
 import decksave                                      # noqa: E402
+import limits                                        # noqa: E402
 import names                                         # noqa: E402
 import oerconfig                                     # noqa: E402
 import projectpaths                                  # noqa: E402
@@ -140,6 +143,7 @@ SIDECAR_KEYS = {
     "table_captions": "caption",
     "slide_titles": "deck",
     "reading_order": "deck",
+    "drawn_lists": "deck",
     "page_names": "source",
     "languages": "source",
     "table_headers": "content",
@@ -160,50 +164,13 @@ class Stop(Exception):
 # where a project may be
 # --------------------------------------------------------------------------
 
-def tex_tree():
-    """The TeX tree's folder, where kpsewhich says, or None."""
-    kpsewhich = shutil.which("kpsewhich")
-    if not kpsewhich:
-        return None
-    done = subprocess.run([kpsewhich, "-var-value=TEXMFROOT"], capture_output=True,
-                          text=True, stdin=subprocess.DEVNULL)
-    found = done.stdout.strip()
-    return os.path.realpath(found) if found else None
-
-
 def inside(path, folder):
     path, folder = os.path.realpath(path), os.path.realpath(folder)
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
-def refused_root(root):
-    """Why root can't be a project's folder, or None. A hostile book's
-    ![](.ssh/id_rsa) would otherwise be inside the project."""
-    real = os.path.realpath(root)
-    home = os.path.realpath(os.path.expanduser("~"))
-    if real == os.sep:
-        return "it's the file system's root"
-    if real == home:
-        return "it's your home folder; make a folder for the book and run it there"
-    if re.match(r"^/mnt/[a-zA-Z](/|$)", real):
-        return ("it's on a Windows drive (" + real[:6] + "); WSL reads those slowly and "
-                "can't keep their files' permissions. Copy the book into your WSL home")
-    if ":" in real:
-        return ("its path holds a colon, which TEXINPUTS and Pandoc's resource path take "
-                "as a separator")
-    if inside(ROOT, real):
-        return "it holds TextbookImprover's own folder"
-    tree = tex_tree()
-    if tree and inside(tree, real):
-        return "it holds the TeX tree"
-    parent = os.path.dirname(real)
-    while parent and parent != os.path.dirname(parent):
-        marker = os.path.join(parent, "output", ".textbookimprover")
-        if os.path.isfile(marker) or (os.path.isdir(os.path.join(parent, "src")) and any(
-                os.path.isfile(os.path.join(parent, name)) for name in SETTINGS_FILES)):
-            return f"it's inside another project, {parent}"
-        parent = os.path.dirname(parent)
-    return None
+# Where a project can't be is the run's rule too (lib/projectpaths.py).
+refused_root = projectpaths.refused_root
 
 
 # --------------------------------------------------------------------------
@@ -357,7 +324,16 @@ def remove_key(text, path):
     if start > 0 and not lines[start - 1].strip() and end < len(lines) \
             and not lines[end].strip():
         start -= 1
-    return "\n".join(lines[:start] + lines[end:])
+    lines = lines[:start] + lines[end:]
+    # A block left with nothing in it goes too, as delete_path takes it out
+    # of the data: kept, its key would read back as null, not as nothing.
+    parent = _find_key(lines, path[:-1]) if len(path) > 1 else None
+    if parent is not None and re.match(r"^ *[^:#]+:\s*(#.*)?$", lines[parent]):
+        after = next((line for line in lines[parent + 1:]
+                      if line.strip() and not line.lstrip().startswith("#")), None)
+        if after is None or _indent(after) <= _indent(lines[parent]):
+            return remove_key("\n".join(lines), path[:-1])
+    return "\n".join(lines)
 
 
 def replace_value(text, path, value):
@@ -463,7 +439,12 @@ def pandoc_names(path, reader):
         raise Stop(f"Pandoc couldn't read {path}: "
                    + done.stderr.decode("utf-8", "replace").strip())
     found = []
-    document = json.loads(done.stdout.decode("utf-8"))
+    try:
+        document = pandocrun.loads(done.stdout.decode("utf-8"))
+    except pandocrun.TooDeep:
+        # _walk_json calls itself at each level.
+        raise Stop(f"{path} nests more than {pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc "
+                   "reads it, deeper than a book's pages nest and than this reads")
     _walk_json(document.get("blocks", []), found)
     meta = document.get("meta", {})
     for key in ("bibliography", "css", "csl"):
@@ -585,6 +566,40 @@ class Move:
             if inside(full, root) and os.path.exists(full):
                 self.named_by_settings.append(
                     os.path.relpath(os.path.realpath(full), os.path.realpath(root)))
+        # The file of definitions for reading a LaTeX book (latex.macros,
+        # by its default name too) is the person's, made for the
+        # conversion, and a setting's: it stays at the top.
+        macros = str(self.config.setting("latex", "macros") or "").strip()
+        if macros and os.sep not in macros and "/" not in macros \
+                and os.path.isfile(os.path.join(root, macros)) \
+                and macros not in self.named_by_settings:
+            self.named_by_settings.append(macros)
+        # A file a setting names that the contents also list as a page (a
+        # preamble a PDF's metadata is read from, set as a page too) is a
+        # source: it goes with the book, and the setting is rewritten to
+        # say where (plan_settings), a setting's path being read from the
+        # top and nowhere else. A header or a footer isn't rewritten, so
+        # its file stays.
+        named_paths = {value for _where, dotted, value in self.config.named_paths()
+                       if dotted.split(".")[-1] not in ("header", "footer")}
+        listed = set()
+
+        def pages(node):
+            if isinstance(node, str):
+                listed.add(node)
+            elif isinstance(node, list):
+                for item in node:
+                    pages(item)
+            elif isinstance(node, dict):
+                if isinstance(node.get("page"), str):
+                    listed.add(node["page"])
+                pages(node.get("items"))
+        pages(self.config.project.get("contents"))
+        self.named_pages = [n for n in self.named_by_settings
+                            if os.sep not in n and n in named_paths and n != macros
+                            and self.is_source(n) and self.stem(n) in listed]
+        self.named_by_settings = [n for n in self.named_by_settings
+                                  if n not in self.named_pages]
         self.src_layout()
         top_sources = [e for e in self.entries if self.is_source(e)
                        and e not in self.named_by_settings]
@@ -743,10 +758,6 @@ class Move:
                    and _is_master(os.path.join(root, n))]
         for master in masters:
             latex_book |= self.latex_closure(master)
-        # The book's file of definitions (latex.macros) is the book's too.
-        macros = str(config.setting("latex", "macros") or "").strip()
-        if masters and macros in book:
-            latex_book.add(macros)
         for name in sources:
             lower = name.lower()
             stem = self.stem(name)
@@ -906,12 +917,10 @@ class Move:
                     more, far = self.names(part, name)
                     named[part] |= more
                     self.outside += far
-            # A LaTeX book's .latexmkrc and its file of definitions
-            # (latex.macros) are read from the book's folder though no
-            # source names them, so they go with the book.
+            # A LaTeX book's .latexmkrc is read from the book's folder
+            # though no source names it, so it goes with the book.
             if any(s.lower().endswith(LATEX_EXTENSIONS) for s in self.parts.get("book", [])):
-                macros = str(self.config.setting("latex", "macros") or "").strip()
-                for name in BOOK_DOT_FILES + ((macros,) if macros else ()):
+                for name in BOOK_DOT_FILES:
                     if os.sep not in name and "/" not in name \
                             and os.path.isfile(os.path.join(root, name)):
                         named["book"].add(name)
@@ -947,6 +956,7 @@ class Move:
                                 if why == "run" and os.path.exists(os.path.join(root, n)))
         self.plan_sidecars()
         self.plan_settings()
+        self.plan_parts()
         for source, target in self.renames + self.copies + self.sidecar_renames:
             if os.path.lexists(os.path.join(root, target)) and not (
                     how == "own" and target == os.path.join("src", "book")):
@@ -1101,7 +1111,7 @@ class Move:
             path = os.path.join(root, name)
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
-            data = yaml.safe_load(text) or {}
+            data = oerconfig.safe_load(text) or {}
             changes = []
             for section in ("sidecars", "reports"):
                 if raw_block(document, ["defaults", section]) is not None:
@@ -1114,6 +1124,14 @@ class Move:
             for prefix in [["defaults"]] + [["targets", t] for t in (document.targets or {})]:
                 block = raw_block(document, prefix) or {}
                 for dotted, value in _path_values(config.conversion.root, block):
+                    if os.path.normpath(value) in self.named_pages:
+                        part = "book" if "book" in self.parts else sorted(self.parts)[0]
+                        target = "/".join(("src", part, os.path.normpath(value)))
+                        changes.append(("set", prefix + dotted.split("."), target))
+                        self.said.append(
+                            f"{'.'.join(prefix + [dotted])} named {value}, which is a page "
+                            f"too: it goes with the book, and the setting now says {target}.")
+                        continue
                     full = value if os.path.isabs(value) else os.path.join(root, value)
                     if inside(full, root) or not os.path.isfile(full):
                         continue
@@ -1142,7 +1160,7 @@ class Move:
                                f"{'.'.join(change[1])}, so nothing was moved. Take it out "
                                "by hand and run this again.")
                 text = edited
-            if (yaml.safe_load(text) or {}) != data:
+            if (oerconfig.safe_load(text) or {}) != data:
                 raise Stop(f"{name} couldn't be edited cleanly, so nothing was moved. Take "
                            "out " + ", ".join(".".join(c[1]) for c in changes)
                            + " by hand and run this again.")
@@ -1150,7 +1168,65 @@ class Move:
             removed = [".".join(c[1]) for c in changes if c[0] == "remove"]
             if removed:
                 self.said.append(f"{name}: took out " + ", ".join(removed)
-                                 + ", which the next release doesn't read.")
+                                 + ", which a project doesn't read.")
+
+    def plan_parts(self):
+        """A folder split into more than one part says so in project.yaml
+        (project.parts), which a run asks of a project whose src/ holds
+        more than one folder; a project that names its parts already is
+        left as it is."""
+        if len(self.parts) < 2:
+            return
+        name = "project.yaml"
+        path = os.path.join(self.root, name)
+        text = self.config_text.get(name)
+        if text is None:
+            text = ""
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+        data = oerconfig.safe_load(text) or {}
+        block = data.get("project") if isinstance(data, dict) else None
+        if isinstance(block, dict) and block.get("parts"):
+            return
+        kinds = {part: ("slides" if part == "slides" else "book") for part in sorted(self.parts)}
+        lines = text.split("\n")
+        at = next((i for i, line in enumerate(lines) if re.match(r"project:\s*(#.*)?$", line)),
+                  None)
+        if at is None:
+            if isinstance(data, dict) and "project" in data:
+                raise Stop(f"{name} couldn't be edited to name the parts, so nothing was "
+                           "moved. Add them by hand and run this again:\n\nproject:\n"
+                           "  parts:\n" + "".join(f"    {p}:\n      kind: {k}\n"
+                                                    for p, k in kinds.items()))
+            indent = "  "
+            if text and not text.endswith("\n"):
+                lines.append("")
+            lines = [line for line in lines] + (["project:"] if lines[-1:] != [""]
+                                                else [])
+            if lines and lines[-1] == "":
+                lines[-1] = "project:"
+            at = len(lines) - 1
+        else:
+            indent = next((re.match(r"\s+", line).group(0) for line in lines[at + 1:]
+                           if line.strip() and not line.lstrip().startswith("#")
+                           and re.match(r"\s+", line)), "  ")
+        new = [indent + "parts:"]
+        for part, kind in kinds.items():
+            new += [indent * 2 + part + ":", indent * 3 + "kind: " + kind]
+        lines[at + 1:at + 1] = new
+        edited = "\n".join(lines)
+        if not edited.endswith("\n"):
+            edited += "\n"
+        expected = dict(data) if isinstance(data, dict) else {}
+        expected["project"] = dict(block or {}, parts={p: {"kind": k} for p, k in kinds.items()})
+        if (oerconfig.safe_load(edited) or {}) != expected:
+            raise Stop(f"{name} couldn't be edited cleanly to name the parts, so nothing was "
+                       "moved. Add them by hand and run this again:\n\nproject:\n  parts:\n"
+                       + "".join(f"    {p}:\n      kind: {k}\n" for p, k in kinds.items()))
+        self.config_text[name] = edited
+        self.said.append(f"{name} now names the parts (project.parts): "
+                         + ", ".join(f"{p}, kind {k}" for p, k in kinds.items()) + ".")
 
     # ---- doing it -------------------------------------------------------
 
@@ -1174,7 +1250,7 @@ class Move:
             for name in self.unnamed:
                 say("  " + name)
         if self.outside:
-            say("\nThe sources name these outside the book's folder, which the next release "
+            say("\nThe sources name these outside the book's folder, which a run "
                 "won't read; copy each in and name it there:")
             for name in sorted(set(self.outside)):
                 say("  " + name)
@@ -1253,9 +1329,9 @@ def _is_master(path):
 
 def main(argv=None):
     # Every message shows a control character as its escape (projectpaths.shown).
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
-        description="Move a book into the layout the next release reads: each part's "
+        description="Move a book kept in one folder into a project: each part's "
                     "sources in src/<part>/, its sidecars in sidecars/<part>/.")
     parser.add_argument("-d", "--dir", default=".",
                         help="the book's folder, which becomes the project's "
@@ -1263,10 +1339,13 @@ def main(argv=None):
     parser.add_argument("--slides", action="append", default=[], metavar="PATTERN",
                         help="a pattern matching the file names of decks written in "
                              "Markdown, in a folder holding a book too ('lecture-*.md'); "
-                             "may be given again")
+                             "may be given again. Without it a folder of Markdown alone "
+                             "is one book, unless project.kind says slides")
     parser.add_argument("--dry-run", action="store_true",
                         help="say what it would do, and do nothing")
     args = parser.parse_args(argv)
+    # The limits first: what this reads may come from anyone (lib/limits.py).
+    limits.Limits.given().apply()
     root = os.path.abspath(args.dir)
     if not os.path.isdir(root):
         say(f"{args.dir} isn't a folder.")
@@ -1283,8 +1362,7 @@ def main(argv=None):
         say("\nNothing was moved (--dry-run).")
         return 0
     move.execute()
-    say("\nMoved. This version's convert.py still reads the old layout; the next release "
-        "reads this one.")
+    say("\nMoved. The folder is a project now, which convert.py builds.")
     return 0
 
 

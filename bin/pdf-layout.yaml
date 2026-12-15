@@ -1,7 +1,7 @@
 # The PDF target's default page: every book's PDF has it, unless a
 # pdf.metadata file says otherwise, a field at a time, or the book is
 # LaTeX, whose PDF keeps the book's own layout. To change it for a book,
-# copy this file into the book's folder, change what you like, and name
+# copy this file into the project's folder, change what you like, and name
 # the copy in conversion.yaml (defaults: pdf: metadata: pdf-layout.yaml).
 # A field the copy leaves out keeps its value here.
 

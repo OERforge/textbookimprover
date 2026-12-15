@@ -24,48 +24,52 @@ Reads a book's sources, one file per page (Word, Markdown, AsciiDoc, or HTML, or
 
 Everything a run decides is written down: reports name what to fix, sidecar files hold what you decided, and the configuration file lists every setting with a sentence explaining it.
 
-**A book from someone else runs as you.** This version converts with no sandbox: a book's LaTeX, Lua, and pictures can make the programs a run starts read any file you can and fetch from the network. So convert a book you didn't make in an account, a container, or a virtual machine that holds nothing you'd mind it reading. A LaTeX book's `.latexmkrc`, which latexmk runs as a program, is read only with `convert.py --latexmkrc` ([The PDF target](docs/latex.md#the-pdf-target)). The next release is planned to convert in a sandbox ([Roadmap](ROADMAP.md#next-a-projects-layout-and-what-it-makes-safe)).
-
 ## Quick start
 
 You need Pandoc 3.9 or later, Python 3.9 or later, and PyYAML; see [Installation](docs/installation.md) for the rest.
 
 ```bash
 T=/path/to/tools                       # where you cloned this
-cd /path/to/your/docx/files
+mkdir -p ~/books/my-book/src/book      # a project, and its book's sources
+cp /path/to/your/docx/files/* ~/books/my-book/src/book/
+cd ~/books/my-book
 
-python3 $T/bin/convert.py                 # 1. convert: html/, one page per source, plus reports
+python3 $T/bin/convert.py                 # 1. convert: output/html/, one page per source, plus reports
 ```
 
-The first run converts everything, then stops and writes `project-sample.yaml`, because the cartridge's manifest (`imsmanifest.xml`, the list of its pages) needs two things only you can supply. Set `identifier` and `title` near the top of that file and rename it:
+The first run converts everything, then stops and writes `project-sample.yaml` among its reports, because the cartridge's manifest (`imsmanifest.xml`, the list of its pages) needs two things only you can supply. Set `identifier` and `title` near the top of that file and move it into place:
 
 ```bash
-mv project-sample.yaml project.yaml
+mv output/reports/book/project-sample.yaml project.yaml
 python3 $T/bin/convert.py                 # 2. builds imsmanifest.xml
 python3 $T/bin/convert.py --zip           # 3. ... and the .imscc archive
 ```
 
-If you have the book's PDF or EPUB, run `python3 $T/bin/convert.py --toc book.pdf` (or `--toc book.epub`) *before* renaming the sample: it orders the pages from the book's own table of contents, with chapters as modules. To build more than one output, declare targets in `conversion.yaml`:
+If you have the book's PDF or EPUB, run `python3 $T/bin/convert.py --toc book.pdf` (or `--toc book.epub`) *before* moving the sample: it orders the pages from the book's own table of contents, with chapters as modules. To build more than one output, declare targets in `conversion.yaml`:
 
 ```yaml
 targets:
   html:
-    format: html              # writes html/
+    format: html              # writes output/html/
   epub:
-    format: epub3             # writes epub/<identifier>.epub
-  src:
-    format: markdown          # writes src/, the book as Markdown source
+    format: epub3             # writes output/epub/<identifier>.epub
+  markdown:
+    format: markdown          # writes output/markdown/, the book as Markdown source
 ```
 
-Each target, one output a run builds, writes into a directory of its own; the book's directory, where you ran `convert.py`, keeps the sources, the intermediates (each page as Pandoc read it, kept between steps), the sidecars (CSV files holding what you decided: alt text, table headers), and the reports. See [Configuration](docs/configuration.md) for targets, editions, and the book's structure, [Markdown sources](docs/markdown.md) for Markdown in and out, and [Terms these pages use](docs/glossary.md) for any word here that's new.
+A project is one folder: the settings at its top, the sources in `src/book/`, the sidecars (CSV files holding what you decided: alt text, table headers) in `sidecars/book/`, and everything a run writes in `output/`, each target in a folder of its own beside the packages, the reports, and the run's working files. [A project's folders](docs/layout.md) says what goes where, and how `util/move-to-src.py` moves a book kept in one folder, as versions before this one kept it. See [Configuration](docs/configuration.md) for targets, editions, and the book's structure, [Markdown sources](docs/markdown.md) for Markdown in and out, and [Terms these pages use](docs/glossary.md) for any word here that's new.
 
 ## Documentation
 
 | Page | What it covers |
 | --- | --- |
 | [Installation](docs/installation.md) | Prerequisites and how to check them |
+| [Manual pages](man/textbookimprover.7.md) | A page for each program, with every option it takes, also built for `man` |
 | [Terms these pages use](docs/glossary.md) | What a target, a sidecar, an intermediate, and the other words these pages rely on mean; the other programs and standards they name; and the books they measure on |
+| [A project's folders](docs/layout.md) | Where the settings, each part's sources and sidecars, and everything a run writes are kept; parts; unpacking from `upstream/`; moving a book kept in one folder |
+| [Project archives](docs/archives.md) | `pack-project.py`, `unpack-project.py`, and `compare-projects.py`: a project packed as a BagIt bag holding an RO-Crate, what it holds and refuses, checking and extracting one, or any bag or crate, replicating its build, comparing and merging two versions, `import-pages.py`, which takes chosen pages of another book into a project, fetching what a thin archive lists by URL, packing one, `fetch-project.py`, which fetches what a project's settings say where to fetch from, a part's Git repository among them, and `convert.py` building an archive given first |
 | [A first run](docs/first-run.md) | Start to finish, what each run writes, exit codes |
+| [Revising and adapting a book](docs/adapting.md) | A book through its releases: a new version of your own book, an adaptation of someone else's, how an adapter is credited, a new work based on a book, licenses that limit adapting, and taking in the original's next release |
 | [Worked examples](docs/examples.md) | Three real books from start to finish: an OpenStax book from its Word files to a course cartridge, a book website from a WARC to an EPUB and an HTML round trip, and a LaTeX book from its repository to a tagged PDF. |
 | [Formats and packaging](docs/formats.md) | Every input, every way it can arrive, every output, how far each path is tested and what it loses, and how the output is packaged |
 | [How it works](docs/architecture.md) | The pieces, what conversion does to a page, running the filter alone |
@@ -74,6 +78,7 @@ Each target, one output a run builds, writes into a directory of its own; the bo
 | [Conversion settings](docs/conversion-settings.md) | Reference, generated from the schema |
 | [Packaging settings](docs/packaging-settings.md) | Reference, generated from the schema |
 | [Sidecars and reports](docs/sidecars.md) | Each report, each sidecar, and what goes in them |
+| [Metadata](docs/metadata.md) | Where a book's metadata comes from, what each output records of it, what a page's own source adds, what's taken out, the dates, and each field with what it's for and what fills it |
 | [Bare links](docs/bare-links.md) | Links whose text is their own address: the sidecar that replaces them with a shortDOI or text or gives them a title, the shortDOI helper, and why a screen-reader description can't do what it seems it should |
 | [Building the cartridge](docs/packaging.md) | The packager, ordering from a PDF, validating the manifest |
 | [Building an EPUB](docs/epub.md) | One EPUB per book from the same pages and the same contents, and what it claims about itself |
@@ -85,7 +90,7 @@ Each target, one output a run builds, writes into a directory of its own; the bo
 | [LaTeX sources](docs/latex.md) | A LaTeX book read through its master file, a page per `\include`; what is put right on a copy before Pandoc reads it, drawings rendered by LaTeX, and `latex-conversion-macros.tex` for what only a person can name |
 | [AsciiDoc sources](docs/asciidoc.md) | The AsciiDoc target, and `.adoc` chapters as sources, a master file that includes them as the book's order, and what is done on reading that the reader leaves undone |
 | [Adopting pages as sources](docs/splitting.md#adopting-the-pages-as-sources) | `adopt-pages.py`: a split book's pages renamed without `--`, links rewritten, as the sources of a new book |
-| [A site's own source](docs/site-input.md#a-sites-own-source) | `unpack-jekyll.py`: a Jekyll site's Markdown (just-the-docs) into a book directory, contents from its front matter, code left alone |
+| [A site's own source](docs/site-input.md#a-sites-own-source) | `unpack-jekyll.py`: a Jekyll site's Markdown (just-the-docs) into a project, contents from its front matter, code left alone |
 | [Making a WARC](docs/making-warcs.md) | Installing and running wget or Browsertrix Crawler to capture a book's website for `unpack-site.py` |
 | [A course cartridge as the source](docs/cartridge-input.md) | `unpack-cartridge.py`: a Common Cartridge exported from an LMS or a publisher into pages, Word sources, and files, with its modules as `contents` and what a course holds that a book doesn't reported |
 | [A CNXML book as the source](docs/cnx-input.md) | `unpack-cnx.py`: an OpenStax book from its GitHub repository, or a Connexions archive book, into pages baked and named as OpenStax bakes and names them, with its exercises from OpenStax's exercise bank |

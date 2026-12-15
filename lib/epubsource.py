@@ -44,6 +44,9 @@ import zipfile
 import xml.etree.ElementTree as ET
 from urllib.parse import quote, unquote, urldefrag
 
+import bags
+import filekinds
+
 NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container",
       "opf": "http://www.idpf.org/2007/opf",
       "dc": "http://purl.org/dc/elements/1.1/",
@@ -56,9 +59,30 @@ PAGE_TYPES = ("application/xhtml+xml", "text/html")
 # shows. A manifest's media-type is the publisher's claim; an exporter
 # that could not fetch an image has been seen to package the server's
 # error page under an image's name and declare it text/html.
-SIGNATURES = ((b"\x89PNG", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
-              (b"GIF8", "image/gif"), (b"RIFF", "image/webp"),
-              (b"<svg", "image/svg+xml"), (b"<?xml", "image/svg+xml"))
+
+
+def people(meta):
+    """Each dc:creator and dc:contributor, in the package's order, as
+    (element, name, role): element "creator" or "contributor", the name
+    with its whitespace collapsed, and the role as the package gives it,
+    or None. EPUB 3 gives a role in a meta that refines the element's id
+    (the first such, where there are several); EPUB 2 in an opf:role
+    attribute. Nothing here says what the role means (lib/unpacking.py)."""
+    roles = {}
+    for item in meta.findall("opf:meta", NS):
+        target = item.get("refines") or ""
+        text = " ".join((item.text or "").split())
+        if target.startswith("#") and item.get("property") == "role" and text:
+            roles.setdefault(target[1:], text)
+    found = []
+    for item in meta:
+        element = {"{%s}creator" % NS["dc"]: "creator",
+                   "{%s}contributor" % NS["dc"]: "contributor"}.get(item.tag)
+        name = " ".join((item.text or "").split())
+        if element and name:
+            role = item.get("{%s}role" % NS["opf"]) or roles.get(item.get("id") or "")
+            found.append((element, name, " ".join(role.split()) if role else None))
+    return found
 
 
 class Package:
@@ -68,13 +92,13 @@ class Package:
     def __init__(self, path):
         self.path = path
         self.archive = zipfile.ZipFile(path)
-        container = ET.fromstring(self.archive.read("META-INF/container.xml"))
+        container = ET.fromstring(bags.read_member(self.archive, "META-INF/container.xml"))
         rootfile = container.find(".//c:rootfile", NS)
         if rootfile is None:
             raise ValueError(f"{path} names no package document")
         self.opf_path = rootfile.get("full-path")
         self.root = posixpath.dirname(self.opf_path)
-        opf = ET.fromstring(self.archive.read(self.opf_path))
+        opf = ET.fromstring(bags.read_member(self.archive, self.opf_path))
         self.version = opf.get("version", "")
 
         meta = opf.find("opf:metadata", NS)
@@ -85,6 +109,7 @@ class Package:
         self.metadata = {key: every(key) for key in
                          ("title", "language", "creator", "identifier",
                           "publisher", "description", "rights", "date")}
+        self.people = people(meta)
 
         self.manifest = {}                 # id -> (archive path, type, props)
         for item in opf.find("opf:manifest", NS):
@@ -110,7 +135,7 @@ class Package:
              if kind == "application/x-dtbncx+xml"), None)
 
     def read(self, name):
-        return self.archive.read(name)
+        return bags.read_member(self.archive, name)
 
     def outline(self):
         """The table of contents as (depth, title, archive path, fragment),
@@ -127,7 +152,15 @@ class Package:
                 toc = next(nav.iter("{%s}nav" % NS["x"]), None)
 
             def walk(ol, depth):
-                for li in ol.findall("x:li", NS):
+                # In the document's order, without calling itself: a
+                # stranger's navigation can nest past Python's limit.
+                level = [(iter(ol.findall("x:li", NS)), depth)]
+                while level:
+                    items, depth = level[-1]
+                    li = next(items, None)
+                    if li is None:
+                        level.pop()
+                        continue
                     label = li.find("x:a", NS)
                     if label is None:
                         label = li.find("x:span", NS)
@@ -138,8 +171,8 @@ class Package:
                         entries.append((depth, " ".join(
                             "".join(label.itertext()).split()), target,
                             fragment))
-                    for sub in li.findall("x:ol", NS):
-                        walk(sub, depth + 1)
+                    level += [(iter(sub.findall("x:li", NS)), depth + 1)
+                              for sub in reversed(li.findall("x:ol", NS))]
             if toc is not None and toc.find("x:ol", NS) is not None:
                 walk(toc.find("x:ol", NS), 0)
         if not entries and self.ncx_path:
@@ -147,7 +180,14 @@ class Package:
             ncx = ET.fromstring(self.read(self.ncx_path))
 
             def walk_points(node, depth):
-                for point in node.findall("ncx:navPoint", NS):
+                # As walk(), in order and without calling itself.
+                level = [(iter(node.findall("ncx:navPoint", NS)), depth)]
+                while level:
+                    points, depth = level[-1]
+                    point = next(points, None)
+                    if point is None:
+                        level.pop()
+                        continue
                     text = point.find("ncx:navLabel/ncx:text", NS)
                     content = point.find("ncx:content", NS)
                     href, fragment = urldefrag(
@@ -157,7 +197,7 @@ class Package:
                         posixpath.normpath(posixpath.join(
                             base, unquote(href))) if href else None,
                         fragment))
-                    walk_points(point, depth + 1)
+                    level.append((iter(point.findall("ncx:navPoint", NS)), depth + 1))
             nav_map = ncx.find("ncx:navMap", NS)
             if nav_map is not None:
                 walk_points(nav_map, 0)
@@ -166,16 +206,9 @@ class Package:
 
 def sniff(data):
     """The media type the bytes have, or None when they are not something
-    a page can show."""
-    head = data[:256].lstrip()
-    for magic, kind in SIGNATURES:
-        if head.startswith(magic):
-            if kind == "image/webp" and b"WEBP" not in head[:16]:
-                continue
-            if magic == b"<?xml" and b"<svg" not in data[:2048]:
-                continue
-            return kind
-    return None
+    a page can show: PNG, JPEG, GIF, WebP, or SVG, by lib/filekinds.py's
+    reading of their first bytes."""
+    return filekinds.media_type(data[:filekinds.HEAD])
 
 
 REFERENCE = re.compile(

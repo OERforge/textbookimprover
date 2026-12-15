@@ -32,9 +32,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import zipfile
 
 # Pandoc 3.14 looks in the folders PANDOC_DATA_DIRS names for templates,
@@ -47,6 +49,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
 import fakeverapdf  # noqa: E402
+import findings as findings_lib  # noqa: E402
 import outputcheck  # noqa: E402
 import pandocversion  # noqa: E402
 import pdfcheck  # noqa: E402
@@ -127,6 +130,23 @@ KEPT = """<!DOCTYPE html><html lang="en"><head><title>Kept</title></head>
 </body></html>"""
 
 
+PLAYED = ('<iframe src="https://www.youtube.com/embed/a?autoplay=1" title="A"></iframe>'
+          '<iframe src="https://www.youtube.com/embed/b?autoplay=1&amp;mute=1" title="B">'
+          '</iframe><iframe src="https://www.youtube.com/embed/c?autoplay=0" title="C"></iframe>'
+          '<iframe src="https://player.vimeo.com/video/1?AutoPlay=TRUE" title="D"></iframe>'
+          '<iframe src="https://player.vimeo.com/video/2?autoplay=1&amp;background=1" '
+          'title="E"></iframe><iframe src="https://k.example/p?flashvars[autoPlay]=true" '
+          'title="F"></iframe><iframe src="https://j.example/p?autostart=true" title="G">'
+          '</iframe><iframe src="https://x.example/a?b=autoplay" title="H"></iframe>'
+          '<audio src="talk.mp3" autoplay controls></audio><video autoplay controls>'
+          '<source src="clip.mp4"></video><video src="loop.mp4" autoplay muted></video>'
+          '<video src="still.mp4" controls></video>')
+PLAYED_XHTML = ('<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>P</title>'
+                '</head><body><iframe src="https://www.youtube.com/embed/a?autoplay=1" '
+                'title="A"></iframe><audio src="talk.mp3" autoplay="autoplay" controls="controls">'
+                '</audio><video src="loop.mp4" autoplay="autoplay" muted="muted"></video>'
+                '</body></html>')
+
 def checks(findings):
     return sorted(f.check for f in findings)
 
@@ -175,6 +195,11 @@ def main():
         with open(os.path.join(work, "scripted.html"), "w", encoding="utf-8") as fh:
             fh.write(SCRIPTED)
         scripted = outputcheck.check_html_files([os.path.join(work, "scripted.html")])
+        # Media set to start by itself: a note, for a person (WCAG 1.4.2).
+        with open(os.path.join(work, "played.html"), "w", encoding="utf-8") as fh:
+            fh.write(OTHER.replace("</body>", PLAYED + "</body>"))
+        played = outputcheck.check_html_files([os.path.join(work, "played.html")])
+        played_xhtml = outputcheck.read_xhtml("p.xhtml", PLAYED_XHTML).autoplays
         # A reveal.js presentation's links within it are reveal.js's routes,
         # #/ and an id, or a slide's place, which a page's aren't.
         routes = ('<a href="#/one">1</a> <a href="#/one/2">2</a> <a href="#/3/1">3</a> '
@@ -294,6 +319,20 @@ def main():
              == ["x 2"]),
             ("and neither is found on a page with a script, which may render them",
              lambda: checks(scripted) == []),
+            ("media set to start by itself is listed as a note, a player's frame by its address "
+             "as YouTube, Vimeo, Kaltura, and JW Player ask, an <audio> and a <video> by their "
+             "tags; not one muted, set not to, or a word in another parameter",
+             lambda: expect([f.detail for f in played if f.check == "media-autoplay"] == [
+                 "https://www.youtube.com/embed/a?autoplay=1",
+                 "https://player.vimeo.com/video/1?AutoPlay=TRUE",
+                 "https://k.example/p?flashvars[autoPlay]=true",
+                 "https://j.example/p?autostart=true",
+                 "<audio> talk.mp3", "<video>"], played)
+             and findings_lib.CHECKS["media-autoplay"][1] == "note"
+             and all(f.check == "media-autoplay" for f in played)),
+            ("and in XHTML too",
+             lambda: played_xhtml == ["https://www.youtube.com/embed/a?autoplay=1",
+                                      "<audio> talk.mp3"]),
             ("a page titled with its file's name is found, one whose name is a word isn't, "
              "nor one named for its H1",
              lambda: sorted((os.path.basename(f.where), f.check) for f in titled) == [
@@ -457,6 +496,7 @@ def main():
         ]
         cases += wcag_cases(work)
         cases += ace_cases(work)
+        cases += ace_sandbox_cases(work)
         cases += axe_cases(work)
         for label, predicate in cases:
             try:
@@ -962,7 +1002,9 @@ def ace_cases(work):
     its probe; and the lines for no EPUB, --quick, a run that fails, an
     ACE that names nothing, and no Ace at all; without --wcag, not run.
     An EPUB whose ZIP holds a symbolic link isn't given to Ace without
-    --ace-unsafe-zip."""
+    --ace-unsafe-zip. Ace is run here with --ace-no-sandbox, so that the
+    stand-in's settings and its log reach it (ace_sandbox_cases has the
+    sandbox)."""
     sys.path.insert(0, HERE)
     import fakeace
     import acecheck
@@ -1000,6 +1042,8 @@ def ace_cases(work):
         for name, value in env.items():
             if value is None:
                 environ.pop(name, None)
+        if "--wcag" in flags:
+            flags += ("--ace-no-sandbox",)
         return subprocess.run([sys.executable, tool, *flags], capture_output=True, text=True,
                               env=environ, cwd=folder, stdin=subprocess.DEVNULL).stderr
 
@@ -1093,6 +1137,105 @@ def ace_cases(work):
                  "isn't there." in nothing and acecheck.NOT_FOUND in absent
          or fail("got: " + nothing + absent)),
     ]
+
+
+def ace_sandbox_cases(work):
+    """Ace in a sandbox of its own, run by hand, with a stand-in that does
+    what a book's script might (tests/fakeace.py's probe): reading a file
+    outside and connecting to a port on localhost refused in bubblewrap,
+    and a file written outside not written there, and a line saying it ran
+    there; with no
+    bubblewrap that works, Ace not run, one warning saying why and how to
+    run it without; and with --ace-no-sandbox, run without one, reaching
+    all three, and a warning saying so."""
+    sys.path.insert(0, HERE)
+    import fakeace
+    import sandbox
+    folder = os.path.join(work, "ace-sandbox")
+    fake = fakeace.install(os.path.join(folder, "tool", "bin"))
+    secret = os.path.join(folder, "secret.txt")
+    with open(secret, "w", encoding="utf-8") as fh:
+        fh.write("SECRETWORDS\n")
+    written = os.path.join(folder, "written.txt")
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    listener.settimeout(0.5)
+    reached, done = [], threading.Event()
+
+    def accept():
+        while not done.is_set():
+            try:
+                connection, _ = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            reached.append("connected")
+            connection.close()
+    threading.Thread(target=accept, daemon=True).start()
+    probe = json.dumps({"read": secret, "connect": listener.getsockname()[1],
+                        "write": written})
+    os.makedirs(os.path.join(folder, "book"))
+    book = epub(os.path.join(folder, "book", "probe.epub"), {"one.xhtml": (
+        '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" '
+        'lang="en" xml:lang="en"><head><title>One</title></head><body><h1>One</h1></body>'
+        "</html>")})
+    with zipfile.ZipFile(book, "a") as archive:
+        archive.writestr("EPUB/probe.json", probe)
+    tool = os.path.join(ROOT, "bin", "check-output.py")
+    stub = os.path.join(folder, "no-bwrap")
+    os.makedirs(stub)
+    with open(os.path.join(stub, "bwrap"), "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\necho 'No permissions to create a new namespace' >&2\nexit 1\n")
+    os.chmod(os.path.join(stub, "bwrap"), 0o755)
+
+    def run(*flags, **env):
+        if os.path.exists(written):
+            os.remove(written)
+        del reached[:]
+        environ = dict(os.environ, ACE=fake, **env)
+        environ.pop("VERAPDF", None)
+        environ.pop(sandbox.INSIDE, None)
+        said = subprocess.run([sys.executable, tool, "--wcag", *flags, "--epub", book],
+                              capture_output=True, text=True, env=environ, cwd=folder,
+                              stdin=subprocess.DEVNULL).stderr
+        return said, os.path.exists(written), bool(reached)
+    no_bwrap = os.pathsep.join([stub, os.environ.get("PATH", "")])
+    refused, refused_wrote, refused_reached = run(PATH=no_bwrap)
+    plain, plain_wrote, plain_reached = run("--ace-no-sandbox")
+    cases = [
+        ("with no bubblewrap that works, Ace isn't run by hand, and one warning says why and "
+         "how to run it without",
+         lambda: "WARNING: Ace didn't check probe.epub: it has no sandbox here (below)."
+         in refused and "WARNING: Ace wasn't run: it runs an EPUB's scripts in a browser, so "
+         "it's run in a sandbox of its own, and bubblewrap couldn't make its namespaces here "
+         "(No permissions to create a new namespace)" in refused
+         and "--ace-no-sandbox to run Ace without one" in refused
+         and "SECRETWORDS" not in refused and "ace:probe" not in refused
+         and not refused_wrote and not refused_reached or fail("got: " + refused)),
+        ("with --ace-no-sandbox it's run without one, reaching the file, the port, and the "
+         "folder, and a warning says so",
+         lambda: "read SECRETWORDS; connected; wrote" in plain and plain_wrote
+         and plain_reached and "WARNING: --ace-no-sandbox: Ace ran without a sandbox" in plain
+         or fail("got: " + plain)),
+    ]
+    if sandbox.bwrap_works() is None:
+        boxed, boxed_wrote, boxed_reached = run()
+        cases.append(
+            ("in bubblewrap, a book's script can't read a file outside, reach the network, or "
+             "write outside, and a line says Ace ran there",
+             lambda: "read refused" in boxed and "connect refused" in boxed
+             and "SECRETWORDS" not in boxed
+             and not boxed_wrote and not boxed_reached
+             and "Ace ran in a sandbox of its own (bubblewrap)" in boxed
+             and "WARNING" not in boxed or fail("got: " + boxed)))
+    else:
+        print(f"  skip  bubblewrap doesn't work here ({sandbox.bwrap_works()}); Ace's own "
+              "sandbox isn't checked")
+    done.set()
+    listener.close()
+    return cases
 
 
 def axe_cases(work):
@@ -1234,7 +1377,7 @@ def axe_cases(work):
     other_axe = os.path.join(work, "other-axe")
     os.makedirs(other_axe)
     with open(os.path.join(axecheck.VENDORED, "axe.min.js"), "rb") as fh:
-        data = fh.read().replace(b"axe v4.14.0", b"axe v4.13.9", 1)
+        data = fh.read().replace(b"axe v4.14.1", b"axe v4.13.9", 1)
     with open(os.path.join(other_axe, "axe.min.js"), "wb") as fh:
         fh.write(data)
     loud = run("--wcag", "--verbose", pages[2], "--report", loud_report, AXE_CORE_DIR=other_axe)
@@ -1296,18 +1439,18 @@ def axe_cases(work):
          or fail("got: " + absent)),
         ("with nothing to check, the probes alone: a page, and a presentation of "
          "TextbookImprover's",
-         lambda: re.search(r"axe-core 4\.14\.0 ran its 63 rules for WCAG 2\.1 AA on a probe "
+         lambda: re.search(r"axe-core 4\.14\.1 ran its 63 rules for WCAG 2\.1 AA on a probe "
                            r"page of its own and a probe presentation, in Playwright [\d.]+'s "
                            r"Chromium \d+, (not )?sandboxed and (off|on) the network: it found "
                            r"the probe's problems", setup) or fail("got: " + setup)),
         ("the sandbox and the network as they are, and a line for each that isn't",
-         lambda: (re.search(r"axe-core 4\.14\.0 ran [^\n]*, sandboxed and", ran)
+         lambda: (re.search(r"axe-core 4\.14\.1 ran [^\n]*, sandboxed and", ran)
                   or "Chromium's sandbox wasn't on (" in ran)
-         and (re.search(r"axe-core 4\.14\.0 ran [^\n]* off the network", ran)
+         and (re.search(r"axe-core 4\.14\.1 ran [^\n]* off the network", ran)
               or "The check wasn't off the network (" in ran) or fail("got: " + ran)),
         ("off the network wherever a process of its own can leave it, as one can here",
          lambda: not can_leave
-         or re.search(r"axe-core 4\.14\.0 ran [^\n]* off the network", ran)
+         or re.search(r"axe-core 4\.14\.1 ran [^\n]* off the network", ran)
          or fail("got: " + ran)),
         ("axe-core's rules a built-in check overlaps agree with it on the suite's pages",
          lambda: all(bool([r for r in built_in if r["Check"] == mine
@@ -1322,8 +1465,8 @@ def axe_cases(work):
          and at("bad.html", "axe:image-alt")[0]["Standard"] == "WCAG 2.0 SC 1.1.1 (A)"
          and at("bad.html", "axe:image-alt")[0]["Fix"] == "sidecar"),
         ("the verdict doesn't count them, and their lines come after it",
-         lambda: ran.index("Output check:") < ran.index("axe-core 4.14.0 ran its 63 rules")
-         and "axe:" not in ran.split("Output check:")[1].split("axe-core 4.14.0 ran")[0]),
+         lambda: ran.index("Output check:") < ran.index("axe-core 4.14.1 ran its 63 rules")
+         and "axe:" not in ran.split("Output check:")[1].split("axe-core 4.14.1 ran")[0]),
         ("a hostile page's scripts don't run: inline, in a handler, or in a frame's srcdoc",
          lambda: not [r for r in rows if "pwned-onload" in r["Detail"]
                       or "pwned-inline" in r["Detail"] or "pwned-srcdoc" in r["Detail"]]
@@ -1407,18 +1550,18 @@ def axe_cases(work):
                        r"following: Element does not have an alt attribute", loud)
          or fail("got: " + loud)),
         ("another axe-core, from AXE_CORE_DIR, named in a note",
-         lambda: "axe-core 4.13.9, from AXE_CORE_DIR, where the repository's is 4.14.0" in loud),
+         lambda: "axe-core 4.13.9, from AXE_CORE_DIR, where the repository's is 4.14.1" in loud),
         ("a page past its time named, and the rest go on",
          lambda: any("good.html (axe-core hadn't finished after 0.001 seconds)" in line
                      for line in past) or fail(" | ".join(past))),
         ("a presentation whose settings make its slides 100,000 pixels square checked in a "
          "smaller window, in its time",
-         lambda: re.search(r"axe-core 4\.14\.0 ran [^\n]* on 4 slide\(s\) of 1 "
+         lambda: re.search(r"axe-core 4\.14\.1 ran [^\n]* on 4 slide\(s\) of 1 "
                            r"presentation\(s\)", huge[0])
          and not any("didn't check" in line or "stopped" in line for line in huge)
          or fail(" | ".join(huge))),
         ("a presentation's slides past the most checked, counted",
-         lambda: re.search(r"axe-core 4\.14\.0 ran [^\n]* on 2 slide\(s\) of 1 "
+         lambda: re.search(r"axe-core 4\.14\.1 ran [^\n]* on 2 slide\(s\) of 1 "
                            r"presentation\(s\)", few[0])
          and any(re.fullmatch(r"2 slide\(s\) weren't checked, after the first 2 of a "
                               r"presentation: \S*deck\.html \(2 of 4\)\.", line)
@@ -1432,7 +1575,7 @@ def axe_cases(work):
          lambda: (any("the worker that runs them failed: Chromium's sandbox didn't start: it "
                       "can't start for root" in line for line in service)
                   if os.geteuid() == 0 else
-                  service[0].startswith("axe-core 4.14.0 ran") or "failed: " in service[0])
+                  service[0].startswith("axe-core 4.14.1 ran") or "failed: " in service[0])
          or fail(" | ".join(service))),
     ] + lockdown + orphans
     return cases

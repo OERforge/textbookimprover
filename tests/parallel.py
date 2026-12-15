@@ -247,7 +247,9 @@ def main():
     # here, so the suite takes it as it does in the foreground, and
     # cleans up after itself.
     signal.signal(signal.SIGINT, signal.default_int_handler)
-    os.execv(sys.executable, [sys.executable] + arguments)
+    # -u, as run-all.sh starts every suite: its lines come as it prints
+    # them, for the run to show as they do.
+    os.execv(sys.executable, [sys.executable, "-u"] + arguments)
 
 
 if __name__ == "__main__":

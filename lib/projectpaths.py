@@ -16,14 +16,18 @@ A function that is handed the book's folder asks through of(), which
 takes a folder or the object itself, so the same function serves when
 its caller has the object to give.
 
-The answers are today's layout: the sources, the sidecars, the reports,
-and the intermediates all in the project's folder, and each target's
-folder beside them. The suites ask the same object where to look for
-what a run wrote.
+of() gives a Tree for a project: a folder whose src/ holds a folder for
+each part and no file, with each part's sidecars in sidecars/<part>/ and
+everything a run writes under output/. The tools that build stop on any
+other folder (not_a_project). A function handed a plain folder, as a
+library call is or a tool given a folder of decks, gets a Project, which
+answers every question with that one folder: its sources, sidecars,
+reports, and intermediates all in it, and each target's folder beside
+them. The suites ask the same object where to look for what a run wrote.
 
 A part is a book, a set of decks, or another collection with sources of
-its own. Every question that depends on one takes it, though today each
-part's files are in the one folder and the answer is the same for all.
+its own. Every question that depends on one takes it; a plain folder's
+answer is the same for all.
 
 Copyright (C) 2026 Robert Szarka
 
@@ -43,6 +47,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -53,10 +59,27 @@ PACKAGING_NAME = "packaging.yaml"
 RAW = ".json"
 INTERMEDIATE = ".filtered.json"
 BOOK = "book"
+# The folders at a project's top that no setting's file is read from:
+# what runs write, what was taken out of the sources, the sidecars, and
+# the files as a publisher sent them.
+NOT_NAMED = ("output", "originals", "sidecars", "upstream")
+
+
+# A part's name, as the project's schema has it: it's a folder's name
+# and goes into the search paths Pandoc and LaTeX are given, where a
+# colon would start another folder.
+PART_NAME = re.compile(r"[a-z][a-z0-9_-]*\Z")
+
+
+class Refused(SystemExit):
+    """A path the settings give that a run won't read; raised, it stops
+    the script with its message, as sys.exit does."""
 
 
 class Project:
-    """A project's folder, and where everything in it is.
+    """A plain folder holding everything, and where each thing in it is:
+    what a function handed a folder that isn't a project asks. Tree,
+    below, is a project.
 
     root is kept as it was given, so a path made from "." reads as it
     always has in a message ("./epub/book.epub")."""
@@ -83,10 +106,27 @@ class Project:
         a configuration from an earlier version, say."""
         return self._in(*names)
 
-    def named(self, value):
+    def run_output(self):
+        """The folder a run writes, output/, which the sandbox shows
+        writable and nothing else of the project (lib/sandbox.py)."""
+        return self._in("output")
+
+    def run_work(self, *names):
+        """A folder of the run's own under output/work/ that no person
+        reads: the sandbox's files, TeX's variable tree, the caches."""
+        return self._in("output", "work", *names)
+
+    def named(self, value, part=None, setting=None):
         """The file or folder a setting names: from the project's folder,
         or as written when it's a full path."""
         return self._in(str(value))
+
+    def named_file(self, value, part=None):
+        """The file a setting names where the setting may be text
+        instead (a header's or a footer's): its path when it's a file
+        the settings may name, and otherwise None."""
+        path = self.named(value, part)
+        return path if os.path.isfile(path) else None
 
     def settings_folder(self):
         """The folder a setting's path is read from, for a module that
@@ -95,50 +135,61 @@ class Project:
 
     # -- a part's files ----------------------------------------------------
 
-    def sources(self, part=BOOK):
+    def sources(self, part=None):
         """The folder holding a part's sources."""
         return self.root
 
-    def source(self, *names, part=BOOK):
+    def source(self, *names, part=None):
         """A source, a folder of them, or a file a source names, by its
         path from the part's folder; a pattern for glob too."""
         return os.path.join(self.sources(part), *names)
 
-    def sidecar(self, value, part=BOOK):
+    def source_arg(self, *names, part=None):
+        """A source as a program run in run_dir names it: its path from
+        that folder, as ./NAME where it would begin with "-" (argument)."""
+        return argument(os.path.relpath(self.source(*names, part=part), self.run_dir(part)))
+
+    def sidecar(self, value, part=None):
         """A part's sidecar, by the name its setting gives."""
         return self.named(value)
 
-    def report(self, value, part=BOOK):
+    def report(self, value, part=None):
         """A draft or a report of a part's, by the name its setting gives."""
         return self.named(value)
 
-    def pages(self, part=BOOK, own=None):
+    def report_picture(self, key, part=None):
+        """A picture a report's row names, where the row's key points
+        from the report's folder (a deck's media/...)."""
+        return self.named(key)
+
+    def pages(self, part=None, own=None):
         """The folder holding a part's intermediates; own, the folder a
         target was given for its own, where its filters differ."""
         return own or self.root
 
-    def page(self, stem, part=BOOK, own=None, suffix=INTERMEDIATE):
+    def page(self, stem, part=None, own=None, suffix=INTERMEDIATE):
         """One page's intermediate, as the filters left it."""
         return os.path.join(self.pages(part, own), stem + suffix)
 
-    def raw(self, stem, part=BOOK):
+    def raw(self, stem, part=None):
         """One source's document as Pandoc read it, before the filters."""
         return os.path.join(self.pages(part), stem + RAW)
 
-    def referenced(self, *names, part=BOOK):
+    def referenced(self, *names, part=None):
         """The file a page names by a path from its part's folder: a
         picture or a linked file among the sources, or one the run
         extracted or rendered for the part."""
         return os.path.join(self.run_dir(part), *names)
 
-    def media(self, *names, part=BOOK):
+    def media(self, *names, part=None):
         """What a run extracts or renders for a part beside its
         intermediates, by the path a page names it by: a Word file's
-        pictures, a LaTeX book's rendered drawings, a deck saved as
-        PowerPoint."""
+        pictures, a LaTeX book's rendered drawings. (A deck saved as
+        PowerPoint is kept in run_dir too, under its own name, as the deck
+        a run reads in its original's place: decksave.saved_path.)"""
         return os.path.join(self.run_dir(part), *names)
 
-    def work_file(self, name, part=BOOK):
+    def work_file(self, name, part=None):
         """A file one step of a run leaves for a later one (the table
         headers as resolved, say), which no person reads."""
         return self._in(name)
@@ -149,6 +200,21 @@ class Project:
         """A target's folder: named after it unless output_dir says."""
         return self._in(str(output_dir or name))
 
+    def target_place(self, name, output_dir=None):
+        """Where a target's folder is once it's built: target_dir, but in
+        the layout that builds a target beside its folder."""
+        return self.target_dir(name, output_dir)
+
+    def put_in_place(self, name, output_dir=None):
+        """A target's folder as built put where it's kept, and that
+        place; nothing to do where it's built there."""
+        return self.target_place(name, output_dir)
+
+    def target_pages(self, name, output_dir=None):
+        """A target's own intermediates, where its filters differ from
+        the first target's."""
+        return os.path.join(self.target_dir(name, output_dir), "intermediates")
+
     def target_file(self, name, filename, output_dir=None):
         return os.path.join(self.target_dir(name, output_dir), filename)
 
@@ -156,6 +222,11 @@ class Project:
         """A file a package's build writes: its manifest, its list of
         files, the cartridge itself."""
         return self._in(str(name))
+
+    def put_package_in_place(self, package=None):
+        """A package's folder as built put where it's kept, and that
+        place; nothing to do where it's built there."""
+        return self._in()
 
     def temp_dir(self, prefix="ti-", suffix=""):
         """A new temporary folder, the caller's to delete."""
@@ -168,15 +239,42 @@ class Project:
         return mkstemp(prefix=prefix, suffix=suffix, text=text,
                        dir=os.path.dirname(beside) if beside else None)
 
-    def unpack_dir(self, part=BOOK):
+    def unpack_dir(self, part=None):
         """A new folder to unpack an archive of sources into, on the disk
         the sources are on, so its files can be renamed into place."""
         return mkdtemp(prefix=".unpacking-", dir=self.sources(part))
 
-    def run_dir(self, part=BOOK):
+    def run_dir(self, part=None):
         """The folder Pandoc and LaTeX run in for a part: where a page's
         pictures are found by the paths its intermediate names."""
         return self.root
+
+    def originals(self, part=None):
+        """The folders, from run_dir, that a page's pictures are looked
+        for in after any copies made of them: Pandoc's resource path's
+        last entries."""
+        return (".",)
+
+    def reference_folders(self, part=None):
+        """The folders a path a page names is looked for in, in order:
+        what referenced() goes through."""
+        return [self.run_dir(part)]
+
+    def tex_env(self, env=None, part=None):
+        """The environment for a LaTeX, BibTeX, or Biber run in run_dir
+        that reads the book's own files: env, or the run's own, with the
+        sources' folder on the programs' search paths when it isn't the
+        folder they run in. The paths a face's file is looked for on are
+        among them: fontspec's Path=fonts/ names a folder from where the
+        book's files are, and LuaTeX looks from the folder it runs in and
+        then on those paths, not on TEXINPUTS."""
+        env = dict(os.environ if env is None else env)
+        folders = [os.path.abspath(os.path.join(self.run_dir(part), o))
+                   for o in self.originals(part) if o != "."]
+        if folders:
+            for name in ("TEXINPUTS", "BIBINPUTS", "BSTINPUTS") + FONT_PATHS:
+                env[name] = os.pathsep.join(["."] + folders + [env.get(name, "")])
+        return env
 
     # -- what a part may read ----------------------------------------------
 
@@ -187,41 +285,327 @@ class Project:
         return real == root or real.startswith(root.rstrip(os.sep) + os.sep)
 
 
-_KNOWN = {}
 
+class Tree(Project):
+    """A project, with a folder for each part's sources:
 
-def of(folder="."):
-    """The Project for a folder, the same object each time it's asked
-    for; a Project is given back as it is."""
-    if isinstance(folder, Project):
+        src/<part>/               a part's sources
+        sidecars/<part>/          its sidecars, under their standard names
+        output/<target>/          a target's folder
+        output/packages/<name>/   a package's
+        output/reports/<part>/    drafts, reports, and samples
+        output/work/parts/<part>/ intermediates and what a run extracts
+                                  or renders, where Pandoc and LaTeX run
+        output/work/targets/<target>/  a target's own intermediates
+        output/work/staging/targets/<target>/  a target being built
+        output/work/replaced/<target>/  the folder it replaces, for the
+                                  moment of the swap
+    """
+
+    def __init__(self, root):
+        super().__init__(root)
+        # The sources' folder goes into TEXINPUTS and Pandoc's resource
+        # path whole, where the separator would begin a folder of the
+        # path's own choosing.
+        if os.pathsep in os.path.abspath(root):
+            raise Refused(f"{os.path.abspath(root)} has a {os.pathsep!r} in its path, which "
+                          "the programs a run starts read as the end of a folder's name. "
+                          "Move or rename the project's folder.")
+
+    def default_part(self):
+        """The part a target is made from when it names none, whose the
+        project's contents are: book, or the one folder src/ holds."""
+        if not hasattr(self, "_only"):
+            try:
+                found = sorted(e.name for e in os.scandir(self._in("src")) if e.is_dir())
+            except OSError:
+                found = []
+            self._only = BOOK if BOOK in found or len(found) != 1 else found[0]
+        return self._only
+
+    def part(self, part=None):
+        """The part meant: the one named, the one this run builds
+        (set_part), or the project's own when it has one alone (book, or
+        the one folder under src/). A name that isn't a part's stops the
+        run: it's a folder's name here and part of a search path for
+        Pandoc and LaTeX."""
+        if not part:
+            part = _PART[0]
+        if not part:
+            part = self.default_part()
+        if not PART_NAME.match(str(part)):
+            raise Refused(
+                f"src/{part}/ in {os.path.abspath(self.root)} can't be a part of a project: a "
+                "part's name is a lowercase letter, then lowercase letters, digits, - and _. "
+                "Rename the folder (src/book/ for a book), or, for a book that keeps a src/ "
+                "of its own, move it into the new layout with util/move-to-src.py.")
+        return part
+
+    def _made(self, *names):
+        folder = self._in(*names)
+        os.makedirs(folder, exist_ok=True)
         return folder
-    if folder not in _KNOWN:
-        _KNOWN[folder] = Project(folder)
-    return _KNOWN[folder]
+
+    def sources(self, part=None):
+        part = self.part(part)
+        return self._in("src", part)
+
+    def sidecar(self, value, part=None):
+        part = self.part(part)
+        return self._in("sidecars", part, os.path.basename(str(value)))
+
+    def report(self, value, part=None):
+        part = self.part(part)
+        return os.path.join(self._made("output", "reports", part),
+                            os.path.basename(str(value)))
+
+    def report_picture(self, key, part=None):
+        part = self.part(part)
+        names = str(key).split("/")
+        if any(n in ("", ".", "..") or os.sep in n or (os.altsep and os.altsep in n)
+               for n in names):
+            raise Refused(f"{key!r} can't be a picture's place among a part's reports: it "
+                          "leads out of their folder.")
+        return os.path.join(self._made("output", "reports", part), *names)
+
+    def pages(self, part=None, own=None):
+        part = self.part(part)
+        return own or self.run_dir(part)
+
+    def target_pages(self, name, output_dir=None):
+        return self._made("output", "work", "targets", name)
+
+    def referenced(self, *names, part=None):
+        part = self.part(part)
+        made = os.path.join(self.run_dir(part), *names)
+        return made if os.path.lexists(made) else self.source(*names, part=part)
+
+    def work_file(self, name, part=None):
+        part = self.part(part)
+        return os.path.join(self.run_dir(part), name)
+
+    def target_place(self, name, output_dir=None):
+        return self._in("output", str(output_dir or name))
+
+    def target_dir(self, name, output_dir=None):
+        """Where a target's build writes: its folder, or, in a run that
+        builds each target beside its folder (build_beside), the folder
+        it's built in, which put_in_place swaps in when the build is
+        done."""
+        if _BESIDE[0]:
+            return self._in(*STAGING, str(output_dir or name))
+        return self.target_place(name, output_dir)
+
+    def put_in_place(self, name, output_dir=None):
+        """A target's folder as this run built it put in the place of the
+        one an earlier run left, whole: a page the book no longer has
+        isn't left in it, and a build that stops leaves the earlier
+        folder as it was. A folder that isn't empty can't be replaced in
+        one step, so it's two: the earlier folder to output/work/replaced/,
+        then the new one into its place, and the earlier one deleted (it
+        isn't kept: replaced/ holds it for the moment of the swap). A
+        run stopped between the two is put right by the next (settle).
+        Nothing was built (no folder in staging): nothing is done."""
+        folder = str(output_dir or name)
+        return _swap(self.root, self._in(*STAGING, folder),
+                     self.target_place(name, output_dir), self._in(*REPLACED, folder))
+
+    def _package(self, package=None):
+        """The package no file names is the book's cartridge, or another
+        part's, named for the part."""
+        if not package:
+            part = self.part()
+            package = "cartridge" if part == BOOK else f"cartridge-{part}"
+        return str(package)
+
+    def put_package_in_place(self, package=None):
+        """A package's folder as this run built it put in the place of
+        the one an earlier run left, as a target's is (put_in_place)."""
+        package = self._package(package)
+        return _swap(self.root, self._in(*PACKAGE_STAGING, package),
+                     self._in("output", "packages", package),
+                     self._in(*REPLACED, "packages", package))
+
+    def package_file(self, name, package=None):
+        """A file of a package's, in its folder, or, in a run that
+        builds beside (build_beside), in the folder it's built in."""
+        package = self._package(package)
+        if _BESIDE[0]:
+            return os.path.join(self._made(*PACKAGE_STAGING, package), str(name))
+        return os.path.join(self._made("output", "packages", package), str(name))
+
+    def package_name(self, package=None):
+        """The name a package's folder has: the one given, or the part's
+        default (cartridge, or cartridge-<part>)."""
+        return self._package(package)
+
+    def package_place(self, package=None):
+        """Where a package's folder is kept, built or not."""
+        return self._in("output", "packages", self._package(package))
+
+    def stamp_file(self, name):
+        """Where a target's or a package's stamp is kept, in
+        output/work/stamps/ (lib/stamps.py's stamp_name gives the name)."""
+        return self._in(*STAMPS, str(name))
+
+    def run_dir(self, part=None):
+        part = self.part(part)
+        return self._made("output", "work", "parts", part)
+
+    def _unnamed(self, value, part=None):
+        """Why the settings may not name value, or None when they may.
+
+        A setting's path is read from the project's top and nowhere else:
+        one name is one file, so nothing put among the sources (which may
+        be a publisher's package, unpacked) can stand in for a file the
+        settings name. It may lead to the top, to a folder of the
+        person's own there, or into the sources of the part being built,
+        when it says so (src/book/preamble.md). It may not lead out of
+        the project, a link followed; into what a run wrote, what was
+        taken out of the sources, the sidecars, the publisher's files, or
+        another part; or to a name beginning with a dot, which is where
+        a checkout keeps what was never meant for a book."""
+        value = str(value)
+        if not value.strip() or "\0" in value:
+            return "which is no file's name"
+        if os.path.isabs(value) or value.startswith(("\\", "~")) \
+                or (len(value) > 1 and value[1] == ":"):
+            return "a full path, where a setting's path is from the project's folder"
+        root = os.path.realpath(self.root)
+        real = os.path.realpath(os.path.join(root, value))
+        if real == root or not real.startswith(root.rstrip(os.sep) + os.sep):
+            return "which leads out of the project's folder"
+        names = os.path.relpath(real, root).split(os.sep)
+        written = [n for n in value.replace("\\", "/").split("/") if n not in ("", ".")]
+        if any(n.startswith(".") for n in names + written):
+            return "which has a name beginning with a dot"
+        first = names[0].casefold()
+        if first in NOT_NAMED:
+            return f"which is in {names[0]}/"
+        if first == "src":
+            own = self.part(part)
+            if len(names) < 3 or names[1] != own:
+                return f"which is in src/ and not among the sources of the part built (src/{own}/)"
+        return None
+
+    def unreadable(self, path, part=None, allow=()):
+        """Why the part may not read path, or None when it may: a part
+        reads its own sources (src/<part>/) and what the run extracted or
+        rendered for it (output/work/parts/<part>/), each name in them
+        not beginning with a dot unless allow has it, every link followed.
+        Not the rest of the project (its .git/, another part, what a run
+        wrote, originals/), and not outside it. path is a file's as the
+        run would open it; it needn't exist."""
+        part = self.part(part)
+        real = os.path.realpath(path)
+        for folder in (self._in("src", part), self._in("output", "work", "parts", part)):
+            top = os.path.realpath(folder)
+            if real == top or real.startswith(top.rstrip(os.sep) + os.sep):
+                names = os.path.relpath(real, top).split(os.sep)
+                dotted = [n for n in names if n.startswith(".") and n not in (".", "..")
+                          and n not in allow]
+                if dotted:
+                    return (f"which is a name beginning with a dot ({dotted[0]}), and "
+                            "a part doesn't read one")
+                return None
+        root = os.path.realpath(self.root)
+        if real != root and not real.startswith(root.rstrip(os.sep) + os.sep):
+            return "which leads out of the project"
+        names = os.path.relpath(real, root).split(os.sep)
+        if names[0] == "src" and len(names) > 1:
+            return f"which is among another part's sources (src/{names[1]}/)"
+        return (f"which is in {names[0]}/ and not among the part's sources (src/{part}/)"
+                if len(names) > 1 else
+                f"which is at the project's top, not among the part's sources (src/{part}/)")
+
+    def named(self, value, part=None, setting=None):
+        """The file or folder a setting names, from the project's top;
+        a path the settings may not name stops the run (_unnamed)."""
+        why = self._unnamed(value, part)
+        if why:
+            raise Refused(
+                f"{setting or 'A setting'} names {value}, {why}. A file a setting names is "
+                "kept in the project's folder: at its top, in a folder of its own there "
+                f"(templates/), or among the sources of the part being built (src/"
+                f"{self.part(part)}/); copy it there and name the copy.")
+        return self._in(str(value))
+
+    def named_file(self, value, part=None):
+        if self._unnamed(value, part):
+            return None
+        path = self._in(str(value))
+        return path if os.path.isfile(path) else None
+
+    def reference_folders(self, part=None):
+        part = self.part(part)
+        return [self.run_dir(part), self.sources(part)]
+
+    def originals(self, part=None):
+        part = self.part(part)
+        return (".", os.path.relpath(self.sources(part), self.run_dir(part)))
 
 
-def argument(path):
-    """A path as a program is given it: one that begins with "-" as
-    ./path, which no program reads as one of its options. Pandoc took a
-    page named --lua-filter=notes.md, given bare, for an order to run
-    notes.md as a Lua program."""
-    path = os.fspath(path)
-    return os.path.join(os.curdir, path) if path.startswith("-") else path
+# kpathsea's search paths for a face's file, OpenType and TrueType.
+FONT_PATHS = ("OPENTYPEFONTS", "TTFONTS")
 
 
-# -- messages ----------------------------------------------------------------
-#
-# A book's file names and words reach a run's messages: a page's name in
-# the trace line, a picture's in the line that says it's missing, and a
-# program's own output the run passes on. A terminal acts on control
-# characters, so every message shows them as escapes.
+def is_tree(folder):
+    """Whether a folder is a project: it has a src/ that holds at least
+    one folder and no file, since a part is a folder there and nothing
+    else belongs beside the parts. A book kept in one folder with a src/
+    of its own (a course's documents in src/, their shared files in
+    folders below) has files there, and isn't one. A dot file isn't
+    counted: a .gitkeep or a .DS_Store says nothing of the layout."""
+    src = os.path.join(folder, "src")
+    try:
+        entries = [e for e in os.scandir(src) if not e.name.startswith(".")]
+    except OSError:
+        return False
+    return any(e.is_dir() for e in entries) and all(e.is_dir() for e in entries)
 
-# C0 but a tab and a line break, DEL, and C1; the bidirectional
-# embeddings, overrides, and isolates, which reorder the text after them
-# on a screen; the line and paragraph separators; and the surrogates
-# Python reads a file name's undecodable bytes as, which a stream would
-# write back as those bytes (0x9b is C1's control sequence introducer) or
-# stop on.
+
+def not_a_project(folder):
+    """Why a folder isn't a project and what to do about it, as a
+    tool's message less its last sentence, or None for one that is. A
+    tool that builds stops on such a folder: it's never read as a book
+    kept in one folder, whose every file would be the book's."""
+    if is_tree(folder):
+        return None
+    src = os.path.join(folder, "src")
+    try:
+        loose = sorted(e.name for e in os.scandir(src)
+                       if not e.name.startswith(".") and not e.is_dir())
+    except OSError:
+        loose = None
+    if loose:
+        why = ("its src/ holds files of its own (" + ", ".join(loose[:3])
+               + (", ..." if len(loose) > 3 else "") + "), and no file belongs beside the "
+               "parts' folders there")
+    elif loose is None:
+        why = "it has no src/"
+    else:
+        why = "its src/ holds no part's folder"
+    return (f"{folder} isn't a project: {why}. A project keeps each part's sources in a "
+            "folder of its own under src/ (src/book/ for a book, src/slides/ for decks), "
+            "its sidecars in sidecars/<part>/, and its settings files at the top. For a "
+            "book kept in one folder, as earlier versions read it, util/move-to-src.py -d "
+            f"{folder} moves it into that layout, and with --dry-run says what it would do "
+            "first. For a new book, make src/book/ and put its sources there.")
+
+
+# The variable by which a run tells the tools it starts which folder is
+# the project's, for name_from_project. It decides how a path is printed
+# and nothing else.
+NAMED_FROM = "TEXTBOOKIMPROVER_NAMED_FROM"
+
+
+# A control character a message would carry: every one but a tab and a
+# line break, DEL, and the C1 range, which some terminals act on too; the
+# bidirectional embeddings, overrides, and isolates, which reorder the
+# text after them on a screen; the line and paragraph separators; and the
+# surrogates Python reads a file name's undecodable bytes as, which a
+# stream would write back as those bytes (0x9b is C1's control sequence
+# introducer) or stop on.
 _CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069"
                        "\ud800-\udfff]")
 
@@ -235,38 +619,696 @@ def shown(text):
     """text as a message shows it: each control character but a tab and a
     line break written as its escape (an escape character as \\x1b, a
     right-to-left override as \\u202e, a file name's undecodable byte 0x9b
-    as \\udc9b), so that a file's name, a page's
-    words, or a program's output can't move the cursor, color the screen,
-    set a terminal's title, reach a terminal that lets a sequence fill the
-    clipboard, or show its letters in another order than they're in."""
+    as \\udc9b), so that a file's name, a page's words, or a program's
+    output can't move the cursor, color the screen, set a terminal's
+    title, reach a terminal that lets a sequence fill the clipboard, or
+    show its letters in another order than they're in."""
     return _CONTROLS.sub(_escape, text)
 
 
 class _Messages:
-    """A stream of messages, each control character as its escape (shown)."""
+    """A stream of messages: a control character as its escape (shown),
+    and, once named, a file of the project's by its path from the
+    project's folder (name_from_project)."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, line_ends=False):
         self._stream = stream
+        self._inside = None
+        # A carriage return before a line break, which ends a CSV's row,
+        # kept as it is, for a terminal moves to the line's start and then
+        # to the next whatever it shows.
+        self._line_ends = line_ends
+
+    def name_from(self, roots):
+        # A path of the project's: the folder, a separator, and a name
+        # after it. The folder itself, and a folder merely beginning with
+        # its name, are left as they are.
+        self._inside = re.compile(
+            "(?:" + "|".join(re.escape(root + os.sep) for root in roots) + r")(?=\.?\w)")
 
     def write(self, text):
+        # A command a run echoes ("+ pandoc ...") is run in another
+        # folder, and is printed as it was run.
+        if self._inside is not None and not text.startswith("+ "):
+            text = self._inside.sub("", text)
+        if self._line_ends:
+            return self._stream.write("\r\n".join(shown(part) for part in text.split("\r\n")))
         return self._stream.write(shown(text))
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
 
 
-def show_messages(stdout=True):
-    """Have every message this program writes show a control character as
-    its escape (shown). What's written to standard error is a message, and
-    so is what's written to standard output unless stdout says otherwise:
-    a tool whose standard output is read by the run that started it (the
-    files split-pages.py, build-epub.py, and build-pdf.py wrote, a line
-    each) writes whole paths there, which are read as they are. Every
-    program a person or a front end runs calls this first."""
+def _terminal(stream):
+    """Whether stream is a terminal's."""
+    try:
+        return stream is not None and stream.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def name_from_project(root=None, stdout=False):
+    """Have this program's messages name a file of the project's by its
+    path from the project's folder (output/reports/book/x.csv), as the
+    pages on a project's folders do, and not by its whole path, which is
+    longer, differs from one computer to the next, and tells whoever
+    reads the messages where on the computer the project is kept. root
+    is the project's folder; left out, it's the one the run that started
+    this program named (NAMED_FROM), and with neither nothing changes. A
+    program that starts others gives root, which they inherit.
+
+    What's written to standard error is a message. Standard output is
+    left as it is unless stdout says it holds messages too: a tool whose
+    standard output is read by the run that started it (the files
+    split-pages.py, build-epub.py, and build-pdf.py wrote, a line each)
+    writes whole paths there, which are read from another folder. On a
+    terminal, though, a person reads it, so a control character there is
+    shown as its escape all the same, its paths kept whole: a book's file
+    names reach those lines, and its tables' labels table-census.py's CSV.
+
+    Every message, with a project's folder or without one, shows a
+    control character as its escape (shown): a book's file names and
+    words reach the messages, and a terminal acts on such characters, so
+    every program a person or a front end runs calls this first."""
+    streams = []
     for name in ("stderr",) + (("stdout",) if stdout else ()):
         stream = getattr(sys, name)
         if stream is not None and not isinstance(stream, _Messages):
             setattr(sys, name, _Messages(stream))
+        if getattr(sys, name) is not None:
+            streams.append(getattr(sys, name))
+    if not stdout and _terminal(sys.stdout) and not isinstance(sys.stdout, _Messages):
+        sys.stdout = _Messages(sys.stdout, line_ends=True)
+    if root is not None:
+        os.environ[NAMED_FROM] = os.path.abspath(root)
+    root = os.environ.get(NAMED_FROM, "")
+    if not os.path.isabs(root) or not os.path.isdir(root):
+        return
+    roots = sorted({os.path.abspath(root), os.path.realpath(root)}, key=len, reverse=True)
+    if any(os.path.dirname(one) == one for one in roots):   # the file system's root
+        return
+    for stream in streams:
+        stream.name_from(roots)
+
+
+# The file in output/ that says a run made the folder, and what it holds:
+# a run writes into output/ and replaces what's there, so it takes only a
+# folder it made itself.
+MARKER = ".textbookimprover"
+MARKER_TEXT = ("TextbookImprover writes this folder: everything in it is made from the "
+               "project's sources and settings, and deleting it is always safe.\n")
+_LOCKS = []
+
+
+def claim_output(folder, nothing="Nothing was converted."):
+    """Make the project's output/ this run's: an output/ that holds
+    something and wasn't made by a run stops it, and a new or empty one
+    gets the marker. Nothing in a folder that isn't a project, which
+    has no output/. nothing is the message's last sentence."""
+    project = of(folder)
+    if not isinstance(project, Tree):
+        return None
+    output = project.top("output")
+    marker = os.path.join(output, MARKER)
+    if os.path.islink(output) or (os.path.lexists(output) and not os.path.isdir(output)):
+        raise Refused(f"{output} is a link or a file, where a project keeps the folder a "
+                      "run writes. Move it away and run this again.")
+    if os.path.isdir(output) and not os.path.isfile(marker) and os.listdir(output):
+        raise Refused(
+            f"{output} holds files and wasn't made by a run (it has no {MARKER}). A run "
+            "writes into output/ and replaces what's there, so it takes only a folder it "
+            "made. Move or rename the folder; if an earlier version's run made it, delete "
+            f"it. {nothing}")
+    os.makedirs(output, exist_ok=True)
+    if not os.path.isfile(marker):
+        with open(marker, "w", encoding="utf-8") as fh:
+            fh.write(MARKER_TEXT)
+    return marker
+
+
+def lock(folder, nothing="Nothing was converted."):
+    """Hold the project for this run: a second
+    run in the same project stops while the first goes, since both would
+    write the same files. The lock is the operating system's on
+    output/work/lock, let go when the run ends however it ends; where
+    there's no such lock (Windows itself), there's none."""
+    project = of(folder)
+    if not isinstance(project, Tree):
+        return None
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    work = project.top("output", "work")
+    os.makedirs(work, exist_ok=True)
+    path = os.path.join(work, "lock")
+    handle = open_below(project.root, path, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.seek(0)
+        holder = handle.read().strip()
+        handle.close()
+        raise Refused(
+            f"Another run is going in this project ({os.path.abspath(project.root)})"
+            + (f", process {holder}" if holder.isdigit() else "")
+            + f". Wait for it to end, or stop it, and run this again. {nothing}") from None
+    handle.seek(0)
+    handle.truncate()
+    handle.write(f"{os.getpid()}\n")
+    handle.flush()
+    _LOCKS.append(handle)          # kept open, and so held, until the run ends
+    return path
+
+
+# The folders of a project that a run reads or writes whole. One that is
+# a link would take the run wherever it leads, out of the project too: a
+# project unpacked with output as a link would have the link's target
+# written and emptied, and one with src/book as a link would have another
+# folder's files read as the book's.
+OWN_FOLDERS = ("src", "sidecars", "output", "originals", "upstream")
+
+# What output/ keeps for itself, which no target's folder is named.
+OUTPUT_OWN = ("reports", "work", "packages")
+
+
+def open_below(top, path, mode="w", **options):
+    """path, a file under top, opened as open(path, mode, **options) would
+    open it ("w", "wb", or "a+"), but through no link: not the file's own, which
+    a run never writes through, and not a folder's on the way from top.
+    For a file the run writes before or outside the sandbox, in output/
+    say, where a program a run started inside the sandbox could have left
+    a link to a file of the person's own. A link on the way stops with
+    Refused, naming it. top itself may be a link; a person chose it."""
+    flags = {"w": os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+             "wb": os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
+             "a+": os.O_RDWR | os.O_CREAT | os.O_APPEND}[mode]
+    relative = os.path.relpath(os.path.abspath(path), os.path.abspath(top))
+    if relative.split(os.sep)[0] == os.pardir:
+        # path given by way of top's real path
+        top = os.path.realpath(top)
+        relative = os.path.relpath(os.path.abspath(path), top)
+    parts = relative.split(os.sep)
+    if relative == "." or parts[0] == os.pardir or os.path.isabs(relative):
+        raise ValueError(f"{path} isn't under {top}")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
+
+    def refused(at):
+        shown = os.path.join(top, *parts[:at + 1])
+        target = os.readlink(shown) if os.path.islink(shown) else "something not a folder"
+        return Refused(f"{shown} is a link (to {target}), where a run writes a file of its "
+                       "own: it would write wherever the link leads. Delete it, and run "
+                       "this again.")
+    if not (nofollow and directory and os.open in getattr(os, "supports_dir_fd", ())):
+        # No opening by folder (Windows): each step looked at, then opened.
+        for at in range(len(parts)):
+            if os.path.islink(os.path.join(top, *parts[:at + 1])):
+                raise refused(at)
+        return open(path, mode, **options)
+    held = os.open(top, os.O_RDONLY | directory)
+    try:
+        for at, part in enumerate(parts[:-1]):
+            try:
+                below = os.open(part, os.O_RDONLY | directory | nofollow, dir_fd=held)
+            except OSError as error:
+                if os.path.islink(os.path.join(top, *parts[:at + 1])):
+                    raise refused(at) from None
+                raise error
+            os.close(held)
+            held = below
+        try:
+            fd = os.open(parts[-1], flags | nofollow | getattr(os, "O_CLOEXEC", 0), 0o666,
+                         dir_fd=held)
+        except OSError:
+            if os.path.islink(path):
+                raise refused(len(parts) - 1) from None
+            raise
+    finally:
+        os.close(held)
+    return os.fdopen(fd, mode, **options)
+
+
+def refused_link(folder, parts=()):
+    """The first of a project's own folders that is a link, as a message,
+    or None: src/, sidecars/, output/, originals/, and upstream/, a part's
+    folder in each of the first two, output/packages/ and
+    output/reports/, output/work/, and under it tmp/, staging/ and
+    replaced/ and their folders for targets and packages, fetched/,
+    where a part's repository is fetched, and source-metadata/ and
+    strip-sources/, where a part's files are copied to be stripped."""
+    names = list(OWN_FOLDERS) + [os.path.join("output", "packages"),
+                                 os.path.join("output", "reports"),
+                                 os.path.join("output", "work")] + [
+        os.path.join("output", "work", *below)
+        for below in (("tmp",), ("staging",), ("staging", "targets"), ("staging", "packages"),
+                      ("replaced",), ("replaced", "packages"), ("fetched",),
+                      ("source-metadata",), ("strip-sources",))]
+    for part in parts:
+        names += [os.path.join("src", part), os.path.join("sidecars", part)]
+    for name in names:
+        path = os.path.join(folder, name)
+        if os.path.islink(path):
+            return (f"{path} is a link (to {os.readlink(path)}), where a project keeps "
+                    "a folder of its own: a run would read or write wherever it leads. Put "
+                    "the folder itself there")
+    return None
+
+
+def outward_link(folder):
+    """The first link under the project's output/ that leads out of the
+    project, as a message, or None. Nothing a run writes there leads out
+    (a LaTeX copy's links lead to the book's own files), and the run's own
+    work on output/ before and after the sandbox, which can reach what the
+    sandbox doesn't show, must follow none: a book whose code ran in the
+    sandbox could have left one to have that work write elsewhere. No
+    link is followed in looking."""
+    project = of(folder)
+    if not isinstance(project, Tree):
+        return None
+    root = os.path.realpath(project.root)
+    output = project.top("output")
+    if not os.path.isdir(output) or os.path.islink(output):
+        return None
+    for here, dirs, names in os.walk(output):
+        for name in sorted(names) + sorted(dirs):
+            path = os.path.join(here, name)
+            if not os.path.islink(path):
+                continue
+            real = os.path.realpath(path)
+            if real != root and not real.startswith(root.rstrip(os.sep) + os.sep):
+                return (f"{path} is a link that leads out of the project (to "
+                        f"{os.readlink(path)}), which no run makes: the run's own work on "
+                        "output/ would read or write wherever it leads. Delete it, or the "
+                        "folder it's in")
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(here, d)))
+    return None
+
+
+def tex_tree():
+    """The TeX tree's folder, where kpsewhich says, or None."""
+    kpsewhich = shutil.which("kpsewhich")
+    if not kpsewhich:
+        return None
+    done = subprocess.run([kpsewhich, "-var-value=TEXMFROOT"], capture_output=True,
+                          text=True, stdin=subprocess.DEVNULL)
+    found = done.stdout.strip()
+    return os.path.realpath(found) if found else None
+
+
+def _holds(folder, path):
+    folder, path = os.path.realpath(folder), os.path.realpath(path)
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def refused_root(root, home=None, own=None, tex=tex_tree):
+    """Why root can't be a project's folder, or None. Everything in a
+    project's folder is the project's to read, so a folder that holds
+    more than a book (a home folder's keys, another project, the programs
+    a run starts) can't be one: a hostile book's ![](.ssh/id_rsa) would
+    be inside it. home, own (TextbookImprover's folder), and tex (what
+    finds the TeX tree) are given by a check."""
+    real = os.path.realpath(root)
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    own = own or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if real == os.sep:
+        return "it's the file system's root"
+    if real == home:
+        return "it's your home folder; make a folder for the book and run it there"
+    if re.match(r"^/mnt/[a-zA-Z](/|$)", real):
+        return ("it's on a Windows drive (" + real[:6] + "); WSL reads those slowly and "
+                "can't keep their files' permissions. Copy the book into your WSL home")
+    if os.pathsep in real:
+        return ("its path holds a colon, which TEXINPUTS and Pandoc's resource path take "
+                "as a separator")
+    if _holds(real, home):
+        return "it holds your home folder"
+    if _holds(real, own):
+        return "it holds TextbookImprover's own folder"
+    tree = tex() if tex else None
+    if tree and _holds(real, tree):
+        return "it holds the TeX tree"
+    parent = os.path.dirname(real)
+    while parent and parent != os.path.dirname(parent):
+        marker = os.path.join(parent, "output", ".textbookimprover")
+        if os.path.isfile(marker) or (os.path.isdir(os.path.join(parent, "src")) and any(
+                os.path.isfile(os.path.join(parent, name))
+                for name in (PROJECT_NAME, CONFIG_NAME, PACKAGING_NAME))):
+            return f"it's inside another project, {parent}"
+        parent = os.path.dirname(parent)
+    return None
+
+
+def inside_project(folder):
+    """The project a folder is in the sources or the outputs of (the
+    nearest folder above it named src or output whose own parent holds
+    src/ and a settings file, or a marked output/), or None: a tool run
+    there is told where the project is, and doesn't adopt it."""
+    here = os.path.realpath(folder)
+    while here != os.path.dirname(here):
+        parent = os.path.dirname(here)
+        if os.path.basename(here) in ("src", "output") and (
+                os.path.isfile(os.path.join(parent, "output", ".textbookimprover"))
+                or (os.path.isdir(os.path.join(parent, "src")) and any(
+                    os.path.isfile(os.path.join(parent, name))
+                    for name in (PROJECT_NAME, CONFIG_NAME, PACKAGING_NAME)))):
+            return parent
+        here = parent
+    return None
+
+
+_KNOWN = {}
+# The part this run builds, when the driver has said: a run builds one
+# part, and every path asked for without a part's name is that part's.
+_PART = [None, None]
+
+
+def by_hand(folder, nothing="Nothing was built."):
+    """For a tool that builds, run by hand in a project and not started
+    by a run: what a run does before it writes anything, done here. The
+    folder is one a project may be (refused_root), none of its own
+    folders is a link (refused_link), no link in output/ leads out of the
+    project (outward_link), output/ is one a run made
+    (claim_output), no other run is going (lock), what a stopped run left
+    of its builds is put right (settle), and this process's temporary
+    files are kept in the project (use_tmp). Stops with the reason,
+    nothing its last sentence; returns the notes to print, one for each
+    folder put back."""
+    root = os.path.abspath(folder)
+    why = refused_root(root)
+    if why:
+        raise Refused(f"{root} can't be a project's folder: {why}. {nothing}")
+    try:
+        parts = sorted(entry.name for entry in os.scandir(os.path.join(root, "src")))
+    except OSError:
+        parts = []
+    why = refused_link(root, parts) or outward_link(root)
+    if why:
+        raise Refused(f"{why}. {nothing}")
+    claim_output(root, nothing)
+    lock(root, nothing)
+    use_tmp(root)
+    return [f"NOTE: output/{name}/ is put back as it was: an earlier run stopped while "
+            "replacing it." for name in settle(root)]
+
+
+def set_part(part, folder=None):
+    """Make part the one every path is asked of in this run: the driver
+    says so once it knows which part it builds, and passes --part to each
+    script it starts, which says so too, each with the project's folder."""
+    if part is not None and not PART_NAME.match(str(part)):
+        raise Refused(f"{part!r} can't be a part's name: a lowercase letter, then lowercase "
+                      "letters, digits, - and _.")
+    _PART[:] = [str(part) if part else None, folder if part else None]
+
+
+def run_part():
+    """The part this run builds, when the driver has said, or None."""
+    return _PART[0]
+
+
+def contents_apply():
+    """Whether the project's contents and numbering are this run's
+    part's: they order and number the book's pages, so a run of another
+    part (its decks) has neither."""
+    if not _PART[0] or _PART[1] is None:
+        return True
+    project = of(_PART[1])
+    return not isinstance(project, Tree) or _PART[0] == project.default_part()
+
+
+def add_part_option(parser):
+    """The --part option of a script the driver starts for one part."""
+    parser.add_argument("--part", default=None, metavar="NAME",
+                        help="the part of the project to work on, as convert.py passes "
+                             "it; the book's when left out")
+
+
+def of(folder="."):
+    """The Project for a folder, the same object each time it's asked
+    for; a Project is given back as it is."""
+    if isinstance(folder, Project):
+        return folder
+    if folder not in _KNOWN:
+        _KNOWN[folder] = (Tree if is_tree(folder) else Project)(folder)
+    return _KNOWN[folder]
+
+
+def forget(folder):
+    """Ask again what layout a folder is in, the next time it's asked
+    for: for the run that lays a project out itself, by making its parts'
+    folders, after it had asked."""
+    _KNOWN.pop(folder, None)
+
+
+def argument(path):
+    """A path as a program is given it: one that begins with "-" as
+    ./path, which no program reads as one of its options. Pandoc took a
+    page named --lua-filter=notes.md, given bare, for an order to run
+    notes.md as a Lua program."""
+    path = os.fspath(path)
+    return os.path.join(os.curdir, path) if path.startswith("-") else path
+
+
+# -- a target built beside its folder ----------------------------------------
+#
+# A run builds each target in output/work/staging/targets/<target>/ and
+# puts the folder in output/<target>/'s place when the build is done, so
+# that a build that fails or is stopped leaves the last good output, and
+# a target's folder holds one build's files and no earlier one's.
+
+STAGING = ("output", "work", "staging", "targets")
+PACKAGE_STAGING = ("output", "work", "staging", "packages")
+REPLACED = ("output", "work", "replaced")
+STAMPS = ("output", "work", "stamps")
+_STAGED_IN = ((os.path.join(*STAGING) + os.sep, "output"),
+              (os.path.join(*PACKAGE_STAGING) + os.sep, os.path.join("output", "packages")))
+_BESIDE = [False]
+
+
+def build_beside(folder, on=True):
+    """Have this process build each target of the project beside its
+    folder: target_dir answers the folder under
+    output/work/staging/ until put_in_place swaps it in. Said by the run
+    and by each builder the run starts; a builder run by hand writes the
+    target's folder itself, as it did. Nothing in a folder that isn't a
+    project."""
+    _BESIDE[0] = bool(on) and isinstance(of(folder), Tree)
+    return _BESIDE[0]
+
+
+def builds_beside():
+    """Whether this process builds each target beside its folder."""
+    return _BESIDE[0]
+
+
+def adopt(sample, place, verb=None):
+    """What a person does to use a sample a run wrote, as a message says
+    it: "rename it to project.yaml" where the sample lies beside the file
+    it stands for, and "move it to ./project.yaml" where it's in a folder
+    of the run's own, which nothing reads a setting from. verb, the same
+    as the message's last words on it ("renaming it", "moving it there")."""
+    beside = os.path.dirname(os.path.abspath(sample)) == os.path.dirname(os.path.abspath(place))
+    if verb:
+        return "renaming it" if beside else "moving it there"
+    return f"rename it to {os.path.basename(place)}" if beside else f"move it to {place}"
+
+
+def placed(path):
+    """A path in a target's or a package's folder as a message names it:
+    where it will be once the folder is in place, not where it's built."""
+    for built, kept in _STAGED_IN:
+        head, found, rest = str(path).partition(built)
+        if found and (not head or head.endswith(os.sep)):
+            return os.path.join(head, kept, rest)
+    return path
+
+
+def linked_above(root, path, itself=False):
+    """The first folder from root down to the one that holds path that
+    is a link, or None; with itself, path too. root is the project's
+    folder, which may be reached through a link of the person's own."""
+    root, path = os.path.abspath(root), os.path.abspath(path)
+    below = os.path.relpath(path if itself else os.path.dirname(path), root)
+    here = root
+    for name in below.split(os.sep):
+        if name in ("", os.curdir):
+            continue
+        here = os.path.join(here, name)
+        if os.path.islink(here):
+            return here
+    return None
+
+
+def own_folder(root, path, itself=True, nothing="Nothing more was built."):
+    """Stop where path, a place in the project that a run moves, writes,
+    or deletes outside the sandbox, is reached through a link: the run
+    would do so wherever the link leads, out of the project too. What a
+    build writes into output/ is written inside the sandbox, by programs
+    run on the book's own files, so a link there is the book's to make,
+    and it's looked for each time, not once as the run begins."""
+    link = linked_above(root, path, itself)
+    if link:
+        raise Refused(f"{link} is a link (to {os.readlink(link)}), where a run keeps a "
+                      "folder of its own: the run would write or delete wherever it leads. "
+                      f"Delete the link and run this again. {nothing}")
+    return path
+
+
+def _swap(root, built, place, kept):
+    """built put in place's stead by two renames, what was there held in
+    kept between them and then deleted; place. Nothing where nothing was
+    built, or the process doesn't build beside. No folder that holds any
+    of the three, from the project's folder down, may be a link, nor
+    built itself (own_folder)."""
+    if not _BESIDE[0] or not os.path.lexists(built):
+        return place
+    own_folder(root, built)
+    for path in (place, kept):
+        own_folder(root, path, itself=False)
+    if not os.path.isdir(built):
+        return place
+    try:
+        _delete(kept)
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        os.makedirs(os.path.dirname(place), exist_ok=True)
+        if os.path.lexists(place):
+            os.rename(place, kept)       # a link is moved, never followed
+        os.rename(built, place)
+        _delete(kept)
+        for emptied in (os.path.dirname(kept), os.path.dirname(os.path.dirname(kept)),
+                        os.path.dirname(built), os.path.dirname(os.path.dirname(built))):
+            if os.path.basename(emptied) != "work" and os.path.isdir(emptied) \
+                    and not os.listdir(emptied):
+                os.rmdir(emptied)
+    except OSError as exc:
+        raise Refused(f"{place} couldn't be replaced by what this run built ({exc}). "
+                      f"What was built is in {built}; an earlier folder, where there "
+                      f"was one, is there still or in {kept}, and the next run puts "
+                      "it back.") from None
+    return place
+
+
+def _delete(path):
+    """A folder and what it holds, or a file or link, no link followed."""
+    if os.path.islink(path) or os.path.isfile(path):
+        os.remove(path)
+    elif os.path.isdir(path):
+        shutil.rmtree(path)
+
+
+def settle(folder):
+    """Put right what a stopped run left of its builds, in the layout
+    with src/, before this run builds anything: a folder in
+    output/work/replaced/ goes back to output/ when the target's folder
+    is missing there (the run stopped between a swap's two steps), and is
+    deleted when it isn't (it stopped after them), a package's folder
+    under replaced/packages/ likewise; every unfinished build in
+    output/work/staging/ is deleted. The names put back, as a list (a
+    package's as packages/<name>).
+    The marker and the lock come first, as for the temporary folder; only
+    a folder's name that a target's can be is put back."""
+    project = of(folder)
+    if not isinstance(project, Tree):
+        return []
+    back = []
+    kept = project.top(*REPLACED)
+    for path in (kept, project.top("output", "work", "staging"), project.top(*STAMPS)):
+        if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+            raise Refused(f"{os.path.abspath(path)} is a link or a file, where a run keeps "
+                          "the folders it's building or its stamps. Move it away and run "
+                          "this again.")
+    def restore(held, place_in, label):
+        for name in sorted(os.listdir(held)):
+            was = os.path.join(held, name)
+            place = project.top(*place_in, name)
+            # A folder is put back, or deleted, only where no link leads
+            # there: output/packages as a link would have it moved to
+            # wherever the link leads.
+            for path in (was, place):
+                own_folder(project.root, path, itself=False, nothing="Nothing was converted.")
+            if PART_NAME.match(name) and len(name) <= 64 and os.path.isdir(was) \
+                    and not os.path.islink(was) and not os.path.lexists(place) \
+                    and (place_in != ("output",) or name not in OUTPUT_OWN):
+                os.makedirs(os.path.dirname(place), exist_ok=True)
+                os.rename(was, place)
+                back.append(label + name)
+            else:
+                _delete(was)
+    if os.path.isdir(kept):
+        packages = os.path.join(kept, "packages")
+        if os.path.isdir(packages) and not os.path.islink(packages):
+            restore(packages, ("output", "packages"), "packages/")
+        restore(kept, ("output",), "")
+    _delete(project.top("output", "work", "staging"))
+    return back
+
+
+def outside_links(folder, part=None):
+    """Each link among a part's sources and sidecars that leads out of
+    its folder, a link to a link followed to its end, as (the link, from
+    the project's top; what it says it leads to, as written, which names
+    nothing of the machine's the project didn't). A part reads only its own
+    folders, so such a link stops a run wherever it's met: one in a
+    project unpacked from elsewhere would have a file of the reader's
+    machine read as the book's. A link inside the folder is the book's
+    own, and a dot name isn't read, so neither is looked into."""
+    project = of(folder)
+    if not isinstance(project, Tree):
+        return []
+    part = project.part(part)
+    root = os.path.realpath(project.root)
+    found = []
+    for kept in (project.sources(part), project._in("sidecars", part)):
+        top = os.path.realpath(kept)
+        if not os.path.isdir(kept):
+            continue
+        for here, dirs, names in os.walk(kept):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for name in sorted(names) + dirs:
+                path = os.path.join(here, name)
+                if name.startswith(".") or not os.path.islink(path):
+                    continue
+                real = os.path.realpath(path)
+                if real != top and not real.startswith(top.rstrip(os.sep) + os.sep):
+                    found.append((os.path.relpath(path, root).replace(os.sep, "/"),
+                                  os.readlink(path)))
+            # A linked folder is the link's own matter, above, not walked.
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))]
+    return found
+
+
+def clean_output(folder, nothing="Nothing was converted."):
+    """Empty the project's output/ for --clean, all but its marker and
+    the lock this run holds, and say how many things were in it. Only an
+    output/ a run made, with the marker, after claim_output and lock: one
+    that's a link, or holds files without the marker, is refused there,
+    and here too, so nothing in it is deleted. Nothing is followed through
+    a link: a link inside output/ is deleted, not what it points to."""
+    project = of(folder)
+    if not isinstance(project, Tree):
+        raise Refused(f"--clean empties a project's output/, and {os.path.abspath(folder)} "
+                      f"isn't laid out as one. {nothing}")
+    output = project.top("output")
+    if os.path.islink(output) or not os.path.isdir(output) \
+            or not os.path.isfile(os.path.join(output, MARKER)) \
+            or os.path.islink(os.path.join(output, MARKER)):
+        raise Refused(f"--clean empties only an output/ a run made, which has {MARKER}, "
+                      f"and {os.path.abspath(output)} is a link or has none. {nothing}")
+    emptied = 0
+    for entry in sorted(os.listdir(output)):
+        path = os.path.join(output, entry)
+        if entry == MARKER:
+            continue
+        if entry == "work" and os.path.isdir(path) and not os.path.islink(path):
+            for inner in sorted(os.listdir(path)):
+                if inner != "lock":
+                    _delete(os.path.join(path, inner))
+                    emptied += 1
+            continue
+        _delete(path)
+        emptied += 1
+    return emptied
 
 
 # -- temporary files ---------------------------------------------------------
@@ -274,6 +1316,55 @@ def show_messages(stdout=True):
 # Every temporary folder and file a script makes is made here, with
 # tempfile's own names and arguments, so that where they go is decided in
 # one place.
+
+# The temporary folder TMPDIR named before use_tmp named the run's own.
+PERSON_TMPDIR = "TEXTBOOKIMPROVER_PERSON_TMPDIR"
+
+
+def shared_temporary_folders():
+    """The temporary folders other programs and the machine's other users
+    write in: the one TMPDIR named before a run named its own, /tmp, and
+    /var/tmp, by their real paths, those there. The sandbox shows none,
+    nor a folder holding one, where what another program left could be
+    read."""
+    named = os.environ.get(PERSON_TMPDIR, os.environ.get("TMPDIR", ""))
+    found = []
+    for folder in ([named] if named and os.path.isabs(named) else []) + ["/tmp", "/var/tmp"]:
+        real = os.path.realpath(folder)
+        if os.path.isdir(real) and real not in found:
+            found.append(real)
+    return found
+
+
+def use_tmp(folder, empty=True):
+    """Keep this run's temporary files in the project, in
+    output/work/tmp/: emptied when a run starts (not for a run of
+    one part that a project's run started, which shares its folder), and
+    named to this process and every program it starts as the temporary
+    folder (TMPDIR). What an interrupted run leaves is then inside the
+    project, where the next run clears it, and nothing of a book's is
+    written to a folder other users of the machine share. The marker and
+    the lock come first: the folder is emptied only in an output/ a run
+    made, by the one run that holds it. Nothing in a folder that isn't a
+    project."""
+    project = of(folder)
+    if not isinstance(project, Tree):
+        return None
+    path = os.path.abspath(project.top("output", "work", "tmp"))
+    if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+        raise Refused(f"{path} is a link or a file, where a run keeps its temporary files. "
+                      "Move it away and run this again.")
+    if empty and os.path.isdir(path):
+        shutil.rmtree(path)           # never through a link: rmtree follows none
+    os.makedirs(path, exist_ok=True)
+    # The person's own, before the first run of a project's set it, for
+    # the sandbox to keep out (shared_temporary_folders).
+    if PERSON_TMPDIR not in os.environ:
+        os.environ[PERSON_TMPDIR] = os.environ.get("TMPDIR", "")
+    os.environ["TMPDIR"] = path
+    tempfile.tempdir = None           # asked again, now that TMPDIR is set
+    return path
+
 
 def mkdtemp(suffix=None, prefix=None, dir=None):
     return tempfile.mkdtemp(suffix=suffix, prefix=prefix, dir=dir)
@@ -283,9 +1374,23 @@ def mkstemp(suffix=None, prefix=None, dir=None, text=False):
     return tempfile.mkstemp(suffix=suffix, prefix=prefix, dir=dir, text=text)
 
 
+def as_written(path):
+    """path, a file mkstemp made, given the mode a file written plainly
+    would have: what the umask allows of 0o666. mkstemp's is the owner's
+    alone (0o600), which an output moved into place would keep, where a
+    copy or a target is for handing on."""
+    mask = os.umask(0o022)
+    os.umask(mask)
+    os.chmod(path, 0o666 & ~mask)
+
+
 def TemporaryDirectory(*args, **kwargs):
     return tempfile.TemporaryDirectory(*args, **kwargs)
 
 
 def NamedTemporaryFile(*args, **kwargs):
     return tempfile.NamedTemporaryFile(*args, **kwargs)
+
+
+def SpooledTemporaryFile(*args, **kwargs):
+    return tempfile.SpooledTemporaryFile(*args, **kwargs)

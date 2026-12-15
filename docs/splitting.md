@@ -30,7 +30,7 @@ Each piece records its source, its part number, its position among the cut headi
 <meta name="page-parent" content="Economies of Scale" />
 ```
 
-A page `contents` declares that the split then cuts stands for its pieces: the entry becomes a group holding the source's opening page, when it kept one, and its pieces nested by their headings. `contents` that already names the pieces is left as declared. The run writes what such an entry resolved to into `project-sample.yaml`, every piece named, and says so: renamed to `project.yaml`, it's where to arrange the pieces yourself. A link into a cut source from any other page of the book (its contents page, an index, a cross-reference in another chapter) follows its target to the piece that now holds it, and a link to a source that kept no page of its own goes to its first piece.
+A page `contents` declares that the split then cuts stands for its pieces: the entry becomes a group holding the source's opening page, when it kept one, and its pieces nested by their headings. `contents` that already names the pieces is left as declared. The run writes what such an entry resolved to into `project-sample.yaml`, every piece named, and says so: moved to the project's top as `project.yaml`, it's where to arrange the pieces yourself. A link into a cut source from any other page of the book (its contents page, an index, a cross-reference in another chapter) follows its target to the piece that now holds it, and a link to a source that kept no page of its own goes to its first piece.
 
 The packager and the EPUB assembler read that, so with no `contents` declared the pieces are grouped under the headings they sat beneath, in reading order, with a heading's own page first in its group. A book that is a single source isn't wrapped in a group for the source, since the book is the source. The guess is written to `project-sample.yaml` and is the place to adjust it.
 
@@ -51,7 +51,7 @@ To choose your own, the workflow is:
 
 2. Edit the `name` column to the names you want (`1-1-what-is-java`, say) and append the rows to `page-names.csv`. Rows you don't want to rename can be left out; the derived name stands.
 
-3. Convert again. The pieces are written under the new names, the pages the previous run wrote under the old ones are removed (the run keeps their list in `page-names-report.csv`), and `project-sample.yaml` shows the new names in the guessed order. Rename it to `project.yaml` when the order is right, or edit the order there.
+3. Convert again. The pieces are written under the new names, the pages the previous run wrote under the old ones are removed (the run keeps their list in `page-names-report.csv`), and `project-sample.yaml` shows the new names in the guessed order. Move it to the project's top as `project.yaml` when the order is right, or edit the order there.
 
 A row is keyed on the source, the headings above (joined with ` > `), and the heading's text, so it survives the section moving and stops matching when the heading is edited, which is reported. The `position` column is filled in only for pieces the other three columns can't tell apart, two sections both called *Introduction* under the same parent, and it's the one thing that does change when a section moves. Names must be usable as file names: letters, digits, `.`, `_`, and `-`.
 
@@ -80,14 +80,16 @@ The splitter cuts at what Pandoc reads as headings, and Pandoc's DOCX reader rea
 
 ## Adopting the pages as sources
 
-A piece is named `<source>--<heading>`, and `--` in a source's own name is reserved for pieces, so the pages a split wrote can't be read back as sources as they stand. `adopt-pages.py` writes a new book directory where they can:
+A piece is named `<source>--<heading>`, and `--` in a source's own name is reserved for pieces, so the pages a split wrote can't be read back as sources as they stand. `adopt-pages.py` writes a new project where they can:
 
 ```bash
-python3 $T/bin/adopt-pages.py book/html -o book-2
+python3 $T/bin/adopt-pages.py book/output/html -o book-2 --part book
 cd book-2 && python3 $T/bin/convert.py
 ```
 
 Each piece is renamed with one hyphen in place of the two (`chapter-3--supply.html` becomes `chapter-3-supply.html`, numbered when that name is taken), every reference to it from every page follows it with its fragment, and the split's record of where each page came from is removed from its head, since each page is a source now. A page the book copied from `_pt/` goes back into `_pt/`. `project.yaml` is the book's, with `contents` naming the pages as they are now, grouped as the book was, and the sidecars keyed on a table's content or an image's path come along; `page-names.csv` doesn't, since there are no pieces left for it to name. Nothing in the book is changed. The pages can come from an HTML target or a Markdown one.
+
+Name the target's folder, and with `--part` the part to write when it isn't `book`: `python3 $T/bin/adopt-pages.py book/output/html -o course --part book`. The book is then the project the folder is in and the part the one the target is made from, and `-o` is a project's folder: the pages go to `src/book/`, a finished page to `src/book/_pt/`, the sidecars to `sidecars/book/`, and `project.yaml` to the top, naming the part and carrying the part's own identifier, title, contents, and numbering where it had them. The part's folder must be missing or empty. A `project.yaml` or a sidecar already there is left as it is, as an unpacker leaves it: what would have been written goes beside the reports as `project-unpacked.yaml`, and the lines that add the part are printed.
 
 Adopted and converted again, the 16 pages of the security textbook, a book written in AsciiDoc ([the books these pages measure on](glossary.md#the-books-these-pages-measure-on)), came out with the same text as before and the same findings, and no link broken.
 
@@ -95,4 +97,4 @@ A table caption keyed on its position (`chapter-3#table-2`) rather than its labe
 
 ## Splitting your source files
 
-Nothing here changes a source file. To have the book's sources themselves split, write the pieces out and adopt them: a `markdown` target writes each piece as a Markdown file, and `adopt-pages.py` ([above](#adopting-the-pages-as-sources)) makes a book directory of them, as it does of an HTML target's pages. Word is the exception. A Word file Pandoc writes holds what Pandoc's reader kept of the author's and no more, so a `docx` target's pieces aren't the author's file cut in parts ([Word output](formats.md#word-output)).
+Nothing here changes a source file. To have the book's sources themselves split, write the pieces out and adopt them: a `markdown` target writes each piece as a Markdown file, and `adopt-pages.py` ([above](#adopting-the-pages-as-sources)) makes a project of them, as it does of an HTML target's pages. Word is the exception. A Word file Pandoc writes holds what Pandoc's reader kept of the author's and no more, so a `docx` target's pieces aren't the author's file cut in parts ([Word output](formats.md#word-output)).

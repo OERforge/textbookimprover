@@ -31,13 +31,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import hashlib
-import json
 import os
 import re
 import subprocess
 import zipfile
 from urllib.parse import unquote
 
+import bags
 import alttext
 import pandocrun
 import projectpaths
@@ -47,13 +47,19 @@ EXTERNAL = ("http://", "https://", "mailto:", "tel:", "#", "//")
 
 
 def read(path, kind):
-    """Pandoc's JSON of a source, with no filter."""
+    """Pandoc's JSON of a source, with no filter, read under Pandoc's
+    --sandbox, so that the reader opens no file but the source itself."""
     reader = "docx" if kind == "source-docx" else "markdown"
-    result = subprocess.run([*pandocrun.PANDOC, "-f", reader, "-t", "json",
+    result = subprocess.run([*pandocrun.PANDOC, "-f", reader, "-t", "json", "--sandbox",
                              projectpaths.argument(path)], capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip()[:300])
-    doc = json.loads(result.stdout)
+    try:
+        doc = pandocrun.loads(result.stdout)
+    except pandocrun.TooDeep:
+        # The walks here call themselves at each level.
+        raise RuntimeError(f"Pandoc reads it nested more than {pandocrun.MAX_JSON_DEPTH} levels "
+                           "deep, deeper than a book's pages nest and than the audit reads")
     if reader == "docx":
         # Word's decorative marker, which Pandoc's reader doesn't read.
         import docxrepair
@@ -125,7 +131,7 @@ def picture(path, kind):
         if kind == "source-docx":
             try:
                 with zipfile.ZipFile(path) as archive:
-                    return hashlib.sha256(archive.read("word/" + src)).hexdigest()
+                    return hashlib.sha256(bags.read_member(archive, "word/" + src)).hexdigest()
             except (OSError, KeyError, zipfile.BadZipFile):
                 return src
         if src.lower().startswith(EXTERNAL):
@@ -136,15 +142,23 @@ def picture(path, kind):
 
 
 def book_language(path):
-    """The language a project.yaml beside the file declares, if any."""
-    candidate = os.path.join(os.path.dirname(os.path.abspath(path)),
-                             "project.yaml")
-    try:
-        with open(candidate, encoding="utf-8") as fh:
-            m = re.search(r"^\s*language:\s*(\S+)", fh.read(), re.M)
-            return m.group(1).strip("'\"") if m else ""
-    except OSError:
-        return ""
+    """The language the book declares, project.language, if it does: in
+    the project.yaml or conversion.yaml of the project the file is in the
+    sources of (projectpaths.inside_project), as a run reads them, or of
+    the folder it's in, a book kept in one folder. Read as a run reads
+    them (oerconfig.inline_project), so a language: of another block
+    isn't taken for the book's."""
+    import oerconfig
+    import projectpaths
+    here = os.path.dirname(os.path.abspath(path))
+    top = projectpaths.inside_project(here)
+    for folder in ([top] if top else []) + [here]:
+        for name in (projectpaths.PROJECT_NAME, projectpaths.CONFIG_NAME):
+            block = oerconfig.inline_project(os.path.join(folder, name))
+            language = (block or {}).get("language")
+            if isinstance(language, str) and language.strip():
+                return language.strip()
+    return ""
 
 
 def check(path, kind, markers=("matrix", "row-headers")):
@@ -166,8 +180,8 @@ def check(path, kind, markers=("matrix", "row-headers")):
                            file=name, kind=kind))
     if kind == "source-md" and "lang" not in meta and not book_language(path):
         out.append(Finding(name, "source-no-language",
-                           "no lang: in the YAML header and no language in a "
-                           "project.yaml beside it (the run's default, en, "
+                           "no lang: in the YAML header and no language in the "
+                           "project's settings (the run's default, en, "
                            "applies)", file=name, kind=kind, severity="note"))
 
     marked_tables = set()

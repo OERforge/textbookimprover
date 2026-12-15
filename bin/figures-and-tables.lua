@@ -40,6 +40,17 @@
 -- A table's body: pandoc.TableBody, which Pandoc 3.10 added, or in 3.9 the
 -- plain table of its four fields that 3.9's documentation gives, which
 -- later releases take too.
+-- Text without the white space at its ends, or at its end, each end
+-- found once: '^%s*(.-)%s*$' and gsub('%s+$', '') try the rest at each
+-- character they take, the square of a stranger's run of spaces.
+local function trim(text)
+  local i = text:find('%S')
+  if not i then return '' end
+  local j = #text
+  while text:find('^%s', j) do j = j - 1 end
+  return text:sub(i, j)
+end
+
 local TableBody = pandoc.TableBody or function(body, head, row_head_columns, attr)
   return { body = body, head = head or {}, row_head_columns = row_head_columns or 0,
            attr = attr or pandoc.Attr() }
@@ -52,7 +63,7 @@ end
 local function label_prefixes(name, fallback)
   local list = {}
   for word in (os.getenv(name) or fallback):gmatch('[^,]+') do
-    word = word:match('^%s*(.-)%s*$')
+    word = trim(word)
     if word ~= '' then list[#list + 1] = word:lower() end
   end
   return list
@@ -219,6 +230,32 @@ local SPACER_LOG = os.getenv('SPACER_LOG')
 -- Convert a CSS-ish length to inches. Returns nil if it cannot be read,
 -- which matters: an image with no width escapes the spacer rule entirely
 -- and is reported rather than silently kept.
+-- A length's number and unit, as
+-- '^%s*([%-%+]?%d*%.?%d+[eE]?[%-%+]?%d*)%s*(%a*)%s*$' reads them, each
+-- part found once from the left. The pattern tries the rest again for
+-- each way to split a run of digits among its three digit parts, the
+-- cube of a stranger's run (2,000 digits in a picture's width, 52
+-- seconds). Only the longest way can succeed: a shorter one leaves a
+-- digit where the rest can't take one.
+local function number_and_unit(text)
+  text = trim(text)
+  local at = text:find('^[%-%+]') and 2 or 1
+  local digits = text:match('^%d*()', at)
+  if text:sub(digits, digits) == '.' and text:find('^%d', digits + 1) then
+    at = text:match('^%d*()', digits + 1)
+  elseif digits > at then
+    at = digits
+  else
+    return nil
+  end
+  if text:find('^[eE]', at) then at = at + 1 end
+  if text:find('^[%-%+]', at) then at = at + 1 end
+  at = text:match('^%d*()', at)
+  local unit = text:match('^(%a*)$', text:match('^%s*()', at))
+  if unit == nil then return nil end
+  return text:sub(1, at - 1), unit
+end
+
 local function to_inches(length)
   if length == nil then return nil end
   -- The number pattern allows a sign and an exponent, because Pandoc
@@ -226,8 +263,7 @@ local function to_inches(length)
   -- as "5.0e-2in". Matching digits and dots alone rejected exactly the
   -- images the spacer rule exists to catch, and the only sign of it was
   -- an advisory line about widths that could not be read.
-  local number, unit = tostring(length)
-    :match('^%s*([%-%+]?%d*%.?%d+[eE]?[%-%+]?%d*)%s*(%a*)%s*$')
+  local number, unit = number_and_unit(tostring(length))
   if number == nil then return nil end
   number = tonumber(number)
   if number == nil then return nil end
@@ -316,7 +352,8 @@ local PAGE_TYPE_CLASSES = {
 -- The epub:type values build-epub.py knows a section by (PAGE_TYPES), the
 -- classes above and those an author would only mean as the type.
 local PAGE_TYPE_VALUES = {
-  ['copyright-page'] = true, introduction = true, part = true, chapter = true,
+  ['copyright-page'] = true, titlepage = true, introduction = true, part = true,
+  chapter = true,
   conclusion = true, epilogue = true, afterword = true, appendix = true,
 }
 for class in pairs(PAGE_TYPE_CLASSES) do PAGE_TYPE_VALUES[class] = true end
@@ -560,10 +597,16 @@ local function parse_csv(text)
   -- Excel's UTF-8 byte-order mark, at the start of the file and at the
   -- start of any line, where appending a report to a sidecar, its header
   -- row and all, leaves one (lib/sidecars.py's csv_lines).
-  text = '\n' .. text
-  local marks
-  repeat text, marks = text:gsub('\n\239\187\191', '\n') until marks == 0
-  text = text:sub(2)
+  -- Every mark at a line's start goes in one pass; taking one from each
+  -- line until none was left read the text again each time, the square of
+  -- a stranger's run of them.
+  local lines = {}
+  for line in (text .. '\n'):gmatch('([^\n]*)\n') do
+    local at = 1
+    while line:sub(at, at + 2) == '\239\187\191' do at = at + 3 end
+    lines[#lines + 1] = line:sub(at)
+  end
+  text = table.concat(lines, '\n')
 
   local rows, row, field, quoted = {}, {}, {}, false
   local i, n = 1, #text
@@ -628,7 +671,7 @@ end
 local function is_bare_label(label)
   local prefix = opens_with(label, TABLE_PREFIXES)
   if prefix == nil then return false end
-  local rest = label:sub(#prefix + 1):match('^%s*(.-)%s*$')
+  local rest = trim(label:sub(#prefix + 1))
   if rest == nil or rest == '' then return false end
   if rest:find('%s') then return false end
   return rest:find('%d') ~= nil
@@ -678,6 +721,23 @@ end
 local function source_stem()
   local path = source_document()
   return (path:gsub('.*[/\\]', ''):gsub('%.[^.]+$', ''))
+end
+
+-- The file read, where it isn't the page: a variant's own name, without
+-- its extension (ch03.instructors), which convert.py gives in
+-- SOURCE_FILE_STEM. A variant keeps its page's name for everything a page
+-- is known by, but what a remediated copy is written from (the captions
+-- given, the headers resolved) is the file's, and a variant's sidecar
+-- rows for its tables are its own before its page's.
+local FILE_STEM = os.getenv('SOURCE_FILE_STEM') or ''
+
+local function file_stem()
+  if FILE_STEM ~= '' then return FILE_STEM end
+  return source_stem()
+end
+
+local function reading_variant()
+  return FILE_STEM ~= '' and FILE_STEM ~= source_stem()
 end
 
 -- Qualify a media path with the document it belongs to.
@@ -759,8 +819,16 @@ end
 local TH_INDEX_ATTR = 'data-th-index'
 
 local function position_key(ordinal)
-  return source_stem() .. '#table-' .. tostring(ordinal)
+  return file_stem() .. '#table-' .. tostring(ordinal)
 end
+
+-- A variant's table that is one of its page's too, cell for cell: its
+-- key, by the variant's place for it, to the page's key for it, by the
+-- page's place (number_tables fills it in, from the page as read before
+-- any filter, PAGE_SOURCE). The page's row in the captions sidecar serves
+-- the variant's table only through this: by place alone, a variant with
+-- a table more or fewer than its page would take another table's.
+local shared_position = {}
 
 
 local function record_spacer(src, width, action)
@@ -800,7 +868,7 @@ local CAPTIONS_APPLIED_FILE = os.getenv('CAPTIONS_APPLIED')
 local BARE_SCHEMES = { http = true, https = true, ftp = true }
 local bare_rows = nil
 
-local function bare_trim(s) return (s:gsub('^%s+', ''):gsub('%s+$', '')) end
+local function bare_trim(s) return trim(s) end
 
 local function load_bare_links()
   if bare_rows then return bare_rows end
@@ -901,12 +969,31 @@ local function description_for(label, fallback_key)
   if table_descriptions == nil then
     table_descriptions = load_sidecar(CAPTION_FILE)
   end
-  -- nil means absent from the file; '' means present but deliberately blank.
-  local found = table_descriptions[label]
-  if found == nil and fallback_key ~= nil then
-    found = table_descriptions[fallback_key]
+  -- The file's own row by its name and the table's label first
+  -- (2-practice#Table 2.1, ch03.instructors#Table 3.2), which describes
+  -- that file's table and no other's of the same label, as pages
+  -- imported from another book are given theirs. Then a variant's by its
+  -- place (ch03.instructors#table-2), and the page's: the label, which
+  -- names the table in every file, and the place of the page's table
+  -- with the same cells.
+  local keys = {}
+  local function add(key)
+    if key ~= nil and key ~= '' then keys[#keys + 1] = key end
   end
-  return found
+  if label ~= nil and label ~= fallback_key then add(file_stem() .. '#' .. label) end
+  if reading_variant() then
+    add(fallback_key)
+    add(label)
+    add(fallback_key and shared_position[fallback_key])
+  else
+    add(label)
+    add(fallback_key)
+  end
+  -- nil means absent from the file; '' means present but deliberately blank.
+  for _, key in ipairs(keys) do
+    if table_descriptions[key] ~= nil then return table_descriptions[key] end
+  end
+  return nil
 end
 
 local image_alts = nil
@@ -933,6 +1020,12 @@ end
 
 local exact_alts = nil
 local shared_stems = {}
+local REFERENCE_FOLDERS = {}
+for folder in (os.getenv('REFERENCE_FOLDERS') or ''):gmatch(
+    package.config:sub(1, 1) == '\\' and '[^;]+' or '[^:]+') do
+  REFERENCE_FOLDERS[#REFERENCE_FOLDERS + 1] = folder
+end
+if #REFERENCE_FOLDERS == 0 then REFERENCE_FOLDERS = { '.' } end
 
 -- Whether another file in src's directory has the same name but for its
 -- extension, which makes the extension-less match ambiguous.
@@ -941,11 +1034,22 @@ local function stem_is_shared(src)
   local counts = shared_stems[dir]
   if counts == nil then
     counts = {}
-    local ok, files = pcall(pandoc.system.list_directory, dir)
-    if ok then
-      for _, file in ipairs(files) do
-        local stem = media_stem(file)
-        counts[stem] = (counts[stem] or 0) + 1
+    -- In each folder a page's files are read from (REFERENCE_FOLDERS, the
+    -- run's; the folder the filter runs in without it): in a project the
+    -- sources aren't that folder, and a file is counted once whichever
+    -- holds it.
+    local seen = {}
+    for _, root in ipairs(REFERENCE_FOLDERS) do
+      local ok, files = pcall(pandoc.system.list_directory,
+                              root == '.' and dir or (root .. '/' .. dir))
+      if ok then
+        for _, file in ipairs(files) do
+          if not seen[file] then
+            seen[file] = true
+            local stem = media_stem(file)
+            counts[stem] = (counts[stem] or 0) + 1
+          end
+        end
       end
     end
     shared_stems[dir] = counts
@@ -1189,7 +1293,7 @@ function Image(img)
     -- Decided, so not judged again, but still alt text another image's
     -- may be the same as.
     if not DECORATIVE_MARKERS[replacement:lower()] then
-      local alt = pandoc.utils.stringify(img.caption):gsub('^%s+', ''):gsub('%s+$', '')
+      local alt = trim(pandoc.utils.stringify(img.caption))
       if alt ~= '' then
         append_row(ALT_SEEN_FILE, { qualify_media(img.src), source_stem(), alt, img.src,
                                     'decided' })
@@ -1206,7 +1310,7 @@ function Image(img)
   -- measured and what is emitted are the same string; trimming only the
   -- copy used for measuring left the attribute still carrying the space.
   local raw = pandoc.utils.stringify(img.caption)
-  local alt = (raw:gsub('^%s+', ''):gsub('%s+$', ''))
+  local alt = trim(raw)
   if alt ~= raw then
     img.caption = pandoc.Inlines({ pandoc.Str(alt) })
   end
@@ -1292,7 +1396,7 @@ local function looks_like_sentence(text, prefixes)
   local prefix = opens_with(text, prefixes)
   if prefix == nil then return true end
 
-  local rest = text:sub(#prefix + 1):match('^%s*(.-)%s*$') or ''
+  local rest = trim(text:sub(#prefix + 1))
   -- Drop the number, however the source mangled it ("2.1", "48. 1").
   local tail = rest:gsub('^[%d%.%s]+', '')
   tail = tail:gsub('^[:%-]%s*', '')
@@ -2176,7 +2280,7 @@ local function part_caption_list(value)
   local out = {}
   if value == nil or value == '' then return out end
   for part in (value .. '|'):gmatch('([^|]*)|') do
-    out[#out + 1] = part:gsub('^%s+', ''):gsub('%s+$', '')
+    out[#out + 1] = trim(part)
   end
   return out
 end
@@ -2334,7 +2438,7 @@ local function resolved_for(tbl)
              anchors = {} }
   end
   local index = tonumber(tbl.attr.attributes[TH_INDEX_ATTR])
-  local by_doc = load_resolved()[source_stem()]
+  local by_doc = load_resolved()[file_stem()]
   if index == nil or by_doc == nil then return nil end
   local entry = by_doc[index]
   if entry == nil then return nil end
@@ -2491,7 +2595,7 @@ local function layout_table(tbl)
   if ordinal then
     local key = position_key(ordinal)
     local label = normalize(pandoc.utils.stringify(tbl.caption.long))
-    local description = description_for(label ~= '' and label or key, key)
+    local description = description_for(label ~= '' and label or nil, key)
     if description and description ~= '' then
       warn(('%s is a layout table, so its description in the captions sidecar '
         .. 'is not used; a row in table-headers.csv can make it a data table')
@@ -2555,7 +2659,7 @@ local function caption_data_table(tbl, next_block, after_next, after_after, out)
           inlines:insert(pandoc.Space())
           inlines:extend(text_to_inlines(description))
           tbl.caption = mk_caption({ pandoc.Plain(inlines) })
-          append_row(CAPTIONS_APPLIED_FILE, { source_stem(), th_index or '',
+          append_row(CAPTIONS_APPLIED_FILE, { file_stem(), th_index or '',
                                               'caption', label, description })
         elseif description == nil and pending.text == '' then
           record_missing(label, table_excerpt(tbl))
@@ -2588,7 +2692,7 @@ local function caption_data_table(tbl, next_block, after_next, after_after, out)
       if description and description ~= '' then
         inlines:insert(pandoc.Space())
         inlines:extend(text_to_inlines(description))
-        append_row(CAPTIONS_APPLIED_FILE, { source_stem(), th_index or '', 'label-' .. label_side,
+        append_row(CAPTIONS_APPLIED_FILE, { file_stem(), th_index or '', 'label-' .. label_side,
                                             label, description })
       elseif description == nil and is_bare_label(label) then
         if pending.text ~= '' then
@@ -2607,17 +2711,20 @@ local function caption_data_table(tbl, next_block, after_next, after_after, out)
       -- No label anywhere. Fall back to the positional key so the table
       -- can still be reported and still be given a caption.
       local key = position_key(ordinal)
-      local description = description_for(key)
+      local description = description_for(nil, key)
       if description == nil and pending.text ~= '' then
         -- The title row is the caption.
         label = pending.text
       elseif description == nil then
-        record_missing(key, table_excerpt(tbl))
-        warn_unreported('data table has no caption or label: ' .. key)
+        -- A variant's table that is its page's too is reported by the
+        -- page's key, whose one row would serve both.
+        local missing = shared_position[key] or key
+        record_missing(missing, table_excerpt(tbl))
+        warn_unreported('data table has no caption or label: ' .. missing)
       elseif description ~= '' then
         label = description
         tbl.caption = mk_caption({ pandoc.Plain(text_to_inlines(label)) })
-        append_row(CAPTIONS_APPLIED_FILE, { source_stem(), th_index or '', 'position',
+        append_row(CAPTIONS_APPLIED_FILE, { file_stem(), th_index or '', 'position',
                                             key, description })
       end
     end
@@ -2749,22 +2856,42 @@ end
 -- Nested headings are ignored: a heading inside a Div or a list item is
 -- not a page title, and pulling one out would move it across a structure
 -- it was written inside.
+-- A block added to the page's header-includes, after those it has. One
+-- include arrives as MetaBlocks, several as a List, which has no t field.
+local function add_header_include(doc, block)
+  local existing = doc.meta['header-includes']
+  local list = pandoc.MetaList({})
+  if existing ~= nil then
+    if pandoc.utils.type(existing) == 'List' then
+      for _, item in ipairs(existing) do list:insert(item) end
+    else
+      list:insert(existing)
+    end
+  end
+  list:insert(block)
+  doc.meta['header-includes'] = list
+end
+
 -- Move the author out of the template's title block, keeping the head
 -- metadata by writing it as a header include. The two are the same
 -- template variable, so there is no way to keep one and drop the other
 -- except to take the variable away and put the wanted half back.
+--
+-- The intermediate is written once for the targets that share its
+-- settings, an HTML page's and a Word file's or a Markdown file's alike,
+-- so at meta the author is kept as byline-author too: target-blocks.lua
+-- gives it back to a Markdown or an AsciiDoc file, as its metadata, and
+-- docxtarget.py writes it into a Word file's properties, neither of which
+-- shows a byline. drop takes it out of every target.
 local function settle_author(doc)
   if AUTHOR_BYLINE == 'visible' or doc.meta.author == nil then return end
 
-  -- convert.py runs this filter with the JSON writer, and everything that
-  -- reads the result -- the html5 writer for the pages, the epub3 writer
-  -- for the book -- is an HTML writer with the same title block. So the
-  -- intermediate is treated as HTML-bound here.
   if AUTHOR_BYLINE == 'meta' and (FORMAT:match('html') or FORMAT == 'json') then
     local names = {}
     local author = doc.meta.author
-    -- One author arrives as MetaInlines, several as a MetaList.
-    local list = (author.t == 'MetaList') and author or { author }
+    -- One author arrives as Inlines, several as a List, which has no t
+    -- field.
+    local list = pandoc.utils.type(author) == 'List' and author or { author }
     for _, entry in ipairs(list) do
       local text = pandoc.utils.stringify(entry)
       if text ~= '' then names[#names + 1] = text end
@@ -2776,19 +2903,9 @@ local function settle_author(doc)
           :format(name:gsub('&', '&amp;'):gsub('"', '&quot;')
                       :gsub('<', '&lt;'):gsub('>', '&gt;'))
       end
-      local include = pandoc.MetaList({
-        pandoc.MetaBlocks({ pandoc.RawBlock('html',
-          table.concat(tags, '\n')) })
-      })
-      local existing = doc.meta['header-includes']
-      if existing ~= nil then
-        if existing.t == 'MetaList' then
-          for _, item in ipairs(existing) do include:insert(1, item) end
-        else
-          include:insert(1, existing)
-        end
-      end
-      doc.meta['header-includes'] = include
+      add_header_include(doc, pandoc.MetaBlocks({ pandoc.RawBlock('html',
+        table.concat(tags, '\n')) }))
+      doc.meta['byline-author'] = author
     end
   end
 
@@ -2799,19 +2916,8 @@ end
 -- the packager read it.
 local function set_page_role(doc, role)
   doc.meta['page-role'] = pandoc.MetaString(role)
-  local include = pandoc.MetaBlocks({ pandoc.RawBlock('html',
-    '<meta name="page-role" content="' .. role .. '" />') })
-  local existing = doc.meta['header-includes']
-  local list = pandoc.MetaList({})
-  if existing ~= nil then
-    if existing.t == 'MetaList' then
-      for _, item in ipairs(existing) do list:insert(item) end
-    else
-      list:insert(existing)
-    end
-  end
-  list:insert(include)
-  doc.meta['header-includes'] = list
+  add_header_include(doc, pandoc.MetaBlocks({ pandoc.RawBlock('html',
+    '<meta name="page-role" content="' .. role .. '" />') }))
 end
 
 -- The page's one H1, its title. A bibliography's heading, which a LaTeX
@@ -3045,6 +3151,31 @@ end
 -- work and strips the stamp before the writer sees it.
 -- ---------------------------------------------------------------------------
 
+-- A table's cells as its reader gave them, each one's words with their
+-- white space made single, for telling a variant's table that is its
+-- page's too (shared_position). Two files with the same table by eye but
+-- not cell for cell, a word or a space different, aren't sharing it.
+local function table_digest(tbl)
+  local parts = {}
+  local function rows(list)
+    for _, row in ipairs(list) do
+      local cells = {}
+      for _, cell in ipairs(row.cells) do
+        cells[#cells + 1] = normalize(pandoc.utils.stringify(cell.contents))
+      end
+      parts[#parts + 1] = table.concat(cells, '\t')
+    end
+    parts[#parts + 1] = '\v'
+  end
+  rows(tbl.head.rows)
+  for _, body in ipairs(tbl.bodies) do
+    rows(body.head)
+    rows(body.body)
+  end
+  rows(tbl.foot.rows)
+  return pandoc.utils.sha1(table.concat(parts, '\n'))
+end
+
 local function number_tables(blocks, state)
   for index = 1, #blocks do
     local block = blocks[index]
@@ -3061,6 +3192,7 @@ local function number_tables(blocks, state)
       if image_only_table(block) == nil then
         state.n = state.n + 1
         block.attr.attributes[ORDINAL_ATTR] = tostring(state.n)
+        if state.digests then state.digests[state.n] = table_digest(block) end
 
         -- Tally which side this document captions on. A label directly
         -- below counts as "below"; a label directly above, or a title
@@ -3546,6 +3678,45 @@ local function close_heading_gaps(doc)
   return doc
 end
 
+-- shared_position for a variant (reading_variant): each of its tables
+-- that its page has too, cell for cell, by the page's place for it, the
+-- same place first where the page has that table more than once. The page
+-- is read again here as convert.py read it (PAGE_SOURCE, its JSON), and
+-- numbered as this filter numbers it, so its places are the ones its own
+-- keys have; a page that can't be read leaves the variant its own keys.
+local function share_page_tables(digests, count)
+  local path = os.getenv('PAGE_SOURCE') or ''
+  if path == '' then return end
+  local handle = io.open(path, 'r')
+  if not handle then return end
+  local text = handle:read('a')
+  handle:close()
+  local ok, page = pcall(pandoc.read, text, 'json')
+  if not ok then return end
+  local theirs = { n = 0, all = 0, above = 0, below = 0, digests = {} }
+  number_tables(page.blocks, theirs)
+  local found, used = {}, {}
+  for ordinal = 1, count do
+    if theirs.digests[ordinal] ~= nil and theirs.digests[ordinal] == digests[ordinal] then
+      found[ordinal], used[ordinal] = ordinal, true
+    end
+  end
+  for ordinal = 1, count do
+    if found[ordinal] == nil then
+      for other = 1, theirs.n do
+        if not used[other] and theirs.digests[other] == digests[ordinal] then
+          found[ordinal], used[other] = other, true
+          break
+        end
+      end
+    end
+    if found[ordinal] then
+      shared_position[file_stem() .. '#table-' .. tostring(ordinal)] =
+        source_stem() .. '#table-' .. tostring(found[ordinal])
+    end
+  end
+end
+
 return {
   -- A table or figure written as HTML, or a figure written as a div, by
   -- a Markdown target: the block it was, before anything counts or
@@ -3559,7 +3730,9 @@ return {
   {
     Pandoc = function(doc)
       local state = { n = 0, all = 0, above = 0, below = 0 }
+      if reading_variant() then state.digests = {} end
       number_tables(doc.blocks, state)
+      if state.digests then share_page_tables(state.digests, state.n) end
       if state.above > state.below then
         caption_side = 'above'
       elseif state.below > 0 then

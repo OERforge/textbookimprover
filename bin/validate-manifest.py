@@ -215,16 +215,24 @@ def main():
     # Every message shows a control character as its escape (projectpaths.shown);
     # build-cartridge.py, which imports this, has its own.
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+    import limits
     import projectpaths
-    projectpaths.show_messages()
+    projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
         description="Validate an IMS Common Cartridge 1.1 manifest.")
-    parser.add_argument("manifest", nargs="?", default="imsmanifest.xml")
+    parser.add_argument("manifest", nargs="?", default="imsmanifest.xml",
+                        help="the manifest to check (default: %(default)s)")
     parser.add_argument("--quiet", action="store_true",
                         help="say nothing when the manifest is valid")
     args = parser.parse_args()
+    # The limits first: a manifest may be anyone's (lib/limits.py);
+    # build-cartridge.py, which imports this, has a run's.
+    limits.Limits.given().apply()
     return 0 if validate(args.manifest, quiet=args.quiet) else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)       # stopped by the person: no traceback

@@ -49,6 +49,12 @@ os.environ.pop("PANDOC_DATA_DIRS", None)
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
+sys.path.insert(0, HERE)
+import laidout  # noqa: E402
+
+# The project an unpacker made of a folder: where its pages, its report,
+# and a run's outputs are.
+P = laidout.projectpaths.of
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 ONE_PIXEL = base64.b64decode(
@@ -65,6 +71,7 @@ OPF = """<?xml version="1.0"?>
 <dc:title>A "Small" Book</dc:title><dc:language>en-CA</dc:language>
 <dc:creator>First Author</dc:creator><dc:creator>Second Author</dc:creator>
 <dc:publisher>The Press</dc:publisher>
+<dc:rights>© 2026 The Press. Licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).</dc:rights>
 <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
 </metadata>
 <manifest>
@@ -133,34 +140,34 @@ def case_unpack(work):
     build_epub(epub)
     out = os.path.join(work, "small")
     result = subprocess.run(["python3", os.path.join(BIN, "unpack-epub.py"),
-                             epub, "-o", out], capture_output=True, text=True)
+                             epub, "-o", out, "--part", "book"], capture_output=True, text=True)
     again = subprocess.run(["python3", os.path.join(BIN, "unpack-epub.py"),
-                            epub, "-o", out], capture_output=True, text=True)
+                            epub, "-o", out, "--part", "book"], capture_output=True, text=True)
     import yaml
-    project = yaml.safe_load(read(out, "project.yaml"))["project"]
-    chapter = read(out, "chapter-1.html")
-    with open(os.path.join(out, "unpack-report.csv"), encoding="utf-8-sig") as fh:
+    project = yaml.safe_load(read(P(out).project_file()))["project"]
+    chapter = read(P(out).source("chapter-1.html"))
+    with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
         report = {(r["Where"], r["Check"]) for r in csv.DictReader(fh)}
     return [
         ("the run succeeds, a page per content document, the navigation "
          "document not among them",
          lambda: result.returncode == 0
-         and sorted(n for n in os.listdir(out) if n.endswith(".html"))
+         and sorted(n for n in os.listdir(P(out).sources()) if n.endswith(".html"))
          == ["chapter-1.html", "credits.html", "section-1-1.html"]),
         ("a page's name needs no encoding in a link",
-         lambda: os.path.exists(os.path.join(out, "chapter-1.html"))),
+         lambda: os.path.exists(P(out).source("chapter-1.html"))),
         ("a link to another page of the book is a link to that page, its "
          "fragment kept",
          lambda: 'href="section-1-1.html#deep"' in chapter
-         and 'href="chapter-1.html"' in read(out, "section-1-1.html")),
+         and 'href="chapter-1.html"' in read(P(out).source("section-1-1.html"))),
         ("a link out of the book is left alone",
          lambda: 'href="https://example.org/x.xhtml"' in chapter),
         ("an image is where it was beside the package, and the page says so",
          lambda: 'src="images/curve.png"' in chapter
-         and os.path.exists(os.path.join(out, "images", "curve.png"))),
+         and os.path.exists(P(out).source("images", "curve.png"))),
         ("a page that is not well-formed XML is unpacked all the same, "
          "unchanged but for its references",
-         lambda: "Deep,<br>and back" in read(out, "section-1-1.html")),
+         lambda: "Deep,<br>and back" in read(P(out).source("section-1-1.html"))),
         ("the package's metadata is the project's, the identifier made an "
          "XML name",
          lambda: project["title"] == 'A "Small" Book'
@@ -168,6 +175,8 @@ def case_unpack(work):
          and project["authors"] == ["First Author", "Second Author"]
          and project["identifier"] == "example.org-books-a-small-book"
          and project["publisher"] == "The Press"),
+        ("the license the rights' Creative Commons deed names, by its SPDX identifier",
+         lambda: project.get("license") == "CC-BY-SA-4.0"),
         ("the navigation is the contents: a chapter's page opens its group",
          lambda: project["contents"][0]["title"] == "Chapter 1"
          and [i["page"] for i in project["contents"][0]["items"]]
@@ -175,7 +184,7 @@ def case_unpack(work):
         ("no group around the whole book, and no marks to say the pages "
          "are sources",
          lambda: project["contents"][0]["title"] == "Chapter 1"
-         and "convert" not in read(out, "project.yaml")),
+         and "convert" not in read(P(out).project_file())),
         ("a spine page the navigation never names is listed last and "
          "reported",
          lambda: project["contents"][-1]["page"] == "credits"
@@ -189,10 +198,32 @@ def case_unpack(work):
     ]
 
 
+# The people as Pandoc's EPUB writer gives them, each role in a meta
+# refining its element; one as EPUB 2 gives it, in opf:role; a role that's
+# a relator's term, one that's no relator, and none; and a name with a
+# control character in it.
+PEOPLE = """<dc:creator id="a1">First Author</dc:creator>
+<meta refines="#a1" property="role" scheme="marc:relators">aut</meta>
+<meta refines="#a1" property="file-as">Author, First</meta>
+<dc:creator id="a2">The Adapter</dc:creator>
+<meta refines="#a2" property="role" scheme="marc:relators">adp</meta>
+<dc:creator xmlns:opf="http://www.idpf.org/2007/opf" opf:role="edt">An Editor</dc:creator>
+<dc:creator>Second Author</dc:creator>
+<dc:contributor id="c1">A Drawer</dc:contributor>
+<meta refines="#c1" property="role" scheme="marc:relators">illustrator</meta>
+<dc:contributor id="c2">The Foundation</dc:contributor>
+<meta refines="#c2" property="role" scheme="marc:relators">fnd</meta>
+<dc:contributor id="c3">Someone</dc:contributor>
+<meta refines="#c3" property="role">helper</meta>
+<dc:contributor>A Helper</dc:contributor>
+<dc:creator>Odd&#x9b;Name</dc:creator>
+"""
+
+
 def case_beside_package(work):
     """A file the manifest names beside the package's folder rather than
     in it (a font at the archive's top, as some EPUBs keep one) would land
-    beside the book's folder, not in it: it isn't written, it's reported,
+    beside the part's folder, not in it: it isn't written, it's reported,
     and the rest of the book is unpacked as before."""
     os.makedirs(work)
     epub = os.path.join(work, "small.epub")
@@ -204,21 +235,71 @@ def case_beside_package(work):
         z.writestr("fonts/serif.otf", b"OTTO")
     out = os.path.join(work, "small")
     result = subprocess.run(["python3", os.path.join(BIN, "unpack-epub.py"),
-                             epub, "-o", out], capture_output=True, text=True)
-    with open(os.path.join(out, "unpack-report.csv"), encoding="utf-8-sig") as fh:
+                             epub, "-o", out, "--part", "book"], capture_output=True, text=True)
+    with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
         report = {(r["Where"], r["Check"]) for r in csv.DictReader(fh)}
-    written = [os.path.join(d, n) for d, _, ns in os.walk(work) for n in ns]
     return [
         ("the run succeeds, the book's pages and its image unpacked",
          lambda: result.returncode == 0
-         and os.path.exists(os.path.join(out, "chapter-1.html"))
-         and os.path.exists(os.path.join(out, "images", "curve.png"))),
-        ("the file beside the package is written nowhere: not beside the "
-         "book's folder, and not in it",
-         lambda: sorted(os.listdir(work)) == ["small", "small.epub"]
-         and not any(n.endswith("serif.otf") for n in written)),
+         and os.path.exists(P(out).source("chapter-1.html"))
+         and os.path.exists(P(out).source("images", "curve.png"))),
+        ("the file beside the package is written nowhere: not beside the part's "
+         "folder, and not under it",
+         lambda: sorted(os.listdir(os.path.join(out, "src"))) == ["book"]
+         and not any(n.endswith("serif.otf") for n in listing(out))),
         ("and the report says so",
          lambda: ("fonts/serif.otf", "unsafe-path") in report),
+    ]
+
+
+def case_people(work):
+    os.makedirs(work)
+    epub = os.path.join(work, "people.epub")
+    build_epub(epub, OPF.replace(
+        "<dc:creator>First Author</dc:creator><dc:creator>Second Author</dc:creator>\n",
+        PEOPLE))
+    out = os.path.join(work, "people")
+    result = subprocess.run(["python3", os.path.join(BIN, "unpack-epub.py"), epub, "-o", out],
+                            capture_output=True, text=True)
+    import yaml
+    import people
+    project = yaml.safe_load(read(P(out).project_file()))["project"]
+    lone = os.path.join(work, "alone.epub")
+    build_epub(lone, OPF.replace(
+        "<dc:creator>First Author</dc:creator><dc:creator>Second Author</dc:creator>",
+        "<dc:creator>Odd&#x9b;Name</dc:creator>"))
+    subprocess.run(["python3", os.path.join(BIN, "unpack-epub.py"), lone, "-o",
+                    os.path.join(work, "alone")], capture_output=True, text=True)
+    alone = yaml.safe_load(read(P(os.path.join(work, "alone")).project_file()))["project"]
+    with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+        report = [(r["Check"], r["Detail"]) for r in csv.DictReader(fh)]
+    problems = [p for key, kind in (("authors", "person"), ("adapters", "person"),
+                                    ("editors", "person"), ("contributors", "contributor"),
+                                    ("funding", "funding"))
+                for i, entry in enumerate(project.get(key) or [])
+                for p in people.check(entry, f"{key} {i}", kind)[1]]
+    return [
+        ("each creator and contributor is where its role puts it, in the package's order",
+         lambda: result.returncode == 0
+         and project["authors"] == ["First Author", "Second Author"]
+         and project["adapters"] == ["The Adapter"]
+         and project["editors"] == ["An Editor"]
+         and project["funding"] == ["The Foundation"]),
+        ("another role makes a contributor in it, by its code; a contributor with "
+         "no role, or one that's no relator, a contributor (ctb)",
+         lambda: project["contributors"] == [
+             {"name": "A Drawer", "role": "ill"}, {"name": "Someone", "role": "ctb"},
+             {"name": "A Helper", "role": "ctb"}]),
+        ("a role that's no relator is reported",
+         lambda: any(c == "role-not-a-relator" and "Someone" in d and "helper" in d
+                     for c, d in report)),
+        ("a name with a control character is left out and reported",
+         lambda: "Odd" not in read(P(out).project_file())
+         and any(c == "name-not-kept" for c, _ in report)),
+        ("every entry is one the settings take",
+         lambda: problems == []),
+        ("a package whose only creator's name can't be kept names no authors",
+         lambda: "authors" not in alone),
     ]
 
 
@@ -237,30 +318,30 @@ def case_convert(work):
     build_epub(epub)
     out = os.path.join(work, "small")
     subprocess.run(["python3", os.path.join(BIN, "unpack-epub.py"), epub,
-                    "-o", out], capture_output=True, text=True)
-    with open(os.path.join(out, "conversion.yaml"), "w") as fh:
+                    "-o", out, "--part", "book"], capture_output=True, text=True)
+    with open(P(out).config_file(), "w") as fh:
         fh.write("targets:\n  html:\n    format: html\n  epub:\n"
                  "    format: epub3\n")
     # As unpacked, a page shows an error page as an image: the gate's.
-    stopped = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick",
+    stopped = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
                               "--quiet"], cwd=out, capture_output=True,
                              text=True, stdin=subprocess.DEVNULL)
-    gate = read(out, "media-unresolved.csv") if os.path.exists(
-        os.path.join(out, "media-unresolved.csv")) else ""
-    chapter = os.path.join(out, "chapter-1.html")
+    gate = read(P(out).report("media-unresolved.csv")) if os.path.exists(
+        P(out).report("media-unresolved.csv")) else ""
+    chapter = P(out).source("chapter-1.html")
     with open(chapter, encoding="utf-8") as fh:
         text = fh.read()
     with open(chapter, "w", encoding="utf-8") as fh:
         fh.write(text.replace('<img src="images/file1.html" alt="Lost"/>', ""))
-    result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quick",
+    result = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
                              "--quiet"], cwd=out, capture_output=True,
                             text=True, stdin=subprocess.DEVNULL)
-    page = read(out, "html", "chapter-1.html") if os.path.exists(
-        os.path.join(out, "html", "chapter-1.html")) else ""
+    page = read(P(out).target_file("html", "chapter-1.html")) if os.path.exists(
+        P(out).target_file("html", "chapter-1.html")) else ""
     # The report exists only when something was found.
     checks = []
-    if os.path.exists(os.path.join(out, "output-check.csv")):
-        with open(os.path.join(out, "output-check.csv"),
+    if os.path.exists(P(out).report("output-check.csv")):
+        with open(P(out).report("output-check.csv"),
                   encoding="utf-8-sig") as fh:
             checks = [r["Check"] for r in csv.DictReader(fh)]
     return [
@@ -272,8 +353,8 @@ def case_convert(work):
          lambda: gate.startswith("\ufeffFile,")),
         ("the unpacked book converts, pages and an EPUB",
          lambda: result.returncode == 0 and page
-         and os.path.exists(os.path.join(
-             out, "epub", "example.org-books-a-small-book.epub"))),
+         and os.path.exists(P(out).target_file(
+             "epub", "example.org-books-a-small-book.epub"))),
         ("the page's title is its own, and its heading is not doubled",
          lambda: "<title>Chapter 1</title>" in page
          and page.count("<h1") == 1),
@@ -284,11 +365,11 @@ def case_convert(work):
          and "link-to-missing-fragment" not in checks),
         ("a link to a paragraph's id lands: the id is on an anchor the "
          "reader keeps",
-         lambda: '<span id="deep"></span>' in read(out, "html",
-                                                    "section-1-1.html")),
+         lambda: '<span id="deep"></span>' in read(P(out).target_file(
+             "html", "section-1-1.html"))),
         ("the image went with the page",
-         lambda: os.path.exists(os.path.join(out, "html", "images",
-                                             "curve.png"))),
+         lambda: os.path.exists(P(out).target_file("html", os.path.join(
+             "images", "curve.png")))),
     ]
 
 
@@ -363,6 +444,90 @@ An indented code block:
 }
 
 
+def case_jekyll(work):
+    """A Jekyll site's Markdown, flattened into a book's sources."""
+    src = os.path.join(work, "site")
+    for name, text in JEKYLL.items():
+        path = os.path.join(src, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb" if isinstance(text, bytes) else "w") as fh:
+            fh.write(text)
+    out = os.path.join(work, "book")
+    result = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"),
+                             src, "-o", out, "--part", "book"], capture_output=True, text=True)
+    import yaml
+    project = yaml.safe_load(read(P(out).project_file()))["project"]
+    page = read(P(out).source("sec-page.md"))
+    report = read(P(out).report("unpack-report.csv"))
+    return [
+        ("a page per .md with front matter, named from its path; a readme "
+         "isn't one",
+         lambda: result.returncode == 0 and sorted(
+             n for n in os.listdir(P(out).sources()) if n.endswith(".md"))
+         == ["index.md", "sec-index.md", "sec-page.md"]),
+        ("a section whose page is only front matter is a group, ordered "
+         "by nav_order",
+         lambda: project["contents"][0]["page"] == "index"
+         and project["contents"][1]["title"] == "Section"
+         and [i["page"] for i in project["contents"][1]["items"]]
+         == ["sec-index", "sec-page"]),
+        ("the site's title and language are the book's",
+         lambda: project["title"] == "The Site Book"
+         and project["language"] == "en-GB"),
+        ("inline $$..$$ is $..$, display math stays display",
+         lambda: "$3.4 \\times 10^{38}$ addresses" in page
+         and re.search(r"(?:^|\n\n)\$\$\s*E = mc\^2\s*\$\$(?:\n\n|$)", page)),
+        ("an attribute list goes",
+         lambda: "{: .blue}" not in page),
+        ("code is left exactly as written",
+         lambda: "`<img src=\"/logo.png\">`" in page and "`$$x$$`" in page
+         and '    <img src="/logo.png">' in page and "    {: .kept}" in page
+         and "    $$kept$$" in page),
+        ("an indented code block is left exactly as written",
+         lambda: '    $$code$$ and src="/y" and {: .z}' in page),
+        ("root-relative paths are relative, a page's to its flat name",
+         lambda: 'src="assets/a.png"' in page
+         and "](index.html)" in page),
+        ("the site's own 404.html isn't copied; the assets are",
+         lambda: not os.path.exists(P(out).source("404.html"))
+         and os.path.exists(P(out).source("assets", "a.png"))),
+        ("the report counts what was changed",
+         lambda: "2 root-relative path(s)" in report
+         and "1 kramdown inline formula(s)" in report
+         and "2 kramdown attribute list(s)" in report),
+        ("an attribute list above a blockquote leaves the quote a quote",
+         lambda: "> A quote kramdown styles." in page
+         and "> Its second paragraph." in page and "\\>" not in page),
+    ]
+
+
+
+def case_jekyll_front_matter(work):
+    """Front matter a Jekyll site's page has that PyYAML can't read as a
+    mapping, or with a date no calendar has: the page left out and said
+    to be, and the dated one a page, where each had stopped the run with
+    a traceback."""
+    src = os.path.join(work, "site")
+    for name, text in {"_config.yml": "title: Dated\ndate: 2026-02-30\n",
+                       "index.md": "---\ntitle: Home\ndate: 2026-13-01\n---\nHome.\n",
+                       "broken.md": "---\ntitle: [unclosed\n---\nText.\n",
+                       "listed.md": "---\n- a list\n---\nText.\n"}.items():
+        os.makedirs(src, exist_ok=True)
+        with open(os.path.join(src, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    out = os.path.join(work, "book")
+    result = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"),
+                             src, "-o", out, "--part", "book"], capture_output=True, text=True)
+    report = read(P(out).report("unpack-report.csv")) if result.returncode == 0 else ""
+    return [
+        ("the run succeeds", lambda: result.returncode == 0 or fail(result.stderr[-800:])),
+        ("the page dated 2026-13-01 a page, and the others left out",
+         lambda: sorted(n for n in os.listdir(P(out).sources()) if n.endswith(".md"))
+         == ["index.md"] or fail(repr(os.listdir(P(out).sources())))),
+        ("each page left out said to be, its front matter not a mapping",
+         lambda: report.count("front-matter-unread") == 2 or fail(report)),
+    ]
+
 def case_jekyll_links(work):
     """A link in a Jekyll site's folder, to a file or a folder elsewhere
     or to a page of the site's own, is never read: a site cloned with git
@@ -389,8 +554,8 @@ def case_jekyll_links(work):
     os.symlink("index.md", os.path.join(src, "again.md"))
     out = os.path.join(work, "book")
     result = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"),
-                             src, "-o", out], capture_output=True, text=True)
-    report = read(out, "unpack-report.csv") if result.returncode == 0 else ""
+                             src, "-o", out, "--part", "book"], capture_output=True, text=True)
+    report = read(P(out).report("unpack-report.csv")) if result.returncode == 0 else ""
 
     def held(folder):
         found = []
@@ -405,10 +570,6 @@ def case_jekyll_links(work):
                         found.append(path)
         return found
 
-    def said(text):
-        print("        " + text)
-        return False
-
     # The site's own settings file a link: nothing is unpacked.
     other = os.path.join(work, "site-2")
     os.makedirs(other)
@@ -417,90 +578,661 @@ def case_jekyll_links(work):
     os.symlink(os.path.join(outside, "config.yml"), os.path.join(other, "_config.yml"))
     out_2 = os.path.join(work, "book-2")
     stopped = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"),
-                              other, "-o", out_2], capture_output=True, text=True)
+                              other, "-o", out_2, "--part", "book"],
+                             capture_output=True, text=True)
     return [
-        ("the run succeeds", lambda: result.returncode == 0 or said(result.stderr[-800:])),
-        ("nothing a link leads to is among the book's files, and no link is",
-         lambda: held(out) == [] or said(repr(held(out)))),
+        ("the run succeeds", lambda: result.returncode == 0 or fail(result.stderr[-800:])),
+        ("nothing a link leads to is among the project's files, and no link is",
+         lambda: held(out) == [] or fail(repr(held(out)))),
         ("the site's own page and file are unpacked",
-         lambda: (sorted(n for n in os.listdir(out) if n.endswith(".md")) == ["index.md"]
-                  and read(out, "assets", "kept.txt") == "kept\n")
-         or said(repr(os.listdir(out)))),
+         lambda: (sorted(n for n in os.listdir(P(out).sources()) if n.endswith(".md"))
+                  == ["index.md"]
+                  and read(P(out).source("assets/kept.txt")) == "kept\n")
+         or fail(repr(os.listdir(P(out).sources())))),
         ("each link is named in the report, a folder's and one to the site's own page too",
          lambda: all(f"{name},link," in report for name in
                      ("secret.md", "assets/notes.txt", "linked", "again.md"))
-         and report.count(",link,") == 4 or said(report)),
+         and report.count(",link,") == 4 or fail(report)),
         ("a _config.yml that is a link stops the run, with nothing written",
          lambda: (stopped.returncode != 0 and "is a link" in stopped.stderr
                   and "Traceback" not in stopped.stderr and not os.path.exists(out_2))
-         or said(f"{stopped.returncode} {stopped.stderr[-400:]}")),
+         or fail(f"{stopped.returncode} {stopped.stderr[-400:]}")),
     ]
 
+SMALL_CARTRIDGE = """<?xml version="1.0" encoding="UTF-8"?>
+<manifest identifier="m" xmlns="http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1">
+<metadata><schema>IMS Common Cartridge</schema><schemaversion>1.1.0</schemaversion>
+<lom xmlns="http://ltsc.ieee.org/xsd/imsccv1p1/LOM/manifest"><general><title>
+<string language="en-US">A Course</string></title></general></lom></metadata>
+<organizations><organization identifier="o" structure="rooted-hierarchy"><item identifier="root">
+<item identifier="i1" identifierref="ra"><title>Page A</title></item>
+</item></organization></organizations>
+<resources>
+<resource identifier="ra" type="webcontent" href="a.html"><file href="a.html"/></resource>
+</resources></manifest>"""
 
-def case_jekyll(work):
-    """A Jekyll site's Markdown, flattened into a book's sources."""
-    src = os.path.join(work, "site")
+
+def fail(message):
+    raise AssertionError(message)
+
+
+def tool(name, *arguments):
+    # The suites run convert.py outside the sandbox, whose own cases are
+    # convert's case_sandbox and case_sandbox_shown, and the unit suite's check_sandbox.
+    extra = ["--no-sandbox"] if name == "convert.py" else []
+    return subprocess.run(["python3", os.path.join(BIN, name), *extra, *arguments],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+def listing(folder):
+    found = []
+    for directory, _dirs, files in os.walk(folder):
+        found += [os.path.relpath(os.path.join(directory, n), folder).replace(os.sep, "/")
+                  for n in files]
+    return sorted(found)
+
+
+def case_part(work):
+    """An unpacker given --part writes a project laid out with src/: the
+    sources in the part's folder, the report under output/, the file it
+    unpacked in upstream/ and named as the part's from, and nothing of a
+    project that is there already replaced."""
+    import yaml
+    import zipfile
+    os.makedirs(work)
+    epub = os.path.join(work, "small.epub")
+    build_epub(epub)
+    proj = os.path.join(work, "proj")
+    first = tool("unpack-epub.py", epub, "-o", proj, "--part", "book")
+    laid = listing(proj)
+    project_text = read(proj, "project.yaml")
+    project = yaml.safe_load(project_text)["project"]
+    again = tool("unpack-epub.py", epub, "-o", proj, "--part", "book")
+    after_again = listing(proj)
+    # A sidecar there already, and a second part: nothing of the first's
+    # is touched, and project.yaml is the person's by now.
+    second = tool("unpack-epub.py", epub, "-o", proj, "--part", "teacher")
+    kept_project = read(proj, "project.yaml") == project_text
+    sample = os.path.join(proj, "output", "reports", "teacher", "project-unpacked.yaml")
+    sampled = yaml.safe_load(read(sample))["project"] if os.path.exists(sample) else {}
+    # A file in the project's upstream/ already is named, not copied.
+    inside = os.path.join(work, "inside")
+    os.makedirs(os.path.join(inside, "upstream", "from-the-press"))
+    held = os.path.join(inside, "upstream", "from-the-press", "small.epub")
+    shutil.copyfile(epub, held)
+    from_inside = tool("unpack-epub.py", held, "-o", inside, "--part", "book")
+    inside_from = yaml.safe_load(read(inside, "project.yaml"))["project"]["parts"]["book"]["from"]
+    # Another file of the upstream file's name is never replaced.
+    other = os.path.join(work, "other")
+    os.makedirs(os.path.join(other, "upstream"))
+    with open(os.path.join(other, "upstream", "small.epub"), "w") as fh:
+        fh.write("another file")
+    clash = tool("unpack-epub.py", epub, "-o", other, "--part", "book")
+    # Folders that can't take a part.
+    flat = os.path.join(work, "flat")
+    os.makedirs(flat)
+    with open(os.path.join(flat, "chapter.md"), "w") as fh:
+        fh.write("# A chapter\n")
+    in_flat = tool("unpack-epub.py", epub, "-o", flat, "--part", "book")
+    # With no --part, the part is the book.
+    plain = os.path.join(work, "plain")
+    by_default = tool("unpack-epub.py", epub, "-o", plain)
+    unmarked = os.path.join(work, "unmarked")
+    os.makedirs(os.path.join(unmarked, "output"))
+    with open(os.path.join(unmarked, "output", "mine.txt"), "w") as fh:
+        fh.write("a person's file\n")
+    in_unmarked = tool("unpack-epub.py", epub, "-o", unmarked, "--part", "book")
+    linked = os.path.join(work, "linked")
+    elsewhere = os.path.join(work, "elsewhere")
+    os.makedirs(os.path.join(linked, "src"))
+    os.makedirs(elsewhere)
+    os.symlink(elsewhere, os.path.join(linked, "src", "book"))
+    in_linked = tool("unpack-epub.py", epub, "-o", linked, "--part", "book")
+    bad_name = tool("unpack-epub.py", epub, "-o", os.path.join(work, "named"),
+                    "--part", "../up")
+    # A cartridge, with an option that changes what's written.
+    course = os.path.join(work, "course.imscc")
+    with zipfile.ZipFile(course, "w") as z:
+        z.writestr("imsmanifest.xml", SMALL_CARTRIDGE)
+        z.writestr("a.html", "<html><head><title>Page A</title></head>"
+                             "<body><p>A page.</p></body></html>")
+    lms = os.path.join(work, "lms")
+    cartridge = tool("unpack-cartridge.py", course, "-o", lms, "--part", "book",
+                     "--linked-documents")
+    lms_from = yaml.safe_load(read(lms, "project.yaml"))["project"]["parts"]["book"]["from"]
+    # The settings the unpacker wrote, and the part's sources where it
+    # put them, pass the run's own check.
+    lms_checked = tool("convert.py", "-d", lms, "--check-only")
+    # A Jekyll site is a folder: it's copied in whole, but for Git's own
+    # folder and a link, and one of its name already there is left alone.
+    site = os.path.join(work, "site")
     for name, text in JEKYLL.items():
-        path = os.path.join(src, *name.split("/"))
+        path = os.path.join(site, *name.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb" if isinstance(text, bytes) else "w") as fh:
             fh.write(text)
-    out = os.path.join(work, "book")
-    result = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"),
-                             src, "-o", out], capture_output=True, text=True)
-    import yaml
-    project = yaml.safe_load(read(out, "project.yaml"))["project"]
-    page = read(out, "sec-page.md")
-    report = read(out, "unpack-report.csv")
+    os.makedirs(os.path.join(site, ".git"))
+    with open(os.path.join(site, ".git", "config"), "w") as fh:
+        fh.write("[remote]\n\turl = https://token@example.org/site.git\n")
+    os.symlink(epub, os.path.join(site, "linked.epub"))
+    pages = os.path.join(work, "pages")
+    jekyll = tool("unpack-jekyll.py", site, "-o", pages, "--part", "book")
+    jekyll_project = yaml.safe_load(read(pages, "project.yaml"))["project"]
+    site_files = [n for n in listing(site) if not n.startswith(".git/") and n != "linked.epub"]
+    pages_then = listing(pages)
+    jekyll_again = tool("unpack-jekyll.py", site, "-o", pages, "--part", "second")
+    from_copy = tool("unpack-jekyll.py", os.path.join(pages, "upstream", "site"),
+                     "-o", pages, "--part", "second")
+    around = tool("unpack-jekyll.py", work, "-o", os.path.join(work, "within"), "--part", "book")
     return [
-        ("a page per .md with front matter, named from its path; a readme "
-         "isn't one",
-         lambda: result.returncode == 0 and sorted(
-             n for n in os.listdir(out) if n.endswith(".md"))
-         == ["index.md", "sec-index.md", "sec-page.md"]),
-        ("a section whose page is only front matter is a group, ordered "
-         "by nav_order",
-         lambda: project["contents"][0]["page"] == "index"
-         and project["contents"][1]["title"] == "Section"
-         and [i["page"] for i in project["contents"][1]["items"]]
-         == ["sec-index", "sec-page"]),
-        ("the site's title and language are the book's",
-         lambda: project["title"] == "The Site Book"
-         and project["language"] == "en-GB"),
-        ("inline $$..$$ is $..$, display math stays display",
-         lambda: "$3.4 \\times 10^{38}$ addresses" in page
-         and re.search(r"(?:^|\n\n)\$\$\s*E = mc\^2\s*\$\$(?:\n\n|$)", page)),
-        ("an attribute list goes",
-         lambda: "{: .blue}" not in page),
-        ("code is left exactly as written",
-         lambda: "`<img src=\"/logo.png\">`" in page and "`$$x$$`" in page
-         and '    <img src="/logo.png">' in page and "    {: .kept}" in page
-         and "    $$kept$$" in page),
-        ("an indented code block is left exactly as written",
-         lambda: '    $$code$$ and src="/y" and {: .z}' in page),
-        ("root-relative paths are relative, a page's to its flat name",
-         lambda: 'src="assets/a.png"' in page
-         and "](index.html)" in page),
-        ("the site's own 404.html isn't copied; the assets are",
-         lambda: not os.path.exists(os.path.join(out, "404.html"))
-         and os.path.exists(os.path.join(out, "assets", "a.png"))),
-        ("the report counts what was changed",
-         lambda: "2 root-relative path(s)" in report
-         and "1 kramdown inline formula(s)" in report
-         and "2 kramdown attribute list(s)" in report),
-        ("an attribute list above a blockquote leaves the quote a quote",
-         lambda: "> A quote kramdown styles." in page
-         and "> Its second paragraph." in page and "\\>" not in page),
+        ("with --part the sources are the part's, the report is under output/, and "
+         "the project's own files are at its top",
+         lambda: first.returncode == 0
+         and {"src/book/chapter-1.html", "src/book/images/curve.png", "project.yaml",
+              "output/reports/book/unpack-report.csv", "output/.textbookimprover",
+              "upstream/small.epub"} <= set(laid)
+         and not [n for n in laid if n.endswith(".html") and "/" not in n]),
+        ("the file unpacked is copied to upstream/ and named as the part's from, with "
+         "its unpacker",
+         lambda: open(os.path.join(proj, "upstream", "small.epub"), "rb").read()
+         == open(epub, "rb").read()
+         and project["parts"] == {"book": {"kind": "book", "from": {
+             "file": "upstream/small.epub", "unpacker": "epub"}}}
+         and project["contents"][0]["title"] == "Chapter 1"),
+        ("and what it unpacked is recorded for a later run to compare the part with",
+         lambda: "# unpacker: epub" in read(proj, "output", "work", "unpacked", "book.txt")
+         and "  chapter-1.html" in read(proj, "output", "work", "unpacked", "book.txt")),
+        ("a part that holds sources already is refused, and nothing is written",
+         lambda: again.returncode != 0 and "not empty" in again.stderr
+         and "Nothing was unpacked" in again.stderr and after_again == laid),
+        ("a second part is unpacked beside the first; project.yaml is left as it is, "
+         "what would have been written is a sample, and the lines to add are said",
+         lambda: second.returncode == 0 and kept_project
+         and os.path.exists(os.path.join(proj, "src", "teacher", "chapter-1.html"))
+         and sampled.get("parts", {}).get("teacher", {}).get("from", {}).get("file")
+         == "upstream/small.epub"
+         and "left as it is" in second.stdout and "    teacher:" in second.stdout),
+        ("the project written passes the run's own check, its settings and its "
+         "sources read",
+         lambda: lms_checked.returncode == 0),
+        ("a file already in the project's upstream/ is named where it is, not copied",
+         lambda: from_inside.returncode == 0
+         and inside_from["file"] == "upstream/from-the-press/small.epub"
+         and "copied" not in from_inside.stdout
+         and not os.path.exists(os.path.join(inside, "upstream", "small.epub"))),
+        ("another file of that name in upstream/ is never replaced: the unpacking "
+         "stops before it writes",
+         lambda: clash.returncode != 0 and "never replaced" in clash.stderr
+         and read(other, "upstream", "small.epub") == "another file"
+         and not os.path.exists(os.path.join(other, "src"))),
+        ("a folder that holds a book's sources at its top is refused",
+         lambda: in_flat.returncode != 0 and "util/move-to-src.py" in in_flat.stderr
+         and sorted(os.listdir(flat)) == ["chapter.md"]),
+        ("with no --part the part is book: the pages in src/book/, the report in "
+         "output/reports/book/, and nothing but the settings at the project's top",
+         lambda: by_default.returncode == 0
+         and os.path.isdir(os.path.join(plain, "src", "book"))
+         and os.path.isfile(os.path.join(plain, "output", "reports", "book",
+                                         "unpack-report.csv"))
+         and sorted(os.listdir(plain)) == ["output", "project.yaml", "src", "upstream"]
+         or fail(by_default.stderr[-300:] + str(sorted(os.listdir(plain))
+                                               if os.path.isdir(plain) else None))),
+        ("an output/ that a run didn't make is refused, and the part's folder isn't left",
+         lambda: in_unmarked.returncode != 0 and "wasn't made by a run" in in_unmarked.stderr
+         and not os.path.exists(os.path.join(unmarked, "src", "book"))
+         and listing(unmarked) == ["output/mine.txt"]),
+        ("a part's folder that is a link is refused, and nothing is written through it",
+         lambda: in_linked.returncode != 0 and "is a link" in in_linked.stderr
+         and os.listdir(elsewhere) == []),
+        ("a part's name that isn't one is refused",
+         lambda: bad_name.returncode != 0 and "part's name" in bad_name.stderr
+         and not os.path.exists(os.path.join(work, "named"))),
+        ("a cartridge's from carries the option that changes what's written",
+         lambda: cartridge.returncode == 0
+         and lms_from == {"file": "upstream/course.imscc", "unpacker": "cartridge",
+                          "options": ["--linked-documents"]}
+         and os.path.exists(os.path.join(lms, "src", "book", "a.html"))),
+        ("a folder unpacked from outside the project is copied to upstream/ and named as "
+         "the part's from, without Git's folder or a link, and the unpacker says what it "
+         "left out",
+         lambda: jekyll.returncode == 0
+         and jekyll_project["parts"] == {"book": {"kind": "book", "from": {
+             "file": "upstream/site", "unpacker": "jekyll"}}}
+         and listing(os.path.join(pages, "upstream", "site")) == site_files
+         and ".git/" in jekyll.stdout and "1 link(s)" in jekyll.stdout
+         and os.path.exists(os.path.join(pages, "src", "book", "sec-page.md"))),
+        ("a folder of that name in upstream/ already is never added to: the unpacking "
+         "stops before it writes, and from the copy itself it goes on",
+         lambda: jekyll_again.returncode != 0 and "never replaced" in jekyll_again.stderr
+         and from_copy.returncode == 0
+         and set(pages_then) < set(listing(pages))
+         and os.path.exists(os.path.join(pages, "src", "second", "sec-page.md"))),
+        ("a folder that holds the project's own can't be copied into it",
+         lambda: around.returncode != 0 and "holds the project's folder" in around.stderr
+         and not os.path.exists(os.path.join(work, "within"))),
+    ]
+
+
+def case_from(work):
+    """A run unpacks a part's upstream file into the part's empty folder,
+    records what it held, and says afterwards how the folder differs."""
+    import zipfile
+    os.makedirs(work)
+    course = os.path.join(work, "course.imscc")
+    with zipfile.ZipFile(course, "w") as z:
+        z.writestr("imsmanifest.xml", SMALL_CARTRIDGE)
+        z.writestr("a.html", "<html><head><title>Page A</title></head>"
+                             "<body><p>A page.</p></body></html>")
+    settings = "targets:\n  html:\n    format: html\n"
+
+    def project(name, source, files=()):
+        folder = os.path.join(work, name)
+        os.makedirs(os.path.join(folder, "upstream"))
+        for path in files:
+            shutil.copy(path, os.path.join(folder, "upstream"))
+        with open(os.path.join(folder, "project.yaml"), "w") as fh:
+            fh.write("project:\n  identifier: a-course\n  title: A Course\n  parts:\n"
+                     "    book:\n      kind: book\n      from: " + source + "\n")
+        with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+            fh.write(settings)
+        return folder
+
+    def convert(folder, *arguments):
+        done = tool("convert.py", "-d", folder, "--quick", "--quiet", *arguments)
+        return done.returncode, done.stdout + done.stderr
+
+    proj = project("proj", "upstream/course.imscc", [course])
+    yaml_then = read(proj, "project.yaml")
+    would = convert(proj, "--check-only")
+    empty_after_check = os.listdir(os.path.join(proj, "src", "book"))
+    # Two parts, one written already and one still to unpack: a check
+    # before the first run checks the first and passes over the second.
+    two = os.path.join(work, "two")
+    os.makedirs(os.path.join(two, "upstream"))
+    os.makedirs(os.path.join(two, "src", "book"))
+    shutil.copy(course, os.path.join(two, "upstream"))
+    with open(os.path.join(two, "src", "book", "one.md"), "w") as fh:
+        fh.write("# One\n\nA page.\n")
+    with open(os.path.join(two, "project.yaml"), "w") as fh:
+        fh.write("project:\n  identifier: a-course\n  title: A Course\n  parts:\n"
+                 "    book:\n      kind: book\n"
+                 "    second:\n      kind: book\n      identifier: a-second\n"
+                 "      from: upstream/course.imscc\n")
+    with open(os.path.join(two, "conversion.yaml"), "w") as fh:
+        fh.write(settings + "  more:\n    format: html\n    part: second\n")
+    two_checked = convert(two, "--check-only")
+    two_left = os.path.isdir(os.path.join(two, "src", "second")) \
+        and os.listdir(os.path.join(two, "src", "second"))
+    first = convert(proj)
+    record = os.path.join(proj, "output", "work", "unpacked", "book.txt")
+    recorded = read(record) if os.path.exists(record) else ""
+    same = convert(proj, "--src-status")
+    again = convert(proj)
+    # The person adds a file and changes a page.
+    with open(os.path.join(proj, "src", "book", "mine.txt"), "w") as fh:
+        fh.write("a note of my own\n")
+    with open(os.path.join(proj, "src", "book", "a.html"), "a") as fh:
+        fh.write("<!-- changed -->\n")
+    differs = convert(proj, "--check-only")
+    listed = convert(proj, "--src-status")
+    os.remove(record)
+    relisted = convert(proj, "--src-status")
+    record_again = read(record) if os.path.exists(record) else ""
+    # Paths a from may not give.
+    out_link = project("linked", "upstream/link.imscc")
+    os.symlink(course, os.path.join(out_link, "upstream", "link.imscc"))
+    by_link = convert(out_link)
+    made = project("made", "output/course.imscc")
+    os.makedirs(os.path.join(made, "src", "book"))
+    in_output = convert(made)
+    gone = project("gone", "upstream/none.imscc")
+    absent = convert(gone)
+    # A plain zip of pages, named with its unpacker.
+    pages = os.path.join(work, "pages.zip")
+    with zipfile.ZipFile(pages, "w") as z:
+        z.writestr("My Book/one.md", "# One\n\nA page.\n")
+    zipped = project("zipped", "\n        file: upstream/pages.zip\n        unpacker: archive",
+                     [pages])
+    from_zip = convert(zipped)
+    # Options from gives that the unpacker isn't to take here, one that
+    # would name another folder to write among them, and one it takes.
+    elsewhere = os.path.join(work, "elsewhere")
+    moved = project("moved", "\n        file: upstream/course.imscc\n        unpacker: cartridge"
+                    f"\n        options: [--output={elsewhere}]", [course])
+    by_option = convert(moved)
+    taken = project("taken", "\n        file: upstream/course.imscc\n        unpacker: cartridge"
+                    "\n        options: [--linked-documents]", [course])
+    with_option = convert(taken)
+    return [
+        ("a check-only run says the upstream file would be unpacked, and unpacks nothing",
+         lambda: "would be unpacked" in would[1]
+         and empty_after_check == []),
+        ("and passes, saying the part isn't checked, where it stopped on a folder with "
+         "nothing in it to read; a part beside it that has its sources is checked",
+         lambda: would[0] == 0 and "the part book isn't checked" in would[1]
+         and two_checked[0] == 0 and "the part second isn't checked" in two_checked[1]
+         and "the part book isn't checked" not in two_checked[1]
+         and not two_left
+         or fail(would[1][-400:] + two_checked[1][-600:])),
+        ("a run unpacks a part's upstream file into its folder, which the project didn't "
+         "have, and builds from it; project.yaml is as it was, and what the unpacker would "
+         "have written, the outline with it, is beside the report",
+         lambda: first[0] == 0
+         and "upstream/course.imscc unpacked into" in first[1]
+         and os.path.exists(os.path.join(proj, "src", "book", "a.html"))
+         and os.path.exists(os.path.join(proj, "output", "html", "a.html"))
+         and read(proj, "project.yaml") == yaml_then
+         and "page: a" in read(proj, "output", "reports", "book", "project-unpacked.yaml")
+         and "Add the part" not in first[1]),
+        ("and the run says where, so an outline the file gave isn't lost on the person",
+         lambda: re.search(r"NOTE: project\.yaml is left as it is; the settings unpacking "
+                           r"would have written there are in "
+                           r"output/reports/book/project-unpacked\.yaml", first[1])
+         and "NOTE: project.yaml is left" not in again[1]
+         or fail(first[1][-600:])),
+        ("what was unpacked is recorded, each file with its hash, under the unpacker and "
+         "the file's name",
+         lambda: "# unpacker: cartridge" in recorded
+         and "# from: upstream/course.imscc" in recorded
+         and re.search(r"^[0-9a-f]{64}  a\.html$", recorded, re.M)),
+        ("a folder as it was unpacked is said to match, and the next run says nothing of it",
+         lambda: same[0] == 0 and "file for file" in same[1]
+         and again[0] == 0 and "no longer matches" not in again[1]
+         and "unpacked into" not in again[1]),
+        ("a file added and one changed are counted by a run and listed by --src-status",
+         lambda: "no longer matches" in differs[1] and "1 file(s) added, 1 changed, 0 removed"
+         in differs[1]
+         and listed[0] == 0 and "    mine.txt" in listed[1] and "    a.html" in listed[1]
+         and not os.path.exists(os.path.join(proj, "output", "html", "mine.txt"))),
+        ("with the record gone it's made again from the upstream file, and the answer is "
+         "the same",
+         lambda: "    mine.txt" in relisted[1] and "    a.html" in relisted[1]
+         and record_again == recorded),
+        ("a from that is a link out of the project, one into output/, and one that isn't "
+         "there each stop the run, naming the setting",
+         lambda: by_link[0] != 0 and "project.parts.book.from" in by_link[1]
+         and "links are followed" in by_link[1]
+         and os.listdir(os.path.join(out_link, "src", "book")) == []
+         and in_output[0] != 0 and "project.parts.book.from" in in_output[1]
+         and absent[0] != 0 and "isn't there" in absent[1]),
+        ("an option from gives that the unpacker isn't to take here stops the run before "
+         "anything is unpacked, naming it, and nothing is written where it points",
+         lambda: by_option[0] != 0 and "doesn't take here" in by_option[1]
+         and "--output" in by_option[1]
+         and not os.path.exists(elsewhere)
+         and not listing(os.path.join(moved, "src"))
+         or fail(by_option[1])),
+        ("one it takes is given to it, and the part is unpacked and built",
+         lambda: with_option[0] == 0
+         and os.path.exists(os.path.join(taken, "output", "html", "a.html"))
+         and "--linked-documents" in read(taken, "output", "work", "unpacked", "book.txt")
+         or fail(with_option[1])),
+        ("a plain zip named with the archive unpacker is unpacked, its wrapping folder "
+         "dropped, and built",
+         lambda: from_zip[0] == 0
+         and os.path.exists(os.path.join(zipped, "src", "book", "one.md"))
+         and os.path.exists(os.path.join(zipped, "output", "html", "one.html"))
+         and "# unpacker: archive" in read(zipped, "output", "work", "unpacked", "book.txt")),
+    ]
+
+
+def _repository(folder, files, links=(), submodule=None):
+    """A Git repository of files {path: text}, links {path: target}, and a
+    submodule at a path; the commit's hash."""
+    os.makedirs(folder)
+    git = ["git", "-C", folder, "-c", "user.name=T", "-c", "user.email=t@example.org"]
+    subprocess.run(git + ["init", "-q"], check=True)
+    for path, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(folder, path)) or folder, exist_ok=True)
+        with open(os.path.join(folder, path), "wb") as fh:
+            fh.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+    for path, target in dict(links).items():
+        os.symlink(target, os.path.join(folder, path))
+    subprocess.run(git + ["add", "-A"], check=True)
+    if submodule:
+        subprocess.run(git + ["update-index", "--add", "--cacheinfo",
+                              f"160000,{'1' * 40},{submodule}"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "one"], check=True)
+    return subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def case_from_address(work):
+    """A part whose from names a repository's address and commit: a run
+    never fetches it, and stops naming fetch-project.py, which fetches
+    the commit from the suite's server by git into the run's own
+    folder; the run unpacks it from there, its record naming that
+    folder. Fetched before any run, a project of its settings alone is
+    laid out and its output/ marked; a fetch while another run holds the
+    project stops. A commit that isn't a full
+    hash, and one that holds a link, a submodule, or Git LFS's pointer,
+    are refused."""
+    sys.path.insert(0, HERE)
+    import httpsserver
+    if shutil.which("git") is None:
+        print("  skip  git not found (docs/installation.md, Requirements)")
+        return []
+    os.makedirs(work)
+    site = os.path.join(work, "site")
+    site_files = sorted(JEKYLL)
+    commit = _repository(site, JEKYLL)
+    linked = _repository(os.path.join(work, "linked"), {"_config.yml": "title: L\n"},
+                         links={"elsewhere": "/etc/hostname"})
+    sub = _repository(os.path.join(work, "sub"), {"_config.yml": "title: S\n"},
+                      submodule="vendor")
+    lfs = _repository(os.path.join(work, "lfs"), {
+        "_config.yml": "title: F\n",
+        "big.png": "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64
+                   + "\nsize 12345\n"})
+    server = httpsserver.start(os.path.join(work, "empty"), os.path.join(work, "tls"))
+    if server is None or shutil.which("pandoc") is None:
+        print("  skip  " + ("openssl isn't on the path, so the suite has no HTTPS server to "
+                            "fetch from" if server is None else "pandoc not found"))
+        return []
+    for name in ("site", "linked", "sub", "lfs"):
+        server.repositories[f"/{name}.git"] = os.path.join(work, name, ".git")
+    env = server.env(dict(os.environ))
+    store = os.path.join(work, "store")
+
+    def project(name, repository, at, unpacker=""):
+        folder = os.path.join(work, name)
+        os.makedirs(folder)
+        with open(os.path.join(folder, "project.yaml"), "w") as fh:
+            fh.write("project:\n  identifier: a-site\n  title: A Site\n  parts:\n"
+                     "    book:\n      kind: book\n      from:\n"
+                     f"        address: {server.url(repository + '.git')}\n"
+                     f"        commit: \"{at}\"\n" + unpacker)
+        with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+        return folder
+
+    def fetch(folder, *arguments):
+        done = subprocess.run([sys.executable, "-c", httpsserver.LOOPBACK_DRIVER, ROOT,
+                               os.path.join(BIN, "fetch-project.py"), "-d", folder,
+                               "--store", store, *arguments],
+                              capture_output=True, text=True, env=env,
+                              stdin=subprocess.DEVNULL)
+        return done.returncode, done.stdout + done.stderr
+
+    def convert(folder, *arguments):
+        done = tool("convert.py", "-d", folder, "--quick", "--quiet", *arguments)
+        return done.returncode, done.stdout + done.stderr
+
+    proj = project("proj", "site", commit)
+    # A check before the first fetch stops as a run does: a run that
+    # builds would stop too, so the part isn't one to pass over.
+    unfetched_check = convert(proj, "--check-only")
+    unfetched = convert(proj)
+    unfetched_src = listing(os.path.join(proj, "src"))
+    unfetched_marked = os.path.isfile(os.path.join(proj, "output", ".textbookimprover"))
+    listed = fetch(proj, "--list")
+    listed_left = os.path.exists(os.path.join(proj, "output", "work", "fetched"))
+    from_cli = subprocess.run(["python3", os.path.join(BIN, "fetch-project.py"), "-d", proj,
+                               "--store", store], capture_output=True, text=True, env=env,
+                              stdin=subprocess.DEVNULL)
+    fetched = fetch(proj)
+    fetched_folder = os.path.join(proj, "output", "work", "fetched", "book")
+    fetched_files = listing(fetched_folder)
+    record = read(proj, "output", "work", "fetched", "book.yaml") \
+        if os.path.exists(fetched_folder + ".yaml") else ""
+    again = fetch(proj)
+    built = convert(proj)
+    # A later commit named in place of the first is fetched in its place.
+    git = ["git", "-C", site, "-c", "user.name=T", "-c", "user.email=t@example.org"]
+    with open(os.path.join(site, "later.md"), "w") as fh:
+        fh.write("---\ntitle: Later\n---\n\nLater.\n")
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "two"], check=True)
+    later = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    with open(os.path.join(proj, "project.yaml"), encoding="utf-8") as fh:
+        settings_text = fh.read()
+    with open(os.path.join(proj, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write(settings_text.replace(commit, later))
+    moved_on = fetch(proj)
+    later_files = listing(fetched_folder)
+    later_record = read(proj, "output", "work", "fetched", "book.yaml")
+    # A project of its settings alone, fetched before any run: the fetch
+    # lays it out as a run would and marks output/, so the first run
+    # takes what was fetched.
+    first = project("first", "site", commit)
+    first_fetched = fetch(first)
+    first_marked = os.path.isfile(os.path.join(first, "output", ".textbookimprover"))
+    first_laid = os.path.isdir(os.path.join(first, "src", "book"))
+    first_built = convert(first)
+    first_record = read(first, "output", "work", "unpacked", "book.txt") \
+        if os.path.isfile(os.path.join(first, "output", "work", "unpacked", "book.txt")) else ""
+    # One whose output/work/lock another run holds: the fetch stops, and
+    # fetches nothing.
+    held = project("held", "site", commit)
+    os.makedirs(os.path.join(held, "output", "work"))
+    with open(os.path.join(held, "output", ".textbookimprover"), "w") as fh:
+        fh.write("Made by a run.\n")
+    import fcntl
+    holder = open(os.path.join(held, "output", "work", "lock"), "a+")
+    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        held_out = fetch(held)
+    finally:
+        holder.close()
+    held_fetched = os.path.exists(os.path.join(held, "output", "work", "fetched", "book"))
+    short = convert(project("short", "site", commit[:12]))
+    missing = fetch(project("missing", "site", "0" * 40))
+    # git follows no redirect: one to the same server's repository refused.
+    server.redirects["/moved.git/info/refs?service=git-upload-pack"] = \
+        server.url("site.git/info/refs?service=git-upload-pack")
+    redirected = fetch(project("redirected", "moved", commit))
+    refused = {name: fetch(project(name + "-proj", name, at, "        unpacker: jekyll\n"))
+               for name, at in (("linked", linked), ("sub", sub), ("lfs", lfs))}
+    # A project from elsewhere whose output/work/fetched is a link out of
+    # it: stopped before anything is fetched, the folder it leads to as
+    # it was.
+    elsewhere = os.path.join(work, "elsewhere")
+    os.makedirs(os.path.join(elsewhere, "book"))
+    with open(os.path.join(elsewhere, "book", "keep.txt"), "w") as fh:
+        fh.write("Someone's own file.\n")
+    with open(os.path.join(elsewhere, "book.yaml"), "w") as fh:
+        fh.write("mine: true\n")
+    elsewhere_before = listing(elsewhere)
+    led = project("led", "site", commit)
+    os.makedirs(os.path.join(led, "output", "work"))
+    with open(os.path.join(led, "output", ".textbookimprover"), "w") as fh:
+        fh.write("Made by a run.\n")
+    os.symlink(elsewhere, os.path.join(led, "output", "work", "fetched"))
+    asked = len(server.asked)
+    led_out = fetch(led)
+    led_asked = len(server.asked)
+    server.stop()
+    return [
+        ("a run doesn't fetch: it stops, naming fetch-project.py, and unpacks nothing, "
+         "the project laid out and its output/ marked as a run's",
+         lambda: unfetched[0] != 0 and "fetch-project.py" in unfetched[1]
+         and not unfetched_src and unfetched_marked or fail(unfetched[1])),
+        ("and --check-only before the fetch stops too, naming it, where a part still to "
+         "unpack from a file is passed over",
+         lambda: unfetched_check[0] != 0 and "fetch-project.py" in unfetched_check[1]
+         and "isn't checked" not in unfetched_check[1] or fail(unfetched_check[1])),
+        ("--list says the commit is fetched by git, and from where, and fetches nothing",
+         lambda: listed[0] == 0 and commit[:12] in listed[1] and "by git" in listed[1]
+         and "sees this computer's address" in listed[1] and not listed_left
+         or fail(listed[1])),
+        ("from the command line this machine's own address is refused",
+         lambda: from_cli.returncode == 1 and "isn't on the public internet" in from_cli.stderr
+         or fail(from_cli.stdout + from_cli.stderr)),
+        ("fetched into output/work/fetched/book/, the commit's files, without Git's own, "
+         "and a record of the address and commit beside it",
+         lambda: fetched[0] == 0
+         and fetched_files == site_files
+         and f"commit: {commit}" in record and "site.git" in record
+         or fail(fetched[1] + str(fetched_files))),
+        ("fetched again, the same commit is there already, and nothing is asked",
+         lambda: again[0] == 0 and "Nothing to fetch" in again[1] or fail(again[1])),
+        ("the run unpacks the part from what was fetched, its unpacker told from the files",
+         lambda: built[0] == 0
+         and os.path.exists(os.path.join(proj, "src", "book", "sec-page.md"))
+         and os.path.exists(os.path.join(proj, "output", "html", "sec-page.html"))
+         and "# unpacker: jekyll" in read(proj, "output", "work", "unpacked", "book.txt")
+         and "# from: output/work/fetched/book\n" in read(proj, "output", "work", "unpacked",
+                                                         "book.txt")
+         or fail(built[1])),
+        ("fetched before any run, a project of its settings alone is laid out, its output/ "
+         "marked as a run's, and the first run unpacks what was fetched",
+         lambda: first_fetched[0] == 0 and first_marked and first_laid
+         and first_built[0] == 0
+         and os.path.exists(os.path.join(first, "output", "html", "sec-page.html"))
+         and "# from: output/work/fetched/book\n" in first_record
+         or fail(first_fetched[1] + first_built[1])),
+        ("a fetch while another run holds the project stops, and fetches nothing",
+         lambda: held_out[0] == 1 and "Another run is going" in held_out[1]
+         and "Nothing was fetched" in held_out[1] and not held_fetched
+         or fail(held_out[1])),
+        ("a later commit named in its place is fetched in place of the first, and the "
+         "record says so",
+         lambda: moved_on[0] == 0 and "later.md" in later_files
+         and f"commit: {later}" in later_record or fail(moved_on[1])),
+        ("a commit that isn't a full hash is refused, naming the setting",
+         lambda: short[0] != 0 and "full hash" in short[1]
+         and "project.parts.book.from" in short[1] or fail(short[1])),
+        ("a commit the server doesn't have fails, and nothing is laid out",
+         lambda: missing[0] == 1 and "couldn't fetch the commit" in missing[1]
+         and not os.path.exists(os.path.join(work, "missing", "output", "work", "fetched",
+                                             "book"))
+         or fail(missing[1])),
+        ("a repository's address that redirects isn't followed, and nothing is laid out",
+         lambda: redirected[0] == 1 and "couldn't fetch the commit" in redirected[1]
+         and not os.path.exists(os.path.join(work, "redirected", "output", "work", "fetched",
+                                             "book"))
+         or fail(redirected[1])),
+        ("a link at output/work/fetched is refused before anything is fetched, and the "
+         "folder it leads to is left as it was",
+         lambda: led_out[0] == 1 and "output/work/fetched is a link" in led_out[1]
+         and "Nothing was fetched" in led_out[1] and listing(elsewhere) == elsewhere_before
+         and asked == led_asked or fail(led_out[1] + str(listing(elsewhere)))),
+        ("a commit holding a link, a submodule, or Git LFS's pointer is refused, and "
+         "nothing is laid out",
+         lambda: all(done[0] == 1 for done in refused.values())
+         and "holds a link" in refused["linked"][1]
+         and "submodule" in refused["sub"][1]
+         and "Git LFS" in refused["lfs"][1]
+         and not any(os.path.exists(os.path.join(work, n + "-proj", "output", "work",
+                                                 "fetched", "book"))
+                     for n in refused)
+         or fail({n: d[1] for n, d in refused.items()})),
     ]
 
 
 CASES = [
     ("unpacking", case_unpack),
     ("a file the manifest names beside the package", case_beside_package),
+    ("an EPUB's people, by their roles", case_people),
     ("a declared page that was split", case_split_source),
     ("converting what was unpacked", case_convert),
     ("a Jekyll site's Markdown", case_jekyll),
+    ("a Jekyll site's front matter that can't be read", case_jekyll_front_matter),
     ("a Jekyll site with links in its folder", case_jekyll_links),
+    ("an unpacker writing a part of a project", case_part),
+    ("a run unpacking a part's upstream file", case_from),
+    ("a part fetched by its repository's address and commit", case_from_address),
 ]
 
 

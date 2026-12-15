@@ -43,6 +43,8 @@ import textwrap
 import unicodedata
 
 import alttext
+import licenses
+import projectpaths
 import sidecars
 
 from .emit import TEXT_FIXES, symbol_counts, symbol_report
@@ -100,7 +102,13 @@ def project_yaml(source, collection, slug, outline, publisher=None,
              f"  language: {yaml_string(collection.language or 'en')}"]
     if publisher:
         lines.append(f"  publisher: {yaml_string(publisher)}")
-    if collection.license_text or collection.license_url:
+    # The license by its SPDX identifier where its address is a Creative
+    # Commons deed's (lib/licenses.py), and otherwise said in the
+    # description, as it was before the book had a license of its own.
+    spdx = licenses.from_address(collection.license_url)
+    if spdx:
+        lines.append(f"  license: {spdx}")
+    elif collection.license_text or collection.license_url:
         license_text = collection.license_text or collection.license_url
         if collection.license_url and collection.license_url not in \
                 license_text:
@@ -291,7 +299,11 @@ def openstax_conversion(source, figure_word="Figure", table_word="Table",
     return "\n".join(lines) + "\n"
 
 
-def copy_media(asm, out, notes):
+def copy_media(asm, out, notes, top=None):
+    """The book's media copied below out. Under top, the project's
+    folder, each is written through no link (projectpaths.open_below), as
+    the other unpackers write: a run's sandboxed programs may have left
+    one in a project unpacked into again."""
     copied = 0
     for rel, source in sorted(asm.media.items()):
         parts = rel.split("/")
@@ -301,7 +313,12 @@ def copy_media(asm, out, notes):
             raise ValueError(f"{rel!r} isn't a path inside the book")
         dest = os.path.join(out, *parts)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.copyfile(source, dest)
+        if top is None:
+            shutil.copyfile(source, dest)
+        else:
+            with open(source, "rb") as src, \
+                    projectpaths.open_below(top, dest, "wb") as fh:
+                shutil.copyfileobj(src, fh)
         copied += 1
     for rel, module in sorted(asm.missing_media.items()):
         notes.append((module, "media-missing",
@@ -432,7 +449,7 @@ def reads_out(summary, rows=()):
     return repeats(summary, rows)
 
 
-def write_captions(out, tables, report=None):
+def write_captions(out, tables, report=None, captions=None, listing=None, top=None):
     """table-captions.csv, prefilled where a table's caption is its label
     alone, or it has none, and the source has a summary that says
     something; not for a layout table, which needs none. A summary that
@@ -442,7 +459,8 @@ def write_captions(out, tables, report=None):
     out. `tables` is the emitter's: (page, label, caption text, summary,
     layout, the words of its body's cells by row, place, excerpt). Returns
     (prefilled, summaries, summaries that say nothing, drafted summaries
-    that read their tables out)."""
+    that read their tables out). Under top, the project's folder, both
+    are written through no link (projectpaths.open_below)."""
     prefilled = empty = read_out = 0
     rows = []
     summaries = []
@@ -484,16 +502,23 @@ def write_captions(out, tables, report=None):
                        "summary, reads the table out, which a screen reader hears "
                        "before the table itself: “" + " ".join(words[:12])
                        + ("…" if len(words) > 12 else "") + "”")
-    if rows:
-        with open(os.path.join(out, "table-captions.csv"), "w", newline="",
-                  encoding=sidecars.CSV_ENCODING) as fh:
+    if captions is None and listing is None:
+        captions = os.path.join(out, "table-captions.csv")
+    if listing is None:
+        listing = os.path.join(out, "cnx-table-summaries.csv")
+    def opened(path):
+        if top is None:
+            return open(path, "w", newline="", encoding=sidecars.CSV_ENCODING)
+        return projectpaths.open_below(top, path, newline="",
+                                       encoding=sidecars.CSV_ENCODING)
+    if rows and captions:
+        with opened(captions) as fh:
             writer = sidecars.csv_writer(fh)
             writer.writerow(["Label", "Description", "Source", "Excerpt",
                              "Drafted by", "Reviewed"])
             writer.writerows(rows)
     if summaries:
-        with open(os.path.join(out, "cnx-table-summaries.csv"), "w",
-                  newline="", encoding=sidecars.CSV_ENCODING) as fh:
+        with opened(listing) as fh:
             writer = sidecars.csv_writer(fh)
             writer.writerow(["Page", "Label", "Caption", "Summary", "Reads out"])
             writer.writerows(summaries)

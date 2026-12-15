@@ -61,14 +61,18 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
 FIXTURES = os.path.join(HERE, "fixtures")
 NEEDED = ["metadata", "tables", "tables-b", "media-a", "math"]
+# The suites' own range message, so that no run fetches the ISBN agency's
+# (lib/isbnranges.py).
+os.environ["TEXTBOOKIMPROVER_ISBN_RANGES"] = os.path.join(HERE, "fixtures", "isbn-ranges.xml")
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
+import laidout  # noqa: E402
 import parallel  # noqa: E402
 import projectpaths  # noqa: E402
 
 # Where a project's files are is lib/projectpaths.py's to say: the cases
 # ask it where to put a fixture and where to look for what a run wrote.
-P = projectpaths.Project
+P = laidout.project
 
 
 def load(path, name):
@@ -114,7 +118,7 @@ def convert(work, names, sidecars=None):
             fh.write(content)
     for name in names:
         shutil.copy(os.path.join(FIXTURES, name + ".docx"), P(work).sources())
-    docx = [n + ".docx" for n in names]
+    docx = [P(work).source_arg(n + ".docx") for n in names]
     # The pre-pass, so declared headers reach the filter as they do in a
     # real run. Its guesses are adopted wholesale, which is what makes
     # the first-column declaration on tables.docx produce row headers.
@@ -131,7 +135,7 @@ def convert(work, names, sidecars=None):
                "--resolved", P(work).work_file("resolved.json")], P(work).run_dir())
     environment["TABLE_HEADERS_RESOLVED"] = P(work).work_file("resolved.json")
     for name in names:
-        run(["pandoc", "-f", "docx", "-t", "json", name + ".docx",
+        run(["pandoc", "-f", "docx", "-t", "json", P(work).source_arg(name + ".docx"),
              "-o", name + ".json",
              "--lua-filter", os.path.join(BIN, "media-extensions.lua"),
              "--extract-media", name], P(work).run_dir(), environment)
@@ -148,7 +152,7 @@ def write_config(work, contents, extra_project="", extra_epub=""):
                  + extra_project + "  contents:\n" + contents)
     with open(P(work).config_file(), "w",
               encoding="utf-8") as fh:
-        fh.write("targets:\n  html:\n    format: html\n    output_dir: .\n"
+        fh.write("targets:\n  html:\n    format: html\n"
                  "  epub:\n    format: epub3\n" + extra_epub)
 
 
@@ -156,8 +160,11 @@ class Built:
     """An EPUB and the parts of it the checks look at."""
 
     def __init__(self, work, arguments=()):
+        # The case wrote what a run leaves; build-epub.py run by hand
+        # takes no output/ a run didn't make.
+        laidout.run_made(work)
         result = subprocess.run(
-            ["python3", os.path.join(BIN, "build-epub.py"), "-d", work]
+            ["python3", os.path.join(BIN, "build-epub.py"), "--no-sandbox", "-d", work]
             + list(arguments), capture_output=True, text=True)
         self.status = result.returncode
         self.stderr = result.stderr
@@ -365,11 +372,11 @@ def case_contents_edges(work):
     convert(work, ["metadata", "tables", "math"])
     write_config(work, "    - metadata\n    - ghost\n    - tables\n")
     out = Built(work)
-    single = os.path.join(work, "single")
+    single = laidout.beside(work, "single")
     convert(single, ["metadata"])
     write_config(single, "    - metadata\n")
     one = Built(single)
-    guessed = os.path.join(work, "guessed")
+    guessed = laidout.beside(work, "guessed")
     convert(guessed, ["tables", "math"])
     write_config(guessed, "")
     with open(P(guessed).project_file(), "w",
@@ -402,18 +409,18 @@ def case_targets(work):
     write_config(work, "    - tables\n")
     with open(P(work).config_file(), "w",
               encoding="utf-8") as fh:
-        fh.write("targets:\n  html:\n    format: html\n    output_dir: .\n")
+        fh.write("targets:\n  html:\n    format: html\n")
     none = Built(work)
     quiet = subprocess.run(
-        ["python3", os.path.join(BIN, "build-epub.py"), "-d", work,
+        ["python3", os.path.join(BIN, "build-epub.py"), "--no-sandbox", "-d", work,
          "--if-declared"], capture_output=True, text=True)
     with open(P(work).config_file(), "w",
               encoding="utf-8") as fh:
-        fh.write("targets:\n  html:\n    format: html\n    output_dir: .\n"
+        fh.write("targets:\n  html:\n    format: html\n"
                  "  epub:\n    format: epub3\n    output_dir: books\n"
                  "    filename: fixtures\n")
     named = subprocess.run(
-        ["python3", os.path.join(BIN, "build-epub.py"), "-d", work],
+        ["python3", os.path.join(BIN, "build-epub.py"), "--no-sandbox", "-d", work],
         capture_output=True, text=True)
     return [
         ("with no epub3 target the tool says how to declare one",
@@ -532,7 +539,8 @@ def markdown_page(work, name, text):
                        TABLE_CAPTIONS_MISSING=P(work).report("caps-missing.csv"))
     with open(P(work).source(name + ".md"), "w", encoding="utf-8") as fh:
         fh.write(text)
-    run(["pandoc", "-f", "markdown", "-t", "json", name + ".md", "-o", name + ".json"],
+    run(["pandoc", "-f", "markdown", "-t", "json", P(work).source_arg(name + ".md"),
+         "-o", name + ".json"],
         P(work).run_dir(), environment)
     run(["pandoc", "-f", "json", "-t", "json", name + ".json", "-o", name + ".filtered.json",
          "--lua-filter", os.path.join(BIN, "figures-and-tables.lua")], P(work).run_dir(), environment)
@@ -597,12 +605,12 @@ def case_divisions(work):
 
     # The same pages with no contents page, and Pandoc's own types in a
     # book of one page.
-    bare = os.path.join(work, "bare")
+    bare = laidout.beside(work, "bare")
     convert(bare, ["metadata"])
     markdown_page(bare, "terms", "# Terms {.glossary}\n\nWords.\n")
     write_config(bare, "    - metadata\n    - terms\n")
     plain = Built(bare)
-    one = os.path.join(work, "one")
+    one = laidout.beside(work, "one")
     os.makedirs(one)
     markdown_page(one, "book", "# Preface {epub:type=preface}\n\nWhy.\n\n# Chapter one\n\nText.\n\n"
                                "# Index {epub:type=index}\n\nTerms.\n")
@@ -694,7 +702,7 @@ def case_declared_types(work):
     numbered = out.nav_entries()
     # A declared split source, and a group's opening page, each with a
     # type: the group that stands for them is what they are.
-    cut = os.path.join(work, "cut")
+    cut = laidout.beside(work, "cut")
     convert(cut, ["metadata"])
     markdown_page(cut, "key-terms", "# Key Terms\n\nIntro.\n\n## A\n\nAbacus.\n\n## B\n\nBeam.\n")
     run(["python3", os.path.join(BIN, "split-pages.py"), "--level", "2",
@@ -705,7 +713,7 @@ def case_declared_types(work):
     write_config(cut, "    - metadata\n    - page: key-terms\n      type: glossary\n",
                  extra_project="  numbering: true\n")
     split_book = Built(cut)
-    opened = os.path.join(work, "opened")
+    opened = laidout.beside(work, "opened")
     convert(opened, ["metadata"])
     markdown_page(opened, "gloss", "# Glossary\n\nTerms, A to M.\n")
     markdown_page(opened, "more", "# More Terms\n\nN to Z.\n")
@@ -856,7 +864,7 @@ def case_one_page_formulas(work):
                                   "## The sum $x^2 + y_1$\n\nMore.\n")
     run(["pandoc", "-f", "json", "-t", "json", "book.filtered.json", "-o",
          "book.filtered.json", "--lua-filter", os.path.join(BIN, "title-formulas.lua")],
-        folder, dict(os.environ))
+        P(folder).run_dir(), dict(os.environ))
     write_config(folder, "    - book\n")
     built = Built(folder)
     with zipfile.ZipFile(P(folder).target_file("epub", "org.example.fixtures.epub")) as z:
@@ -928,8 +936,226 @@ def case_svg_ids(work):
     ]
 
 
+def raised(message):
+    """Fail a check, saying why: what it found."""
+    raise AssertionError(message)
+
+
+PEOPLE = """\
+  authors:
+    - A. Writer
+    - name: Robert Szarka
+      given: Robert
+      family: Szarka
+      orcid: 0000-0002-1825-0097
+      affiliation: {name: Shepherd University, ror: 00y93ak93}
+  adapters:
+    - name: Ana Adapter
+      given: Ana
+      family: Adapter
+  editors: [E. Ditor]
+  contributors:
+    - {name: Ill Ustrator, role: illustrator}
+    - {name: Tran Slator, role: trl}
+  publisher: {name: OERforge Press, ror: https://ror.org/02mhbdp94}
+  funding:
+    - Example Trust
+    - {funder: {name: Example Foundation, ror: 02mhbdp94}, award: OER-2026-17}
+"""
+
+
+def case_people(work):
+    """The book's people as the EPUB records them: the authors, adapters,
+    and editors creators in that order, each with its MARC role and, where
+    the given and family names are set, filed under them; contributors in
+    their roles; the publisher by name; and a mistyped ORCID iD stopping
+    the build, naming it."""
+    convert(work, NEEDED)
+    write_config(work, TREE, PEOPLE)
+    out = Built(work)
+    created = re.findall(r'<dc:creator id="([^"]+)">([^<]*)</dc:creator>', out.opf)
+    roles = dict(re.findall(r'<meta refines="#([^"]+)" property="role" '
+                            r'scheme="marc:relators">([^<]*)</meta>', out.opf))
+    filed = dict(re.findall(r'<meta refines="#([^"]+)" property="file-as">([^<]*)</meta>',
+                            out.opf))
+    others = re.findall(r'<dc:contributor id="([^"]+)">([^<]*)</dc:contributor>', out.opf)
+    write_config(work, TREE, PEOPLE.replace("1825-0097", "1825-0098"))
+    mistyped = Built(work)
+    return [
+        ("the build succeeds", lambda: out.status == 0 or raised(out.stderr)),
+        ("the authors, the adapter, and the editor are creators in that order, each in "
+         "its role",
+         lambda: [name for _, name in created] == ["A. Writer", "Robert Szarka",
+                                                   "Ana Adapter", "E. Ditor"]
+         and [roles.get(i) for i, _ in created] == ["aut", "aut", "adp", "edt"]
+         or raised(repr(created) + repr(roles))),
+        ("a person whose given and family names are set is filed under them, and no "
+         "other is",
+         lambda: [filed.get(i) for i, _ in created] == [None, "Szarka, Robert",
+                                                        "Adapter, Ana", None]
+         or raised(repr(filed))),
+        ("a contributor is in the role its term or code names, and each funder after them "
+         "a funder",
+         lambda: [(name, roles.get(i)) for i, name in others]
+         == [("Ill Ustrator", "ill"), ("Tran Slator", "trl"), ("Example Trust", "fnd"),
+             ("Example Foundation", "fnd")] or raised(repr(others))),
+        ("the publisher given as a mapping is recorded by name",
+         lambda: "<dc:publisher>OERforge Press</dc:publisher>" in out.opf),
+        ("a mistyped ORCID iD stops the build, naming the setting and its check digit",
+         lambda: mistyped.status != 0
+         and "authors' second entry's orcid" in mistyped.stderr
+         and "check digit" in mistyped.stderr or raised(mistyped.stderr[-600:])),
+    ]
+
+
+IDENTIFIED = """\
+  subtitle: An Open Textbook
+  doi: https://doi.org/10.5281/zenodo.1234567
+  isbn: {epub: 978-1-234567-89-7, paperback: 0-306-40615-2}
+  series: {name: Shepherd Open Textbooks, position: "3"}
+  url: https://example.edu/econ/
+  keywords: [economics, micro & macro]
+  copyright: © 2026 Robert Szarka
+  license: CC-BY-4.0
+  coverage: {place: United States, time: 1865 to 1900}
+  education:
+    subjects:
+      - {name: "Economics, General", id: "45.0601", scheme: CIP 2020}
+      - Trade
+"""
+
+
+def case_identified(work):
+    """The book's subtitle, identifiers, series, and keywords as the EPUB
+    records them: a second title typed subtitle, on the title page a
+    paragraph and not a second h1; the book's own identifier the package's
+    unique one, then the DOI bare and the EPUB's ISBN as its 13 digits,
+    each typed by its ONIX code; the series with its position; each
+    keyword a subject; the rights; and a mistyped ISBN stopping the
+    build."""
+    convert(work, NEEDED)
+    write_config(work, TREE, IDENTIFIED, "    title_page: \"on\"\n")
+    out = Built(work)
+    page = next((text for name, text in out.files.items()
+                 if name.endswith("title_page.xhtml")), "")
+    write_config(work, TREE, IDENTIFIED.replace("89-7", "89-8"))
+    mistyped = Built(work)
+    return [
+        ("the build succeeds", lambda: out.status == 0 or raised(out.stderr)),
+        ("the subtitle a second title, typed subtitle, after the main one",
+         lambda: re.search(r'<dc:title id="epub-title-1">The Fixture Book</dc:title>\s*'
+                           r'<meta refines="#epub-title-1" property="title-type">main</meta>'
+                           r'\s*<dc:title id="epub-title-2">An Open Textbook</dc:title>\s*'
+                           r'<meta refines="#epub-title-2" property="title-type">subtitle',
+                           out.opf) or raised(out.opf[:3000])),
+        ("and on the title page a paragraph after the title's h1",
+         lambda: '<p class="subtitle">An Open Textbook</p>' in page
+         and page.count("<h1") == 1 or raised(page)),
+        ("the book's own identifier the unique one, then the DOI and the ISBN, typed",
+         lambda: 'unique-identifier="epub-id-1"' in out.opf
+         and '<dc:identifier id="epub-id-1">org.example.fixtures</dc:identifier>' in out.opf
+         and re.search(r'<dc:identifier id="epub-id-2">10\.5281/zenodo\.1234567</dc:identifier>'
+                       r'\s*<meta refines="#epub-id-2" property="identifier-type" '
+                       r'scheme="onix:codelist5">06</meta>', out.opf)
+         and re.search(r'<dc:identifier id="epub-id-3">9781234567897</dc:identifier>\s*'
+                       r'<meta refines="#epub-id-3" property="identifier-type" '
+                       r'scheme="onix:codelist5">15</meta>', out.opf)
+         and "9780306406157" not in out.opf or raised(out.opf[:3000])),
+        ("the series a collection, with the book's position",
+         lambda: '<meta property="belongs-to-collection" id="epub-collection-1">Shepherd Open '
+         'Textbooks</meta>' in out.opf
+         and '<meta refines="#epub-collection-1" property="group-position">3</meta>' in out.opf),
+        ("each keyword a subject, before the subjects the book is classed under",
+         lambda: re.findall(r"<dc:subject[^>]*>([^<]*)</dc:subject>", out.opf)
+         == ["economics", "micro &amp; macro", "Economics, General", "Trade"]
+         or raised(out.opf[:3000])),
+        ("the copyright line and the license, by name and deed, the rights",
+         lambda: "<dc:rights>© 2026 Robert Szarka. Licensed under Creative Commons Attribution "
+         "4.0 International (https://creativecommons.org/licenses/by/4.0/).</dc:rights>"
+         in out.opf or raised(out.opf[:3000])),
+        ("a subject the book is classed under a subject, its scheme the authority and its "
+         "code the term, and one named alone a subject too",
+         lambda: re.search(r'<dc:subject id="([^"]+)">Economics, General</dc:subject>\s*'
+                           r'<meta refines="#\1" property="authority">CIP 2020</meta>\s*'
+                           r'<meta refines="#\1" property="term">45\.0601</meta>', out.opf)
+         and re.search(r'<dc:subject[^>]*>Trade</dc:subject>', out.opf)
+         or raised(out.opf[:4000])),
+        ("the place and the time the book is about its coverage",
+         lambda: "<dc:coverage>United States; 1865 to 1900</dc:coverage>" in out.opf
+         or raised(out.opf[:3000])),
+        ("a mistyped ISBN stops the build, naming it and its check digit",
+         lambda: mistyped.status != 0 and "isbn.epub" in mistyped.stderr
+         and "check digit" in mistyped.stderr or raised(mistyped.stderr[-600:])),
+    ]
+
+
+
+RELEASED = """\
+  published: 2026-11-14
+  copyright: {holder: Robert Szarka, text: Some rights reserved.}
+  license: CC-BY-4.0
+  funding:
+    - {funder: Example Fund, award: {number: "17", title: Open Books,
+                                     url: "https://example.org/awards/17"}}
+  coverage: {time: 1865/1900}
+  licenses:
+    - {pages: [tables*], title: Tables Book, source: "https://example.org/tables",
+       license: CC0-1.0}
+"""
+
+
+def case_released(work):
+    """The release's settings as the EPUB records them: its date the
+    book's dc:date and on its title page, where without it dc:date is the
+    build's moment; the copyright line made from its parts, the year the
+    release's, in the rights; a funder with an award a funder still; an
+    interval of time its coverage, as written; and with some pages
+    licensed otherwise (project.licenses), the rights except where
+    otherwise noted, and each content document linking to its pages'
+    licenses' deeds, or the book's. The sentence at a page's end is
+    convert.py's, in the convert suite."""
+    convert(work, NEEDED)
+    write_config(work, TREE, RELEASED, "    title_page: \"on\"\n")
+    out = Built(work)
+    page = next((text for name, text in out.files.items()
+                 if name.endswith("title_page.xhtml")), "")
+    write_config(work, TREE, "  license: CC-BY-4.0\n")
+    undated = Built(work)
+    return [
+        ("the build succeeds", lambda: out.status == 0 or raised(out.stderr)),
+        ("the release's date the book's dc:date, and on its title page after its label",
+         lambda: '<dc:date id="epub-date">2026-11-14</dc:date>' in out.opf
+         and '<p class="date">Published 2026-11-14</p>' in page or raised(out.opf[:3000] + page)),
+        ("without it, dc:date the build's moment, as before",
+         lambda: re.search(r"<dc:date[^>]*>\d{4}-\d{2}-\d{2}T[\d:]+Z</dc:date>", undated.opf)
+         or raised(undated.opf[:3000])),
+        ("the copyright line from its parts, the year the release's, then the license "
+         "except where otherwise noted",
+         lambda: "<dc:rights>Copyright 2026 Robert Szarka. Some rights reserved. Except "
+         "where otherwise noted, licensed under Creative Commons Attribution 4.0 International "
+         "(https://creativecommons.org/licenses/by/4.0/).</dc:rights>" in out.opf
+         or raised(out.opf[:3000])),
+        ("each content document linking to its pages' licenses' deeds, or the book's",
+         lambda: all(re.findall(r'<link rel="license" href="([^"]+)"', t)
+                 == (["https://creativecommons.org/publicdomain/zero/1.0/"]
+                     if re.search(r'id="page-tables(-b)?"', t)
+                     else ["https://creativecommons.org/licenses/by/4.0/"])
+                 for n, t in out.files.items() if n.endswith(".xhtml") and "/text/" in n)
+         or raised(repr({n: re.findall(r'<link rel="license" href="([^"]+)"', t)
+                         for n, t in out.files.items() if n.endswith(".xhtml")}))),
+        ("a funder with an award a funder",
+         lambda: re.search(r'<dc:contributor id="([^"]+)">Example Fund</dc:contributor>\s*'
+                           r'<meta refines="#\1" property="role" scheme="marc:relators">fnd',
+                           out.opf) or raised(out.opf[:3000])),
+        ("an interval of time the coverage, as written",
+         lambda: "<dc:coverage>1865/1900</dc:coverage>" in out.opf or raised(out.opf[:3000])),
+    ]
+
 CASES = [
     ("the shape of the book", case_structure),
+    ("the book's people", case_people),
+    ("the book's identifiers", case_identified),
+    ("the book's release", case_released),
     ("the table of contents read back", case_outline),
     ("tables survive assembly", case_tables_survive),
     ("accessibility claims", case_claims),

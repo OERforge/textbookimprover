@@ -12,6 +12,12 @@ The tree is ElementTree-shaped either way: iter(), get(), set(), attrib,
 text, tail. Nothing here relies on lxml's getparent(); parents() builds
 the map ElementTree needs.
 
+A page is read only as deep as MAX_DEPTH, past which parse() raises
+Unread: libxml2 leaves out the rest of a page nested deeper, html5lib
+takes the square of the depth to parse it, and a walk that calls itself
+at each level, as some here do, stops at Python's limit. A page
+html5lib itself stops partway through is Unread too.
+
 Copyright 2026 Robert Szarka
 
 This program is free software: you can redistribute it and/or modify
@@ -28,6 +34,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import bisect
+import re
 import sys
 
 BACKEND = None
@@ -43,6 +51,68 @@ except ImportError:                               # pragma: no cover
         BACKEND = "lxml"
     except ImportError:
         BACKEND = None
+
+
+OPENING = re.compile(r"<a\b", re.I)
+TAG_END = re.compile(r">")
+
+
+def opened_matches(pattern, text, closing, opening=OPENING):
+    """pattern.finditer(text)'s matches, for a pattern that begins with
+    opening, whose tag runs at least to the first ">" after it, and that
+    can match from one only where closing begins after that ">": each
+    opening tried once for each ">", and none whose ">" is at or after the
+    last closing's start. finditer tried each opening and read on to the
+    text's end where none could close, so a stranger's run of "<a" with
+    no ">" or no "</a>" after it cost the run's square. An opening whose
+    match fails fails for every opening after it that shares its ">" and
+    its name (a <td> and a <th> close apart): it can find no more after it
+    than they can. With closing None, for a pattern that reads a tag's
+    attributes ([^>]*) and what follows them, needing no closing: each
+    opening tried once for each ">", or for the text's end where no ">"
+    follows."""
+    if closing is None:
+        last, stop = len(text) + 1, len(text)
+    else:
+        closings = list(closing.finditer(text))
+        if not closings:
+            return []
+        last, stop = closings[-1].start(), closings[-1].end()
+    ends = [m.start() for m in TAG_END.finditer(text)]
+    found, after, failed = [], 0, set()
+    for m in opening.finditer(text):
+        start = m.start()
+        if start < after:
+            continue
+        k = bisect.bisect_left(ends, start)
+        key = (ends[k] if k < len(ends) else len(text), m.group(0).lower())
+        if key[0] >= last or key in failed:
+            continue
+        match = pattern.match(text, start, stop)
+        if match:
+            found.append(match)
+            after = match.end()
+        else:
+            failed.add(key)
+    return found
+
+
+def to_last(text, closing):
+    """Where text's last closing ends, 0 with none: a pattern that reads
+    from an opening to the first closing after it (.*?) matches nothing
+    past it, and read on to the text's end from each opening after it,
+    the square of a stranger's run, where it's read no further."""
+    at = text.rfind(closing)
+    return at + len(closing) if at >= 0 else 0
+
+
+def opened_sub(pattern, function, text, closing, opening=OPENING):
+    """pattern.sub(function, text), for a pattern opened_matches can read."""
+    pieces, last = [], 0
+    for m in opened_matches(pattern, text, closing, opening):
+        pieces += [text[last:m.start()], function(m)]
+        last = m.end()
+    return "".join(pieces) + text[last:]
 
 
 def require(backend=None):
@@ -64,14 +134,137 @@ def require(backend=None):
     return BACKEND
 
 
+# The deepest a page's elements may nest, <html> the first: libxml2's own
+# limit, past which lxml leaves out the rest of the page, saying nothing.
+# A browser builds deeper trees, but no book nests so deep.
+MAX_DEPTH = 256
+
+
+class Unread(ValueError):
+    """A page that can't be read whole here: its elements nest deeper than
+    MAX_DEPTH, a tag of it holds more attributes than MAX_ATTRIBUTES (with
+    html5lib), html5lib stops partway through it, or it passes another of
+    libxml2's limits, past which lxml leaves the rest of it out."""
+
+
+class _OpenElements(list):
+    """html5lib's stack of open elements, held to MAX_DEPTH: each element
+    opened is checked against the whole stack's scope, so a stranger's
+    thousands nested cost the square of their depth (10,000, 3 seconds;
+    40,000, a minute)."""
+
+    def append(self, element):
+        if len(self) >= MAX_DEPTH:
+            raise Unread(_DEEP)
+        list.append(self, element)
+
+    def insert(self, index, element):
+        if len(self) >= MAX_DEPTH:
+            raise Unread(_DEEP)
+        list.insert(self, index, element)
+
+
+_DEEP = "its elements nest more than %d deep" % MAX_DEPTH
+_BUILDER = None
+
+
+def _builder():
+    global _BUILDER
+    if _BUILDER is None:
+        base = html5lib.treebuilders.getTreeBuilder("etree")
+
+        class Bounded(base):
+            def reset(self):
+                base.reset(self)
+                self.openElements = _OpenElements()
+        _BUILDER = Bounded
+    return _BUILDER
+
+
+# How many attributes a tag may hold. html5lib checks each attribute's
+# name against every one before it in the tag, so a stranger's tag of
+# 10,000 took 2.7 seconds and of 20,000, 9.8; a page's tags hold a few.
+MAX_ATTRIBUTES = 256
+_MANY = "a tag of it holds more than %d attributes" % MAX_ATTRIBUTES
+_PARSER = None
+
+
+def _parser_class():
+    """html5lib's HTMLParser, its tokenizer refusing a tag's attribute past
+    MAX_ATTRIBUTES (Unread): the tokenizer is made anew for each parse, so
+    it's given its class as the parse begins (reset)."""
+    global _PARSER
+    if _PARSER is None:
+        try:
+            from html5lib import _tokenizer
+        except ImportError:            # html5lib before 1.0
+            from html5lib import tokenizer as _tokenizer
+        base = _tokenizer.HTMLTokenizer
+
+        class Tokenizer(base):
+            def attributeNameState(self):
+                if len(self.currentToken["data"]) > MAX_ATTRIBUTES:
+                    raise Unread(_MANY)
+                return base.attributeNameState(self)
+
+        class Parser(html5lib.HTMLParser):
+            def reset(self):
+                if type(getattr(self, "tokenizer", None)) is base:
+                    self.tokenizer.__class__ = Tokenizer
+                html5lib.HTMLParser.reset(self)
+        _PARSER = Parser
+    return _PARSER
+
+
+def html5lib_parser():
+    """html5lib's parser, its stack of open elements held to MAX_DEPTH and
+    a tag's attributes to MAX_ATTRIBUTES (Unread past either), for a
+    reader that parses with html5lib itself."""
+    return _parser_class()(tree=_builder(), namespaceHTMLElements=False)
+
+
+def depth(root):
+    """How deep the tree under root nests, root one, read without
+    recursion."""
+    deepest, level = 0, [(root, 1)]
+    while level:
+        element, at = level.pop()
+        if at > deepest:
+            deepest = at
+        level.extend((child, at + 1) for child in element)
+    return deepest
+
+
 def parse(text):
-    """The document's root element (<html>)."""
+    """The document's root element (<html>). Unread where it can't be
+    read whole: nested deeper than MAX_DEPTH, stopping html5lib, or, with
+    lxml, past a limit of libxml2's."""
     require()
     if BACKEND == "html5lib":
-        return html5lib.parse(text, treebuilder="etree",
-                              namespaceHTMLElements=False)
-    import lxml.html
-    return lxml.html.document_fromstring(text)
+        try:
+            root = html5lib_parser().parse(text)
+        except Unread:
+            raise
+        except Exception as slip:
+            # html5lib's own: an assertion fails on
+            # <svg><select><title><select><input>, and its adoption of a
+            # formatting element loses a node on <table><i><b class=c><mi
+            # class=c><foreignObject><mi class=c><ul></i></b>, a stranger's
+            # few bytes stopping the reader with a traceback.
+            raise Unread("html5lib stops partway through it (%s)"
+                         % type(slip).__name__) from None
+    else:
+        import lxml.html
+        parser = lxml.html.HTMLParser()
+        root = lxml.html.document_fromstring(text, parser=parser)
+        for error in parser.error_log:
+            if error.type_name == "ERR_RESOURCE_LIMIT" or "XML_PARSE_HUGE" in error.message \
+                    or "Excessive depth" in error.message:
+                raise Unread(_DEEP if "depth" in error.message
+                             else "lxml leaves part of it out (%s)" % error.message.strip())
+    if depth(root) > MAX_DEPTH:
+        raise Unread(_DEEP)
+    return root
 
 
 def local(tag):
@@ -87,7 +280,7 @@ def serialize(element, inner=False):
         return _escape_text(element.text or "") + "".join(
             serialize(child) for child in element)
     if BACKEND == "html5lib":
-        walker = html5lib.getTreeWalker("etree")
+        walker = _walker()
         tail, element.tail = element.tail, None
         try:
             out = _serializer.HTMLSerializer(
@@ -100,6 +293,63 @@ def serialize(element, inner=False):
     import lxml.html
     return lxml.html.tostring(element, encoding="unicode", method="html",
                               with_tail=True)
+
+
+_WALKER = None
+
+
+def _walker():
+    """html5lib's walker of an ElementTree, each element's place among its
+    parent's children kept as it goes down: html5lib's own looks for an
+    element among them again (list.index) each time it comes back up from
+    one that holds anything, so a <div> of 20,000 paragraphs took 13
+    seconds to write out, the square of their number. The same nodes,
+    each ancestor kept with its place, (element, key)."""
+    global _WALKER
+    if _WALKER is None:
+        base = html5lib.getTreeWalker("etree")
+
+        class Walker(base):
+            def getFirstChild(self, node):
+                if isinstance(node, tuple):
+                    element, key, ancestors, flag = node
+                else:
+                    element, key, ancestors, flag = node, None, [], None
+                if flag in ("text", "tail"):
+                    return None
+                if element.text:
+                    return element, key, ancestors, "text"
+                if len(element):
+                    ancestors.append((element, key))
+                    return element[0], 0, ancestors, None
+                return None
+
+            def getNextSibling(self, node):
+                if not isinstance(node, tuple):
+                    return None
+                element, key, ancestors, flag = node
+                if flag == "text":
+                    if len(element):
+                        ancestors.append((element, key))
+                        return element[0], 0, ancestors, None
+                    return None
+                if element.tail and flag != "tail":
+                    return element, key, ancestors, "tail"
+                parent = ancestors[-1][0]
+                if key < len(parent) - 1:
+                    return parent[key + 1], key + 1, ancestors, None
+                return None
+
+            def getParentNode(self, node):
+                if not isinstance(node, tuple):
+                    return None
+                element, key, ancestors, flag = node
+                if flag == "text":
+                    return (element, key, ancestors, None) if ancestors else element
+                parent, place = ancestors.pop()
+                return (parent, place, ancestors, None) if ancestors else parent
+        _WALKER = Walker
+    return _WALKER
 
 
 def _escape_text(text):
@@ -116,14 +366,65 @@ def drop(element, parent_of):
     if parent is None:
         return
     tail = element.tail
-    index = list(parent).index(element)
     if tail:
-        if index > 0:
-            before = parent[index - 1]
+        if hasattr(element, "getprevious"):         # lxml: no list of siblings
+            before = element.getprevious()
+        else:
+            index = list(parent).index(element)
+            before = parent[index - 1] if index > 0 else None
+        if before is not None:
             before.tail = (before.tail or "") + tail
         else:
             parent.text = (parent.text or "") + tail
     parent.remove(element)
+
+
+def drop_all(elements, parent_of):
+    """Remove each element, keeping the text that followed it, as drop()
+    does one by one, but each parent's children laid out again once:
+    dropping a stranger's thousands of siblings one by one costs the
+    square of their number. An element given twice, or inside another
+    that goes, is no trouble."""
+    changes = {}
+    for element in elements:
+        parent = parent_of.get(element)
+        if parent is not None:
+            changes.setdefault(parent, {})[element] = None
+    for parent, changed in changes.items():
+        lay_out(parent, changed)
+
+
+def lay_out(parent, changed):
+    """A parent's children laid out again once, as drop() and replacing
+    each in its place one by one would leave them: changed maps a child
+    to what takes its place, or to None where it goes and the text after
+    it joins the text before. A replacement takes the old child's tail."""
+    children = list(parent)
+    if not any(child in changed for child in children):
+        return
+    kept, texts, pieces = [], [], [parent.text or ""]
+    for child in children:
+        if child in changed:
+            new = changed[child]
+            if new is None:
+                if child.tail:
+                    pieces.append(child.tail)
+                continue
+            new.tail = child.tail
+            child = new
+        texts.append(pieces)
+        kept.append(child)
+        pieces = [child.tail or ""]
+    texts.append(pieces)
+    del parent[:]                           # in lxml each child's tail goes with it
+    joined = "".join(texts[0])
+    if joined:                              # else as it was, None or ""
+        parent.text = joined
+    for child, pieces in zip(kept, texts[1:]):
+        parent.append(child)
+        joined = "".join(pieces)
+        if joined:
+            child.tail = joined
 
 
 def text_of(element):
