@@ -14,7 +14,7 @@ Where this target writes. Defaults to the target's own name, so two targets in t
 
 **`part`**—`string`; default `""` (empty); *target only*
 
-Which of the project's parts (project.parts) this target is built from; left empty, the book's. In a project with a folder for each part (src/book/, src/slides/), a run builds each part that has a target, one after another, and convert.py --part NAME builds one; in a folder that holds its sources itself, it's read and checked and nothing more.
+Which of the project's parts (project.parts) this target is built from; left empty, the book's. In a project with a folder for each part (src/book/, src/slides/), a run builds each part that has a target, one after another, and convert.py --part NAME builds one.
 
 **`url`**—`url`; default `""` (empty); *target only*
 
@@ -22,7 +22,7 @@ Where this target's output is published, where it is, as an http or https URL (h
 
 **`archive`**—one of `none`, `zip`, `tar.gz`; default `none`
 
-Whether this target's folder is packed into one file too, once it's written: a zip or a tar.gz beside the folder, named after it (remediated.zip), holding the folder, less the intermediates folder the run keeps there for a target whose filter settings differ from the first target's. The folder stays, and each run writes both afresh. Each file in it is dated the moment SOURCE_DATE_EPOCH names, where the run has it set, with a mode of 0644 (0755 for one anyone may run) and no owner, so a target built again under it is packed into the same bytes. A Common Cartridge is the packager's (--zip); this is for handing a folder on whole, such as a set of remediated decks.
+Whether this target's folder is packed into one file too, once it's written: a zip or a tar.gz beside the folder, named after it (remediated.zip), holding the folder. The folder stays, and a run that builds the target writes both afresh. Each file in it is dated the moment SOURCE_DATE_EPOCH names, where the run has it set, with a mode of 0644 (0755 for one anyone may run) and no owner, so a target built again under it is packed into the same bytes. A Common Cartridge is the packager's (--zip); this is for handing a folder on whole, such as a set of remediated decks.
 
 **`filename`**—`path`; default `""` (empty); *target only*
 
@@ -234,7 +234,7 @@ For a target with format html, revealjs, pptx, or pdf: whether each deck ends wi
 
 **`slides.reference_doc`**—`path`; default `""` (empty)
 
-A PowerPoint file whose look a deck's PowerPoint file takes, as Pandoc's reference-doc option takes it: its slide size, its slide master and layouts, its fonts, its colors, and its default table style, the layouts named as Pandoc's manual says (Title Slide, Title and Content, Section Header, Two Content, Comparison, Content with Caption, Blank), as an absolute path or one relative to the folder converted. A default table style whose header row has too little contrast is warned of. Left empty, the look is Pandoc's own, its slides the shape aspect_ratio says at the size size says, its tables PowerPoint's Light Style 1 - Accent 1. A path that doesn't exist stops the run. A PowerPoint deck's pptx target is written only on one: it rebuilds each deck on the template, losing the deck's design, which its copy (format: source) keeps; left empty, the target writes nothing, and the run says why.
+A PowerPoint file whose look a deck's PowerPoint file takes, as Pandoc's reference-doc option takes it: its slide size, its slide master and layouts, its fonts, its colors, and its default table style, the layouts named as Pandoc's manual says (Title Slide, Title and Content, Section Header, Two Content, Comparison, Content with Caption, Blank), as a path from the project's top. A default table style whose header row has too little contrast is warned of. Left empty, the look is Pandoc's own, its slides the shape aspect_ratio says at the size size says, its tables PowerPoint's Light Style 1 - Accent 1. A path that doesn't exist stops the run. A PowerPoint deck's pptx target is written only on one: it rebuilds each deck on the template, losing the deck's design, which its copy (format: source) keeps; left empty, the target writes nothing, and the run says why.
 
 ## html
 
@@ -242,11 +242,11 @@ Settings read only by an html target: a book's own page template and stylesheet.
 
 **`html.template`**—`path`; default `""` (empty)
 
-A Pandoc template for every page of the target, in place of Pandoc's own HTML template, as an absolute path or one relative to the folder converted. Start from Pandoc's own, which pandoc -D html5 prints for the Pandoc in use, and keep the variables it fills (header-includes, include-before, include-after, lang, dir, pagetitle, and the rest): the run puts its stylesheet, a page's header and footer, and its menu and pager through them. A partial it names is read from beside it, before Pandoc's own. Left empty, the pages use Pandoc's template. A path that doesn't exist stops the run.
+A Pandoc template for every page of the target, in place of Pandoc's own HTML template, as a path from the project's top. Start from Pandoc's own, which pandoc -D html5 prints for the Pandoc in use, and keep the variables it fills (header-includes, include-before, include-after, lang, dir, pagetitle, and the rest): the run puts its stylesheet, a page's header and footer, and its menu and pager through them. A partial it names is read from beside it, before Pandoc's own. Left empty, the pages use Pandoc's template. A path that doesn't exist stops the run.
 
 **`html.css`**—`path`; default `""` (empty)
 
-A stylesheet put into every page of the target after TextbookImprover's own, so that a rule in it wins, as an absolute path or one relative to the folder converted. It's written into each page's head, as TextbookImprover's is, so a url() in it is read from the page's folder. Left empty, the pages have TextbookImprover's stylesheet alone. A path that doesn't exist stops the run.
+A stylesheet put into every page of the target after TextbookImprover's own, so that a rule in it wins, as a path from the project's top. It's written into each page's head, as TextbookImprover's is, so a url() in it is read from the page's folder. Left empty, the pages have TextbookImprover's stylesheet alone. A path that doesn't exist stops the run.
 
 ## docx
 
@@ -254,7 +254,7 @@ Settings read only by a docx target.
 
 **`docx.reference_doc`**—`path`; default `""` (empty)
 
-A Word file whose styles the target's Word files take, as Pandoc's reference-doc option takes it: its paragraph and character styles, its page size and margins, and its headers and footers, as an absolute path or one relative to the folder converted. Start from Pandoc's own, which pandoc -o custom-reference.docx --print-default-data-file reference.docx writes, so that every style Pandoc uses is there. The compatibility setting the target writes afterward (compatibility_mode) still applies. Left empty, the Word files take Pandoc's styles. A path that doesn't exist stops the run.
+A Word file whose styles the target's Word files take, as Pandoc's reference-doc option takes it: its paragraph and character styles, its page size and margins, and its headers and footers, as a path from the project's top. Start from Pandoc's own, which pandoc -o custom-reference.docx --print-default-data-file reference.docx writes, so that every style Pandoc uses is there. The compatibility setting the target writes afterward (compatibility_mode) still applies. Left empty, the Word files take Pandoc's styles. A path that doesn't exist stops the run.
 
 ## epub
 
@@ -270,7 +270,7 @@ An image for the cover page, JPEG or PNG, as a path from the project's top. Left
 
 **`epub.css`**—`path`; default `""` (empty)
 
-A stylesheet added to the EPUB after the one it has (Pandoc's EPUB stylesheet, TextbookImprover's page stylesheet, and the link colors), so that a rule in it wins, as an absolute path or one relative to the folder converted. It's part of the EPUB's one stylesheet, so a url() in it names a file inside the EPUB. Left empty, the EPUB has that stylesheet alone. A path that doesn't exist stops the build.
+A stylesheet added to the EPUB after the one it has (Pandoc's EPUB stylesheet, TextbookImprover's page stylesheet, and the link colors), so that a rule in it wins, as a path from the project's top. It's part of the EPUB's one stylesheet, so a url() in it names a file inside the EPUB. Left empty, the EPUB has that stylesheet alone. A path that doesn't exist stops the build.
 
 **`epub.cover_alt`**—`string`; default `""` (empty)
 
@@ -298,7 +298,7 @@ A YAML file, or a Markdown file that opens with a YAML block, whose metadata goe
 
 **`pdf.template`**—`path`; default `""` (empty)
 
-A Pandoc LaTeX template the PDF is built on, and the latex target's master written with, in place of Pandoc's own, as an absolute path or one relative to the folder converted. Start from Pandoc's own, which pandoc -D latex prints for the Pandoc in use, and keep its partials and the variables it fills: tagging, the fonts, and the metadata reach the PDF through them. The run adds its font setting before the template's $fonts.latex()$ line, as it does to Pandoc's, and says so where the line isn't there. A partial it names is read from the .latex files beside it, before Pandoc's own. Most changes are smaller in the metadata file (header-includes and Pandoc's variables) than in a template of the book's own. Left empty, the PDF is built on Pandoc's template. A path that doesn't exist stops the build.
+A Pandoc LaTeX template the PDF is built on, and the latex target's master written with, in place of Pandoc's own, as a path from the project's top. Start from Pandoc's own, which pandoc -D latex prints for the Pandoc in use, and keep its partials and the variables it fills: tagging, the fonts, and the metadata reach the PDF through them. The run adds its font setting before the template's $fonts.latex()$ line, as it does to Pandoc's, and says so where the line isn't there. A partial it names is read from the .latex files beside it, before Pandoc's own. Most changes are smaller in the metadata file (header-includes and Pandoc's variables) than in a template of the book's own. Left empty, the PDF is built on Pandoc's template. A path that doesn't exist stops the build.
 
 **`pdf.figures`**—one of `in_place`, `section`, `float`; default `in_place`
 

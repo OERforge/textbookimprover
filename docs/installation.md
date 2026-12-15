@@ -160,7 +160,6 @@ A digest is one file's. A command changed to download another release has no dig
 | strace | Optional, and for the test suites and contributors only: `util/check-inputs.py` runs a conversion under it to hold the inventory of inputs to what the run reads, and the convert suite's `case_inputs_traced` skips without it | `sudo apt install strace` |
 | bagit-python and rocrate-validator | Optional, and for the test suites only: the archive suite checks the bags packing makes with bagit-python, and the crates with rocrate-validator (a build's against Process Run Crate 0.6 too, from its version 0.14.0), and skips each without it. Neither is an Ubuntu package, so both come from pip, in the environment [Playwright's section](#optional-playwright-and-its-chromium) makes (`python3 -m venv --system-site-packages ~/venv`), the suites run with it active. `--only-binary=:all:` takes only packages pip needn't build: bagit 1.9.0 comes as source alone, whose build needs a newer `packaging` than Ubuntu 22.04's, and 1.8.1, which it takes instead, checks them as well. rocrate-validator fetches RO-Crate's context from w3id.org, so its cache wants filling once with the network | `~/venv/bin/pip install --only-binary=:all: bagit roc-validator`, then `~/venv/bin/rocrate-validator cache warm` |
 | Git | Fetching a Git repository's commit, for a part's `from` or an entry of `project.fetch` that names one ([Project archives](archives.md#where-a-projects-files-are-fetched-from)), and the suites' checks of it, which skip without it. Git 2.37 or later (Ubuntu 24.04 has 2.43) is held to the addresses its host was checked at; an older one fetches without that, with a note | `sudo apt install git` |
-| `zip` | Only if you package with the printed command instead of `--zip` | `sudo apt install zip` |
 
 **Pandoc has to come from Pandoc.** `sudo apt install pandoc` on Ubuntu 24.04 gives 3.1.3, which this project refuses to run with: Pandoc 3.6 and older write tables without cell spans, so a table with merged cells loses them silently, and several things the filter relies on arrived later. Install the `.deb` from [Pandoc's releases](https://github.com/jgm/pandoc/releases) instead:
 
@@ -359,7 +358,7 @@ These are for books unpacked from OpenStax's CNXML ([A CNXML book as the source]
 OpenStax sets each book in one of four designs, and the two it calls cardboard and corn use Noto Sans: 24 books, its math books, *Introduction to Python Programming*, and its business books among them. Such a book names Noto Sans Math for its formulas, whose letters are Noto Sans's ([Typefaces](cnx-input.md#typefaces)). LaTeX sets a formula by a math font's table of measurements, which Noto Sans Math has in its version 3.000, and TeX Live doesn't have it for LuaLaTeX, nor do Debian's and Ubuntu's `fonts-noto-core`, whose copy is version 2.001. Without it the formulas are set in Latin Modern Math, and the run warns, with these steps. On Ubuntu:
 
 ```bash
-cd ~/Downloads
+mkdir -p ~/Downloads && cd ~/Downloads
 curl -L -O https://github.com/notofonts/math/releases/download/NotoSansMath-v3.000/NotoSansMath-v3.000.zip
 echo "ac351837b41f8a897f020b97fb0f075ad574c1e9669fb5839ada1f92fd748356  NotoSansMath-v3.000.zip" | sha256sum -c -
 unzip NotoSansMath-v3.000.zip NotoSansMath/hinted/ttf/NotoSansMath-Regular.ttf
@@ -369,7 +368,7 @@ luaotfload-tool --update
 luaotfload-tool --find="file:NotoSansMath-Regular.ttf"
 ```
 
-The first three lines download [notofonts' release](https://github.com/notofonts/math/releases) and take the font out of it; the next two copy it into your own fonts folder; and `luaotfload-tool --update` has LuaTeX list its fonts again. The zip has other copies of the font too, in other formats. Take this one: the book asks for the font by this file's name, and the zip's `otf` copies are named differently.
+The first four lines download [notofonts' release](https://github.com/notofonts/math/releases), check it, and take the font out of it; the next two copy it into your own fonts folder; and `luaotfload-tool --update` has LuaTeX list its fonts again. The zip has other copies of the font too, in other formats. Take this one: the book asks for the font by this file's name, and the zip's `otf` copies are named differently.
 
 The last line says which copy LuaTeX uses, and should name the one in `~/.local/share/fonts`. Where `fonts-noto-core` is installed, it may name that package's 2.001 instead, `/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf`, however often the list is made again: luaotfload looks in the system's font folders before your own, and of two files with one name it keeps the first it finds. Then tell it to pass over that copy, with a blacklist in your own TeX folder, and make the list again from the start:
 
@@ -501,7 +500,7 @@ export REVEALJS_DIR="$HOME/tools/reveal.js-6.0.2"
 
 With `npm`, `npm install reveal.js@6` in a folder of your own does the same, `REVEALJS_DIR` then being that folder's `node_modules/reveal.js`. The run checks that it's reveal.js 6, with the files it copies, and notes a release other than the repository's, since the presentations' script relies on reveal.js's workings, which a release can change; unset, the repository's copy is used again. reveal.js is MIT-licensed, and the font its white theme embeds is under the SIL Open Font License: both licenses go with each copy.
 
-### Optional: Playwright and its Chromium
+## Optional: Playwright and its Chromium
 
 Two things use these: `--wcag`, which checks each page, presentation, and EPUB's content document with axe-core in a browser ([Checking](checking.md#axe-cores-wcag-checks)), and the suites' checks that open a page in a browser, twelve of the decks suite's (focus moving to a slide's title, slides fitted, a narrow window's page) and the check suite's of axe-core. Without them, `--wcag` says so in a line and checks the rest, and those checks skip, saying so. axe-core itself is in the repository (`vendor/axe-core`), so there's nothing more to install for it. Together they take about 570 MB. `--wcag` needs Playwright 1.48 or later, which brought `route_web_socket`, how the check takes a page's WebSockets; with an older one, a line says so. The suites pass with Playwright 1.63.0 and 1.64.1.
 

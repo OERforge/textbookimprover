@@ -42,7 +42,7 @@ The directory name to use. Left empty it's derived from the book's title and ide
 
 **`source_dir`**—`path`; default `.`
 
-Directory holding the files to package, for the case where they were not produced by a conversion target listed in includes.
+Not acted on yet: setting it changes nothing a package holds, whose pages are those of an html target (includes, above). It's for a directory of files to package that no conversion target listed in includes produced.
 
 **`version`**—`string`; default `""` (empty)
 

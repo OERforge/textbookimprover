@@ -72,9 +72,7 @@ keys:
       Which of the project's parts (project.parts) this target is built
       from; left empty, the book's. In a project with a folder for each
       part (src/book/, src/slides/), a run builds each part that has a
-      target, one after another, and convert.py --part NAME builds one;
-      in a folder that holds its sources itself, it's read and checked
-      and nothing more.
+      target, one after another, and convert.py --part NAME builds one.
 
   url:
     type: url
@@ -94,10 +92,9 @@ keys:
     description: >
       Whether this target's folder is packed into one file too, once it's
       written: a zip or a tar.gz beside the folder, named after it
-      (remediated.zip), holding the folder, less the intermediates folder
-      the run keeps there for a target whose filter settings differ from
-      the first target's. The folder stays, and each run writes both
-      afresh. Each file in it is dated the moment SOURCE_DATE_EPOCH
+      (remediated.zip), holding the folder. The folder stays, and a run
+      that builds the target writes both afresh. Each file in it is
+      dated the moment SOURCE_DATE_EPOCH
       names, where the run has it set, with a mode of 0644 (0755 for one
       anyone may run) and no owner, so a target built again under it is
       packed into the same bytes. A Common Cartridge is the packager's
@@ -860,8 +857,8 @@ keys:
           master and layouts, its fonts, its colors, and its default table
           style, the layouts named as Pandoc's manual says (Title Slide,
           Title and Content, Section Header, Two Content, Comparison,
-          Content with Caption, Blank), as an absolute path or one relative
-          to the folder converted. A default table style whose header row
+          Content with Caption, Blank), as a path from the
+          project's top. A default table style whose header row
           has too little contrast is warned of. Left empty, the look is
           Pandoc's own, its slides the shape aspect_ratio says at the size
           size says, its tables PowerPoint's Light Style 1 - Accent 1. A
@@ -885,8 +882,8 @@ keys:
         default: ""
         description: >
           A Pandoc template for every page of the target, in place of
-          Pandoc's own HTML template, as an absolute path or one relative to
-          the folder converted. Start from Pandoc's own, which pandoc -D
+          Pandoc's own HTML template, as a path from the
+          project's top. Start from Pandoc's own, which pandoc -D
           html5 prints for the Pandoc in use, and keep the variables it
           fills (header-includes, include-before, include-after, lang, dir,
           pagetitle, and the rest): the run puts its stylesheet, a page's
@@ -900,8 +897,8 @@ keys:
         default: ""
         description: >
           A stylesheet put into every page of the target after
-          TextbookImprover's own, so that a rule in it wins, as an absolute
-          path or one relative to the folder converted. It's written into
+          TextbookImprover's own, so that a rule in it wins, as a path from the
+          project's top. It's written into
           each page's head, as TextbookImprover's is, so a url() in it is
           read from the page's folder. Left empty, the pages have
           TextbookImprover's stylesheet alone. A path that doesn't exist
@@ -920,8 +917,8 @@ keys:
           A Word file whose styles the target's Word files take, as
           Pandoc's reference-doc option takes it: its paragraph and
           character styles, its page size and margins, and its headers and
-          footers, as an absolute path or one relative to the folder
-          converted. Start from Pandoc's own, which pandoc -o
+          footers, as a path from the
+          project's top. Start from Pandoc's own, which pandoc -o
           custom-reference.docx --print-default-data-file reference.docx
           writes, so that every style Pandoc uses is there. The
           compatibility setting the target writes afterward
@@ -961,8 +958,8 @@ keys:
         description: >
           A stylesheet added to the EPUB after the one it has (Pandoc's
           EPUB stylesheet, TextbookImprover's page stylesheet, and the link
-          colors), so that a rule in it wins, as an absolute path or one
-          relative to the folder converted. It's part of the EPUB's one
+          colors), so that a rule in it wins, as a path from the
+          project's top. It's part of the EPUB's one
           stylesheet, so a url() in it names a file inside the EPUB.
           Left empty, the EPUB has that stylesheet alone. A path that
           doesn't exist stops the build.
@@ -1052,8 +1049,8 @@ keys:
         default: ""
         description: >
           A Pandoc LaTeX template the PDF is built on, and the latex
-          target's master written with, in place of Pandoc's own, as an
-          absolute path or one relative to the folder converted. Start from
+          target's master written with, in place of Pandoc's own, as a path from the
+          project's top. Start from
           Pandoc's own, which pandoc -D latex prints for the Pandoc in use,
           and keep its partials and the variables it fills: tagging, the
           fonts, and the metadata reach the PDF through them. The run adds

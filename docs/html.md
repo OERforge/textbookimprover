@@ -5,7 +5,7 @@ Every `.html` file beside the sources is a source: read into the same intermedia
 A page someone finished by hand goes in the **pass-through directory**, `_pt/` unless `passthrough` in `project.yaml` names another. An `.html` there is copied into every HTML target as it stands and read only so the EPUB can carry it; an `.md` there is converted alongside the sources. Either way its files are treated as though they sat beside the sources: a reference in `_pt/about.html` to `images/logo.png` names the book's `images/logo.png`, and that's what is copied with it. A variant of a pass-through page (`_pt/about.print.html`) is that target's copy.
 
 ```
-book/
+src/book/
   chapter-1.html        a source
   chapter-2.html        a source
   images/
