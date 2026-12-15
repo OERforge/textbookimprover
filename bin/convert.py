@@ -8326,7 +8326,7 @@ def deck_pptxs(target, stems, names, base, language, work):
         reference = resolve_path(base, reference, "slides.reference_doc")
         if not os.path.isfile(reference):
             die(f"slides.reference_doc is {reference} for target {target.name}, which doesn't "
-                "exist. A relative name resolves against the folder converted.")
+                "exist: a file a setting names is read from the project's top.")
         try:
             size = pptxtarget.reference_size(reference)
         except (OSError, KeyError, zipfile.BadZipFile):

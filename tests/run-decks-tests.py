@@ -5256,9 +5256,11 @@ def case_pptx_settings(work):
          and 'WARNING: slides.reference_doc, house.pptx, has no layout named "Comparison", '
          "which Pandoc's PowerPoint writer looks for by name" in foreign.stderr
          and "Traceback" not in foreign.stderr),
-        ("a reference document that isn't there stops the run, saying where it looked",
-         lambda: nowhere.returncode != 0 and "slides.reference_doc is" in nowhere.stderr
-         and "nowhere.pptx" in nowhere.stderr and "doesn't exist" in nowhere.stderr),
+        ("a reference document that isn't there stops the run, saying it's named from the "
+         "project's top",
+         lambda: nowhere.returncode != 0
+         and "slides.reference_doc is nowhere.pptx for target slides, which doesn't exist: "
+         "a file a setting names is read from the project's top." in nowhere.stderr),
     ]
     # Said before a deck's target is built, whatever the Pandoc.
     before = [
