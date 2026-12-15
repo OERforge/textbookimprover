@@ -172,7 +172,7 @@ The intermediates are in Pandoc's own document format, as JSON, which keeps ever
 pandoc -f json -t markdown output/work/parts/book/1-3-levels-of-measurement.filtered.json | less
 ```
 
-Deleting the `.json` files costs nothing; the next run regenerates them.
+Deleting the `.json` files costs nothing, but a run doesn't write them again for a target whose stamp says it's up to date ([What a run writes](layout.md#what-a-run-writes)): the next run that builds a target of the part does, as `--rebuild` does at once.
 
 A book kept the way versions before this one kept it, its sources beside its settings and each target's folder beside them, is moved into these folders by `util/move-to-src.py` ([Moving a book kept in one folder](layout.md#moving-a-book-kept-in-one-folder)).
 

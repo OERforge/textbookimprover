@@ -160,7 +160,7 @@ A `source` target writes a copy of each deck to its folder, under the deck's own
 
 The title comes from the deck, the language from the deck or the project unless a row of `languages.csv` gives it, and the repairs from the file itself, not from a sidecar. Everything else in a copy is what a person decided, in a sidecar or a setting.
 
-Each part of the deck is copied byte for byte unless a decision changes it, and the XML of the parts that change is edited as text, never parsed and written again. A shape in `mc:AlternateContent` is edited in both its Choice and its Fallback, which carry the same id. A decision about a shape whose id its slide repeats, which PowerPoint repairs when it opens the file, is skipped, and the run says how many were.
+Each part of the deck is copied byte for byte unless a decision changes it, and the XML of the parts that change is edited as text, never parsed and written again. The run then takes out of the copy the metadata every output is stripped of ([What's taken out](metadata.md#whats-taken-out)), so at the default level the copy's properties (`docProps/core.xml`, `docProps/app.xml`) and its thumbnail differ from the deck's even where nothing was decided. A shape in `mc:AlternateContent` is edited in both its Choice and its Fallback, which carry the same id. A decision about a shape whose id its slide repeats, which PowerPoint repairs when it opens the file, is skipped, and the run says how many were.
 
 On the OpenStax decks, with every row of `image-alt-missing.csv` decided (155 described and 10 marked decorative), the copies' check finds nothing. Their changed parts are well-formed XML, the rest is byte for byte, and LibreOffice opens them and exports them to PDF.
 

@@ -128,7 +128,7 @@ A deck's outputs record the metadata in the deck's own source file, not the proj
 - **Its PowerPoint file**: `dc:title` contained the deck's title, `dc:creator` its two authors, separated by a semicolon, and `dc:language` the deck's language, which was the project's. `cp:keywords` was empty: the deck set no keywords, and the project's author and keyword were not written to the file.
 - **Its reveal.js presentation and its page**: a `<meta name="author">` for each author, `<meta name="dcterms.date">`, and the title as `<title>`. Both contained a `<link rel="license">` element with the address of the license's deed.
 
-A PowerPoint deck remediated as a `source` target retains its existing properties, and is given a title if it has none ([The copy](slides.md#the-copy)).
+A PowerPoint deck remediated as a `source` target is given a title if it has none ([The copy](slides.md#the-copy)), and keeps and loses the properties that a Word file copied from the sources does ([What's taken out](#whats-taken-out)): at the default level its title, subject, creator, keywords, and description stay, and its last editor, revision count, and dates go, with its thumbnail (measured on a test deck, 2026-12-15).
 
 ## What's taken out
 

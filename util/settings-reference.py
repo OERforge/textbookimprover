@@ -56,7 +56,7 @@ PAGES = [
             "both halves of the pipeline read. A run writes "
             "`project-sample.yaml` with every one and its description when "
             "nothing names the book, and so does `python3 "
-            "$T/bin/build-cartridge.py -d . --pages html --init` when "
+            "$T/bin/build-cartridge.py -d . --init` when "
             "nothing names the book and no run has written one: edit it and "
             "rename it to "
             "`project.yaml` (`T` is the directory you cloned the tools into). "
