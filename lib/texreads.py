@@ -44,6 +44,11 @@ folder of the person's, for one run: a package, a class, a bibliography,
 an \\input. Not a picture: one outside the project stops the run whatever
 --allow-read says, as a picture a page names does.
 
+TeX's variable tree and its caches are a run's own (tex_environment), a
+folder no earlier run wrote: TeX reads that tree as its own, before its
+own, so a file a book built at --trust-latex yes left in a shared one
+would be read by every later run, below yes too.
+
 Copyright (C) 2026 Robert Szarka
 
 This program is free software: you can redistribute it and/or modify
@@ -61,6 +66,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import bisect
+import json
 import os
 import re
 import subprocess
@@ -237,6 +243,76 @@ def tex_trees():
     trees = sorted({f for f in found if f != os.sep})
     _TREES.append(trees)
     return list(trees)
+
+
+def forget_trees():
+    """Ask tex_trees again, once TeX's variables have changed."""
+    _TREES.clear()
+
+
+# -- a run's own variable tree ----------------------------------------------
+
+# TeX's variables a run gives values of its own (tex_environment), and the
+# variable that keeps the person's own, as they were before any run's.
+TEX_VARIABLES = ("TEXMF", "TEXMFDBS", "TEXMFVAR", "TEXMFSYSVAR", "TEXMFCACHE")
+PERSON_TEX = "TEXTBOOKIMPROVER_PERSON_TEX"
+
+
+def person_tex(environ=None):
+    """The person's own values of TEX_VARIABLES, those set: as PERSON_TEX
+    keeps them once a run has given its own, and otherwise as they are."""
+    environ = os.environ if environ is None else environ
+    if PERSON_TEX in environ:
+        try:
+            kept = json.loads(environ[PERSON_TEX])
+        except ValueError:
+            kept = None
+        if isinstance(kept, dict):
+            return {k: v for k, v in kept.items()
+                    if k in TEX_VARIABLES and isinstance(v, str)}
+    return {name: environ[name] for name in TEX_VARIABLES if name in environ}
+
+
+def tex_environment(folder, environ=None):
+    """TeX's variable tree and caches in folder, a run's own, as the
+    variables that give them: TEXMFVAR, TEXMFCACHE, and TEXMFSYSVAR name
+    it, and TEXMF and TEXMFDBS are the trees TeX searched with the person's
+    own values, TEXMFVAR's place taken by folder, so it finds what it found
+    in TeX's own variable tree (its formats, its ls-R, its maps) and
+    nothing in the person's.
+
+    TeX's variable trees are searched before TeX's own for every kind of
+    file, the format among them, luaotfload keeps the caches there that it
+    loads and runs as Lua, and LuaTeX lets a page's Lua write a file by its
+    full path under TEXMFVAR and TEXMFSYSVAR (kpathsea's
+    out_name_ok_extended, openout_any = p), so a tree a run shares with
+    earlier runs is one a book built at --trust-latex yes could have filled
+    (measured 2026-12-16, TeX Live 2026, luaotfload 3.29). TEXMFSYSVAR
+    names folder too, so that a page's Lua can't write TeX's own variable
+    tree where the person can (TinyTeX's texmf-var, which is its TEXMFVAR
+    as well), which every later LaTeX run reads. Where kpsewhich can't
+    give TEXMF and TEXMFDBS, TEXMFSYSVAR is left as it is, since without
+    them TeX wouldn't find its formats."""
+    environ = os.environ if environ is None else environ
+    person = person_tex(environ)
+    asked = {k: v for k, v in environ.items() if k not in TEX_VARIABLES}
+    asked.update(person, TEXMFVAR=folder)
+    found = {PERSON_TEX: json.dumps(person, sort_keys=True),
+             "TEXMFVAR": folder, "TEXMFCACHE": folder}
+    trees = {}
+    for name in ("TEXMF", "TEXMFDBS"):
+        try:
+            done = subprocess.run(["kpsewhich", f"-var-value={name}"], env=asked,
+                                  capture_output=True, text=True, timeout=60,
+                                  stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return found
+        value = done.stdout.strip()
+        if done.returncode != 0 or not value or "$" in value or "\n" in value:
+            return found
+        trees[name] = value
+    found.update(trees, TEXMFSYSVAR=folder)
+    return found
 
 
 _FONTS = []

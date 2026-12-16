@@ -9,10 +9,11 @@ settings, a file under --allow-read).
 The build that ran LaTeX, inside the sandbox, writes what only it can see
 (write): the files LaTeX's -recorder list names, the fonts the PDF's font
 descriptors name, each found with luaotfload-tool as LuaLaTeX finds it,
-and the hashes of the files outside TeX's tree. It writes each into
-output/work/record/tex/pending/, a file per build, and the part's run
-moves a target's into output/work/record/tex/ once the target's folder
-is in place (promote), so what's kept there describes the PDF output/
+from caches of its own (find_font), and the hashes of the files outside
+TeX's tree. It writes each into output/work/record/tex/pending/, a file
+per build, and the part's run moves a target's into
+output/work/record/tex/ once the target's folder is in place (promote),
+so what's kept there describes the PDF output/
 holds, built this run or an earlier one, and a build that failed after
 LaTeX ran leaves the last one's. The run that holds the lock reads them
 (read) as a sandboxed run's data, those of the targets this run's parts
@@ -128,14 +129,25 @@ def pdf_fonts(pdf):
     return sorted(names)
 
 
-def find_font(name):
-    """The file luaotfload finds for name, as LuaLaTeX would, or None."""
+def find_font(name, folder=None):
+    """The file luaotfload finds for name, as LuaLaTeX would, or None.
+    folder, where given, is the variable tree and caches luaotfload-tool
+    gets (texreads.tex_environment): a folder only luaotfload-tool writes.
+    It runs as texlua, whose Lua LuaTeX's limits on writing don't hold, and
+    loads luaotfload's caches as Lua and runs them, so it never gets a
+    cache LaTeX's run had, which a book at --trust-latex yes can write."""
     tool = shutil.which("luaotfload-tool")
     if not tool:
         return None
+    env = None
+    if folder:
+        import texreads
+        os.makedirs(folder, exist_ok=True)
+        env = dict(os.environ, **texreads.tex_environment(folder))
     try:
         done = subprocess.run([tool, f"--find={name}"], capture_output=True, text=True,
-                              timeout=60, stdin=subprocess.DEVNULL, errors="replace")
+                              timeout=60, stdin=subprocess.DEVNULL, errors="replace",
+                              env=env)
     except (OSError, subprocess.SubprocessError):
         return None
     m = re.search(r'Resolved file name "([^"]+)"', done.stdout + done.stderr)
@@ -181,8 +193,10 @@ def gather(base, fls, pdf, log, engine, listed=None):
     kernel = KERNEL.search(log or "")
     fonts = {}
     named = pdf_fonts(pdf) if os.path.basename(engine).startswith("lua") else []
+    import sandbox
+    lookups = sandbox.run_folder(base, "font-lookups")
     for name in named or []:
-        found = find_font(name)
+        found = find_font(name, lookups)
         fonts[name] = _place(found, root) if found else {"found": "no"}
     found = {} if listed is None else {"files listed from": FROM_OUTPUT}
     return {

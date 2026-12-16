@@ -346,7 +346,9 @@ FACE_MISSING = re.compile(r"^TextbookImprover face: no (\S+)$", re.M)
 # only once luaotfload-tool --update has listed it (measured 2026-10-29),
 # and where fonts-noto-core is installed, luaotfload 3.29 keeps the
 # system's copy even then, until a blacklist in TEXMFHOME names it and
-# luaotfload-tool --update --force reads it (measured 2026-11-22).
+# luaotfload-tool --update --force reads it (measured 2026-11-22). A run's
+# own cache is a copy of a warm one (lib/texwarm.py), made again with
+# --force once the fonts fontconfig lists or the blacklist change.
 # MATH_MISSING's first group is "file " for a font its options give a Path.
 MATH_MISSING = re.compile(r"^TextbookImprover math font: no (file )?(.+)$", re.M)
 NOT_MATH = re.compile(r"Package unicode-math Warning: The first font loaded by unicode-math "
@@ -565,7 +567,8 @@ def math_font_said(said, meta):
                 "NotoSansMath-v3.000.zip from https://github.com/notofonts/math/releases, copy "
                 "NotoSansMath/hinted/ttf/NotoSansMath-Regular.ttf from it into "
                 "~/.local/share/fonts, and run luaotfload-tool --update, without which "
-                "LuaTeX keeps finding an older copy. Where luaotfload-tool "
+                "luaotfload-tool and your own LaTeX keep finding an older copy, as a run "
+                "doesn't, its list of fonts made again for them. Where luaotfload-tool "
                 "--find=file:NotoSansMath-Regular.ttf still names another copy then, as "
                 "fonts-noto-core's /usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf, put "
                 "that copy's path in a file luaotfload-blacklist.cnf in tex/luatex/luaotfload/ "
@@ -575,8 +578,7 @@ def math_font_said(said, meta):
                 "this warning, take the mathfont line out of the file.")
     return (f"WARNING: The formulas are set in Latin Modern Math, not in {name}, the math "
             f"font the pdf.metadata file names (mathfont): {found}. Install it, or a "
-            "version with the table, and run luaotfload-tool --update, which LuaTeX needs "
-            "to find a font installed since it last looked; or name another.")
+            "version with the table, which a run finds from then on; or name another.")
 
 
 def face_warning(lacking, meta, aaa=None):

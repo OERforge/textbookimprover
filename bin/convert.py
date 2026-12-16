@@ -10622,6 +10622,11 @@ def main():
     # The run's temporary files, and those of every program it starts,
     # are kept in the project and cleared by the next run.
     projectpaths.use_tmp(base, empty=not args.locked)
+    # TeX's variable tree and caches are the run's own too, in that folder,
+    # taken out by the run that holds the lock when it ends: one an earlier
+    # run wrote, a book at --trust-latex yes among them, is never read as
+    # TeX's own.
+    sandbox.use_own_tex(base, ends_here=not args.locked)
     # Each target is built beside its folder and swapped in when it's
     # built; what a stopped run left of its builds is put right first.
     if not args.locked:

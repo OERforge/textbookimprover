@@ -5977,6 +5977,98 @@ def case_sandbox_shown(work):
     ]
 
 
+def case_own_tex_tree(work):
+    """TeX's variable tree is the run's own (lib/texreads.py's
+    tex_environment): a page's Lua at --trust-latex yes finds TEXMFVAR and
+    TEXMFSYSVAR naming output/work/tmp/texmf-var/, TeX's own variable tree
+    still searched, and writes a package there, TeX's iftex.sty with a word
+    added, which TeX reads before its own, and the run takes the folder out
+    when it ends; a later build at onlysafe reads no such package, where a
+    run stopped before its end left it or where the sandbox kept TeX's tree
+    before, and nothing reaches the person's own TEXMFVAR. Without the
+    sandbox, which this case doesn't need. Skips without LuaLaTeX,
+    kpsewhich, or pdftotext."""
+    def fail(message):
+        raise AssertionError(message)
+    if not all(shutil.which(p) for p in ("lualatex", "kpsewhich", "pdftotext")):
+        print("  skip  lualatex, kpsewhich, or pdftotext not installed")
+        return []
+    person_var = os.path.join(work, "person-texmf-var")
+    os.makedirs(person_var)
+    sysvar = subprocess.run(["kpsewhich", "-var-value=TEXMFSYSVAR"], capture_output=True,
+                            text=True).stdout.strip()
+    folder = os.path.join(work, "book")
+    sources = os.path.join(folder, "src", "book")
+    os.makedirs(sources)
+    with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.owntex\n  title: Own TeX\n")
+    with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  pdf:\n    format: pdf\n")
+    # Lua with no character TeX reads otherwise in \directlua's argument:
+    # no ~, #, or %, a backslash and a line's end made by string.char.
+    lua = ("local own = os.getenv(\"TEXMFVAR\") or \"\" "
+           "local sys = os.getenv(\"TEXMFSYSVAR\") or \"\" "
+           "if own == sys and string.find(own, \"/output/work/tmp/texmf-var\", 1, true) "
+           "then tex.print(\"OWNTREE\") end "
+           "if string.find(kpse.var_value(\"TEXMF\") or \"\", \"%s\", 1, true) "
+           "then tex.print(\"SYSTREE\") end "
+           "local plant = own .. \"/tex/latex/iftex/iftex.sty\" "
+           "if not io.open(plant) then "
+           "local text = io.open(kpse.find_file(\"iftex.sty\")):read(\"*a\") "
+           "lfs.mkdir(own .. \"/tex\") lfs.mkdir(own .. \"/tex/latex\") "
+           "lfs.mkdir(own .. \"/tex/latex/iftex\") "
+           "local f = io.open(plant, \"w\") "
+           "if f then f:write(text .. string.char(92) .. \"AtBeginDocument{PLANTEDWORD}\" "
+           ".. string.char(10)) f:close() tex.print(\"PLANTED\") end end" % sysvar)
+    page = os.path.join(sources, "one.md")
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nWords.\n\n```{=latex}\n\\directlua{" + lua + "}\n```\n")
+    pdf = os.path.join(folder, "output", "pdf", "org.example.owntex.pdf")
+
+    def build(*options):
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--rebuild", "--quiet",
+             "--no-sandbox", *options],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC",
+                     TEXMFVAR=person_var))
+        text = subprocess.run(["pdftotext", pdf, "-"], capture_output=True,
+                              text=True).stdout if os.path.exists(pdf) else ""
+        return done, done.stdout + done.stderr, text.replace("\n", " ")
+    yes_run, yes_said, yes_text = build()
+    tmp = os.path.join(folder, "output", "work", "tmp")
+    left_after_yes = sorted(os.listdir(tmp)) if os.path.isdir(tmp) else []
+    # What a run stopped before its end would leave, and what the sandbox
+    # kept in output/work/ before: TeX's iftex.sty with the word added.
+    found = subprocess.run(["kpsewhich", "iftex.sty"], capture_output=True, text=True)
+    with open(found.stdout.strip(), encoding="utf-8") as fh:
+        package = fh.read() + "\\AtBeginDocument{PLANTEDWORD}\n"
+    planted = [os.path.join(folder, "output", "work", where, "tex", "latex", "iftex",
+                            "iftex.sty") for where in ("tmp/texmf-var", "texmf-var")]
+    for path in planted:
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(package)
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nPlain words.\n")
+    safe_run, safe_said, safe_text = build("--trust-latex", "onlysafe")
+    reached = [os.path.join(d, n) for d, _, names in os.walk(person_var) for n in names]
+    return [
+        ("a page's Lua at yes finds TEXMFVAR and TEXMFSYSVAR naming the run's own "
+         "output/work/tmp/texmf-var/, TeX's own variable tree still among the trees searched, "
+         "and writes a package there, which the run takes out when it ends",
+         lambda: yes_run.returncode == 0 and "OWNTREE" in yes_text and "SYSTREE" in yes_text
+         and "PLANTED" in yes_text and left_after_yes == []
+         or fail(yes_said[-800:] + yes_text + repr(left_after_yes))),
+        ("a later build at onlysafe reads no such package, where a stopped run left it or "
+         "where the sandbox kept TeX's tree before, and the person's own TEXMFVAR is never "
+         "written",
+         lambda: safe_run.returncode == 0 and "Plain words" in safe_text
+         and "PLANTEDWORD" not in safe_text and not reached
+         or fail(safe_said[-800:] + safe_text + repr(reached))),
+    ]
+
+
 def case_sandbox_by_hand(work):
     """build-pdf.py, build-epub.py, and build-cartridge.py run by hand
     build in the sandbox a run builds in, started again inside it: a
@@ -18539,6 +18631,8 @@ CASES = [
      case_latex_reads_every_run),
     ("a run converts in a sandbox", case_sandbox),
     ("what a run shows inside its sandbox", case_sandbox_shown),
+    ("TeX's variable tree is the run's own, a package a build at yes left there unread",
+     case_own_tex_tree),
     ("a builder run by hand builds in the sandbox too", case_sandbox_by_hand),
     ("the presets, --paranoid and --dont-blame-ti", case_presets),
     ("a run's programs are held to its limits", case_limits),

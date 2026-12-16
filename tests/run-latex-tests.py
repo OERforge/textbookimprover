@@ -5534,6 +5534,74 @@ PLOT_FIGURE = ("\\begin{figure}[h]\\centering\\includegraphics{plot}"
                "\\caption{A plot}\\end{figure}\n")
 
 
+def case_passed_over_font(work):
+    """A font fontconfig passes over, which luaotfload lists all the same,
+    as fontconfig passes over fonts-unifont's unifont_sample.ttf on Ubuntu:
+    a LaTeX book's PDF from its own LaTeX is built, the run having filled
+    its own TeX folders from a warm copy first (lib/texwarm.py), so that
+    LaTeX opens no font it doesn't set, where LaTeX's first run building
+    luaotfload's list had opened every font it found and the check of
+    what LaTeX read stopped on that one. A <rejectfont> in a fonts.conf of
+    the case's own (XDG_CONFIG_HOME) passes over the first font fontconfig
+    lists outside TeX's trees, and a cache folder of the case's own
+    (XDG_CACHE_HOME) gets the warm copy. Skips without TeX, fc-list, or
+    such a font."""
+    label = ("a font fontconfig passes over, which luaotfload lists, stops no LaTeX book's PDF "
+             "from its own LaTeX, the run's TeX folders filled first from a warm copy")
+    why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
+    if not why and not shutil.which("fc-list"):
+        why = "no fc-list to pass a font over"
+    if why:
+        return [(label, lambda: skip(why))]
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import texreads
+    trees = texreads.tex_trees() or []
+
+    def under(path, folder):
+        return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+    fonts = sorted(f for f in texreads.font_files()
+                   if f.lower().endswith((".ttf", ".otf")) and "&" not in f and "<" not in f
+                   and not any(under(f, tree) for tree in trees))
+    if not fonts:
+        return [(label, lambda: skip("fontconfig lists no font outside TeX's trees"))]
+    passed = fonts[0]
+    config = os.path.join(work, "config")
+    os.makedirs(os.path.join(config, "fontconfig"))
+    with open(os.path.join(config, "fontconfig", "fonts.conf"), "w", encoding="utf-8") as fh:
+        fh.write("<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"fonts.dtd\">\n"
+                 "<fontconfig>\n  <selectfont><rejectfont><glob>" + passed
+                 + "</glob></rejectfont></selectfont>\n</fontconfig>\n")
+    cache = os.path.join(work, "cache")
+    env = dict(os.environ, XDG_CONFIG_HOME=config, XDG_CACHE_HOME=cache)
+    listed = subprocess.run(["fc-list", "--format", "%{file}\n"], capture_output=True,
+                            text=True, env=env).stdout.splitlines()
+    if any(os.path.realpath(f) == passed for f in listed if f.strip()):
+        return [(label, lambda: skip("fontconfig didn't take the <rejectfont> rule"))]
+    book = place(work, "book")
+    project(book)
+    with open(place(book, "notes.tex"), "w", encoding="utf-8") as fh:
+        fh.write("\\documentclass{article}\n\\begin{document}\n\\section{One}\nWords.\n"
+                 "\\end{document}\n")
+    with open(place(book, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  pdf:\n    format: pdf\n")
+    result = convert(book, env=env)
+    said = result.stdout + result.stderr
+    pdf = place(book, "pdf", "book.pdf")
+
+    def one_copy():
+        import texwarm
+        where = texwarm.root(env)
+        copies = [n for n in os.listdir(where) if not n.startswith(".")] \
+            if os.path.isdir(where) else []
+        return len(copies) == 1 and texwarm.has_names(os.path.join(where, copies[0]))
+    return [
+        (label, lambda: result.returncode == 0 and os.path.exists(pdf)
+         and os.path.basename(passed) not in said),
+        ("the warm copy is built once, in the person's cache folder, holding luaotfload's list",
+         one_copy),
+    ]
+
+
 def case_book_pdf_seeded(work):
     """A LaTeX book's PDF from its own LaTeX (pdf.from: book) built twice
     under SOURCE_DATE_EPOCH is the same file: latexmk's LuaLaTeX is given
@@ -11569,6 +11637,8 @@ CASES = [("a LaTeX book", case_book),
          ("the source target", case_source), ("a book with fonts of its own", case_own_fonts),
          ("a face with a STAT table that isn't a variable font", case_static_face),
          ("a LaTeX book's PDF, from its own LaTeX", case_book_pdf),
+         ("a font fontconfig passes over, in a LaTeX book's PDF from its own LaTeX",
+          case_passed_over_font),
          ("a LaTeX book's PDF from its own LaTeX, built twice", case_book_pdf_seeded),
          ("a term struck out with cancel, in pieces no book reaches", case_struck_out),
          ("a list's item that opens with fancyvrb's code", case_code_label),

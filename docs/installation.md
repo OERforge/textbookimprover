@@ -368,7 +368,7 @@ luaotfload-tool --update
 luaotfload-tool --find="file:NotoSansMath-Regular.ttf"
 ```
 
-The first four lines download [notofonts' release](https://github.com/notofonts/math/releases), check it, and take the font out of it; the next two copy it into your own fonts folder; and `luaotfload-tool --update` has LuaTeX list its fonts again. The zip has other copies of the font too, in other formats. Take this one: the book asks for the font by this file's name, and the zip's `otf` copies are named differently.
+The first four lines download [notofonts' release](https://github.com/notofonts/math/releases), check it, and take the font out of it; the next two copy it into your own fonts folder; and `luaotfload-tool --update` has luaotfload list its fonts again, for the `--find` that follows and for your own LaTeX. A run of TextbookImprover makes its list again once the fonts change ([TeX's variable tree is the run's own](layout.md#texs-variable-tree)). The zip has other copies of the font too, in other formats. Take this one: the book asks for the font by this file's name, and the zip's `otf` copies are named differently.
 
 The last line says which copy LuaTeX uses, and should name the one in `~/.local/share/fonts`. Where `fonts-noto-core` is installed, it may name that package's 2.001 instead, `/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf`, however often the list is made again: luaotfload looks in the system's font folders before your own, and of two files with one name it keeps the first it finds. Then tell it to pass over that copy, with a blacklist in your own TeX folder, and make the list again from the start:
 

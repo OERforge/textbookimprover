@@ -49,6 +49,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import atexit
 import ctypes
 import json
 import os
@@ -60,6 +61,7 @@ import sys
 
 import projectpaths
 import texreads
+import texwarm
 
 # The variable a run inside is started with, naming the sandbox; the run
 # inside believes it only when the sandbox can be seen (inside()).
@@ -471,14 +473,72 @@ def kept_environment(extra=()):
 def environment(base, kind, extra=()):
     """The environment inside: the kept variables, and extra
     (--sandbox-env), and INSIDE naming the sandbox; TeX's variable tree
-    (TEXMFVAR) and caches in the project's output/work/, since TeX's own
-    tree is read-only inside."""
+    and the caches in folders of the run's own (own_tex), since TeX's own
+    tree is read-only inside and a tree an earlier run wrote isn't to be
+    read."""
     kept = kept_environment(extra)
-    work = os.path.realpath(projectpaths.of(base).run_work())
-    kept["TEXMFVAR"] = os.path.join(work, "texmf-var")
-    kept["XDG_CACHE_HOME"] = os.path.join(work, "cache")
+    kept.update(own_tex(base))
+    kept["XDG_CACHE_HOME"] = run_folder(base, "cache")
     kept[INSIDE] = kind
     return kept
+
+
+# -- the run's own TeX folders ------------------------------------------------
+
+# The folders of the run's own that run_folder names.
+RUN_FOLDERS = ("texmf-var", "cache", "font-lookups")
+_ENDING = []
+
+
+def run_folder(base, name):
+    """A folder of the run's own in its temporary folder, output/work/tmp/,
+    which the run takes out when it ends (use_own_tex) and the next run
+    empties before anything reads it, where a run stopped first: TeX's
+    variable tree (texmf-var), the caches (cache), the faces the build
+    record looks up (font-lookups). None is inside another: LuaTeX lets a
+    page's Lua write under TEXMFVAR, a folder whose name begins the same
+    included."""
+    return os.path.join(os.path.realpath(projectpaths.of(base).run_work("tmp")), name)
+
+
+def own_tex(base):
+    """The variables that give LaTeX TeX's variable tree and caches in the
+    run's own texmf-var (texreads.tex_environment)."""
+    return texreads.tex_environment(run_folder(base, "texmf-var"))
+
+
+def use_own_tex(base, ends_here=False):
+    """Give this process and every program it starts TeX's variable tree
+    and caches in the run's own folder (own_tex), made here: at every
+    --trust-latex level, and with the sandbox or without it, so that
+    nothing an earlier run wrote there is read as TeX's own. ends_here:
+    this process is the run's own, which holds the lock and emptied
+    output/work/tmp/: it fills the run's texmf-var and font-lookups with
+    luaotfload's caches first (texwarm.seed), and takes the run's folders
+    out when it ends, as a run leaves that folder empty; never through a
+    link (rmtree follows none, and refuses one where the folder was)."""
+    own = own_tex(base)
+    os.makedirs(own["TEXMFVAR"], exist_ok=True)
+    if ends_here and not _ENDING:
+        # Before anything reads them: luaotfload's caches, so that LaTeX
+        # builds no list of fonts, opening every one it finds.
+        if texwarm.seed([own["TEXMFVAR"], run_folder(base, "font-lookups")]) == "none":
+            print("WARNING: luaotfload-tool made no list of fonts for this run, so LaTeX's "
+                  "first run makes it, opening every font it finds, and a PDF stops on one "
+                  "that fontconfig doesn't list; luaotfload-tool --update says why.",
+                  file=sys.stderr)
+    os.environ.update(own)
+    texreads.forget_trees()
+    if ends_here and not _ENDING:
+        _ENDING.append(base)
+        atexit.register(take_out_own, base)
+    return own
+
+
+def take_out_own(base):
+    """Take the run's own folders out of output/work/tmp/ (RUN_FOLDERS)."""
+    for name in RUN_FOLDERS:
+        shutil.rmtree(run_folder(base, name), ignore_errors=True)
 
 
 # -- bubblewrap ---------------------------------------------------------------
@@ -1055,8 +1115,10 @@ def build_by_hand(base, script, arguments, args, paths=(), also=(), say=None, pa
     ValueError for an option's value, each its reason in words."""
     say = say or (lambda line: print(line, file=sys.stderr))
     if started_inside(args):
+        use_own_tex(base)
         narrow_started()
         return None
+    use_own_tex(base, ends_here=True)
     if args.no_sandbox:
         say("WARNING: --no-sandbox: this build isn't sandboxed, so a book's LaTeX, Lua, and "
             "pictures can make the programs it starts read any file you can, and fetch from "

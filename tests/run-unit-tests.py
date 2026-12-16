@@ -9479,6 +9479,326 @@ def check_record_checkers():
     ]
 
 
+def check_own_tex():
+    """A run's own TeX folders (lib/sandbox.py's own_tex and use_own_tex,
+    lib/texreads.py's tex_environment): TEXMFVAR, TEXMFSYSVAR, and
+    TEXMFCACHE name the run's texmf-var in output/work/tmp/, and TEXMF and
+    TEXMFDBS are TeX's from the person's own values, TeX's own variable
+    tree among them and the person's TEXMFVAR not; the same given again
+    once a run has set its own; without kpsewhich, TEXMFSYSVAR left as it
+    is; the sandbox's environment the same, its caches in
+    output/work/tmp/cache/; no folder of the run's named so that another's
+    name begins it, as LuaTeX reads TEXMFVAR's; the build record's face
+    lookups given a cache of their own (texrecord.find_font); and the run's
+    folders taken out when the run that holds the lock ends, never through
+    a link."""
+    import json
+    import sandbox
+    import texreads
+    import texrecord
+    work = scratch("own-tex-")
+    base = os.path.join(work, "book")
+    os.makedirs(os.path.join(base, "src", "book"))
+    with open(os.path.join(base, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: B\n")
+    person_var = os.path.join(work, "person-var")
+    kpse = shutil.which("kpsewhich")
+    tools = os.path.join(work, "tools")
+    os.makedirs(tools)
+    seen = os.path.join(work, "lookup-environment.json")
+    with open(os.path.join(tools, "luaotfload-tool"), "w", encoding="utf-8") as fh:
+        fh.write("#!" + sys.executable + "\nimport json, os, sys\n"
+                 "json.dump({k: os.environ.get(k) for k in ('TEXMFVAR', 'TEXMFCACHE', "
+                 "'TEXMFSYSVAR')}, open(" + repr(seen) + ", 'w'))\n"
+                 "print('Resolved file name \"' + os.environ['TEXMFCACHE'] + '/face.otf\"')\n")
+    os.chmod(os.path.join(tools, "luaotfload-tool"), 0o755)
+    saved = dict(os.environ)
+    sysvar = ""
+    try:
+        for name in texreads.TEX_VARIABLES + (texreads.PERSON_TEX,):
+            os.environ.pop(name, None)
+        os.environ["TEXMFVAR"] = person_var
+        if kpse:
+            sysvar = subprocess.run([kpse, "-var-value=TEXMFSYSVAR"], capture_output=True,
+                                    text=True).stdout.strip()
+        folder = sandbox.run_folder(base, "texmf-var")
+        own = sandbox.own_tex(base)
+        inside = sandbox.environment(base, "bwrap")
+        used = sandbox.use_own_tex(base)
+        made = os.path.isdir(folder)
+        set_here = {name: os.environ.get(name) for name in texreads.TEX_VARIABLES}
+        again = sandbox.own_tex(base)
+        lookups = sandbox.run_folder(base, "font-lookups")
+        os.environ["PATH"] = tools + os.pathsep + saved.get("PATH", "")
+        found = texrecord.find_font("IBMPlexSerif-Regular", lookups)
+        with open(seen, encoding="utf-8") as fh:
+            looked = json.load(fh)
+        os.environ["PATH"] = tools
+        bare = texreads.tex_environment(folder)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+        texreads.forget_trees()
+    names = [sandbox.run_folder(base, n) for n in ("texmf-var", "cache", "font-lookups")]
+    tmp = os.path.join(os.path.realpath(base), "output", "work", "tmp")
+    # The run that holds the lock takes its folders out when it ends, and
+    # never through a link: one put where TeX's tree was, leading out, is
+    # left with what it leads to.
+    outside = os.path.join(work, "outside")
+    os.makedirs(outside)
+    open(os.path.join(outside, "kept.txt"), "w").close()
+    ending = ("import os, sys\nsys.path.insert(0, sys.argv[1])\nimport sandbox\n"
+              "base = sys.argv[2]\nsandbox.use_own_tex(base, ends_here=True)\n"
+              "for name in sandbox.RUN_FOLDERS:\n"
+              "    os.makedirs(sandbox.run_folder(base, name), exist_ok=True)\n"
+              "    open(os.path.join(sandbox.run_folder(base, name), 'x'), 'w').close()\n"
+              "if len(sys.argv) > 3:\n"
+              "    tree = sandbox.run_folder(base, 'texmf-var')\n"
+              "    os.rename(tree, tree + '-moved')\n"
+              "    os.symlink(sys.argv[3], tree)\n")
+    # No TeX on the path and a cache folder of its own, so that the run's
+    # start builds no warm copy (lib/texwarm.py, check_warm_tex).
+    no_tex = dict(os.environ, PATH=scratch("own-tex-path-"),
+                  XDG_CACHE_HOME=scratch("own-tex-cache-"))
+    ended = [subprocess.run([sys.executable, "-c", ending, os.path.join(ROOT, "lib"), base]
+                            + extra, capture_output=True, text=True, env=no_tex).returncode
+             for extra in ([], [outside])]
+    left = sorted(os.listdir(tmp))
+    kept_outside = os.listdir(outside)
+    return [
+        ("the run that holds the lock takes its folders out when it ends, never through a "
+         "link put where one was",
+         lambda: ended == [0, 0] and left == ["texmf-var", "texmf-var-moved"]
+         and os.path.islink(os.path.join(tmp, "texmf-var")) and kept_outside == ["kept.txt"]
+         or fail(repr((ended, left, kept_outside)))),
+        ("TEXMFVAR, TEXMFCACHE, and TEXMFSYSVAR name the run's own texmf-var in "
+         "output/work/tmp/",
+         lambda: folder == os.path.join(tmp, "texmf-var")
+         and own["TEXMFVAR"] == own["TEXMFCACHE"] == folder
+         and (not kpse or own["TEXMFSYSVAR"] == folder) or fail(repr(own))),
+        ("TEXMF and TEXMFDBS are the trees TeX searched, its own variable tree among them, "
+         "with the run's folder in place of the person's TEXMFVAR",
+         lambda: not kpse or (sysvar and sysvar in own["TEXMF"] and sysvar in own["TEXMFDBS"]
+                              and folder in own["TEXMF"] and person_var not in own["TEXMF"])
+         or fail(repr((sysvar, own)))),
+        ("the person's own values are kept, and given again the same once the run's are set",
+         lambda: json.loads(own[texreads.PERSON_TEX]) == {"TEXMFVAR": person_var}
+         and again == own == used and made
+         and all(set_here[k] == own[k] for k in own if k in set_here) or fail(repr(again))),
+        ("without kpsewhich, TEXMFSYSVAR and the trees are left as they are, TEXMFVAR and "
+         "TEXMFCACHE still the run's",
+         lambda: bare["TEXMFVAR"] == bare["TEXMFCACHE"] == folder
+         and not {"TEXMFSYSVAR", "TEXMF", "TEXMFDBS"} & set(bare) or fail(repr(bare))),
+        ("the sandbox's environment gives the same, and its caches (XDG_CACHE_HOME) in "
+         "output/work/tmp/cache/, not output/work/texmf-var/ or output/work/cache/",
+         lambda: all(inside.get(k) == own.get(k) for k in texreads.TEX_VARIABLES)
+         and inside["XDG_CACHE_HOME"] == os.path.join(tmp, "cache")
+         and not any("work/texmf-var" in v or "work/cache" in v for v in inside.values())
+         or fail(repr({k: inside.get(k) for k in texreads.TEX_VARIABLES}))),
+        ("no folder of the run's is named so that another's name begins it, since LuaTeX "
+         "lets a page's Lua write under TEXMFVAR's name",
+         lambda: all(not b.startswith(a) for a in names for b in names if a != b)
+         or fail(repr(names))),
+        ("the build record's face lookups get a cache of their own, which LaTeX doesn't",
+         lambda: looked["TEXMFCACHE"] == looked["TEXMFVAR"] == lookups != folder
+         and (not kpse or looked["TEXMFSYSVAR"] == lookups)
+         and found == os.path.realpath(os.path.join(lookups, "face.otf"))
+         or fail(repr((looked, found)))),
+    ]
+
+
+def check_warm_tex():
+    """lib/texwarm.py: a run's own TeX folders filled before anything reads
+    them. A warm copy found by its name is used as it is, its regular files
+    copied into each folder and a link or a pipe in it passed over; one
+    holding no list of fonts, or a link where it should be, isn't; a copy
+    is built in a folder of its own and put in place whole, a page of
+    TextbookImprover's own run in a folder apart, and the copies kept are
+    the newest, a build's folder left behind taken out once old; a copy is
+    read under the lock held shared, so no run takes it out as it's read,
+    and one that leaves the first folder no list gives way to the list
+    built there; where no copy can be had, the first folder is given
+    luaotfload's list by luaotfload-tool and the rest a copy of it, and
+    where luaotfload-tool makes none, the run is told; with no
+    luaotfload-tool, nothing; and a lualatex ahead on the path that runs
+    the engine, as a test's does, names no copy of its own.
+    luaotfload-tool and lualatex stand-ins, which write the list and say
+    what they were given."""
+    import fcntl
+    import texwarm
+    work = scratch("warm-tex-")
+    cache = os.path.join(work, "cache")
+    environ = dict(os.environ, XDG_CACHE_HOME=cache)
+    where = texwarm.root(environ)
+    names = os.path.join(texwarm.NAMES, "luaotfload-names.luc.gz")
+    # A copy already there, with a link and a pipe in it.
+    ready = os.path.join(where, "k1")
+    os.makedirs(os.path.dirname(os.path.join(ready, names)))
+    with open(os.path.join(ready, names), "wb") as fh:
+        fh.write(b"names")
+    secret = os.path.join(work, "secret.txt")
+    with open(secret, "w", encoding="utf-8") as fh:
+        fh.write("dummy")
+    os.symlink(secret, os.path.join(ready, "link.txt"))
+    os.mkfifo(os.path.join(ready, "pipe"))
+    # Stand-ins for luaotfload-tool and lualatex: the first writes the list
+    # into TEXMFCACHE, as luaotfload-tool does, the second writes a table
+    # there and notes where it ran.
+    tools = os.path.join(work, "tools")
+    os.makedirs(tools)
+    ran = os.path.join(work, "ran.txt")
+    with open(os.path.join(tools, "luaotfload-tool"), "w", encoding="utf-8") as fh:
+        fh.write("#!" + sys.executable + "\nimport os\n"
+                 "d = os.path.join(os.environ['TEXMFCACHE'], " + repr(texwarm.NAMES) + ")\n"
+                 "os.makedirs(d, exist_ok=True)\n"
+                 "open(os.path.join(d, 'luaotfload-names.luc.gz'), 'wb').write(b'built')\n")
+    with open(os.path.join(tools, "lualatex"), "w", encoding="utf-8") as fh:
+        fh.write("#!" + sys.executable + "\nimport os\n"
+                 "d = os.path.join(os.environ['TEXMFCACHE'], 'luatex-cache', 'generic', 'fonts')\n"
+                 "os.makedirs(d, exist_ok=True)\n"
+                 "open(os.path.join(d, 'table.luc'), 'wb').write(b'table')\n"
+                 "open(" + repr(ran) + ", 'a').write(os.getcwd() + chr(10))\n")
+    for name in ("luaotfload-tool", "lualatex"):
+        os.chmod(os.path.join(tools, name), 0o755)
+    kpse = shutil.which("kpsewhich")
+    path = tools + os.pathsep + (os.path.dirname(kpse) if kpse else "")
+    environ["PATH"] = path
+    saved_fingerprint = texwarm.fingerprint
+    try:
+        texwarm.fingerprint = lambda environ=None: "k1"
+        found = texwarm.warm_folder(environ)
+        run = os.path.join(work, "run")
+        how = texwarm.seed([os.path.join(run, "texmf-var"), os.path.join(run, "font-lookups")],
+                           environ)
+        copied = sorted(os.path.relpath(os.path.join(top, n), run)
+                        for top, _, files in os.walk(run) for n in files)
+        # No list of fonts in it: built again, in a folder of its own, put in
+        # place whole, its page run apart.
+        os.remove(os.path.join(ready, names))
+        rebuilt = texwarm.warm_folder(environ)
+        rebuilt_names = open(os.path.join(ready, names), "rb").read() \
+            if os.path.exists(os.path.join(ready, names)) else b""
+        with open(ran, encoding="utf-8") as fh:
+            page_ran = fh.read().split()
+        left_after = sorted(os.listdir(where))
+        # A link where the copy should be: not used.
+        os.symlink(work, os.path.join(where, "k2"))
+        texwarm.fingerprint = lambda environ=None: "k2"
+        linked = texwarm.warm_folder(environ)
+        # The copies kept: the newest MOST_KEPT, and a build's folder left
+        # behind taken out once it's old.
+        for n in range(texwarm.MOST_KEPT + 2):
+            folder = os.path.join(where, f"old{n}")
+            os.makedirs(os.path.join(folder, texwarm.NAMES))
+            open(os.path.join(folder, names), "wb").close()
+            os.utime(folder, (1000 + n, 1000 + n))
+        stale = os.path.join(where, ".building-stale")
+        os.makedirs(stale)
+        os.utime(stale, (1000, 1000))
+        texwarm.fingerprint = lambda environ=None: "k3"
+        newest = texwarm.warm_folder(environ)
+        kept = sorted(n for n in os.listdir(where) if not n.startswith("."))
+        # No copy to be had: the first folder given the list, the rest a copy.
+        texwarm.fingerprint = lambda environ=None: None
+        fallback = os.path.join(work, "fallback")
+        how_fallback = texwarm.seed([os.path.join(fallback, "a"), os.path.join(fallback, "b")],
+                                    environ)
+        fallback_names = [texwarm.has_names(os.path.join(fallback, d)) for d in ("a", "b")]
+        bare = dict(environ, PATH=scratch("warm-tex-empty-"))
+        how_bare = texwarm.seed([os.path.join(work, "bare")], bare)
+        # Read under the lock held shared: another run can't take the lock
+        # alone, to take copies out, while a copy is read; and a copy that
+        # leaves the first folder no list, as one taken out as it was read
+        # would, gives way to the list built there.
+        texwarm.fingerprint = lambda environ=None: "k3"
+        saved_copy, blocked, emptied = texwarm.copy_into, [], []
+
+        def watched(source, folder):
+            if not source.startswith(where):
+                saved_copy(source, folder)
+                return
+            lock = os.open(os.path.join(where, ".lock"), os.O_WRONLY)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                blocked.append(False)
+            except BlockingIOError:
+                blocked.append(True)
+            finally:
+                os.close(lock)
+            emptied.append(folder)
+        texwarm.copy_into = watched
+        try:
+            lost = os.path.join(work, "lost")
+            how_lost = texwarm.seed([os.path.join(lost, "a"), os.path.join(lost, "b")], environ)
+        finally:
+            texwarm.copy_into = saved_copy
+        lost_names = [texwarm.has_names(os.path.join(lost, d)) for d in ("a", "b")]
+        # luaotfload-tool that makes no list: the run is told.
+        nothing = os.path.join(work, "nothing-tools")
+        os.makedirs(nothing)
+        with open(os.path.join(nothing, "luaotfload-tool"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(os.path.join(nothing, "luaotfload-tool"), 0o755)
+        texwarm.fingerprint = lambda environ=None: None
+        how_none = texwarm.seed([os.path.join(work, "none")], dict(environ, PATH=nothing))
+    finally:
+        texwarm.fingerprint = saved_fingerprint
+    # A lualatex ahead on the path that runs the engine, as a test's notes
+    # each run: the same fingerprint, where TeX is here to ask.
+    if shutil.which("luaotfload-tool") and shutil.which("kpsewhich"):
+        wrapper = os.path.join(work, "wrapper")
+        os.makedirs(wrapper)
+        with open(os.path.join(wrapper, "lualatex"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nexec " + (shutil.which("lualatex") or "lualatex") + " \"$@\"\n")
+        os.chmod(os.path.join(wrapper, "lualatex"), 0o755)
+        plain_key = texwarm.fingerprint(dict(os.environ))
+        wrapped_key = texwarm.fingerprint(
+            dict(os.environ, PATH=wrapper + os.pathsep + os.environ.get("PATH", "")))
+    else:
+        plain_key = wrapped_key = "no TeX here"
+    return [
+        ("a warm copy found by its name is used as it is, in the person's cache folder",
+         lambda: found == ready and where == os.path.join(cache, "textbookimprover", "tex")
+         or fail(repr((found, where)))),
+        ("its regular files are copied into each of the run's folders, a link or a pipe "
+         "in it passed over",
+         lambda: how == "warm" and copied == sorted(
+             os.path.join(d, names) for d in ("font-lookups", "texmf-var"))
+         or fail(repr((how, copied)))),
+        ("one holding no list of fonts is built again, in a folder of its own put in place "
+         "whole, TextbookImprover's page run in a folder apart, and no folder of either left",
+         lambda: rebuilt == ready and rebuilt_names == b"built"
+         and os.path.exists(os.path.join(ready, "luatex-cache", "generic", "fonts", "table.luc"))
+         and len(page_ran) == 1 and os.path.dirname(page_ran[0]) == where
+         and os.path.basename(page_ran[0]).startswith(".page-")
+         and left_after == [".lock", "k1"] or fail(repr((rebuilt, page_ran, left_after)))),
+        ("a link where a copy should be isn't used",
+         lambda: linked is None or fail(repr(linked))),
+        ("the copies kept are the newest, the one just built among them, and a build's "
+         "folder left behind is taken out once old",
+         lambda: newest == os.path.join(where, "k3") and not os.path.exists(stale)
+         and len([n for n in kept if not os.path.islink(os.path.join(where, n))])
+         == texwarm.MOST_KEPT and "k3" in kept and "old0" not in kept
+         or fail(repr(kept))),
+        ("where no copy can be had, the first folder gets luaotfload's list from "
+         "luaotfload-tool and the rest a copy of it",
+         lambda: how_fallback == "names" and fallback_names == [True, True]
+         or fail(repr((how_fallback, fallback_names)))),
+        ("with no luaotfload-tool, nothing is done",
+         lambda: how_bare is None and not os.path.exists(os.path.join(work, "bare", texwarm.NAMES))
+         or fail(repr(how_bare))),
+        ("a copy is read under the lock held shared, so no run takes copies out as it's read, "
+         "and one that leaves the first folder no list gives way to the list built there, "
+         "the rest a copy of it",
+         lambda: blocked and all(blocked) and len(emptied) == 4 and how_lost == "names"
+         and lost_names == [True, True] or fail(repr((blocked, emptied, how_lost, lost_names)))),
+        ("where luaotfload-tool makes no list, the run is told so",
+         lambda: how_none == "none" or fail(repr(how_none))),
+        ("a lualatex ahead on the path that runs the engine names no warm copy of its own",
+         lambda: plain_key and plain_key == wrapped_key or fail(repr((plain_key, wrapped_key)))),
+    ]
+
+
 def check_texrecord():
     """lib/texrecord.py: TeX Live's package database read, a relocated
     file's path among it; what a build read put into packages, and what's
@@ -28283,6 +28603,10 @@ GROUPS = [
     ("verbatim text read as LaTeX, and where TeX ends it", check_texreads_verbatim_read),
     ("lib/texreads.py, the files LaTeX's output says it opened", check_texreads_opened),
     ("lib/sandbox.py, the sandbox a run converts in", check_sandbox),
+    ("lib/sandbox.py and lib/texreads.py, TeX's variable tree and caches the run's own",
+     check_own_tex),
+    ("lib/texwarm.py, a run's own TeX folders filled from a warm copy before anything "
+     "reads them", check_warm_tex),
     ("lib/sandbox.py, a builder run by hand started again inside the sandbox",
      check_sandbox_by_hand),
     ("lib/sandbox.py, what a run under Landlock leaves behind ended with it",
