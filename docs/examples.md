@@ -1073,7 +1073,7 @@ cd ~/books
 python3 $T/bin/convert.py soc3e/output/archives/soc3e-1.1.tiproj --into soc3e-1.1-built --trust-latex yes --quiet --zip
 ```
 
-The archive's path comes first, before any option. It took 18 minutes:
+The archive's path comes first, before any option. `--trust-latex yes` is there for the reason step 8 gives, that the archive is the project's own: given an archive from someone else, leave it out. The build then holds the book's LaTeX to `onlysafe`, and stops at this book's PDF, since that level doesn't take its `pdf-layout.yaml`. It took 18 minutes:
 
 ```
 WARNING: --trust-latex yes loosens a project archive's default, which is --trust-latex onlysafe: an option given wins over it.
