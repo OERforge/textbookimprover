@@ -174,6 +174,15 @@ RAGGED_RIGHT = ("\\makeatletter\n"
                 "\\g@addto@macro\\@parboxrestore{\\@rightskip\\@flushglue\\rightskip\\@rightskip}\n"
                 "\\ifdefined\\microtypesetup\\microtypesetup{expansion=false}\\fi\n"
                 "\\makeatother\n")
+# The default page's link color (bin/pdf-layout.yaml's linkcolor and the
+# rest): #005AC8, 3.3:1 against black text and 6.4:1 against white, where
+# Pandoc's own blue is 2.4:1 against black, short of the 3:1 WCAG's G183
+# asks of a link known from the text by its color alone. \providecolor,
+# so a book's own LaTeX, which comes first, can define it otherwise.
+LINK_COLOR = "\\RequirePackage{xcolor}\n\\providecolor{oerlink}{HTML}{005AC8}\n"
+# A color as a metadata file can name one for the contents (toccolor):
+# xcolor's name, or a mix of names and percentages (blue!60!black).
+COLOR_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:!\d+(?:\.\d+)?(?:![A-Za-z][A-Za-z0-9]*)?)*")
 # Room for a page number of four digits, as a book of a thousand pages
 # has, in the contents and a list of figures: the standard classes leave
 # 1.55em, three digits' room, and a fourth ran into the margin (62 lines
@@ -880,8 +889,11 @@ class PdfAssembly(Assembly):
 
     def __init__(self, *args, title_page=None, book_title="",
                  divisions=True, toc_depth=2, mark_files=False, contents=True,
-                 book_language=None, chapters=True, **kwargs):
+                 book_language=None, chapters=True, toc_color=None, **kwargs):
         super().__init__(*args, **kwargs)
+        # The contents' link color (contents_color), as the template gives
+        # its own contents; None for the links' own.
+        self.toc_color = toc_color
         # The book's language, the PDF's: a page in another is a div in its
         # own (in_language), which pdf-target.lua tags.
         self.book_language = book_language
@@ -1028,9 +1040,11 @@ class PdfAssembly(Assembly):
         elif entry.generate == "toc" and not self.contents:
             self.toc_dropped = True
         elif entry.generate == "toc":
-            # As the template writes it, depth and all.
+            # As the template writes it, depth, link color, and all.
+            color = "" if self.toc_color is None \
+                else f"\\hypersetup{{linkcolor={self.toc_color}}}"
             self.blocks.append(raw_latex(
-                f"{{\\setcounter{{tocdepth}}{{{self.toc_depth}}}"
+                f"{{{color}\\setcounter{{tocdepth}}{{{self.toc_depth}}}"
                 "\\tableofcontents}"))
             self.toc_placed = True
 
@@ -1381,6 +1395,11 @@ def book_metadata(project, resolved, base, numbered, labeled=True):
         ours += "\\PassOptionsToPackage{hyperfootnotes=false}{hyperref}\n" + UA1_LINKS
     ours += latexbuild.FLOATS_HERE + FIGURE_PLACEMENT[str(resolved["pdf.figures"])]
     ours += RUNNING_HEADS
+    # The default page's link color (bin/pdf-layout.yaml), oerlink, where
+    # links are colored: a color the book's own LaTeX defines by that name
+    # comes first and is kept.
+    if template_set(meta.get("colorlinks")):
+        ours += LINK_COLOR
     # A type size the class doesn't have, whose option the class would
     # ignore, leaving the type 10pt: set through scrextend, ahead of the
     # author's packages, as the class's option would be. In lowercase, as
@@ -1649,6 +1668,38 @@ def meta_truth(value):
     if value.get("t") == "MetaBool":
         return bool(value["c"])
     return meta_plain(value).lower() in ("true", "yes", "on")
+
+
+def template_set(value):
+    """Whether Pandoc's template takes a field as set ($if(...)$): any
+    value but false or nothing, so `colorlinks: no` is set, YAML 1.2
+    reading no as a word (docs/configuration.md)."""
+    if not value:
+        return False
+    if value.get("t") == "MetaBool":
+        return bool(value["c"])
+    if value.get("t") in ("MetaList", "MetaMap"):
+        return bool(value.get("c"))
+    return bool(meta_plain(value))
+
+
+def contents_color(meta):
+    """The color the contents' links take, as Pandoc's template gives its
+    own contents (\\hypersetup{linkcolor=$toccolor$} before
+    \\tableofcontents, where links are colored and toccolor is set): the
+    toccolor, or None where links aren't colored or it's unset, the
+    contents' links then in the links' color. A toccolor that isn't a
+    color's name is left out, with a word."""
+    if not template_set(meta.get("colorlinks")):
+        return None
+    color = meta_plain(meta.get("toccolor"))
+    if not color:
+        return None
+    if not COLOR_NAME.fullmatch(color):
+        print(f"toccolor: {projectpaths.shown(color)} isn't the name of a color, so the "
+              "contents' links are in the links' color.", file=sys.stderr)
+        return None
+    return color
 
 
 def count_math(blocks):
@@ -2620,7 +2671,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         divisions=document_class(meta) in FRONTMATTER_CLASSES,
         chapters=document_class(meta) in CHAPTER_CLASSES,
         toc_depth=toc_depth, mark_files=as_latex, contents=contents,
-        book_language=meta_plain(meta.get("lang")))
+        book_language=meta_plain(meta.get("lang")), toc_color=contents_color(meta))
     assembly.withheld = withheld
     if generated_kinds(tree) & set(colophon.KINDS) and not as_latex:
         # A title page, a verso, and a colophon where contents places them,

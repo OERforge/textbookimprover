@@ -5221,6 +5221,32 @@ def page_holding(path, words):
     return None
 
 
+def quietly(call):
+    """What call returns, and what it wrote to standard error."""
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        result = call()
+    return result, said.getvalue()
+
+
+def page_fills(path, page):
+    """The RGB colors the page's content fills with (rg), each a tuple of
+    three components rounded to three places; an empty set where there's
+    no such page."""
+    if page is None or not os.path.exists(path):
+        return set()
+    pikepdf = pdfparagraphs.pikepdf
+    with pikepdf.open(path) as pdf:
+        return {tuple(round(float(v), 3) for v in operands)
+                for operands, operator in pikepdf.parse_content_stream(pdf.pages[page])
+                if str(operator) == "rg" and len(operands) == 3}
+
+
+# The default page's link color, #005AC8 (bin/pdf-layout.yaml's oerlink),
+# as the PDF's content fills with it.
+LINK_BLUE = (0.0, 0.353, 0.784)
+
+
 def artifact_rules(path):
     """{page index: [the height of each straight line the page strokes as
     an artifact]}, in points from the page's foot, as the current matrix
@@ -6409,6 +6435,35 @@ def default_checks(default_path, default_said, lacking_path, lacking_said):
                                or {0}) == 11.96)(
                   code_advance(default_path, "def demand(p):"),
                   page_holding(default_path, "Inline math"))),
+             ("its links are blue, #005AC8 (oerlink), 3.3:1 against the text's black and "
+              "6.4:1 against the page, on the preface's page, which has a link within the "
+              "book, links out of it, and a note's mark, and its contents' entries are in "
+              "the text's black (toccolor)",
+              lambda: LINK_BLUE in page_fills(default_path,
+                                              page_holding(default_path, "a plain link"))
+              and page_holding(default_path, "Contents") is not None
+              and LINK_BLUE not in page_fills(default_path,
+                                              page_holding(default_path, "Contents"))),
+             ("a metadata file's toccolor colors the contents' links where links are "
+              "colored, and is left out, with a word, where it names no color",
+              lambda: (lambda c: build_pdf.contents_color({}) is None
+                       and build_pdf.contents_color({**c("colorlinks", True)}) is None
+                       and build_pdf.contents_color({**c("colorlinks", True),
+                                                     **c("toccolor", "black")}) == "black"
+                       and build_pdf.contents_color({**c("colorlinks", True),
+                                                     **c("toccolor", "blue!60!black")})
+                       == "blue!60!black"
+                       and build_pdf.contents_color({**c("colorlinks", False),
+                                                     **c("toccolor", "black")}) is None
+                       and build_pdf.contents_color({**c("colorlinks", "no"),
+                                                     **c("toccolor", "black")}) == "black"
+                       and quietly(lambda: build_pdf.contents_color(
+                           {**c("colorlinks", True), **c("toccolor", "red}\\x")}))
+                       == (None, "toccolor: red}\\x isn't the name of a color, so the "
+                           "contents' links are in the links' color.\n"))(
+                  lambda field, value: {field: {"t": "MetaBool", "c": value}
+                                        if isinstance(value, bool)
+                                        else {"t": "MetaString", "c": value}})),
              ]
     if shutil.which("verapdf") or os.environ.get("VERAPDF"):
         items.append(("and veraPDF finds only the character no font has, as on the class's "

@@ -987,7 +987,7 @@ Every output came out byte for byte the same, and it exits 0. `REVEALJS_DIR` was
 
 ### 10. A new version
 
-The PDF's links are in the text's color, black. To color them, add to `pdf-layout.yaml`:
+The book's `pdf-layout.yaml` was copied before the default page colored its links, and a copy keeps the values it was made with, so the PDF's links are in the text's color, black. (A copy made since has the default's links, blue `#005AC8`, under the name `oerlink`, and has the lines below already: a key given twice stops the build.) To color them, add to `pdf-layout.yaml`:
 
 ```yaml
 

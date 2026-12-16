@@ -354,7 +354,7 @@ On an HTML page the fragment is inserted after the Pandoc filter has run, so not
 
 ### The PDF's page
 
-Every book's PDF, and the LaTeX a `latex` target writes, is set on the page `bin/pdf-layout.yaml` gives: US Letter with OpenStax's margins, 1 inch at the sides and 0.8 inch at the top and bottom, 12-point type on lines 1.5 times its size apart, and the text set ragged right, a word never broken at a line's end, in IBM Plex Serif, with its formulas in IBM Plex Math ([the faces](#the-faces), below). The file is the default for every book and the place to read the page's settings. Editing it changes every book's page, but a new version of TextbookImprover brings its own copy, and in a clone `git pull` won't update an edited one, so a copy for a book (below) is the lasting way to change its page:
+Every book's PDF, and the LaTeX a `latex` target writes, is set on the page `bin/pdf-layout.yaml` gives: US Letter with OpenStax's margins, 1 inch at the sides and 0.8 inch at the top and bottom, 12-point type on lines 1.5 times its size apart, and the text set ragged right, a word never broken at a line's end, in IBM Plex Serif, with its formulas in IBM Plex Math ([the faces](#the-faces), below), and its links in blue. The file is the default for every book and the place to read the page's settings. Editing it changes every book's page, but a new version of TextbookImprover brings its own copy, and in a clone `git pull` won't update an edited one, so a copy for a book (below) is the lasting way to change its page:
 
 ```yaml
 # The PDF target's default page: every book's PDF has it, unless a
@@ -388,6 +388,21 @@ linestretch: 1.25
 # with it, breaking no word at a line's end. TextbookImprover's own
 # setting, not Pandoc's: false justifies them, as LaTeX does by itself.
 ragged-right: true
+
+# Links in a blue told from the text by its color: 3.3:1 against the
+# text's black, as WCAG's G183 asks of a link known by its color alone,
+# and 6.4:1 against the page, over the 4.5:1 WCAG 1.4.3 asks of text.
+# oerlink is #005AC8, which the build defines unless the book's own LaTeX
+# defines a color of that name. Pandoc's own colors are a dark red and a
+# pure blue, 2.4:1 against black. The contents' entries, every one a
+# link, are in the text's black (toccolor). colorlinks: false gives every
+# link in the text's color, as the page had them before.
+colorlinks: true
+linkcolor: oerlink
+urlcolor: oerlink
+citecolor: oerlink
+filecolor: oerlink
+toccolor: black
 
 # The faces: the text in IBM Plex Serif, sans-serif and monospaced type
 # in IBM Plex Sans and Mono, and formulas in IBM Plex Math, where TeX has
@@ -425,6 +440,7 @@ Pandoc reads the file, and Pandoc 3.13 reads it as YAML 1.2, its changelog says:
 
 - **Type size.** The book class has 10, 11, and 12 points; another size, `13.5pt` or `14pt`, is set by KOMA-Script's scrextend ([installation](installation.md#what-each-is-for)), with the class's other type sizes and its spacing at that size: a list's spacing and indents, and the space between paragraphs, are what the class and parskip give them at their own sizes. A class other than `book`, `report`, or `article`, which `documentclass` can name, is given `fontsize` as its own option.
 - **Ragged right** reaches footnotes and captions as well as the text, which LaTeX would set justified whatever the text around them is, and it turns off microtype's font expansion, which justifies a line by drawing its letters a little narrower or wider and which a ragged line doesn't need. `false` justifies them all, as LaTeX does by itself, breaking a word where it must.
+- **Links** are blue, `#005AC8`, which the file names `oerlink`: 3.3:1 against the text's black, over the 3:1 that WCAG's technique [G183](https://www.w3.org/WAI/WCAG22/Techniques/general/G183) asks of a link told from the text around it by its color alone, and 6.4:1 against the page, over the 4.5:1 that 1.4.3 asks of text. That's a link within the book, one out of it, and a note's mark. Pandoc's own colors, which `colorlinks: true` gives alone, are a dark red for a link within the book and pure blue for one out of it, 2.4:1 against black. The contents' entries, each a link, are in the text's black (`toccolor`), on a contents page `project.contents` places (`generate: toc`) as on Pandoc's own. `colorlinks: false` gives every link in the text's color, as the page had them before. The build defines `oerlink` where links are colored, unless the file's own LaTeX defines a color of that name first. No color has both the 7:1 against white that 1.4.6 (AAA) asks of text and 3:1 against black text, so a link held to 1.4.6 needs a cue besides its color, which neither page gives; the page for 1.4.8, below, has the same links. A deck's PDF has links of its own color ([Slides](slides.md#the-pdf)).
 - **A LaTeX book** keeps its own layout: its PDF from its pages has the type size, paper, margins, and line spacing its preamble gives, or the class's own page where it gives none ([LaTeX sources](latex.md#the-pdf-target)). A metadata file still changes that a field at a time. A PDF built from the book's own LaTeX is the author's.
 - **A face** the file names, `mainfont` for the text, say, has the fallback fonts the default's faces have, for a character it lacks: Latin Modern Math, and DejaVu Sans, New Computer Modern's math font, and Noto Emoji where they're installed. A sans-serif face, the `sansfont` and a `mainfont` whose name says Sans (`NotoSans`, `IBM Plex Sans`), has DejaVu Sans and New Computer Modern Sans first where they're installed, so a symbol it lacks is drawn sans-serif, not in Latin Modern Math's serif design; a face named otherwise (Arial, say) has the serif order. The `monofont` has DejaVu Sans Mono and New Computer Modern Mono first, so a symbol it lacks, IBM Plex Mono's Greek say, takes a character's width and a block of code keeps its columns. A file that gives a face fallbacks of its own (Pandoc's `mainfontfallback`, say) keeps them. A face the file names that isn't installed stops the build, and the run names it, where the default's give way to Latin Modern ([the faces](#the-faces), below). Named by its family, a face can be matched by another of its weights where only some are installed, without a word, as Debian's and Ubuntu's TeX Live has Noto Sans Medium and not its Regular, which `fonts-noto-core` has; named by its files, as an OpenStax book's is (`mainfont: NotoSans`, with `Extension=.ttf`, `UprightFont=*-Regular`, `BoldFont=*-Bold`, `ItalicFont=*-Italic`, and `BoldItalicFont=*-BoldItalic` in `mainfontoptions`), it can't.
 - **An OpenStax book** gets a copy of the file in its folder from `unpack-cnx.py`, named in its `conversion.yaml`, on A4 for the two Polish books OpenStax prints on it, and with its text in its design's face, IBM Plex Serif, IBM Plex Sans, or Noto Sans, named by its files ([A CNXML book as the source](cnx-input.md#typefaces)). A copy keeps the values it was made with, whatever the default becomes.
@@ -479,6 +495,18 @@ linestretch: 1.25
 
 # Text not justified.
 ragged-right: true
+
+# Links in the default's blue, oerlink (bin/pdf-layout.yaml), the
+# contents in black. It has 6.4:1 against the page, short of the 7:1
+# WCAG 1.4.6 (AAA) asks of text: no color has both 7:1 against white and
+# 3:1 against black text, so a link held to 1.4.6 needs a cue besides its
+# color, which this page doesn't give.
+colorlinks: true
+linkcolor: oerlink
+urlcolor: oerlink
+citecolor: oerlink
+filecolor: oerlink
+toccolor: black
 
 # TextbookImprover's own: the page is meant to meet the criterion, so a
 # book's build on it measures the text's full lines as they're set and

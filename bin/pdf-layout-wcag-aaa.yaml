@@ -30,6 +30,18 @@ linestretch: 1.25
 # Text not justified.
 ragged-right: true
 
+# Links in the default's blue, oerlink (bin/pdf-layout.yaml), the
+# contents in black. It has 6.4:1 against the page, short of the 7:1
+# WCAG 1.4.6 (AAA) asks of text: no color has both 7:1 against white and
+# 3:1 against black text, so a link held to 1.4.6 needs a cue besides its
+# color, which this page doesn't give.
+colorlinks: true
+linkcolor: oerlink
+urlcolor: oerlink
+citecolor: oerlink
+filecolor: oerlink
+toccolor: black
+
 # TextbookImprover's own: the page is meant to meet the criterion, so a
 # book's build on it measures the text's full lines as they're set and
 # warns where they average more than 80 characters, as a face that holds

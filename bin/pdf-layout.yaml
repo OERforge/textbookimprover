@@ -30,6 +30,21 @@ linestretch: 1.25
 # setting, not Pandoc's: false justifies them, as LaTeX does by itself.
 ragged-right: true
 
+# Links in a blue told from the text by its color: 3.3:1 against the
+# text's black, as WCAG's G183 asks of a link known by its color alone,
+# and 6.4:1 against the page, over the 4.5:1 WCAG 1.4.3 asks of text.
+# oerlink is #005AC8, which the build defines unless the book's own LaTeX
+# defines a color of that name. Pandoc's own colors are a dark red and a
+# pure blue, 2.4:1 against black. The contents' entries, every one a
+# link, are in the text's black (toccolor). colorlinks: false gives every
+# link in the text's color, as the page had them before.
+colorlinks: true
+linkcolor: oerlink
+urlcolor: oerlink
+citecolor: oerlink
+filecolor: oerlink
+toccolor: black
+
 # The faces: the text in IBM Plex Serif, sans-serif and monospaced type
 # in IBM Plex Sans and Mono, and formulas in IBM Plex Math, where TeX has
 # them (TeX Live's plex package), and in Latin Modern, with a warning,
