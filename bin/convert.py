@@ -1865,7 +1865,7 @@ def outline_problem(base, passthrough):
     return None
 
 
-def unpack_upstream(base, part, check_only=False, status=False):
+def unpack_upstream(base, part, check_only=False, status=False, empty_only=False):
     """A part's upstream file and its sources. Into a part's folder that
     holds nothing, the file is unpacked, and what it held is recorded;
     one that holds its sources already is compared with the record, made
@@ -1873,8 +1873,10 @@ def unpack_upstream(base, part, check_only=False, status=False):
     no longer matches. With status, what was added, changed, and removed
     is listed and the run ends (--src-status). Where the upstream file
     isn't there and the folder holds the sources, as in an archive packed
-    without it, the folder is read as it is. Returns whether a check-only
-    run found the folder empty, with nothing of the part's to check."""
+    without it, the folder is read as it is. With empty_only, a folder
+    that holds anything is left to the part's own run, which compares it
+    and says what it finds, once. Returns whether a check-only run found
+    the folder empty, with nothing of the part's to check."""
     import unpacking
     upstream = part_upstream(base, part)
     sources = P(base).sources(part)
@@ -1886,6 +1888,8 @@ def unpack_upstream(base, part, check_only=False, status=False):
         return
     name = upstream[0]
     held = [n for n in os.listdir(sources)] if os.path.isdir(sources) else []
+    if held and empty_only:
+        return
     if held and not os.path.exists(upstream[1]):
         say(f"{name} isn't in the project, so {where} is read as it is, its files the part's "
             "own" + (": nothing to compare them with." if status else
@@ -1965,7 +1969,9 @@ def identity_check(base, parts, draft=False):
     if kept is None and not draft:
         return
     for part in parts:
-        unpack_upstream(base, part)
+        # Only what the manifest needs: a part that holds its sources is
+        # compared with its upstream file by its own run.
+        unpack_upstream(base, part, empty_only=True)
     try:
         now = projectarchive.manifest(base)
         carries = any(str(resolved["format"]) in ("epub", "html")

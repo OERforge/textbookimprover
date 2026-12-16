@@ -875,6 +875,13 @@ def case_from(work):
         fh.write("<!-- changed -->\n")
     differs = convert(proj, "--check-only")
     listed = convert(proj, "--src-status")
+    # A run that compares the project with its release first (--draft, or
+    # a manifest at its top) reads each part before any part's own run.
+    # On a copy, so that the checks below still see this project as the
+    # check-only runs left it.
+    draft_copy = os.path.join(work, "drafted")
+    shutil.copytree(proj, draft_copy, symlinks=True)
+    drafted = convert(draft_copy, "--draft")
     os.remove(record)
     relisted = convert(proj, "--src-status")
     record_again = read(record) if os.path.exists(record) else ""
@@ -944,6 +951,10 @@ def case_from(work):
          in differs[1]
          and listed[0] == 0 and "    mine.txt" in listed[1] and "    a.html" in listed[1]
          and not os.path.exists(os.path.join(proj, "output", "html", "mine.txt"))),
+        ("and said once, by the part's own run, where the run first compares the project "
+         "with its release",
+         lambda: drafted[1].count("no longer matches") == 1
+         or fail(drafted[1][-600:])),
         ("with the record gone it's made again from the upstream file, and the answer is "
          "the same",
          lambda: "    mine.txt" in relisted[1] and "    a.html" in relisted[1]
