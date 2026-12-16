@@ -3607,8 +3607,8 @@ def case_title_page_and_verso(work):
     neither the navigation nor the contents' list there, and the verso
     typed copyright-page in the front matter; in the Word target a file of
     each; none in a Markdown target; in the PDF the title page first,
-    unnumbered, the verso on its back, and none in the latex target's
-    source. Placed alone, the verso holds the title's lines and the
+    unnumbered, the verso on its back, the contents listing neither, the
+    bookmarks the verso, and none in the latex target's source. Placed alone, the verso holds the title's lines and the
     production statement too, and Pandoc's title page, kept, labels the
     adapters, the editors, and the date, the EPUB's leaving the rights to
     the verso."""
@@ -3735,6 +3735,18 @@ def case_title_page_and_verso(work):
             got = subprocess.run(["pdftotext", "-f", str(number), "-l", str(number), pdf, "-"],
                                  capture_output=True, text=True)
             return " ".join(got.stdout.split())
+
+        def pdf_bookmarks():
+            if not os.path.isfile(pdf):
+                return []
+            import pypdf
+            titles = []
+
+            def walk(outline):
+                for item in outline:
+                    walk(item) if isinstance(item, list) else titles.append(item.title)
+            walk(pypdf.PdfReader(pdf).outline)
+            return titles
         tex = "".join(read("tex", name) for name in os.listdir(os.path.join(work, "output", "tex"))
                       if name.endswith(".tex")) if os.path.isdir(
                           os.path.join(work, "output", "tex")) else ""
@@ -3744,6 +3756,12 @@ def case_title_page_and_verso(work):
              and pdf_page(2).startswith("Copyright " + rights[:40])
              and pdf_page(2).endswith(" ii")
              or fail(repr((pdf_page(1), pdf_page(2))))),
+            ("the PDF's contents leave the verso out, as they leave out the title page, and "
+             "its bookmarks keep it, first",
+             lambda: pdf_page(3).startswith("Contents") and "One" in pdf_page(3)
+             and "Copyright" not in pdf_page(3) and "Principles" not in pdf_page(3)
+             and pdf_bookmarks()[:2] == ["Copyright", "One"]
+             or fail(repr((pdf_page(3), pdf_bookmarks())))),
             ("none in the latex target's source, nor the title page's labels",
              lambda: tex and "Title Page" not in tex and "Adapted by" not in tex
              and "Licensed under" not in tex and "\\date{2026-11-14}" in tex

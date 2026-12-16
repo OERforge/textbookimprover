@@ -1043,7 +1043,10 @@ class PdfAssembly(Assembly):
                     and self.previous_top == "title" and "title" in self.generated
                 if after_title:
                     self.blocks.append(raw_latex(VERSO_OPEN))
+                start = len(self.blocks)
                 super().add_generated(entry, depth)
+                if entry.generate == "verso":
+                    self.verso_unlisted(start, depth)
                 if after_title:
                     self.blocks.append(raw_latex(VERSO_CLOSE))
                 if entry.generate == "title":
@@ -1060,6 +1063,22 @@ class PdfAssembly(Assembly):
         if entry is self.contents_after and self.contents and not self.toc_placed:
             self.blocks.append(self.contents_block())
             self.toc_placed = True
+
+    def verso_unlisted(self, start, depth):
+        """The verso's heading, the block at start, out of the contents, as
+        the title page's is, and still in the bookmarks: unlisted and
+        unnumbered, and given a bookmark at its heading's level, hyperref's
+        (a chapter's 0), which \\addcontentsline had made with its line in
+        the contents."""
+        block = self.blocks[start]
+        if block.get("t") != "Header":
+            return
+        block["c"][1][1] = ["unnumbered", "unlisted"]
+        level = depth - 1 if self.counters[0] == "chapter" else depth
+        self.blocks.insert(start + 1, {"t": "Plain", "c": [
+            raw_inline(f"\\pdfbookmark[{level}]{{"),
+            {"t": "Str", "c": " ".join(stringify(block["c"][2]).split())},
+            raw_inline("}{verso.bookmark}")]})
 
     def contents_block(self):
         """The contents, as the template writes its own: toc-title as their
