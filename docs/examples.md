@@ -1,6 +1,6 @@
 # Worked examples
 
-Three real books taken from the files their publishers offer to a finished result, one command at a time, with what each command prints. They follow [A first run](first-run.md) on real books, so read that first; the settings it explains aren't explained again here. The output below is from running these steps as written. Your numbers may differ if a publisher has changed its files since.
+Four real books taken from the files their publishers offer to a finished result, one command at a time, with what each command prints. They follow [A first run](first-run.md) on real books, so read that first; the settings it explains aren't explained again here. The output below is from running these steps as written. Your numbers may differ if a publisher has changed its files since.
 
 Each book is a project ([A project's folders](layout.md)): its settings at the top of its folder, its sources in `src/book/`, what its publisher offers in `upstream/`, the sidecars in `sidecars/book/`, and everything a run writes under `output/`. A run names a file of the project's from the project's folder.
 
@@ -643,3 +643,445 @@ Output check: 11 page(s), 1 EPUB(s), and 1 PDF(s), 915 finding(s):
 ```
 
 It differs from the `tagged` copy in one way: every table's headers are declared as the pages have them, the run's own guesses included (the output calls the guesser the census), where the copy, which goes back to the author, declares only what a person decided. The run with the other targets takes about nine minutes. The output check finds what veraPDF can't, the placeholders LaTeX gave the 195 figures, so the PDF is done when `image-alt.csv` is. With `pdf.from: pages` the PDF is made from the pages through Pandoc instead, as for a book from any other source: 324 pages, also passing PDF/UA-2, with the bibliography but without the index ([LaTeX sources](latex.md#the-pdf-target)).
+
+## An OpenStax book, from its CNXML repository to a replicated archive
+
+*Introduction to Sociology 3e*, from the CNXML sources OpenStax keeps on GitHub, with its lecture slides as a second part, to HTML, an EPUB, a PDF, a course cartridge, and remediated decks; then packed as a project archive, built again from that archive to the same bytes, revised, and compared. The output below is from a 20-processor desktop running Ubuntu 22.04 under WSL and a two-processor machine running Ubuntu 24.04, with TextbookImprover at commit ea8d4a0 and the book at OpenStax's commit 1fb76e6; the two printed the same lines wherever both ran a step, and the times are the desktop's unless they say otherwise. The project's settings credit a sample adaptation made to test these steps, not a release.
+
+### Getting the files
+
+The book's sources are [OpenStax's repository for it](https://github.com/openstax/osbooks-introduction-sociology), which step 2 fetches at a commit, so nothing needs downloading by hand. The lecture slides are an instructor resource: create a free instructor account at [openstax.org](https://openstax.org), open the [instructor resources for *Introduction to Sociology 3e*](https://openstax.org/details/books/introduction-sociology-3e?Instructor%20resources), and download the enhanced lecture slides, which arrive as `Enhanced_Lecture_Slides-Sociology3e.zip`.
+
+### 1. A project of its own
+
+The book is one part, fetched from the repository at a commit and unpacked by the CNX unpacker; the slides are another, unpacked from the zip in `upstream/`:
+
+```bash
+mkdir -p ~/books/soc3e/upstream && cd ~/books/soc3e
+mv ~/Downloads/Enhanced_Lecture_Slides-Sociology3e.zip upstream/
+cat > project.yaml <<'EOF'
+project:
+  identifier: book-746f171e-0d6a-4ef2-b69d-367880872f4a
+  title: Introduction to Sociology 3e
+  subtitle: OERforge Edition
+  language: en
+  version: "1.0"
+  license: CC-BY-NC-SA-4.0
+  publisher: OERforge
+  copyright: "© 2026 OpenStax. Changes © 2026 Robert Szarka."
+  authors: [Tonja R. Conerly, Kathleen Holmes, Asha Lal Tamang]
+  adapters:
+    - name: Robert Szarka
+      given: Robert
+      family: Szarka
+      orcid: 0000-0002-1107-5169
+  based_on:
+    - title: Introduction to Sociology 3e
+      authors: [Tonja R. Conerly, Kathleen Holmes, Asha Lal Tamang]
+      publisher: OpenStax
+      copyright: © 2026 OpenStax
+      license: CC-BY-NC-SA-4.0
+      url: https://openstax.org/details/books/introduction-sociology-3e
+      changes: Converted from its CNXML sources, with alt text, table headers, and links reviewed for accessibility. Minor corrections.
+  parts:
+    book:
+      kind: book
+      from:
+        address: https://github.com/openstax/osbooks-introduction-sociology.git
+        commit: "1fb76e647756ae883bb4f3867b1c0b61a78461bd"
+        unpacker: cnx
+    slides:
+      kind: slides
+      from: upstream/Enhanced_Lecture_Slides-Sociology3e.zip
+      licenses:
+        - pages: ["*"]
+          each_page: true
+          title: Introduction to Sociology 3e Enhanced Lecture Slides
+          author: [Nicolas Simon, OpenStax]
+          source: https://openstax.org/details/books/introduction-sociology-3e
+          license: CC-BY-NC-SA-4.0
+          changes: Remediated for accessibility.
+EOF
+```
+
+The identifier is the one the CNX unpacker gives the book, made from OpenStax's own (its collection's UUID), which is fine for trying the steps; a release of the adaptation takes one of its own, once, and keeps it for life ([Project settings](project-settings.md)). The subtitle tells this adaptation from OpenStax's book, and every format records it: the EPUB as a second title, the PDF on its title page and in its XMP, the cartridge after a colon in its title. The book's authors are OpenStax's, and the person who made this copy is its adapter: the title page says "Adapted by", and the credit the verso asks a reuser to give names the adapters after the authors, where it doesn't name editors. `copyright` is the whole line as a string; its `text` key is only words after a line made from `holder` and `year`. `based_on` credits the original as Creative Commons asks, with what was changed. The slides' `licenses` entry puts the credit to OpenStax's decks on a slide of its own, headed "Credits", at the end of each deck's page and PDF; in a part of decks, `each_page` changes nothing, since each deck is a file of its own ([Slides](slides.md)).
+
+The commit is the repository's whole state, so the project names exactly the sources it was made from. OpenStax adds commits as it corrects its books; to take one, change the hash and fetch again.
+
+### 2. Fetching
+
+```bash
+python3 $T/bin/fetch-project.py --list
+python3 $T/bin/fetch-project.py
+```
+
+`--list` says what would be fetched and asks nothing:
+
+```
+Fetching the commit 1fb76e647756 of https://github.com/openstax/osbooks-introduction-sociology.git whole by git, at most 4.0 GB.
+Each host sees this computer's address, and when it's asked.
+```
+
+The fetch itself took 3.7 seconds:
+
+```
+Fetching the commit 1fb76e647756 of https://github.com/openstax/osbooks-introduction-sociology.git whole by git, at most 4.0 GB.
+Each host sees this computer's address, and when it's asked.
+NOTE: Git 2.34 can't be held to the addresses its host was checked at, as Git 2.37 or later can, so a name whose answer changed after the check could lead it to another address. A newer Git closes that.
+The part book's repository, at 1fb76e647756: 748 file(s) in output/work/fetched/book/.
+Fetched and checked: 0 file(s) laid out, 1 part's repository.
+```
+
+The NOTE is Ubuntu 22.04's Git, which is older than 2.37 ([Requirements](installation.md#requirements)); with a newer Git it isn't printed. The repository's files are in `output/work/fetched/book/`, which a run unpacks and never changes. A fetch that fails is often the network rather than the repository: a plain `git fetch` of the same commit, in an empty folder, says which. A run itself never touches the network.
+
+### 3. A first run
+
+```bash
+python3 $T/bin/convert.py --quiet
+```
+
+It took about two minutes on the two-processor machine. `--quiet` leaves out the commands the run starts, one line each, which it prints by default. Each part is unpacked into its folder in `src/`, then checked:
+
+```
+Part book (src/book/):
+NOTE: project.yaml is left as it is; the settings unpacking would have written there are in output/reports/book/project-unpacked.yaml, to copy from.
+output/work/fetched/book unpacked into src/book/ (487 file(s)), which was empty.
+html: built, since nothing records an earlier build of it.
+table-headers: 21 data table(s): 21 new
+table-headers: 21 table(s) have no sidecar row; prefilled rows are in output/reports/book/table-headers-new.csv -- paste them into sidecars/book/table-headers.csv
+[figures-and-tables] data table has no header row and no declaration: Table 11.1 Percentage of Race and Hispanic Origin Population 2019 (Table courtesy of U.S. Census Bureau) (10 rows x 2 columns)
+Wrote output/reports/book/image-alt-missing.csv (87 image(s) needing alt text).
+Wrote output/reports/book/bare-links-new.csv (776 bare link(s) with no row in bare-links.csv).
+1 value(s) in the sidecars were drafted by TextbookImprover or a model and not yet reviewed (table-captions.csv 1); they're used as they stand. Put a name or initials in a row's Reviewed column once a person has checked it.
+Output check: 243 page(s), nothing found.
+WARNING: contents not specified; using guessed order.
+...
+Part slides (src/slides/), which no target names: checked, its reports written, nothing built. A target with part: slides builds it.
+upstream/Enhanced_Lecture_Slides-Sociology3e.zip unpacked into src/slides/ (22 file(s)), which was empty.
+NOTE: 1 file(s) here are left out (OpenStax_Sociology_3e_LectureSlides_Introduction.docx): the part slides is slides (project.kind), and a slides run reads decks, PowerPoint or Markdown.
+Checked 21 deck(s): 115 finding(s): 15 errors, 98 warnings, 2 notes.
+Wrote output/reports/slides/image-alt-missing.csv (85 picture(s) and object(s) needing alt text).
+Wrote output/reports/slides/slide-titles-new.csv (21 slide(s) with no title, or with a title an earlier slide has, and deck(s) whose properties' title isn't their first slide's).
+Wrote output/reports/slides/reading-order-new.csv (8 slide(s) read in another order than they're laid out).
+```
+
+Among them are 87 lines naming an image whose alt text is longer than 120 characters. OpenStax writes long descriptions, and the 87 are the images `image-alt-missing.csv` lists. The unpacker wrote `conversion.yaml`, with the footer OpenStax asks every page of a copy to carry ("Access for free at openstax.org.") and no targets, so the run built HTML alone; `pdf-layout.yaml`, the PDF's page; and one table's description, Table 7.2's, drafted from the table into `sidecars/book/table-captions.csv`, which is the drafted value the run counts. What it would have put in `project.yaml` is in `output/reports/book/project-unpacked.yaml`, the book's outline among it. The slides part has no target yet, so it's checked and its reports written; the Word file in the zip is OpenStax's notes for instructors, not a deck.
+
+`pdf-layout.yaml` is the PDF target's default page (`bin/pdf-layout.yaml`), copied for this book to change, with the face OpenStax's design for it sets its text in, IBM Plex Serif, which the unpacker knows from the style the repository names ([A CNXML book as the source](cnx-input.md#typefaces)). The copy keeps the values it was made with whatever the default becomes.
+
+### 4. The outline, the credit pages, and the targets
+
+The outline goes into `project.yaml` with four pages the run writes itself: a title page and a verso before it, then the contents, and a colophon at the end. The six targets go into `conversion.yaml`:
+
+```bash
+{ sed -n '/^  contents:/,$p' output/reports/book/project-unpacked.yaml | sed '1a\    - generate: title\n    - generate: verso\n    - generate: toc'
+  printf '    - generate: colophon\n      review: true\n'; } >> project.yaml
+cat >> conversion.yaml <<'EOF'
+targets:
+  html:
+    format: html
+  epub:
+    format: epub3
+  pdf:
+    format: pdf
+  slides-remediated:
+    part: slides
+    format: source
+  slides-pages:
+    part: slides
+    format: html
+  slides-pdf:
+    part: slides
+    format: pdf
+EOF
+```
+
+The title page reads:
+
+```
+Introduction to Sociology 3e
+OERforge Edition
+Version 1.0
+By Tonja R. Conerly, Kathleen Holmes, and Asha Lal Tamang.
+Adapted by Robert Szarka.
+Published by OERforge.
+```
+
+The verso, on its back in the PDF, holds the copyright line and the license, the credit to the original ("Adapted from *Introduction to Sociology 3e*, by Tonja R. Conerly, Kathleen Holmes, and Asha Lal Tamang, published by OpenStax, © 2026 OpenStax, used under CC BY-NC-SA 4.0." and the `changes`), and the credit a reuser should give. Without a verso or a colophon in `contents`, the credit to the original is written nowhere but in the metadata, so place one. `generate: toc` is where the PDF's Contents goes: without it, the Contents comes before the book's first page, which here would be the title page. The colophon says how the copy was made, and with `review: true` how much of the text added to make the book accessible was drafted and how much a person has checked (step 5). [Configuration](configuration.md#the-books-identifiers) describes all four.
+
+A target with `part: slides` builds the decks: `source` writes each deck back as a remediated PowerPoint file, `html` as a page, and `pdf` as a PDF ([Slides](slides.md)).
+
+### 5. The sidecars
+
+The first run's reports list 21 tables, 87 images, and 776 bare links in the book, and 85 pictures, 21 deck titles, and 8 reading orders in the decks. Each decision goes in a sidecar in `sidecars/book/` or `sidecars/slides/` ([Sidecars](sidecars.md)).
+
+For this example, Claude, Anthropic's model, drafted every row from the reports, each marked `Claude Opus 5.5` in its `Drafted by` column (`drafted-by` in `table-headers.csv`, whose columns are lowercase), so that each is known for a model's until a person has checked it. A drafted value is used as it stands. Copying the reports' rows into the sidecars and filling them in by hand works the same way, with `Drafted by` left blank. What was drafted:
+
+- **`table-headers.csv`:** all 21 tables: 16 with `both` (a header row and a header column); Table 11.1 with `first-column`, since its first column names each row and it has no header row; and 4 with `first-row`, the run's guess, kept and marked `TI`.
+- **`table-captions.csv`:** Table 7.2's description, in place of the unpacker's.
+- **`image-alt.csv`:** the book's 87 images: 77 described, all but one in 120 characters or fewer, and 10 left blank, which keeps OpenStax's description, for a chart or a diagram whose long description is its content.
+- **`bare-links.csv`:** all 776 links: 12 with a replacement address (a university library's proxy address replaced by the source's own, a publisher's page for an article by the article's DOI) and the rest left as they are.
+- **`sidecars/slides/image-alt.csv`:** the decks' 85 pictures and objects: 74 described, 10 left blank to keep the description they have, and one marked `[decorative]`, the background picture the layouts of 15 decks repeat, whose alt text was its file name.
+- **`sidecars/slides/reading-order.csv`:** one slide, Chapter 1's slide 16, in the order the run drafted from its layout (`Drafted by` is `TI`). The other 7 drafted orders weren't copied in, so those slides are read as they were, and the output check names them.
+- **`sidecars/slides/slide-titles.csv`:** each deck's own title, "Introduction to Sociology 3e, Chapter 1: An Introduction to Sociology" and so on, in place of the second edition's titles OpenStax left in the files' properties.
+
+Run again, and the run uses them and counts them:
+
+```bash
+python3 $T/bin/convert.py --quiet
+```
+
+```
+table-headers: 21 data table(s): 21 declared
+[figures-and-tables] alt text from …/soc3e/sidecars/book/image-alt.csv is 346 characters (limit 120): media/Soc3e_11_03_03.jpg
+111 value(s) in the sidecars were drafted by TextbookImprover or a model and not yet reviewed (image-alt.csv 77, table-captions.csv 1, table-headers.csv 21, bare-links.csv 12); they're used as they stand. Put a name or initials in a row's Reviewed column once a person has checked it.
+...
+slides-remediated: 21 deck(s) written, 21 of them changed: 74 picture(s) and object(s) given alt text and 15 marked decorative, …, and 21 given a title in the file's properties, their first slide's.
+slides-remediated: 1 slide(s) put in the reading order reading-order.csv gives.
+97 value(s) in the sidecars were drafted by TextbookImprover or a model and not yet reviewed (image-alt.csv 75, slide-titles.csv 21, reading-order.csv 1); they're used as they stand. Put a name or initials in a row's Reviewed column once a person has checked it.
+```
+
+A row the draft left blank, a link kept as it is or an image keeping OpenStax's description, isn't a value, so it isn't counted. The one description still over the limit is a diagram whose 923 characters were drafted down to 346: a description that long belongs in the page's text, where every reader gets it, and the row is one for the person reviewing to settle.
+
+**Reviewing the drafts.** Reviewing a row is reading it against what it describes and then saying so in its `Reviewed` column (`reviewed` in `table-headers.csv`), with a name or initials and, if you like, the date. Open the sidecar in a spreadsheet and save it as "CSV UTF-8" ([Sidecar files](sidecars.md#sidecar-files)), or edit it as text. To accept a draft, fill in `Reviewed` and change nothing else. To change one, write the value you want and fill in `Reviewed`; keep `Drafted by` where you've only touched up what was drafted, and clear it where the value is now yours, which then counts as a person's. File by file:
+
+- **`table-headers.csv`.** Look at the table on its page (`source` names it, `label` and `preview` begin it) and check `headers`. Accepting Table 1.1's `both`:
+
+  ```
+  key,headers,split-at,caption-rows,part-captions,source,label,preview,drafted-by,reviewed
+  5348c3ed…,both,,,,1-3-theoretical-perspectives-in-sociology.html,Table 1.1 Sociological Theories or Perspectives …,Sociological Theories/Pa | Level of Analysis | Focus,Claude Opus 5.5,RS 2026-12-16
+  ```
+
+  Changing one: where a table's first column turns out to be data, not the rows' names, `both` becomes `first-row`, and `drafted-by` is cleared, since that decision is the reviewer's. Never change `key`, which is how the row finds its table.
+
+- **`image-alt.csv`.** Look at the image and read `Alt`, with OpenStax's description in `CurrentAlt` beside it. Accepting one:
+
+  ```
+  Image,Alt,Source,Reason,CurrentAlt,Drafted by,Reviewed
+  1-1-what-is-sociology/media/CNX_Soc2e_Figure_01_01_002.jpg,"Four hikers, the leader using a wheelchair, walk a path through a dense forest, all with backpacks.",1-1-what-is-sociology,too long (123 characters),…,Claude Opus 5.5,RS
+  ```
+
+  Changing one: the draft for the portraits in section 1.2, "Portraits of Plato and Aristotle, Confucius, Khaldun, Voltaire, and Mary Wollstonecraft.", becomes "Portraits of Plato and Aristotle, Confucius, Ibn Khaldun, Voltaire, and Mary Wollstonecraft.", touched up from the draft, so `Drafted by` stays and `Reviewed` is filled in. A blank `Alt` keeps OpenStax's description; `[decorative]` says the image carries no meaning. For Soc3e_11_03_03.jpg, the reviewer might move the description into the page's text in `src/book/` (step 6) and shorten the alt text to say what the diagram is.
+
+- **`table-captions.csv`.** Read the description against Table 7.2 and accept it, or rewrite it and clear `Drafted by`:
+
+  ```
+  Label,Description,Source,Excerpt,Drafted by,Reviewed
+  Table 7.2,"Seven theories of deviance in three groups, functionalism, conflict theory, and symbolic interactionism, each with its associated theorist and what it says deviance arises from.",7-2-theoretical-perspectives-on-deviance-and-crime,,Claude Opus 5.5,RS
+  ```
+
+- **`bare-links.csv`.** Check that a `Replacement` goes where the original went: the Census Bureau's report at its own address rather than through a university library's proxy, which a reader outside that library can't use. Accept it as above. A row with neither `Replacement` nor `Title` keeps the link as it is, and needs nothing; give it a `Title` to add a tooltip ([Bare links](bare-links.md)).
+
+- **`sidecars/slides/image-alt.csv`.** As the book's, except that a picture's row covers every copy of it in every deck. Accepting `[decorative]` for the background picture each deck's layout repeats, whose alt text was its file name (`medium_covers_Page_2.png`), is filling in `Reviewed`; changing it is writing a description in its place.
+
+- **`sidecars/slides/slide-titles.csv`.** Accept "Introduction to Sociology 3e, Chapter 1: An Introduction to Sociology", or shorten it to "Chapter 1: An Introduction to Sociology" and fill in `Reviewed`. A blank `Title` keeps the title in the deck's properties.
+
+- **`sidecars/slides/reading-order.csv`.** Read the slide in the order `Order` gives (its shapes are listed in `Shapes`) and accept it, or write the order you want, by the shapes' numbers.
+
+Run again: the count of drafted values not yet reviewed falls as `Reviewed` fills, and with `review: true` the colophon says the same in a sentence, as it read for this example, with nothing reviewed yet: "Of the text added to make this book accessible, Claude Opus 5.5 drafted the descriptions of 77 images, none yet checked by a person; … TextbookImprover drafted the header cells of 4 tables, none yet checked by a person; Claude Opus 5.5 drafted the text of 12 links, none yet checked by a person." Until every drafted value is reviewed, the `changes` sentence in `project.yaml` should say no more than has been done.
+
+### 6. Correcting the text
+
+Two mistakes in OpenStax's text turned up while reading the pages: a doubled full stop after a link in the Further Research box of section 5.1 (`…known as the Heinz dilemma.</link>.` in the CNXML), and the words "Skull and Bones Society" in chapter 7's Further Research box linked to the address of the Heinz dilemma's page. Both are in OpenStax's sources, not made by the conversion. The pages in `src/book/` are the book from now on, so correct them there, in `5-further-research.html` and `7-further-research.html`; the repository's files in `output/work/fetched/book/` are left as fetched. Each later run says how many files differ from what the commit unpacks to:
+
+```
+src/book/ no longer matches what output/work/fetched/book unpacks to: 0 file(s) added, 2 changed, 0 removed (--src-status lists them). The run reads the folder as it is.
+```
+
+Say so in `based_on`'s `changes` ("Minor corrections." here), and consider telling OpenStax.
+
+### 7. The full build
+
+```bash
+python3 $T/bin/convert.py --quiet --zip
+```
+
+It took 18 minutes. The book's part:
+
+```
+html: built, since its settings changed.
+epub: built, since its settings changed.
+pdf: built, since its settings changed.
+Wrote output/epub/book-746f171e-0d6a-4ef2-b69d-367880872f4a.epub: 247 page(s), 244 image(s), 0 without alternative text.
+  Claims: accessMode textual, visual; sufficient textual; features structuralNavigation, tableOfContents, readingOrder, alternativeText.
+Wrote output/pdf/book-746f171e-0d6a-4ef2-b69d-367880872f4a.pdf: 1033 page(s); the book's 246 page(s) hold 244 image(s), 0 without alternative text.
+  epubcheck ran on 1 EPUB(s).
+  The Nu HTML checker ran on 247 page(s); 1312 informational message(s) not listed.
+Output check: 247 page(s), 1 EPUB(s), and 1 PDF(s), nothing found.
+Wrote output/packages/cartridge/book-746f171e-0d6a-4ef2-b69d-367880872f4a.imscc (38.5 MB, 492 entries).
+```
+
+and the decks':
+
+```
+Output check: 21 deck(s), 26 finding(s): 26 warnings.
+  - `pptx-alt-too-long` ×11: alt text longer than images.alt_max_chars
+  - `pptx-tab-table` ×8: text laid out in columns with tabs, which is read as a run of words rather than as a table
+  - `pptx-reading-order` ×7: a slide whose shapes are read in a different order from how they sit, top to bottom and left to right (Check Reading Order)
+Wrote 21 PDF(s) in output/slides-pdf, one for each deck, through ltx-talk: 564 page(s); the slides 16:9 (the default) for 21.
+Output check: 21 page(s) and 21 PDF(s), 1 finding(s):
+      1  vnu:warning: the Nu HTML checker reported a warning
+```
+
+The PDF took 10 of the 18 minutes, one LuaLaTeX build, which uses one processor however many the machine has. The decks' PDFs are built side by side, up to four at a time as memory allows ([What a run may use](layout.md#what-a-run-may-use)). The decks' remaining warnings are what a sidecar can't answer: 11 descriptions OpenStax wrote long, which their rows left as they are, 8 slides with columns made of tabs, and the 7 reading orders left as they were (step 5).
+
+A later run builds only what its changes reach: one that changes only a deck's sidecar leaves the book's targets up to date.
+
+### 8. Packing and checking
+
+```bash
+python3 $T/bin/pack-project.py --with-outputs --built-by "Robert Szarka" --built-by-orcid 0000-0002-1107-5169
+python3 $T/bin/unpack-project.py --check output/archives/soc3e-1.0.tiproj
+```
+
+Packing took 27 seconds:
+
+```
+WARNING: The build its record describes ran at --trust-latex yes, and a replication builds at --trust-latex onlysafe unless told otherwise, since an archive may be anyone's. That level holds what a PDF, a latex target, or a LaTeX book takes of the book's LaTeX, and the build made one of them in book and slides; it refuses 2 thing(s) the archive holds there, so the build may not be replicated as recorded at that level: unpack-project.py --replicate --trust-latex yes replicates it, for an archive you trust. What onlysafe refuses:
+  conversion.yaml: a setting, defaults.pdf.metadata: pdf-layout.yaml: it names LaTeX or Pandoc's variables of the book's own, which --trust-latex onlysafe doesn't take from it
+  pdf-layout.yaml: a file: defaults.pdf.metadata names it, or the template beside it: LaTeX or Pandoc's variables of the book's own, which --trust-latex onlysafe doesn't take
+NOTE: It holds the build's record, output/ti-build.yaml, as a copy made to travel.
+NOTE: It holds the build's 800 output(s) and report(s), and its crate describes the build as a Process Run Crate.
+NOTE: Not packed: upstream/Enhanced_Lecture_Slides-Sociology3e.zip, recorded in the manifest by name, size, and hash; --with-upstream packs it.
+Packed 1319 file(s) of book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.0 into output/archives/soc3e-1.0.tiproj (419.6 MB); ti-archive.yaml at the project's top records them.
+```
+
+and the check 14:
+
+```
+NOTE: 1 file(s) its manifest records aren't in it: upstream/Enhanced_Lecture_Slides-Sociology3e.zip (packed with --with-upstream, an archive holds them).
+soc3e-1.0.tiproj is a valid project archive of book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.0, 1320 file(s).
+```
+
+The archive holds the settings, the sidecars, both parts' folders in `src/` (the book's pages with the two corrections, the decks as unpacked), the build's record, and, with `--with-outputs`, everything the build made, so a library or a reader can open the book without building it ([Project archives](archives.md)). It doesn't hold the slides' zip unless `--with-upstream` says to, since `src/slides/` is what builds; nor OpenStax's repository, which no option packs: the manifest records its address and commit, from which `fetch-project.py` can fetch it again. `--built-by` names who ran the build in the archive's description of it, its crate, which never takes a name from the computer's user name.
+
+The warning is about the PDF's page. `pdf-layout.yaml` names the face the book is set in, and naming LaTeX's settings is something a book's own files do that an archive from someone else shouldn't be trusted with, so a build from an archive takes them only at `--trust-latex yes` ([How far a book's LaTeX is trusted](layout.md#how-far-a-books-latex-is-trusted)). This archive is the project's own, so step 9 gives that level.
+
+Packing also wrote `ti-archive.yaml` at the project's top. From now on, a run whose inputs differ from what it records under this identifier and version stops (step 10).
+
+### 9. Replicating the build
+
+```bash
+cd ~/books
+python3 $T/bin/unpack-project.py --replicate --trust-latex yes soc3e/output/archives/soc3e-1.0.tiproj
+```
+
+It extracts the archive into a folder of its own, builds it as its record says it was built, at the moment the record gives, and compares each output with the archive's. It took 15 minutes:
+
+```
+WARNING: --trust-latex yes loosens a replication's default, which is --trust-latex onlysafe, since an archive may be anyone's: an option given wins over it.
+Replicating the build soc3e-1.0.tiproj's record describes, in .replicating-1xzyczif/project/, at its moment (1797397275), with --zip --trust-latex yes.
+NOTE: the recorded build had no ti-archive.yaml at the project's top, so the archive's is set aside while it's built again.
+NOTE: REVEALJS_DIR named a folder, which an archive doesn't hold; it wasn't set.
+...
+The software differs from the record's in 4 value(s):
+  latex.slides-pdf (IntroductiontoSociology3e-Ch01).packages.lm: (none) then, 77682 now
+  latex.slides-pdf (IntroductiontoSociology3e-Ch02).packages.lm: (none) then, 77682 now
+  latex.slides-pdf (IntroductiontoSociology3e-Ch03).packages.lm: (none) then, 77682 now
+  latex.slides-pdf (IntroductiontoSociology3e-Ch04).packages.lm: (none) then, 77682 now
+6 of the run's reports differ from the record's, are new, or are missing; they say how a run went, the checkers' versions among it, and aren't compared.
+Replicated: each of the 789 output(s) the record lists, the reports aside, came out the same.
+```
+
+Every output came out byte for byte the same, and it exits 0. `REVEALJS_DIR` was set in the shell the book was built in, as [Installation](installation.md) suggests for a newer reveal.js; a replication never sets a variable that names a folder, since the archive can't hold the folder, and this book has no `revealjs` target, so it changes nothing. The four lines name a font package, Latin Modern, that the replication's record lists for four decks' PDFs and the original record doesn't; those PDFs came out the same, so the difference is in what the record notes, not in the outputs. A replication on another machine names here each value its software has that the record's doesn't, which is how a difference in the outputs is traced to its cause.
+
+### 10. A new version
+
+The PDF's links are in the text's color, black. To color them, add to `pdf-layout.yaml`:
+
+```yaml
+
+# Links in a blue with 3:1 contrast against black text and 6.4:1 against white.
+colorlinks: true
+linkcolor: OERLinkBlue
+urlcolor: OERLinkBlue
+citecolor: OERLinkBlue
+filecolor: OERLinkBlue
+toccolor: black
+header-includes:
+  - \definecolor{OERLinkBlue}{HTML}{005AC8}
+```
+
+`colorlinks` is Pandoc's, whose own colors are a dark red for links within the book and pure blue for links out of it; pure blue has a contrast of 2.4:1 against black text, short of the 3:1 WCAG asks of a link told from its text by color alone. #005AC8 has 3.3:1 against the text and 6.4:1 against the page. The Contents, which `generate: toc` places, takes the links' color too.
+
+1.0 is packed, so its inputs are settled, and the next run stops:
+
+```bash
+cd ~/books/soc3e
+python3 $T/bin/convert.py --quiet --zip
+```
+
+```
+The book's inputs have changed since book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.0 was recorded in ti-archive.yaml (1 file(s): pdf-layout.yaml; all of them in output/reports/archive-changes.csv).
+If this is your book, run again with --new-version to make it version 1.1, which writes the settings for it to project-revised.yaml for you to copy in.
+If you're adapting someone else's book, run again with your name as its adapter:
+    --new-adapter "Your Name" [--publisher "Your Institution"]
+or, if your changes make it a new work of your own, with --new-author instead; either writes project-adapted.yaml, with an identifier of its own and the original in project.based_on.
+To build it anyway, not as a release, run again with --draft. Nothing was built.
+```
+
+This is a new version of the same book:
+
+```bash
+python3 $T/bin/convert.py --new-version
+mv project-revised.yaml project.yaml
+python3 $T/bin/convert.py --quiet --zip
+python3 $T/bin/pack-project.py --with-outputs --built-by "Robert Szarka" --built-by-orcid 0000-0002-1107-5169
+python3 $T/bin/compare-projects.py output/archives/soc3e-1.0.tiproj output/archives/soc3e-1.1.tiproj
+```
+
+`project-revised.yaml` differs from `project.yaml` in its version alone, 1.1. The build, which took 14 minutes, begins:
+
+```
+NOTE: ti-archive.yaml records book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.0; this is version 1.1, so it's built as a revision of it.
+```
+
+and its PDF's links are blue. The comparison, which took 8 seconds and exits 1 because the two differ:
+
+```
+soc3e-1.0.tiproj: an archive, book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.0, released 2026-12-16
+soc3e-1.1.tiproj: an archive, book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.1, released 2026-12-16
+soc3e-1.1.tiproj came from soc3e-1.0.tiproj: a revision of it.
+  project.version: "1.0" → "1.1"
+30 file(s) changed, 1 file(s) added.
+  changed  output/epub/book-746f171e-0d6a-4ef2-b69d-367880872f4a.epub (output): compared by its hash
+  changed  output/html/title-page.html (output): 1 line(s) added, 1 removed
+  changed  output/html/verso.html (output): 1 line(s) added, 1 removed
+  changed  output/packages/cartridge/book-746f171e-0d6a-4ef2-b69d-367880872f4a.imscc (output): compared by its hash
+  changed  output/packages/cartridge/imsmanifest.xml (output)
+  changed  output/pdf/book-746f171e-0d6a-4ef2-b69d-367880872f4a.pdf (output): compared by its hash
+  added    output/reports/archive-changes.csv (output)
+  changed  output/slides-pdf/IntroductiontoSociology3e-Ch01.pdf (output)
+  ...
+  changed  output/slides-pdf/IntroductiontoSociology3e-Ch21.pdf (output)
+  changed  pdf-layout.yaml (named, book): 10 line(s) added, 0 removed
+  changed  project.yaml (settings): 1 change(s) inside it
+      project.version: "1.0" → "1.1"
+  changed  ti-build.yaml (build record)
+```
+
+The inputs that changed are the ten lines and the version. The title page and the verso show the version, and the EPUB, the PDF, and the cartridge carry it. The decks' PDFs were built again, since the project's settings changed, and differ from 1.0's in the date and time in their metadata alone. `--diff pdf-layout.yaml` shows the lines, and `--report` writes every difference to a CSV ([Comparing two versions](archives.md#comparing-two-versions)).
+
+A correction like this is a new version. A release of this book as someone's own would take an identifier of its own instead, and credit OpenStax's as this one does.
+
+### 11. Building from an archive
+
+An archive can be built straight from, into a folder of its own:
+
+```bash
+cd ~/books
+python3 $T/bin/convert.py soc3e/output/archives/soc3e-1.1.tiproj --into soc3e-1.1-built --trust-latex yes --quiet --zip
+```
+
+The archive's path comes first, before any option. It took 18 minutes:
+
+```
+WARNING: --trust-latex yes loosens a project archive's default, which is --trust-latex onlysafe: an option given wins over it.
+soc3e/output/archives/soc3e-1.1.tiproj: a project archive of book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.1, extracted into soc3e-1.1-built/; building it there. Its 801 output(s) weren't extracted, since this run makes its own: unpack-project.py extracts them, and --replicate compares a build with them.
+output/work/fetched/book isn't in the project, so src/book/ is read as it is, its files the part's own (a project archive records the file without holding it).
+upstream/Enhanced_Lecture_Slides-Sociology3e.zip isn't in the project, so src/slides/ is read as it is, its files the part's own (a project archive records the file without holding it).
+...
+Output check: 247 page(s), 1 EPUB(s), and 1 PDF(s), nothing found.
+```
+
+The rest is as step 10's build. `soc3e-1.1-built/` is a project like the one it was packed from, with neither the repository nor the zip, which its folders in `src/` stand in for; a person given the archive builds the book from it without fetching anything. Unlike a replication, it compares nothing with the archive's outputs.

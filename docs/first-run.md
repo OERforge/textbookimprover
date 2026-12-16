@@ -187,4 +187,4 @@ A non-zero exit on a first run is normal — nothing names the book yet, so the 
 
 ## Next
 
-[Worked examples](examples.md) takes three real books through these steps from start to finish: an OpenStax book from its Word files to a course cartridge, a book website from a WARC to an EPUB, and a LaTeX book from its repository to a tagged PDF.
+[Worked examples](examples.md) takes four real books through these steps from start to finish: an OpenStax book from its Word files to a course cartridge, a book website from a WARC to an EPUB, a LaTeX book from its repository to a tagged PDF, and an OpenStax book from its CNXML repository, with its lecture slides, to a project archive that's replicated and revised.
