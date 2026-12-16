@@ -23,7 +23,11 @@ other folder (not_a_project). A function handed a plain folder, as a
 library call is or a tool given a folder of decks, gets a Project, which
 answers every question with that one folder: its sources, sidecars,
 reports, and intermediates all in it, and each target's folder beside
-them. The suites ask the same object where to look for what a run wrote.
+them. A path a setting names is read from that folder as a project's is
+from its top: never a full path, nothing out of it, and no name
+beginning with a dot; a sidecar or a report is the file of its name
+there. The suites ask the same object where to look for what a run
+wrote.
 
 A part is a book, a set of decks, or another collection with sources of
 its own. Every question that depends on one takes it; a plain folder's
@@ -116,17 +120,62 @@ class Project:
         reads: the sandbox's files, TeX's variable tree, the caches."""
         return self._in("output", "work", *names)
 
+    # The folder a setting's path is read from, as a message names it.
+    FOLDER = "the folder given"
+
     def named(self, value, part=None, setting=None):
-        """The file or folder a setting names: from the project's folder,
-        or as written when it's a full path."""
+        """The file or folder a setting names, from the folder's top; a
+        path the settings may not name stops the run (_unnamed)."""
+        why = self._unnamed(value, part)
+        if why:
+            raise Refused(f"{setting or 'A setting'} names {value}, {why}. "
+                          + self._kept(part))
         return self._in(str(value))
 
     def named_file(self, value, part=None):
         """The file a setting names where the setting may be text
         instead (a header's or a footer's): its path when it's a file
         the settings may name, and otherwise None."""
-        path = self.named(value, part)
+        if self._unnamed(value, part):
+            return None
+        path = self._in(str(value))
         return path if os.path.isfile(path) else None
+
+    def _kept(self, part=None):
+        """Where a file a setting names is kept, for the message that
+        refuses one."""
+        return ("A file a setting names is kept in the folder given: at its top or in a "
+                "folder of its own there (templates/); copy it there and name the copy.")
+
+    def _unnamed(self, value, part=None):
+        """Why the settings may not name value, or None when they may.
+
+        A setting's path is read from the folder's top and nowhere else.
+        It may not be a full path or lead out of the folder, a link
+        followed, and no name in it may begin with a dot, which is where
+        a checkout keeps what was never meant for a book. A project holds
+        it to its layout too (Tree._unnamed)."""
+        return self._from_top(value)[0]
+
+    def _from_top(self, value):
+        """Why the settings may not name value wherever it is (above),
+        or None, and its names from the folder's top, its links
+        followed, when they may."""
+        value = str(value)
+        if not value.strip() or "\0" in value:
+            return "which is no file's name", None
+        if os.path.isabs(value) or value.startswith(("\\", "~")) \
+                or (len(value) > 1 and value[1] == ":"):
+            return f"a full path, where a setting's path is from {self.FOLDER}", None
+        root = os.path.realpath(self.root)
+        real = os.path.realpath(os.path.join(root, value))
+        if real == root or not real.startswith(root.rstrip(os.sep) + os.sep):
+            return f"which leads out of {self.FOLDER}", None
+        names = os.path.relpath(real, root).split(os.sep)
+        written = [n for n in value.replace("\\", "/").split("/") if n not in ("", ".")]
+        if any(n.startswith(".") for n in names + written):
+            return "which has a name beginning with a dot", None
+        return None, names
 
     def settings_folder(self):
         """The folder a setting's path is read from, for a module that
@@ -150,17 +199,21 @@ class Project:
         return argument(os.path.relpath(self.source(*names, part=part), self.run_dir(part)))
 
     def sidecar(self, value, part=None):
-        """A part's sidecar, by the name its setting gives."""
-        return self.named(value)
+        """A part's sidecar, by the file's name its setting gives: in the
+        folder, as a project's is in sidecars/<part>/, whatever folder the
+        setting names with it."""
+        return self._in(os.path.basename(str(value)))
 
     def report(self, value, part=None):
-        """A draft or a report of a part's, by the name its setting gives."""
-        return self.named(value)
+        """A draft or a report of a part's, by the file's name its setting
+        gives, in the folder, as a project's is in output/reports/<part>/."""
+        return self._in(os.path.basename(str(value)))
 
     def report_picture(self, key, part=None):
         """A picture a report's row names, where the row's key points
-        from the report's folder (a deck's media/...)."""
-        return self.named(key)
+        from the report's folder (a deck's media/...); a key that leads
+        out of it stops the run."""
+        return self._in(*_picture_names(key))
 
     def pages(self, part=None, own=None):
         """The folder holding a part's intermediates; own, the folder a
@@ -361,11 +414,7 @@ class Tree(Project):
 
     def report_picture(self, key, part=None):
         part = self.part(part)
-        names = str(key).split("/")
-        if any(n in ("", ".", "..") or os.sep in n or (os.altsep and os.altsep in n)
-               for n in names):
-            raise Refused(f"{key!r} can't be a picture's place among a part's reports: it "
-                          "leads out of their folder.")
+        names = _picture_names(key)
         return os.path.join(self._made("output", "reports", part), *names)
 
     def pages(self, part=None, own=None):
@@ -452,6 +501,8 @@ class Tree(Project):
         part = self.part(part)
         return self._made("output", "work", "parts", part)
 
+    FOLDER = "the project's folder"
+
     def _unnamed(self, value, part=None):
         """Why the settings may not name value, or None when they may.
 
@@ -465,20 +516,9 @@ class Tree(Project):
         taken out of the sources, the sidecars, the publisher's files, or
         another part; or to a name beginning with a dot, which is where
         a checkout keeps what was never meant for a book."""
-        value = str(value)
-        if not value.strip() or "\0" in value:
-            return "which is no file's name"
-        if os.path.isabs(value) or value.startswith(("\\", "~")) \
-                or (len(value) > 1 and value[1] == ":"):
-            return "a full path, where a setting's path is from the project's folder"
-        root = os.path.realpath(self.root)
-        real = os.path.realpath(os.path.join(root, value))
-        if real == root or not real.startswith(root.rstrip(os.sep) + os.sep):
-            return "which leads out of the project's folder"
-        names = os.path.relpath(real, root).split(os.sep)
-        written = [n for n in value.replace("\\", "/").split("/") if n not in ("", ".")]
-        if any(n.startswith(".") for n in names + written):
-            return "which has a name beginning with a dot"
+        why, names = self._from_top(value)
+        if why:
+            return why
         first = names[0].casefold()
         if first in NOT_NAMED:
             return f"which is in {names[0]}/"
@@ -518,23 +558,10 @@ class Tree(Project):
                 if len(names) > 1 else
                 f"which is at the project's top, not among the part's sources (src/{part}/)")
 
-    def named(self, value, part=None, setting=None):
-        """The file or folder a setting names, from the project's top;
-        a path the settings may not name stops the run (_unnamed)."""
-        why = self._unnamed(value, part)
-        if why:
-            raise Refused(
-                f"{setting or 'A setting'} names {value}, {why}. A file a setting names is "
-                "kept in the project's folder: at its top, in a folder of its own there "
-                f"(templates/), or among the sources of the part being built (src/"
-                f"{self.part(part)}/); copy it there and name the copy.")
-        return self._in(str(value))
-
-    def named_file(self, value, part=None):
-        if self._unnamed(value, part):
-            return None
-        path = self._in(str(value))
-        return path if os.path.isfile(path) else None
+    def _kept(self, part=None):
+        return ("A file a setting names is kept in the project's folder: at its top, in a "
+                "folder of its own there (templates/), or among the sources of the part being "
+                f"built (src/{self.part(part)}/); copy it there and name the copy.")
 
     def reference_folders(self, part=None):
         part = self.part(part)
@@ -543,6 +570,18 @@ class Tree(Project):
     def originals(self, part=None):
         part = self.part(part)
         return (".", os.path.relpath(self.sources(part), self.run_dir(part)))
+
+
+def _picture_names(key):
+    """The names a report picture's key gives from the reports' folder,
+    each a folder's or the file's; a key that leads out of it, or names
+    nothing, stops the run."""
+    names = str(key).split("/")
+    if any(n in ("", ".", "..") or os.sep in n or (os.altsep and os.altsep in n)
+           for n in names):
+        raise Refused(f"{key!r} can't be a picture's place among a part's reports: it "
+                      "leads out of their folder.")
+    return names
 
 
 # kpathsea's search paths for a face's file, OpenType and TrueType.

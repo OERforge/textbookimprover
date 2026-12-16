@@ -2422,8 +2422,9 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
 
 
 def resolve_path(base, name, setting=None):
-    """A setting's path: absolute as given, otherwise against the
-    content directory.
+    """A setting's path, from the project's top, or the folder's where
+    a function is handed one that isn't a project; a full path, or one
+    through ../, stops the run, naming the setting (projectpaths' named).
 
     Resolving "$PWD/$name" unconditionally turned an absolute setting into
     "/book//home/you/sidecars/table-captions.csv", which no filter could

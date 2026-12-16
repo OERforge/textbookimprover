@@ -1069,6 +1069,14 @@ def metadata_file(base, setting):
     if not os.path.isfile(path):
         sys.exit(f"pdf.metadata is set to {setting}, which does not exist "
                  f"(looked at {path}).")
+    return metadata_of(path, P(base).run_dir())
+
+
+def metadata_of(path, folder):
+    """The metadata of a YAML file, or of a Markdown file's YAML block, by
+    its full path, as Pandoc reads it in folder: the file pdf.metadata
+    names, or the PDF target's default page, TextbookImprover's own, which
+    no setting names."""
     if path.lower().endswith((".yaml", ".yml")):
         command = [*pandocrun.PANDOC, "-f", "markdown", "-t", "json",
                    "--metadata-file", path]
@@ -1077,7 +1085,7 @@ def metadata_file(base, setting):
         command = [*pandocrun.PANDOC, "-f", "markdown", "-t", "json", path]
         stdin = None
     result = subprocess.run(command, input=stdin, capture_output=True,
-                            text=True, cwd=P(base).run_dir())
+                            text=True, cwd=folder)
     if result.returncode != 0:
         sys.exit(f"pandoc could not read {path}:\n{result.stderr}")
     try:
@@ -1274,7 +1282,7 @@ def book_metadata(project, resolved, base, numbered, labeled=True):
         if not os.path.isfile(DEFAULT_LAYOUT):
             sys.exit(f"The PDF target's default page, {DEFAULT_LAYOUT}, is missing; it comes "
                      "with TextbookImprover, and docs/configuration.md shows it whole.")
-        page = metadata_file(HERE, DEFAULT_LAYOUT)
+        page = metadata_of(DEFAULT_LAYOUT, HERE)
     else:
         page = {key: meta_value(value) for key, value in layout.items()}
     setting = str(resolved["pdf.metadata"] or "").strip()

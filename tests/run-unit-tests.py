@@ -11039,6 +11039,28 @@ def check_project_paths():
         except paths.Refused as stop:
             return "html.template names " + value in str(stop)
         return False
+    # A plain folder, as a function or a tool that takes one is handed:
+    # a settings-named file at its top and in a folder of its own, a dot
+    # file, and links out of it.
+    flat_root = scratch("project-paths-flat-")
+    for name in ("own.css", "templates/page.html", ".env", ".git/config"):
+        os.makedirs(os.path.dirname(os.path.join(flat_root, name)), exist_ok=True)
+        with open(os.path.join(flat_root, name), "w", encoding="utf-8") as fh:
+            fh.write("x")
+    os.symlink(os.path.join(beside, "secret.txt"), os.path.join(flat_root, "linked.txt"))
+    os.symlink(beside, os.path.join(flat_root, "linked"))
+    flat = paths.Project(flat_root)
+
+    def in_flat(*names):
+        return os.path.join(flat_root, *names)
+
+    def flat_refused(value):
+        try:
+            flat.named(value, setting="latex.macros")
+        except paths.Refused as stop:
+            return ("latex.macros names " + value in str(stop)
+                    and "kept in the folder given" in str(stop))
+        return False
     one = scratch("project-paths-one-")
     os.makedirs(os.path.join(one, "src", "notes"))
     bare = scratch("project-paths-bare-")
@@ -11296,9 +11318,36 @@ def check_project_paths():
          and here.target_dir("epub") == "./epub" and here.target_dir("epub", "books") == "./books"
          and here.target_file("epub", "b.epub") == "./epub/b.epub"
          and here.run_dir() == "." and here.sources() == "."),
-        ("a setting's file is read from the project's folder, a full path as written",
+        ("a setting's file is read from a plain folder's top or a folder of its own there, "
+         "there or not, and a sidecar, a report, and a report's picture are in the folder",
          lambda: there.named("css/own.css") == os.path.join(work, "css", "own.css")
-         and there.named("/tmp/own.css") == "/tmp/own.css"),
+         and flat.named("own.css") == in_flat("own.css")
+         and flat.named("templates/page.html") == in_flat("templates", "page.html")
+         and flat.named("absent.css") == in_flat("absent.css")
+         and flat.named_file("own.css") == in_flat("own.css")
+         and flat.named_file("Free to read") is None
+         and flat.named_file("absent.css") is None
+         and flat.sidecar("image-alt.csv") == in_flat("image-alt.csv")
+         and flat.report("fidelity.csv") == in_flat("fidelity.csv")
+         and flat.report_picture("media/a.png") == in_flat("media", "a.png")),
+        ("and, as in a project, a full path, one that leads out of the folder, a link out of "
+         "it, a ../ that stays in it, and a name beginning with a dot each stop the run, "
+         "naming the setting; where the setting may be text, each is text; a sidecar or a "
+         "report named so is the file of its name in the folder, as a project's is in its "
+         "own; and a report's picture whose key leads out of the folder stops the run",
+         lambda: all(flat_refused(value) for value in (
+             os.path.join(beside, "secret.txt"), "/tmp/own.css", "../x.css", "~/x.css",
+             "C:/x.css", "templates/../../x.css", "templates/../own.css", "linked.txt",
+             "linked/secret.txt", ".", "", ".git/config", ".env", "templates/.hidden"))
+         and all(flat.named_file(value) is None for value in (
+             os.path.join(beside, "secret.txt"), "/tmp/own.css", "../x.css", "linked.txt",
+             ".env"))
+         and flat.sidecar(os.path.join(beside, "secret.txt")) == in_flat("secret.txt")
+         and flat.sidecar("../image-alt.csv") == in_flat("image-alt.csv")
+         and flat.report("../fidelity.csv") == in_flat("fidelity.csv")
+         and all(_stops(lambda key=key: flat.report_picture(key), paths.Refused)
+                 for key in ("../../a.png", "/a.png", "media/../../a.png", "media//a.png"))
+         and _stops(lambda: here.named("/tmp/own.css"), paths.Refused)),
         ("a folder whose src/ holds folders and no file but a dot file is laid out the new "
          "way, and one without a src/, or whose src/ holds a file, as today: a book in one "
          "folder that keeps its documents in a src/ of its own",
@@ -11482,8 +11531,7 @@ def check_project_paths():
          and refused("src/book/_preamble.md", "slides")
          and all(tree.named_file(value) is None for value in (
              "/etc/passwd", "linked.txt", ".env", "output/html/a.html",
-             "src/slides/notes.md", os.path.join(beside, "secret.txt")))
-         and here.named("/etc/passwd") == "/etc/passwd"),
+             "src/slides/notes.md", os.path.join(beside, "secret.txt")))),
         ("Pandoc and LaTeX are told of the sources' folder only where it isn't the one "
          "they run in",
          lambda: downsample.resource_args(None, originals=here.originals()) == []
@@ -11720,16 +11768,21 @@ def check_sidecar_paths():
             return True
         return False
 
+    def refused(name):
+        try:
+            convert.resolve_path(base, name, "sidecars.table_captions")
+        except SystemExit as stop:
+            return "sidecars.table_captions names " + name in str(stop)
+        return False
+
     return [
-        ("an absolute sidecar path is used as given",
-         lambda: convert.resolve_path(base, "/srv/corrections/t.csv")
-                 == "/srv/corrections/t.csv"),
+        ("a full path stops the run, naming the setting, where it was used as given",
+         lambda: refused("/srv/corrections/t.csv")),
         ("a bare name resolves against the content directory",
          lambda: convert.resolve_path(base, "table-captions.csv")
                  == os.path.join(base, "table-captions.csv")),
-        ("a path escaping the content directory stays relative to it",
-         lambda: convert.resolve_path(base, "../corrections/t.csv")
-                 == os.path.join(base, "../corrections/t.csv")),
+        ("a path through ../ stops it too, where it was left to lead out of the folder",
+         lambda: refused("../corrections/t.csv") and refused("corrections/../t.csv")),
         ("a configured sidecar that does not exist stops the run, naming "
          "the setting and the file",
          lambda: stops(os.path.join(base, "corrections", "t.csv"),
