@@ -1504,7 +1504,8 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
     if core_title is True:
         core_title = own_title or first_title(parsed, deck, titles)
     counts = {"described": 0, "decorative": 0, "header_rows": 0, "header_columns": 0,
-              "titles": 0, "titles_in_place": 0, "language": 0, "core_title": 0, "repaired": 0,
+              "titles": 0, "titles_in_place": 0, "language": 0, "core_title": 0,
+              "core_title_own": 0, "repaired": 0,
               "skipped": 0, "orders": 0, "orders_refused": 0, "retitled": 0, "titles_kept": 0,
               "links": 0, "replaced": 0, "equations_repaired": 0, "equation_characters": 0,
               "equations_kept": 0, "relanguaged": 0, "blank_rows": 0, "blank_tables": 0,
@@ -1776,6 +1777,9 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
         if n:
             texts[core] = xml
             counts["core_title"] += 1
+            # The slide-titles sidecar's row for the deck, not its first
+            # slide's title, which the run's summary says apart.
+            counts["core_title_own"] += 1 if own_title else 0
         if why and problems is not None:
             problems.append((deck, why))
     gone, swapped, steps = set(), {}, []

@@ -5700,6 +5700,46 @@ def case_deck_title_row(work):
         and "<title>Chapter 1 An Introduction</title>" in page \
         and "<dc:title>Chapter 1 An Introduction</dc:title>" in core and not after, \
         (drafted, re.findall(r"<title>.*?</title>", page), core[-300:], second.stderr[-400:])
+    said = [line for line in (second.stdout + second.stderr).splitlines()
+            if "given a title in the file's properties" in line]
+    yield "the run's summary says the copy's title came from the sidecar, not the first " \
+        "slide, and how many of each where they're mixed", \
+        len(said) == 1 and said[0].endswith("1 given a title in the file's properties, "
+                                            "from slide-titles.csv.") \
+        and deckrun.core_title_source(3, 0, "t.csv") == "their first slide's" \
+        and deckrun.core_title_source(3, 2, "t.csv") == "2 from t.csv and 1 their first slide's", \
+        said
+
+
+def case_composed_text(work):
+    """A deck's text holding an accent typed after its letter, a combining
+    character, reaches its page composed (NFC), as the CNX unpacker
+    composes a book's, so the Nu checker has nothing to warn of: a slide's
+    title and text, and the deck's own title from the sidecar."""
+    import unicodedata
+    import pptxsource
+    path = os.path.join(work, "week-2.pptx")
+    deck(path, [{"shapes": [title(2, "Cafe\u0301 society", box=TITLE_BOX),
+                            content(3, ["Photo: Stu\u0308n/flickr"])]}],
+         core_title="Week 2")
+    doc, _record = pptxsource.read(path, work, work, titles={"week-2": "Cafe\u0301 and Stu\u0308n"})
+    texts = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("t") in ("Str", "MetaString"):
+                texts.append(node["c"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(doc)
+    joined = " ".join(texts)
+    yield "a combining accent is composed with its letter in the page's text and title", \
+        "Caf\u00e9" in joined and "St\u00fcn/flickr" in joined \
+        and doc["meta"]["pagetitle"]["c"] == "Caf\u00e9 and St\u00fcn" \
+        and not any(unicodedata.combining(c) for c in joined), joined
 
 
 def case_untargeted_part(work):
@@ -7471,6 +7511,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("the title slide as LibreOffice saves one", case_saved_title),
          ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),
          ("a deck's own title from the slide-titles sidecar", case_deck_title_row),
+         ("a deck's text composed, an accent with its letter", case_composed_text),
          ("a slides part no target names unpacked and checked", case_untargeted_part),
          ("a list drawn with marks found, drafted, and read as a list", case_drawn_lists),
          ("decks in other formats", case_other_formats),

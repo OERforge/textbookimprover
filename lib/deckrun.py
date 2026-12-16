@@ -932,13 +932,16 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
             "text and %d marked decorative, %d header row(s) and %d header column(s) marked, "
             "%d slide(s) given the heading they show as their title, in place, %d title(s) "
             "added above their slides, %d deck(s) given their language as their "
-            "default%s, and %d given a title in the file's properties, their first slide's."
+            "default%s, and %d given a title in the file's properties, %s."
             % (target.name, written, changed,
                totals["described"], totals["decorative"], totals["header_rows"],
                totals["header_columns"], totals["titles_in_place"], totals["titles"],
                totals["language"],
                " and %d another in place of their own" % totals["relanguaged"]
-               if totals["relanguaged"] else "", totals["core_title"]))
+               if totals["relanguaged"] else "", totals["core_title"],
+               core_title_source(totals["core_title"], totals["core_title_own"],
+                                 os.path.basename(paths.get("slide_titles")
+                                                  or "slide-titles.csv"))))
         if totals["blank_tables"]:
             say("%s: %d blank row(s) deleted from the top of %d table(s), which %s decides, "
                 "their headers those of the rows left." % (
@@ -1133,6 +1136,17 @@ def replaced_fonts(replaced):
         decks, total, unembedded = out.get((old, new), (0, 0, 0))
         out[(old, new)] = (decks + 1, total + places, unembedded + bool(embedded))
     return out
+
+
+def core_title_source(given, own, sidecar):
+    """Where the titles a copy wrote into its decks' properties came from,
+    for the run's summary: the slide-titles sidecar's row for a deck, its
+    first slide's title, or some of each."""
+    if not own:
+        return "their first slide's"
+    if own >= given:
+        return "from " + sidecar
+    return "%d from %s and %d their first slide's" % (own, sidecar, given - own)
 
 
 def deck_title_rows(name, dname, deck, titles):

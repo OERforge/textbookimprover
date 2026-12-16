@@ -835,7 +835,7 @@ table-headers: 21 data table(s): 21 declared
 [figures-and-tables] alt text from …/soc3e/sidecars/book/image-alt.csv is 346 characters (limit 120): media/Soc3e_11_03_03.jpg
 111 value(s) in the sidecars were drafted by TextbookImprover or a model and not yet reviewed (image-alt.csv 77, table-captions.csv 1, table-headers.csv 21, bare-links.csv 12); they're used as they stand. Put a name or initials in a row's Reviewed column once a person has checked it.
 ...
-slides-remediated: 21 deck(s) written, 21 of them changed: 74 picture(s) and object(s) given alt text and 15 marked decorative, …, and 21 given a title in the file's properties, their first slide's.
+slides-remediated: 21 deck(s) written, 21 of them changed: 74 picture(s) and object(s) given alt text and 15 marked decorative, …, and 21 given a title in the file's properties, from slide-titles.csv.
 slides-remediated: 1 slide(s) put in the reading order reading-order.csv gives.
 97 value(s) in the sidecars were drafted by TextbookImprover or a model and not yet reviewed (image-alt.csv 75, slide-titles.csv 21, reading-order.csv 1); they're used as they stand. Put a name or initials in a row's Reviewed column once a person has checked it.
 ```
@@ -918,8 +918,7 @@ Output check: 21 deck(s), 26 finding(s): 26 warnings.
   - `pptx-tab-table` ×8: text laid out in columns with tabs, which is read as a run of words rather than as a table
   - `pptx-reading-order` ×7: a slide whose shapes are read in a different order from how they sit, top to bottom and left to right (Check Reading Order)
 Wrote 21 PDF(s) in output/slides-pdf, one for each deck, through ltx-talk: 564 page(s); the slides 16:9 (the default) for 21.
-Output check: 21 page(s) and 21 PDF(s), 1 finding(s):
-      1  vnu:warning: the Nu HTML checker reported a warning
+Output check: 21 page(s) and 21 PDF(s), nothing found.
 ```
 
 The PDF took 10 of the 18 minutes, one LuaLaTeX build, which uses one processor however many the machine has. The decks' PDFs are built side by side, up to four at a time as memory allows ([What a run may use](layout.md#what-a-run-may-use)). The decks' remaining warnings are what a sidecar can't answer: 11 descriptions OpenStax wrote long, which their rows left as they are, 8 slides with columns made of tabs, and the 7 reading orders left as they were (step 5).

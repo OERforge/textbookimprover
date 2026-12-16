@@ -96,6 +96,7 @@ import os
 import re
 import shutil
 import subprocess
+import unicodedata
 import zipfile
 from collections import Counter, OrderedDict
 from xml.etree import ElementTree as ET
@@ -170,8 +171,16 @@ def attr(ident="", classes=(), pairs=()):
     return [ident, list(classes), [list(p) for p in pairs]]
 
 
+def composed(text):
+    """Text as HTML wants it, each letter and its accents one character
+    where Unicode has one (NFC): a deck can hold an accent typed after its
+    letter, a combining character, which the Nu checker warns of in a
+    page, as the CNX unpacker composes a book's text."""
+    return unicodedata.normalize("NFC", text)
+
+
 def Str(text):
-    return {"t": "Str", "c": text}
+    return {"t": "Str", "c": composed(text)}
 
 
 def space():
@@ -579,7 +588,7 @@ class Reader:
 
     def link_inline(self, key, inlines):
         kind, target, title = key
-        link = {"t": "Link", "c": [attr(), inlines, ["", title]]}
+        link = {"t": "Link", "c": [attr(), inlines, ["", composed(title)]]}
         if kind == "url":
             link["c"][2][0] = target
         else:
@@ -1263,9 +1272,9 @@ class Reader:
         named = own or (None if title_slide is not None else (
             deck.core_title or pptxremediate.first_title(deck, self.name, self.titles)))
         if named:
-            meta["title-meta"] = {"t": "MetaString", "c": named}
+            meta["title-meta"] = {"t": "MetaString", "c": composed(named)}
         if own:
-            meta["pagetitle"] = {"t": "MetaString", "c": own}
+            meta["pagetitle"] = {"t": "MetaString", "c": composed(own)}
         if deck.language:
             meta["lang"] = {"t": "MetaString", "c": deck.language}
         resolved = self.resolve_links({"blocks": blocks, "meta": dict(meta)})
