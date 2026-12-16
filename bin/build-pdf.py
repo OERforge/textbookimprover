@@ -761,6 +761,10 @@ def raw_latex(text):
     return {"t": "RawBlock", "c": ["latex", text]}
 
 
+def raw_inline(text):
+    return {"t": "RawInline", "c": ["latex", text]}
+
+
 # Where a file of the latex target begins, in the LaTeX the writer gives:
 # the run's token and a name, or none for what the master keeps. The
 # token is made fresh for each run (PdfAssembly.mark_token), so no page
@@ -891,11 +895,15 @@ class PdfAssembly(Assembly):
 
     def __init__(self, *args, title_page=None, book_title="",
                  divisions=True, toc_depth=2, mark_files=False, contents=True,
-                 book_language=None, chapters=True, toc_color=None, **kwargs):
+                 book_language=None, chapters=True, toc_color=None, toc_title=None,
+                 **kwargs):
         super().__init__(*args, **kwargs)
         # The contents' link color (contents_color), as the template gives
         # its own contents; None for the links' own.
         self.toc_color = toc_color
+        # The contents' name, toc-title's inlines (meta_inlines), as the
+        # template gives its own contents; none for LaTeX's own name.
+        self.toc_title = toc_title or []
         # The book's language, the PDF's: a page in another is a div in its
         # own (in_language), which pdf-target.lua tags.
         self.book_language = book_language
@@ -910,6 +918,11 @@ class PdfAssembly(Assembly):
         # project.contents gives way to too (toc_dropped).
         self.contents = contents
         self.toc_dropped = False
+        # The generated title page or verso that opens the book, the last
+        # of them, which the contents follow where no generate: toc
+        # places them; the template put them before the book's first page,
+        # which was the title page.
+        self.contents_after = None
         # The page made from the metadata file, when its title is the
         # book's: that title is the title block LaTeX draws, so the page
         # gets no heading of its own. A page whose title is its own --
@@ -1042,13 +1055,25 @@ class PdfAssembly(Assembly):
         elif entry.generate == "toc" and not self.contents:
             self.toc_dropped = True
         elif entry.generate == "toc":
-            # As the template writes it, depth, link color, and all.
-            color = "" if self.toc_color is None \
-                else f"\\hypersetup{{linkcolor={self.toc_color}}}"
-            self.blocks.append(raw_latex(
-                f"{{{color}\\setcounter{{tocdepth}}{{{self.toc_depth}}}"
-                "\\tableofcontents}"))
+            self.blocks.append(self.contents_block())
             self.toc_placed = True
+        if entry is self.contents_after and self.contents and not self.toc_placed:
+            self.blocks.append(self.contents_block())
+            self.toc_placed = True
+
+    def contents_block(self):
+        """The contents, as the template writes its own: toc-title as their
+        name, its inlines escaped by the writer as any text is, their
+        links' color (contents_color), and their depth."""
+        color = "" if self.toc_color is None \
+            else f"\\hypersetup{{linkcolor={self.toc_color}}}"
+        contents = raw_inline(f"{{{color}\\setcounter{{tocdepth}}{{{self.toc_depth}}}"
+                              "\\tableofcontents}")
+        if not self.toc_title:
+            return {"t": "Plain", "c": [contents]}
+        return {"t": "Plain", "c": [raw_inline("\\renewcommand*\\contentsname{"),
+                                    *json.loads(json.dumps(self.toc_title)), raw_inline("}"),
+                                    contents]}
 
 
 # --------------------------------------------------------------------------
@@ -1683,6 +1708,17 @@ def template_set(value):
     if value.get("t") in ("MetaList", "MetaMap"):
         return bool(value.get("c"))
     return bool(meta_plain(value))
+
+
+def meta_inlines(value):
+    """A metadata field as the inlines the writer gives a template for it,
+    which it escapes as text: its own inlines, or its text's."""
+    if not value:
+        return []
+    if value.get("t") == "MetaInlines":
+        return json.loads(json.dumps(value["c"]))
+    text = meta_plain(value)
+    return [{"t": "Str", "c": text}] if text else []
 
 
 def contents_color(meta):
@@ -2673,7 +2709,8 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         divisions=document_class(meta) in FRONTMATTER_CLASSES,
         chapters=document_class(meta) in CHAPTER_CLASSES,
         toc_depth=toc_depth, mark_files=as_latex, contents=contents,
-        book_language=meta_plain(meta.get("lang")), toc_color=contents_color(meta))
+        book_language=meta_plain(meta.get("lang")), toc_color=contents_color(meta),
+        toc_title=meta_inlines(meta.get("toc-title")))
     assembly.withheld = withheld
     if generated_kinds(tree) & set(colophon.KINDS) and not as_latex:
         # A title page, a verso, and a colophon where contents places them,
@@ -2684,6 +2721,16 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
                                 edition=editions.shown(edition),
                                 review=reviewcounts.read(projectpaths.of(base).work_file(
                                     reviewcounts.NAME)))
+        # With no generate: toc, the contents follow the title page and the
+        # verso where they open the book, as they follow Pandoc's title
+        # page; the template's place, before the book's first page, put
+        # them ahead of both.
+        if "toc" not in generated_kinds(tree):
+            for entry in tree:
+                if is_generated(entry) not in ("title", "verso") \
+                        or is_generated(entry) not in assembly.generated:
+                    break
+                assembly.contents_after = entry
     if len(tree) == 1 and tree[0][0] == "page":
         # The divisions are written where the role changes, between entries,
         # so a book of one page never reached its main matter: numbered i in

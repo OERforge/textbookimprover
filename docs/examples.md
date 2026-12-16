@@ -806,7 +806,7 @@ Adapted by Robert Szarka.
 Published by OERforge.
 ```
 
-The verso, on its back in the PDF, holds the copyright line and the license, the credit to the original ("Adapted from *Introduction to Sociology 3e*, by Tonja R. Conerly, Kathleen Holmes, and Asha Lal Tamang, published by OpenStax, © 2026 OpenStax, used under CC BY-NC-SA 4.0." and the `changes`), and the credit a reuser should give. Without a verso or a colophon in `contents`, the credit to the original is written nowhere but in the metadata, so place one. `generate: toc` is where the PDF's Contents goes: without it, the Contents comes before the book's first page, which here would be the title page. The colophon says how the copy was made, and with `review: true` how much of the text added to make the book accessible was drafted and how much a person has checked (step 5). [Configuration](configuration.md#contents) describes all four.
+The verso, on its back in the PDF, holds the copyright line and the license, the credit to the original ("Adapted from *Introduction to Sociology 3e*, by Tonja R. Conerly, Kathleen Holmes, and Asha Lal Tamang, published by OpenStax, © 2026 OpenStax, used under CC BY-NC-SA 4.0." and the `changes`), and the credit a reuser should give. Without a verso or a colophon in `contents`, the credit to the original is written nowhere but in the metadata, so place one. `generate: toc` is where the Contents goes; without it, the PDF's would follow the title page and the verso all the same. The colophon says how the copy was made, and with `review: true` how much of the text added to make the book accessible was drafted and how much a person has checked (step 5). [Configuration](configuration.md#contents) describes all four.
 
 A target with `part: slides` builds the decks: `source` writes each deck back as a remediated PowerPoint file, `html` as a page, and `pdf` as a PDF ([Slides](slides.md)).
 
@@ -995,7 +995,7 @@ header-includes:
   - \definecolor{OERLinkBlue}{HTML}{005AC8}
 ```
 
-`colorlinks` is Pandoc's, whose own colors are a dark red for links within the book and pure blue for links out of it; pure blue has a contrast of 2.4:1 against black text, short of the 3:1 WCAG asks of a link told from its text by color alone. #005AC8 has 3.3:1 against the text and 6.4:1 against the page. The Contents, which `generate: toc` places, takes the links' color too.
+`colorlinks` is Pandoc's, whose own colors are a dark red for links within the book and pure blue for links out of it; pure blue has a contrast of 2.4:1 against black text, short of the 3:1 WCAG asks of a link told from its text by color alone. #005AC8 has 3.3:1 against the text and 6.4:1 against the page. The Contents, which `generate: toc` places, is in `toccolor`, black, as Pandoc's own contents would be.
 
 1.0 is packed, so its inputs are settled, and the next run stops:
 

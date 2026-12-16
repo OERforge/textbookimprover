@@ -4524,6 +4524,95 @@ def case_identity_check(work):
     ]
 
 
+def case_contents_place_and_style(work):
+    """The PDF's contents where no generate: toc places them, after the
+    title page and the verso that open the book, not before them; and
+    contents a generate: toc places named by toc-title, as Pandoc's
+    template names its own, its text escaped by the writer, beside their
+    links' color (toccolor), as a latex target's source shows. (The
+    metadata file's own raw LaTeX is written as it is, as the template
+    writes it, and a level below yes refuses the file.)"""
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None or shutil.which("pdftotext") is None:
+        print("  skip  lualatex or pdftotext not installed; the PDF's contents aren't checked")
+        return []
+
+    def write(name, text, base):
+        path = os.path.join(base, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(base, contents, layout, pdf=True):
+        write("project.yaml", "project:\n  identifier: org.example.contents\n"
+              "  title: Principles of Economics\n  authors: [Ann Lee]\n"
+              "  license: CC-BY-4.0\n  contents:\n" + contents, base)
+        write("pdf-layout.yaml", layout, base)
+        # A latex target writes the LaTeX the PDF is built from, and runs
+        # none, so a value LaTeX would stop on is seen as it's written.
+        write("conversion.yaml", "targets:\n"
+              + ("  pdf:\n    format: pdf\n    pdf:\n      metadata: pdf-layout.yaml\n"
+                 if pdf else "")
+              + "  tex:\n    format: latex\n    pdf:\n      metadata: pdf-layout.yaml\n", base)
+        write("src/book/one.md", "# One\n\nA page.\n", base)
+        write("src/book/two.md", "# Two\n\nAnother.\n", base)
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=base, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL,
+                              env=dict(os.environ, SOURCE_DATE_EPOCH="1764115200"))
+
+    def pages(base):
+        pdf = os.path.join(base, "output", "pdf", "org.example.contents.pdf")
+        if not os.path.isfile(pdf):
+            return []
+        text = subprocess.run(["pdftotext", pdf, "-"], capture_output=True, text=True).stdout
+        return [" ".join(page.split()) for page in text.split("\f")]
+
+    def source(base):
+        folder = os.path.join(base, "output", "tex")
+        return "".join(open(os.path.join(folder, n), encoding="utf-8").read()
+                       for n in sorted(os.listdir(folder)) if n.endswith(".tex")) \
+            if os.path.isdir(folder) else ""
+    opening = work + "-opening"
+    placed = work + "-placed"
+    plain = work + "-plain"
+    styled = ("colorlinks: true\nlinkcolor: blue\ntoccolor: black\n"
+              "toc-title: In This Book\n")
+    first = build(opening, "    - generate: title\n    - generate: verso\n    - one\n"
+                  "    - two\n", styled)
+    second = build(placed, "    - generate: title\n    - generate: verso\n"
+                   "    - generate: toc\n    - one\n    - two\n",
+                   "colorlinks: true\nlinkcolor: blue\ntoccolor: black\n"
+                   "toc-title: Costs & Benefits\n")
+    third = build(plain, "    - generate: toc\n    - one\n    - two\n", "colorlinks: false\n")
+    opened = pages(opening)
+    placed_pages = pages(placed)
+    styled_source = " ".join(source(placed).split())
+    return [
+        ("each run succeeds",
+         lambda: first.returncode == second.returncode == third.returncode == 0
+         or fail("\n".join(r.stderr[-800:] for r in (first, second, third)))),
+        ("with no generate: toc, the title page first, the verso on its back, then the "
+         "contents, named by toc-title",
+         lambda: len(opened) > 3 and opened[0].startswith("Principles of Economics")
+         and opened[1].startswith("Copyright") and opened[2].startswith("In This Book")
+         and "One" in opened[2] or fail(repr(opened[:4]))),
+        ("contents generate: toc places: toc-title their name, its text escaped, before "
+         "toccolor, their links' color",
+         lambda: re.search(r"\\renewcommand\*\\contentsname\{Costs \\& Benefits\}\{\\hypersetup"
+                           r"\{linkcolor=black\}\\setcounter\{tocdepth\}\{\d\}"
+                           r"\\tableofcontents\}", styled_source)
+         and len(placed_pages) > 3 and placed_pages[2].startswith("Costs & Benefits")
+         or fail((styled_source[:1500], placed_pages[:4]))),
+        ("without toc-title, and with colorlinks off, the contents as before: no name, no "
+         "color",
+         lambda: re.search(r"\{\\setcounter\{tocdepth\}\{\d\}\\tableofcontents\}", source(plain))
+         and "contentsname" not in source(plain) and "linkcolor=" not in source(plain)
+         or fail(source(plain)[:1500])),
+    ]
+
+
 def case_isbn_hyphens(work):
     """An ISBN's hyphens checked against the ISBN agency's ranges before
     anything is converted, by the suites' own range message: hyphens
@@ -18611,6 +18700,8 @@ CASES = [
     ("a license page by page", case_page_licenses),
     ("a colophon, the book's credits and how a copy was made", case_colophon),
     ("a title page and a verso", case_title_page_and_verso),
+    ("the PDF's contents after the title page and verso, as the template writes its own",
+     case_contents_place_and_style),
     ("an ISBN's hyphens checked against its agency's ranges", case_isbn_hyphens),
     ("a page's author in each target's metadata, its byline shown or not", case_author_byline),
     ("every file a run reads, in the inventory of inputs", case_inputs_traced),
