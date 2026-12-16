@@ -159,7 +159,7 @@ def check_copyright(value, where):
         many = isinstance(holders, list)
         for index, holder in enumerate(holders if many else [holders]):
             here = people.entry(f"{where}.holder", index + 1) if many else f"{where}'s holder"
-            kind = "organization" if isinstance(holder, dict) and "ror" in holder else "person"
+            kind = "organization" if people.is_organization(holder) else "person"
             done, more = people.check(holder, here, kind)
             problems += more
             if done is not None:

@@ -5,9 +5,12 @@ An author, an adapter, an editor, or a contributor is a name, or a
 mapping with name and, optionally, given, family, orcid, and
 affiliation; a contributor's mapping has a role too, a MARC relator by
 its code (ill) or its term (illustrator). The publisher and an
-affiliation are a name, or a mapping with name and, optionally, ror. A
-name alone stays valid wherever one is taken, so a setting written as a
-list of names reads as it always did.
+affiliation are a name, or a mapping with name and, optionally, ror and
+url, the organization's own address. A contributor's mapping that gives
+ror or url is an organization's, with name, ror, url, and role, as is a
+copyright holder's (is_organization). A name alone stays valid wherever
+one is taken, so a setting written as a list of names reads as it
+always did.
 
 A person's given and family names are theirs to give, never split from
 name by TextbookImprover, since a program can't do that safely; where
@@ -16,7 +19,9 @@ iD is checked for its check digit (ISO 7064 MOD 11-2, as ORCID describes
 it) and a ROR ID for its form and its two-digit checksum, so that a
 mistyped one is caught where it's set rather than in a deposit's record.
 Each may be given bare or as its address, and is written as its address,
-the form both registries prefer.
+the form both registries prefer. An organization's url is checked as
+any address a setting gives is (identifiers.url), and never fetched: the
+reader sees the name, linked to it.
 
 The relators are the MARC code list's, as Pandoc 3.14's EPUB writer
 holds them (relatorMap, src/Text/Pandoc/Writers/EPUB.hs): 261 terms, each
@@ -53,7 +58,8 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 PERSON_KEYS = ("name", "given", "family", "orcid", "affiliation")
 CONTRIBUTOR_KEYS = PERSON_KEYS + ("role",)
-ORGANIZATION_KEYS = ("name", "ror")
+ORGANIZATION_KEYS = ("name", "ror", "url")
+ORGANIZATION_CONTRIBUTOR_KEYS = ORGANIZATION_KEYS + ("role",)
 FUNDING_KEYS = ("funder", "award")
 AWARD_KEYS = ("number", "title", "url")
 
@@ -187,6 +193,12 @@ def relator(role):
     return RELATORS.get(text)
 
 
+def is_organization(entry):
+    """Whether a mapping a setting gives names an organization: one with
+    ror or url, which a person's doesn't take."""
+    return isinstance(entry, dict) and ("ror" in entry or "url" in entry)
+
+
 def name(entry):
     """The name of a person or an organization, as a setting gives it."""
     if isinstance(entry, dict):
@@ -210,19 +222,29 @@ def _vcard_text(text):
     return re.sub(r"([\\,;])", r"\\\1", str(text))
 
 
+def _vcard_uri(text):
+    """An address as a vCard's URL takes it: a character a URI doesn't
+    (RFC 3986), a backslash, a brace, or a quote, say, percent-encoded, so
+    that no reader takes a backslash for the escape it is in a vCard's
+    text."""
+    from urllib.parse import quote
+    return quote(str(text), safe=":/?#[]@!$&'()*+,;=%-._~")
+
+
 def vcard(entry, organization=False):
     """A person or an organization as a vCard 3.0 (RFC 2426), as IEEE
     LOM's contribute takes one for its entity: FN and N, which 3.0
     requires, N's family and given parts where the mapping sets them; the
     affiliation's name as ORG, or the organization's own; and the ORCID iD,
-    or the ROR ID, as URL."""
+    or the ROR ID and the organization's own address, each as a URL."""
     lines = ["BEGIN:VCARD", "VERSION:3.0", "FN:" + _vcard_text(name(entry))]
     mapping = entry if isinstance(entry, dict) else {}
     if organization:
         lines.append("N:;;;;")
         lines.append("ORG:" + _vcard_text(name(entry)))
-        if mapping.get("ror"):
-            lines.append("URL:" + mapping["ror"])
+        for key in ("ror", "url"):
+            if mapping.get(key):
+                lines.append("URL:" + _vcard_uri(mapping[key]))
     else:
         lines.append("N:%s;%s;;;" % (_vcard_text(mapping.get("family") or ""),
                                        _vcard_text(mapping.get("given") or "")))
@@ -326,6 +348,8 @@ def _check(value, where, kind):
         return text, []
     allowed = {"person": PERSON_KEYS, "contributor": CONTRIBUTOR_KEYS,
                "organization": ORGANIZATION_KEYS}[kind]
+    if kind == "contributor" and is_organization(value):
+        allowed = ORGANIZATION_CONTRIBUTOR_KEYS
     unknown = sorted(str(k) for k in value if k not in allowed)
     if unknown:
         problems.append(f"{where} has {', '.join(unknown)}, which it doesn't take; it takes "
@@ -359,6 +383,13 @@ def _check(value, where, kind):
                 text = ror(text)
             except ValueError as exc:
                 problems.append(f"{where}'s ror: {exc}")
+                continue
+        elif key == "url":
+            import identifiers
+            try:
+                text = identifiers.url(text)
+            except ValueError as exc:
+                problems.append(f"{where}'s url: {exc}")
                 continue
         elif key == "role":
             code = relator(text)

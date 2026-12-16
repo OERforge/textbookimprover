@@ -82,7 +82,7 @@ Words a catalog can find the book by. An EPUB records each as a subject, a PDF a
 
 **`publisher`**—`organization`; default `""` (empty)
 
-Who published the book: a name, or a mapping with name and ror, the organization's ROR ID (https://ror.org/00y93ak93 or 00y93ak93), checked for its checksum. An EPUB records the name as its publisher, as a PDF's XMP does, and a cartridge's manifest the publisher, with the date.
+Who published the book: a name, or a mapping with name and, as you like, ror, the organization's ROR ID (https://ror.org/00y93ak93 or 00y93ak93), checked for its checksum, and url, its own address (http or https), which is never fetched. The credits link the name to its address, or else its ROR ID. An EPUB records the name as its publisher, as a PDF's XMP does, and a cartridge's manifest the publisher, with the date, the ROR ID and the address in its vCard; a project archive's crate records the publisher by its ROR ID, its url the address.
 
 ## place
 
@@ -98,7 +98,7 @@ The country it's published in.
 
 **`funding`**—`list`; default `[]`
 
-Who paid for the book, one entry each: the funder's name, or a mapping with funder (a name, or a mapping with name and ror, the funder's ROR ID, checked for its checksum) and, as you like, award: the award's number or name as the funder gives it, or a mapping with number, title, and url, as DataCite's awardNumber, awardTitle, and awardURI. An EPUB records each funder as a contributor, a funder (MARC's fnd); a project archive's crate records each funder and its award.
+Who paid for the book, one entry each: the funder's name, or a mapping with funder (a name, or a mapping with name, ror, and url, as the publisher is given) and, as you like, award: the award's number or name as the funder gives it, or a mapping with number, title, and url, as DataCite's awardNumber, awardTitle, and awardURI. An EPUB records each funder as a contributor, a funder (MARC's fnd); a project archive's crate records each funder and its award.
 
 **`contact`**—`contact`; default `""` (empty)
 
@@ -122,7 +122,7 @@ The day this version of the book was published, as YYYY-MM-DD: the release's dat
 
 **`copyright`**—`copyright`; default `""` (empty)
 
-The book's copyright line, as it should read (© 2026 Robert Szarka), or its parts: holder, a person or an organization as the publisher is given, or a list of them; year, a year or a range of years (2024-2026), the year of published where it's not given; and text, words of your own after them. From the parts the line reads "Copyright 2026 Robert Szarka." and then the text. An EPUB records the line, with the license, as its rights; a PDF as its copyright; a cartridge's manifest in its rights' description.
+The book's copyright line, as it should read (© 2026 Robert Szarka), or its parts: holder, a person, or an organization as the publisher is given (a mapping with ror or url is an organization's), or a list of them; year, a year or a range of years (2024-2026), the year of published where it's not given; and text, words of your own after them. From the parts the line reads "Copyright 2026 Robert Szarka." and then the text. An EPUB records the line, with the license, as its rights; a PDF as its copyright; a cartridge's manifest in its rights' description.
 
 **`license`**—`string`; default `""` (empty)
 
@@ -134,7 +134,7 @@ Pages with a license of their own, or adapted from another work, one entry for e
 
 **`based_on`**—`list`; default `[]`
 
-The books this one is adapted from or based on, one entry each, as convert.py --new-adapter and --new-author write it: the original's title, and as you know them its identifier, version, authors, editors (each written as an author is), publisher, copyright line, license, doi, url, and inputs (its manifest's digest); relation, adaptation (the default) or new-work; changes, what you changed, in a sentence or two; permission, the right to adapt or relicense it where its license doesn't give it ("Adapted by its copyright holder, Robert Szarka.", or a permission obtained), as --holder and --permission write it; and its own based_on, for a chain of adaptations. The verso, or the colophon with no verso, credits each as Creative Commons asks: "Adapted from" or "Based on", the title linked to its DOI or address, its version, its people, publisher, copyright line, and license ("originally under" it where a permission is given), then the permission and the changes. An EPUB records a new work's original authors and editors as its antecedents (MARC's ant) and the credit in its rights; a cartridge's manifest names each in a relation of the kind isbasedon. A ShareAlike original whose license differs from the book's, and a NoDerivatives one, are warned of, unless it has a permission or its rights holders (its copyright's holders, or else its authors, or else its publisher) are the book's, matched by ORCID iD or ROR ID or else by name.
+The books this one is adapted from or based on, one entry each, as convert.py --new-adapter and --new-author write it: the original's title, and as you know them its identifier, version, authors, editors (each written as an author is), publisher (written as the book's is, the credit linking its name to its url), copyright line, license, doi, url, and inputs (its manifest's digest); relation, adaptation (the default) or new-work; changes, what you changed, in a sentence or two; permission, the right to adapt or relicense it where its license doesn't give it ("Adapted by its copyright holder, Robert Szarka.", or a permission obtained), as --holder and --permission write it; and its own based_on, for a chain of adaptations. The verso, or the colophon with no verso, credits each as Creative Commons asks: "Adapted from" or "Based on", the title linked to its DOI or address, its version, its people, publisher, copyright line, and license ("originally under" it where a permission is given), then the permission and the changes. An EPUB records a new work's original authors and editors as its antecedents (MARC's ant) and the credit in its rights; a cartridge's manifest names each in a relation of the kind isbasedon. A ShareAlike original whose license differs from the book's, and a NoDerivatives one, are warned of, unless it has a permission or its rights holders (its copyright's holders, or else its authors, or else its publisher) are the book's, matched by ORCID iD or ROR ID or else by name.
 
 ## education
 
@@ -198,7 +198,7 @@ Number the book's structure the way a printed book does: groups and top-level pa
 
 **`authors`**—`list`; default `[]`
 
-Who wrote the book, one entry each: a name, as a reader should see it, or a mapping with name and, as you like, given and family (the parts of the name, which nothing works out for you), orcid (an ORCID iD, 0000-0002-1825-0097 or its address, checked for its check digit), and affiliation (a name, or a mapping with name and ror). An EPUB records each as a creator, an author, filed under "family, given" where both are given; a PDF names each as its author; a cartridge's manifest gives each, as a vCard, as an author. For an OpenStax book the publisher is usually the right entry.
+Who wrote the book, one entry each: a name, as a reader should see it, or a mapping with name and, as you like, given and family (the parts of the name, which nothing works out for you), orcid (an ORCID iD, 0000-0002-1825-0097 or its address, checked for its check digit), and affiliation (a name, or a mapping with name, ror, and url, as the publisher is given). An EPUB records each as a creator, an author, filed under "family, given" where both are given; a PDF names each as its author; a cartridge's manifest gives each, as a vCard, as an author. For an OpenStax book the publisher is usually the right entry.
 
 **`adapters`**—`list`; default `[]`
 
@@ -210,7 +210,7 @@ Who edited the book, each written as an author is. An EPUB records each as a cre
 
 **`contributors`**—`list`; default `[]`
 
-Who else had a hand in the book, each a mapping written as an author's is, with a role: a MARC relator, by its code (ill) or its term (illustrator), from the Library of Congress's list (https://www.loc.gov/marc/relators/relaterm.html). An EPUB records each as a contributor in that role; a cartridge's manifest has no place for one.
+Who else had a hand in the book, each a mapping written as an author's is, with a role: a MARC relator, by its code (ill) or its term (illustrator), from the Library of Congress's list (https://www.loc.gov/marc/relators/relaterm.html). An organization, a sponsor (spn) say, is a mapping with name, ror or url, as the publisher is given, and role. An EPUB records each as a contributor in that role; a project archive's crate records an organization as one; a cartridge's manifest has no place for one.
 
 **`passthrough`**—`path`; default `_pt`
 

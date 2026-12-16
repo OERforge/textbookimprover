@@ -3595,6 +3595,97 @@ def case_colophon(work):
     return checks
 
 
+def case_organization_url(work):
+    """An organization's own address (url), checked as any address a
+    setting gives is and holding what HTML and LaTeX would read as their
+    own (a quote, angle brackets, braces, backslashes, a percent sign,
+    a hash), is what its name links to on the title page and the verso:
+    the publisher, a sponsor among the contributors, and an original's
+    publisher. The name is what's shown; the HTML's href is escaped, the
+    PDF builds, its links the addresses Pandoc's writer encodes, and its
+    text holds no address; the cartridge's vCard has it, percent-encoded."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    pdf_too = shutil.which("lualatex") is not None and shutil.which("pdftotext") is not None
+    if not pdf_too:
+        print("  skip  lualatex or pdftotext not installed; the PDF's links aren't checked")
+    hostile = r'https://oerforge.org/a{b}\c%d#e"f<g>h&i\input{x}'
+    write("project.yaml", "project:\n  identifier: org.example.sited\n"
+          "  title: Principles of Economics\n  version: '1.0'\n  authors: [Ann Lee]\n"
+          "  license: CC-BY-4.0\n"
+          "  publisher: {name: OERforge, url: '" + hostile + "'}\n"
+          "  contributors:\n    - {name: 'A } Foundation', url: 'https://found.example.org/}"
+          "\\end{document}', role: spn}\n"
+          "  based_on:\n    - title: Old Book\n      license: CC-BY-4.0\n"
+          "      publisher: {name: OpenStax, url: 'https://openstax.org/x}\\def'}\n"
+          "  contents:\n    - generate: title\n    - generate: verso\n    - one\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          + ("  pdf:\n    format: pdf\n" if pdf_too else ""))
+    write("src/book/one.md", "# One\n\nA page.\n")
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                           "--quiet"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL,
+                          env=dict(os.environ, SOURCE_DATE_EPOCH="1764115200"))
+
+    def read(*parts):
+        path = os.path.join(work, "output", *parts)
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    title, verso = (" ".join(read("html", name).split())
+                    for name in ("title-page.html", "verso.html"))
+    manifest = read("packages", "cartridge", "imsmanifest.xml")
+    checks = [
+        ("the run succeeds", lambda: done.returncode == 0 or fail(done.stderr[-1500:])),
+        ("the HTML title page links each organization's name to its address, escaped",
+         lambda: '<a href="https://oerforge.org/a{b}\\c%d#e&quot;f&lt;g&gt;h&amp;i\\input{x}"'
+         '>OERforge</a>' in title
+         and '<a href="https://found.example.org/}\\end{document}">A } Foundation</a>' in title
+         or fail(title[-1500:])),
+        ("the verso links the original's publisher to its address",
+         lambda: '<a href="https://openstax.org/x}\\def">OpenStax</a>' in verso
+         or fail(verso[-1500:])),
+        ("the cartridge's vCard gives the publisher's address, percent-encoded",
+         lambda: "URL:https://oerforge.org/a%7Bb%7D%5Cc%d#e%22f%3Cg%3Eh&amp;i%5Cinput%7Bx%7D"
+         in manifest or fail(manifest[:3000])),
+    ]
+    if pdf_too:
+        pdf = os.path.join(work, "output", "pdf", "org.example.sited.pdf")
+
+        def uris():
+            if not os.path.isfile(pdf):
+                return []
+            import pypdf
+            return [annot.get_object()["/A"]["/URI"]
+                    for page in pypdf.PdfReader(pdf).pages
+                    for annot in page.get("/Annots") or []
+                    if "/A" in annot.get_object() and "/URI" in annot.get_object()["/A"]]
+
+        def text():
+            if not os.path.isfile(pdf):
+                return ""
+            return " ".join(subprocess.run(["pdftotext", pdf, "-"], capture_output=True,
+                                           text=True).stdout.split())
+        checks += [
+            ("the PDF builds, each name linked to its address as Pandoc's writer encodes it, "
+             "and no address in its text",
+             lambda: {"https://oerforge.org/a%7Bb%7D/c%d#e%22f%3Cg%3Eh&i/input%7Bx%7D",
+                      "https://found.example.org/%7D/end%7Bdocument%7D",
+                      "https://openstax.org/x%7D/def"} <= set(uris())
+             and "Published by OERforge." in text() and "Sponsor: A } Foundation." in text()
+             and "published by OpenStax" in text() and "oerforge.org" not in text()
+             or fail(repr((uris(), text()[:800])))),
+        ]
+    return checks
+
+
 def case_title_page_and_verso(work):
     """A title page and a verso where contents places them (generate:
     title, generate: verso), beside a colophon: in the HTML target a title
@@ -18719,6 +18810,7 @@ CASES = [
     ("a license page by page", case_page_licenses),
     ("a colophon, the book's credits and how a copy was made", case_colophon),
     ("a title page and a verso", case_title_page_and_verso),
+    ("an organization's own address, linked from its name and escaped", case_organization_url),
     ("the PDF's contents after the title page and verso, as the template writes its own",
      case_contents_place_and_style),
     ("an ISBN's hyphens checked against its agency's ranges", case_isbn_hyphens),

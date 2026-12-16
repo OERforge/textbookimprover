@@ -185,7 +185,8 @@ def credit_parts(entry):
     licenses.tasl_parts gives them: "Adapted from" or "Based on", the
     title (kind "title", linked to its DOI or address), its version, by
     its authors (or its publisher where it names none), edited by its
-    editors, published by its publisher, its copyright line, and the
+    editors, published by its publisher (kind "publisher", linked to its
+    own address where it gives one), its copyright line, and the
     license (kind "license", linked to its deed), "used under"; then
     "itself adapted from" each of its own originals; then the adapter's
     changes. English, as the verso is."""
@@ -214,8 +215,14 @@ def credit_parts(entry):
         if edited:
             runs.append((", edited by " + licenses.names_joined(edited), "", ""))
         if people.name(item.get("publisher")):
-            runs.append((", published by " + licenses.one_line(people.name(item["publisher"])),
-                         "", ""))
+            publisher = item["publisher"]
+            site = publisher.get("url") if isinstance(publisher, dict) else ""
+            try:
+                site = identifiers.url(site) if site else ""
+            except ValueError:
+                site = ""
+            runs += [(", published by ", "", ""),
+                     (licenses.one_line(people.name(publisher)), "publisher", site)]
         line = licenses.copyright_line(item.get("copyright"))
         if line:
             runs.append((", " + line.rstrip("."), "", ""))

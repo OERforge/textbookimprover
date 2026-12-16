@@ -4046,7 +4046,11 @@ def check_people():
     """lib/people.py and the settings that name people: an ORCID iD and a
     ROR ID checked and written as their addresses, a MARC role by its term
     or its code, a person a name or a mapping, and what's wrong with one
-    named by its place in the project's settings."""
+    named by its place in the project's settings; an organization's url,
+    the publisher's, an affiliation's, a funder's, a copyright holder's
+    and an original's publisher's, and a contributor's with a role, an
+    address checked, refused on a person, and in a vCard after its ROR
+    ID."""
     import people
     ids = [people.orcid(v) for v in ("0000-0002-1825-0097", "https://orcid.org/0000-0002-1694-233x",
                                      "0000000218250097")]
@@ -4085,6 +4089,29 @@ def check_people():
                      "  funding:\n    - {award: G-1}\n    - {funder: Example, grant: 1}\n"
                      "    - {funder: Example, award: {number: G-2, url: example.org}}\n"
                      "    - {funder: Example, award: {url: https://example.org/g}}\n")
+    sited = resolved(
+        "  authors:\n    - name: Ann Lee\n      affiliation: {name: Shepherd University, "
+        "url: \"https://www.shepherd.edu/\"}\n"
+        "  contributors:\n    - {name: OERforge, url: \"https://oerforge.org\", role: spn}\n"
+        "    - {name: Shepherd University, ror: 00y93ak93, role: his}\n"
+        "  publisher: {name: OERforge, url: \"https://oerforge.org/a?b=1&c=%7B#d\"}\n"
+        "  copyright: {holder: {name: OERforge, url: \"https://oerforge.org\"}, year: '2026'}\n"
+        "  funding:\n    - {funder: {name: Example Trust, ror: 02mhbdp94, "
+        "url: \"http://trust.example.org\"}}\n"
+        "  based_on:\n    - title: Old Book\n"
+        "      publisher: {name: OpenStax, url: \"https://openstax.org\"}\n")
+    unsited = resolved(
+        "  authors:\n    - {name: Ann Lee, url: \"https://ann.example.org\"}\n"
+        "  contributors:\n    - {name: OERforge, url: \"https://oerforge.org\"}\n"
+        "    - {name: Ex, url: \"https://ex.example.org\", orcid: 0000-0002-1825-0097, "
+        "role: spn}\n"
+        "  publisher: {name: OERforge, url: \"javascript:alert(1)\"}\n"
+        "  funding:\n    - {funder: {name: Example Trust, url: \"https://\"}}\n"
+        "  copyright: {holder: {name: OERforge, url: \"ftp://oerforge.org\"}}\n"
+        "  based_on:\n    - title: Old Book\n"
+        "      publisher: {name: OpenStax, url: \"https://openstax.org/a b\"}\n")
+    card = people.vcard({"name": "OERforge, Inc.", "ror": "https://ror.org/00y93ak93",
+                         "url": "https://oerforge.org/a\\b{c}\"d,e;f%20#g"}, organization=True)
     funded = resolved("  funding:\n    - Example Trust\n"
                       "    - {funder: {name: Example Foundation, ror: 02mhbdp94}, award: OER-17}\n"
                       "    - {funder: Example Fund, award: {number: \"17\", title: Open Books,"
@@ -4136,6 +4163,42 @@ def check_people():
              {"funder": "Example Fund", "award": {"number": "17", "title": "Open Books",
                                                   "url": "https://example.org/awards/17"}}]
          and funded.project["contact"] == "econ-book@example.edu" or fail(repr(funded))),
+        ("an organization's url taken wherever an organization goes, as given, a "
+         "contributor with ror or url an organization with its role, a copyright holder with "
+         "url one too",
+         lambda: not isinstance(sited, str)
+         and sited.project["authors"][0]["affiliation"]["url"] == "https://www.shepherd.edu/"
+         and sited.project["contributors"] == [
+             {"name": "OERforge", "url": "https://oerforge.org", "role": "spn"},
+             {"name": "Shepherd University", "ror": "https://ror.org/00y93ak93", "role": "his"}]
+         and sited.project["publisher"] == {"name": "OERforge",
+                                            "url": "https://oerforge.org/a?b=1&c=%7B#d"}
+         and sited.project["copyright"]["holder"] == {"name": "OERforge",
+                                                      "url": "https://oerforge.org"}
+         and sited.project["funding"][0]["funder"]["url"] == "http://trust.example.org"
+         and sited.project["based_on"][0]["publisher"] == {"name": "OpenStax",
+                                                           "url": "https://openstax.org"}
+         or fail(repr(sited))),
+        ("a url refused on a person, an address that isn't http or https with a host, or "
+         "holds a space, an organization's contributor without a role or with a person's key, "
+         "each named by its place",
+         lambda: isinstance(unsited, str) and all(part in unsited for part in (
+             "authors' first entry has url, which it doesn't take",
+             "contributors' first entry has no role",
+             "contributors' second entry has orcid, which it doesn't take; it takes name, "
+             "ror, url, role",
+             "publisher's url: 'javascript:alert(1)'",
+             "funding's first entry's funder's url: 'https://'",
+             "copyright's holder's url: 'ftp://oerforge.org'",
+             "publisher's url: 'https://openstax.org/a b'")) or fail(unsited)),
+        ("an organization's vCard gives its ROR ID and then its own address, each a URL, its "
+         "name escaped and the address's backslash, braces, and quote percent-encoded",
+         lambda: card.split("\n") == ["BEGIN:VCARD", "VERSION:3.0", "FN:OERforge\\, Inc.",
+                                      "N:;;;;", "ORG:OERforge\\, Inc.",
+                                      "URL:https://ror.org/00y93ak93",
+                                      "URL:https://oerforge.org/a%5Cb%7Bc%7D%22d,e;f%20#g",
+                                      "END:VCARD"]
+         or fail(card)),
     ]
 
 
@@ -8443,6 +8506,82 @@ def check_colophon():
         ("compare-output.py counts a colophon's words apart, the rest as before",
          lambda: signed["word_count"] == 4 and signed["colophon_word_count"] == 5
          and signed["table_count"] == 1 or fail(repr(signed))),
+    ]
+
+
+def check_organization_url():
+    """An organization's url, where it reaches: the credits link its name
+    to it before its ROR ID, the name shown and never the address; an
+    original's publisher linked to it, its credit's text as before; and the
+    crate an organization's url, its ROR ID its @id or an @id of its own,
+    never the address, so a target's address isn't merged into it, and a
+    contributor with an address an Organization through its Role."""
+    import colophon
+    import crate
+    import lineage
+
+    def links(inlines):
+        found = []
+
+        def walk(node):
+            if isinstance(node, list):
+                for item in node:
+                    walk(item)
+            elif isinstance(node, dict):
+                if node.get("t") == "Link":
+                    found.append((colophon.licenses.one_line(" ".join(
+                        i.get("c", " ") if i.get("t") == "Str" else " "
+                        for i in node["c"][1])), node["c"][2][0]))
+                walk(node.get("c"))
+        walk(inlines)
+        return found
+    both = {"name": "OERforge", "ror": "00y93ak93", "url": "https://oerforge.org/<b>\"x\""}
+    shown = links(colophon.person(both))
+    ror_only = links(colophon.person({"name": "Shepherd University", "ror": "00y93ak93"}))
+    original = {"title": "Old Book", "publisher": {"name": "OpenStax",
+                                                   "url": "https://openstax.org"},
+                "license": "CC-BY-4.0"}
+    runs = lineage.credit_parts(original)
+    para = colophon.credit_para(runs)
+    project = {"title": "Book", "identifier": "org.example.book", "version": "1.0",
+               "license": "CC-BY-4.0", "url": "https://oerforge.org/",
+               "publisher": {"name": "OERforge", "url": "https://oerforge.org/"},
+               "authors": [{"name": "Ann Lee", "affiliation": {
+                   "name": "Shepherd University", "ror": "00y93ak93",
+                   "url": "https://www.shepherd.edu"}}],
+               "contributors": [{"name": "A Foundation", "url": "https://found.example.org",
+                                 "role": "spn"}],
+               "copyright": {"holder": {"name": "OERforge", "url": "https://oerforge.org/"},
+                             "year": "2026"}}
+    graph = crate._Graph()
+    publisher = graph.organization(project["publisher"])
+    affiliation = graph.organization(project["authors"][0]["affiliation"])
+    role = graph.role(project["contributors"][0], "spn", "sponsor")
+    graph.add({"@id": "https://oerforge.org/", "@type": "DataDownload",
+               "contentUrl": "https://oerforge.org/"})
+    entities = graph.entities
+    return [
+        ("an organization's name linked to its own address before its ROR ID, the name "
+         "shown, and to its ROR ID without one",
+         lambda: shown == [("OERforge", "https://oerforge.org/<b>\"x\"")]
+         and ror_only == [("Shepherd University", "https://ror.org/00y93ak93")]
+         or fail(repr((shown, ror_only)))),
+        ("an original's publisher linked to its address, its credit's text as it was",
+         lambda: ("OpenStax", "https://openstax.org") in links(para["c"])
+         and lineage.credit_sentence(original) == "Adapted from Old Book, published by OpenStax, "
+         "used under CC BY 4.0." or fail(repr((links(para["c"]), lineage.credit_sentence(original))))),
+        ("the crate's organization: its ROR ID its @id and its address its url, or an @id of "
+         "its own, never the address, a target at the same address an entity of its own",
+         lambda: affiliation == {"@id": "https://ror.org/00y93ak93"}
+         and entities["https://ror.org/00y93ak93"]["url"] == "https://www.shepherd.edu"
+         and publisher["@id"].startswith("#organization-")
+         and entities[publisher["@id"]]["url"] == "https://oerforge.org/"
+         and entities["https://oerforge.org/"]["@type"] == "DataDownload"
+         or fail(repr(entities))),
+        ("a contributor with an address an Organization through its Role",
+         lambda: entities[entities[role["@id"]]["contributor"]["@id"]]["@type"] == "Organization"
+         and entities[entities[role["@id"]]["contributor"]["@id"]]["url"]
+         == "https://found.example.org" or fail(repr(entities))),
     ]
 
 
@@ -28742,6 +28881,7 @@ GROUPS = [
      check_role_tests),
     ("lib/editions.py, a book's editions", check_editions),
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
+    ("an organization's url, in the credits and the crate", check_organization_url),
     ("lib/reviewcounts.py, the colophon's review counts", check_review_counts),
     ("lib/colophon.py's title page and verso", check_title_page_and_verso),
     ("lib/lineage.py, what a book is adapted from or based on", check_lineage),

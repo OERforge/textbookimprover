@@ -111,14 +111,14 @@ def spaced(text):
 def credit_para(runs):
     """A paragraph of (text, kind, address) runs, as lib/licenses.py's
     tasl_parts and lib/lineage.py's credit_parts give them: a title
-    emphasized, and a title or a license linked where it has an
-    address."""
+    emphasized, and a title, a license, or a publisher linked where it has
+    an address."""
     out = []
     for text, kind, address in runs:
         inlines = spaced(text)
         if kind == "title":
             inlines = [{"t": "Emph", "c": inlines}]
-        if address and kind in ("title", "license"):
+        if address and kind in ("title", "license", "publisher"):
             inlines = [link(inlines, address)]
         for inline in inlines:
             if inline["t"] == "Space" and (not out or out[-1]["t"] == "Space"):
@@ -145,10 +145,12 @@ def joined(items):
 
 def person(entry):
     """A person's or an organization's name as inlines, linked to its
-    ORCID iD or ROR ID where it has one."""
+    ORCID iD, or an organization's to its own address or else its ROR ID,
+    where it has one. The name is what's shown, never the address."""
     name = words(people.name(entry))
     if isinstance(entry, dict):
-        for key, check in (("orcid", people.orcid), ("ror", people.ror)):
+        for key, check in (("orcid", people.orcid), ("url", identifiers.url),
+                           ("ror", people.ror)):
             if entry.get(key):
                 try:
                     return [link(name, check(entry[key]))]

@@ -179,17 +179,25 @@ class _Graph:
         return found
 
     def organization(self, value):
+        """An organization, known by its ROR ID where it has one, else by
+        an @id of the crate's own, and its url its own address where it
+        gives one, else its ROR ID's. Its address isn't its @id: a
+        target's url is a distribution's @id, and an organization at the
+        same address would have been merged into it."""
         named = people.name(value)
         if not named:
             return None
+        mapping = value if isinstance(value, dict) else {}
         entity = {"@type": "Organization", "name": named}
-        ror = value.get("ror") if isinstance(value, dict) else None
         try:
-            entity["@id"] = people.ror(ror) if ror else None
+            entity["@id"] = people.ror(mapping["ror"]) if mapping.get("ror") else None
         except ValueError:
             entity["@id"] = None
         if not entity["@id"]:
             entity["@id"] = self._by_name("Organization", named) or self.local("organization", named)
+        address = _address(mapping.get("url"), identifiers.url)
+        if address:
+            entity["url"] = address
         elif entity["@id"].startswith("https://ror.org/"):
             entity["url"] = entity["@id"]
         return self.add(entity)
@@ -228,8 +236,9 @@ class _Graph:
 
     def role(self, who, code, term):
         """A contributor through a Role, which names MARC's term for what
-        they did: schema.org has no property for an adapter."""
-        found = self.person(who)
+        they did: schema.org has no property for an adapter. A contributor
+        with a ROR ID or an address is an organization."""
+        found = self.organization(who) if people.is_organization(who) else self.person(who)
         if found is None:
             return None
         role_id = self.local("role", f"{term} {people.name(who)}")
@@ -447,8 +456,8 @@ def build(project, files, parts, day, files_only=False, status="Published", run=
     if line:
         root["copyrightNotice"] = line
     held = project.get("copyright") if isinstance(project.get("copyright"), dict) else {}
-    holders = [graph.organization(h) if isinstance(h, dict) and h.get("ror") is not None
-               else graph.person(h) for h in _list(held.get("holder"))]
+    holders = [graph.organization(h) if people.is_organization(h) else graph.person(h)
+               for h in _list(held.get("holder"))]
     if any(holders):
         root["copyrightHolder"] = [h for h in holders if h]
     year = _text(held.get("year")) or (str(project.get("published") or day)[:4] if held else "")

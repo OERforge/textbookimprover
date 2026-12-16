@@ -57,7 +57,7 @@ The table shows where each project setting is written in each book-level output.
 | `adapters`, `editors` | `dc:creator`, roles `adp` and `edt`; title page, as "Adapted by" and "Edited by" | title page, as "Adapted by" and "Edited by" | a `contribute` each, role `editor` |
 | `contributors` | `dc:contributor`, each in its MARC role | — | — |
 | `funding` | `dc:contributor`, role `fnd`, the funder's name | — | — |
-| `publisher` | `dc:publisher`; title page | `dc:publisher` | a `contribute`, role `publisher`, a vCard with the ROR ID's address |
+| `publisher` | `dc:publisher`; title page | `dc:publisher` | a `contribute`, role `publisher`, a vCard with the ROR ID's address and its own |
 | `published` | `dc:date`; title page | `dc:date`; title page | the publisher's `date` |
 | `copyright`, `license` | `dc:rights`, the copyright line and then the license by name and deed; title page | `dc:rights`, the copyright line; `xmpRights:WebStatement`, the deed's address | `rights`: the same statement as its description, with `cost` and `copyrightAndOtherRestrictions` |
 | `based_on` | each original's credit in `dc:rights`, after the license; for a new work (`relation: new-work`), the original's authors, adapters, and editors as `dc:contributor`, role `ant`; the verso | the verso | a `relation`, `isbasedon`, the original's DOI its identifier and its credit the description; and the credit after the version in the description |
@@ -68,7 +68,7 @@ The table shows where each project setting is written in each book-level output.
 | `education.context` | — | — | the educational `context` |
 | `work_type` | — | `prism:aggregationType`: `book` for a Book, `other` for the rest | — |
 
-In the test book, a person's affiliation and name's parts were written only to the cartridge's vCard, except that the EPUB's `file-as` value ("family, given") is built from the name's parts. An ORCID iD and a ROR ID were written to the vCard and, as links, to [a colophon](#a-colophon); neither is written to the EPUB's package document or the PDF's XMP.
+In the test book, a person's affiliation and name's parts were written only to the cartridge's vCard, except that the EPUB's `file-as` value ("family, given") is built from the name's parts. An ORCID iD, a ROR ID, and an organization's own address were written to the vCard and, as links, to [a colophon](#a-colophon); none is written to the EPUB's package document or the PDF's XMP, which have no place for them.
 
 **Settings none of these three outputs records**: `metadata_license`, a subject's `url`, `education.audience`, `resource_type`, `typical_age`, and `time_required`. Each is read and validated, and written only to a project archive's crate ([below](#a-project-archives-crate)). `place`, `contact`, a funder's `award`, `isbn.paperback`, and `isbn.hardcover` are not written to an EPUB's, a PDF's, or a cartridge's metadata either; the crate records them, and they appear on a colophon, in a book that has one.
 
