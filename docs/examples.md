@@ -994,7 +994,7 @@ It's OpenStax's description, read against the figure and written as prose, with 
 
 The row keeps `Claude Opus 5.5` in `Drafted by`, since the value is still a draft for a person to review (step 5).
 
-1.0 is packed, so its inputs are settled, and the next run stops. After the line step 6 quotes, which now counts this page as well, it says:
+1.0 is packed, so its inputs are settled, and the next run stops:
 
 ```bash
 cd ~/books/soc3e
@@ -1088,10 +1088,14 @@ The archive's path comes first, before any option. `--trust-latex yes` is there 
 ```
 WARNING: --trust-latex yes loosens a project archive's default, which is --trust-latex onlysafe: an option given wins over it.
 soc3e/output/archives/soc3e-1.1.tiproj: a project archive of book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.1, extracted into soc3e-1.1-built/; building it there. Its 795 output(s) weren't extracted, since this run makes its own: unpack-project.py extracts them, and --replicate compares a build with them.
+Part book (src/book/):
 output/work/fetched/book isn't in the project, so src/book/ is read as it is, its files the part's own (a project archive records the file without holding it).
-upstream/Enhanced_Lecture_Slides-Sociology3e.zip isn't in the project, so src/slides/ is read as it is, its files the part's own (a project archive records the file without holding it).
 ...
 Output check: 247 page(s), 1 EPUB(s), and 1 PDF(s), nothing found.
+...
+Part slides (src/slides/):
+upstream/Enhanced_Lecture_Slides-Sociology3e.zip isn't in the project, so src/slides/ is read as it is, its files the part's own (a project archive records the file without holding it).
+...
 ```
 
 The rest is as step 10's build. `soc3e-1.1-built/` is a project like the one it was packed from, with neither the repository nor the zip, which its folders in `src/` stand in for; a person given the archive builds the book from it without fetching anything. Unlike a replication, it compares nothing with the archive's outputs.
