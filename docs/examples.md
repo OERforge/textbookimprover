@@ -646,7 +646,7 @@ It differs from the `tagged` copy in one way: every table's headers are declared
 
 ## An OpenStax book, from its CNXML repository to a replicated archive
 
-*Introduction to Sociology 3e*, from the CNXML sources OpenStax keeps on GitHub, with its lecture slides as a second part, to HTML, an EPUB, a PDF, a course cartridge, and remediated decks; then packed as a project archive, built again from that archive to the same bytes, revised, and compared. The output below is from a 20-processor desktop running Ubuntu 22.04 under WSL and a two-processor machine running Ubuntu 24.04, with TextbookImprover at commit ea8d4a0 and the book at OpenStax's commit 1fb76e6; the two printed the same lines wherever both ran a step, and the times are the desktop's unless they say otherwise. The project's settings credit a sample adaptation made to test these steps, not a release.
+*Introduction to Sociology 3e*, from the CNXML sources OpenStax keeps on GitHub, with its lecture slides as a second part, to HTML, an EPUB, a PDF, a course cartridge, and remediated decks; then packed as a project archive, built again from that archive to the same bytes, revised, and compared. The output below is from a 20-processor desktop running Ubuntu 22.04 under WSL and a two-processor machine running Ubuntu 24.04, with TextbookImprover at commit ea8d4a0 (steps 10 and 11 at 9a7906d, on the two-processor machine alone) and the book at OpenStax's commit 1fb76e6; the two printed the same lines wherever both ran a step, and the times are the desktop's unless they say otherwise. The project's settings credit a sample adaptation made to test these steps, not a release.
 
 ### Getting the files
 
@@ -840,7 +840,7 @@ slides-remediated: 1 slide(s) put in the reading order reading-order.csv gives.
 97 value(s) in the sidecars were drafted by TextbookImprover or a model and not yet reviewed (image-alt.csv 75, slide-titles.csv 21, reading-order.csv 1); they're used as they stand. Put a name or initials in a row's Reviewed column once a person has checked it.
 ```
 
-A row the draft left blank, a link kept as it is or an image keeping OpenStax's description, isn't a value, so it isn't counted. The one description still over the limit is a diagram whose 923 characters were drafted down to 346: a description that long belongs in the page's text, where every reader gets it, and the row is one for the person reviewing to settle.
+A row the draft left blank, a link kept as it is or an image keeping OpenStax's description, isn't a value, so it isn't counted. The one description still over the limit is a diagram whose 923 characters were drafted down to 346: a description that long belongs in the page's text, where every reader gets it, which is the change step 10 makes.
 
 **Reviewing the drafts.** Reviewing a row is reading it against what it describes and then saying so in its `Reviewed` column (`reviewed` in `table-headers.csv`), with a name or initials and, if you like, the date. Open the sidecar in a spreadsheet and save it as "CSV UTF-8" ([Sidecar files](sidecars.md#sidecar-files)), or edit it as text. To accept a draft, fill in `Reviewed` and change nothing else. To change one, write the value you want and fill in `Reviewed`; keep `Drafted by` where you've only touched up what was drafted, and clear it where the value is now yours, which then counts as a person's. File by file:
 
@@ -860,7 +860,7 @@ A row the draft left blank, a link kept as it is or an image keeping OpenStax's 
   1-1-what-is-sociology/media/CNX_Soc2e_Figure_01_01_002.jpg,"Four hikers, the leader using a wheelchair, walk a path through a dense forest, all with backpacks.",1-1-what-is-sociology,too long (123 characters),…,Claude Opus 5.5,RS
   ```
 
-  Changing one: the draft for the portraits in section 1.2, "Portraits of Plato and Aristotle, Confucius, Khaldun, Voltaire, and Mary Wollstonecraft.", becomes "Portraits of Plato and Aristotle, Confucius, Ibn Khaldun, Voltaire, and Mary Wollstonecraft.", touched up from the draft, so `Drafted by` stays and `Reviewed` is filled in. A blank `Alt` keeps OpenStax's description; `[decorative]` says the image carries no meaning. For Soc3e_11_03_03.jpg, the reviewer might move the description into the page's text in `src/book/` (step 6) and shorten the alt text to say what the diagram is.
+  Changing one: the draft for the portraits in section 1.2, "Portraits of Plato and Aristotle, Confucius, Khaldun, Voltaire, and Mary Wollstonecraft.", becomes "Portraits of Plato and Aristotle, Confucius, Ibn Khaldun, Voltaire, and Mary Wollstonecraft.", touched up from the draft, so `Drafted by` stays and `Reviewed` is filled in. A blank `Alt` keeps OpenStax's description; `[decorative]` says the image carries no meaning. For Soc3e_11_03_03.jpg, the better change is to move the description into the page's text in `src/book/` and shorten the alt text to say what the diagram is, as step 10 does.
 
 - **`table-captions.csv`.** Read the description against Table 7.2 and accept it, or rewrite it and clear `Drafted by`:
 
@@ -980,24 +980,21 @@ Every output came out byte for byte the same, and it exits 0. `REVEALJS_DIR` was
 
 ### 10. A new version
 
-The book's `pdf-layout.yaml` was copied before the default page colored its links, and a copy keeps the values it was made with, so the PDF's links are in the text's color, black. (A copy made since has the default's links, blue `#005AC8`, under the name `oerlink`, and has the lines below already: a key given twice stops the build.) To color them, add to `pdf-layout.yaml`:
+Step 5 left one description over the limit: figure 11.5's, a diagram of the cycle of implicit bias and structural racism, which Claude drafted down from OpenStax's 923 characters to 346. A description that long belongs in the page's text, where every reader gets it, with alt text that says what the figure is and where its description is. In `src/book/11-3-prejudice-discrimination-and-racism.html`, after the figure (the `</figure>` after its caption, "Implicit Bias and Structural Racialization (Osta and Vasquez 2021)"), add a paragraph:
 
-```yaml
-
-# Links in a blue with 3:1 contrast against black text and 6.4:1 against white.
-colorlinks: true
-linkcolor: OERLinkBlue
-urlcolor: OERLinkBlue
-citecolor: OERLinkBlue
-filecolor: OERLinkBlue
-toccolor: black
-header-includes:
-  - \definecolor{OERLinkBlue}{HTML}{005AC8}
+```html
+<p id="figure-11-5-description">Figure 11.5 draws the vicious cycle as three arrows in a circle, each leading to the next, around a center where implicit bias and structural racism each lead to the other. The first arrow is history, policies, and practices: race was created to justify enslaving people from Africa, and policies and practices that consolidate and protect power give people called White unearned economic, cultural, and political advantage, and people of color disadvantage, in voting rights, FHA loans, residential segregation, access to education, green space, resources, safety, and healthcare, and jobs, hiring, and advancement. They lead to the second, inequitable outcomes and racial disparities: outcomes and experiences resulting from policy decisions in health, housing, employment, education, and life expectancy. These lead to the third, priming, associations, and assumptions: dominant narratives about race, coupled with racialized structural arrangements, prime us to believe that people of color are inferior to White people. And those lead back to history, policies, and practices.</p>
 ```
 
-`colorlinks` is Pandoc's, whose own colors are a dark red for links within the book and pure blue for links out of it; pure blue has a contrast of 2.4:1 against black text, short of the 3:1 WCAG asks of a link told from its text by color alone. #005AC8 has 3.3:1 against the text and 6.4:1 against the page. The Contents, which `generate: toc` places, is in `toccolor`, black, as Pandoc's own contents would be.
+It's OpenStax's description, read against the figure and written as prose, with two of its slips corrected ("beelove", and "Politics" where the figure has "Policies"). Then, in `sidecars/book/image-alt.csv`, give the figure's row a short `Alt`:
 
-1.0 is packed, so its inputs are settled, and the next run stops:
+```
+11-3-prejudice-discrimination-and-racism/media/Soc3e_11_03_03.jpg,"A cycle of three arrows around implicit bias and structural racism, described in the text after the figure.",…
+```
+
+The row keeps `Claude Opus 5.5` in `Drafted by`, since the value is still a draft for a person to review (step 5).
+
+1.0 is packed, so its inputs are settled, and the next run stops. After the line step 6 quotes, which now counts this page as well, it says:
 
 ```bash
 cd ~/books/soc3e
@@ -1005,12 +1002,13 @@ python3 $T/bin/convert.py --quiet --zip
 ```
 
 ```
-The book's inputs have changed since book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.0 was recorded in ti-archive.yaml (1 file(s): pdf-layout.yaml; all of them in output/reports/archive-changes.csv).
+The book's inputs have changed since book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.0 was recorded in ti-archive.yaml (2 file(s): sidecars/book/image-alt.csv, src/book/11-3-prejudice-discrimination-and-racism.html; all of them in output/reports/archive-changes.csv).
 If this is your book, run again with --new-version to make it version 1.1, which writes the settings for it to project-revised.yaml for you to copy in.
 If you're adapting someone else's book, run again with your name as its adapter:
     --new-adapter "Your Name" [--publisher "Your Institution"]
 or, if your changes make it a new work of your own, with --new-author instead; either writes project-adapted.yaml, with an identifier of its own and the original in project.based_on.
 To build it anyway, not as a release, run again with --draft. Nothing was built.
+Build record: output/ti-build.yaml.
 ```
 
 This is a new version of the same book:
@@ -1023,39 +1021,58 @@ python3 $T/bin/pack-project.py --with-outputs --built-by "Robert Szarka" --built
 python3 $T/bin/compare-projects.py output/archives/soc3e-1.0.tiproj output/archives/soc3e-1.1.tiproj
 ```
 
-`project-revised.yaml` differs from `project.yaml` in its version alone, 1.1. The build, which took 14 minutes, begins:
+`project-revised.yaml` differs from `project.yaml` in its version alone, 1.1. The build, which took 21 minutes on the two-processor machine, begins:
 
 ```
 NOTE: ti-archive.yaml records book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.0; this is version 1.1, so it's built as a revision of it.
 ```
 
-and its PDF's links are blue. The comparison, which took 8 seconds and exits 1 because the two differ:
+and no longer finds figure 11.5's description over the limit. The comparison, which took 7 seconds and exits 1 because the two differ:
 
 ```
 soc3e-1.0.tiproj: an archive, book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.0, released 2026-12-16
 soc3e-1.1.tiproj: an archive, book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.1, released 2026-12-16
 soc3e-1.1.tiproj came from soc3e-1.0.tiproj: a revision of it.
   project.version: "1.0" → "1.1"
-30 file(s) changed, 1 file(s) added.
+33 file(s) changed, 1 file(s) added.
   changed  output/epub/book-746f171e-0d6a-4ef2-b69d-367880872f4a.epub (output): compared by its hash
+  changed  output/html/11-3-prejudice-discrimination-and-racism.html (output): 18 line(s) added, 1 removed
   changed  output/html/title-page.html (output): 1 line(s) added, 1 removed
   changed  output/html/verso.html (output): 1 line(s) added, 1 removed
   changed  output/packages/cartridge/book-746f171e-0d6a-4ef2-b69d-367880872f4a.imscc (output): compared by its hash
   changed  output/packages/cartridge/imsmanifest.xml (output)
   changed  output/pdf/book-746f171e-0d6a-4ef2-b69d-367880872f4a.pdf (output): compared by its hash
   added    output/reports/archive-changes.csv (output)
+  changed  output/reports/book/metadata-stripped.csv (output): 243 line(s) added, 243 removed
   changed  output/slides-pdf/IntroductiontoSociology3e-Ch01.pdf (output)
   ...
   changed  output/slides-pdf/IntroductiontoSociology3e-Ch21.pdf (output)
-  changed  pdf-layout.yaml (named, book): 10 line(s) added, 0 removed
   changed  project.yaml (settings): 1 change(s) inside it
       project.version: "1.0" → "1.1"
+  changed  sidecars/book/image-alt.csv (sidecar, book): 1 change(s) inside it
+      row 11-3-prejudice-discrimination-and-racism/media/Soc3e_11_03_03.jpg: Alt "A cycle of three arrows around implicit bias and structural racism: priming, associations, and assu…" → "A cycle of three arrows around implicit bias and structural racism, described in the text after the…"
+  changed  src/book/11-3-prejudice-discrimination-and-racism.html (source, book): 1 line(s) added, 0 removed
   changed  ti-build.yaml (build record)
 ```
 
-The inputs that changed are the ten lines and the version. The title page and the verso show the version, and the EPUB, the PDF, and the cartridge carry it. The decks' PDFs were built again, since the project's settings changed, and differ from 1.0's in the date and time in their metadata alone. `--diff pdf-layout.yaml` shows the lines, and `--report` writes every difference to a CSV ([Comparing two versions](archives.md#comparing-two-versions)).
+The inputs that changed are the page, the sidecar's row, and the version. The page's HTML has the paragraph and the new alt text; the title page and the verso show the version; the EPUB, the PDF, and the cartridge carry all three. The report of the metadata taken out of the PDF's pictures names each picture by its object in the PDF, and the paragraph moved them all. The decks' PDFs were built again, since the project's settings changed, and differ from 1.0's in the date and time in their metadata alone. `--diff src/book/11-3-prejudice-discrimination-and-racism.html` shows the paragraph, and `--report` writes every difference to a CSV ([Comparing two versions](archives.md#comparing-two-versions)).
 
 A correction like this is a new version. A release of this book as someone's own would take an identifier of its own instead, and credit OpenStax's as this one does.
+
+**The PDF's links.** The default page colors a PDF's links blue, `#005AC8`, which it names `oerlink` ([The PDF's page](configuration.md#the-pdfs-page)). This book's `pdf-layout.yaml` was copied before the default did, and a copy keeps the values it was made with, so its links are black. A copy made since has the blue links already. To color an older copy's, add to it:
+
+```yaml
+
+# Links in the default's blue, oerlink, and the contents in black.
+colorlinks: true
+linkcolor: oerlink
+urlcolor: oerlink
+citecolor: oerlink
+filecolor: oerlink
+toccolor: black
+```
+
+The build defines `oerlink` wherever links are colored. Like any change to an input, it makes a new version. Don't add the lines to a copy that has them: a key given twice stops the build.
 
 ### 11. Building from an archive
 
@@ -1066,11 +1083,11 @@ cd ~/books
 python3 $T/bin/convert.py soc3e/output/archives/soc3e-1.1.tiproj --into soc3e-1.1-built --trust-latex yes --quiet --zip
 ```
 
-The archive's path comes first, before any option. `--trust-latex yes` is there for the reason step 8 gives, that the archive is the project's own: given an archive from someone else, leave it out. The build then holds the book's LaTeX to `onlysafe`, and stops at this book's PDF, since that level doesn't take its `pdf-layout.yaml`. It took 18 minutes:
+The archive's path comes first, before any option. `--trust-latex yes` is there for the reason step 8 gives, that the archive is the project's own: given an archive from someone else, leave it out. The build then holds the book's LaTeX to `onlysafe`, and stops at this book's PDF, since that level doesn't take its `pdf-layout.yaml`. It took 20 minutes on the two-processor machine:
 
 ```
 WARNING: --trust-latex yes loosens a project archive's default, which is --trust-latex onlysafe: an option given wins over it.
-soc3e/output/archives/soc3e-1.1.tiproj: a project archive of book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.1, extracted into soc3e-1.1-built/; building it there. Its 801 output(s) weren't extracted, since this run makes its own: unpack-project.py extracts them, and --replicate compares a build with them.
+soc3e/output/archives/soc3e-1.1.tiproj: a project archive of book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.1, extracted into soc3e-1.1-built/; building it there. Its 795 output(s) weren't extracted, since this run makes its own: unpack-project.py extracts them, and --replicate compares a build with them.
 output/work/fetched/book isn't in the project, so src/book/ is read as it is, its files the part's own (a project archive records the file without holding it).
 upstream/Enhanced_Lecture_Slides-Sociology3e.zip isn't in the project, so src/slides/ is read as it is, its files the part's own (a project archive records the file without holding it).
 ...
