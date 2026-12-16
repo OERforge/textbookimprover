@@ -68,17 +68,18 @@ MOST_FILES = 5000
 LARGEST = 64 << 20
 # A face luaotfload reads (OpenType, TrueType, and their collections), and
 # fontconfig's settings. luaotfload reads a face from its cache (TEXMFVAR,
-# the project's output/work/ in the sandbox) where the cache has it, and
-# opens the face's own file only to fill the cache, or to build its
-# database of names, when it reads every face it finds and fontconfig's
-# settings for where the system keeps them. So whether these are on
-# LaTeX's list of what it opened depends on what an earlier build left in
-# the cache, not on the book: a deck's PDF built in a new folder listed 384
-# faces in TeX's tree and, outside it, faces and fontconfig's files to the
-# MOST_OTHERS it lists, crowding out any other; built again, none
-# (measured 2026-12-16). They're left out of what a build read; the faces the PDF
-# embeds are named from its font descriptors (pdf_fonts), with their
-# packages or their files and SHA-256.
+# a run's own since sandbox.use_own_tex, filled from texwarm's copy) where
+# the cache has it, and opens the face's own file only to fill the cache,
+# or to build its database of names, when it reads every face it finds
+# and fontconfig's settings for where the system keeps them. So whether
+# these are on LaTeX's list of what it opened depends on what the cache
+# held when LaTeX started, and in a record made before a run had caches of
+# its own, on what an earlier build left there, not on the book: a deck's
+# PDF built in a new folder listed 384 faces in TeX's tree and, outside it,
+# faces and fontconfig's files to the MOST_OTHERS it lists, crowding out
+# any other; built again, none (measured 2026-12-16). They're left out of
+# what a build read; the faces the PDF embeds are named from its font
+# descriptors (pdf_fonts), with their packages or their files and SHA-256.
 FACE = re.compile(r"\.(?:otf|ttf|ttc|otc)$", re.I)
 FONTCONFIG = re.compile(r"(?:^|/)(?:fonts|fontconfig)/(?:[^/]+/)*[^/]+\.conf$")
 
