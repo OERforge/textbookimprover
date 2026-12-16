@@ -3,7 +3,8 @@ cnx.project -- what unpack-cnx.py writes beside the pages: project.yaml
 with the book's metadata and its outline as contents, the media the
 pages use, the sidecars the source can fill, and the report.
 
-The outline is the book's own: a chapter is a group titled as the book
+The outline is the book's own, between a title page, its verso, and the
+Contents at the front and a colophon at the end: a chapter is a group titled as the book
 titles it ("Chapter 3 Demand and Supply") holding its introduction, its
 sections, and its end-of-chapter pages; a unit is a group of chapters;
 the answer key a group of its chapters' pages; the preface, appendices,
@@ -117,8 +118,16 @@ def project_yaml(source, collection, slug, outline, publisher=None,
     if authors:
         lines.append("  authors:")
         lines.extend(f"    - {yaml_string(a)}" for a in authors)
+    # The book's outline between the pages a run writes from the settings
+    # (docs/configuration.md): a title page, its verso, and the Contents
+    # after them, at the front, and the colophon at the end, saying how
+    # much of the text added for accessibility a person has checked. The
+    # verso and the colophon credit the book as its license asks, where
+    # without them only the footer and the metadata would.
     lines.append("  contents:")
+    lines.extend(["    - generate: title", "    - generate: verso", "    - generate: toc"])
     lines.extend(contents_lines(outline, 4))
+    lines.extend(["    - generate: colophon", "      review: true"])
     return "\n".join(lines) + "\n"
 
 

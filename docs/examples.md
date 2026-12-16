@@ -771,11 +771,10 @@ Among them are 87 lines naming an image whose alt text is longer than 120 charac
 
 ### 4. The outline, the credit pages, and the targets
 
-The outline goes into `project.yaml` with four pages the run writes itself: a title page and a verso before it, then the contents, and a colophon at the end. The six targets go into `conversion.yaml`:
+The outline goes into `project.yaml`, with the four pages the run writes itself that the unpacker places around it: a title page and a verso before it, then the contents, and a colophon at the end. The six targets go into `conversion.yaml`:
 
 ```bash
-{ sed -n '/^  contents:/,$p' output/reports/book/project-unpacked.yaml | sed '1a\    - generate: title\n    - generate: verso\n    - generate: toc'
-  printf '    - generate: colophon\n      review: true\n'; } >> project.yaml
+sed -n '/^  contents:/,$p' output/reports/book/project-unpacked.yaml >> project.yaml
 cat >> conversion.yaml <<'EOF'
 targets:
   html:

@@ -643,8 +643,14 @@ def case_trade(work):
          and project["identifier"]
          == "book-11111111-2222-4333-8444-555555555555"
          and project["publisher"] == "OpenStax"
-         and project["contents"][1]["title"]
+         and [e for e in project["contents"] if isinstance(e, dict) and "title" in e][0]["title"]
          == "Chapter 1 Trade and Its Gains"),
+        ("project.yaml: the outline between a title page, its verso, and the Contents "
+         "at the front and a colophon at the end, which says what a person has checked",
+         lambda: project["contents"][:3] == [{"generate": "title"}, {"generate": "verso"},
+                                             {"generate": "toc"}]
+         and project["contents"][-1] == {"generate": "colophon", "review": True}
+         and sum(isinstance(e, dict) and "generate" in e for e in project["contents"]) == 4),
         ("project.yaml: the collection's license by its SPDX identifier, from its deed's "
          "address, and no description saying it",
          lambda: project.get("license") == "CC-BY-4.0" and "description" not in project),
@@ -2090,7 +2096,7 @@ sheet</meaning></definition></glossary>""")
     result = unpack(repo, out)
     import yaml
     contents = yaml.safe_load(read(out, "project.yaml"))["project"]["contents"]
-    chapter = contents[0]
+    chapter = next(item for item in contents if isinstance(item, dict) and "title" in item)
     group = [item for item in chapter["items"] if isinstance(item, dict)
              and "title" in item]
     names = [item if isinstance(item, str) else item.get("page")
