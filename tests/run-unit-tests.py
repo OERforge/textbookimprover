@@ -8243,7 +8243,8 @@ def check_colophon():
     role's term plural for two, the series, the copyright line and the
     license by name and deed, except where otherwise noted, the ISBNs, the
     DOI, the address, the contact, the funders, and the credit to give,
-    with the version and the adapters);
+    with the subtitle, the version, the adapters, and the editors, the
+    crate's creditText the same words);
     CC0 dedicated and no credit asked, another license as given; the
     production statement, its commit short, with changes said, none left
     out, its day as ISO 8601 writes it, in its own div; an ISBN shown as
@@ -8255,6 +8256,7 @@ def check_colophon():
     import importlib.util
     import bookcontents
     import colophon
+    import crate
 
     def text(node):
         if isinstance(node, list):
@@ -8320,10 +8322,11 @@ def check_colophon():
         "Online at [https://example.org/book](https://example.org/book).",
         "To report a mistake, write to [fix@example.edu](mailto:fix@example.edu).",
         "Funded by NSF (award 123 Open) and Arnold.",
-        "To reuse this book, credit it as: [*Principles <b>& Co*]"
+        "To reuse this book, credit it as: [*Principles <b>& Co: A Primer*]"
         "(https://example.org/book), version 1.2, by "
         "[Ann Lee](https://orcid.org/0000-0002-1825-0097), Bo Chen, and Cy Dee, adapted by "
-        "Rob Szarka, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).",
+        "Rob Szarka, edited by Ed Itor, licensed under "
+        "[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).",
         "<oer-colophon|>Made with [TextbookImprover](https://github.com/OERforge/"
         "textbookimprover) 0.11 (commit c9dff55) and Pandoc 3.14 on 2025-11-26.</>"]
     entries = []
@@ -8394,9 +8397,15 @@ def check_colophon():
         ("the PDF's has its TeX and faces after its own words",
          lambda: pdf[:-1] == expected[:-1] and pdf[-1] == expected[-1][:-3]
          + "\n\\OERColophonSet</>" or fail(repr(pdf[-1]))),
+        ("the crate's credit to give in the same words, the subtitle and the editors too",
+         lambda: crate.credit_text(project)
+         == "Principles <b>& Co: A Primer, version 1.2, by Ann Lee, Bo Chen, and Cy Dee, "
+         "adapted by Rob Szarka, edited by Ed Itor, licensed under CC BY 4.0."
+         or fail(crate.credit_text(project))),
         ("the credit's title linked to the book's own address, or its DOI's without one",
-         lambda: doi_only.startswith("To reuse this book, credit it as: [*Principles <b>& Co*]"
-                                     "(https://doi.org/10.5281/zenodo.1234567), version 1.2, "
+         lambda: doi_only.startswith("To reuse this book, credit it as: [*Principles <b>& Co: "
+                                     "A Primer*](https://doi.org/10.5281/zenodo.1234567), "
+                                     "version 1.2, "
                                      "by ")
          or fail(doi_only)),
         ("CC0 dedicated, no credit asked; with changes said; marked English in Spanish",
@@ -8763,8 +8772,8 @@ def check_title_page_and_verso():
     made = "<oer-colophon>Made with TextbookImprover 0.11 and Pandoc 3.14 on 1970-01-01.</>"
     rights = ["Instructor's Edition, for instructors.",
               "© 2026 Ann Lee. Licensed under Creative Commons Attribution 4.0 International.",
-              "To reuse this book, credit it as: *Economics*, version 1.2, by Ann Lee, adapted "
-              "by Pat Adapter, licensed under CC BY 4.0."]
+              "To reuse this book, credit it as: *Economics: A Primer*, version 1.2, by Ann Lee, "
+              "adapted by Pat Adapter, licensed under CC BY 4.0."]
     lines = ["By Ann Lee.", "Adapted by Pat Adapter.", "Published by Example."]
     default = {"name": "default", "title": "", "audience": ("learners",), "default": True}
     entries = []

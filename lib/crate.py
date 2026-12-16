@@ -245,9 +245,12 @@ def _list(value):
 
 
 def credit_text(project):
-    """The credit to give the book, in words: its title, version,
-    authors (or publisher), adapters, and license."""
+    """The credit to give the book, in words: its title and subtitle,
+    version, authors (or publisher), adapters, editors, and license, as
+    the verso gives it (colophon.reuse_credit)."""
     title = _text(project.get("title"))
+    if title and _text(project.get("subtitle")):
+        title += ": " + _text(project["subtitle"])
     by = people.names(_list(project.get("authors"))) or \
         ([people.name(project.get("publisher"))] if people.name(project.get("publisher")) else [])
     words = [title]
@@ -258,6 +261,9 @@ def credit_text(project):
     adapters = people.names(_list(project.get("adapters")))
     if adapters:
         words.append("adapted by " + licenses.names_joined(adapters))
+    editors = people.names(_list(project.get("editors")))
+    if editors:
+        words.append("edited by " + licenses.names_joined(editors))
     license_id = _text(project.get("license"))
     if license_id:
         words.append("licensed under " + licenses.short_name(license_id))

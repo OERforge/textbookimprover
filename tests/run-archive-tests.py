@@ -2003,9 +2003,11 @@ def case_crate_metadata(work):
          == "application/epub+zip"
          and graph["https://example.edu/econ/"]["encodingFormat"] == "text/html"
          or fail(repr(root.get("distribution")))),
-        ("the credit to give names the version, the author, the adapter, and the license",
-         lambda: root["creditText"] == "Principles of Economics, version 2.0, by Ann Lee, "
-         "adapted by Cy Diaz, licensed under CC BY-SA 4.0."),
+        ("the credit to give names the subtitle, the version, the author, the adapter, and the "
+         "license",
+         lambda: root["creditText"] == "Principles of Economics: For a semester, version 2.0, "
+         "by Ann Lee, adapted by Cy Diaz, licensed under CC BY-SA 4.0."
+         or fail(root["creditText"])),
         ("the crate's own check finds nothing amiss",
          lambda: crate.check(os.path.join(loose, "full-2.0", "data")) == ([], [])),
         ("rocrate-validator finds it conforms to RO-Crate 1.3",

@@ -3497,7 +3497,7 @@ def case_colophon(work):
                "Copyright 2026 Ann Lee. Licensed under Creative Commons Attribution 4.0 "
                "International. ISBN 978-0-306-40615-7 (EPUB). DOI: "
                "https://doi.org/10.5281/zenodo.1234567 To reuse this "
-               "book, credit it as: Economics &lt;b&gt;&amp; Co by Ann Lee and Bo Chen, "
+               "book, credit it as: Economics &lt;b&gt;&amp; Co: A Primer by Ann Lee and Bo Chen, "
                "licensed under CC BY 4.0.")
     epub = os.path.join(work, "output", "epub", "org.example.colophon.epub")
     plain = os.path.join(work, "output", "plain", "org.example.colophon.epub")
@@ -3672,8 +3672,9 @@ def case_title_page_and_verso(work):
     lines = ("A Primer Version 1.2 By Ann Lee. Adapted by Pat Adapter. Edited by Ed Itor. "
              "Published by Example College.")
     rights = ("Copyright 2026 Ann Lee. Licensed under Creative Commons Attribution 4.0 "
-              "International. To reuse this book, credit it as: Principles of Economics, "
-              "version 1.2, by Ann Lee, adapted by Pat Adapter, licensed under CC BY 4.0.")
+              "International. To reuse this book, credit it as: Principles of Economics: A "
+              "Primer, version 1.2, by Ann Lee, adapted by Pat Adapter, edited by Ed Itor, "
+              "licensed under CC BY 4.0.")
     files = epub_files("epub", "org.example.verso.epub")
     title = next((t for t in files.values() if 'id="page-title-page"' in t), "")
     verso = next((t for t in files.values() if 'id="page-verso"' in t), "")

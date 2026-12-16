@@ -241,17 +241,18 @@ def address_of(project):
 
 def reuse_credit(project, title):
     """The credit to give the book, as Creative Commons asks it be given
-    (its title, linked to where it's found, its version, its authors, or
-    its publisher where it names none, its adapters, and its license), for
-    a license of theirs that asks for one; None for CC0 or any other
-    license."""
+    (its title and subtitle, linked to where it's found, its version, its
+    authors, or its publisher where it names none, its adapters, its
+    editors, and its license), for a license of theirs that asks for one;
+    None for CC0 or any other license."""
     found = licenses.known(project.get("license"))
     if not found or found[2]:
         return None
     by = project.get("authors") or ([project["publisher"]] if people.name(
         project.get("publisher")) else [])
     address = address_of(project)
-    work = [{"t": "Emph", "c": words(title)}]
+    subtitle = licenses.one_line(project.get("subtitle"))
+    work = [{"t": "Emph", "c": words(title + (": " + subtitle if subtitle else ""))}]
     if address:
         work = [link(work, address)]
     runs = ["To reuse this book, credit it as:", work]
@@ -262,6 +263,8 @@ def reuse_credit(project, title):
         runs += ([[{"t": "Str", "c": ","}]] if version else []) + ["by", named(by)]
     if named(project.get("adapters")):
         runs += [[{"t": "Str", "c": ","}], "adapted by", named(project["adapters"])]
+    if named(project.get("editors")):
+        runs += [[{"t": "Str", "c": ","}], "edited by", named(project["editors"])]
     runs += [[{"t": "Str", "c": ","}], "licensed under",
              [link(words(licenses.short_name(project.get("license"))), found[1])]]
     return para(*runs, ".")
