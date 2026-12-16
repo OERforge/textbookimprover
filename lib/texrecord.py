@@ -3,8 +3,9 @@ texrecord.py -- what LaTeX built a PDF with, for the build record
 (lib/buildrecord.py): the LaTeX release, the TeX Live packages that hold
 the files LaTeX read, with their revisions, the fonts the PDF embeds and
 where each came from, and every other file LaTeX read outside TeX's tree
-and the project, by its full path and SHA-256 (a system font, fontconfig's
-settings, a file under --allow-read).
+and the project, by its full path and SHA-256 (a file under --allow-read,
+say), but a face and fontconfig's settings, which luaotfload reads or not
+as its cache has them (FACE, FONTCONFIG).
 
 The build that ran LaTeX, inside the sandbox, writes what only it can see
 (write): the files LaTeX's -recorder list names, the fonts the PDF's font
@@ -24,7 +25,8 @@ files instead.
 
 Measured on a one-page Markdown book's PDF, 2026-11-24 (TinyTeX, LaTeX
 2026-11-01): 57 packages, four IBM Plex faces in TeX Live's plex package,
-and 58 other files, fontconfig's settings among them; TeX Live's database
+and 58 other files, fontconfig's settings among them, which it no longer
+lists (FONTCONFIG); TeX Live's database
 (1.9 MB) read in under 0.02 s, and luaotfload's lookup 0.25 s a face.
 
 Copyright 2026 Robert Szarka
@@ -64,6 +66,29 @@ MOST_FONTS = 60
 MOST_FILES = 5000
 # A file outside TeX's tree larger than this is named, not hashed.
 LARGEST = 64 << 20
+# A face luaotfload reads (OpenType, TrueType, and their collections), and
+# fontconfig's settings. luaotfload reads a face from its cache (TEXMFVAR,
+# the project's output/work/ in the sandbox) where the cache has it, and
+# opens the face's own file only to fill the cache, or to build its
+# database of names, when it reads every face it finds and fontconfig's
+# settings for where the system keeps them. So whether these are on
+# LaTeX's list of what it opened depends on what an earlier build left in
+# the cache, not on the book: a deck's PDF built in a new folder listed 384
+# faces in TeX's tree and, outside it, faces and fontconfig's files to the
+# MOST_OTHERS it lists, crowding out any other; built again, none
+# (measured 2026-12-16). They're left out of what a build read; the faces the PDF
+# embeds are named from its font descriptors (pdf_fonts), with their
+# packages or their files and SHA-256.
+FACE = re.compile(r"\.(?:otf|ttf|ttc|otc)$", re.I)
+FONTCONFIG = re.compile(r"(?:^|/)(?:fonts|fontconfig)/(?:[^/]+/)*[^/]+\.conf$")
+
+
+def _cached(path):
+    """Whether a file LaTeX opened is one luaotfload reads or not as its
+    cache has it: a face, or fontconfig's settings (FACE, FONTCONFIG)."""
+    return bool(FACE.search(path) or FONTCONFIG.search(path))
+
+
 KERNEL = re.compile(r"LaTeX2e <(\d{4}-\d{2}-\d{2})>(?:\s*patch level (\d+))?")
 SUBSET = re.compile(r"^[A-Z]{6}\+")
 
@@ -171,8 +196,9 @@ FROM_OUTPUT = ("LaTeX's output, as Pandoc's own route leaves it, which can miss 
 def gather(base, fls, pdf, log, engine, listed=None):
     """What a build that ran LaTeX read and embedded: the release, the
     files in TeX's tree, the other files with their hashes, and the
-    fonts. The project's own files are left out, as its stamp has them.
-    The files are the recorder's (fls), or where there's none, listed,
+    fonts. The project's own files are left out, as its stamp has them,
+    and so are faces and fontconfig's settings (_cached), which the
+    fonts the PDF embeds stand for. The files are the recorder's (fls), or where there's none, listed,
     the files LaTeX's output names, said so, and of those only the ones
     in TeX's tree: a book's own text can write a path into that output,
     and a file named only so isn't hashed into the record, though a file
@@ -183,7 +209,7 @@ def gather(base, fls, pdf, log, engine, listed=None):
     tex, others = [], {}
     for path in (texreads.recorded(fls) if listed is None else listed):
         real = os.path.realpath(path)
-        if real == os.devnull or _under(real, top):
+        if real == os.devnull or _under(real, top) or _cached(real):
             continue
         if root and _under(real, root):
             if len(tex) < MOST_FILES:
@@ -323,9 +349,13 @@ def summary(values, root):
     """What the record says of one build, from what it wrote: its packages
     and their revisions where TeX Live's database is there, else its
     files in TeX's tree, and what's in TeX's tree but no package
-    (generated files, a cache)."""
+    (generated files, a cache), and the other files it read, each but a
+    face or fontconfig's settings (_cached), which a piece written before
+    gather left them out may hold; the build's fonts name a face the PDF
+    embeds."""
     database = package_database(root)
     tex = values.get("tex files") if _strings(values.get("tex files")) else []
+    tex = [path for path in tex if not _cached(path)]
     out = {"engine": values.get("engine", ""), "latex": values.get("latex", "")}
     if values.get("files listed from") == FROM_OUTPUT:
         out["files listed from"] = FROM_OUTPUT
@@ -356,7 +386,8 @@ def summary(values, root):
     else:
         out["fonts"] = fonts
     others = values.get("other files")
-    out["other files read"] = others if isinstance(others, dict) else {}
+    out["other files read"] = {path: digest for path, digest in others.items()
+                               if not _cached(str(path))} if isinstance(others, dict) else {}
     return out
 
 

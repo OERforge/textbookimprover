@@ -9111,8 +9111,8 @@ def check_replicate():
     in the project that placed pages; the variables standing for a
     setting, a folder's and one that isn't plain left unset; a build that
     read outside the project known; the moment;
-    how the software and the outputs compare; and a record's text made
-    printable."""
+    how the software and the outputs compare, a face or fontconfig's
+    settings LaTeX read passed over; and a record's text made printable."""
     import replicate
     work = scratch("replicate-")
     with open(os.path.join(work, "ti-outline.epub"), "wb") as fh:
@@ -9158,6 +9158,13 @@ def check_replicate():
            "outputs": {"output/html/a.html": "1", "output/html/b.html": "9",
                        "output/html/d.html": "5", "output/reports/x.csv": "6"}}
     differ = replicate.software_differences(old, new)
+    # A record written before texrecord left out faces and fontconfig's
+    # settings, which luaotfload reads or not as its cache has them.
+    read_then = {"latex": {"pdf": {"other files read": {
+        "/etc/fonts/fonts.conf": "1", "/usr/share/fonts/truetype/a/A.ttf": "2",
+        "/srv/data.tex": "3"}}}}
+    read_now = {"latex": {"pdf": {"other files read": {"/srv/data.tex": "4"}}}}
+    cache_reads = replicate.software_differences(read_then, read_now)
     compared = replicate.compare_outputs(old, new)
     shown = replicate.printable("a\x1b[31m\u202eb\nc" + "x" * 200)
     return [
@@ -9196,6 +9203,9 @@ def check_replicate():
         ("the software's differences are by place, the platform not among them, and printable",
          lambda: differ == [("tools.?]0;t", "(none)", "1"), ("tools.pandoc", "3.9", "3.9.1"),
                             ("tools.qpdf", "11", "(none)")] or fail(repr(differ))),
+        ("a face or fontconfig's settings LaTeX read is no difference, another file read is",
+         lambda: cache_reads == [("latex.pdf.other files read./srv/data.tex", "3", "4")]
+         or fail(repr(cache_reads))),
         ("each output is the same, different, missing, or new, and a report is told apart",
          lambda: compared == {"same": ["output/html/a.html"],
                               "different": ["output/html/b.html", "output/reports/x.csv"],
@@ -9802,8 +9812,11 @@ def check_warm_tex():
 def check_texrecord():
     """lib/texrecord.py: TeX Live's package database read, a relocated
     file's path among it; what a build read put into packages, and what's
-    in TeX's tree and no package listed; the project's own files and
-    /dev/null left out, another file named with its SHA-256; a face found
+    in TeX's tree and no package listed, but an OpenType or TrueType face,
+    which luaotfload reads from its cache or not; the project's own files,
+    /dev/null, a face, and fontconfig's settings left out of the other
+    files, in a piece written before too, and another file named with its
+    SHA-256; a face found
     in TeX's tree given its package; a piece that's a link passed over;
     and a target's piece kept until it's built again."""
     import hashlib
@@ -9818,7 +9831,9 @@ def check_texrecord():
                  "name plex\nrevision 77682\nrunfiles size=1\n"
                  " texmf-dist/fonts/opentype/ibm/plex/IBMPlexSerif-Regular.otf\n")
     for rel in ("texmf-dist/tex/latex/amsmath/amsmath.sty",
-                "texmf-var/luatex-cache/x.luc"):
+                "texmf-var/luatex-cache/x.luc",
+                "texmf-dist/fonts/opentype/ibm/plex/IBMPlexSerif-Regular.otf",
+                "texmf-dist/fonts/truetype/public/loose/Loose.ttf"):
         os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
         open(os.path.join(root, rel), "w").close()
     project = os.path.join(work, "book")
@@ -9830,11 +9845,20 @@ def check_texrecord():
     outside = os.path.join(work, "outside.conf")
     with open(outside, "w", encoding="utf-8") as fh:
         fh.write("conf")
+    system_face = os.path.join(work, "share", "fonts", "truetype", "Face.ttf")
+    fontconfig = os.path.join(work, "etc", "fonts", "conf.d", "10-hinting.conf")
+    for path in (system_face, fontconfig):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("x")
     fls = os.path.join(project, "output", "work", "book.fls")
     os.makedirs(os.path.dirname(fls))
     with open(fls, "w", encoding="utf-8") as fh:
         fh.write(f"PWD {project}\nINPUT {root}/texmf-dist/tex/latex/amsmath/amsmath.sty\n"
                  f"INPUT {root}/texmf-var/luatex-cache/x.luc\nINPUT src/book/one.tex\n"
+                 f"INPUT {root}/texmf-dist/fonts/opentype/ibm/plex/IBMPlexSerif-Regular.otf\n"
+                 f"INPUT {root}/texmf-dist/fonts/truetype/public/loose/Loose.ttf\n"
+                 f"INPUT {system_face}\nINPUT {fontconfig}\n"
                  f"INPUT /dev/null\nINPUT {outside}\n")
     saved_root, saved_db = list(texrecord._ROOT), list(texrecord._PACKAGES)
     texrecord._ROOT[:] = [os.path.realpath(root)]
@@ -9845,6 +9869,11 @@ def check_texrecord():
         gathered["fonts"] = {"IBMPlexSerif-Regular": {
             "tex": "texmf-dist/fonts/opentype/ibm/plex/IBMPlexSerif-Regular.otf"}}
         summed = texrecord.summary(gathered, os.path.realpath(root))
+        # A piece written before gather left them out.
+        earlier = texrecord.summary(dict(gathered, **{
+            "other files": dict(gathered["other files"], **{
+                os.path.realpath(system_face): "0" * 64,
+                os.path.realpath(fontconfig): "0" * 64})}), os.path.realpath(root))
         folder = os.path.join(project, *texrecord.FOLDER)
         os.makedirs(folder)
         with open(os.path.join(work, "planted.json"), "w", encoding="utf-8") as fh:
@@ -9877,15 +9906,15 @@ def check_texrecord():
         texrecord._PACKAGES[:] = saved_db
     return [
         ("what LaTeX read in TeX's tree is put into its packages, a relocated file's too, and "
-         "what's in no package listed",
+         "what's in no package listed, but an OpenType or TrueType face, in a package or not",
          lambda: summed["packages"] == {"amsmath": "80868"}
          and summed["in TeX's tree, in no package"] == ["texmf-var/luatex-cache/x.luc"]
          and summed["latex"] == "2026-11-01, patch level 1" or fail(repr(summed))),
-        ("the project's own files and /dev/null are left out, and another file is named with "
-         "its SHA-256",
-         lambda: summed["other files read"] == {
+        ("the project's own files, /dev/null, a face, and fontconfig's settings are left out, "
+         "in a piece written before too, and another file is named with its SHA-256",
+         lambda: summed["other files read"] == earlier["other files read"] == {
              os.path.realpath(outside): hashlib.sha256(b"conf").hexdigest()}
-         or fail(repr(summed["other files read"]))),
+         or fail(repr((summed["other files read"], earlier["other files read"])))),
         ("a face in TeX's tree is given its package",
          lambda: summed["fonts"]["IBMPlexSerif-Regular"]["package"] == "plex"
          or fail(repr(summed["fonts"]))),

@@ -420,16 +420,31 @@ def _flat(value, prefix=""):
     return {prefix.rstrip("."): "" if value is None else str(value)}
 
 
+# Where a record's LaTeX section names a file it read outside TeX's tree.
+OTHER_READ = ".other files read."
+
+
+def _cache_read(key):
+    """Whether a value names a face or fontconfig's settings that LaTeX
+    read outside TeX's tree, which a record written before texrecord left
+    them out holds, and luaotfload reads or not as its cache has them
+    (texrecord._cached)."""
+    import texrecord
+    return key.startswith("latex.") and OTHER_READ in key \
+        and texrecord._cached(key.split(OTHER_READ, 1)[1])
+
+
 def software_differences(old, new):
     """[(what, then, now)] for each value of the software the two records
     name that differs (SOFTWARE), by its place in the record, a value
-    one has and the other doesn't among them, each printable."""
+    one has and the other doesn't among them, each printable; but a face
+    or fontconfig's settings LaTeX read (_cache_read)."""
     found = []
     for section in SOFTWARE:
         then = _flat(old.get(section) or {}, section + ".")
         now = _flat(new.get(section) or {}, section + ".")
         for key in sorted(set(then) | set(now)):
-            if then.get(key) != now.get(key):
+            if then.get(key) != now.get(key) and not _cache_read(key):
                 found.append((printable(key), printable(then.get(key, "(none)")),
                               printable(now.get(key, "(none)"))))
     return found

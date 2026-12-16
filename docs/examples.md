@@ -972,16 +972,11 @@ Replicating the build soc3e-1.0.tiproj's record describes, in .replicating-1xzyc
 NOTE: the recorded build had no ti-archive.yaml at the project's top, so the archive's is set aside while it's built again.
 NOTE: REVEALJS_DIR named a folder, which an archive doesn't hold; it wasn't set.
 ...
-The software differs from the record's in 4 value(s):
-  latex.slides-pdf (IntroductiontoSociology3e-Ch01).packages.lm: (none) then, 77682 now
-  latex.slides-pdf (IntroductiontoSociology3e-Ch02).packages.lm: (none) then, 77682 now
-  latex.slides-pdf (IntroductiontoSociology3e-Ch03).packages.lm: (none) then, 77682 now
-  latex.slides-pdf (IntroductiontoSociology3e-Ch04).packages.lm: (none) then, 77682 now
 6 of the run's reports differ from the record's, are new, or are missing; they say how a run went, the checkers' versions among it, and aren't compared.
 Replicated: each of the 789 output(s) the record lists, the reports aside, came out the same.
 ```
 
-Every output came out byte for byte the same, and it exits 0. `REVEALJS_DIR` was set in the shell the book was built in, as [Installation](installation.md) suggests for a newer reveal.js; a replication never sets a variable that names a folder, since the archive can't hold the folder, and this book has no `revealjs` target, so it changes nothing. The four lines name a font package, Latin Modern, that the replication's record lists for four decks' PDFs and the original record doesn't; those PDFs came out the same, so the difference is in what the record notes, not in the outputs. A replication on another machine names here each value its software has that the record's doesn't, which is how a difference in the outputs is traced to its cause.
+Every output came out byte for byte the same, and it exits 0. `REVEALJS_DIR` was set in the shell the book was built in, as [Installation](installation.md) suggests for a newer reveal.js; a replication never sets a variable that names a folder, since the archive can't hold the folder, and this book has no `revealjs` target, so it changes nothing. A replication on another machine says, before the reports' line, each value its software has that the record's doesn't, which is how a difference in the outputs is traced to its cause.
 
 ### 10. A new version
 
