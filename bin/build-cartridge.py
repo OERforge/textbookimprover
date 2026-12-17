@@ -1615,9 +1615,8 @@ def main():
     includes = (declared.get(package) or {}).get("includes") or []
     includes = includes if isinstance(includes, list) else []
     # A part of slides gives a package decks, not its pages (packagedecks).
-    kinds = packagedecks.part_kinds(
-        P(base).project_file(), [P(base).config_file(), config_path], default_part,
-        P(base).top("src", default_part))
+    kinds = packagedecks.part_kinds(P(base).project_file(), P(base).config_file(),
+                                    default_part, P(base).top("src", default_part))
     deck_parts = {part for part, kind in kinds.items() if kind == "slides"}
     try:
         found = oerconfig.pages_target(

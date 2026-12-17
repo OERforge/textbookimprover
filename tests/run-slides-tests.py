@@ -5935,9 +5935,10 @@ def case_decks_in_cartridge(work):
 
 def case_decks_alone(work):
     """A course of decks alone: a project of PowerPoint decks with no
-    kind said and no parts, its package naming its source target, holds
-    each remediated deck as an item, in the order contents places them
-    and then their names', with no pages and none of the pages the run
+    kind said and no parts, a README and notes beside them as a
+    repository has, its package naming its source target, holds each
+    remediated deck as an item, in the order contents places them and
+    then their names', with no pages and none of the pages the run
     writes; a run whose targets are up to date asks the package too; and
     with none naming its target, the run says its decks aren't packaged."""
     folder = os.path.join(work, "course")
@@ -5946,6 +5947,12 @@ def case_decks_alone(work):
                       ("c-week.pptx", "Week C")):
         deck(place(folder, name), [{"shapes": [title(2, own, "ctrTitle", box=TITLE_BOX)]}],
              core_title=own)
+    # A repository's README and a note beside the decks: neither is a
+    # book's page, to the run or to the package.
+    for name, text in (("README.md", "# Weeks\n"), ("notes.txt", "Weeks\n")):
+        with open(os.path.join(os.path.dirname(place(folder, "a-week.pptx")), name), "w",
+                  encoding="utf-8") as fh:
+            fh.write(text)
     with open(place(folder, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  identifier: org.example.weeks\n  title: Weeks\n  language: en\n"
                  "  contents:\n  - generate: toc\n  - deck: c-week\n")

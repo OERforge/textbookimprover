@@ -11708,8 +11708,8 @@ def deck_parts(base):
     it's slides, as the packager takes it."""
     import packagedecks
     return {part for part, kind in packagedecks.part_kinds(
-        P(base).project_file(), [P(base).config_file(), P(base).packaging_file()],
-        DEFAULT_PART, P(base).top("src", DEFAULT_PART)).items() if kind == "slides"}
+        P(base).project_file(), P(base).config_file(), DEFAULT_PART,
+        P(base).top("src", DEFAULT_PART)).items() if kind == "slides"}
 
 
 def decks_alone(base, part):

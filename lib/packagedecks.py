@@ -56,33 +56,72 @@ PAGE_FORMATS = ("html",)
 MOST_CORE = 1 << 20
 
 
-# A deck's file at a part's top, for telling a part no setting names the
-# kind of: one of these alone is slides, as a run takes it.
-DECK_SOURCES = (".pptx", ".ppt", ".odp", ".key")
+# What a run reads at a part's top as a book's page, and the files a
+# repository keeps about itself, which it doesn't: convert.py's
+# SOURCE_EXTENSIONS and REPOSITORY_FILES, which the unit suite checks
+# these against.
+BOOK_SOURCES = (".docx", ".md", ".html", ".adoc", ".asciidoc")
+REPOSITORY_FILES = ("readme.md", "license.md", "contributing.md", "changelog.md",
+                    "code_of_conduct.md", "security.md")
 
 
-def part_kinds(project_path, settings_paths, default_part, sources):
+def folder_is_slides(sources, conversion_path):
+    """Whether a part's folder (sources) that no setting gives a kind is
+    slides, as a run takes it (convert.py's main): it holds a deck at its
+    top, a PowerPoint deck (deckrun.deck_sources) or one a run saves as
+    PowerPoint first (decksave.other_decks), and no book's page
+    (book_sources) or LaTeX book (latex_book_here). PowerPoint's lock
+    files, a reference document conversion.yaml names, and any other file
+    beside the decks, a README or a picture, are neither."""
+    import decksave
+    import latexsource
+    try:
+        entries = sorted(os.listdir(sources))
+    except OSError:
+        return False
+    top = os.path.dirname(os.path.abspath(conversion_path))
+    looks = {os.path.normcase(os.path.abspath(os.path.join(top, str(name))))
+             for name in oerconfig.reference_docs(conversion_path)}
+    decks = book = False
+    for name in entries:
+        path = os.path.join(sources, name)
+        if not os.path.isfile(path):
+            continue
+        lower = name.lower()
+        if lower.endswith(".pptx") and not name.startswith("~$"):
+            decks = decks or os.path.normcase(os.path.abspath(path)) not in looks
+        elif lower.endswith(decksave.EXTENSIONS) and not name.startswith("~$"):
+            decks = True
+        elif lower.endswith(BOOK_SOURCES) and lower not in REPOSITORY_FILES \
+                and not name.startswith("."):
+            book = True
+        elif name.endswith(".tex"):
+            try:
+                book = book or latexsource.is_master(latexsource.read_text(path))
+            except OSError:
+                pass
+    if not book and os.path.isfile(conversion_path):
+        with open(conversion_path, encoding="utf-8", errors="replace") as fh:
+            book = latexsource.names_main(fh.read())
+    return decks and not book
+
+
+def part_kinds(project_path, conversion_path, default_part, sources):
     """{part: kind}: those project.yaml's parts give (oerconfig.part_kinds),
     or for a project that names none, its one part's, as a run takes it:
-    project.kind where a settings file's project block says it (the later
-    file winning), else slides where the part's folder (sources) holds
-    decks alone at its top, else book."""
+    project.kind where project.yaml's or conversion.yaml's project block
+    says it (the later winning), else slides where its folder (sources)
+    is (folder_is_slides), else book."""
     kinds = oerconfig.part_kinds(project_path)
     if kinds or not default_part:
         return kinds
     kind = None
-    for path in [project_path, *settings_paths]:
+    for path in (project_path, conversion_path):
         block = oerconfig.inline_project(path)
         if isinstance(block, dict) and block.get("kind") is not None:
             kind = str(block["kind"])
     if kind is None:
-        try:
-            files = [e.name for e in os.scandir(sources)
-                     if e.is_file() and not e.name.startswith(".")]
-        except OSError:
-            files = []
-        kind = "slides" if files and all(f.lower().endswith(DECK_SOURCES) for f in files) \
-            else "book"
+        kind = "slides" if folder_is_slides(sources, conversion_path) else "book"
     return {default_part: kind}
 
 

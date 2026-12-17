@@ -323,6 +323,59 @@ def check_deck_core_title():
     ]
 
 
+def check_deck_folder_kind():
+    """A project that names no parts is slides, for its packages, as a run
+    takes it: where project.kind says so, or where its folder holds a deck
+    and no book's page or LaTeX book, a repository's README, a picture, a
+    lock file, and a reference document named in conversion.yaml counting
+    for neither; and the rule's lists are convert.py's."""
+    import packagedecks
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_kinds")
+    work = scratch("deck-kinds-")
+    shapes = {
+        "readme": ["a.pptx", "b.pptx", "README.md", "LICENSE.md", "logo.png", "notes.txt"],
+        "saved": ["talk.odp", "old.ppt"],
+        "book": ["a.pptx", "chapter.docx"],
+        "hidden": ["a.pptx", ".draft.md"],
+        "latex": ["a.pptx", "main.tex"],
+        "keynote": ["talk.key"],
+        "locked": ["~$talk.pptx", "notes.txt"],
+        "look": ["theme.pptx"],
+        "said": ["a.pptx"],
+        "empty": [],
+    }
+    kinds = {}
+    for shape, files in shapes.items():
+        top = os.path.join(work, shape)
+        os.makedirs(os.path.join(top, "src", "slides"))
+        for name in files:
+            with open(os.path.join(top, "src", "slides", name), "w", encoding="utf-8") as fh:
+                fh.write("\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
+                         if name.endswith(".tex") else "x")
+        conversion = os.path.join(top, "conversion.yaml")
+        with open(conversion, "w", encoding="utf-8") as fh:
+            fh.write("defaults:\n  slides:\n    reference_doc: src/slides/theme.pptx\n"
+                     if shape == "look"
+                     else "project:\n  kind: book\n" if shape == "said" else "")
+        kinds[shape] = packagedecks.part_kinds(os.path.join(top, "project.yaml"), conversion,
+                                               "slides", os.path.join(top, "src", "slides"))
+    slides = sorted(shape for shape, kind in kinds.items() if kind == {"slides": "slides"})
+    return [
+        ("decks beside a README, a license, a picture, a text file, or a hidden file are "
+         "slides, and so are decks a run saves as PowerPoint first",
+         lambda: slides == ["hidden", "readme", "saved"]),
+        ("decks beside a book's page or a LaTeX master are a book, as are those project.kind "
+         "says are",
+         lambda: kinds["book"] == kinds["latex"] == kinds["said"] == {"slides": "book"}),
+        ("a Keynote deck, a lock file, and the reference document alone aren't decks",
+         lambda: kinds["keynote"] == kinds["locked"] == kinds["look"] == kinds["empty"]
+         == {"slides": "book"}),
+        ("the lists of a book's sources and a repository's own files are convert.py's",
+         lambda: packagedecks.BOOK_SOURCES == convert.SOURCE_EXTENSIONS
+         and packagedecks.REPOSITORY_FILES == convert.REPOSITORY_FILES),
+    ]
+
+
 # --------------------------------------------------------------------------
 # the page stylesheet's contrast, light and dark
 # --------------------------------------------------------------------------
@@ -29307,6 +29360,7 @@ GROUPS = [
     ("a target a package takes decks from held to a folder under output/",
      check_deck_targets_held),
     ("a deck's title in a package, its properties in UTF-8 or UTF-16", check_deck_core_title),
+    ("a folder taken for slides, for its packages, as a run takes it", check_deck_folder_kind),
     ("a srcset's candidates, as unpack-site.py reads them", check_srcset_candidates),
     ("the site's name and the book's, as unpack-site.py reads them from a page's tree",
      check_meta_properties),
