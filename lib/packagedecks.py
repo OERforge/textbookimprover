@@ -44,6 +44,7 @@ from xml.etree import ElementTree as ET
 import bags
 import names
 import oerconfig
+import pptxparse
 from bookcontents import clean_title, natural_key, page_provenance, page_title
 
 # The file a deck target of each format writes for a deck, by its
@@ -175,7 +176,10 @@ def _plain_file(folder, name):
 def core_title(path):
     """The title in a PowerPoint file's properties, or "": read from the
     package's own copy, its properties' size bounded and a document type
-    refused, as an untrusted deck's are."""
+    refused, as an untrusted deck's are. The part is read as text first,
+    as the copy's title was written (pptxparse.part_text,
+    pptxremediate.set_core_title), so a part in UTF-16, which OPC allows,
+    can't hide its document type from the check."""
     try:
         with zipfile.ZipFile(path) as zf:
             info = None
@@ -188,10 +192,16 @@ def core_title(path):
             data = bags.read_member(zf, info)
     except (OSError, zipfile.BadZipFile, KeyError):
         return ""
-    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
-        return ""
     try:
-        root = ET.fromstring(data)
+        text, _ = pptxparse.part_text(data)
+    except (UnicodeDecodeError, ValueError):
+        return ""
+    if "<!DOCTYPE" in text or "<!ENTITY" in text:
+        return ""
+    # Read as text, so its declaration of an encoding is no longer so.
+    head = re.match(r"\s*<\?xml[^>]*\?>", text)
+    try:
+        root = ET.fromstring(text[head.end():] if head else text)
     except ET.ParseError:
         return ""
     for element in root:

@@ -292,6 +292,37 @@ def check_deck_targets_held():
     ]
 
 
+def check_deck_core_title():
+    """A deck's title in a package, from its copy's properties: read as
+    the copy's title was written, so a part in UTF-16, which OPC allows,
+    is read, and its document type is refused, as in UTF-8, where it had
+    been parsed and its entity's text taken for the title."""
+    import packagedecks
+    work = scratch("deck-core-")
+    head = '<?xml version="1.0" encoding="%s" standalone="yes"?>\n'
+    typed = ('<!DOCTYPE cp:coreProperties [<!ENTITY t "Entity Title">]>'
+             '<cp:coreProperties xmlns:cp="%s" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+             '<dc:title>&t;</dc:title></cp:coreProperties>'
+             % "http://schemas.openxmlformats.org/package/2006/metadata/core-properties")
+    plain = typed.split("]>", 1)[1].replace("&t;", "Week One")
+
+    def deck(name, xml, codec):
+        path = os.path.join(work, name)
+        data = (b"\xff\xfe" + xml.encode("utf-16-le")) if codec == "UTF-16" \
+            else xml.encode("utf-8")
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("docProps/core.xml", data)
+        return packagedecks.core_title(path)
+    got = {(name, codec): deck(f"{name}-{codec}.pptx", head % codec + xml, codec)
+           for name, xml in (("typed", typed), ("plain", plain)) for codec in ("UTF-8", "UTF-16")}
+    return [
+        ("a deck's properties' title is read in UTF-8 and in UTF-16",
+         lambda: got["plain", "UTF-8"] == got["plain", "UTF-16"] == "Week One"),
+        ("properties that declare a document type give no title, in UTF-16 as in UTF-8",
+         lambda: got["typed", "UTF-8"] == got["typed", "UTF-16"] == ""),
+    ]
+
+
 # --------------------------------------------------------------------------
 # the page stylesheet's contrast, light and dark
 # --------------------------------------------------------------------------
@@ -29275,6 +29306,7 @@ GROUPS = [
     ("a deck: entry in contents, and a deck page's files", check_contents_decks),
     ("a target a package takes decks from held to a folder under output/",
      check_deck_targets_held),
+    ("a deck's title in a package, its properties in UTF-8 or UTF-16", check_deck_core_title),
     ("a srcset's candidates, as unpack-site.py reads them", check_srcset_candidates),
     ("the site's name and the book's, as unpack-site.py reads them from a page's tree",
      check_meta_properties),
