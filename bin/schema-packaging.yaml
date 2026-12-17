@@ -79,7 +79,8 @@ keys:
       slides gives the package its decks, each its PowerPoint file (a
       source or pptx target), its PDF (pdf), or its page (html), one
       target for each such part, placed by the deck entries in contents
-      (docs/packaging.md). An EPUB or a PDF of the book listed beside the
+      (docs/packaging.md); listed with no book's html target, the package
+      holds the decks alone, a course of them. An EPUB or a PDF of the book listed beside the
       pages isn't packaged yet (see ROADMAP.md).
 
   organization:

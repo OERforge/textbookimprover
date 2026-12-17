@@ -5831,7 +5831,9 @@ def case_decks_in_cartridge(work):
     with open(os.path.join(folder, "packaging.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  course:\n    format: common-cartridge\n    includes: [pages, decks]\n"
                  "  web:\n    format: common-cartridge\n    filename: web\n"
-                 "    includes: [deck-pages, pages]\n")
+                 "    includes: [deck-pages, pages]\n"
+                 "  alone:\n    format: common-cartridge\n    filename: alone\n"
+                 "    includes: [decks]\n")
     first = convert(folder, "--zip")
     said = first.stdout + first.stderr
     output = os.path.join(folder, "output")
@@ -5901,6 +5903,17 @@ def case_decks_in_cartridge(work):
         sorted(n for n in os.listdir(pages) if n.endswith(".html")) == ["one.html", "two.html"] \
         and said.count("deck listed") == 2 and "has no page name" not in said \
         and "contents entry" not in said, said[-600:]
+    yield "a package naming the decks and no book's pages is of the decks alone, built in " \
+        "the slides part's run, in their names' order, titled by the part, and the run warns " \
+        "that it carries the project's identifier", items(manifest("alone")) == [
+            (2, "Lecture Slides (1.0)"), (3, "Fourth Talk"), (3, "Another Talk"), (3, "A Deck"),
+            (3, "Third Talk")] \
+        and said.index("Wrote output/packages/alone/") < said.index("Part book") \
+        and "the part slides has no identifier of its own (project.parts.slides.identifier), " \
+        "so its package of decks alone, alone, carries the project's" in said \
+        and "one.html" not in manifest("alone") \
+        and "Wrote output/packages/alone/imsmanifest.xml: 4 deck(s)." in said, \
+        (items(manifest("alone")), said[-900:])
     os.makedirs(os.path.join(folder, "sidecars", "slides"), exist_ok=True)
     with open(os.path.join(folder, "sidecars", "slides", "slide-titles.csv"), "w",
               encoding="utf-8") as fh:
@@ -5918,6 +5931,58 @@ def case_decks_in_cartridge(work):
     yield "a package naming two targets of one slides part stops, saying to include one", \
         both.returncode != 0 and "both made from the slides part slides" in both.stderr, \
         (both.returncode, both.stderr[-500:])
+
+
+def case_decks_alone(work):
+    """A course of decks alone: a project of PowerPoint decks with no
+    kind said and no parts, its package naming its source target, holds
+    each remediated deck as an item, in the order contents places them
+    and then their names', with no pages and none of the pages the run
+    writes; a run whose targets are up to date asks the package too; and
+    with none naming its target, the run says its decks aren't packaged."""
+    folder = os.path.join(work, "course")
+    project(folder)
+    for name, own in (("b-week.pptx", "Week B"), ("a-week.pptx", "Week A"),
+                      ("c-week.pptx", "Week C")):
+        deck(place(folder, name), [{"shapes": [title(2, own, "ctrTitle", box=TITLE_BOX)]}],
+             core_title=own)
+    with open(place(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.weeks\n  title: Weeks\n  language: en\n"
+                 "  contents:\n  - generate: toc\n  - deck: c-week\n")
+    with open(place(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  copies:\n    format: source\n")
+    unpackaged = convert(folder)
+    unsaid = unpackaged.stdout + unpackaged.stderr
+    with open(place(folder, "packaging.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  course:\n    format: common-cartridge\n    includes: [copies]\n")
+    first = convert(folder, "--zip")
+    said = first.stdout + first.stderr
+    again = convert(folder, "--zip")
+    path = laidout.projectpaths.of(folder).package_file("imsmanifest.xml", "course")
+    xml = open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+    titles = re.findall(r"<title>([^<]*)</title>", xml)
+    folder_out = os.path.dirname(path)
+    archives = [n for n in os.listdir(folder_out) if n.endswith(".imscc")] \
+        if os.path.isdir(folder_out) else []
+    names_in = zipfile.ZipFile(os.path.join(folder_out, archives[0])).namelist() \
+        if archives else []
+    yield "with no package naming its target, the run says the decks aren't packaged", \
+        unpackaged.returncode == 0 and "No package includes a target of this part, so its " \
+        "decks aren't packaged" in unsaid, unsaid[-600:]
+    yield "a package naming the source target holds each copy, contents' deck first, then the " \
+        "rest by name, titled by their properties, with no page", first.returncode == 0 \
+        and titles[-4:] == ["Weeks (1.0)", "Week C", "Week A", "Week B"] \
+        and ".html" not in xml and "org.example.weeks" in xml \
+        and "Wrote output/packages/course/imsmanifest.xml: 3 deck(s)." in said \
+        and "follow the ones it does, in their names' order" in said \
+        and "no identifier of its own" not in said, (titles, said[-900:])
+    yield "the archive holds the three copies under the part's folder and the manifest", \
+        sorted(n.rsplit("/", 1)[-1] for n in names_in) == [
+            "a-week.pptx", "b-week.pptx", "c-week.pptx", "imsmanifest.xml"] \
+        and all("/slides/" in n for n in names_in if n.endswith(".pptx")), names_in
+    yield "a run with its targets up to date asks the package, which is up to date too", \
+        again.returncode == 0 and "Package course: up to date" in again.stdout + again.stderr, \
+        (again.stdout + again.stderr)[-600:]
 
 
 def drawn_list_slides():
@@ -7642,6 +7707,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a deck's text composed, an accent with its letter", case_composed_text),
          ("a slides part no target names unpacked and checked", case_untargeted_part),
          ("a book and its decks in one cartridge", case_decks_in_cartridge),
+         ("a course of decks alone", case_decks_alone),
          ("a list drawn with marks found, drafted, and read as a list", case_drawn_lists),
          ("decks in other formats", case_other_formats),
          ("a deck in ODP, saved by LibreOffice", case_other_formats_libreoffice),

@@ -75,7 +75,7 @@ except ImportError:
 from bookcontents import (  # noqa: E402
     natural_key, chapter_of, within_chapter_key, unrecognized_roles,
     guess_contents, walk_contents, flatten_pages, flatten_decks, contents_from_tree,
-    is_generated,
+    is_generated, generated_kinds,
     leave_out, generated_entries, audience_problems, page_audiences, hidden_from_learners,
     edition_of, audience_words, declared_pages,
     expand_split_sources, page_title, page_provenance, page_role,
@@ -1615,7 +1615,9 @@ def main():
     includes = (declared.get(package) or {}).get("includes") or []
     includes = includes if isinstance(includes, list) else []
     # A part of slides gives a package decks, not its pages (packagedecks).
-    kinds = oerconfig.part_kinds(P(base).project_file())
+    kinds = packagedecks.part_kinds(
+        P(base).project_file(), [P(base).config_file(), config_path], default_part,
+        P(base).top("src", default_part))
     deck_parts = {part for part, kind in kinds.items() if kind == "slides"}
     try:
         found = oerconfig.pages_target(
@@ -1623,15 +1625,10 @@ def main():
             projectpaths.run_part() or default_part, default_part, deck_parts)
     except oerconfig.ConfigError as exc:
         sys.exit(str(exc))
-    if found is None and not args.init:
-        sys.exit("No html target for the package's pages: its includes names none, "
-                 "and the part has none. A package is made from an html target's "
-                 "pages" + (", a book's, beside which it holds decks; a package of decks "
-                            "alone isn't built yet." if deck_parts else "."))
-    # The decks it holds beside them: those of each target includes names
-    # that's made from a part of slides.
+    # The decks it holds, beside the pages or alone: those of each target
+    # includes names that's made from a part of slides.
     deck_targets = []
-    if found and not args.init:
+    if not args.init:
         try:
             deck_targets = packagedecks.deck_targets(
                 oerconfig.declared_targets(P(base).config_file()), includes, kinds,
@@ -1648,6 +1645,19 @@ def main():
                 DECKS.update(packagedecks.decks_in(deck_target))
         except packagedecks.Problem as exc:
             sys.exit(f"{exc} Nothing was packaged.")
+    # A package whose includes names decks and no book's pages is of the
+    # decks alone: a course of them, in the order contents gives.
+    decks_alone = found is None and bool(deck_targets)
+    if found is None and not decks_alone and not args.init:
+        sys.exit("No html target for the package's pages, and no deck: its includes names "
+                 "neither, and the part has no html target. A package is made from a "
+                 "book's html target's pages, its decks beside them, or from the decks of "
+                 "a part of slides alone.")
+    if decks_alone and not projectpaths.run_part() \
+            and len({t.part for t in deck_targets}) == 1:
+        # The decks' part is the package's, its contents, identifier, and
+        # title where it has them, as a book's pages' part is.
+        projectpaths.set_part(deck_targets[0].part, base)
     # The edition the html target whose pages these are builds: a
     # cartridge of a site for learners is that edition, leaves out the
     # pages the site does, and carries its identifier (cartridge_edition).
@@ -1678,11 +1688,13 @@ def main():
                  "    python3 bin/read-conversion-config.py -d . DIR")
 
     pages_dir = args.pages or P(base).target_place("html")
-    # --init writes its samples before a first run has written any pages.
-    listed = os.listdir(pages_dir) if os.path.isdir(pages_dir) or not args.init else []
+    # --init writes its samples before a first run has written any pages,
+    # and a package of decks alone holds none.
+    listed = [] if decks_alone else \
+        os.listdir(pages_dir) if os.path.isdir(pages_dir) or not args.init else []
     stems = sorted((f[:-5] for f in listed if f.endswith(".html")),
                    key=natural_key)
-    if not stems and not args.init:
+    if not stems and not args.init and not decks_alone:
         sys.exit(f"No .html files in {pages_dir}.")
 
     for stem in stems:
@@ -1905,6 +1917,10 @@ def main():
         # Nothing curated and an outline to follow: start empty so every
         # page counts as unplaced and the outline orders all of them.
         tree = []
+    elif decks_alone:
+        # A package of decks alone with no contents holds them in their
+        # names' order, which is no guess to check.
+        tree = []
     else:
         notes.append("contents was missing, so the order below is a guess "
                      "from the filenames. Check it.")
@@ -2075,11 +2091,20 @@ def main():
                 if deck.part == deck_target.part and key not in placed]
         if not left:
             continue
+        placement[f"decks of {deck_target.part} not in contents"] = len(left)
+        if decks_alone:
+            # No book to follow: each its own item after those contents
+            # places, or the whole course where contents places none.
+            tree.extend(walk_contents([{"deck": key} for key in left], available, used,
+                                      problems, decks=find_deck))
+            if placed:
+                print(f"{len(left)} deck(s) of the part {deck_target.part} that contents "
+                      "doesn't place follow the ones it does, in their names' order.")
+            continue
         title = packagedecks.module_title(config.get("project"), deck_target.part)
         tree.extend(walk_contents([{"title": title, "role": "back",
                                     "items": [{"deck": key} for key in left]}],
                                   available, used, problems, decks=find_deck))
-        placement[f"decks of {deck_target.part} not in contents"] = len(left)
         print(f"{len(left)} deck(s) of the part {deck_target.part} that contents doesn't "
               f"place follow the book, in a module of their own, \"{title}\".")
 
@@ -2104,6 +2129,11 @@ def main():
     if stems and any(is_generated(entry) == "colophon" and not os.path.exists(
             os.path.join(pages_dir, entry[1] + ".html")) for entry in generated_entries(tree)):
         tree = leave_out(tree, "colophon")
+    # A package of decks alone has no page the run writes: those contents
+    # place (a contents page, a colophon) are the book's targets'.
+    if decks_alone:
+        for kind in sorted(generated_kinds(tree)):
+            tree = leave_out(tree, kind)
 
     # Under --init with no pages to read, contents can only fail to match.
     for problem in problems if stems or not args.init else []:
@@ -2276,7 +2306,8 @@ def main():
     pages = len(list(flatten_pages(tree)))
     assets = len(file_list) - pages - deck_items - 1
     counted = f"{pages} page(s), {assets} asset(s)" + (
-        f", and {len(in_tree)} deck(s)" if in_tree else "")
+        f", and {len(in_tree)} deck(s)" if in_tree else "") if not decks_alone else \
+        f"{len(in_tree)} deck(s)" + (f" and {assets} asset(s)" if assets else "")
 
     if args.check:
         print(f"OK: {counted}. Nothing written.")

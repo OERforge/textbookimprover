@@ -11682,7 +11682,10 @@ def check_project_paths():
                      # A part of slides gives a package decks, not its pages.
                      oerconfig_.pages_target(two, ["handout", "html"], "book", "book",
                                              {"slides"}),
-                     oerconfig_.pages_target(two, [], "slides", "book", {"slides"})]
+                     oerconfig_.pages_target(two, [], "slides", "book", {"slides"}),
+                     # A slides target named with no book's html: decks alone.
+                     oerconfig_.pages_target(two, ["handout", "epub"], "book", "book",
+                                             {"slides"})]
     adopted = [paths.adopt(os.path.join("b", "project-sample.yaml"),
                            os.path.join("b", "project.yaml")),
                paths.adopt(os.path.join("b", "output", "reports", "book", "project-sample.yaml"),
@@ -11979,12 +11982,13 @@ def check_project_paths():
                  for name, why in linked.items())),
         ("a package's pages are the first html target its includes names, from whichever "
          "part but one of slides, whose decks it holds; with none named, the first made "
-         "from the part asked for; with no target "
+         "from the part asked for, unless a slides part's target is, which is decks "
+         "alone; with no target "
          "declared, the implied html; and a name or output_dir that can't be a folder "
          "under output/ is refused",
          lambda: package_pages == [("handout", "", "slides"), ("html", "pages", "book"),
                                    ("handout", "", "slides"), None, ("html", "", "book"),
-                                   ("html", "pages", "book"), None]
+                                   ("html", "pages", "book"), None, None]
          and package_refused == [True, True]),
         ("a picture a report's row names is written where the row's key points from the "
          "report, media/ and all, in a project and in one folder, and a key that leads out "

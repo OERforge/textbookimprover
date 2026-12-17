@@ -1209,10 +1209,12 @@ def pages_target(conversion_path, includes, part, default_part, deck_parts=()):
     target the package's includes names that conversion.yaml declares
     with format html, from whichever part but those of deck_parts, whose
     decks a package holds beside the pages (lib/packagedecks.py); where
-    includes names none, the first html target made from part. With no
-    target declared at all, a run has one implied, html, from the
-    project's own part. The name and the output_dir become a folder
-    under output/, so each is held to the rule for one (ConfigError)."""
+    includes names none, the first html target made from part, unless it
+    names a target of one of deck_parts, which makes it a package of
+    decks alone. With no target declared at all, a run has one implied,
+    html, from the project's own part. The name and the output_dir
+    become a folder under output/, so each is held to the rule for one
+    (ConfigError)."""
     declared = declared_targets(conversion_path) or {"html": {"format": "html"}}
 
     def made_from(block):
@@ -1221,8 +1223,12 @@ def pages_target(conversion_path, includes, part, default_part, deck_parts=()):
             if str(block.get("format") or "") == "html"
             and made_from(block) not in deck_parts]
     chosen = next(((name, block) for wanted in includes or ()
-                   for name, block in html if name == str(wanted)), None) \
-        or next(((name, block) for name, block in html if made_from(block) == part), None)
+                   for name, block in html if name == str(wanted)), None)
+    decks_alone = any(made_from(declared[str(wanted)]) in deck_parts
+                      for wanted in includes or () if str(wanted) in declared)
+    if chosen is None and not decks_alone:
+        chosen = next(((name, block) for name, block in html if made_from(block) == part),
+                      None)
     if chosen is None:
         return None
     name, block = chosen

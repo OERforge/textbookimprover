@@ -10920,7 +10920,7 @@ def main():
             recheck_outputs(base, every, args, slides=slides)
             record_part(base, every)
             if slides:
-                return 1 if SAVE_FAILED else 0
+                return package_decks(base, args, passthrough, 1 if SAVE_FAILED else 0)
             return package_book(base, every, [], project, passthrough, args)
     reports = {key: P(base).report(first[f"reports.{key}"])
                for key in ("table_captions_missing", "image_alt_missing",
@@ -10938,7 +10938,7 @@ def main():
         code = slides_run(base, decks, targets, project, paths, reports, args, first,
                           archive=not converting, math=DECK_MATH)
         if not converting:
-            return code
+            return package_decks(base, args, passthrough, code)
         # The decks converted, as decks written in Markdown are, but read by
         # pptxsource.py; their copies are written, and their reports are
         # deckrun's, about the decks themselves.
@@ -11600,15 +11600,8 @@ def package_book(base, every, built, project, passthrough, args, pages_by_dir=No
     unnamed = 1 if UNNAMED else 0
     if DECK_RUN:
         # Decks are packaged beside a book's pages, by the run of the
-        # book's part (packagedecks.py); as a course of their own, not yet.
-        holding = decks_packaged(base, PART)
-        listed = " and ".join([", ".join(holding[:-1]), holding[-1]] if len(holding) > 1
-                              else holding)
-        say(f"The decks are packaged with a book's pages, in {listed}, when that part is "
-            "built." if holding else
-            "Slides aren't packaged on their own; a package made from a book's pages holds "
-            "them when its includes names one of this part's targets.")
-        return unnamed or code
+        # book's part, or alone, by this one (packagedecks.py).
+        return package_decks(base, args, passthrough, unnamed or code)
     # The part's html targets, built this run or up to date, whose pages
     # are in their folders.
     html_targets = [t for t in every if t.format == "html"]
@@ -11710,9 +11703,82 @@ def package_book(base, every, built, project, passthrough, args, pages_by_dir=No
 
 def deck_parts(base):
     """The project's parts of slides, whose decks a package holds beside
-    a book's pages rather than as pages (lib/packagedecks.py)."""
-    return {part for part, kind in oerconfig.part_kinds(P(base).project_file()).items()
-            if kind == "slides"}
+    a book's pages, or alone, rather than as pages (lib/packagedecks.py):
+    project.yaml's parts of kind slides, or a project's one part where
+    it's slides, as the packager takes it."""
+    import packagedecks
+    return {part for part, kind in packagedecks.part_kinds(
+        P(base).project_file(), [P(base).config_file(), P(base).packaging_file()],
+        DEFAULT_PART, P(base).top("src", DEFAULT_PART)).items() if kind == "slides"}
+
+
+def decks_alone(base, part):
+    """The packages packaging.yaml declares of decks alone (no book's
+    pages, oerconfig.pages_target) that this part's run builds: those
+    whose includes names a target of it, built by the run of the last of
+    the parts they hold decks of, in the order the parts are built, once
+    every one is."""
+    targets = oerconfig.declared_targets(P(base).config_file())
+
+    def made_from(name):
+        return str(targets[name].get("part") or "").strip() or DEFAULT_PART
+    slides = deck_parts(base)
+    parts, _ = project_parts(base)
+    order = part_order(base, [p for p in parts if p in targets_parts(base, DEFAULT_PART)]) \
+        or [part]
+    out = []
+    for name, block in oerconfig.declared_targets(P(base).packaging_file()).items():
+        includes = block.get("includes")
+        if not isinstance(includes, list):
+            continue
+        held = [made_from(str(t)) for t in includes
+                if str(t) in targets and made_from(str(t)) in slides]
+        if part not in held:
+            continue
+        try:
+            found = oerconfig.pages_target(P(base).config_file(), includes, DEFAULT_PART,
+                                           DEFAULT_PART, slides)
+        except oerconfig.ConfigError:
+            found = None              # the packager says what's wrong
+        if found is None and max(held, key=lambda p: order.index(p) if p in order
+                                 else -1) == part:
+            out.append(name)
+    return out
+
+
+def package_decks(base, args, passthrough, code=0):
+    """A part of slides' end: its packages of decks alone built by
+    build-cartridge.py (decks_alone), each asked whether it's up to date,
+    and the run told where its decks are packaged otherwise. code is
+    what the run returns without them."""
+    if args.check_only or not os.path.isfile(CARTRIDGE_TOOL):
+        return code
+    alone = decks_alone(base, PART)
+    beside = [name for name in decks_packaged(base, PART) if name not in alone]
+    if beside:
+        listed = " and ".join([", ".join(beside[:-1]), beside[-1]] if len(beside) > 1
+                              else beside)
+        say(f"The decks are packaged with a book's pages, in {listed}, when that part is "
+            "built.")
+    elif not alone:
+        say("No package includes a target of this part, so its decks aren't packaged; a "
+            "package whose includes names one holds them, alone or beside a book's pages.")
+    if alone and PART != DEFAULT_PART and not part_setting(base, PART, "identifier"):
+        say(f"WARNING: the part {PART} has no identifier of its own (project.parts.{PART}."
+            f"identifier), so its package of decks alone, {', '.join(alone)}, carries the "
+            f"project's: an LMS would take it and {DEFAULT_PART}'s cartridge for one course, "
+            "the second imported over the first.")
+    if alone and code:
+        say(f"NOTE: {', '.join(alone)} isn't packaged, since this part's run didn't end "
+            "well; each target's folder is as its last good build left it.")
+        return code
+    command = ["python3", CARTRIDGE_TOOL, "-d", base, *PART_ARGS, *BESIDE_ARGS] \
+        + (["--rebuild"] if args.rebuild else [])
+    worst = 0
+    for package in alone:
+        result = run(command + ["--package", package] + passthrough, check=False)
+        worst = max(worst, result.returncode)
+    return code or worst
 
 
 def decks_packaged(base, part):

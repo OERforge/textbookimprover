@@ -76,7 +76,7 @@ targets:
     includes: [html, slides-remediated]
 ```
 
-Each deck is then an item in the course, as a page is: its PowerPoint file, from a `source` target (the remediated copy) or a `pptx` target; its PDF, from a `pdf` target; or its page, from an `html` target, where a deck that `pages.split_level` cut into pages is a module with an item for each. A file is the usual way: the student gets the deck as it was made, to present or download. A package holds one target of each part of slides, since a deck is one item in a course, so a package naming two stops; so does one naming a target of another format (`markdown`, `revealjs`), or a `source` target of decks written in Markdown, which copies the Markdown. A package's pages are always a book's: an `html` target of a part of slides gives the package its decks, not its pages, and a package of decks alone isn't built yet.
+Each deck is then an item in the course, as a page is: its PowerPoint file, from a `source` target (the remediated copy) or a `pptx` target; its PDF, from a `pdf` target; or its page, from an `html` target, where a deck that `pages.split_level` cut into pages is a module with an item for each. A file is the usual way: the student gets the deck as it was made, to present or download. A package holds one target of each part of slides, since a deck is one item in a course, so a package naming two stops; so does one naming a target of another format (`markdown`, `revealjs`), or a `source` target of decks written in Markdown, which copies the Markdown. A package's pages are always a book's: an `html` target of a part of slides gives the package its decks, not its pages.
 
 A `deck:` entry in the book's `contents` places a deck where it belongs:
 
@@ -94,6 +94,19 @@ A deck is named by its part and its name, which is its file's name without the e
 The book's own targets pass over a `deck:` entry, so a site's menu, an EPUB's contents, and a PDF's hold the book's pages alone.
 
 A deck's files go into the package under a folder named after its part, `slides/IntroductiontoSociology3e-Ch01.pptx`, or a page's `slides/IntroductiontoSociology3e-Ch01.html` with its pictures in `slides/media/`, so they can't meet the book's own files; a book whose pages name files in a folder of that name stops the build. Only what's in the target's folder is packaged: a `deck:` entry's name is looked up among the decks found there and never read as a path, a file there that's a link isn't taken, and a picture a deck's page names outside its folder is a missing file, which stops the build.
+
+**Decks alone.** A package whose `includes` names a target of a part of slides and no book's `html` target holds the decks alone, a course of them, with no page:
+
+```yaml
+# packaging.yaml
+targets:
+  slides:
+    format: common-cartridge
+    filename: lecture-slides
+    includes: [slides-remediated]
+```
+
+The decks are in the order the part's `contents` places them with `deck:` entries, and those it doesn't place follow, each its own item, in their names' order; a part with no `contents` has them all so. A project of decks alone, whose `contents` are its own, places them in its `contents`, and a page the run writes that it places (a contents page, a colophon) is left out, since the package has no page. The package is named as the part is, its `identifier` and `title` (`project.parts.slides.identifier`) where it has them, and otherwise as the project is; in a project with a book, a part of slides with no identifier of its own gives its package the book's, which an LMS takes for the book's course, and the run warns of it. It's built at the end of the slides part's run (the last such part's, where it holds the decks of more than one), and with its targets up to date it's still asked whether it is. A project of decks alone is slides where `project.kind` says so or its folder holds PowerPoint decks alone, as a run takes it. A part of slides that no package names says so at the end of its run.
 
 A run builds the parts in `project.yaml`'s order, except that a part of slides whose targets a package includes goes first: the package is built at the end of the book's part, from the decks as their part's run left them. `--part book` packages the decks the last run built, and a package whose deck target was never built stops, saying so. A deck that changes builds the package again, since the package's stamp holds the stamps of the targets whose decks it holds ([What a run writes](layout.md#what-a-run-writes)). `cartridge-files.txt` lists a deck's files where they are, from the pages' folder, so build the archive with `--zip`.
 

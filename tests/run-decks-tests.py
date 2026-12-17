@@ -1214,6 +1214,12 @@ def case_folder(work):
     sectioned = page("sectioned.html")
     md = read(place(work, "md", "Flat-Deck.md"))
     copy = read(place(work, "copy", "Flat Deck.md"))
+    # A course of the decks' pages alone, its targets up to date.
+    write(place(work, "packaging.yaml"),
+          "targets:\n  course:\n    format: common-cartridge\n    includes: [pages]\n")
+    packaged = convert(work, "--quick")
+    course = laidout.projectpaths.of(work).package_file("imsmanifest.xml", "course")
+    course = read(course) if os.path.isfile(course) else ""
     return [
         ("a folder project.kind says is slides makes each Markdown file a deck",
          lambda: result.returncode == 0
@@ -1265,9 +1271,16 @@ def case_folder(work):
          and "slide-level" not in md),
         ("the source copy holds the alt text decided",
          lambda: "A line rising to the right" in copy and "::: notes" in copy),
-        ("slides aren't packaged on their own", lambda: "Slides aren't packaged on their own" in out
+        ("with no package naming their target, the decks aren't packaged, and the run says so",
+         lambda: "No package includes a target of this part, so its decks aren't packaged" in out
          and not os.path.exists(
              laidout.projectpaths.of(work).package_file("imsmanifest.xml"))),
+        ("a package naming the pages target is a course of the decks' pages alone, each its "
+         "page with its picture, titled by its <title>, in their names' order",
+         lambda: packaged.returncode == 0
+         and re.findall(r"<title>([^<]*)</title>", course)[-4:] == [
+             "The Decks (1.0)", "Demand: A Short Deck", "Sections and Slides", "untitled"]
+         and "/slides/Flat-Deck.html" in course and "/slides/img/chart.png" in course),
     ]
 
 

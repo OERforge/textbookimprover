@@ -14,7 +14,7 @@ The archive to write. Left empty it's worked out afresh on every run from the bo
 
 **`includes`**—`list`; default `[]`; *target only*
 
-Conversion targets whose output goes into this package, named as they are named in the conversion config, from any of the project's parts: a package is where a book and its decks come together, since no target reads another part's files. Order doesn't matter: anything listed is built first. The package's pages are those of the first html target listed from a part that isn't slides, or of the part's first html target when none is. A target of a part of slides gives the package its decks, each its PowerPoint file (a source or pptx target), its PDF (pdf), or its page (html), one target for each such part, placed by the deck entries in contents (docs/packaging.md). An EPUB or a PDF of the book listed beside the pages isn't packaged yet (see ROADMAP.md).
+Conversion targets whose output goes into this package, named as they are named in the conversion config, from any of the project's parts: a package is where a book and its decks come together, since no target reads another part's files. Order doesn't matter: anything listed is built first. The package's pages are those of the first html target listed from a part that isn't slides, or of the part's first html target when none is. A target of a part of slides gives the package its decks, each its PowerPoint file (a source or pptx target), its PDF (pdf), or its page (html), one target for each such part, placed by the deck entries in contents (docs/packaging.md); listed with no book's html target, the package holds the decks alone, a course of them. An EPUB or a PDF of the book listed beside the pages isn't packaged yet (see ROADMAP.md).
 
 ## organization
 

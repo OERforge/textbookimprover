@@ -41,6 +41,7 @@ from xml.etree import ElementTree as ET
 
 import bags
 import names
+import oerconfig
 from bookcontents import clean_title, natural_key, page_provenance, page_title
 
 # The file a deck target of each format writes for a deck, by its
@@ -50,6 +51,36 @@ PAGE_FORMATS = ("html",)
 # The most of a deck's properties (docProps/core.xml) read for its
 # title: a deck's are a few kilobytes.
 MOST_CORE = 1 << 20
+
+
+# A deck's file at a part's top, for telling a part no setting names the
+# kind of: one of these alone is slides, as a run takes it.
+DECK_SOURCES = (".pptx", ".ppt", ".odp", ".key")
+
+
+def part_kinds(project_path, settings_paths, default_part, sources):
+    """{part: kind}: those project.yaml's parts give (oerconfig.part_kinds),
+    or for a project that names none, its one part's, as a run takes it:
+    project.kind where a settings file's project block says it (the later
+    file winning), else slides where the part's folder (sources) holds
+    decks alone at its top, else book."""
+    kinds = oerconfig.part_kinds(project_path)
+    if kinds or not default_part:
+        return kinds
+    kind = None
+    for path in [project_path, *settings_paths]:
+        block = oerconfig.inline_project(path)
+        if isinstance(block, dict) and block.get("kind") is not None:
+            kind = str(block["kind"])
+    if kind is None:
+        try:
+            files = [e.name for e in os.scandir(sources)
+                     if e.is_file() and not e.name.startswith(".")]
+        except OSError:
+            files = []
+        kind = "slides" if files and all(f.lower().endswith(DECK_SOURCES) for f in files) \
+            else "book"
+    return {default_part: kind}
 
 
 class Problem(Exception):
