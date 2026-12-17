@@ -2366,6 +2366,18 @@ def verapdf():
     return os.environ.get("VERAPDF") or shutil.which("verapdf")
 
 
+def verapdf_found_nothing(rows):
+    """Whether the output check's rows hold none of veraPDF's: a failed
+    rule, or verapdf:failed where veraPDF couldn't run (it stopped, ran
+    out of time, or wrote no report). Where they hold some, each is
+    printed just above the check's FAIL line, the PDF, the rule, and what
+    veraPDF said, so a failure that doesn't come back still says why."""
+    found = [row for row in rows if len(row) > 1 and row[1].startswith("verapdf")]
+    for row in found:
+        print("          veraPDF: " + " | ".join(cell[:300] for cell in row[:3]))
+    return not found
+
+
 def pdf_ready():
     """Why the PDF's cases can't run here, or None: ltx-talk or what it
     needs missing (decks.ltx_talk_problem), a package the suite's decks
@@ -3369,7 +3381,7 @@ def case_pdf(work):
     ]
     if ran:
         checks.insert(1, ("veraPDF finds nothing to fail in any of them",
-                          lambda: not [r for r in check if r[1].startswith("verapdf")]))
+                          lambda: verapdf_found_nothing(check)))
     return checks
 
 
@@ -3533,9 +3545,9 @@ def case_pdf_settings(work):
     if ran:
         checks.insert(1, ("veraPDF passes them as PDF/UA-1: the footnote's mark no link, "
                           "the agenda's heading an H1",
-                          lambda: not [r for r in check if r[1].startswith("verapdf")]))
+                          lambda: verapdf_found_nothing(check)))
         checks.append(("and veraPDF passes that PDF as PDF/UA-2",
-                       lambda: not [r for r in plain_check if r[1].startswith("verapdf")]))
+                       lambda: verapdf_found_nothing(plain_check)))
     return checks
 
 
@@ -3607,7 +3619,7 @@ def case_fallbacks(work):
     ]
     if ran:
         checks.append(("veraPDF still finds nothing to fail",
-                       lambda: not [r for r in check if r[1].startswith("verapdf")]))
+                       lambda: verapdf_found_nothing(check)))
     return checks
 
 
