@@ -612,21 +612,23 @@ def run_verapdf(command, path):
     else its last line, else the signal that stopped it or its exit
     status, so a JVM that couldn't start or was killed says so; and for
     a PDF it reported on without a result, the cause its report gives
-    (_task_exception), which a cut of the whole dictionary had left out."""
+    (_task_exception), which a cut of the whole dictionary had left out.
+    A run the clock's going back stopped is run once more (CLOCK_BACK)."""
     name = os.path.basename(path)
-    try:
-        result = subprocess.run(command + ["--format", "json", "--nonpdfext",
-                                           "--maxfailuresdisplayed", "1",
-                                           path],
-                                capture_output=True, encoding="utf-8", errors="replace",
-                                timeout=1800, env=limits.java_environment())
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return [Finding(name, "verapdf:failed", str(exc)[:200], file=name,
-                        kind="pdf", tool="verapdf")]
-    try:
-        report = json.loads(result.stdout)
-    except ValueError:
-        report = None
+    for attempt in (1, 2):
+        try:
+            result = subprocess.run(command + ["--format", "json", "--nonpdfext",
+                                               "--maxfailuresdisplayed", "1",
+                                               path],
+                                    capture_output=True, encoding="utf-8",
+                                    errors="replace", timeout=1800,
+                                    env=limits.java_environment())
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return [Finding(name, "verapdf:failed", str(exc)[:200], file=name,
+                            kind="pdf", tool="verapdf")]
+        report = _json_report(result.stdout)
+        if not _clock_went_back(result, report):
+            break
     if not isinstance(report, dict):
         return [Finding(name, "verapdf:failed",
                         "veraPDF wrote no report: " + _no_report(result)[:200],
@@ -1187,21 +1189,69 @@ def _run_wcag(command, profile, probe, group, environment, timeout):
     """veraPDF's JSON report and its stderr from a run of the profile on
     the probe and the group, or a warning saying why there's none."""
     name = os.path.basename(profile)
+    for attempt in (1, 2):
+        try:
+            result = subprocess.run(
+                command + ["--loglevel", "0", "--nonpdfext", "-p", profile, "--format",
+                           "json", "--maxfailuresdisplayed", str(WCAG_LISTED), probe]
+                + group,
+                capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
+                env=environment)
+        except subprocess.TimeoutExpired:
+            return (f"WARNING: --wcag: veraPDF hadn't finished with {name} after {timeout} "
+                    "seconds, and was stopped.")
+        except OSError as exc:
+            return f"WARNING: --wcag: veraPDF couldn't be run: {exc}"
+        report = _json_report(result.stdout)
+        if not _clock_went_back(result, report):
+            break
+    if report is not None:
+        return report, result.stderr
+    return f"WARNING: --wcag: veraPDF didn't report on {name}: " + _no_report(result)
+
+
+# veraPDF times each task by the wall clock (System.currentTimeMillis in
+# Components.Timer) and refuses a time that ends before it began
+# (AuditDurationImpl.fromValues), in 1.28.2: where the clock is set back
+# further than the time it's timing, as WSL 2, which keeps its clock to
+# the host's, seems to set a busy machine's back (a test run of every
+# suite at once met it, 137 ms back), it stops with "start:N must not be
+# > finish:M" as Java's error and writes no report (reproduced with the
+# clock set back by a preloaded library, from 600 ms to 2 s, each time).
+# Its parsing catches an Exception (ProcessorImpl.process), so a PDF
+# reported as one it couldn't parse with that as the cause is possible
+# too, though not seen. Neither says anything of the PDF, so such a run
+# is run once more, and only once: a second run the clock stops is
+# reported as it is.
+CLOCK_BACK = re.compile(r"start:-?\d+ must not be > finish:-?\d+")
+
+
+def _json_report(stdout):
+    """veraPDF's JSON report, a dictionary, or None where its output
+    isn't one."""
     try:
-        result = subprocess.run(
-            command + ["--loglevel", "0", "--nonpdfext", "-p", profile, "--format", "json",
-                       "--maxfailuresdisplayed", str(WCAG_LISTED), probe] + group,
-            capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
-            env=environment)
-    except subprocess.TimeoutExpired:
-        return (f"WARNING: --wcag: veraPDF hadn't finished with {name} after {timeout} "
-                "seconds, and was stopped.")
-    except OSError as exc:
-        return f"WARNING: --wcag: veraPDF couldn't be run: {exc}"
-    try:
-        return json.loads(result.stdout), result.stderr
+        report = json.loads(stdout)
     except ValueError:
-        return f"WARNING: --wcag: veraPDF didn't report on {name}: " + _no_report(result)
+        return None
+    return report if isinstance(report, dict) else None
+
+
+def _clock_went_back(result, report):
+    """Whether a run of veraPDF was stopped by the clock's going back,
+    not by anything in the PDFs: with no report, by an exception's line
+    on stderr; with one, by a job's task whose cause is the clock's. Where
+    a PDF's own text could imitate the message, the worst it does is a
+    second run."""
+    if report is None:
+        return any(JAVA_EXCEPTION.match(line.strip()) and CLOCK_BACK.search(line)
+                   for line in (result.stderr or "").splitlines())
+    jobs = report.get("report", {})
+    jobs = jobs.get("jobs", []) if isinstance(jobs, dict) else []
+    for job in jobs if isinstance(jobs, list) else []:
+        if isinstance(job, dict) and not job.get("validationResult") \
+                and CLOCK_BACK.search(_task_exception(job)):
+            return True
+    return False
 
 
 def _no_report(result):

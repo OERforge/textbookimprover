@@ -4586,6 +4586,84 @@ def check_verapdf_no_report():
     ]
 
 
+
+def check_verapdf_clock_back():
+    """A run of veraPDF the clock's going back stopped is run once more,
+    and only once, in its usual run (pdfcheck.run_verapdf) and in
+    --wcag's (_run_wcag): stopped, as veraPDF stops when its timer finds
+    the clock set back ("start:N must not be > finish:M"), or with a
+    PDF it reports it couldn't parse for that cause. Any other failure,
+    or the message in a line that isn't an exception's, is run once.
+    Stand-ins for veraPDF that count their runs."""
+    import pdfcheck
+    work = scratch("verapdf-clock-")
+    crash = ('sys.stderr.write("Picked up JAVA_TOOL_OPTIONS: -Xmx64m\\n'
+             'Exception in thread \\"main\\" java.lang.IllegalArgumentException: '
+             'start:1797549022586 must not be > finish:1797549022449\\n'
+             '\\tat org.verapdf.component.AuditDurationImpl.fromValues(AuditDurationImpl.java:85)\\n")\n'
+             'sys.exit(1)\n')
+    passing = ('print(json.dumps({"report": {"jobs": [{"validationResult": '
+               '[{"details": {"ruleSummaries": []}}]}]}}))\n')
+    unparsed = ('print(json.dumps({"report": {"jobs": [{"taskException": {'
+                '"exception": "Caught unexpected exception during parsing", "type": "PARSE", '
+                '"exceptionMessage": "Exception: Caught unexpected exception during parsing '
+                'caused by exception: start:5 must not be > finish:3"}}]}}))\n')
+    broken = ('print(json.dumps({"report": {"jobs": [{"taskException": {'
+              '"type": "PARSE", "exceptionMessage": "Exception: Couldn\'t parse stream caused '
+              'by exception: Document doesn\'t contain startxref keyword"}}]}}))\n')
+    logged = ('sys.stderr.write("WARNING: start:5 must not be > finish:3\\n")\n'
+              'sys.exit(1)\n')
+
+    def stub(first, then):
+        """A stand-in that does `first` on its first run and `then` after,
+        and the file that counts its runs."""
+        n = len(os.listdir(work))
+        count = os.path.join(work, "count%d" % n)
+        path = os.path.join(work, "stub%d.py" % n)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("import json, os, sys\n"
+                     f"count = {count!r}\n"
+                     "runs = int(open(count).read()) if os.path.exists(count) else 0\n"
+                     "open(count, 'w').write(str(runs + 1))\n"
+                     "if runs == 0:\n" + textwrap.indent(first, "    ")
+                     + "else:\n" + textwrap.indent(then, "    "))
+        return [sys.executable, path], count
+
+    def runs(count):
+        return int(open(count).read())
+
+    def usual(first, then):
+        command, count = stub(first, then)
+        found = [(f.check, f.detail) for f in pdfcheck.run_verapdf(command, "deck.pdf")]
+        return found, runs(count)
+
+    once = usual(crash, passing)
+    twice = usual(crash, crash)
+    parse = usual(unparsed, passing)
+    other = usual(broken, passing)
+    log = usual(logged, passing)
+    command, count = stub(crash, passing)
+    wcag = pdfcheck._run_wcag(command, "profile.xml", "probe.pdf", ["a.pdf"], None, 60)
+    wcag_runs = runs(count)
+    return [
+        ("stopped by the clock once: run again, and its report read",
+         lambda: once == ([], 2) or fail(repr(once))),
+        ("stopped twice: one verapdf:failed, the clock's message, two runs",
+         lambda: twice[1] == 2 and len(twice[0]) == 1 and twice[0][0][0] == "verapdf:failed"
+         and "must not be > finish" in twice[0][0][1] or fail(repr(twice))),
+        ("a PDF it couldn't parse for the clock's cause: run again",
+         lambda: parse == ([], 2) or fail(repr(parse))),
+        ("a PDF it couldn't parse for its own cause: run once, and said",
+         lambda: other[1] == 1 and [c for c, _ in other[0]] == ["verapdf:failed"]
+         or fail(repr(other))),
+        ("the message in a line that isn't an exception's: run once",
+         lambda: log[1] == 1 or fail(repr(log))),
+        ("--wcag's run stopped by the clock once: run again, its report given back",
+         lambda: wcag_runs == 2 and isinstance(wcag, tuple) and isinstance(wcag[0], dict)
+         or fail(repr((wcag, wcag_runs)))),
+    ]
+
+
 def check_limits():
     """lib/limits.py: sizes and times as given; how many of a kind run side
     by side, from the machine's memory or --jobs; what a run warns of; and
@@ -29371,6 +29449,7 @@ GROUPS = [
     ("lib/limits.py, what each program a run starts may use", check_limits),
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
     ("veraPDF that writes no report says why", check_verapdf_no_report),
+    ("veraPDF stopped by the clock's going back is run once more", check_verapdf_clock_back),
     ("lib/outputcheck.py, the Nu HTML checker's findings in a fixed order", check_vnu_order),
     ("lib/projectarchive.py, the changes' report written through no link",
      check_changes_report),
