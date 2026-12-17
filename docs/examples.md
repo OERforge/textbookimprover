@@ -935,9 +935,6 @@ python3 $T/bin/unpack-project.py --check output/archives/soc3e-1.0.tiproj
 Packing took 27 seconds:
 
 ```
-WARNING: The build its record describes ran at --trust-latex yes, and a replication builds at --trust-latex onlysafe unless told otherwise, since an archive may be anyone's. That level holds what a PDF, a latex target, or a LaTeX book takes of the book's LaTeX, and the build made one of them in book and slides; it refuses 2 thing(s) the archive holds there, so the build may not be replicated as recorded at that level: unpack-project.py --replicate --trust-latex yes replicates it, for an archive you trust. What onlysafe refuses:
-  conversion.yaml: a setting, defaults.pdf.metadata: pdf-layout.yaml: it names LaTeX or Pandoc's variables of the book's own, which --trust-latex onlysafe doesn't take from it
-  pdf-layout.yaml: a file: defaults.pdf.metadata names it, or the template beside it: LaTeX or Pandoc's variables of the book's own, which --trust-latex onlysafe doesn't take
 NOTE: It holds the build's record, output/ti-build.yaml, as a copy made to travel.
 NOTE: It holds the build's 800 output(s) and report(s), and its crate describes the build as a Process Run Crate.
 NOTE: Not packed: upstream/Enhanced_Lecture_Slides-Sociology3e.zip, recorded in the manifest by name, size, and hash; --with-upstream packs it.
@@ -953,7 +950,7 @@ soc3e-1.0.tiproj is a valid project archive of book-746f171e-0d6a-4ef2-b69d-3678
 
 The archive holds the settings, the sidecars, both parts' folders in `src/` (the book's pages with the two corrections, the decks as unpacked), the build's record, and, with `--with-outputs`, everything the build made, so a library or a reader can open the book without building it ([Project archives](archives.md)). It doesn't hold the slides' zip unless `--with-upstream` says to, since `src/slides/` is what builds; nor OpenStax's repository, which no option packs: `project.yaml`, which the archive holds, names its address and commit, and the archive's crate records them, so `fetch-project.py` can fetch it again. `--built-by` names who ran the build in the archive's description of it, its crate, which never takes a name from the computer's user name.
 
-The warning is about the PDF's page. `pdf-layout.yaml` names the face the book is set in, and naming LaTeX's settings is something a book's own files do that an archive from someone else shouldn't be trusted with, so a build from an archive takes them only at `--trust-latex yes` ([How far a book's LaTeX is trusted](layout.md#how-far-a-books-latex-is-trusted)). This archive is the project's own, so step 9 gives that level.
+The build ran at `--trust-latex yes`, a project folder's default, and a replication builds at `onlysafe` unless told otherwise, since an archive may be anyone's. Packing says nothing of it: all the LaTeX this book supplies is its formulas and its PDF's page, `pdf-layout.yaml`, every field of which is on the list `onlysafe` takes ([A page file below `--trust-latex yes`](configuration.md#a-page-file-below---trust-latex-yes)), so the build would be replicated as recorded at that level ([How far a book's LaTeX is trusted](layout.md#how-far-a-books-latex-is-trusted)).
 
 Packing also wrote `ti-archive.yaml` at the project's top. From now on, a run whose inputs differ from what it records under this identifier and version stops (step 10).
 
@@ -961,14 +958,14 @@ Packing also wrote `ti-archive.yaml` at the project's top. From now on, a run wh
 
 ```bash
 cd ~/books
-python3 $T/bin/unpack-project.py --replicate --trust-latex yes soc3e/output/archives/soc3e-1.0.tiproj
+python3 $T/bin/unpack-project.py --replicate soc3e/output/archives/soc3e-1.0.tiproj
 ```
 
 It extracts the archive into a folder of its own, builds it as its record says it was built, at the moment the record gives, and compares each output with the archive's. It took 15 minutes:
 
 ```
-WARNING: --trust-latex yes loosens a replication's default, which is --trust-latex onlysafe, since an archive may be anyone's: an option given wins over it.
-Replicating the build soc3e-1.0.tiproj's record describes, in .replicating-1xzyczif/project/, at its moment (1797397275), with --zip --trust-latex yes.
+NOTE: The recorded build ran at --trust-latex yes, and this one runs at --trust-latex onlysafe, which is stricter: where the archive holds what it refuses, the build is refused, and its outputs may differ from the record's. --trust-latex yes builds it as it was built.
+Replicating the build soc3e-1.0.tiproj's record describes, in .replicating-1xzyczif/project/, at its moment (1797397275), with --zip --trust-latex onlysafe.
 NOTE: the recorded build had no ti-archive.yaml at the project's top, so the archive's is set aside while it's built again.
 NOTE: REVEALJS_DIR named a folder, which an archive doesn't hold; it wasn't set.
 ...
@@ -976,7 +973,7 @@ NOTE: REVEALJS_DIR named a folder, which an archive doesn't hold; it wasn't set.
 Replicated: each of the 789 output(s) the record lists, the reports aside, came out the same.
 ```
 
-Every output came out byte for byte the same, and it exits 0. `REVEALJS_DIR` was set in the shell the book was built in, as [Installation](installation.md) suggests for a newer reveal.js; a replication never sets a variable that names a folder, since the archive can't hold the folder, and this book has no `revealjs` target, so it changes nothing. A replication on another machine says, before the reports' line, each value its software has that the record's doesn't, which is how a difference in the outputs is traced to its cause.
+It builds at `onlysafe`, a replication's default, stricter than the recorded build's `yes`, as the first line says, and takes all of this book's LaTeX (step 8): every output came out byte for byte the same, and it exits 0. `REVEALJS_DIR` was set in the shell the book was built in, as [Installation](installation.md) suggests for a newer reveal.js; a replication never sets a variable that names a folder, since the archive can't hold the folder, and this book has no `revealjs` target, so it changes nothing. A replication on another machine says, before the reports' line, each value its software has that the record's doesn't, which is how a difference in the outputs is traced to its cause.
 
 ### 10. A new version
 
@@ -1079,13 +1076,12 @@ An archive can be built straight from, into a folder of its own:
 
 ```bash
 cd ~/books
-python3 $T/bin/convert.py soc3e/output/archives/soc3e-1.1.tiproj --into soc3e-1.1-built --trust-latex yes --quiet --zip
+python3 $T/bin/convert.py soc3e/output/archives/soc3e-1.1.tiproj --into soc3e-1.1-built --quiet --zip
 ```
 
-The archive's path comes first, before any option. `--trust-latex yes` is there for the reason step 8 gives, that the archive is the project's own: given an archive from someone else, leave it out. The build then holds the book's LaTeX to `onlysafe`, and stops at this book's PDF, since that level doesn't take its `pdf-layout.yaml`. It took 20 minutes on the two-processor machine:
+The archive's path comes first, before any option. The build holds the book's LaTeX to `--trust-latex onlysafe`, an archive's default, since an archive may be anyone's, and takes this book's, its formulas and its PDF's page, as step 8 says. It took 20 minutes on the two-processor machine:
 
 ```
-WARNING: --trust-latex yes loosens a project archive's default, which is --trust-latex onlysafe: an option given wins over it.
 soc3e/output/archives/soc3e-1.1.tiproj: a project archive of book-746f171e-0d6a-4ef2-b69d-367880872f4a version 1.1, extracted into soc3e-1.1-built/; building it there. Its 795 output(s) weren't extracted, since this run makes its own: unpack-project.py extracts them, and --replicate compares a build with them.
 Part book (src/book/):
 output/work/fetched/book isn't in the project, so src/book/ is read as it is, its files the part's own (a project archive records the file without holding it).

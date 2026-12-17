@@ -1120,8 +1120,15 @@ def own_template(base, resolved):
     return path
 
 
+# The page file's metadata, read once in a build, by its path: what's
+# held to the page list below --trust-latex yes (trusted) is what the
+# build takes (book_metadata), however the file changes meanwhile.
+READ_PAGE_FILES = {}
+
+
 def metadata_file(base, setting):
-    """The metadata of the file pdf.metadata names, as Pandoc reads it."""
+    """The metadata of the file pdf.metadata names, as Pandoc reads it: a
+    copy of the build's one reading of it."""
     # Whole, since Pandoc runs in the book's folder: a path relative to a
     # folder given relative to where the build runs (-d book) had Pandoc
     # look for book/book/meta.yaml.
@@ -1129,7 +1136,9 @@ def metadata_file(base, setting):
     if not os.path.isfile(path):
         sys.exit(f"pdf.metadata is set to {setting}, which does not exist "
                  f"(looked at {path}).")
-    return metadata_of(path, P(base).run_dir())
+    if path not in READ_PAGE_FILES:
+        READ_PAGE_FILES[path] = metadata_of(path, P(base).run_dir())
+    return json.loads(json.dumps(READ_PAGE_FILES[path]))
 
 
 def metadata_of(path, folder):
@@ -1137,12 +1146,14 @@ def metadata_of(path, folder):
     its full path, as Pandoc reads it in folder: the file pdf.metadata
     names, or the PDF target's default page, TextbookImprover's own, which
     no setting names."""
+    # In Pandoc's sandbox, which reads the file given and nothing else, as
+    # a check of a page file reads it (importpages.read_metadata_json).
     if path.lower().endswith((".yaml", ".yml")):
-        command = [*pandocrun.PANDOC, "-f", "markdown", "-t", "json",
+        command = [*pandocrun.PANDOC, "--sandbox", "-f", "markdown", "-t", "json",
                    "--metadata-file", path]
         stdin = ""
     else:
-        command = [*pandocrun.PANDOC, "-f", "markdown", "-t", "json", path]
+        command = [*pandocrun.PANDOC, "--sandbox", "-f", "markdown", "-t", "json", path]
         stdin = None
     result = subprocess.run(command, input=stdin, capture_output=True,
                             text=True, cwd=folder)
@@ -1464,6 +1475,12 @@ def book_metadata(project, resolved, base, numbered, labeled=True):
     # says false.
     if meta_truth(meta.pop("ragged-right", None)):
         ours += RAGGED_RIGHT
+    # TextbookImprover's own fields for the space between paragraphs and
+    # the spacing of footnotes and captions, which the page for WCAG 1.4.8
+    # sets (bin/pdf-layout-wcag-aaa.yaml), each written here from a value
+    # held to its form at every level, so a page that sets them holds no
+    # LaTeX, and is taken below --trust-latex yes.
+    ours += own_spacing(meta.pop("paragraph-space", None), meta.pop("note-spacing", None))
     # A page meant to meet WCAG 1.4.8 (AAA), as the metadata file says
     # (wcag-aaa, bin/pdf-layout-wcag-aaa.yaml): its lines measured
     # (latexbuild.LINE_LENGTH), and the run warns where they're too long.
@@ -1582,6 +1599,28 @@ def guarded_color(statement):
     for name in reversed([n for n in names if n and not re.fullmatch(r"[\d.]+", n)]):
         statement = "\\@ifundefinedcolor{%s}{}{%s}" % (name, statement)
     return statement
+
+
+def own_spacing(space, spacing):
+    """The LaTeX for the page file's paragraph-space, the space between
+    paragraphs, which stretches by 2pt as parskip's does, and its
+    note-spacing, footnotes' and captions' line spacing (setspace's
+    \\SetSinglespace, setspace loaded where linestretch hasn't): each a
+    value of Pandoc's metadata, or None. A value not of its form stops the
+    build, saying the form (latextrust.page_form)."""
+    out = ""
+    for field, value in (("paragraph-space", space), ("note-spacing", spacing)):
+        if value is None or not meta_plain(value):
+            continue
+        form = latextrust.page_form(field, value)
+        if form:
+            sys.exit(f"The pdf.metadata file's {field} is {latextrust.meta_shown(value)}, "
+                     f"which isn't {form}. The PDF wasn't built, and an earlier one is as it "
+                     "was.")
+        words = meta_plain(value)
+        out += ("\\setlength{\\parskip}{%s plus 2pt}\n" % words if field == "paragraph-space"
+                else "\\usepackage{setspace}\n\\SetSinglespace{%s}\n" % words)
+    return out
 
 
 def meta_value(value):
@@ -2250,9 +2289,10 @@ def trusted(base, resolved, pages_dir, stems, trust, as_latex=False):
     """Below --trust-latex yes (trust), what the book supplies held to the
     level: the pages' formulas and raw LaTeX (lib/latextrust.py), the
     footer setting's as it's written at the foot of every page
-    (pagefooter.latex_document), and a pdf.metadata file and a
-    pdf.template refused, since each is LaTeX of the book's own; the
-    build stops where any is refused. Returns the
+    (pagefooter.latex_document), a pdf.metadata file held to the page
+    list at onlysafe (latextrust.page_refused) and refused at onlymath,
+    and a pdf.template refused, since each is LaTeX or Pandoc's variables
+    of the book's own; the build stops where any is refused. Returns the
     LaTeX that loads the packages the layout list's entries the pages use
     need, by their paths in TeX's tree, or "": for a latex target
     (as_latex), whose LaTeX is built elsewhere, and at yes, by their
@@ -2274,9 +2314,17 @@ def trusted(base, resolved, pages_dir, stems, trust, as_latex=False):
                      "its color statements and its page are LaTeX of its own")
     for setting in ("pdf.metadata", "pdf.template"):
         value = str(resolved[setting] or "").strip()
-        if value:
+        if value and setting == "pdf.metadata" and trust == "onlysafe":
+            # Its type size, paper, margins, line spacing, links' colors,
+            # and faces, each held to its form, and nothing else.
+            lines += latextrust.refusal_lines(
+                latextrust.page_refused(metadata_file(base, value)),
+                f"the pdf.metadata file {value}")
+        elif value:
             lines.append(f"  {setting} is {value}: --trust-latex {trust} takes no file of LaTeX "
-                         "or Pandoc's variables of the book's own")
+                         "or Pandoc's variables of the book's own"
+                         + ("; onlysafe takes a pdf.metadata file whose every field is on its "
+                            "page list" if setting == "pdf.metadata" else ""))
     # The footer's formulas reach LaTeX as they come back from its round
     # trip through MathML (with Pandoc 3.14, as the setting wrote them,
     # \text{^^5c...} among them, which TeX reads as a backslash): held to

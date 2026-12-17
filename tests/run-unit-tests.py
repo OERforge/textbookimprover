@@ -6300,6 +6300,201 @@ def check_import_formulas():
     ]
 
 
+def check_trust_page_file():
+    """lib/latextrust.py's page list, what --trust-latex onlysafe takes of
+    a page file, the file pdf.metadata names: each field's form, a value
+    of it taken and values beside it refused, inert hostile ones among
+    them read as Pandoc reads the file (raw LaTeX in a face's name, a
+    family's colon, slash, bracket, or dot, a Path, a second option, a
+    color closing its argument, TeX's ^^ notation, header-includes); the
+    default page, the page for WCAG 1.4.8, and the copy unpack-cnx.py
+    writes for every style taken whole; the faces named by their files the
+    CNX unpacker's own; and files_refused at onlysafe taking a page file
+    that passes and its setting, naming each field of one that doesn't,
+    refusing a setting that names no file the project holds, and in a
+    merge taking OURS' own fields in the merged file, THEIRS' copy held
+    whole; at onlymath refusing both, as before, and at yes nothing."""
+    import latextrust
+    from cnx import project as cnxproject
+
+    def words(text):
+        out = []
+        for i, word in enumerate(text.split(" ")):
+            out += ([{"t": "Space"}] if i else []) + [{"t": "Str", "c": word}]
+        return {"t": "MetaInlines", "c": out}
+
+    def items(*texts):
+        return {"t": "MetaList", "c": [words(t) for t in texts]}
+    flag = {"t": "MetaBool", "c": True}
+    raw = {"t": "MetaInlines", "c": [{"t": "RawInline", "c": ["tex", "\\relax"]}]}
+    taken = {
+        "fontsize": [words("8pt"), words("12pt"), words("13.5pt"), words("20PT")],
+        "papersize": [words(p) for p in latextrust.PAPER_SIZES],
+        "geometry": [items("left=1in", "footskip=0.3in", "margin=25.4mm", "top=.8in"),
+                     items(), words("margin=3in"), items("bindingoffset=2cm")],
+        "linestretch": [words("1"), words("1.25"), words("3")],
+        "note-spacing": [words("1.25")],
+        "paragraph-space": [words("1em"), words("6pt"), words("10em"), words("0.5in")],
+        "ragged-right": [flag, {"t": "MetaBool", "c": False}, words("no"), words("off")],
+        "wcag-aaa": [flag], "colorlinks": [flag],
+        "linkcolor": [words("oerlink"), words("black"), words("Blue2")],
+        "mainfont": [words("IBMPlexSerif"), words("TeX Gyre Pagella"), words("Noto Sans CJK"),
+                     words("Atkinson-Hyperlegible")],
+        "mathfont": [words("IBMPlexMath-Regular.otf"), words("NotoSansMath-Regular.ttf"),
+                     words("IBM Plex Math")],
+        "mainfontoptions": [items(*latextrust.FACE_OPTIONS), words("Extension=.ttf"), items()],
+    }
+    refused = {
+        "fontsize": [words("7pt"), words("21pt"), words("12 pt"), words("12em"), words("12"),
+                     raw],
+        "papersize": [words("a3"), words("A4"), words("a4paper")],
+        "geometry": [items("left=3.1in"), items("left=100in"), items("left=-1in"),
+                     items("paperwidth=1in"), items("left=1in,includehead"),
+                     items("left = 1in"), items("left=1em"), words("left=1in^^5c"),
+                     {"t": "MetaMap", "c": {"left": words("1in")}}],
+        "linestretch": [words("0.9"), words("4"), words("1.25\\relax")],
+        "paragraph-space": [words("11em"), words("1em plus 1fil"), words("4in"), raw],
+        "ragged-right": [words("maybe")],
+        "colorlinks": [words("yes"), words("true")],
+        "linkcolor": [words("blue}"), words("blue!50"), words("2blue"), words("blue red")],
+        "mainfont": [words("IBM Plex Serif:+liga"), words("fonts/Foo"), words("Foo]"),
+                     words("Foo.otf"), words("file:Foo"), words("-Foo"), words("Foo--Sans"),
+                     words("Noto–Sans"), words(""), words("x" * 101), raw],
+        "mathfont": [words("IBMPlexSerif-Regular.otf")],
+        "mainfontoptions": [items("Path=./"), words("Extension=.otf,Path=./"),
+                            items("Scale=2"), items("RawFeature={+smcp}")],
+    }
+    took = {(f, i): latextrust.page_form(f, v) for f, vs in taken.items()
+            for i, v in enumerate(vs)}
+    gave = {(f, i): latextrust.page_form(f, v) for f, vs in refused.items()
+            for i, v in enumerate(vs)}
+    # Read as Pandoc reads a page file (latextrust.page_metadata).
+    hostile = {
+        "a face's name with raw LaTeX": "mainfont: IBM\\relax Plex\n",
+        "a family with a colon": "sansfont: 'IBM Plex Sans:+liga'\n",
+        "a family with a slash": "monofont: fonts/Foo\n",
+        "a family with a bracket": "mainfont: 'Foo]'\n",
+        "a family with a dot": "mainfont: Foo.otf\n",
+        "a Path": "mainfontoptions: [Path=./]\n",
+        "a second option in one": "mainfontoptions: 'Extension=.otf,Path=./'\n",
+        "a geometry item with a second option and \\input": "geometry: ['left=1in,\\input{x}']\n",
+        "a color closing its argument": "linkcolor: 'blue}'\n",
+        "TeX's ^^ notation in a length": "geometry: ['left=1in^^5c']\n",
+        "header-includes": "header-includes: '\\usepackage{xcolor}'\n",
+        "documentclass": "documentclass: article\n",
+        "a title": "title: A Book\n",
+        "a word for a flag": "colorlinks: 'yes'\n",
+        "a family's typographer's dash": "mainfont: Noto--Sans\n",
+        "a value of two paragraphs": "linkcolor: |\n  blue\n\n  red\n",
+    }
+    hostile_found = {name: latextrust.page_refused(
+        latextrust.page_metadata(text.encode("utf-8"), "page.yaml"))
+        for name, text in hostile.items()}
+    as_markdown = latextrust.page_refused(latextrust.page_metadata(
+        b"---\nfontsize: 12pt\nmainfont: TeX Gyre Pagella\n---\n\nWords.\n", "_preamble.md"))
+    # TextbookImprover's own pages, and the copy for every style.
+    pages = {}
+    for name in ("pdf-layout.yaml", "pdf-layout-wcag-aaa.yaml"):
+        with open(os.path.join(ROOT, "bin", name), "rb") as fh:
+            pages[name] = latextrust.page_refused(latextrust.page_metadata(fh.read(), name))
+    styles = sorted({s for _face, ss in cnxproject.DESIGNS.values() for s in ss}
+                    | {"ap-history", "otto-book"})
+    copies = {style: latextrust.page_refused(latextrust.page_metadata(
+        cnxproject.openstax_pdf_layout("unpack-cnx.py", style).encode("utf-8"),
+        "pdf-layout.yaml")) for style in styles}
+    cnx_faces = {line.split(": ", 1)[1] for _said, lines in cnxproject.FACES.values()
+                 for line in lines if line.startswith(("mainfont: ", "mathfont: "))}
+    # The shared check.
+    files = {
+        "good.yaml": b"fontsize: 13.5pt\nmainfont: TeX Gyre Pagella\n",
+        "bad.yaml": b"fontsize: 30pt\nheader-includes: '\\\\input{x}'\n",
+    }
+    sides = {("page.yaml", "ours"): b"fontsize: 12pt\nheader-includes: mine\n",
+             ("page.yaml", "theirs"): b"fontsize: 13pt\nheader-includes: mine\n",
+             ("page.yaml", "new"): b"fontsize: 13pt\nheader-includes: mine\n",
+             ("page2.yaml", "ours"): b"fontsize: 12pt\n",
+             ("page2.yaml", "theirs"): b"fontsize: 12pt\ntoc-title: Theirs\n",
+             ("page2.yaml", "new"): b"fontsize: 12pt\ntoc-title: Theirs\n"}
+
+    def read(path, side):
+        return files.get(path) if side == "new" and path in files else sides.get((path, side))
+
+    def setting(name):
+        return {"conversion.yaml": {"defaults": {"pdf": {"metadata": name}}}}
+    good = latextrust.files_refused("onlysafe", [("good.yaml", "new")], [], read,
+                                    setting("good.yaml"))
+    good_unbrought = latextrust.files_refused("onlysafe", [], [], read, setting("good.yaml"),
+                                              present=["good.yaml"])
+    bad = latextrust.files_refused("onlysafe", [], [], read, setting("bad.yaml"),
+                                   present=["bad.yaml"])
+    missing = latextrust.files_refused("onlysafe", [], [], read, setting("gone.yaml"),
+                                       present=["good.yaml"])
+    merged = latextrust.files_refused("onlysafe", [], ["page.yaml"], read,
+                                      setting("page.yaml"), ours=setting("page.yaml"),
+                                      present=["page.yaml", "page2.yaml"])
+    theirs_whole = latextrust.files_refused("onlysafe", [("page.yaml", "theirs")], [], read,
+                                            setting("page.yaml"), ours=setting("page.yaml"),
+                                            present=["page.yaml", "page2.yaml"])
+    theirs_named = latextrust.files_refused("onlysafe", [], [], read, setting("page2.yaml"),
+                                            ours=setting("page.yaml"),
+                                            present=["page.yaml", "page2.yaml"])
+    onlymath = latextrust.files_refused("onlymath", [("good.yaml", "new")], [], read,
+                                        setting("good.yaml"))
+    at_yes = latextrust.files_refused("yes", [("bad.yaml", "new")], [], read,
+                                      setting("bad.yaml"))
+    return [
+        ("each field's form takes what TextbookImprover's pages and the CNX unpacker's give, "
+         "a face by its family, and an empty list of margins or options",
+         lambda: all(v is None for v in took.values())
+         or fail({k: v for k, v in took.items() if v is not None})),
+        ("and refuses a value beside it: out of range, another unit, a word for a flag, "
+         "another paper, a margin of another key, a second option, raw LaTeX, a family "
+         "with a colon, slash, bracket, dot, or typographer's dash, a Path, another option",
+         lambda: all(v for v in gave.values())
+         or fail([k for k, v in gave.items() if not v])),
+        ("read as Pandoc reads a page file, each inert hostile value refused, naming its "
+         "field",
+         lambda: all(found and all(r.what.startswith("the field ") for r in found)
+                     for found in hostile_found.values())
+         or fail({k: v for k, v in hostile_found.items() if not v})),
+        ("a Markdown page file's YAML block is read as its metadata, and taken",
+         lambda: as_markdown == [] or fail(as_markdown)),
+        ("the default page, the page for WCAG 1.4.8, and the copy unpack-cnx.py writes for "
+         "each of its styles are taken whole",
+         lambda: pages == {"pdf-layout.yaml": [], "pdf-layout-wcag-aaa.yaml": []}
+         and len(copies) > 50 and not any(copies.values())
+         or fail((pages, {k: v for k, v in copies.items() if v}))),
+        ("the faces the CNX unpacker names by their files are the page list's",
+         lambda: cnx_faces <= set(latextrust.FACE_FILES)
+         and {o.strip("- ") for _said, lines in cnxproject.FACES.values() for o in lines
+              if o.startswith("  - ")} <= set(latextrust.FACE_OPTIONS)
+         or fail((cnx_faces, latextrust.FACE_FILES))),
+        ("at onlysafe, a page file that passes is taken with its setting, brought or not",
+         lambda: good == [] and good_unbrought == [] or fail((good, good_unbrought))),
+        ("one that doesn't has each field named, its setting not",
+         lambda: sorted(f.what for f in bad) == [
+             "the field fontsize of the file defaults.pdf.metadata names",
+             "the field header-includes of the file defaults.pdf.metadata names"]
+         and all(f.path == "bad.yaml" for f in bad) or fail(bad)),
+        ("a setting naming no file the project holds is refused",
+         lambda: [(f.path, f.what, f.text) for f in missing] == [
+             ("conversion.yaml", "a setting", "defaults.pdf.metadata: gone.yaml")]
+         and "doesn't hold" in missing[0].why or fail(missing)),
+        ("in a merge, OURS' own fields in the merged page file taken, and THEIRS' copy "
+         "held whole, as THEIRS has it, as a page is",
+         lambda: merged == [] and [(f.path, f.what, f.text) for f in theirs_whole] == [
+             ("page.yaml", "the field header-includes of the file defaults.pdf.metadata "
+              "names", "mine")] or fail((merged, theirs_whole))),
+        ("a setting THEIRS changes to name another file holds that file to the list",
+         lambda: [(f.path, f.text) for f in theirs_named] == [("page2.yaml", "Theirs")]
+         or fail(theirs_named)),
+        ("at onlymath the setting and its file are refused, as at every level below yes "
+         "before, and at yes nothing",
+         lambda: sorted(f.what for f in onlymath) == ["a file", "a setting"] and at_yes == []
+         or fail((onlymath, at_yes))),
+    ]
+
+
 def check_trust_ours_reads():
     """lib/latextrust.py's files_refused in a merge: a file THEIRS brings
     that OURS' own LaTeX reads by its name refused below yes, a raw block's
@@ -6368,7 +6563,8 @@ def check_trust_files():
     below yes: a file LaTeX or latexmk reads by its name; a setting naming
     the book's own LaTeX, new to OURS (and for THEIRS', to BASE); a file
     such a setting names, OURS' own setting among them, and one beside a
-    template it names; an AsciiDoc page; a page through refused(), whole,
+    template it names, but a page file held to the page list at onlysafe
+    (check_trust_page_file); an AsciiDoc page; a page through refused(), whole,
     and merged for what it holds that OURS' doesn't; at a built part's
     top, a file named as a LaTeX job's own, a page too, and any but a
     page, a picture, a medium, or a deck; a LaTeX book's file but a
@@ -6386,6 +6582,7 @@ def check_trust_files():
                                   b"```{=latex}\n\\input{y}\n```\n",
         ("src/book/c.md", "ours"): b"# C\n\n```{=latex}\n\\input{x}\n```\n",
         ("src/book/_pt/d.html", "new"): b"<p><script type=\"math/tex\">\\input{z}</script></p>",
+        ("meta.yaml", "new"): b"fontsize: 12pt\nheader-includes: '\\input{x}'\n",
     }
 
     def read(path, side):
@@ -6449,13 +6646,16 @@ def check_trust_files():
          and not any(f.path in ("src/book/pic.png", "src/book/fonts/font.otf")
                      for f in found)
          or fail(found)),
-        ("each setting naming the book's own LaTeX refused, and the files they name: the "
-         "metadata file, a partial beside the template, a macros file of any name",
+        ("each setting naming the book's own LaTeX refused, and the files they name: a "
+         "partial beside the template, a macros file of any name; the metadata file held to "
+         "the page list, its LaTeX refused",
          lambda: {f.text for f in found if f.what == "a setting"} == {
-             "targets.pdf.pdf.metadata: meta.yaml", "targets.pdf.pdf.template: tpl/book.latex",
+             "targets.pdf.pdf.template: tpl/book.latex",
              "defaults.latex.macros: notes/macros.txt"}
-         and all((p, "a file") in by for p in (
-             "meta.yaml", "tpl/partial.latex", "notes/macros.txt")) or fail(found)),
+         and all((p, "a file") in by for p in ("tpl/partial.latex", "notes/macros.txt"))
+         and [(f.path, f.what) for f in found if f.path == "meta.yaml"] == [
+             ("meta.yaml", "the field header-includes of the file targets.pdf.pdf.metadata "
+              "names")] or fail(found)),
         ("a setting OURS has, or for THEIRS' BASE has, not refused",
          lambda: known == [] and from_base == [] or fail((known, from_base))),
         ("an AsciiDoc page refused, a Markdown page's formula and a pass-through page's "
@@ -6830,7 +7030,10 @@ def check_trust_build_pdf():
     convert.py refuses it, where its color statements and its page had
     gone into the PDF's preamble as it writes them; the footer setting's
     formulas held to the level as they're written at the foot of every
-    page; and the links to the
+    page; a pdf.metadata file held to the page list at onlysafe, each
+    field off it named, refused at onlymath, and read once in a build;
+    the page file's paragraph-space and note-spacing written as LaTeX,
+    and a value of another form stopping the build; and the links to the
     pictures LaTeX reads as they are kept apart from the copies of those
     it can't (latex_images), a.gif's copy, a.gif.png, having been written
     through the link to the book's a.gif.png, over it, and a page naming
@@ -6866,6 +7069,35 @@ def check_trust_build_pdf():
                                               os.path.join(work, "pages"), [], level)
         except SystemExit as exc:
             footers[name] = str(exc)
+    # The page file, held to the page list at onlysafe.
+    page_files = {"good.yaml": "fontsize: 13.5pt\nmainfont: TeX Gyre Pagella\n"
+                               "paragraph-space: 1em\nnote-spacing: 1.25\n",
+                  "bad.yaml": "fontsize: 13.5pt\nheader-includes: '\\\\input{x}'\n"}
+    for name, text in page_files.items():
+        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    paged = {}
+    for name, level in (("good.yaml", "onlysafe"), ("bad.yaml", "onlysafe"),
+                        ("good.yaml", "onlymath"), ("bad.yaml", "yes")):
+        try:
+            paged[(name, level)] = build_pdf.trusted(
+                work, dict(resolved, **{"pdf.metadata": name}), os.path.join(work, "pages"), [],
+                level)
+        except SystemExit as exc:
+            paged[(name, level)] = str(exc)
+    # Read once: what the build takes is what was checked, the file
+    # changed after.
+    with open(os.path.join(work, "good.yaml"), "a", encoding="utf-8") as fh:
+        fh.write("header-includes: late\n")
+    read_again = build_pdf.metadata_file(work, "good.yaml")
+    spacing = build_pdf.own_spacing(*(read_again.get(f) for f in ("paragraph-space",
+                                                                    "note-spacing")))
+    try:
+        build_pdf.own_spacing({"t": "MetaInlines", "c": [
+            {"t": "Str", "c": "1em"}, {"t": "RawInline", "c": ["tex", "\\relax"]}]}, None)
+        bad_spacing = ""
+    except SystemExit as exc:
+        bad_spacing = str(exc)
     Image.new("RGB", (4, 4), (0, 0, 200)).save(os.path.join(sources, "a.gif"))
     Image.new("RGB", (4, 4), (200, 0, 0)).save(os.path.join(sources, "a.gif.png"))
     os.makedirs(os.path.join(sources, "folder.png"))
@@ -6891,6 +7123,26 @@ def check_trust_build_pdf():
              lambda: "the footer setting: a formula, \\text{^^5ctypeout{success}}"
              in footers["caret"] and "^^" in footers["caret"]
              and footers["math"] == "" and footers["caret-yes"] == "" or fail(footers)),
+            ("a pdf.metadata file whose fields are on the page list taken at onlysafe, a face "
+             "by its family among them; one with a field off it, or a value of another form, "
+             "refused, each named; at onlymath refused whole, saying onlysafe takes one; at "
+             "yes taken",
+             lambda: paged[("good.yaml", "onlysafe")] == ""
+             and "the pdf.metadata file bad.yaml: the field header-includes, \\input{x}"
+             in paged[("bad.yaml", "onlysafe")]
+             and "fontsize" not in paged[("bad.yaml", "onlysafe")]
+             and "pdf.metadata is good.yaml: --trust-latex onlymath takes no file" in paged[(
+                 "good.yaml", "onlymath")] and "onlysafe takes a pdf.metadata file whose every "
+             "field is on its page list" in paged[("good.yaml", "onlymath")]
+             and paged[("bad.yaml", "yes")] == "" or fail(paged)),
+            ("the file read once in a build, what's taken what was checked; its "
+             "paragraph-space and note-spacing written as LaTeX, and one of another form "
+             "stopping the build",
+             lambda: "header-includes" not in read_again
+             and spacing == "\\setlength{\\parskip}{1em plus 2pt}\n"
+             "\\usepackage{setspace}\n\\SetSinglespace{1.25}\n"
+             and "The pdf.metadata file's paragraph-space is 1em\\relax, which isn't a number "
+             "with a unit" in bad_spacing or fail((read_again, spacing, bad_spacing))),
             ("a picture's link and another's copy of its name apart below yes, the book's "
              "file as it was, and the copy where it was at yes",
              lambda: names == ["linked/a.gif.png", "made/a.gif.png"] and after == before
@@ -29132,6 +29384,8 @@ GROUPS = [
      "unpacked project's report", check_trust_files),
     ("lib/latextrust.py, a file THEIRS brings that OURS' own LaTeX reads, in a merge",
      check_trust_ours_reads),
+    ("lib/latextrust.py, the page list: what --trust-latex onlysafe takes of a pdf.metadata "
+     "file", check_trust_page_file),
     ("bin/build-pdf.py below --trust-latex yes: a LaTeX book, and a picture's link and "
      "another's copy", check_trust_build_pdf),
     ("lib/rawfigure.py, a picture written as raw LaTeX", check_raw_figures),

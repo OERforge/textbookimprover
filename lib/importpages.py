@@ -515,6 +515,30 @@ def read_json(path, ext):
     sandbox of the machine's (confine) that shows it that folder alone,
     writable, besides the system's, its own folder, and the reader; with
     no network; under the import's limits. Raises Stop."""
+    return _read_sandboxed(path, "page" + ext, lambda page: ["-f", READERS[ext], page])
+
+
+def read_metadata_json(path):
+    """A page file's metadata, the file pdf.metadata names, read by Pandoc
+    as a PDF's build reads it (build-pdf.py's metadata_of), as JSON: a
+    YAML file as --metadata-file, beside no page, and any other as a
+    Markdown page, its metadata the YAML blocks in it; each value
+    Markdown, as Pandoc's markdown reader reads it. In read_json's
+    sandboxes, which show Pandoc the copy alone. Raises Stop."""
+    if path.lower().endswith((".yaml", ".yml")):
+        def arguments(page):
+            empty = os.path.join(os.path.dirname(page), "empty.md")
+            with open(empty, "w", encoding="utf-8"):
+                pass
+            return ["-f", "markdown", "--metadata-file", page, empty]
+        return _read_sandboxed(path, "page.yaml", arguments)
+    return _read_sandboxed(path, "page.md", lambda page: ["-f", "markdown", page])
+
+
+def _read_sandboxed(path, name, arguments):
+    """A copy of the file at path, named name in a folder of its own, read
+    by Pandoc in read_json's sandboxes, as JSON: arguments(the copy's
+    path) gives the reader and what it reads. Raises Stop."""
     if CONFINED is None:
         confine()
     pandoc = shutil.which(pandocrun.PANDOC[0])
@@ -523,15 +547,15 @@ def read_json(path, ext):
     pandoc = os.path.realpath(pandoc)
     work = projectpaths.mkdtemp(prefix="import-read-")
     try:
-        page = os.path.join(work, "page" + ext)
+        page = os.path.join(work, name)
         shutil.copyfile(path, page)
         os.makedirs(os.path.join(work, "data"))
         # pandocrun's command, its empty data folder one inside what the
         # sandbox shows.
         command = pandocrun.command(pandoc)
         command[command.index("--data-dir") + 1] = os.path.join(work, "data")
-        command += ["--sandbox", "-f", READERS[ext], "-t", "json",
-                    "-o", os.path.join(work, "page.json"), page]
+        command += ["--sandbox", "-t", "json", "-o", os.path.join(work, "page.json"),
+                    *arguments(page)]
         env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
         if os.environ.get("GHCRTS"):
             env["GHCRTS"] = os.environ["GHCRTS"]

@@ -1412,7 +1412,9 @@ def build_preamble(work):
 # table, which loads the caption package, a figure with a long caption, and
 # paragraphs. The text's lines are spaced by the type's size, and so are a
 # footnote's and a caption's, which setspace and the caption package set
-# single-spaced on the default page.
+# single-spaced on the default page. The page holds no LaTeX, its
+# paragraph-space and note-spacing written by the build, so it's built at
+# --trust-latex onlysafe, which holds it to the page list.
 AAA_TABLE = ("\n| Name | What it holds |\n|---|---|\n| One | A cell. |\n\n"
              ": A table, which loads the caption package.\n")
 
@@ -1420,7 +1422,8 @@ AAA_TABLE = ("\n| Name | What it holds |\n|---|---|\n| One | A cell. |\n\n"
 def build_aaa(work):
     """FOOTER_ONE, and FOOTER_TWO with AAA_TABLE, a figure with a long
     caption, and paragraphs, the last a poem's 30 short lines, each ended
-    by a line break, on the AAA page; its PDF built again, the page
+    by a line break, on the AAA page, at --trust-latex onlysafe; its PDF
+    built again at yes, the page
     naming Latin Modern's faces (LATIN_MODERN), in the folder beside it
     ending -latin, and where TeX lacks a file of Plex's (LACKING_PLEX), in
     the folder ending -lacking: (the PDF's path, what the run said, and
@@ -1440,7 +1443,8 @@ def build_aaa(work):
     with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  pdf:\n    format: pdf\n    pdf:\n"
                  "      metadata: pdf-layout-wcag-aaa.yaml\n")
-    converted = run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], work)
+    converted = run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
+                     "--trust-latex", "onlysafe"], work)
     found = [place(work, "pdf", "org.example.aaa.pdf"), converted.stdout + converted.stderr]
     for suffix, code in (("-latin", None), ("-lacking", LACKING_PLEX)):
         again = work + suffix

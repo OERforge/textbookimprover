@@ -648,6 +648,77 @@ def _edit_record(folder, change):
         fh.write(buildrecord.text(made))
 
 
+def case_page_file_replicated(work):
+    """A book whose PDF's page is the copy unpack-cnx.py writes for an
+    OpenStax book, on A4 with its face named by its files: built at yes,
+    packed with no warning, replicated at a replication's default,
+    onlysafe, each output the same, and built from its archive at the
+    default, its PDF made; the copy with a field off the page list warned
+    of when packed, naming the field, and its replication at the default
+    refused, as the warning says it may be."""
+    import sandbox
+    if sandbox.available()[0] is None:
+        return [("a book with a page file, replicated at the default",
+                 lambda: skip("no sandbox here (bubblewrap or Landlock), which a "
+                              "replication always runs in"))]
+    if not shutil.which("lualatex"):
+        return [("a book with a page file, replicated at the default",
+                 lambda: skip("LuaLaTeX isn't installed, which builds the PDF"))]
+    from cnx import project as cnxproject
+    os.makedirs(work)
+    folder = book(os.path.join(work, "paged"))
+    write(os.path.join(folder, "conversion.yaml"),
+          "defaults:\n  pdf:\n    metadata: pdf-layout.yaml\n"
+          "targets:\n  html: {format: html}\n  pdf: {format: pdf}\n")
+    write(os.path.join(folder, "pdf-layout.yaml"),
+          cnxproject.openstax_pdf_layout("unpack-cnx.py", "pl-nursing"))
+    built = run("convert.py", "-d", folder, env=epoch_env())
+    packed = run("pack-project.py", "-d", folder, env=epoch_env())
+    archive = archive_of(folder)
+    again = run("unpack-project.py", "--replicate", archive, "-o", "paged-again", cwd=work,
+                env=epoch_env())
+    into = os.path.join(work, "paged-built")
+    # The archive's path first, before any option.
+    from_archive = subprocess.run(
+        [sys.executable, os.path.join(BIN, "convert.py"), archive or "missing.tiproj",
+         "--into", into, "--quick"], capture_output=True, text=True, cwd=work, env=epoch_env())
+    pdfs = sorted(os.listdir(os.path.join(into, "output", "pdf"))) \
+        if os.path.isdir(os.path.join(into, "output", "pdf")) else []
+    # The copy with LaTeX of its own, which the page list doesn't take.
+    raw = os.path.join(work, "raw")
+    shutil.copytree(folder, raw, ignore=shutil.ignore_patterns("output", "ti-archive.yaml"))
+    with open(os.path.join(raw, "pdf-layout.yaml"), "a", encoding="utf-8") as fh:
+        fh.write("header-includes: '\\usepackage{xcolor}'\n")
+    raw_built = run("convert.py", "-d", raw, env=epoch_env())
+    raw_packed = run("pack-project.py", "-d", raw, env=epoch_env())
+    raw_again = run("unpack-project.py", "--replicate", archive_of(raw), "-o", "raw-again",
+                    cwd=work, env=epoch_env())
+    said = packed.stdout + packed.stderr
+    raw_said = raw_packed.stdout + raw_packed.stderr
+    return [
+        ("built at yes with its PDF, and packed with no warning",
+         lambda: built.returncode == 0 and packed.returncode == 0 and "WARNING" not in said
+         and "pdf/org.example.econ.pdf" in read(os.path.join(folder, "output", "ti-build.yaml"))
+         or fail(built.stderr[-1500:] + said)),
+        ("replicated at onlysafe, the default, each output the PDF among them the same",
+         lambda: again.returncode == 0 and "Replicated: each of the" in again.stdout
+         and "this one runs at --trust-latex onlysafe, which is stricter" in again.stdout
+         or fail(again.stdout[-1500:] + again.stderr[-1500:])),
+        ("built from its archive at the default, its PDF made",
+         lambda: from_archive.returncode == 0 and pdfs == ["org.example.econ.pdf"]
+         or fail(from_archive.stdout[-1000:] + from_archive.stderr[-1500:])),
+        ("a copy with a field off the page list warned of when packed, naming the field, and "
+         "its replication at the default refused, naming it",
+         lambda: raw_built.returncode == 0 and raw_packed.returncode == 0
+         and "pdf-layout.yaml: the field header-includes of the file defaults.pdf.metadata "
+         "names" in raw_said and raw_again.returncode != 0
+         and "the pdf.metadata file pdf-layout.yaml: the field header-includes"
+         in raw_again.stdout + raw_again.stderr
+         or fail(raw_built.stderr[-800:] + raw_said + raw_again.stdout[-800:]
+                 + raw_again.stderr[-800:])),
+    ]
+
+
 def case_replication_trust(work):
     """How far a replication trusts the book's LaTeX, and packing's
     warnings where a build wouldn't be replicated as recorded: the record
@@ -4059,6 +4130,7 @@ CASES = [
     ("build record", case_build_record),
     ("replicate", case_replicate),
     ("replication's trust", case_replication_trust),
+    ("a PDF's page replicated", case_page_file_replicated),
     ("outputs", case_outputs),
     ("page licenses", case_page_licenses),
     ("draft status", case_draft_status),

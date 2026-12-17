@@ -14,7 +14,9 @@ can open files, so what may run is a level (--trust-latex):
   environment in it is on the layout list (lib/latex-layout-commands.txt)
   in the form the list gives, and the rest of it words alone: a running
   head's words, the contents' depth in one form, an index entry held to
-  a grammar that stays inert once an index is built.
+  a grammar that stays inert once an index is built; and a page file,
+  the file pdf.metadata names, whose every field is on the page list,
+  each value of its field's form (page_refused).
 - yes: the book's LaTeX runs. Nothing is refused here, but for a page
   import-pages.py takes at yes (denylist=True): its raw LaTeX is held to
   what importpages.raw_latex_problem refuses (TeX's ^^ notation, a
@@ -643,6 +645,245 @@ def refusal_lines(refusals, where, most=5):
     return lines
 
 
+# -- a PDF's page below yes ---------------------------------------------------
+
+# The page list: the fields a book's page file, the file pdf.metadata
+# names, may set at onlysafe, and each value's form. Pandoc reads the
+# file's values as Markdown, so \foo{...} in one is raw LaTeX, which the
+# template writes into the preamble as it stands, and a face's fields
+# the build writes as its file gives them (build-pdf.py's
+# raw_face_fields); header-includes is LaTeX outright. So a field is
+# taken only where its value is true or false, or words alone, Pandoc's
+# Str and Space and nothing else, matched whole by its form, and no form
+# holds a backslash, a brace, a bracket, a comma, or a %: nothing in a
+# value can become a command or end its option early. The forms take
+# what TextbookImprover's default page and its page for WCAG 1.4.8 give,
+# and the copies unpack-cnx.py writes. Any other field, documentclass,
+# classoption, header-includes, a title, and the rest of Pandoc's
+# variables among them, is a book's own LaTeX to build at yes.
+PAGE_NUMBER = r"(?:\d{1,6}(?:\.\d{1,6})?|\.\d{1,6})"
+PAGE_UNITS = ("pt", "bp", "pc", "mm", "cm", "in")
+PAGE_LENGTH = re.compile(r"(" + PAGE_NUMBER + r")(" + "|".join(PAGE_UNITS) + r")")
+# The space between paragraphs may be given in the type's own units, as
+# the page for WCAG 1.4.8 gives it (1em), each in inches at the largest
+# type the list takes, 20pt, an ex taken as half an em.
+TYPE_UNITS = {"em": 20 / 72.27, "ex": 10 / 72.27}
+PAGE_SPACE = re.compile(r"(" + PAGE_NUMBER + r")(" + "|".join(PAGE_UNITS + tuple(TYPE_UNITS))
+                        + r")")
+# The most a margin, a space, or the space between paragraphs may be,
+# which keeps text on the page: TeX takes far more, and a page with
+# none left stops LaTeX.
+PAGE_MOST_INCHES = 3.0
+PAGE_SIZE = re.compile(r"(\d{1,2}(?:\.\d{1,3})?)pt", re.I)
+PAGE_STRETCH = re.compile(r"\d(?:\.\d{1,4})?")
+PAPER_SIZES = ("letter", "a4", "a5", "b5", "legal", "executive")
+# geometry's margins and spaces, each a length.
+GEOMETRY_KEYS = ("left", "right", "top", "bottom", "inner", "outer", "margin", "hmargin",
+                 "vmargin", "footskip", "headsep", "headheight", "bindingoffset",
+                 "marginparwidth", "marginparsep")
+GEOMETRY_ITEM = re.compile(r"(" + "|".join(GEOMETRY_KEYS) + r")=(.+)")
+# A color by its name, as xcolor knows it or TextbookImprover's own LaTeX
+# defines it (oerlink): a name nothing defines stops LaTeX.
+PAGE_COLOR = re.compile(r"[A-Za-z][A-Za-z0-9]{0,63}")
+# A face by its family, any TeX or the system has: words of letters and
+# digits, a space or a hyphen between two, so nothing in it reads as a
+# file, a path, or a feature (luaotfload's file: and :+liga, fontspec's
+# extension, a Path). luaotfload looks it up in the list of fonts the
+# run's own TeX folders hold (sandbox.use_own_tex), never in a folder of
+# the book's.
+FACE_FAMILY = re.compile(r"[A-Za-z0-9]+(?:[ -][A-Za-z0-9]+)*")
+FAMILY_MOST = 100
+# The faces TextbookImprover names by their files, as unpack-cnx.py
+# writes them (lib/cnx/project.py's FACES), and the options that name
+# the files from a face's stem.
+FACE_FILES = ("IBMPlexSerif", "IBMPlexSans", "IBMPlexMono", "NotoSans",
+              "IBMPlexMath-Regular.otf", "NotoSansMath-Regular.ttf")
+FACE_OPTIONS = ("Extension=.otf", "Extension=.ttf", "UprightFont=*-Regular", "BoldFont=*-Bold",
+                "ItalicFont=*-Italic", "BoldItalicFont=*-BoldItalic")
+PAGE_FLAGS = ("ragged-right", "wcag-aaa", "colorlinks")
+# ragged-right, which the build reads itself, takes no and off as false
+# too, words to YAML 1.2 (build-pdf.py's meta_truth).
+RAGGED_WORDS = ("no", "off")
+PAGE_COLORS = ("linkcolor", "urlcolor", "citecolor", "filecolor", "toccolor")
+PAGE_FACES = ("mainfont", "sansfont", "monofont", "mathfont")
+PAGE_FACE_OPTIONS = tuple(face + "options" for face in PAGE_FACES)
+PAGE_FIELDS = (("fontsize", "papersize", "geometry", "linestretch") + PAGE_FLAGS + PAGE_COLORS
+               + PAGE_FACES + PAGE_FACE_OPTIONS + ("paragraph-space", "note-spacing"))
+PAGE_FORMS = {
+    "fontsize": "a size in points from 8 to 20 (12pt, 13.5pt)",
+    "papersize": "one of " + ", ".join(PAPER_SIZES[:-1]) + ", and " + PAPER_SIZES[-1],
+    "geometry": ("a list of key=length, the key one of geometry's margins and spaces ("
+                 + ", ".join(GEOMETRY_KEYS) + ") and the length a number with a unit ("
+                 + ", ".join(PAGE_UNITS) + ") of at most 3 inches, or an empty list"),
+    "linestretch": "a number from 1 to 3",
+    "note-spacing": "a number from 1 to 3",
+    "paragraph-space": ("a number with a unit (" + ", ".join(PAGE_UNITS + tuple(TYPE_UNITS))
+                        + ") of at most 3 inches, an em counted as at 20 points"),
+    "ragged-right": "true or false, or no or off",
+    "color": "a color's name, letters and digits, as xcolor or TextbookImprover's own LaTeX "
+             "defines it",
+    "flag": "true or false",
+    "face": ("a family's name, words of letters and digits with a space or a hyphen between "
+             "two, or one of TextbookImprover's own faces by its files ("
+             + ", ".join(FACE_FILES) + ")"),
+    "options": "a list from " + ", ".join(FACE_OPTIONS[:-1]) + ", and " + FACE_OPTIONS[-1],
+}
+
+
+def _page_words(value):
+    """A page file's value as words alone, its text: a MetaString's, or a
+    MetaInlines' of Str and Space and nothing else; None for any other."""
+    if not isinstance(value, dict):
+        return None
+    if value.get("t") == "MetaString":
+        return value.get("c") if isinstance(value.get("c"), str) else None
+    if value.get("t") != "MetaInlines" or not isinstance(value.get("c"), list):
+        return None
+    out = []
+    for node in value["c"]:
+        if not isinstance(node, dict):
+            return None
+        if node.get("t") == "Str" and isinstance(node.get("c"), str):
+            out.append(node["c"])
+        elif node.get("t") == "Space":
+            out.append(" ")
+        else:
+            return None
+    return "".join(out)
+
+
+def _page_items(value):
+    """A list's values as words alone (_page_words), one value as a list of
+    one, as Pandoc's template writes either; None where any isn't."""
+    items = value.get("c") if isinstance(value, dict) and value.get("t") == "MetaList" \
+        else [value]
+    if not isinstance(items, list):
+        return None
+    words = [_page_words(item) for item in items]
+    return None if any(w is None for w in words) else words
+
+
+def _length_inches(text, pattern):
+    """A length's text, matched whole by pattern, in inches, or None."""
+    m = pattern.fullmatch(text or "")
+    if not m:
+        return None
+    return float(m.group(1)) * (UNITS[m.group(2)] if m.group(2) in PAGE_UNITS
+                                else TYPE_UNITS[m.group(2)])
+
+
+def _page_margin(item):
+    """Whether a geometry item's words are key=length, the key one of
+    GEOMETRY_KEYS and the length no more than PAGE_MOST_INCHES."""
+    m = GEOMETRY_ITEM.fullmatch(item)
+    inches = _length_inches(m.group(2), PAGE_LENGTH) if m else None
+    return inches is not None and inches <= PAGE_MOST_INCHES
+
+
+def page_form(field, value):
+    """The form the page list holds a page file's field to, said, where
+    value (Pandoc's metadata) isn't of it; None where it is, or where the
+    field isn't on the list (page_refused says so)."""
+    words = _page_words(value)
+    if field == "fontsize":
+        m = PAGE_SIZE.fullmatch(words or "")
+        ok = bool(m) and 8 <= float(m.group(1)) <= 20
+    elif field == "papersize":
+        ok = words in PAPER_SIZES
+    elif field == "geometry":
+        items = _page_items(value)
+        ok = items is not None and all(_page_margin(item) for item in items)
+    elif field in ("linestretch", "note-spacing"):
+        ok = bool(PAGE_STRETCH.fullmatch(words or "")) and 1 <= float(words) <= 3
+    elif field == "paragraph-space":
+        inches = _length_inches(words, PAGE_SPACE)
+        ok = inches is not None and inches <= PAGE_MOST_INCHES
+    elif field in PAGE_FLAGS:
+        flag = isinstance(value, dict) and value.get("t") == "MetaBool" \
+            and isinstance(value.get("c"), bool)
+        ok = flag or (field == "ragged-right" and (words or "").lower() in RAGGED_WORDS)
+        return None if ok else PAGE_FORMS.get(field, PAGE_FORMS["flag"])
+    elif field in PAGE_COLORS:
+        ok = bool(PAGE_COLOR.fullmatch(words or ""))
+        return None if ok else PAGE_FORMS["color"]
+    elif field in PAGE_FACES:
+        ok = words in FACE_FILES or (bool(FACE_FAMILY.fullmatch(words or ""))
+                                     and len(words) <= FAMILY_MOST)
+        return None if ok else PAGE_FORMS["face"]
+    elif field in PAGE_FACE_OPTIONS:
+        items = _page_items(value)
+        ok = items is not None and all(item in FACE_OPTIONS for item in items)
+        return None if ok else PAGE_FORMS["options"]
+    else:
+        return None
+    return None if ok else PAGE_FORMS[field]
+
+
+def page_refused(meta):
+    """[Refusal] for what --trust-latex onlysafe refuses of a page file,
+    the file pdf.metadata names, by its metadata as a PDF's build reads it
+    (meta, Pandoc's, as build-pdf.py's metadata_of gives it): each field
+    not on the page list (PAGE_FIELDS), and each of its fields whose value
+    isn't of the field's form (page_form). [] where it takes the file,
+    which the build then takes whole."""
+    found = []
+    if not isinstance(meta, dict):
+        return [Refusal("the file", "", "Pandoc's reading of it holds no fields")]
+    for field, value in meta.items():
+        if field not in PAGE_FIELDS:
+            found.append(Refusal(f"the field {field}", meta_shown(value),
+                                 "it isn't on the page list of fields --trust-latex onlysafe "
+                                 "takes from a pdf.metadata file (the type's size, the paper, "
+                                 "the margins, the line spacing, the links' colors, the "
+                                 "faces, and TextbookImprover's own fields)"))
+            continue
+        form = page_form(field, value)
+        if form:
+            found.append(Refusal(f"the field {field}", meta_shown(value),
+                                 f"--trust-latex onlysafe takes it as {form}"))
+    return found
+
+
+def meta_shown(value):
+    """A metadata value's text, to say what was refused: its words, raw
+    LaTeX, code, and a formula as written, a list's items and a map's
+    values with a comma between, true and false as they're written."""
+    out, stack = [], [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, tuple):
+            out.append(node[0])
+            continue
+        if isinstance(node, list):
+            stack.extend(reversed(node))
+            continue
+        if not isinstance(node, dict):
+            continue
+        kind, content = node.get("t"), node.get("c")
+        if kind in ("Str", "MetaString"):
+            out.append(str(content))
+        elif kind in ("Space", "SoftBreak", "LineBreak"):
+            out.append(" ")
+        elif kind == "MetaBool":
+            out.append("true" if content else "false")
+        elif kind in ("RawInline", "RawBlock", "Code", "CodeBlock", "Math") \
+                and isinstance(content, list) and len(content) == 2:
+            out.append(str(content[1]))
+        elif kind in ("MetaList", "MetaMap"):
+            items = list(content.values()) if isinstance(content, dict) else content \
+                if isinstance(content, list) else []
+            joined = []
+            for i, item in enumerate(items):
+                joined += [(", ",)] if i else []
+                joined.append(item)
+            stack.extend(reversed([("[",)] + joined + [("]",)]))
+        elif kind in ("Para", "Plain"):
+            stack.extend(reversed([content, (" ",)]))
+        else:
+            stack.append(content)
+    return "".join(out).strip()
+
+
 # -- what a project's files bring ---------------------------------------------
 
 # The extensions of what LaTeX, LuaTeX's Lua, BibTeX, and makeindex look
@@ -822,6 +1063,32 @@ def latex_settings(data):
     return out
 
 
+def page_setting(key):
+    """Whether a setting's dotted name is a pdf.metadata setting, a
+    target's or the defaults', which names a page file."""
+    return key == "pdf.metadata" or key.endswith(".pdf.metadata")
+
+
+def page_metadata(data, path):
+    """A page file's metadata, the file pdf.metadata names: its bytes read
+    by Pandoc as a PDF's build reads them (importpages.read_metadata_json:
+    a copy in a folder of its own, sandboxed), Pandoc's metadata. path
+    says whether it's YAML or a Markdown page. Raises importpages.Stop."""
+    import projectpaths as paths
+    import shutil
+    ext = ".yaml" if path.lower().endswith((".yaml", ".yml")) else ".md"
+    work = paths.mkdtemp(prefix="trust-page-file-")
+    try:
+        full = os.path.join(work, "page" + ext)
+        with open(full, "wb") as fh:
+            fh.write(data)
+        read = importpages.read_metadata_json(full)
+        meta = read.get("meta") if isinstance(read, dict) else None
+        return meta if isinstance(meta, dict) else {}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def footer_settings(data):
     """{dotted name: value} of a settings file's footer settings (each
     target's, the defaults'), given a value; data as YAML reads it."""
@@ -898,7 +1165,8 @@ def _setting_names(value, path):
 
 
 def files_refused(level, whole, added, read, settings, ours=None, base=None,
-                  theirs=None, passthrough="_pt", present=None, document=None, footer=None):
+                  theirs=None, passthrough="_pt", present=None, document=None, footer=None,
+                  metadata=None):
     """[Finding] for what level refuses of the files a project brings in:
     an unpacked project's every file, or what a merge takes from THEIRS.
     One rule for the import, the merge, and an unpacked project's report,
@@ -910,13 +1178,18 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
     - a page, read by Pandoc as the import reads it, through refused(); an
       AsciiDoc page, whose formulas the check can't read;
     - a setting naming LaTeX of the book's own (LATEX_SETTINGS) whose value
-      is new: not OURS', nor, for one of THEIRS', BASE's;
+      is new: not OURS', nor, for one of THEIRS', BASE's; but at onlysafe,
+      a new pdf.metadata setting is taken where the page file it names
+      passes the page list (page_refused), as it'll be read after (OURS'
+      own fields in it, the person's, taken, as a page's are);
     - a footer setting whose value is new, so, its words read as a PDF's
       build writes them at the foot of every page (footer_document),
       through refused(); and a file brought that a footer setting names,
       read the same way;
     - a file brought that such a setting names, OURS' own settings among
-      them, or that's beside a pdf.template it names, the partials;
+      them, or that's beside a pdf.template it names, the partials; but at
+      onlysafe, a page file a pdf.metadata setting names is held to the
+      page list, as each side brings it;
     - a file of a LaTeX book's part but a picture, which its LaTeX reads by
       whatever name it gives (a .bib, whose fields BibTeX gives LaTeX);
     - and at a built part's top, a file named as a job's own, and any but a
@@ -935,8 +1208,10 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
     checked). document(path, side): a page read by Pandoc, or None, where
     the caller keeps what's read (by default page_document of read's).
     footer(text): a footer's Markdown read as a PDF's build writes it, or
-    None where the caller reads none (by default footer_document). At yes
-    nothing is refused."""
+    None where the caller reads none (by default footer_document).
+    metadata(data, path): a page file's metadata as a PDF's build reads
+    it, raising importpages.Stop where it can't be (by default
+    page_metadata). At yes nothing is refused."""
     if level == "yes":
         return []
     found = []
@@ -956,12 +1231,18 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
     checked = [(spath, data, False) for spath, data in sorted(settings.items())] + [
         (spath, data, True) for spath, data in sorted((theirs or {}).items())]
     said = set()
+    # At onlysafe, a page file's new pdf.metadata settings, each taken where
+    # the file it names passes the page list, read after the files below.
+    page_named = []
     for spath, data, theirs_own in checked:
         for key, value in latex_settings(data).items():
             if (ours is not None and known[(key, value)]) \
                     or (theirs_own and from_base[(key, value)]) or (spath, key, value) in said:
                 continue
             said.add((spath, key, value))
+            if level == "onlysafe" and page_setting(key):
+                page_named.append((spath, key, value))
+                continue
             found.append(Finding(spath, "a setting", f"{key}: {value}",
                                  "it names LaTeX or Pandoc's variables of the book's own, "
                                  f"which --trust-latex {level} doesn't take from it"))
@@ -990,6 +1271,8 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
         sides.setdefault(path, []).append(side)
     for path in added:
         sides.setdefault(path, []).append(None)
+    metadata = metadata or page_metadata
+    paged = set()
     for path in sorted(sides):
         part = next((p for u, p in unpacked.items()
                      if path == u or path.startswith(u.rstrip("/") + "/")), None)
@@ -1002,20 +1285,29 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
         if why:
             found.append(Finding(path, "a file", path, why))
             continue
-        hit = None
+        hits = []
         for key, value in named:
             folder = value.rsplit("/", 1)[0] if "/" in value else ""
             here = path.rsplit("/", 1)[0] if "/" in path else ""
             if _setting_names(value, path) or (key.endswith("pdf.template") and folder and (
                     here == folder or here.endswith("/" + folder))):
-                hit = key
-                break
+                hits.append(key)
+        hit = next((key for key in hits if not (level == "onlysafe" and page_setting(key))),
+                   None)
         if hit:
             found.append(Finding(path, "a file", path,
                                  f"{hit} names it, or the template beside it: LaTeX or "
                                  "Pandoc's variables of the book's own, which "
                                  f"--trust-latex {level} doesn't take"))
             continue
+        if hits:
+            # A page file, held to the page list as each side brings it,
+            # and read for the rest below where it passes.
+            paged.add(path)
+            refused_page = _page_file_findings(path, hits[0], read, sides[path], metadata)
+            if refused_page:
+                found.extend(refused_page)
+                continue
         footer_key = next((key for key, value in footers
                            if "\n" not in value.strip() and _setting_names(value.strip(), path)),
                           None)
@@ -1051,6 +1343,21 @@ def files_refused(level, whole, added, read, settings, ours=None, base=None,
                                  "reads Markdown, HTML, and Word pages"))
         elif kind == "read":
             found.extend(_page_findings(path, level, read, sides[path], document))
+    # A new pdf.metadata setting's page file that isn't among the files
+    # brought, as it'll be after: in a merge, OURS' own fields in it taken.
+    # One that names no file the project holds is refused, since nothing
+    # can be held to the page list.
+    for spath, key, value in page_named:
+        named_paths = [path for path in sorted(present) if _setting_names(value, path)]
+        if not named_paths:
+            found.append(Finding(spath, "a setting", f"{key}: {value}",
+                                 "it names a page file the project doesn't hold, so --trust-latex "
+                                 "onlysafe can't hold the file to its page list"))
+        for path in named_paths:
+            if path not in paged:
+                paged.add(path)
+                found.extend(_page_file_findings(path, key, read,
+                                                 ["new" if ours is None else None], metadata))
     if ours is not None:
         flagged = {f.path for f in found}
         found.extend(_read_by_ours(
@@ -1158,23 +1465,49 @@ def _page_findings(path, level, read, sides, documents=None):
             return documents(path, side)
         data = read(path, side)
         return None if data is None else page_document(data, path)
+
+    def check(side):
+        new = document(side)
+        return None if new is None else refused(new, level)
+    return _side_findings(path, sides, check, "a page")
+
+
+def _page_file_findings(path, key, read, sides, metadata):
+    """A page file's findings, the file the setting key names
+    (pdf.metadata), read as a PDF's build reads it (metadata): what
+    page_refused says of each side in sides, whole, and of None, the
+    merged file, what it says that it doesn't of OURS' copy."""
+    def check(side):
+        data = read(path, side)
+        if data is None:
+            return None
+        return [Refusal(f"{r.what} of the file {key} names", r.text, r.why)
+                for r in page_refused(metadata(data, path))]
+    return _side_findings(path, sides, check, f"the file {key} names")
+
+
+def _side_findings(path, sides, check, what):
+    """A file's findings, check(side) giving a side's refusals, None where
+    it holds no such file, and raising importpages.Stop where it can't be
+    read (what the file is, for that): each side in sides checked whole,
+    and None, the merged file, for what it holds that OURS' doesn't; each
+    said once, where THEIRS' and the merged one hold the same."""
     out, seen = [], collections.Counter()
     for side in sides:
         try:
-            new = document(side or "new")
+            found = check(side or "new")
         except importpages.Stop as error:
-            out.append(Refusal("a page", path, f"it can't be read: {error}"))
+            out.append(Refusal(what, path, f"it can't be read: {error}"))
             continue
-        if new is None:
+        if found is None:
             continue
-        found = refused(new, level)
         if side is None and found:
             try:
-                old = document("ours")
+                old = check("ours")
             except importpages.Stop:
                 old = None
             if old is not None:
-                had = collections.Counter((r.what, r.text) for r in refused(old, level))
+                had = collections.Counter((r.what, r.text) for r in old)
                 kept = []
                 for refusal in found:
                     if had[(refusal.what, refusal.text)]:
@@ -1182,7 +1515,7 @@ def _page_findings(path, level, read, sides, documents=None):
                     else:
                         kept.append(refusal)
                 found = kept
-        # Said once, where THEIRS' page and the merged one hold the same.
+        # Said once, where THEIRS' file and the merged one hold the same.
         now = collections.Counter()
         for refusal in found:
             now[(refusal.what, refusal.text)] += 1
@@ -1202,9 +1535,10 @@ def project_refused(files, read, level="onlysafe", sandboxed=True, whose="the ar
     settings and the files of these parts are checked (their own, those a
     setting names, their upstream files), the rest counted as present.
     Each page is read by Pandoc in the import's sandbox, or without one
-    where not sandboxed (--no-sandbox); where that or Pandoc can't be had,
-    no page is read. Returns (findings, how many pages weren't read, and
-    why, or (0, None))."""
+    where not sandboxed (--no-sandbox), and at onlysafe the page file a
+    pdf.metadata setting names; where that or Pandoc can't be had, no page
+    is read, and the page file is refused, saying why. Returns (findings,
+    how many pages weren't read, and why, or (0, None))."""
     import importpages
     import mergeprojects
     files = [f for f in files if f.get("role") in mergeprojects.MERGED_ROLES
@@ -1228,20 +1562,28 @@ def project_refused(files, read, level="onlysafe", sandboxed=True, whose="the ar
     folder = importpages.passthrough(project.get("project") if isinstance(project, dict)
                                      else None)
     pages = [f["path"] for f in checked if page_kind(f["path"], folder) == "read"]
-    why = importpages.pandoc_problem() if pages else None
-    if pages and not why:
+    # A page file, which onlysafe reads for the page list, is read as a
+    # page is.
+    paging = level == "onlysafe" and any(
+        page_setting(key) for data in settings.values() for key in latex_settings(data))
+    why = importpages.pandoc_problem() if pages or paging else None
+    if (pages or paging) and not why:
         try:
             importpages.confine(sandboxed, whose, "")
         except importpages.Stop as error:
             why = str(error).strip().rstrip(".")
+
+    def unread(data, path):
+        raise importpages.Stop(why)
     found = files_refused(
         level, [(f["path"], "new") for f in checked], [], lambda path, side: read(path),
         settings, passthrough=folder, present=[f["path"] for f in files],
         # Where the pages can't be read here, none is, nor a footer, and
-        # that's said.
+        # that's said; a page file that can't be is refused, saying why.
         document=(lambda path, side: None) if why else None,
-        footer=(lambda text: None) if why else None)
-    return found, (len(pages), why) if why else (0, None)
+        footer=(lambda text: None) if why else None,
+        metadata=unread if why else None)
+    return found, (len(pages), why) if why and pages else (0, None)
 
 
 def finding_lines(findings, most=20):
