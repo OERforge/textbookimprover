@@ -98,25 +98,31 @@ BEFORE_ARGUMENT = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?\{")
 # \end{hangparas}{1em}{1}, printed "1em1".
 AFTER_END = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?\{")
 ENVIRONMENT = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?\{([^{}\\]*)\}")
-NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+# A number in the digits 0 to 9, and the spaces around it TeX's own: Python's
+# \d and \s take any script's digits and spaces, where LaTeX reads 0 to 9
+# alone ("Missing number") and takes U+2003 for a character, not a space.
+NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
+TEX_SPACE = r"[ \t\r\n]*"
+TEX_SPACES = " \t\r\n"
 # Lengths in inches: the units as TeX defines them, and, for a unit that
 # depends on the font or the page, TextbookImprover's own PDF at its
 # largest (12pt type, 14.5pt lines, a 6.5in line, a 9in page).
 UNITS = {"pt": 1 / 72.27, "bp": 1 / 72, "pc": 12 / 72.27, "mm": 1 / 25.4, "cm": 1 / 2.54,
          "in": 1.0, "em": 12 / 72.27, "ex": 6 / 72.27}
 DIMENS = {"baselineskip": 14.5 / 72.27, "linewidth": 6.5, "textwidth": 6.5, "textheight": 9.0}
-LENGTH = re.compile(r"\s*(" + NUMBER + r")\s*(?:(" + "|".join(UNITS) + r")|\\("
-                    + "|".join(DIMENS) + r"))\s*")
+LENGTH = re.compile(TEX_SPACE + r"(" + NUMBER + r")" + TEX_SPACE + r"(?:(" + "|".join(UNITS)
+                    + r")|\\(" + "|".join(DIMENS) + r"))" + TEX_SPACE)
 # The most one length may move text, either way. Lengths aren't summed:
 # books close a figure's gap with \vspace{-5mm} a dozen times a chapter,
 # and several lengths together can move text over other text, as the
 # book's own layout, never off a page LaTeX breaks or out of its sandbox.
 MOST_INCHES = 1.0
-WHOLE = re.compile(r"\s*([+-]?\d{1,3})\s*")
+WHOLE = re.compile(TEX_SPACE + r"([+-]?[0-9]{1,3})" + TEX_SPACE)
 COUNTERS = ("enumi", "enumii", "enumiii", "enumiv")
 # The one form of \addtocontents taken, the books' own: how deep the
 # contents go, from -1 (parts alone) to 5 (subparagraphs).
-CONTENTS_DEPTH = re.compile(r"\s*\\protect\s*\\setcounter\s*\{tocdepth\}\s*\{\s*(-?\d)\s*\}\s*")
+CONTENTS_DEPTH = re.compile(TEX_SPACE.join(("", r"\\protect", r"\\setcounter", r"\{tocdepth\}",
+                                            r"\{", r"(-?[0-9])", r"\}", "")))
 # What an index entry's key, text, or a see's target may wrap words in.
 INDEX_STYLES = re.compile(r"\\(texttt|textit|textbf|emph)(?![^\W\d_])")
 # What may follow an index entry's |, makeindex's encapsulator, made a
@@ -297,11 +303,11 @@ FORMS = {
     "length": (_length, "a length of at most an inch, as 1em, 10mm, or 0.5\\baselineskip"),
     "lines": (_whole(0, 99), "a whole number from 0 to 99"),
     "count": (_whole(-999, 999), "a whole number from -999 to 999"),
-    "counter": (lambda v: v.strip() in COUNTERS,
+    "counter": (lambda v: v.strip(TEX_SPACES) in COUNTERS,
                 "a list's counter (" + ", ".join(COUNTERS) + ")"),
     "words": (_words, "words alone: no command but TeX's escapes (\\& \\% \\$ \\# \\_ \\{ "
               "\\}), no other of TeX's special characters, and braces balanced"),
-    "toc": (lambda v: v.strip() == "toc", "toc, the contents"),
+    "toc": (lambda v: v.strip(TEX_SPACES) == "toc", "toc, the contents"),
     "tocdepth": (_contents_depth, "\\protect\\setcounter{tocdepth}{N}, N from -1 to 5"),
     "entry": (_index_entry, "an index entry: up to three levels joined by !, each a key "
               "with an optional @ and the text shown, and at most one | with see{...}, "
@@ -392,7 +398,7 @@ def layout_problem(text, opened, used=None):
                 if not named:
                     return (f"its \\{name} isn't followed by an environment's name in braces, "
                             "so what it runs can't be told")
-                environment, at = named.group(1).strip(), named.end()
+                environment, at = named.group(1).strip(TEX_SPACES), named.end()
                 entry = entries.get(environment)
                 if not entry or not entry.environment:
                     return (f"it {name}s an environment, " + projectpaths.shown(environment)

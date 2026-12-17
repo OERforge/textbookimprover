@@ -7179,7 +7179,9 @@ def check_trust_levels():
     an entry, which LaTeX reads as a brace there, another contents
     file or depth, a command off the list, a name a Unicode
     letter lengthens, a length too long or not a length, the page's
-    counter, an environment off the list or unnamed, a starred form,
+    counter, an environment off the list or unnamed, a starred form, a
+    number in another script's digits, a space of another kind in a
+    length, a counter, or an environment's name,
     \\end given an argument, a division with words beside it, TeX's special characters, a
     comment, ^^, braces that don't balance, an environment the page
     leaves open or ends unbegun); raw LaTeX in the front matter refused
@@ -7234,7 +7236,11 @@ def check_trust_levels():
                r"\index{a@$\input{x}$}", r'\index{a"b}', r"\index{a\\texttt{b}&}",
                r"\index{a|b|c}", r"\index{a@b@c}", r"\index{a@$$}", r"\index{a|see{b}x}",
                r"\index{a|input}", r"\index{a\{} SWALLOWED \} after", r"\index{a\}b}",
-               r"\index{a|see{b\{}}"]
+               r"\index{a|see{b\{}}", "\\vspace{\u0661mm}", "\\vspace{\uff11mm}",
+               "\\vspace{1\u2003mm}", "\\addtocounter{enumi}{\u0661}",
+               "\\addtocounter{\u2003enumi}{1}",
+               "\\addtocontents{toc}{\\protect\\setcounter{tocdepth}{\u0661}}",
+               "\\begin{\u2003center}x\\end{center}"]
     named = [why("onlysafe", h)[0].why for h in (r"x^^5cinput{y}", r"\hspace*{1em}")]
     across = why("onlysafe", r"\begin{hangparas}{1em}{1}", ("m", r"\frac{a}{b}"),
                  r"\end{hangparas}", r"\begin{center}", r"\end{center}")
