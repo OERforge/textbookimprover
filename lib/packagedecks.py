@@ -15,7 +15,9 @@ module of their own.
 What the package takes from a target's folder is what this finds there:
 a deck's name in contents is only ever looked up among the files found,
 never joined to a path, and a file that's a link, or a page's reference
-that leads out of its folder, isn't packaged.
+that leads out of its folder, isn't packaged. A target's folder is one
+under output/: its name and output_dir are held to a folder's rule, as
+the pages' target's are, before anything is read there.
 
 Copyright 2026 Robert Szarka
 
@@ -134,6 +136,16 @@ def deck_targets(declared, includes, kinds, default_part, place):
         part = str(block.get("part") or "").strip() or default_part
         if kinds.get(part) != "slides":
             continue
+        # Each becomes a folder under output/, as the pages' target's
+        # does (oerconfig.pages_target), so one that climbs out of it, or
+        # is a full path, is refused before anything is read there.
+        output_dir = str(block.get("output_dir") or "")
+        for value, what in ((str(wanted), "a target"),
+                            (output_dir, f"target {wanted}'s output_dir")):
+            problem = oerconfig.name_problem(value, f"conversion.yaml: {what}") \
+                if value else None
+            if problem:
+                raise Problem(problem)
         fmt = str(block.get("format") or "")
         if fmt not in FILE_FORMATS and fmt not in PAGE_FORMATS:
             raise Problem(
@@ -146,8 +158,7 @@ def deck_targets(declared, includes, kinds, default_part, place):
                 f"{part}: a deck is one thing in a course, its file or its page, so include "
                 "one of them.")
         by_part[part] = str(wanted)
-        found.append(DeckTarget(str(wanted), part, fmt,
-                                place(str(wanted), str(block.get("output_dir") or "") or None)))
+        found.append(DeckTarget(str(wanted), part, fmt, place(str(wanted), output_dir or None)))
     return found
 
 

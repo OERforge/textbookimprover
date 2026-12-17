@@ -254,6 +254,44 @@ def check_contents_decks():
     ]
 
 
+def check_deck_targets_held():
+    """A target a package takes decks from is a folder under output/: its
+    name and output_dir are held to a folder's rule, as the pages'
+    target's are, before anything is read there, so a stranger's
+    conversion.yaml can't have build-cartridge.py, run by hand, package a
+    folder outside the project."""
+    import packagedecks
+    declared = {"far": {"format": "pdf", "output_dir": "../../outside"},
+                "full": {"format": "pdf", "output_dir": "/tmp/decks"},
+                "Wide Name": {"format": "pdf"},
+                "decks": {"format": "pdf", "output_dir": "deck-pdfs"}}
+    places = []
+
+    def place(name, output_dir):
+        places.append((name, output_dir))
+        return os.path.join("output", output_dir or name)
+
+    said = {}
+    for name in declared:
+        try:
+            got = packagedecks.deck_targets(declared, [name], {"slides": "slides"}, "slides",
+                                            place)
+            said[name] = [(t.name, t.folder) for t in got]
+        except packagedecks.Problem as why:
+            said[name] = str(why)
+    return [
+        ("a deck target whose output_dir climbs out of output/, or is a full path, is "
+         "refused, naming it, before its folder is placed",
+         lambda: "target far's output_dir is named '../../outside'" in said["far"]
+         and "target full's output_dir is named '/tmp/decks'" in said["full"]
+         and ("far", "../../outside") not in places and ("full", "/tmp/decks") not in places),
+        ("so is a target whose name can't be a folder's",
+         lambda: "a target is named 'Wide Name'" in said["Wide Name"]),
+        ("a target whose name and output_dir can be folders' is taken",
+         lambda: said["decks"] == [("decks", os.path.join("output", "deck-pdfs"))]),
+    ]
+
+
 # --------------------------------------------------------------------------
 # the page stylesheet's contrast, light and dark
 # --------------------------------------------------------------------------
@@ -29235,6 +29273,8 @@ GROUPS = [
     ("the content prefix", check_content_prefix),
     ("the wrapper module's name", check_wrapper_title),
     ("a deck: entry in contents, and a deck page's files", check_contents_decks),
+    ("a target a package takes decks from held to a folder under output/",
+     check_deck_targets_held),
     ("a srcset's candidates, as unpack-site.py reads them", check_srcset_candidates),
     ("the site's name and the book's, as unpack-site.py reads them from a page's tree",
      check_meta_properties),

@@ -93,7 +93,7 @@ A deck is named by its part and its name, which is its file's name without the e
 
 The book's own targets pass over a `deck:` entry, so a site's menu, an EPUB's contents, and a PDF's hold the book's pages alone.
 
-A deck's files go into the package under a folder named after its part, `slides/IntroductiontoSociology3e-Ch01.pptx`, or a page's `slides/IntroductiontoSociology3e-Ch01.html` with its pictures in `slides/media/`, so they can't meet the book's own files; a book whose pages name files in a folder of that name stops the build. Only what's in the target's folder is packaged: a `deck:` entry's name is looked up among the decks found there and never read as a path, a file there that's a link isn't taken, and a picture a deck's page names outside its folder is a missing file, which stops the build.
+A deck's files go into the package under a folder named after its part, `slides/IntroductiontoSociology3e-Ch01.pptx`, or a page's `slides/IntroductiontoSociology3e-Ch01.html` with its pictures in `slides/media/`, so they can't meet the book's own files; a book whose pages name files in a folder of that name stops the build. Only what's in the target's folder is packaged: a `deck:` entry's name is looked up among the decks found there and never read as a path, a file there that's a link isn't taken, and a picture a deck's page names outside its folder is a missing file, which stops the build. The target's folder is one under `output/`, so a name or an `output_dir` that isn't a folder's name there stops the build before anything is read, as it does for the book's pages' target.
 
 **Decks alone.** A package whose `includes` names a target of a part of slides and no book's `html` target holds the decks alone, a course of them, with no page:
 
