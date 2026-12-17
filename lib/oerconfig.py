@@ -1186,21 +1186,40 @@ def declared_targets(path):
             for name, block in declared.items()}
 
 
-def pages_target(conversion_path, includes, part, default_part):
+def part_kinds(project_path):
+    """{part: kind} for each part project.yaml names (project.parts), its
+    kind book where it gives none; {} for a project that names none, or a
+    file that isn't there or can't be read."""
+    try:
+        with open(project_path, encoding="utf-8") as fh:
+            data = safe_load(fh) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    block = data.get("project") if isinstance(data, dict) else None
+    parts = block.get("parts") if isinstance(block, dict) else None
+    if not isinstance(parts, dict):
+        return {}
+    return {str(name): str((value.get("kind") if isinstance(value, dict) else None)
+                           or "book") for name, value in parts.items()}
+
+
+def pages_target(conversion_path, includes, part, default_part, deck_parts=()):
     """The html target whose pages a package holds, as (its name, its
     output_dir or "", its part), or None when there's none: the first
     target the package's includes names that conversion.yaml declares
-    with format html, from whichever part; where includes names none, the
-    first html target made from part. With no target declared at all, a
-    run has one implied, html, from the project's own part. The name and
-    the output_dir become a folder under output/, so each is held to the
-    rule for one (ConfigError)."""
+    with format html, from whichever part but those of deck_parts, whose
+    decks a package holds beside the pages (lib/packagedecks.py); where
+    includes names none, the first html target made from part. With no
+    target declared at all, a run has one implied, html, from the
+    project's own part. The name and the output_dir become a folder
+    under output/, so each is held to the rule for one (ConfigError)."""
     declared = declared_targets(conversion_path) or {"html": {"format": "html"}}
-    html = [(name, block) for name, block in declared.items()
-            if str(block.get("format") or "") == "html"]
 
     def made_from(block):
         return str(block.get("part") or "").strip() or default_part
+    html = [(name, block) for name, block in declared.items()
+            if str(block.get("format") or "") == "html"
+            and made_from(block) not in deck_parts]
     chosen = next(((name, block) for wanted in includes or ()
                    for name, block in html if name == str(wanted)), None) \
         or next(((name, block) for name, block in html if made_from(block) == part), None)

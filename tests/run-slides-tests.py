@@ -5792,6 +5792,134 @@ def case_untargeted_part(work):
         (checked.returncode, (checked.stdout + checked.stderr)[-600:])
 
 
+def case_decks_in_cartridge(work):
+    """A book and its decks in one cartridge: a package whose includes
+    names the book's html target and a target of the slides part holds
+    the decks beside the pages, a deck: entry in contents placing one in
+    its chapter and the others following the book in a module of their
+    own; the slides part built first, whatever project.yaml's order; the
+    book's own targets passing over the entry; a deck's file, or its page
+    with its picture, under the part's folder; and a change to a deck
+    building the package again."""
+    if not pandoc_ok():
+        return
+    folder = os.path.join(work, "course")
+    for part in ("book", "slides"):
+        os.makedirs(os.path.join(folder, "src", part))
+    for name, text in (("one.md", "# One\n\nText.\n"), ("two.md", "# Two\n\nMore.\n")):
+        with open(os.path.join(folder, "src", "book", name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    clean_deck(os.path.join(folder, "src", "slides", "talk.pptx"))
+    deck(os.path.join(folder, "src", "slides", "other talk.pptx"),
+         [{"shapes": [title(2, "Another", "ctrTitle", box=TITLE_BOX)]}], core_title="Another Talk")
+    deck(os.path.join(folder, "src", "slides", "third.pptx"),
+         [{"shapes": [title(2, "Third", "ctrTitle", box=TITLE_BOX)]}], core_title="Third Talk")
+    deck(os.path.join(folder, "src", "slides", "fourth.pptx"),
+         [{"shapes": [title(2, "Fourth", "ctrTitle", box=TITLE_BOX)]}], core_title="Fourth Talk")
+    with open(os.path.join(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.course\n  title: Course\n  language: en\n"
+                 "  parts:\n    book:\n      kind: book\n    slides:\n      kind: slides\n"
+                 "      title: Lecture Slides\n"
+                 "  contents:\n  - title: Chapter One\n    items:\n    - one\n"
+                 "    - deck: slides/talk\n  - two\n  - deck: slides/third.pptx\n"
+                 "    title: The Third, Retitled\n  - deck: fourth\n"
+                 "    audience: instructors\n  - deck: slides/missing\n")
+    with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  pages:\n    format: html\n"
+                 "  decks:\n    part: slides\n    format: source\n"
+                 "  deck-pages:\n    part: slides\n    format: html\n")
+    with open(os.path.join(folder, "packaging.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  course:\n    format: common-cartridge\n    includes: [pages, decks]\n"
+                 "  web:\n    format: common-cartridge\n    filename: web\n"
+                 "    includes: [deck-pages, pages]\n")
+    first = convert(folder, "--zip")
+    said = first.stdout + first.stderr
+    output = os.path.join(folder, "output")
+
+    def manifest(package):
+        path = os.path.join(output, "packages", package, "imsmanifest.xml")
+        return open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+
+    def archive(package):
+        found = [n for n in os.listdir(os.path.join(output, "packages", package))
+                 if n.endswith(".imscc")] if os.path.isdir(
+                     os.path.join(output, "packages", package)) else []
+        return zipfile.ZipFile(os.path.join(output, "packages", package, found[0])) \
+            if found else None
+
+    def items(xml):
+        """Each item's title, with the depth of its nesting, in order."""
+        out, depth = [], 0
+        for match in re.finditer(r"<item\b[^>]*?(/?)>|</item>|<title>([^<]*)</title>", xml):
+            if match.group(0) == "</item>":
+                depth -= 1
+            elif match.group(0).startswith("<item"):
+                depth += 1
+            elif depth:
+                out.append((depth, html.unescape(match.group(2))))
+        return out
+    course, web = manifest("course"), manifest("web")
+    cartridge = archive("course")
+    names_in = cartridge.namelist() if cartridge else []
+    prefix = next((n.split("/", 1)[0] for n in names_in if n.endswith("one.html")), "")
+    yield "the run builds the slides part first, though project.yaml names it second, and both " \
+        "packages", first.returncode == 0 and "Part slides" in said \
+        and said.index("Part slides") < said.index("Part book") and course and web, \
+        (first.returncode, said[-900:])
+    yield "a deck: entry places its deck in its chapter, titled as its file's properties title " \
+        "it, or as the entry does, the entry naming it with its extension", items(course)[:6] == [
+            (2, "Course (1.0)"), (3, "Chapter One"), (4, "One"), (4, "A Deck"), (3, "Two"),
+            (3, "The Third, Retitled")], items(course)
+    yield "the decks contents doesn't place follow the book, in a module the part's title " \
+        "names", items(course)[6:] == [(3, "Lecture Slides"), (4, "Another Talk")], \
+        items(course)
+    yield "an entry naming no deck the package holds is warned of, as a page is", \
+        "deck listed in contents but not in the package: 'slides/missing' (the package's " \
+        "target of the part slides holds no deck 'missing')" in said, said[-900:]
+    yield "each deck is its PowerPoint file as the target wrote it, under the part's folder, " \
+        "its name made safe for a link", \
+        'href="%s/slides/talk.pptx"' % prefix in course \
+        and 'href="%s/slides/third.pptx"' % prefix in course \
+        and cartridge.read(prefix + "/slides/talk.pptx") == open(
+            os.path.join(output, "decks", "talk.pptx"), "rb").read() \
+        and prefix + "/slides/other-talk.pptx" in names_in \
+        and 'href="%s/slides/other-talk.pptx"' % prefix in course, \
+        [n for n in names_in if "slides" in n]
+    yield "a deck for instructors, named by its name alone, is left out of the cartridge of the " \
+        "learners' edition, as a page for them is, and the run says so", "fourth" not in course \
+        and "0 page(s) and 1 deck(s) the contents give to readers other than learners are " \
+        "left out" in said, said[-900:]
+    pages_zip = archive("web")
+    web_names = pages_zip.namelist() if pages_zip else []
+    yield "in a package of the decks' pages, a deck is its page, with its picture under the " \
+        "part's folder", 'href="%s/slides/talk.html"' % prefix in web \
+        and any(n.startswith(prefix + "/slides/media/") for n in web_names) \
+        and items(web)[1:6] == [(3, "Chapter One"), (4, "One"), (4, "The Course"),
+                                (3, "Two"), (3, "The Third, Retitled")], (web_names, items(web))
+    pages = os.path.join(output, "pages")
+    yield "the book's own target passes over the deck: entries, saying nothing of them", \
+        sorted(n for n in os.listdir(pages) if n.endswith(".html")) == ["one.html", "two.html"] \
+        and said.count("deck listed") == 2 and "has no page name" not in said \
+        and "contents entry" not in said, said[-600:]
+    os.makedirs(os.path.join(folder, "sidecars", "slides"), exist_ok=True)
+    with open(os.path.join(folder, "sidecars", "slides", "slide-titles.csv"), "w",
+              encoding="utf-8") as fh:
+        fh.write("Slide,Title\ntalk,A Better Title\n")
+    again = convert(folder, "--zip")
+    yield "a deck's change builds the package again, with the deck as it is now", \
+        again.returncode == 0 and (4, "A Better Title") in items(manifest("course")), \
+        (again.returncode, items(manifest("course")), (again.stdout + again.stderr)[-600:])
+    with open(os.path.join(folder, "packaging.yaml"), "a", encoding="utf-8") as fh:
+        fh.write("  both:\n    format: common-cartridge\n    filename: both\n"
+                 "    includes: [pages, decks, deck-pages]\n")
+    both = subprocess.run(["python3", os.path.join(BIN, "build-cartridge.py"), "--no-sandbox",
+                           "-d", folder, "--package", "both"],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    yield "a package naming two targets of one slides part stops, saying to include one", \
+        both.returncode != 0 and "both made from the slides part slides" in both.stderr, \
+        (both.returncode, both.stderr[-500:])
+
+
 def drawn_list_slides():
     """Three slides: four items drawn with a small square for each bullet,
     on a card behind them (slide 1); three with a box for each number, 03
@@ -7513,6 +7641,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a deck's own title from the slide-titles sidecar", case_deck_title_row),
          ("a deck's text composed, an accent with its letter", case_composed_text),
          ("a slides part no target names unpacked and checked", case_untargeted_part),
+         ("a book and its decks in one cartridge", case_decks_in_cartridge),
          ("a list drawn with marks found, drafted, and read as a list", case_drawn_lists),
          ("decks in other formats", case_other_formats),
          ("a deck in ODP, saved by LibreOffice", case_other_formats_libreoffice),

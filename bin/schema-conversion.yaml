@@ -72,7 +72,8 @@ keys:
       Which of the project's parts (project.parts) this target is built
       from; left empty, the book's. In a project with a folder for each
       part (src/book/, src/slides/), a run builds each part that has a
-      target, one after another, and convert.py --part NAME builds one.
+      target, one after another, a part of slides whose decks a package
+      holds first, and convert.py --part NAME builds one.
 
   url:
     type: url

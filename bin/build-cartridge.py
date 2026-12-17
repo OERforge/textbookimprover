@@ -74,7 +74,8 @@ except ImportError:
 # EPUB assembler builds its table of contents from the same declaration.
 from bookcontents import (  # noqa: E402
     natural_key, chapter_of, within_chapter_key, unrecognized_roles,
-    guess_contents, walk_contents, flatten_pages, contents_from_tree, is_generated,
+    guess_contents, walk_contents, flatten_pages, flatten_decks, contents_from_tree,
+    is_generated,
     leave_out, generated_entries, audience_problems, page_audiences, hidden_from_learners,
     edition_of, audience_words, declared_pages,
     expand_split_sources, page_title, page_provenance, page_role,
@@ -87,6 +88,7 @@ import archivedates  # noqa: E402
 import education  # noqa: E402
 import licenses  # noqa: E402
 import lineage  # noqa: E402
+import packagedecks  # noqa: E402
 import people  # noqa: E402
 import projectpaths  # noqa: E402
 import tiversion  # noqa: E402
@@ -714,6 +716,10 @@ def render_contents(nodes, depth):
             lines.append(f"{pad}  - title: {yaml_scalar(node.get('title', ''))}")
             lines.append(f"{pad}    items:")
             lines += render_contents(node["items"], depth + 2)
+        elif "deck" in node:
+            lines.append(f"{pad}  - deck: {yaml_scalar(node['deck'])}")
+            if node.get("title"):
+                lines.append(f"{pad}    title: {yaml_scalar(node['title'])}")
         else:
             lines.append(f"{pad}  - page: {yaml_scalar(node.get('page', ''))}")
             if node.get("title"):
@@ -911,6 +917,27 @@ def render_items(tree, depth, wrapper=None):
                              f'identifierref="res-{ncname(a)}">')
                 lines.append(f"{pad}  <title>{xml_escape(title)}</title>")
                 lines.append(f"{pad}</item>")
+            elif kind == "deck":
+                # A deck is an item, its file or its page; a deck cut
+                # into pages, a module holding an item for each.
+                deck = DECKS[a]
+                shown = xml_escape(b or deck.title)
+                if len(deck.pages) > 1:
+                    lines.append(f'{pad}<item identifier="item-{DECK_IDS[a, None]}">')
+                    lines.append(f"{pad}  <title>{shown}</title>")
+                    for stem, title in deck.pages:
+                        ident = DECK_IDS[a, stem]
+                        lines.append(f'{pad}  <item identifier="item-{ident}" '
+                                     f'identifierref="res-{ident}">')
+                        lines.append(f"{pad}    <title>{xml_escape(title)}</title>")
+                        lines.append(f"{pad}  </item>")
+                    lines.append(f"{pad}</item>")
+                    continue
+                ident = DECK_IDS[a, deck.pages[0][0] if deck.pages else None]
+                lines.append(f'{pad}<item identifier="item-{ident}" '
+                             f'identifierref="res-{ident}">')
+                lines.append(f"{pad}  <title>{shown}</title>")
+                lines.append(f"{pad}</item>")
             else:
                 counter[0] += 1
                 lines.append(f'{pad}<item identifier="group-{counter[0]}">')
@@ -928,6 +955,43 @@ def render_items(tree, depth, wrapper=None):
 TITLES = {}
 PARTS = {}      # piece stem -> (source stem, part number, parent titles)
 ROLES = {}      # page stem -> role, for a page that was not split
+DECKS = {}      # deck key (<part>/<deck>) -> packagedecks.Deck, the package's
+DECK_IDS = {}   # (deck key, its page's stem or None) -> its item's and resource's name
+DECK_FILES = {}  # deck key -> {page stem or None: [(path on disk, path in the package)]}
+
+
+def deck_identifiers(keys, taken):
+    """A name for each deck's item and resource, and for each page of a
+    deck cut into pages, none of them a page's (taken)."""
+    out, used = {}, set(taken)
+
+    def unique(text):
+        name = ncname("deck-" + text)
+        while name in used:
+            name += "-d"
+        used.add(name)
+        return name
+    for key in keys:
+        deck = DECKS[key]
+        if len(deck.pages) > 1:
+            out[key, None] = unique(key)
+            for stem, _ in deck.pages:
+                out[key, stem] = unique(f"{deck.part}/{stem}")
+        else:
+            out[key, deck.pages[0][0] if deck.pages else None] = unique(key)
+    return out
+
+
+def deck_entries(nodes):
+    """How many deck: entries a contents list holds, at any depth."""
+    count = 0
+    for node in nodes or []:
+        if isinstance(node, dict):
+            if isinstance(node.get("items"), list):
+                count += deck_entries(node["items"])
+            elif "deck" in node and "generate" not in node:
+                count += 1
+    return count
 
 
 def manifest_rights(project):
@@ -1141,6 +1205,23 @@ def build_manifest(config, tree, page_files, common_files):
         if common_files:
             resources.append('      <dependency identifierref="common_files"/>')
         resources.append("    </resource>")
+    # Each deck's resource, its file, or each of its pages with the files
+    # it names, under the folder of its part.
+    for key in flatten_decks(tree):
+        deck = DECKS[key]
+        roles = resource_roles(audiences.get(key)) if roles_of(audiences.get(key)) else ""
+        for stem, _ in deck.pages or [(None, None)]:
+            ident = DECK_IDS[key, stem]
+            held = DECK_FILES[key][stem]
+            main = href_of(under_prefix(prefix, held[0][1]))
+            resources.append(f'    <resource identifier="res-{ident}" '
+                             f'type="webcontent" href="{main}">')
+            if roles:
+                resources.append(roles)
+            for _, packaged in held:
+                resources.append('      <file href="'
+                                 + href_of(under_prefix(prefix, packaged)) + '"/>')
+            resources.append("    </resource>")
 
     # Convert the templates to CRLF *before* substituting, otherwise the
     # already-CRLF item and resource blocks pick up a second carriage
@@ -1335,15 +1416,23 @@ def forget_package_stamp(base, package):
         os.remove(path)
 
 
-def package_stamp(base, package, found, schema, project_schema, resolved, args):
+def package_stamp(base, package, found, schema, project_schema, resolved, args,
+                  deck_targets=()):
     """A package's stamp (lib/stamps.py), and the one recorded at its last
     build or None: its packaging settings; the stamp of the html target
-    it's made from, which stands for its pages; the files it names; the
-    software; and the options that change it, the --toc file by its
-    outline, so a PDF rebuilt with the same bookmarks changes nothing."""
+    it's made from, which stands for its pages, with those of the targets
+    whose decks it holds; the files it names; the software; and the
+    options that change it, the --toc file by its outline, so a PDF
+    rebuilt with the same bookmarks changes nothing."""
     root = os.path.abspath(P(base).top())
     held = stamps.read_stamp(P(base).stamp_file(stamps.stamp_name("target", found[0]))) \
         if found else None
+    sources = held.digest if held else "none"
+    if deck_targets:
+        decks = [stamps.read_stamp(P(base).stamp_file(stamps.stamp_name("target", t.name)))
+                 for t in deck_targets]
+        sources = stamps.text_digest([sources] + [
+            [t.name, d.digest if d else "none"] for t, d in zip(deck_targets, decks)])
     toc = None
     if args.toc:
         reader = epub_outline if args.toc.lower().endswith(".epub") else pdf_outline
@@ -1360,7 +1449,7 @@ def package_stamp(base, package, found, schema, project_schema, resolved, args):
                "--zip": bool(args.zip), "--no-validate": bool(args.no_validate)}
     stamp = stamps.Stamp(
         settings=stamps.settings_digest(schema, project_schema, resolved, root, "package"),
-        sources=held.digest if held else "none",
+        sources=sources,
         # What packaging names beside the pages, a thumbnail or a linked
         # document, once it names any.
         top=stamps.named_digest(root, ()),
@@ -1524,16 +1613,41 @@ def main():
                  + (", ".join(declared) or "no package") + ".")
     default_part = P(base).default_part()
     includes = (declared.get(package) or {}).get("includes") or []
+    includes = includes if isinstance(includes, list) else []
+    # A part of slides gives a package decks, not its pages (packagedecks).
+    kinds = oerconfig.part_kinds(P(base).project_file())
+    deck_parts = {part for part, kind in kinds.items() if kind == "slides"}
     try:
         found = oerconfig.pages_target(
-            P(base).config_file(), includes if isinstance(includes, list) else [],
-            projectpaths.run_part() or default_part, default_part)
+            P(base).config_file(), includes,
+            projectpaths.run_part() or default_part, default_part, deck_parts)
     except oerconfig.ConfigError as exc:
         sys.exit(str(exc))
     if found is None and not args.init:
         sys.exit("No html target for the package's pages: its includes names none, "
                  "and the part has none. A package is made from an html target's "
-                 "pages.")
+                 "pages" + (", a book's, beside which it holds decks; a package of decks "
+                            "alone isn't built yet." if deck_parts else "."))
+    # The decks it holds beside them: those of each target includes names
+    # that's made from a part of slides.
+    deck_targets = []
+    if found and not args.init:
+        try:
+            deck_targets = packagedecks.deck_targets(
+                oerconfig.declared_targets(P(base).config_file()), includes, kinds,
+                default_part, P(base).target_place)
+            for deck_target in deck_targets:
+                held = stamps.read_stamp(P(base).stamp_file(
+                    stamps.stamp_name("target", deck_target.name))) \
+                    if hasattr(P(base), "stamp_file") else None
+                if held is not None and held.allowed:
+                    sys.exit(texreads.not_packaged(
+                        f"The package {package}" if package else "The cartridge",
+                        deck_target.name, held.allowed, deck_target.part)
+                        + " Nothing was packaged.")
+                DECKS.update(packagedecks.decks_in(deck_target))
+        except packagedecks.Problem as exc:
+            sys.exit(f"{exc} Nothing was packaged.")
     # The edition the html target whose pages these are builds: a
     # cartridge of a site for learners is that edition, leaves out the
     # pages the site does, and carries its identifier (cartridge_edition).
@@ -1735,7 +1849,7 @@ def main():
     if not (args.check or args.init or fatal):
         if args.beside:
             stamp, old = package_stamp(base, package, found, schema, project_schema,
-                                       resolved, args)
+                                       resolved, args, deck_targets)
             name = P(base).package_name(package)
             place = P(base).package_place(package)
             there = os.path.isfile(os.path.join(place, "imsmanifest.xml")) and (
@@ -1778,10 +1892,15 @@ def main():
             expand_split_sources(config["contents"], stems, TITLES, PARTS, ROLES),
             available | declared_pages(config["contents"]), set(), [])
         available |= set(flatten_pages(edition_of(every, edition.audience)[1]))
+    find_deck = packagedecks.lookup(DECKS) if DECKS else None
+    if config.get("contents") and not DECKS and deck_entries(config["contents"]):
+        print(f"WARNING: contents places {deck_entries(config['contents'])} deck(s), and "
+              "this package's includes names no target of a part of slides, so it holds "
+              "none.", file=sys.stderr)
     if config.get("contents"):
         tree = walk_contents(
             expand_split_sources(config["contents"], stems, TITLES, PARTS,
-                                 ROLES), available, used, problems)
+                                 ROLES), available, used, problems, decks=find_deck)
     elif args.toc:
         # Nothing curated and an outline to follow: start empty so every
         # page counts as unplaced and the outline orders all of them.
@@ -1948,6 +2067,22 @@ def main():
                 print(f"  {stem}.html", file=sys.stderr)
             print("  Use --include-all-html to append them.", file=sys.stderr)
 
+    # The decks contents doesn't place follow the book, each part's in a
+    # module of its own, which isn't numbered (back matter).
+    placed = set(flatten_decks(tree))
+    for deck_target in deck_targets:
+        left = [key for key, deck in DECKS.items()
+                if deck.part == deck_target.part and key not in placed]
+        if not left:
+            continue
+        title = packagedecks.module_title(config.get("project"), deck_target.part)
+        tree.extend(walk_contents([{"title": title, "role": "back",
+                                    "items": [{"deck": key} for key in left]}],
+                                  available, used, problems, decks=find_deck))
+        placement[f"decks of {deck_target.part} not in contents"] = len(left)
+        print(f"{len(left)} deck(s) of the part {deck_target.part} that contents doesn't "
+              f"place follow the book, in a module of their own, \"{title}\".")
+
     # The edition's tree, numbered first so each page keeps its number.
     cut = bool(edition)
     if cut:
@@ -1956,7 +2091,11 @@ def main():
             number_tree(tree, TITLES)
         tree, left = edition_of(tree, edition.audience)
         if left:
-            print(f"{len(list(flatten_pages(left)))} page(s) the contents give to "
+            # A deck for those readers is left out with them.
+            decks_left = len(list(flatten_decks(left)))
+            print(f"{len(list(flatten_pages(left)))} page(s)"
+                  + (f" and {decks_left} deck(s)" if decks_left else "")
+                  + f" the contents give to "
                   f"readers other than {audience_words(edition.audience)} are left out, "
                   f"as the html target {found[0]} leaves them out of "
                   f"{editions.described(edition)}.", file=sys.stderr)
@@ -1995,6 +2134,33 @@ def main():
     for ref in common_files:
         if not os.path.isfile(os.path.join(pages_dir, ref)):
             missing.append(("common_files", ref))
+
+    # Each deck's files, from its target's folder, under its part's.
+    folders = {t.part: t.folder for t in deck_targets}
+    for key in flatten_decks(tree):
+        deck = DECKS[key]
+        folder = folders[deck.part]
+        if not deck.pages:
+            DECK_FILES[key] = {None: [(os.path.join(folder, path), packaged)
+                                      for path, packaged in deck.files]}
+            continue
+        every = {stem for other in DECKS.values() if other.part == deck.part
+                 for stem, _ in other.pages}
+        referred, unpackaged = packagedecks.page_files(deck, folder, page_references, every)
+        missing.extend((f"{deck.part}/{stem}", ref) for stem, ref in unpackaged)
+        DECK_FILES[key] = {stem: [(os.path.join(folder, stem + ".html"),
+                                   deck.packaged(stem + ".html"))]
+                           + [(os.path.join(folder, path), packaged)
+                              for path, packaged in referred[stem]]
+                           for stem, _ in deck.pages}
+    # A deck's files are under its part's folder in the package, which the
+    # book's own can't be.
+    clashing = sorted({ref.split("/", 1)[0] for ref in
+                       [*common_files, *(r for refs in page_files.values() for r in refs)]
+                       if "/" in ref} & set(folders))
+    for part in clashing:
+        fatal.append(f"the book's pages name files in a folder {part}/, where the package "
+                     f"puts the part {part}'s decks.")
 
     if missing:
         print(f"ERROR: {len(missing)} referenced file(s) are not on disk:",
@@ -2082,6 +2248,10 @@ def main():
     opener_types(tree, TITLES)
     if config.get("numbering") and not cut:
         number_tree(tree, TITLES)
+    in_tree = list(flatten_decks(tree))
+    if in_tree:
+        placement["decks"] = len(in_tree)
+    DECK_IDS.update(deck_identifiers(in_tree, {ncname(stem) for stem in flatten_pages(tree)}))
     xml = build_manifest(config, tree, page_files, common_files)
 
     prefix = config.get("content_prefix") or ""
@@ -2091,14 +2261,25 @@ def main():
     for stem in flatten_pages(tree):
         file_list.append(stem + ".html")
         file_list.extend(page_files[stem])
+    # A deck's files, where each is on disk; its file, or its pages, one
+    # each.
+    deck_sources, deck_items = {}, 0
+    for key in in_tree:
+        for held in DECK_FILES[key].values():
+            deck_items += 1
+            for path, packaged in held:
+                deck_sources.setdefault(packaged, path)
+    file_list += list(deck_sources)
     # Two pages sharing an image list it twice; the archive holds it once.
     file_list = list(dict.fromkeys(file_list))
 
     pages = len(list(flatten_pages(tree)))
-    assets = len(file_list) - pages - 1
+    assets = len(file_list) - pages - deck_items - 1
+    counted = f"{pages} page(s), {assets} asset(s)" + (
+        f", and {len(in_tree)} deck(s)" if in_tree else "")
 
     if args.check:
-        print(f"OK: {pages} page(s), {assets} asset(s). Nothing written.")
+        print(f"OK: {counted}. Nothing written.")
         return 0
 
     with open(output_path, "w", encoding="utf-8", newline="") as handle:
@@ -2117,9 +2298,18 @@ def main():
                 "# which `zip -@` cannot do: it names each member after "
                 "the path it read.\n"
                 "# Build the archive with --zip instead.\n")
-        handle.write("\n".join(file_list) + "\n")
+        if deck_sources:
+            # The decks' files are in their targets' folders, not the
+            # pages', so they're listed as they sit from there.
+            handle.write(
+                "# The decks' files are listed from the pages' folder, where they aren't,\n"
+                "# so `zip -@` there can't place them under their part's folder.\n"
+                + ("" if prefix else "# Build the archive with --zip instead.\n"))
+        handle.write("\n".join(
+            os.path.relpath(deck_sources[ref], pages_dir) if ref in deck_sources else ref
+            for ref in file_list) + "\n")
 
-    print(f"Wrote {projectpaths.placed(output_path)}: {pages} page(s), {assets} asset(s).")
+    print(f"Wrote {projectpaths.placed(output_path)}: {counted}.")
     print(f"Wrote {projectpaths.placed(list_path)}.")
 
     # Validate before building anything from it. A manifest that does not
@@ -2170,7 +2360,8 @@ def main():
             # set, so a package built again under it is the same bytes.
             archivedates.write_file(archive, output_path, "imsmanifest.xml")
             for ref in file_list[1:]:
-                archivedates.write_file(archive, os.path.join(pages_dir, ref),
+                archivedates.write_file(archive, deck_sources.get(ref)
+                                        or os.path.join(pages_dir, ref),
                                         under_prefix(prefix, ref))
         size = os.path.getsize(cartridge) / 1048576
         print(f"Wrote {projectpaths.placed(cartridge)} ({size:.1f} MB, "

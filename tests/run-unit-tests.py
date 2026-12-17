@@ -202,6 +202,58 @@ def check_wrapper_title():
     ]
 
 
+def check_contents_decks():
+    """A deck: entry in contents: the book's own targets pass over it,
+    the packager finds the deck by what the entry says, never a path, and
+    numbering passes it by; a deck page's reference that leads out of its
+    folder, or is a link, isn't packaged."""
+    import packagedecks
+    work = scratch("contents-decks-")
+    folder = os.path.join(work, "decks")
+    os.makedirs(os.path.join(folder, "media"))
+    for name, body in (("talk.html", '<img src="media/a.png"><a href="other.html">o</a>'
+                        '<img src="../secret.txt"><img src="media/linked.png">'
+                        '<img src="/etc/passwd">'),
+                       ("other.html", "")):
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+            fh.write("<html><head><title>T</title></head><body>%s</body></html>" % body)
+    for name in ("media/a.png", "../secret.txt"):
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+            fh.write("x")
+    os.symlink(os.path.join(work, "secret.txt"), os.path.join(folder, "media", "linked.png"))
+    target = packagedecks.DeckTarget("deck-pages", "slides", "html", folder)
+    decks = packagedecks.decks_in(target)
+    files, unpackaged = packagedecks.page_files(decks["slides/talk"], folder,
+                                                cartridge.page_references, {"talk", "other"})
+    find = packagedecks.lookup(decks)
+    contents = [{"title": "One", "items": ["a", {"deck": "slides/talk"}]},
+                {"deck": "other.html", "title": "Own"}, "b", {"deck": "../../etc/passwd"}]
+    problems = []
+    book = bookcontents.walk_contents(contents, {"a", "b"}, set(), [])
+    packaged = bookcontents.walk_contents(contents, {"a", "b"}, set(), problems, decks=find)
+    bookcontents.number_tree(packaged)
+    return [
+        ("a book's own targets pass over a deck: entry, saying nothing",
+         lambda: [e[0] for e in book] == ["group", "page"] and len(book[0][2]) == 1),
+        ("the packager finds a deck by its part and name, or its name and extension alone",
+         lambda: [(e[0], e[1]) for e in packaged] == [("group", "One"), ("deck", "slides/other"),
+                                                      ("page", "b")]
+         and packaged[0][2][1][:2] == ("deck", "slides/talk") and packaged[1][2] == "Own"),
+        ("an entry naming no deck, a path among them, is a problem and nothing else",
+         lambda: problems == ["deck listed in contents but not in the package: "
+                              "'../../etc/passwd' (the package holds no target of a part ../../etc)"]),
+        ("a deck isn't numbered, and its entry is written back as it was given",
+         lambda: packaged[1].number is None and packaged[2].number == "2"
+         and bookcontents.contents_from_tree(packaged)[1] == {"deck": "slides/other",
+                                                              "title": "Own"}),
+        ("a deck page's picture is packaged under its part, and a reference out of its folder, "
+         "a link, or an absolute one isn't, nor is a link to a page of the folder",
+         lambda: files == {"talk": [("media/a.png", "slides/media/a.png")]}
+         and sorted(r for _, r in unpackaged) == ["../secret.txt", "/etc/passwd",
+                                                  "media/linked.png"]),
+    ]
+
+
 # --------------------------------------------------------------------------
 # the page stylesheet's contrast, light and dark
 # --------------------------------------------------------------------------
@@ -11626,7 +11678,11 @@ def check_project_paths():
                      oerconfig_.pages_target(two, [], "slides", "book"),
                      oerconfig_.pages_target(two, [], "answers", "book"),
                      oerconfig_.pages_target(os.path.join(settings, "none.yaml"), [],
-                                             "book", "book")]
+                                             "book", "book"),
+                     # A part of slides gives a package decks, not its pages.
+                     oerconfig_.pages_target(two, ["handout", "html"], "book", "book",
+                                             {"slides"}),
+                     oerconfig_.pages_target(two, [], "slides", "book", {"slides"})]
     adopted = [paths.adopt(os.path.join("b", "project-sample.yaml"),
                            os.path.join("b", "project.yaml")),
                paths.adopt(os.path.join("b", "output", "reports", "book", "project-sample.yaml"),
@@ -11922,11 +11978,13 @@ def check_project_paths():
          and all(os.path.join(links, name) + " is a link" in why
                  for name, why in linked.items())),
         ("a package's pages are the first html target its includes names, from whichever "
-         "part; with none named, the first made from the part asked for; with no target "
+         "part but one of slides, whose decks it holds; with none named, the first made "
+         "from the part asked for; with no target "
          "declared, the implied html; and a name or output_dir that can't be a folder "
          "under output/ is refused",
          lambda: package_pages == [("handout", "", "slides"), ("html", "pages", "book"),
-                                   ("handout", "", "slides"), None, ("html", "", "book")]
+                                   ("handout", "", "slides"), None, ("html", "", "book"),
+                                   ("html", "pages", "book"), None]
          and package_refused == [True, True]),
         ("a picture a report's row names is written where the row's key points from the "
          "report, media/ and all, in a project and in one folder, and a key that leads out "
@@ -29095,6 +29153,7 @@ GROUPS = [
     ("the archive's name", check_archive_name),
     ("the content prefix", check_content_prefix),
     ("the wrapper module's name", check_wrapper_title),
+    ("a deck: entry in contents, and a deck page's files", check_contents_decks),
     ("a srcset's candidates, as unpack-site.py reads them", check_srcset_candidates),
     ("the site's name and the book's, as unpack-site.py reads them from a page's tree",
      check_meta_properties),

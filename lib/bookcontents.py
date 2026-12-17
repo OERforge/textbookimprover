@@ -691,7 +691,8 @@ def audience_problems(nodes, where="contents"):
     for node in nodes or []:
         if not isinstance(node, dict):
             continue
-        name = node.get("page") or node.get("title") or node.get("generate") or "an entry"
+        name = node.get("page") or node.get("deck") or node.get("title") \
+            or node.get("generate") or "an entry"
         try:
             audience_of(node.get("audience"))
         except ValueError as error:
@@ -719,13 +720,18 @@ def page_audiences(tree):
 
 
 def walk_contents(nodes, available, used, problems, depth=0,
-                  suffix=".html", inherited=None, inherited_audience=None):
+                  suffix=".html", inherited=None, inherited_audience=None, decks=None):
     """Normalize the configured tree into (kind, ...) records.
 
     available is the set of page stems that exist; suffix is only used to
     name a missing one in the way the caller's directory would show it,
     since the packager works from .html files and the EPUB assembler from
     the filtered .json intermediates.
+
+    A deck entry (deck: <part>/<deck>) is the packager's, which gives
+    decks, a function from what the entry says to the deck's key, or
+    raising LookupError with why there's none: its record is ("deck", key,
+    title), and a book's own targets, which give none, pass over it.
     """
     out = []
     for node in nodes:
@@ -733,6 +739,31 @@ def walk_contents(nodes, available, used, problems, depth=0,
             node = {"page": node}
         if not isinstance(node, dict):
             problems.append(f"contents entry is not a page or a group: {node!r}")
+            continue
+        if "deck" in node and "items" not in node and "generate" not in node:
+            if decks is None:
+                continue
+            try:
+                key = decks(node["deck"])
+            except LookupError as why:
+                problems.append(f"deck listed in contents but not in the package: "
+                                f"{node['deck']!r} ({why.args[0] if why.args else why})")
+                continue
+            if key in used:
+                problems.append(f"deck listed more than once: {key}")
+                continue
+            used.add(key)
+            try:
+                own_audience = audience_of(node.get("audience"))
+            except ValueError:
+                own_audience = None       # audience_problems says so, and the run stops
+            role = node.get("role")
+            if role is not None and role not in ROLES:
+                problems.append(f"role {role!r} is not one of " + ", ".join(ROLES))
+                role = None
+            out.append(Entry(("deck", key, node.get("title")), role=role or inherited,
+                             audience=own_audience if own_audience is not None
+                             else inherited_audience, own_audience=own_audience))
             continue
 
         role = node.get("role")
@@ -779,7 +810,7 @@ def walk_contents(nodes, available, used, problems, depth=0,
             continue
         if "items" in node:
             children = walk_contents(node["items"], available, used,
-                                     problems, depth + 1, suffix, role, audience)
+                                     problems, depth + 1, suffix, role, audience, decks)
             if depth >= 2:
                 problems.append(_TooDeep(node.get("title", "")))
             out.append(Entry(("group", node.get("title", ""), children),
@@ -1110,7 +1141,7 @@ def number_tree(tree, titles=None):
     main = appendix = 0
     for entry in tree:
         entry.number = None
-        if is_generated(entry) or role_of(entry) in ("front", "back"):
+        if is_generated(entry) or entry[0] == "deck" or role_of(entry) in ("front", "back"):
             continue
         if role_of(entry) == "appendix":
             appendix += 1
@@ -1153,7 +1184,7 @@ def titled_pages(tree, titles):
         if kind == "page":
             if not is_generated(entry):
                 out.append((a, numbered_title(entry, b or titles.get(a) or a)))
-        else:
+        elif kind == "group":
             out += titled_pages(b, titles)
     return out
 
@@ -1246,8 +1277,17 @@ def flatten_pages(tree):
     for kind, a, b in tree:
         if kind == "page":
             yield a
-        else:
+        elif kind == "group":
             yield from flatten_pages(b)
+
+
+def flatten_decks(tree):
+    """The key of each deck entry in the tree, in reading order."""
+    for kind, a, b in tree:
+        if kind == "deck":
+            yield a
+        elif kind == "group":
+            yield from flatten_decks(b)
 
 
 
@@ -1265,6 +1305,8 @@ def contents_from_tree(tree):
                 node["name"] = a
             if b and b != GENERATED[generate][1]:
                 node["title"] = b
+        elif kind == "deck":
+            node = {"deck": a, "title": b} if b else {"deck": a}
         elif kind == "group":
             node = {"title": a, "items": contents_from_tree(b)}
         elif b:

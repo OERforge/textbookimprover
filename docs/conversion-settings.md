@@ -14,7 +14,7 @@ Where this target writes. Defaults to the target's own name, so two targets in t
 
 **`part`**—`string`; default `""` (empty); *target only*
 
-Which of the project's parts (project.parts) this target is built from; left empty, the book's. In a project with a folder for each part (src/book/, src/slides/), a run builds each part that has a target, one after another, and convert.py --part NAME builds one.
+Which of the project's parts (project.parts) this target is built from; left empty, the book's. In a project with a folder for each part (src/book/, src/slides/), a run builds each part that has a target, one after another, a part of slides whose decks a package holds first, and convert.py --part NAME builds one.
 
 **`url`**—`url`; default `""` (empty); *target only*
 

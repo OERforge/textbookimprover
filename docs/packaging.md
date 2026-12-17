@@ -64,6 +64,39 @@ On a 420-page book that leaves 34 chapter groups and 8 entries in `Unsorted` (ap
 
 Without `--zip` the script says to run it again with `--zip`; the list of files can't be handed to `zip` in its place, since it's in the package's folder and the pages are in their target's. The archive puts `imsmanifest.xml` at the root with media directories beneath, which is what the LMS expects. Each file in it is dated the moment `SOURCE_DATE_EPOCH` names, where it's set, with a mode of 0644, so a package built again under it, with `packaging.modified` taking that day too, is the same bytes.
 
+## Decks beside the book
+
+A project with a part of slides ([Parts](layout.md#parts)) can put its decks in the book's cartridge. Name one of that part's targets in the package's `includes`, beside the book's `html` target:
+
+```yaml
+# packaging.yaml
+targets:
+  cartridge:
+    format: common-cartridge
+    includes: [html, slides-remediated]
+```
+
+Each deck is then an item in the course, as a page is: its PowerPoint file, from a `source` target (the remediated copy) or a `pptx` target; its PDF, from a `pdf` target; or its page, from an `html` target, where a deck that `pages.split_level` cut into pages is a module with an item for each. A file is the usual way: the student gets the deck as it was made, to present or download. A package holds one target of each part of slides, since a deck is one item in a course, so a package naming two stops; so does one naming a target of another format (`markdown`, `revealjs`), or a `source` target of decks written in Markdown, which copies the Markdown. A package's pages are always a book's: an `html` target of a part of slides gives the package its decks, not its pages, and a package of decks alone isn't built yet.
+
+A `deck:` entry in the book's `contents` places a deck where it belongs:
+
+```yaml
+contents:
+  - title: Chapter 1 An Introduction to Sociology
+    items:
+      - 1-introduction
+      - 1-1-what-is-sociology
+      - deck: slides/IntroductiontoSociology3e-Ch01
+```
+
+A deck is named by its part and its name, which is its file's name without the extension, made safe for a link as its page's name is (`S05 Value and Demand.pptx` is `S05-Value-and-Demand`); an extension on the end is taken off, and the part can be left off where the package holds one part's decks. Its item takes the deck's own title, unless the entry gives a `title`: a PowerPoint file's is the title in its properties (which a row of `slide-titles.csv` sets in the remediated copy, [Slides](slides.md#the-reports-and-the-sidecars)), a page's its `<title>`, and a PDF's the deck's name. An entry can carry an `audience` and a `role` as a page's can: a deck for instructors alone gets the roles that hide it from learners, and a cartridge of the learners' edition leaves it out, as it does such a page. A deck is never numbered. An entry naming a deck the package doesn't hold is warned of and left out, as a page is. The decks that `contents` doesn't place follow the book, in a module of their own titled with the part's `title` (`project.parts.slides.title`), or its name where it has none, unnumbered; the run says how many there are.
+
+The book's own targets pass over a `deck:` entry, so a site's menu, an EPUB's contents, and a PDF's hold the book's pages alone.
+
+A deck's files go into the package under a folder named after its part, `slides/IntroductiontoSociology3e-Ch01.pptx`, or a page's `slides/IntroductiontoSociology3e-Ch01.html` with its pictures in `slides/media/`, so they can't meet the book's own files; a book whose pages name files in a folder of that name stops the build. Only what's in the target's folder is packaged: a `deck:` entry's name is looked up among the decks found there and never read as a path, a file there that's a link isn't taken, and a picture a deck's page names outside its folder is a missing file, which stops the build.
+
+A run builds the parts in `project.yaml`'s order, except that a part of slides whose targets a package includes goes first: the package is built at the end of the book's part, from the decks as their part's run left them. `--part book` packages the decks the last run built, and a package whose deck target was never built stops, saying so. A deck that changes builds the package again, since the package's stamp holds the stamps of the targets whose decks it holds ([What a run writes](layout.md#what-a-run-writes)). `cartridge-files.txt` lists a deck's files where they are, from the pages' folder, so build the archive with `--zip`.
+
 ## Validating the manifest
 
 `build-cartridge.py` checks the manifest it writes against the Common Cartridge 1.1 schemas before building an archive from it. A manifest that doesn't conform is still written, so you can look at it, but no `.imscc` is built:

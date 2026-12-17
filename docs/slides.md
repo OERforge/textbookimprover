@@ -4,7 +4,7 @@ A folder of PowerPoint decks is slides. Each deck is checked as PowerPoint's own
 
 So is a folder of decks written in Markdown, when `project.yaml` says so: each deck is read and filtered as a book's page is, and becomes a page, a tagged PDF, a PowerPoint file, or a reveal.js presentation of its own, as its targets say ([Decks written in Markdown](#decks-written-in-markdown)).
 
-A project can keep a book and its decks as two parts, each built by its own targets ([Parts](layout.md#parts)). Packaging decks in a book's cartridge comes later ([ROADMAP.md](../ROADMAP.md#3-slides-and-test-banks)).
+A project can keep a book and its decks as two parts, each built by its own targets ([Parts](layout.md#parts)), and a package can hold the decks beside the book's pages, each deck in its chapter as its PowerPoint file, its PDF, or its page ([Decks beside the book](packaging.md#decks-beside-the-book)).
 
 Testing with assistive technology has been limited. Where this page says what a screen reader did, it's NVDA in PowerPoint, in Acrobat, and in Chrome, and as far as it was tried Firefox, and Narrator in PowerPoint, on small decks made for the purpose and a few real ones. Reports of how these outputs work with other screen readers, browsers, and readers are welcome ([How the paths are rated](formats.md#how-the-paths-are-rated)).
 
@@ -260,7 +260,7 @@ project:
   kind: slides
 ```
 
-Each `.md` file there is a deck, but for a repository's own (`README.md` and the rest), named as a book's page would be (`S05 Value and Demand.md` is `S05-Value-and-Demand`). A deck can be written as an `html` target, a `pdf` target, a `pptx` target, a `revealjs` target, a `markdown` target, or a `source` target; with none declared, the run implies `html`, as a book's does. A target of another format is skipped, and the run says so. A part holding both PowerPoint decks and Markdown ones stops the run, since one run reads one kind for now, and so does one holding no deck at all. Word, HTML, and AsciiDoc files beside the decks are left out, and the run names them. Slides aren't packaged yet.
+Each `.md` file there is a deck, but for a repository's own (`README.md` and the rest), named as a book's page would be (`S05 Value and Demand.md` is `S05-Value-and-Demand`). A deck can be written as an `html` target, a `pdf` target, a `pptx` target, a `revealjs` target, a `markdown` target, or a `source` target; with none declared, the run implies `html`, as a book's does. A target of another format is skipped, and the run says so. A part holding both PowerPoint decks and Markdown ones stops the run, since one run reads one kind for now, and so does one holding no deck at all. Word, HTML, and AsciiDoc files beside the decks are left out, and the run names them. Decks aren't packaged on their own; a package made from a book's pages holds them ([Decks beside the book](packaging.md#decks-beside-the-book)).
 
 ```yaml
 # conversion.yaml

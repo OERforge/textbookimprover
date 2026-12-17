@@ -660,6 +660,9 @@ keys:
       group's pages take: a cartridge gives a page whose audience leaves
       learners out the roles that hide it from them in an LMS; the other
       targets keep every page. Any other value stops the run.
+      An entry "deck: <part>/<deck>" places a deck of a part of slides in
+      a package that holds that part's decks, which the book's own
+      targets pass over (docs/packaging.md).
       Left empty, tools that need an order guess one and say so.
 
   parts:

@@ -1156,8 +1156,8 @@ def slides_run(base, decks, targets, project, paths, reports, args, first, archi
     each deck with the decisions made so far written in (deckrun.py), the
     copies then checked. A target of another format converts the decks
     after it (main, PPTX_RUN), which archives every target at its end;
-    archive is off then. No cartridge: slides aren't packaged yet
-    (ROADMAP.md)."""
+    archive is off then. No cartridge: a package made from a book's
+    pages holds the decks (package_book)."""
     import deckrun
     if not decks:
         die("project.kind is slides, but there's no deck here: no PowerPoint deck "
@@ -5874,8 +5874,8 @@ def whole_book_outputs(targets, latex_book, packaged):
     its PDF from the pages; a LaTeX book's PDF from its own files is in
     its copy's language, which can be its preamble's (the second review:
     babel's French, with no project.language, made it French). Decks make
-    none: each deck's outputs, its PDF too, are in its language, and they
-    aren't packaged."""
+    none: each deck's outputs, its PDF too, are in its language, and a
+    package that holds them is a book's."""
     if DECK_RUN:
         return []
     formats = {t.format for t in targets}
@@ -10669,7 +10669,7 @@ def main():
         PART = args.part
     elif len(wanted) > 1 or untargeted:
         worst = 0
-        for name in wanted:
+        for name in part_order(base, wanted):
             say(f"\nPart {name} (src/{name}/):")
             done = subprocess.run([sys.executable, os.path.abspath(__file__),
                                    "--part", name, "--locked"]
@@ -11599,9 +11599,15 @@ def package_book(base, every, built, project, passthrough, args, pages_by_dir=No
     # includes name another html target is a roadmap item.
     unnamed = 1 if UNNAMED else 0
     if DECK_RUN:
-        # Decks are packaged beside a book, or as a course of their own,
-        # once a package can hold more than one target (ROADMAP.md).
-        say("Slides aren't packaged yet; each target's folder holds its decks.")
+        # Decks are packaged beside a book's pages, by the run of the
+        # book's part (packagedecks.py); as a course of their own, not yet.
+        holding = decks_packaged(base, PART)
+        listed = " and ".join([", ".join(holding[:-1]), holding[-1]] if len(holding) > 1
+                              else holding)
+        say(f"The decks are packaged with a book's pages, in {listed}, when that part is "
+            "built." if holding else
+            "Slides aren't packaged on their own; a package made from a book's pages holds "
+            "them when its includes names one of this part's targets.")
         return unnamed or code
     # The part's html targets, built this run or up to date, whose pages
     # are in their folders.
@@ -11668,7 +11674,7 @@ def package_book(base, every, built, project, passthrough, args, pages_by_dir=No
                 try:
                     found = oerconfig.pages_target(
                         P(base).config_file(), includes if isinstance(includes, list) else [],
-                        DEFAULT_PART, DEFAULT_PART)
+                        DEFAULT_PART, DEFAULT_PART, deck_parts(base))
                 except oerconfig.ConfigError as exc:
                     die(str(exc))
                 if found and found[2] == PART and found[0] in made:
@@ -11700,6 +11706,34 @@ def package_book(base, every, built, project, passthrough, args, pages_by_dir=No
         if hint:
             os.remove(hint)
     return worst or unnamed
+
+
+def deck_parts(base):
+    """The project's parts of slides, whose decks a package holds beside
+    a book's pages rather than as pages (lib/packagedecks.py)."""
+    return {part for part, kind in oerconfig.part_kinds(P(base).project_file()).items()
+            if kind == "slides"}
+
+
+def decks_packaged(base, part):
+    """The packages packaging.yaml declares whose includes names a target
+    made from part, by name."""
+    made = {name for name, block in oerconfig.declared_targets(P(base).config_file()).items()
+            if (str(block.get("part") or "").strip() or DEFAULT_PART) == part}
+    return [name for name, block in oerconfig.declared_targets(
+                P(base).packaging_file()).items()
+            if isinstance(block.get("includes"), list)
+            and made & {str(each) for each in block["includes"]}]
+
+
+def part_order(base, wanted):
+    """The parts a run builds, in the order it builds them: project.yaml's,
+    but a part of slides whose targets a package includes goes before the
+    others, since the package is built with the book's pages, in the run
+    of the book's part, and holds the decks as that part's run finds them."""
+    first = [part for part in wanted
+             if part in deck_parts(base) and decks_packaged(base, part)]
+    return first + [part for part in wanted if part not in first]
 
 
 def write_record(code):

@@ -1265,7 +1265,7 @@ def case_folder(work):
          and "slide-level" not in md),
         ("the source copy holds the alt text decided",
          lambda: "A line rising to the right" in copy and "::: notes" in copy),
-        ("slides aren't packaged", lambda: "Slides aren't packaged yet" in out
+        ("slides aren't packaged on their own", lambda: "Slides aren't packaged on their own" in out
          and not os.path.exists(
              laidout.projectpaths.of(work).package_file("imsmanifest.xml"))),
     ]
