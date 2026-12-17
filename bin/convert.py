@@ -11804,10 +11804,16 @@ def part_order(base, wanted):
 
 def write_record(code):
     """The build record, when this run holds the project's lock and built
-    (RECORD_BASE): output/ti-build.yaml (lib/buildrecord.py)."""
+    (RECORD_BASE): output/ti-build.yaml (lib/buildrecord.py). A run that
+    stops having put nothing in place and recorded no stop, refused by the
+    identity check, say, leaves output/ as the last build left it, so it
+    leaves that build's record too, which still says how what's there was
+    made (buildrecord.left_as_recorded)."""
     if RECORD_BASE is None:
         return
     import buildrecord
+    if code and buildrecord.left_as_recorded(RECORD_BASE):
+        return
     try:
         path = buildrecord.write(RECORD_BASE, sys.argv[1:], MOMENT[0], MOMENT[1], code or 0,
                                  RECORD_CHECKS, inputs=RUN_INPUTS, trust=TRUST_RECORD)

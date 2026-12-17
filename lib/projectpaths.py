@@ -1194,9 +1194,31 @@ def own_folder(root, path, itself=True, nothing="Nothing more was built."):
     return path
 
 
+# Left by any process of a run that puts a built folder in place, for the
+# run that holds the lock: a run that stops having put nothing in place
+# leaves output/ as the last build left it, and so its build record too
+# (convert.py's write_record). Taken away as that run starts
+# (buildrecord.clear_fragments).
+PLACED_MARK = ("output", "work", "record", "placed")
+
+
+def placed_this_run(root):
+    """Whether a process of this run has put a built folder in place."""
+    return os.path.isfile(os.path.join(root, *PLACED_MARK))
+
+
+def _mark_placed(root):
+    folder = own_folder(root, os.path.join(root, *PLACED_MARK[:-1]))
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, PLACED_MARK[-1])
+    if not os.path.isfile(path):
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644))
+
+
 def _swap(root, built, place, kept):
     """built put in place's stead by two renames, what was there held in
-    kept between them and then deleted; place. Nothing where nothing was
+    kept between them and then deleted, and the run's mark that it put
+    something in place left (PLACED_MARK); place. Nothing where nothing was
     built, or the process doesn't build beside. No folder that holds any
     of the three, from the project's folder down, may be a link, nor
     built itself (own_folder)."""
@@ -1214,6 +1236,7 @@ def _swap(root, built, place, kept):
         if os.path.lexists(place):
             os.rename(place, kept)       # a link is moved, never followed
         os.rename(built, place)
+        _mark_placed(root)
         _delete(kept)
         for emptied in (os.path.dirname(kept), os.path.dirname(os.path.dirname(kept)),
                         os.path.dirname(built), os.path.dirname(os.path.dirname(built))):

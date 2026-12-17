@@ -983,6 +983,99 @@ def case_build_record(work):
     ]
 
 
+def case_build_record_kept(work):
+    """A run that stops having put nothing in place leaves the last
+    build's record as it was, since output/ is as that build left it: one
+    the identity check refuses, and one whose page names a missing
+    picture, neither saying "Build record:". A run that put a target in
+    place before another part stopped writes its own, with its exit
+    status; and with no record there, a run that stops writes one, as
+    before."""
+    import yaml
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def run(*extra):
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet", *extra], cwd=work, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        return done, done.stdout + done.stderr
+
+    record_path = os.path.join(work, "output", "ti-build.yaml")
+
+    def record():
+        if not os.path.isfile(record_path):
+            return ""
+        with open(record_path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def status(text):
+        return ((yaml.safe_load(text) or {}).get("run") or {}).get("exit status") if text \
+            else None
+    write("project.yaml", "project:\n  identifier: org.example.kept\n  title: Kept\n"
+          "  version: '1.0'\n  contents: [one]\n  parts:\n    book: {kind: book}\n"
+          "    ext: {kind: book, identifier: org.example.ext, contents: [other]}\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n"
+          "  exthtml:\n    format: html\n    part: ext\n")
+    write("src/book/one.md", "# One\n\nText.\n")
+    write("src/ext/other.md", "# Other\n\nMore.\n")
+    first, _ = run()
+    good = record()
+    write("src/ext/other.md", "# Other\n\nMore, and ![a picture](nothere.png).\n")
+    missing, missing_said = run()
+    after_missing = record()
+    write("src/ext/other.md", "# Other\n\nMore.\n")
+    again, _ = run()
+    good_again = record()
+    manifest = subprocess.run(["python3", os.path.join(ROOT, "util", "write-manifest.py"),
+                               "-d", work], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+    write("src/book/one.md", "# One\n\nText, changed.\n")
+    refused, refused_said = run()
+    after_refused = record()
+    os.remove(os.path.join(work, "ti-archive.yaml"))
+    write("src/ext/other.md", "# Other\n\nMore, and ![a picture](nothere.png).\n")
+    placed, placed_said = run()
+    after_placed = record()
+    with open(os.path.join(work, "output", "html", "one.html"), encoding="utf-8") as fh:
+        page = fh.read()
+    os.remove(record_path)
+    unrecorded, _ = run()
+    after_unrecorded = record()
+    return [
+        ("a run that ends well writes its record",
+         lambda: first.returncode == 0 and status(good) == "0"
+         and again.returncode == 0 and status(good_again) == "0"
+         or fail(repr((first.stderr[-600:], good[:300])))),
+        ("a run that stops on a missing picture, having put nothing in place, keeps the last "
+         "build's record and doesn't say it wrote one",
+         lambda: missing.returncode != 0 and "nothere.png" in missing_said
+         and after_missing == good and "Build record:" not in missing_said
+         or fail(missing_said[-800:])),
+        ("a run the identity check refuses keeps the last build's record and doesn't say it "
+         "wrote one",
+         lambda: manifest.returncode == 0 and refused.returncode != 0
+         and "Nothing was built." in refused_said and after_refused == good_again
+         and "Build record:" not in refused_said
+         or fail(manifest.stdout + manifest.stderr + refused_said[-800:])),
+        ("a run that put a part's target in place before another part stopped writes its own "
+         "record, with its exit status",
+         lambda: placed.returncode != 0 and "Text, changed." in page
+         and status(after_placed) not in (None, "0") and "Build record:" in placed_said
+         or fail(placed_said[-800:])),
+        ("with no record there, a run that stops writes one, as before",
+         lambda: unrecorded.returncode != 0 and status(after_unrecorded) not in (None, "0")
+         or fail(after_unrecorded[:300])),
+    ]
+
+
 def case_build_record_latex(work):
     """The build record says what LaTeX built a PDF with: the LaTeX
     release, the TeX Live packages that hold what it read, with their
@@ -18784,6 +18877,7 @@ CASES = [
     ("one moment for a run's programs, and a second run building nothing", case_one_moment),
     ("a moment that names none, and one LuaLaTeX can't date a PDF by", case_late_moment),
     ("the build record, of what a run built and with what", case_build_record),
+    ("the last build's record kept by a run that puts nothing in place", case_build_record_kept),
     ("the build record, of what LaTeX built a PDF with", case_build_record_latex),
     ("the build record, of a PDF Pandoc builds itself", case_build_record_pandoc_route),
     ("the build record, of how a package's pages were placed", case_build_record_packages),

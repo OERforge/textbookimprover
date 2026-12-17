@@ -1008,7 +1008,6 @@ If you're adapting someone else's book, run again with your name as its adapter:
     --new-adapter "Your Name" [--publisher "Your Institution"]
 or, if your changes make it a new work of your own, with --new-author instead; either writes project-adapted.yaml, with an identifier of its own and the original in project.based_on.
 To build it anyway, not as a release, run again with --draft. Nothing was built.
-Build record: output/ti-build.yaml.
 ```
 
 This is a new version of the same book:

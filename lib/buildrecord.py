@@ -165,11 +165,12 @@ def fragment_path(base, part):
 
 def clear_fragments(base):
     """Take away what an earlier run's parts left, before this run's
-    parts leave theirs: done by the run that holds the lock."""
+    parts leave theirs, and the mark that a run put something in place
+    (projectpaths.PLACED_MARK): done by the run that holds the lock."""
     folder = projectpaths.of(base).top(*FRAGMENTS)
     if os.path.isdir(folder) and not os.path.islink(folder):
         for name in os.listdir(folder):
-            if name.endswith(".json"):
+            if name.endswith(".json") or name == projectpaths.PLACED_MARK[-1]:
                 os.remove(os.path.join(folder, name))
     import texrecord
     texrecord.clear(base)
@@ -179,6 +180,26 @@ def clear_fragments(base):
             for name in os.listdir(folder):
                 if name.endswith(".json"):
                     os.remove(os.path.join(folder, name))
+
+
+def left_as_recorded(base):
+    """Whether output/ is as the record there says it was made: there's a
+    record, and this run, as far as it went, put no target or package in
+    place (projectpaths.placed_this_run) and recorded no program a limit
+    stopped and no active content (STOPS, ACTIVE), which a record of the
+    run would be wanted for. A part's piece alone (FRAGMENTS) says only
+    which targets were up to date."""
+    record = os.path.join(projectpaths.of(base).run_output(), NAME)
+    if not os.path.isfile(record) or os.path.islink(record):
+        return False
+    if projectpaths.placed_this_run(projectpaths.of(base).top()):
+        return False
+    for kept in (STOPS, ACTIVE):
+        folder = projectpaths.of(base).top(*kept)
+        if os.path.isdir(folder) and not os.path.islink(folder) \
+                and any(name.endswith(".json") for name in os.listdir(folder)):
+            return False
+    return True
 
 
 def sandbox_said():

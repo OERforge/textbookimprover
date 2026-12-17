@@ -11927,6 +11927,9 @@ def check_project_paths():
         return sorted(os.path.relpath(os.path.join(here_, name), top)
                       for here_, _, files in os.walk(top) for name in files)
     swap = paths.of(swapped)
+    # What a swap leaves under output/work/: the mark that a process of
+    # the run put a built folder in place (projectpaths.placed_this_run).
+    placed_mark = os.path.join(*paths.PLACED_MARK[2:])
     in_place = swap.target_dir("html")
     put("old", "output", "html", "gone.html")
     put("old", "output", "html", "a.html")
@@ -12202,14 +12205,15 @@ def check_project_paths():
                              "renaming it", "moving it there"]),
         ("a target built beside its folder is written under output/work/staging/, a "
          "message names the file where it will be, and the earlier folder is as it was "
-         "until the new one replaces it whole, nothing left of the swap; a target nothing "
-         "was built for is left alone",
+         "until the new one replaces it whole, nothing left of the swap but the mark that "
+         "a target was put in place, which the build record reads; a target nothing was "
+         "built for is left alone",
          lambda: beside_dir == os.path.join(swapped, "output", "work", "staging", "targets",
                                             "html")
          and in_place == os.path.join(swapped, "output", "html") == placed_at
          and shown == os.path.join(swapped, "output", "html", "a.html")
          and untouched == ["a.html", "gone.html"]
-         and after_swap == (["a.html"], [], "new")
+         and after_swap == (["a.html"], [placed_mark], "new")
          and nothing_built == os.path.join(swapped, "output", "epub")
          and not os.path.exists(nothing_built)),
         ("what a stopped run left of a swap is put right: a replaced folder goes back "
@@ -12217,7 +12221,7 @@ def check_project_paths():
          "no target's folder has is deleted, and so is an unfinished build; a staging "
          "folder that is a link stops it",
          lambda: put_back == ["packages/course", "html"]
-         and settled == (["a.html"], ["book.pdf"], [], "new",
+         and settled == (["a.html"], ["book.pdf"], [placed_mark], "new",
                          ["html", "packages", "pdf", "work"])
          and staging_linked),
         ("a package is built beside its folder and swapped in as a target is, a message "
