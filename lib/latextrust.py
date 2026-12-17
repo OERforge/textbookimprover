@@ -690,9 +690,13 @@ PAGE_COLOR = re.compile(r"[A-Za-z][A-Za-z0-9]{0,63}")
 # A face by its family, any TeX or the system has: words of letters and
 # digits, a space or a hyphen between two, so nothing in it reads as a
 # file, a path, or a feature (luaotfload's file: and :+liga, fontspec's
-# extension, a Path). luaotfload looks it up in the list of fonts the
-# run's own TeX folders hold (sandbox.use_own_tex), never in a folder of
-# the book's.
+# extension, a Path), and with no options beside it (page_refused).
+# luaotfload looks it up in the list of fonts the run's own TeX folders
+# hold (sandbox.use_own_tex), never in a folder of the book's. fontspec
+# also reads the family's name without its spaces, .fontspec added, as
+# TeX where TeX finds one on its input path (traced in the folder LaTeX
+# runs in and TeX's trees; its picture folders are on it too), which
+# below yes holds nothing of the book's (latexbuild.own_run).
 FACE_FAMILY = re.compile(r"[A-Za-z0-9]+(?:[ -][A-Za-z0-9]+)*")
 FAMILY_MOST = 100
 # The faces TextbookImprover names by their files, as unpack-cnx.py
@@ -843,6 +847,19 @@ def page_refused(meta):
         if form:
             found.append(Refusal(f"the field {field}", meta_shown(value),
                                  f"--trust-latex onlysafe takes it as {form}"))
+    # A face's options name its files from its stem, so they're taken
+    # beside a face TextbookImprover names by its files: beside a family's
+    # name, Extension=.otf made it a file's name, looked for where TeX
+    # looks for a face's file, the folder LaTeX runs in first (traced),
+    # then TeX's trees.
+    for face, options in zip(PAGE_FACES, PAGE_FACE_OPTIONS):
+        if face in meta and options in meta and page_form(face, meta[face]) is None \
+                and _page_words(meta[face]) not in FACE_FILES \
+                and page_form(options, meta[options]) is None and _page_items(meta[options]):
+            found.append(Refusal(f"the field {options}", meta_shown(meta[options]),
+                                 "--trust-latex onlysafe takes a face's options beside one of "
+                                 "TextbookImprover's own faces by its files, which they name, "
+                                 f"and not beside a family's name, as {face} gives"))
     return found
 
 

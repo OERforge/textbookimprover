@@ -46,8 +46,13 @@ def own_run(environment, own, pictures=()):
     never in a folder of the book's: it runs in own, a folder of the
     run's, and looks there and in pictures, the run's folders of the
     pictures it draws, before TeX's tree, and in no folder of the
-    book's, not even for a face's file, since below yes the book names
-    none. A book's file named as one of TeX's (a package, a .cfg, a
+    book's, not even for a face's file or the .fontspec fontspec reads
+    as TeX for a face: below yes the book names a face only by its family
+    or as TextbookImprover names its own by their files
+    (latextrust.page_refused), found in TeX's tree or the system's. The
+    picture folders hold only folders, linked/ and made/
+    (build-pdf.py's latex_images), so nothing in them is found by a name
+    alone. A book's file named as one of TeX's (a package, a .cfg, a
     driver's .def) was read in its place, and the job's own files, its
     .aux and .toc among them, which LaTeX looks for before it has written
     them, were read from the book's folder at the top of its search

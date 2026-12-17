@@ -6305,9 +6305,9 @@ def check_trust_page_file():
     a page file, the file pdf.metadata names: each field's form, a value
     of it taken and values beside it refused, inert hostile ones among
     them read as Pandoc reads the file (raw LaTeX in a face's name, a
-    family's colon, slash, bracket, or dot, a Path, a second option, a
-    color closing its argument, TeX's ^^ notation, a number in another
-    script's digits, header-includes); the
+    family's colon, slash, bracket, or dot, a family with options, a Path,
+    a second option, a color closing its argument, TeX's ^^ notation, a
+    number in another script's digits, header-includes); the
     default page, the page for WCAG 1.4.8, and the copy unpack-cnx.py
     writes for every style taken whole; the faces named by their files the
     CNX unpacker's own; and files_refused at onlysafe taking a page file
@@ -6389,6 +6389,8 @@ def check_trust_page_file():
         "a title": "title: A Book\n",
         "a word for a flag": "colorlinks: 'yes'\n",
         "a family's typographer's dash": "mainfont: Noto--Sans\n",
+        "a family with options, which make its name a file's":
+            "mainfont: Probe\nmainfontoptions: [Extension=.otf]\n",
         "a size in another script's digits": "fontsize: \u0661\u0662pt\n",
         "a value of two paragraphs": "linkcolor: |\n  blue\n\n  red\n",
     }
