@@ -6306,7 +6306,8 @@ def check_trust_page_file():
     of it taken and values beside it refused, inert hostile ones among
     them read as Pandoc reads the file (raw LaTeX in a face's name, a
     family's colon, slash, bracket, or dot, a Path, a second option, a
-    color closing its argument, TeX's ^^ notation, header-includes); the
+    color closing its argument, TeX's ^^ notation, a number in another
+    script's digits, header-includes); the
     default page, the page for WCAG 1.4.8, and the copy unpack-cnx.py
     writes for every style taken whole; the faces named by their files the
     CNX unpacker's own; and files_refused at onlysafe taking a page file
@@ -6346,14 +6347,17 @@ def check_trust_page_file():
     }
     refused = {
         "fontsize": [words("7pt"), words("21pt"), words("12 pt"), words("12em"), words("12"),
-                     raw],
+                     raw, words("\u0661\u0662pt"), words("\uff11\uff12pt")],
         "papersize": [words("a3"), words("A4"), words("a4paper")],
         "geometry": [items("left=3.1in"), items("left=100in"), items("left=-1in"),
                      items("paperwidth=1in"), items("left=1in,includehead"),
                      items("left = 1in"), items("left=1em"), words("left=1in^^5c"),
+                     items("left=\u0661in"),
                      {"t": "MetaMap", "c": {"left": words("1in")}}],
-        "linestretch": [words("0.9"), words("4"), words("1.25\\relax")],
-        "paragraph-space": [words("11em"), words("1em plus 1fil"), words("4in"), raw],
+        "linestretch": [words("0.9"), words("4"), words("1.25\\relax"), words("\uff11.\uff15")],
+        "note-spacing": [words("\u0661")],
+        "paragraph-space": [words("11em"), words("1em plus 1fil"), words("4in"), raw,
+                            words("\u0661em")],
         "ragged-right": [words("maybe")],
         "colorlinks": [words("yes"), words("true")],
         "linkcolor": [words("blue}"), words("blue!50"), words("2blue"), words("blue red")],
@@ -6385,6 +6389,7 @@ def check_trust_page_file():
         "a title": "title: A Book\n",
         "a word for a flag": "colorlinks: 'yes'\n",
         "a family's typographer's dash": "mainfont: Noto--Sans\n",
+        "a size in another script's digits": "fontsize: \u0661\u0662pt\n",
         "a value of two paragraphs": "linkcolor: |\n  blue\n\n  red\n",
     }
     hostile_found = {name: latextrust.page_refused(
@@ -6449,7 +6454,8 @@ def check_trust_page_file():
          or fail({k: v for k, v in took.items() if v is not None})),
         ("and refuses a value beside it: out of range, another unit, a word for a flag, "
          "another paper, a margin of another key, a second option, raw LaTeX, a family "
-         "with a colon, slash, bracket, dot, or typographer's dash, a Path, another option",
+         "with a colon, slash, bracket, dot, or typographer's dash, a Path, another option, "
+         "a number in another script's digits",
          lambda: all(v for v in gave.values())
          or fail([k for k, v in gave.items() if not v])),
         ("read as Pandoc reads a page file, each inert hostile value refused, naming its "

@@ -661,7 +661,9 @@ def refusal_lines(refusals, where, most=5):
 # and the copies unpack-cnx.py writes. Any other field, documentclass,
 # classoption, header-includes, a title, and the rest of Pandoc's
 # variables among them, is a book's own LaTeX to build at yes.
-PAGE_NUMBER = r"(?:\d{1,6}(?:\.\d{1,6})?|\.\d{1,6})"
+# A number in the digits 0 to 9 alone: Python's \d takes any script's,
+# which float() reads, and LaTeX doesn't ("Missing number").
+PAGE_NUMBER = r"(?:[0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})"
 PAGE_UNITS = ("pt", "bp", "pc", "mm", "cm", "in")
 PAGE_LENGTH = re.compile(r"(" + PAGE_NUMBER + r")(" + "|".join(PAGE_UNITS) + r")")
 # The space between paragraphs may be given in the type's own units, as
@@ -674,8 +676,8 @@ PAGE_SPACE = re.compile(r"(" + PAGE_NUMBER + r")(" + "|".join(PAGE_UNITS + tuple
 # which keeps text on the page: TeX takes far more, and a page with
 # none left stops LaTeX.
 PAGE_MOST_INCHES = 3.0
-PAGE_SIZE = re.compile(r"(\d{1,2}(?:\.\d{1,3})?)pt", re.I)
-PAGE_STRETCH = re.compile(r"\d(?:\.\d{1,4})?")
+PAGE_SIZE = re.compile(r"([0-9]{1,2}(?:\.[0-9]{1,3})?)pt", re.I | re.A)
+PAGE_STRETCH = re.compile(r"[0-9](?:\.[0-9]{1,4})?")
 PAPER_SIZES = ("letter", "a4", "a5", "b5", "legal", "executive")
 # geometry's margins and spaces, each a length.
 GEOMETRY_KEYS = ("left", "right", "top", "bottom", "inner", "outer", "margin", "hmargin",
