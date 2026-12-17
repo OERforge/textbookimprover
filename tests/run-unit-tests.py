@@ -4388,6 +4388,82 @@ def check_java_temp():
     ]
 
 
+
+def check_verapdf_no_report():
+    """veraPDF's usual run (pdfcheck.run_verapdf) that writes no report
+    is one verapdf:failed saying why: Java's exception, the signal that
+    stopped it, its exit status, or its last line, a character it can't
+    print a space; JSON that isn't a report is one too, not a traceback;
+    and a PDF its report has no result for, the cause the report gives.
+    Stand-ins for veraPDF, each a few lines of Python."""
+    import pdfcheck
+    work = scratch("verapdf-report-")
+
+    def run(body):
+        stub = os.path.join(work, "stub%d.py" % len(os.listdir(work)))
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write("import os, signal, sys\n" + textwrap.dedent(body))
+        return [(f.check, f.detail) for f in pdfcheck.run_verapdf([sys.executable, stub],
+                                                                  "deck.pdf")]
+    thrown = run(r"""
+        sys.stderr.write("Picked up JAVA_TOOL_OPTIONS: -Xmx64m\n")
+        sys.stderr.write("Error occurred during initialization of VM\n")
+        sys.stderr.write("java.lang.OutOfMemoryError: unable to create native thread\n")
+        sys.stderr.write("\tat java.lang.Thread.start0(Native Method)\n")
+        sys.exit(1)
+        """)
+    killed = run(r"""
+        sys.stderr.write("Picked up JAVA_TOOL_OPTIONS: -Xmx64m\n")
+        sys.stderr.flush()
+        os.kill(os.getpid(), signal.SIGKILL)
+        """)
+    silent = run("sys.exit(3)\n")
+    last = run(r"""
+        sys.stderr.write("Could not reserve enough space \u202e for object heap\x07\n")
+        sys.exit(1)
+        """)
+    listed = run('print("[]")\n')
+    passed = run("print('{\"report\": {\"jobs\": [{\"validationResult\": "
+                 "[{\"details\": {\"ruleSummaries\": []}}]}]}}')\n")
+    # A job with no result, as veraPDF 1.28.2 writes one for a PDF it
+    # can't parse: its cause after the duration, past where a cut of the
+    # whole dictionary at 200 characters had ended.
+    unparsed = run(r"""
+        import json
+        print(json.dumps({"report": {"jobs": [{"taskException": {
+            "exception": "Caught unexpected exception during parsing", "type": "PARSE",
+            "duration": {"start": 1797523105352, "finish": 1797523105508,
+                         "duration": "00:00:00.156", "difference": 156},
+            "executed": True, "success": False,
+            "exceptionMessage": "Exception: Caught unexpected exception during parsing "
+                                "caused by exception: Bad \u202e thing"}}]}}))
+        """)
+    return [
+        ("Java's exception, not the JVM's note or a frame of its stack",
+         lambda: thrown == [("verapdf:failed", "veraPDF wrote no report: "
+                             "java.lang.OutOfMemoryError: unable to create native thread")]
+         or fail(repr(thrown))),
+        ("killed before it reported: the signal",
+         lambda: killed == [("verapdf:failed", "veraPDF wrote no report: stopped by signal 9")]
+         or fail(repr(killed))),
+        ("nothing said: its exit status",
+         lambda: silent == [("verapdf:failed", "veraPDF wrote no report: exit status 3")]
+         or fail(repr(silent))),
+        ("else its last line, each character it can't print a space",
+         lambda: last == [("verapdf:failed", "veraPDF wrote no report: "
+                           "Could not reserve enough space   for object heap ")]
+         or fail(repr(last))),
+        ("JSON that isn't a report: one verapdf:failed, no traceback",
+         lambda: [c for c, _ in listed] == ["verapdf:failed"] or fail(repr(listed))),
+        ("and a report with no rule failed: nothing", lambda: passed == [] or fail(repr(passed))),
+        ("a PDF reported on with no result: the cause the report gives, past its duration, "
+         "each character it can't print a space",
+         lambda: unparsed == [("verapdf:failed", "Exception: Caught unexpected exception "
+                               "during parsing caused by exception: Bad   thing")]
+         or fail(repr(unparsed))),
+    ]
+
+
 def check_limits():
     """lib/limits.py: sizes and times as given; how many of a kind run side
     by side, from the machine's memory or --jobs; what a run warns of; and
@@ -28902,6 +28978,7 @@ GROUPS = [
      check_output_links),
     ("lib/limits.py, what each program a run starts may use", check_limits),
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
+    ("veraPDF that writes no report says why", check_verapdf_no_report),
     ("lib/outputcheck.py, the Nu HTML checker's findings in a fixed order", check_vnu_order),
     ("lib/projectarchive.py, the changes' report written through no link",
      check_changes_report),

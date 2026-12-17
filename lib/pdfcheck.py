@@ -607,7 +607,12 @@ def run_verapdf(command, path):
     file claims: given PDF/UA-2 and PDF/A-4f, veraPDF 1.30 applies PDF/UA-2
     with Tagged PDF, PDF/A-4f, and both WTPDF 1.0 profiles (measured).
     Read from its JSON report: its text format names the file and the
-    profile on a FAIL line, never the rule."""
+    profile on a FAIL line, never the rule. Where it writes no report,
+    one verapdf:failed saying why, as _no_report finds it: Java's error,
+    else its last line, else the signal that stopped it or its exit
+    status, so a JVM that couldn't start or was killed says so; and for
+    a PDF it reported on without a result, the cause its report gives
+    (_task_exception), which a cut of the whole dictionary had left out."""
     name = os.path.basename(path)
     try:
         result = subprocess.run(command + ["--format", "json", "--nonpdfext",
@@ -615,10 +620,17 @@ def run_verapdf(command, path):
                                            path],
                                 capture_output=True, encoding="utf-8", errors="replace",
                                 timeout=1800, env=limits.java_environment())
-        report = json.loads(result.stdout)
-    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         return [Finding(name, "verapdf:failed", str(exc)[:200], file=name,
                         kind="pdf", tool="verapdf")]
+    try:
+        report = json.loads(result.stdout)
+    except ValueError:
+        report = None
+    if not isinstance(report, dict):
+        return [Finding(name, "verapdf:failed",
+                        "veraPDF wrote no report: " + _no_report(result)[:200],
+                        file=name, kind="pdf", tool="verapdf")]
     out = []
     for job in report.get("report", {}).get("jobs", []):
         results = job.get("validationResult") or []
@@ -626,8 +638,7 @@ def run_verapdf(command, path):
             results = [results]
         if not results:
             out.append(Finding(name, "verapdf:failed",
-                               str(job.get("taskException")
-                                   or "no validation result")[:200],
+                               _task_exception(job),
                                file=name, kind="pdf", tool="verapdf"))
         for profile in results:
             for rule in profile.get("details", {}).get("ruleSummaries", []):
@@ -1190,12 +1201,24 @@ def _run_wcag(command, profile, probe, group, environment, timeout):
     try:
         return json.loads(result.stdout), result.stderr
     except ValueError:
-        said = _java_error(result.stderr) or next(
-            (line.strip() for line in reversed((result.stderr + result.stdout).splitlines())
-             if line.strip() and not JVM_NOTE.match(line.strip())), "")
-        return (f"WARNING: --wcag: veraPDF didn't report on {name}: "
-                + (said[:300] if said else f"stopped by signal {-result.returncode}"
-                   if result.returncode < 0 else f"exit status {result.returncode}"))
+        return f"WARNING: --wcag: veraPDF didn't report on {name}: " + _no_report(result)
+
+
+def _no_report(result):
+    """Why a run of veraPDF (a CompletedProcess) wrote no report: Java's
+    error, else the last line it wrote that isn't the JVM's note of its
+    options, at most 300 characters, each it can't print a space; else
+    the signal that stopped it, or its exit status."""
+    said = _java_error(result.stderr) or next(
+        (line.strip() for line in reversed(((result.stderr or "") + (result.stdout or ""))
+                                           .splitlines())
+         if line.strip() and not JVM_NOTE.match(line.strip())), "")
+    said = "".join(ch if ch.isprintable() else " " for ch in said[:300])
+    if said.strip():
+        return said
+    if result.returncode is not None and result.returncode < 0:
+        return f"stopped by signal {-result.returncode}"
+    return f"exit status {result.returncode}"
 
 
 # A Java exception's own line, as a stack trace opens or goes on with it:
@@ -1576,11 +1599,15 @@ def _rule_key(name, rule):
 
 def _task_exception(job):
     """What veraPDF says kept it from checking a file: its exception's
-    message, from the dictionary its report gives one as."""
+    message, from the dictionary its report gives one as, which holds the
+    cause ("Exception: Couldn't parse stream caused by exception: Document
+    doesn't contain startxref keyword", veraPDF 1.28.2), at most 300
+    characters, each it can't print a space."""
     said = job.get("taskException")
     if isinstance(said, dict):
         said = said.get("exceptionMessage") or said.get("exception") or said.get("type")
-    return str(said or "no validation result")[:300]
+    said = str(said or "no validation result")[:300]
+    return "".join(ch if ch.isprintable() else " " for ch in said)
 
 
 def _same_file(name, path):
