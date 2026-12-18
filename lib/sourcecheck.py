@@ -89,6 +89,19 @@ def text_of(inlines):
     return "".join(out)
 
 
+def alt_of(image):
+    """A picture's alt text as a run gives it (figures-and-tables.lua's
+    Image): Quarto's fig-alt attribute where it has one, else an alt
+    attribute, which Pandoc's Markdown reader leaves on a picture that
+    isn't a figure, else its description."""
+    attrs = image["c"][0][2]
+    for key in ("fig-alt", "alt"):
+        given = next((value for name, value in attrs if name == key), None)
+        if given is not None:
+            return given
+    return text_of(image["c"][1])
+
+
 def caption_inlines(blocks):
     """A caption's blocks as one run of inlines, a space between blocks."""
     out = []
@@ -238,13 +251,14 @@ def check(path, kind, markers=("matrix", "row-headers")):
             # the Caption and as the Figure's /Alt; a page hides the
             # caption from a screen reader (aria-hidden), as Pandoc's HTML
             # writer does. Alt text after the image, {alt="..."}, is the
-            # image's description: Pandoc's reader puts it there.
+            # image's description: Pandoc's reader puts it there. Quarto's
+            # {fig-alt="..."} is its alt text in a run, as alt_of reads it.
             caption = " ".join(text_of(caption_inlines(node["c"][1][1])).split())
             if caption:
                 def same(image):
                     if isinstance(image, dict):
                         if image.get("t") == "Image" and \
-                                " ".join(text_of(image["c"][1]).split()) == caption:
+                                " ".join(alt_of(image).split()) == caption:
                             alt_is_caption[id(image)] = caption
                         for value in image.values():
                             same(value)
@@ -261,24 +275,25 @@ def check(path, kind, markers=("matrix", "row-headers")):
         t = node["t"]
         if t == "Image":
             image_index[0] += 1
-            attr, alt, (src, _) = node["c"]
+            attr, _, (src, _) = node["c"]
+            alt = alt_of(node)
             decorative = "decorative" in attr[1]
-            if not text_of(alt).strip() and not decorative:
+            if not alt.strip() and not decorative:
                 out.append(Finding(f"image {image_index[0]}",
                                    "source-image-no-alt", os.path.basename(src),
                                    file=name, kind=kind))
             elif not decorative:
                 # By the rules a deck's pictures are judged by (alttext.py).
-                found = alttext.problem(text_of(alt), limit=None)
+                found = alttext.problem(alt, limit=None)
                 if found:
                     out.append(Finding(f"image {image_index[0]}",
                                        "source-image-alt-" + found[0],
-                                       "%s: %r%s" % (os.path.basename(src), text_of(alt).strip(),
+                                       "%s: %r%s" % (os.path.basename(src), alt.strip(),
                                                      " (%s)" % found[1]
                                                      if found[0] == "placeholder" else ""),
                                        file=name, kind=kind))
                 else:
-                    described.append((image_index[0], src, text_of(alt).strip()))
+                    described.append((image_index[0], src, alt.strip()))
                     # Its caption's words, where no rule finds more to say
                     # of them: a rule that does names what's wrong, and the
                     # caption is that too (a review).

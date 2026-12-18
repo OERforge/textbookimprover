@@ -82,6 +82,11 @@ picture, and ![A rising line.](down.png), which isn't.
 
 ![Sales by year](sales-2.png){alt="Sales rose from two units to nine"}
 
+![Sales by region](sales-4.png){fig-alt="Four bars, the north's the tallest"}
+
+A map described in its attributes, ![](north.png){fig-alt="A map of the north"}, and
+another, ![](south.png){alt="A map of the south"}.
+
 ![Source: the census (2020)](census.png)
 
 ![A border](border.png){.decorative}
@@ -134,8 +139,12 @@ def case_sources():
     md = sourcecheck.check(os.path.join(WORK, "page.md"), "source-md")
     c = checks_of(md)
     return [
-        ("an image with no alt and no decorative marker is found, once",
-         lambda: c.count("source-image-no-alt") == 1),
+        # Quarto's fig-alt, and an alt attribute on a picture that isn't a
+        # figure, are alt text, as a run gives them.
+        ("an image with no alt and no decorative marker is found, once, and not one "
+         "described by its fig-alt or alt attribute",
+         lambda: [f.detail for f in md if f.check == "source-image-no-alt"]
+         == ["nothing.png"]),
         # By the rules a deck's pictures are judged by (alttext.py).
         ("and alt text that says nothing, why named, one Office generated, one copied from a "
          "web page, and one holding a file's name, each once",
@@ -155,7 +164,7 @@ def case_sources():
         # Pandoc's Markdown reader gives a figure's image its caption for
         # alt text when it has none, and a tagged PDF says it twice.
         ("a figure's image whose alt text is its caption, as Pandoc copies it, is found, "
-         "and not one given alt text of its own or marked decorative",
+         "and not one given alt text of its own, by alt or fig-alt, or marked decorative",
          lambda: [f.detail for f in md if f.check == "source-image-alt-is-caption"]
          == ["sales.png: 'A line of sales rising each year'",
              "sales-3.png: 'A line of sales rising each year'"]),
@@ -200,9 +209,34 @@ def case_agreement():
     # The filter says so once an image (it had said a count, which this
     # went on looking for, and so agreed with anything).
     filter_count = result.stderr.count("image has no alt text:")
+    # And on a Markdown page whose pictures are described, or left empty,
+    # by Quarto's fig-alt and Pandoc's alt: each empty one, on a figure or
+    # off one, is a picture with no alt text to both, as it is in every
+    # output (the convert suite's case_empty_alt_attributes).
+    pictures = tempfile.mkdtemp(prefix="audit-pictures-")
+    page = os.path.join(pictures, "pictures.md")
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write('![Cap A](a.png){fig-alt="A described picture"}\n\n'
+                 '![](b.png){fig-alt=""}\n\n'
+                 '![Cap C](c.png){fig-alt=""}\n\n'
+                 '![](d.png)\n\n'
+                 'Text ![desc](e.png){alt=""} more.\n\n'
+                 'Text ![](f.png){alt="Another described picture"} more.\n')
+    audited = sorted(f.detail for f in sourcecheck.check(page, "source-md")
+                     if f.check == "source-image-no-alt")
+    filtered = subprocess.run(
+        ["pandoc", "-f", "markdown", "-t", "html", page,
+         "--lua-filter", os.path.join(BIN, "figures-and-tables.lua")],
+        capture_output=True, text=True, cwd=pictures)
+    shutil.rmtree(pictures)
+    missing = sorted(re.findall(r"image has no alt text: (\S+)", filtered.stderr))
     return [
         ("the source check and the filter agree on images needing alt text",
          lambda: result.returncode == 0 and ours == filter_count > 0),
+        ("and on a Markdown page's pictures given fig-alt and alt, empty ones among them",
+         lambda: filtered.returncode == 0
+         and audited == missing == ["b.png", "c.png", "d.png", "e.png"]
+         or fail(f"audit {audited}, filter {missing}")),
     ]
 
 
