@@ -4467,6 +4467,9 @@ def settle_markdown(path, base, name, decks=False, report=True):
             DECK_FINDINGS["language"].append(name)
         if report and not meta.get("title"):
             DECK_FINDINGS["no_title"].append(name)
+        hidden = decklib.hidden_slides(doc.get("blocks", []), level)[1]
+        if report and hidden:
+            DECK_FINDINGS["hidden"].append((name, hidden))
         without = decklib.notes_level(meta, doc.get("blocks", []), level)
         if report and without:
             DECK_FINDINGS["notes_level"].append((name, level, without))
@@ -4477,7 +4480,8 @@ def settle_markdown(path, base, name, decks=False, report=True):
 
 
 # What the decks a run reads say about themselves, reported once.
-DECK_FINDINGS = {"untitled": [], "language": [], "no_title": [], "notes_level": []}
+DECK_FINDINGS = {"untitled": [], "language": [], "no_title": [], "notes_level": [],
+                 "hidden": []}
 
 
 def report_decks():
@@ -4507,6 +4511,14 @@ def report_decks():
             + "): Pandoc takes the shallowest heading that something follows, in the "
             "notes too, so the headings between are slides' contents. Bold text in "
             "the notes, or slide-level in the deck's YAML, keeps the deck's own.")
+    if found["hidden"]:
+        say(f"NOTE: {sum(n for _, n in found['hidden'])} slide(s) or section(s) in "
+            f"{len(found['hidden'])} deck(s) are headed {{.hidden}} ("
+            + ", ".join(f"{name} {n}" for name, n in found["hidden"][:4])
+            + (", ..." if len(found["hidden"]) > 4 else "")
+            + "): a page, a presentation, and a PDF leave each out, and make a link into "
+            "it its words; a PowerPoint file hides its slides, as PowerPoint hides one; and "
+            "a Markdown target keeps the class.")
     if found["no_title"]:
         say(f"NOTE: {len(found['no_title'])} deck(s) have no title ("
             + ", ".join(found["no_title"][:4])
@@ -8516,6 +8528,8 @@ def deck_pptxs(target, stems, names, base, language, work):
             + (f", {counts['notes_colors']} notes slide(s) given the color map PowerPoint "
                "gives one, which Pandoc's writer leaves out and Keynote is reported to need"
                if counts["notes_colors"] else "")
+            + (f", {counts['hidden']} slide(s) of the slides and sections headed "
+               "{.hidden} hidden, as PowerPoint hides one" if counts["hidden"] else "")
             + (f", {counts['repaired']} repair(s) of XML PowerPoint can't read as Pandoc "
                "wrote it" if counts["repaired"] else "") + ".")
     if found["cut"]:

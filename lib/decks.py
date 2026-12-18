@@ -276,6 +276,104 @@ def visit(node, function):
             visit(value, function)
 
 
+# The class that hides a slide or a section (bin/deck-hidden.lua, whose
+# drop this is, for split-pages.py, and whose count the run says).
+HIDDEN_CLASS = "hidden"
+# The elements of Pandoc's JSON with an identifier, and where its attr is.
+ATTR_AT = {"Header": 1, "Div": 0, "CodeBlock": 0, "Figure": 0, "Table": 0, "Span": 0,
+           "Code": 0, "Link": 0, "Image": 0}
+
+
+def _slide_heading(block, level):
+    return block.get("t") == "Header" and (level <= 0 or block["c"][0] <= level)
+
+
+def _holds_slides(blocks, level):
+    return any(_slide_heading(b, level) or b.get("t") == "HorizontalRule"
+               or (b.get("t") == "Div" and not is_notes(b) and _holds_slides(b["c"][1], level))
+               for b in blocks)
+
+
+def _ids(node, found):
+    """Every identifier in node, into found."""
+    if isinstance(node, list):
+        for item in node:
+            _ids(item, found)
+    elif isinstance(node, dict):
+        at = ATTR_AT.get(node.get("t"))
+        content = node.get("c")
+        if at is not None and isinstance(content, list) and len(content) > at \
+                and isinstance(content[at], list) and content[at] and content[at][0]:
+            found.add(content[at][0])
+        if isinstance(content, (list, dict)):
+            _ids(content, found)
+
+
+def _unlinked(node, ids):
+    """node with each link to one of ids made its words."""
+    if isinstance(node, list):
+        out = []
+        for item in node:
+            if isinstance(item, dict) and item.get("t") == "Link":
+                target = item["c"][2][0]
+                if target.startswith("#") and target[1:] in ids:
+                    out.extend(_unlinked(item["c"][1], ids))
+                    continue
+            out.append(_unlinked(item, ids))
+        return out
+    if isinstance(node, dict):
+        return {k: _unlinked(v, ids) if isinstance(v, (list, dict)) else v
+                for k, v in node.items()}
+    return node
+
+
+def hidden_slides(blocks, level):
+    """A deck's blocks without its slides and sections headed {.hidden},
+    as deck-hidden.lua's drop leaves them, each link to a place in them
+    made its words; and how many headings hid one. A heading of the slide
+    level or above (any, at level 0) with the class hides its slide, up to
+    the next such heading or a horizontal rule, or its section, up to the
+    next heading of its level or above, as Pandoc's slide writers find
+    them, in the deck's blocks and its divs, its notes aside."""
+    def any_hidden(blocks):
+        return any((_slide_heading(b, level) and HIDDEN_CLASS in b["c"][1][1])
+                   or (b.get("t") == "Div" and not is_notes(b) and any_hidden(b["c"][1]))
+                   for b in blocks)
+    if not any_hidden(blocks):
+        return blocks, 0
+    state = {"hiding": None, "count": 0}
+    ids = set()
+
+    def go(blocks):
+        out = []
+        for block in blocks:
+            hiding = state["hiding"]
+            if _slide_heading(block, level):
+                if hiding is not None and (level <= 0 or block["c"][0] <= hiding):
+                    hiding = None
+                if hiding is None and HIDDEN_CLASS in block["c"][1][1]:
+                    hiding = block["c"][0]
+                    state["count"] += 1
+            elif block.get("t") == "HorizontalRule" and hiding is not None \
+                    and (level <= 0 or hiding >= level):
+                hiding = None
+            state["hiding"] = hiding
+            if block.get("t") == "Div" and not is_notes(block) \
+                    and _holds_slides(block["c"][1], level):
+                inner = go(block["c"][1])
+                if inner:
+                    out.append({"t": "Div", "c": [block["c"][0], inner]})
+                elif block["c"][0][0]:
+                    ids.add(block["c"][0][0])
+            elif hiding is not None:
+                _ids(block, ids)
+            else:
+                out.append(block)
+        return out
+    kept = go(blocks)
+    return _unlinked(kept, ids), state["count"]
+
+
 def section_levels(blocks, level):
     """The levels of the headings above the slide level, the sections',
     shallowest first: headings as Pandoc finds slides, in the deck's own

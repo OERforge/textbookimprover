@@ -2258,12 +2258,46 @@ def slide_title(slide):
     return " ".join("".join(words).split())
 
 
-def app_properties(xml, titles, notes):
+# The mark deck-hidden.lua puts first in each title of a slide of a
+# slide or a section headed {.hidden}: private-use characters around a
+# word.
+HIDDEN_MARK = "\ue008oer-hidden\ue009"
+SLIDE_ROOT = re.compile(r"<p:sld" + ATTRS + r"(/?)>")
+SHAPE = re.compile(r"<p:sp>(?:(?!</p:sp>).)*</p:sp>", re.S)
+TITLE_PLACEHOLDER = re.compile(r"<p:ph\b[^>]*\stype=\"(?:title|ctrTitle)\"")
+TITLE_TEXT = re.compile(r"<a:t>([^<]*)</a:t>")
+MARK_RUN = re.compile(r"<a:r>(?:<a:rPr\b[^>]*/>|<a:rPr\b[^>]*>(?:(?!</a:rPr>).)*</a:rPr>)?"
+                      r"<a:t>%s</a:t></a:r>" % HIDDEN_MARK, re.S)
+
+
+def hidden_slide(xml):
+    """A slide's xml hidden as PowerPoint hides one (show="0" on its root)
+    where deck-hidden.lua marked its title, the mark taken out: a run
+    holding it alone with it, and a title holding nothing else, which a
+    slide a horizontal rule began was given only to carry it, with its
+    shape. (xml, whether it was hidden)."""
+    if HIDDEN_MARK not in xml:
+        return xml, False
+
+    def shape(match):
+        piece = match.group(0)
+        if TITLE_PLACEHOLDER.search(piece) and \
+                "".join(TITLE_TEXT.findall(piece)) == HIDDEN_MARK:
+            return ""
+        return piece
+    xml = SHAPE.sub(shape, xml)
+    xml = MARK_RUN.sub("", xml).replace(HIDDEN_MARK, "")
+    xml = SLIDE_ROOT.sub(lambda m: "<p:sld%s%s>" % (_set_attr(m.group(1), "show", "0"),
+                                                    m.group(2)), xml, count=1)
+    return xml, True
+
+
+def app_properties(xml, titles, notes, hidden=0):
     """docProps/app.xml as the deck's, where the writer copies the
     reference document's: its slides' titles, the reference's other lists
-    as they were; and its counts of slides and notes. The name of its
-    slides' size is the reference's, as they are (reference_doc names its
-    own). A list whose counts don't add up is left; the counts the deck
+    as they were; and its counts of slides, notes, and hidden slides. The
+    name of its slides' size is the reference's, as they are (reference_doc
+    names its own). A list whose counts don't add up is left; the counts the deck
     can't give (words, paragraphs, editing time) go."""
     pairs = re.search(r"(<HeadingPairs>\s*<vt:vector\b[^>]*>)(.*?)(</vt:vector>\s*</HeadingPairs>)",
                       xml, re.S)
@@ -2300,7 +2334,7 @@ def app_properties(xml, titles, notes):
                                               (pairs, start + heading + pairs.group(3))),
                                              key=lambda item: -item[0].start()):
                 xml = xml[:match.start()] + replacement + xml[match.end():]
-    for tag, value in (("Slides", len(titles)), ("Notes", notes), ("HiddenSlides", 0)):
+    for tag, value in (("Slides", len(titles)), ("Notes", notes), ("HiddenSlides", hidden)):
         xml = re.sub(r"<%s>\d*</%s>" % (tag, tag), "<%s>%d</%s>" % (tag, value, tag), xml,
                      count=1)
     for tag in ("TotalTime", "Words", "Paragraphs"):
@@ -2324,7 +2358,7 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
               "bars": 0, "math_fallbacks": 0, "ids": 0, "animations": 0, "repaired": 0,
               "svgs": 0, "properties": 0, "displays": 0, "spaces": 0, "notes_bullets": 0,
               "notes_links": 0, "list_bullets": 0, "link_titles": 0, "properties_ordered": 0,
-              "notes_colors": 0, "animations_unsearched": 0}
+              "notes_colors": 0, "animations_unsearched": 0, "hidden": 0}
     with zipfile.ZipFile(path) as zin:
         infos = zin.infolist()
         parts = {info.filename: bags.read_member(zin, info.filename) for info in infos}
@@ -2373,6 +2407,8 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
         xml, n = bar_accents(xml)
         counts["bars"] += n
         if name in slide_parts:
+            xml, hid = hidden_slide(xml)
+            counts["hidden"] += hid
             folder, base = name.rsplit("/", 1)
             rels_name = "%s/_rels/%s.rels" % (folder, base)
             xml, rels = link_titles(xml, text(rels_name) if rels_name in parts else "",
@@ -2461,7 +2497,8 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
                                      counts, placeholders, notes)
     if "docProps/app.xml" in parts:
         texts["docProps/app.xml"] = app_properties(
-            text("docProps/app.xml"), [slide_title(s) for s in deck.slides], len(notes_parts))
+            text("docProps/app.xml"), [slide_title(s) for s in deck.slides], len(notes_parts),
+            counts["hidden"])
     _write(path, infos, parts, texts, added)
     return counts
 

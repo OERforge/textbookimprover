@@ -3,7 +3,9 @@
 -- slide level (deck-slide-level, which decks.py sets when the deck is
 -- read); any other page passes through untouched.
 --
--- Three things make a deck a page:
+-- A slide or a section headed {.hidden} is left out, of the page and the
+-- presentation both, and a link to a place in it is its words
+-- (deck-hidden.lua). Then three things make a deck a page:
 --
 -- 1. Its headings go below its title. The title is the page's H1, from the
 --    deck's YAML, in the template's title block, so a section's heading
@@ -47,6 +49,10 @@
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 local NOTES = os.getenv('DECK_NOTES') or 'collapsed'
+-- A deck's slides headed {.hidden}, which its page and its presentation
+-- leave out (deck-hidden.lua).
+local hidden = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                         'deck-hidden.lua' }))
 -- For a deck's reveal.js presentation (lib/revealtarget.py), whose slides
 -- Pandoc's writer finds by the deck's own levels: each heading's level
 -- here is given as an attribute, oer-level, which revealtarget.finish
@@ -194,6 +200,7 @@ function Pandoc(doc)
   local recorded = doc.meta['deck-slide-level']
   if recorded == nil then return nil end
   local level = tonumber(pandoc.utils.stringify(recorded)) or 0
+  doc.blocks = hidden.drop(doc.blocks, level)
   local titled = doc.meta.title ~= nil
     and pandoc.utils.stringify(doc.meta.title):match('%S') ~= nil
   -- A piece the split cut is titled too, by its heading, its own H1.

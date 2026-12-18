@@ -7,6 +7,9 @@
 -- headings renumbered so its sections are 1, 2, 3 and its slides one
 -- below the deepest (decks.renumber).
 --
+-- A slide or a section headed {.hidden} is left out, and a link to a
+-- place in it is its words (deck-hidden.lua).
+--
 -- Speaker notes, Pandoc's ::: notes divs, which the writer writes as
 -- \note, are left out: ltx-talk has no \note (0.6.9 to 0.6.12), and no
 -- notes pages to put them on. The deck's page has them (deck-html.lua).
@@ -62,6 +65,10 @@ local function trim_end(text)
 end
 
 local LEVEL = tonumber(os.getenv('DECK_SLIDE_LEVEL') or '') or 1
+-- A deck's slides headed {.hidden}, which its PDF leaves out
+-- (deck-hidden.lua).
+local hidden = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                         'deck-hidden.lua' }))
 
 -- Characters LaTeX would read as markup, in a bookmark's text, which
 -- hyperref's \pdfstringdef turns back into characters.
@@ -516,6 +523,7 @@ local function kept_in_frame(block)
 end
 
 return {
+  { Pandoc = function(doc) doc.blocks = hidden.drop(doc.blocks, LEVEL); return doc end },
   { CodeBlock = kept_in_frame },
   { Div = notes },
   { Pandoc = function(doc) doc.blocks = nested_headings(doc.blocks, {}); return doc end },

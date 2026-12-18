@@ -4664,6 +4664,181 @@ def check_verapdf_clock_back():
     ]
 
 
+HIDDEN_DECK = """\
+# One
+
+## Shown {#shown}
+
+To [the hidden](#gone), [two](#two), [b](#b), and [deep](#deep).
+
+## Hidden {#gone .hidden}
+
+Gone.
+
+::: notes
+Notes gone.
+:::
+
+---
+
+After a rule, shown.
+
+## B {#b}
+
+B.
+
+# Two {#two .hidden}
+
+## In two
+
+---
+
+Untitled in two.
+
+::: {lang=fr}
+## Glissant {#deep}
+
+[A span]{#span-gone}
+:::
+
+# Three
+
+::: {lang=de}
+Before.
+
+## Versteckt {.hidden}
+
+Weg.
+:::
+
+## Last
+
+Back to [the span](#span-gone) and [B](#b).
+"""
+
+
+def check_hidden_slides():
+    """A deck's slides and sections headed {.hidden}, as bin/deck-hidden.lua
+    leaves them out of a page, a presentation, and a PDF (drop), and as
+    lib/decks.py's hidden_slides does for split-pages.py and the run's
+    count, which must agree, at the slide levels 2, 1, and 0; as
+    deck-hidden.lua marks a PowerPoint file's slides (mark); and how
+    lib/pptxtarget.py hides a marked slide (hidden_slide)."""
+    import decks
+    import pptxtarget
+    work = scratch("hidden-slides-")
+    source = os.path.join(work, "deck.md")
+    with open(source, "w", encoding="utf-8") as fh:
+        fh.write(HIDDEN_DECK)
+    doc = json.loads(subprocess.run(["pandoc", "-f", "markdown", "-t", "json", source],
+                                    capture_output=True, text=True, check=True).stdout)
+    script = os.path.join(work, "hidden.lua")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write("local hidden = dofile(%s)\n" % json.dumps(
+            os.path.join(ROOT, "bin", "deck-hidden.lua"), ensure_ascii=False) + r"""
+local LEVEL = tonumber(os.getenv('LEVEL'))
+function Pandoc(doc)
+  local count = 0
+  if os.getenv('MODE') == 'none' then
+  elseif os.getenv('MODE') == 'mark' then
+    doc.blocks, count = hidden.mark(doc.blocks, LEVEL)
+  else
+    doc.blocks, count = hidden.drop(doc.blocks, LEVEL)
+  end
+  doc.meta.count = tostring(count)
+  return doc
+end
+""")
+
+    def lua(level, mode="drop", given=None):
+        done = subprocess.run(["pandoc", "-f", "json", "-t", "json", "--lua-filter", script],
+                              input=json.dumps(given or doc), capture_output=True, text=True,
+                              env=dict(os.environ, LEVEL=str(level), MODE=mode), check=True)
+        out = json.loads(done.stdout)
+        return out["blocks"], int(out["meta"]["count"]["c"])
+
+    def normal(blocks):
+        return lua(-1, "none", dict(doc, blocks=blocks))[0]
+
+    def text(blocks):
+        return subprocess.run(["pandoc", "-f", "json", "-t", "plain"],
+                              input=json.dumps(dict(doc, blocks=blocks)), capture_output=True,
+                              text=True, check=True).stdout
+    agree = {}
+    for level in (2, 1, 0):
+        python, counted = decks.hidden_slides(json.loads(json.dumps(doc["blocks"])), level)
+        agree[level] = (normal(python), counted) == lua(level)
+    at2 = text(lua(2)[0])
+    marked, marks = lua(2, "mark")
+    words, classes = [], []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("t") == "Header":
+                classes.extend(node["c"][1][1])
+            if node.get("t") == "Str":
+                words.append(node["c"])
+            elif node.get("t") in ("Space", "Para", "Plain", "Header", "HorizontalRule"):
+                words.append(" ")
+            walk(node.get("c"))
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+    walk(marked)
+    marked_text = "".join(words)
+    mark = "\ue008oer-hidden\ue009"
+    title = ('<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr><p:ph '
+             'type="title"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p>%s</a:p>'
+             '</p:txBody></p:sp>')
+    body = ('<p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:cNvSpPr/><p:nvPr><p:ph idx="1"/>'
+            '</p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en"/>'
+            '<a:t>Words.</a:t></a:r></a:p></p:txBody></p:sp>')
+
+    def slide(shapes, root="<p:sld>"):
+        return '<?xml version="1.0"?>%s<p:cSld><p:spTree>%s</p:spTree></p:cSld></p:sld>' % (
+            root, shapes)
+    titled = pptxtarget.hidden_slide(slide(
+        title % ('<a:r><a:rPr lang="en"/><a:t>%sA title</a:t></a:r>' % mark) + body))
+    alone = pptxtarget.hidden_slide(slide(
+        title % ('<a:r><a:rPr lang="en"/><a:t>%s</a:t></a:r>' % mark) + body,
+        '<p:sld show="1" xmlns:p="p">'))
+    formatted = pptxtarget.hidden_slide(slide(
+        title % ('<a:r><a:rPr lang="en"/><a:t>%s</a:t></a:r><a:r><a:rPr lang="en" i="1"/>'
+                 '<a:t>Italic</a:t></a:r>' % mark)))
+    plain = slide(title % '<a:r><a:t>Shown</a:t></a:r>' + body)
+    return [
+        ("drop: the same blocks and count from the filter and from decks.py, at levels"
+         " 2, 1, and 0", lambda: agree == {2: True, 1: True, 0: True} or fail(repr(agree))),
+        ("drop at 2: the hidden slide, its notes, and the section and its slides gone, the"
+         " slide after a rule kept, a link into them its words",
+         lambda: all(w in at2 for w in ("After a rule, shown.", "Before.", "Back to the span"))
+         and not any(w in at2 for w in ("Gone.", "Notes gone", "Untitled in two", "Glissant",
+                                        "Weg.", "In two"))
+         and lua(2)[1] == 3 or fail(at2)),
+        ("drop at 2: a link into them made its words, one to a slide shown kept",
+         lambda: not re.search(r'"#(gone|two|deep|span-gone)"', json.dumps(lua(2)[0]))
+         and '"#b"' in json.dumps(lua(2)[0]) or fail(at2)),
+        ("mark: every slide of them titled with the mark, the class taken off, an untitled"
+         " one given a title of the mark",
+         lambda: marked_text.count(mark) == 6 and "hidden" not in classes
+         and mark + "Hidden" in marked_text and mark + "Two" in marked_text
+         and mark + "In two" in marked_text and mark + "Glissant" in marked_text
+         and mark + "Versteckt" in marked_text and "Gone." in marked_text and marks == 3
+         or fail(marked_text)),
+        ("hidden_slide: a marked title's slide hidden, the mark out of its run",
+         lambda: titled[1] and '<p:sld show="0">' in titled[0] and mark not in titled[0]
+         and "<a:t>A title</a:t>" in titled[0] or fail(titled[0])),
+        ("a title of the mark alone taken out with its shape, a show of 1 made 0",
+         lambda: alone[1] and 'show="0"' in alone[0] and 'show="1"' not in alone[0]
+         and 'type="title"' not in alone[0] and "Words." in alone[0] or fail(alone[0])),
+        ("a run of the mark alone before a formatted one taken out, the title kept",
+         lambda: formatted[1] and "<a:r><a:rPr lang=\"en\"/><a:t></a:t></a:r>" not in formatted[0]
+         and mark not in formatted[0] and "Italic" in formatted[0] or fail(formatted[0])),
+        ("a slide with no mark left as it is", lambda: pptxtarget.hidden_slide(plain)
+         == (plain, False)),
+    ]
+
+
 def check_limits():
     """lib/limits.py: sizes and times as given; how many of a kind run side
     by side, from the machine's memory or --jobs; what a run warns of; and
@@ -29446,6 +29621,8 @@ GROUPS = [
      check_pdfa4f_note),
     ("lib/projectpaths.py, links in output/ the run's own work could follow",
      check_output_links),
+    ("bin/deck-hidden.lua and lib/decks.py, a deck's slides headed {.hidden}",
+     check_hidden_slides),
     ("lib/limits.py, what each program a run starts may use", check_limits),
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
     ("veraPDF that writes no report says why", check_verapdf_no_report),

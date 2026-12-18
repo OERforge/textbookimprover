@@ -434,6 +434,11 @@ def split_document(doc, stem, level, names, taken, problems):
     # on each piece as on the whole deck's page, a slide's block below the
     # slide, and a block with no title no heading.
     deck = "deck-slide-level" in doc.get("meta", {})
+    if deck:
+        # Its slides and sections headed {.hidden} left out first, as its
+        # page leaves them (deck-hidden.lua), so no piece is one of them.
+        import decks
+        doc["blocks"] = decks.hidden_slides(doc["blocks"], decks.level_of(doc) or 0)[0]
     blocks = open_divs(doc["blocks"], level) if deck else doc["blocks"]
     parts = cut(blocks, level, meta_text(doc.get("meta", {}), "page-role") or None)
     if len(parts) <= 1 and (not parts or parts[0][0] is None):

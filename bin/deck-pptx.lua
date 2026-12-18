@@ -87,6 +87,12 @@
 -- 16. A formula in the speaker notes, which the writer writes as its TeX
 --    there, is written as the Unicode text Pandoc's plain writer makes
 --    of it, where texmath can make it text.
+-- 17. A slide or a section headed {.hidden} is hidden in the file, each
+--    of its slides as PowerPoint hides one, with every Pandoc: the class,
+--    which Pandoc 3.15's writer acts on for a slide and a section's title
+--    slide alone, and earlier ones not at all, is taken off, and each
+--    slide's title begins with a mark (deck-hidden.lua) for pptxtarget.py
+--    to take out as it hides the slide, which it counts.
 --
 -- Copyright 2026 Robert Szarka
 --
@@ -127,6 +133,10 @@ local PICTURE = 'oer-pic-'
 -- A table's marker: private-use characters around its number, which no
 -- deck's own text holds.
 local TABLE_OPEN, TABLE_CLOSE = '\u{E000}oer-tbl-', '\u{E001}'
+
+-- A deck's slides headed {.hidden}, which its file hides (17, above).
+local hidden = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                         'deck-hidden.lua' }))
 
 local KEPT_DIVS = { 'notes', 'columns', 'column', 'incremental', 'nonincremental' }
 
@@ -1105,6 +1115,9 @@ function Pandoc(doc)
       return out
     end,
   })
+  if LEVEL then
+    doc.blocks = hidden.mark(doc.blocks, LEVEL)
+  end
   -- Display equations in a slide's text, speaker notes, tables, and
   -- figures aside.
   doc = doc:walk({

@@ -2274,6 +2274,173 @@ def case_split(work):
     ]
 
 
+HIDDEN = """\
+---
+title: Hidden Slides
+---
+
+# Part one
+
+## Shown A {#shown-a}
+
+See [the hidden slide](#gone), [part two](#part-two), and [shown B](#shown-b).
+
+## Hidden slide {#gone .hidden}
+
+Secret words.
+
+::: notes
+Hidden notes.
+:::
+
+---
+
+An untitled slide after it, shown.
+
+## Shown B {#shown-b}
+
+Words of B.
+
+# Part two {#part-two .hidden}
+
+## In the hidden part
+
+Words of the part.
+
+---
+
+Untitled in the hidden part.
+
+::: {lang=fr}
+## Glissant {#glissant}
+
+Mots cachés.
+:::
+
+# Part three
+
+## Shown C
+
+Back to [glissant](#glissant).
+
+::: {lang=de}
+## Versteckt {.hidden}
+
+Geheim.
+:::
+
+## Shown D
+
+Last words.
+"""
+# What the hidden slides and sections hold, which no output that leaves
+# them out may.
+HIDDEN_WORDS = ("Secret words", "Hidden notes", "Words of the part", "Untitled in the hidden",
+                "Mots cach", "Geheim")
+
+
+def case_hidden(work):
+    """A slide or a section headed {.hidden}: left out of the page, the
+    presentation, and the PDF, a link into it its words, hidden in the
+    PowerPoint file each slide of it, with every Pandoc, and kept in a
+    Markdown target's file; and so on the pages split by slide."""
+    old_reveal = too_old("REVEALJS_PANDOC", "a deck's reveal.js presentation")
+    old_pptx = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
+    no_pdf = pdf_ready()
+    for problem, what in ((old_reveal, "presentation"), (old_pptx, "PowerPoint file"),
+                          (no_pdf, "PDF")):
+        if problem:
+            print(f"  skip  {problem}; a deck's {what} isn't checked for its hidden slides")
+    work = folder(work, "targets:\n  pages:\n    format: html\n"
+                        "  split:\n    format: html\n    pages:\n      split_level: 2\n"
+                        "  md:\n    format: markdown\n"
+                        + ("" if old_reveal else "  show:\n    format: revealjs\n")
+                        + ("" if old_pptx else "  slides:\n    format: pptx\n")
+                        + ("" if no_pdf else "  print:\n    format: pdf\n"),
+                  decks_given={"hid.md": HIDDEN})
+    result = convert(work, "--quick")
+    said = result.stdout + result.stderr
+
+    def text(folder_name, name):
+        path = place(work, folder_name, name)
+        return html.unescape(read(path)) if os.path.exists(path) else ""
+    page, show = text("pages", "hid.html"), text("show", "hid.html")
+    split = place(work, "split")
+    pieces = sorted(n for n in os.listdir(split) if n.endswith(".html")) \
+        if os.path.isdir(split) else []
+    split_text = "".join(text("split", n) for n in pieces)
+
+    def hides(content):
+        return bool(content) and "Last words" in content \
+            and "An untitled slide after it" in content \
+            and not any(w in content for w in HIDDEN_WORDS)
+
+    def unlinked(content):
+        return "See the hidden slide, part two, and" in content \
+            and "Back to glissant." in content \
+            and not re.search(r'href="[^"]*#(gone|part-two|glissant)"', content)
+
+    def slides():
+        path = place(work, "slides", "hid.pptx")
+        if not os.path.exists(path):
+            return None
+        with zipfile.ZipFile(path) as z:
+            names = sorted((n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+                           key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)))
+            parts = [z.read(n).decode("utf-8") for n in names]
+            app = z.read("docProps/app.xml").decode("utf-8")
+        return [(re.findall(r"<a:t>([^<]*)</a:t>", x),
+                 'show="0"' in re.search(r"<p:sld\b[^>]*>", x).group(0),
+                 'type="title"' in x, "\ue008" in x or "oer-hidden" in x) for x in parts], app
+    found = slides() if not old_pptx else None
+    checks = [
+        ("a run with slides and sections headed {.hidden} says how many",
+         lambda: result.returncode == 0
+         and "3 slide(s) or section(s) in 1 deck(s) are headed {.hidden} (hid.md 3)" in said),
+        ("the page leaves them out, the slides a horizontal rule begins with them",
+         lambda: hides(page) and [t for _, t in headings(page)] == [
+             "Hidden Slides", "Part one", "Shown A", "Shown B", "Part three", "Shown C",
+             "Shown D"]),
+        ("a link into one is its words, one to a slide shown still a link",
+         lambda: unlinked(page) and 'href="#shown-b"' in page),
+        ("the pages split by slide: no page of one, and a link into one its words",
+         lambda: pieces == ["hid--shown-a.html", "hid--shown-b.html", "hid--shown-c.html",
+                            "hid--shown-d.html"]
+         and hides(split_text) and unlinked(split_text)),
+        ("a Markdown target keeps the class, so its file reads back to the deck",
+         lambda: "## Hidden slide {#gone .hidden}" in text("md", "hid.md")
+         and "# Part two {#part-two .hidden}" in text("md", "hid.md")),
+    ]
+    if not old_reveal:
+        checks.append(("the presentation leaves them out, a link into one its words",
+                       lambda: hides(show) and unlinked(show)))
+    if not old_pptx:
+        checks += [
+            ("the PowerPoint file hides each slide of them, as PowerPoint hides one, and"
+             " shows the rest",
+             lambda: found is not None and [(t[0] if t else "", h) for t, h, _, _ in found[0]] == [
+                 ("Hidden Slides", False), ("Part one", False), ("Shown A", False),
+                 ("Hidden slide", True), ("An untitled slide after it, shown.", False),
+                 ("Shown B", False), ("Part two", True), ("In the hidden part", True),
+                 ("Untitled in the hidden part.", True), ("Glissant", True),
+                 ("Part three", False), ("Shown C", False), ("Versteckt", True),
+                 ("Shown D", False)]),
+            ("its marks gone, and an untitled hidden slide given no title",
+             lambda: found is not None and not any(m for _, _, _, m in found[0])
+             and not found[0][8][2] and not found[0][4][2]),
+            ("its properties count them, and the run says how many it hid",
+             lambda: found is not None and "<HiddenSlides>6</HiddenSlides>" in found[1]
+             and "6 slide(s) of the slides and sections headed {.hidden} hidden" in said),
+        ]
+    if not no_pdf:
+        checks.append(("the PDF leaves them out",
+                       lambda: os.path.exists(place(work, "print", "hid.pdf"))
+                       and "Last words" in text_of(place(work, "print", "hid.pdf"))
+                       and not any(w in text_of(place(work, "print", "hid.pdf"))
+                                   for w in HIDDEN_WORDS)))
+    return checks
+
+
 # --------------------------------------------------------------------------
 # the PDF
 # --------------------------------------------------------------------------
@@ -6427,6 +6594,7 @@ CASES = [("the pieces", case_pieces),
          ("the headings' levels on a page", case_levels),
          ("the implied target, and a book's Markdown", case_implied),
          ("pages per slide, and the notes", case_split),
+         ("slides and sections headed {.hidden}", case_hidden),
          ("a deck's PDF", case_pdf),
          ("the PDF's settings", case_pdf_settings),
          ("an SVG the PDF can't show", case_svg),
