@@ -578,7 +578,8 @@ def case_trade(work):
              '<mrow><mi>N</mi></mrow></math>'))
          and [r["Check"] for r in report].count("script-repaired") == 4),
         ("and Pandoc reads each as a formula, where it kept their text",
-         lambda: re.search(r"parts: \\\(0,006\S*C\^\{- ?1\}\\\), \\\(\\frac\{"
+         # Pandoc 3.15 writes the upright C as \mathrm{C}.
+         lambda: re.search(r"parts: \\\(0,006\S*C\}?\^\{- ?1\}\\\), \\\(\\frac\{"
                            r"2,00t\^\{2\}\}\{3\}\\\), \\\(R_\{0\}\S* \\Omega\\\), "
                            r"and \\\(N\\\)\.", " ".join(subprocess.run(
                                ["pandoc", "-f", "html", "-t", "latex",

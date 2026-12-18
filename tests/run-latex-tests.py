@@ -2042,20 +2042,25 @@ def case_stop_line(work):
     chapter's file whose lines it kept; and where Pandoc names the line
     of \\begin{document} or of an \\include, as it does for a stop in the
     first paragraphs of a file the master reads, the file that stops read
-    alone, and its line."""
+    alone, and its line. Each stops at a list in a command's text, which
+    Pandoc's reader stops on (Pandoc 3.15 reads a paragraph break there,
+    where 3.14 stopped)."""
     stops = {"one-file": {"book.tex": "\\documentclass{book}\n\\begin{document}\n"
                                       "\\chapter{One}\nA first paragraph.\n\n"
-                                      "A \\emph{un\n\ndeux} fin.\n\\end{document}\n",
+                                      "A \\MakeUppercase{un\nx\n\\begin{itemize}\\item d"
+                                      "\\end{itemize}} fin.\n\\end{document}\n",
                           "latex-conversion-macros.tex": "\\newcommand{\\x}{x}\n"
                                                          "\\newcommand{\\y}{y}\n"},
              "chapter": {"book.tex": "\\documentclass{book}\n\\begin{document}\n"
                                      "\\include{one}\n\\end{document}\n",
                          "one.tex": "\\chapter{One}\nA first paragraph.\n\n"
-                                    "A \\emph{un\n\ndeux} fin.\n"},
+                                    "A \\MakeUppercase{un\nx\n\\begin{itemize}\\item d"
+                                    "\\end{itemize}} fin.\n"},
              "moved": {"book.tex": "\\documentclass{book}\n\\begin{document}\n"
                                    "\\include{one}\n\\end{document}\n",
                        "one.tex": "\\chapter{One}\nA first paragraph.\n\n"
-                                  "B \\mbox{un\n\ndeux} fin.\n\nC \\emph{un\n\ndeux} fin.\n"},
+                                  "B \\mbox{un\n\ndeux} fin.\n\nC \\MakeUppercase{un\nx\n"
+                                  "\\begin{itemize}\\item d\\end{itemize}} fin.\n"},
              "first": {"book.tex": "\\documentclass{book}\n\\input{defs}\n\\begin{document}\n"
                                    "\\include{one}\n\\end{document}\n",
                        # Its preamble's file, which the reader reads as
@@ -9257,9 +9262,11 @@ def case_pieces(work):
          lambda: "\\begin{equation}\n\\label{x}\nE\n \\tag{1.1}\\end{equation}" in eq_latex
          and eq_latex.count("\\label{x}") == 2 and "(9.9)" not in eq_latex
          and "\\begin{subequations}\\label{s}\n\\begin{align}" in eq_latex
-         and "\\gdef\\theequation{2.\\arabic{equation}}\\setcounter{equation}{4}"
-             "\\begin{eqnarray}" in eq_latex
-         and "\\end{eqnarray}\\global\\let\\theequation\\oerTheEquation" in eq_latex),
+         # Pandoc 3.15 sets a math environment on lines of its own.
+         and re.search(r"\\gdef\\theequation\{2\.\\arabic\{equation\}\}"
+                       r"\\setcounter\{equation\}\{4\}\n?\\begin\{eqnarray\}", eq_latex)
+         and re.search(r"\\end\{eqnarray\}\n?\\global\\let\\theequation\\oerTheEquation",
+                       eq_latex)),
         ("an EPUB chapter's title is its heading's text, a backslash in it as it is and a "
          "formula without its TeX", lambda: epub_title == "The \\pmb key and t"),
         ("a heading out of a division in another language takes its language; one in a "
@@ -10111,7 +10118,7 @@ def case_customized(work):
              "\\texttt{income\\_ver}_{\\texttt{verified}}",
              "P(\\underline{{\\color{black}{\\text{mammogram$^+$}}}}\\text{ and has BC})",
              "s = 5.5 \\quad R^2 = 70\\%", "{\\color{oiB}{\\bar{x}}} = 21", "\\pmb{{t}}"))
-         and re.search(r'<math display="block"[^>]*>(?:(?!</math>).)*<annotation '
+         and re.search(r'<math[^>]*\sdisplay="block"[^>]*>(?:(?!</math>).)*<annotation '
                        r'encoding="application/x-tex">\\begin\{align\*\}\s*x = 1\s*'
                        r'\\end\{align\*\}</annotation>', one, re.S)),
         ("a label and a reference whose key LaTeX makes of its counters, as OpenIntro links "

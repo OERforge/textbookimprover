@@ -59,6 +59,11 @@ def pandoc_tex(html):
 
 def same(a, b):
     def norm(tex):
+        # Pandoc 3.15 writes a brace before a table of two columns set at
+        # the left, its closing fence empty, as cases; where the table's
+        # alignment is lost, still as a brace before a matrix.
+        tex = tex.replace("\\begin{cases}", "\\{\\begin{matrix}") \
+                 .replace("\\end{cases}", "\\end{matrix}")
         tex = re.sub(r"\\(left|right|operatorname|limits)", "", tex)
         return re.sub(r"[\s{}.]", "", tex)
     return [norm(x) for x in a] == [norm(x) for x in b]

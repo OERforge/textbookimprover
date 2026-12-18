@@ -11643,7 +11643,9 @@ def case_display_style(work):
     unread_said = done.stdout + done.stderr
     unread_page = read(unread, "html", "unread.html") \
         if exists(unread, "html", "unread.html") else ""
-    displayed = (r'<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML">'
+    # Pandoc 3.15 writes xmlns before display.
+    displayed = (r'<math (?:display="inline" xmlns="http://www.w3.org/1998/Math/MathML"|'
+                 r'xmlns="http://www.w3.org/1998/Math/MathML" display="inline")>'
                  r'<semantics><mstyle displaystyle="true"><mrow><mo>=</mo>'
                  r'<mo>(?:&#x222B;|∫)</mo><mfrac>.*?</mfrac>.*?</mrow></mstyle>'
                  r'<annotation encoding="application/x-tex">\\displaystyle = \\int')
