@@ -63,14 +63,16 @@ def load(path):
     namespace, MathML's in its own. One that isn't well formed (cookbook's
     nursing-internal sample, cut short without its closing tags) is read
     as libxml2 recovers it, which is what cookbook's Nokogiri reads."""
-    parser = etree.XMLParser(huge_tree=True, remove_comments=True)
+    parser = etree.XMLParser(huge_tree=True, remove_comments=True,
+                             resolve_entities=False, no_network=True)
     try:
         root = etree.parse(path, parser).getroot()
     except etree.XMLSyntaxError as error:
         print(f"  {path} isn't well formed ({error}); read as recovered",
               file=sys.stderr)
         parser = etree.XMLParser(huge_tree=True, remove_comments=True,
-                                 recover=True)
+                                 recover=True, resolve_entities=False,
+                                 no_network=True)
         root = etree.parse(path, parser).getroot()
     for el in root.iter():
         if isinstance(el.tag, str) and el.tag.startswith("{%s}" % XHTML):

@@ -33,6 +33,10 @@ That is a genuine subset, not a gesture. The identifier rule is the one
 that catches a pasted UUID, and the reference rule is the one that catches
 a contents entry pointing at a resource that was never written.
 
+At either level, a manifest that declares a document type (a DOCTYPE),
+where an entity naming a file to read is declared, is refused, and the
+file is never opened.
+
 Copyright 2026 Robert Szarka
 
 This program is free software: you can redistribute it and/or modify
@@ -73,6 +77,10 @@ def schema_available():
 # full validation
 # --------------------------------------------------------------------------
 
+DECLARED = ("it declares a document type (a DOCTYPE), which a cartridge's manifest doesn't "
+            "have, and which can declare an entity naming a file to read")
+
+
 def validate_with_schema(path):
     """(ok, problems) using lxml, or None if lxml is not installed."""
     try:
@@ -107,10 +115,23 @@ def validate_with_schema(path):
         return False, [f"the schemas in {SCHEMA_DIR} could not be loaded: "
                        f"{exc}"]
 
+    # The manifest may be a stranger's: no entity it declares is put in
+    # its place, so none brings a file of this machine's into what's
+    # checked, and no DTD is fetched. lxml before 5.0 put an external
+    # entity's file in by default: under lxml 4.8.0 a local file's text
+    # came back in the schema's message for the element it was read into
+    # (measured 2026-12-18; lxml 6.1 does the same given
+    # resolve_entities=True, and by its own default refuses the entity).
     try:
-        document = etree.parse(path)
+        document = etree.parse(path, etree.XMLParser(
+            resolve_entities=False, load_dtd=False, no_network=True))
     except etree.XMLSyntaxError as exc:
         return False, [f"not well formed: {exc}"]
+    # A manifest has no DOCTYPE, and one is where an entity is declared:
+    # said here, since an entity left in the tree stops the validator
+    # with an error of its own.
+    if document.docinfo.internalDTD is not None or document.docinfo.doctype:
+        return False, [DECLARED]
 
     if schema.validate(document):
         return True, []
@@ -121,13 +142,26 @@ def validate_with_schema(path):
 # fallback
 # --------------------------------------------------------------------------
 
+class _Tree(ET.TreeBuilder):
+    """A tree's builder that notes a document type's declaration."""
+    declared = False
+
+    def doctype(self, name, pubid, system):
+        self.declared = True
+
+
 def validate_without_schema(path):
     """(ok, problems) using only the standard library."""
     problems = []
+    builder = _Tree()
     try:
-        tree = ET.parse(path)
+        tree = ET.parse(path, ET.XMLParser(target=builder))
     except ET.ParseError as exc:
-        return False, [f"not well formed: {exc}"]
+        # An entity that names a file is undefined to this parser, which
+        # opens none: said as the declaration it is.
+        return False, [DECLARED if builder.declared else f"not well formed: {exc}"]
+    if builder.declared:
+        return False, [DECLARED]
 
     root = tree.getroot()
     declared = set()

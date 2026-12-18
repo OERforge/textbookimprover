@@ -16,7 +16,7 @@ textbookimprover-validate-manifest - check a Common Cartridge manifest
 
 # DESCRIPTION
 
-`validate-manifest.py` checks an `imsmanifest.xml` against the Common Cartridge 1.1 schemas, or, where the schemas cannot be used, against what can be checked without them. [**textbookimprover-build-cartridge**(1)](textbookimprover-build-cartridge.1.md) makes the same check of each manifest it writes; running this program by hand is for a manifest TextbookImprover did not write.
+`validate-manifest.py` checks an `imsmanifest.xml` against the Common Cartridge 1.1 schemas, or, where the schemas cannot be used, against what can be checked without them. [**textbookimprover-build-cartridge**(1)](textbookimprover-build-cartridge.1.md) makes the same check of each manifest it writes; running this program by hand is for a manifest TextbookImprover did not write. Such a manifest is read with nothing it declares put in its text: one that declares a document type (a `DOCTYPE`), which a cartridge's manifest doesn't have and which can declare an entity naming a file to read, is refused, and no file it names is opened.
 
 # OPTIONS
 

@@ -30170,6 +30170,67 @@ def check_active_xslt():
     ]
 
 
+def check_manifest_declares_nothing():
+    """validate-manifest.py reads a manifest that may be a stranger's
+    with a parser that puts no entity in its place: one that declares a
+    document type, where an entity naming a file to read is declared, is
+    refused by that name, the file it names is in no message, and it
+    isn't opened; and the level without lxml refuses one as well."""
+    work = scratch("manifest-doctype-")
+    named = os.path.join(work, "local.txt")
+    with open(named, "w", encoding="utf-8") as fh:
+        fh.write("MARKER-FROM-A-LOCAL-FILE\n")
+    path = os.path.join(work, "imsmanifest.xml")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write('<?xml version="1.0"?>\n<!DOCTYPE manifest [ <!ENTITY e SYSTEM "file://%s"> ]>\n'
+                 '<manifest xmlns="http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1" '
+                 'identifier="m1"><metadata><schema>&e;</schema></metadata></manifest>\n' % named)
+    inside = os.path.join(work, "inside", "imsmanifest.xml")
+    os.makedirs(os.path.dirname(inside))
+    with open(inside, "w", encoding="utf-8") as fh:
+        fh.write('<?xml version="1.0"?>\n<!DOCTYPE manifest [ <!ENTITY e "inside"> ]>\n'
+                 '<manifest xmlns="http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1" '
+                 'identifier="m1"><metadata><schema>&e;</schema></metadata></manifest>\n')
+    plain = [validator.validate_without_schema(p) for p in (path, inside)]
+    without = ("without lxml too, a manifest that declares a document type is refused by that "
+               "name, whether its entity names a file or not",
+               lambda: all(not ok and "DOCTYPE" in " ".join(said)
+                           and "MARKER-FROM-A-LOCAL-FILE" not in " ".join(said)
+                           for ok, said in plain) or fail(repr(plain)))
+    try:
+        import lxml  # noqa: F401
+    except ImportError:
+        return [without]
+    ok, said = validator.validate_with_schema(path)
+    # An entity naming a pipe nothing writes to: a parser that opened what
+    # an entity names would wait there, so the validator is run apart,
+    # with a time limit.
+    waited = None
+    if hasattr(os, "mkfifo"):
+        pipe = os.path.join(work, "pipe")
+        os.mkfifo(pipe)
+        piped = os.path.join(work, "piped", "imsmanifest.xml")
+        os.makedirs(os.path.dirname(piped))
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read().replace(named, pipe)
+        with open(piped, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        try:
+            done = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "bin", "validate-manifest.py"), piped],
+                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            waited = done.stdout + done.stderr
+        except subprocess.TimeoutExpired:
+            waited = "not done in 30 s: the file the entity names was opened"
+    return [("a manifest that declares a document type is refused, and no file it names is read "
+             "into a message",
+             lambda: not ok and "DOCTYPE" in " ".join(said)
+             and "MARKER-FROM-A-LOCAL-FILE" not in " ".join(said) or fail(repr(said))),
+            ("the file its entity names isn't opened: a pipe nothing writes to holds nothing up",
+             lambda: waited is None or "DOCTYPE" in waited or fail(waited)),
+            without]
+
+
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
@@ -30597,6 +30658,7 @@ GROUPS = [
      check_sandbox_shows_no_secrets),
     ("an SVG's repeated ids found in time", check_svg_ids_in_time),
     ("XSLT, found by the active-content check", check_active_xslt),
+    ("a manifest that declares a document type", check_manifest_declares_nothing),
 ]
 
 

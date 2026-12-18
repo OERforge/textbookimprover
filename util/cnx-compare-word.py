@@ -56,6 +56,10 @@ import limits  # noqa: E402
 import projectpaths  # noqa: E402
 import unpacking  # noqa: E402
 
+# A parser that puts no entity's file in its place and fetches no DTD,
+# which lxml's own did by default before 5.0.
+PLAIN_XML = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
+
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 SKIP_STYLES = {"Title", "Author"}
@@ -88,7 +92,7 @@ def word_tokens(path, math=False):
     if problem:
         raise zipfile.BadZipFile(problem)
     with zipfile.ZipFile(path) as z:
-        root = etree.fromstring(bags.read_member(z, "word/document.xml"))
+        root = etree.fromstring(bags.read_member(z, "word/document.xml"), PLAIN_XML)
     if not math:
         for el in root.xpath("//m:oMathPara | //m:oMath[not(ancestor::m:oMathPara)]",
                              namespaces={"m": M}):
@@ -116,7 +120,7 @@ def html_tokens(path, math=False):
     # The pages are well-formed XML, read as XML so a formula is found by
     # its namespace; a page that isn't is read as HTML, its formulas kept.
     try:
-        doc = etree.parse(path).getroot()
+        doc = etree.parse(path, PLAIN_XML).getroot()
     except etree.XMLSyntaxError:
         with open(path, encoding="utf-8") as fh:
             doc = lxml_html.fromstring(fh.read().encode("utf-8"))
