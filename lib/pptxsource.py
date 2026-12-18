@@ -38,7 +38,11 @@ checks and the copy, and keeps:
   style's for its level, else what its placeholder inherits from the
   layout, the master, and the presentation (pptxtitle.Chains), nested by
   the paragraphs' levels, a numbered list starting where PowerPoint's
-  numbering does;
+  numbering does; an item's first run where it holds a zero-width space
+  alone, before another, left out: Pandoc's PowerPoint writer puts one
+  before an item that opens with code from 3.15 (#12231), so PowerPoint
+  draws its bullet in the text's font and not the code's, and it would
+  otherwise be read into every output;
 - tables, with their cells' spans and their header row and column,
   declared to the filter as a page's header cells are (data-th-marker);
 - pictures, each image written once to media/ under the key its alt text
@@ -141,6 +145,7 @@ BULLETS = (q("a:buNone"), q("a:buChar"), q("a:buAutoNum"), q("a:buBlip"))
 # A run's own formatting, outermost first, as the inlines are nested.
 FORMATS = ("Strikeout", "Underline", "Strong", "Emph", "SmallCaps", "Superscript", "Subscript")
 WHITESPACE = re.compile(r"[ \t\r\n\x0b\x0c]+")
+ZERO_WIDTH_SPACE = "\u200b"
 # A link PowerPoint follows by moving through the show, as a slide of the
 # deck's: ppaction://hlinkshowjump?jump=...
 JUMPS = ("firstslide", "lastslide", "nextslide", "previousslide")
@@ -690,9 +695,15 @@ class Reader:
                         out.append(("math", len(self.equations) - 1, (), None))
         return out
 
-    def inlines(self, paragraph):
-        """A paragraph's inlines: its runs' own formatting, its links."""
+    def inlines(self, paragraph, listed=False):
+        """A paragraph's inlines: its runs' own formatting, its links. A
+        list's item (listed) leaves out a first run that holds zero-width
+        spaces alone, before another, as Pandoc's PowerPoint writer writes
+        one before an item that opens with code."""
         pieces = self.pieces(paragraph)
+        if listed and len(pieces) > 1 and pieces[0][0] == "text" and pieces[0][1] \
+                and not pieces[0][1].strip(ZERO_WIDTH_SPACE):
+            pieces = pieces[1:]
         out, i = [], 0
         while i < len(pieces):
             link = pieces[i][3]
@@ -786,7 +797,8 @@ class Reader:
                 own.get(level + 1) or inherited.get(level + 1))
             if bullet and bullet[0] == "none":
                 bullet = None
-            out.append((level, bullet, self.marked(paragraph, trimmed(self.inlines(paragraph)))))
+            out.append((level, bullet, self.marked(paragraph, trimmed(
+                self.inlines(paragraph, listed=bullet is not None)))))
         return out
 
     def list_attributes(self, bullet):

@@ -5742,6 +5742,58 @@ def case_composed_text(work):
         and not any(unicodedata.combining(c) for c in joined), joined
 
 
+def case_zero_width_space(work):
+    """Pandoc's PowerPoint writer puts a run of a zero-width space alone
+    before an item that opens with code from 3.15 (#12231), so PowerPoint
+    draws its bullet in the text's font: the reader leaves that run out of
+    a list's item, and keeps one anywhere else, as Thai and Khmer break
+    their words at one."""
+    import pptxsource
+    zwsp = "\u200b"
+
+    def paragraph(runs, bullet=True):
+        ppr = '<a:pPr><a:buChar char="&#8226;"/></a:pPr>' if bullet else \
+            '<a:pPr><a:buNone/></a:pPr>'
+        return "<a:p>%s%s</a:p>" % (ppr, "".join(
+            "<a:r>%s<a:t>%s</a:t></a:r>" % ('<a:rPr><a:latin typeface="Courier"/></a:rPr>'
+                                           if code else "", esc(text))
+            for text, code in runs))
+    shape = ("<p:sp>%s<p:spPr>%s<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>"
+             "<p:txBody><a:bodyPr/><a:lstStyle/>%s</p:txBody></p:sp>" % (
+                 nv("sp", 3, "Text 3"), xfrm(457200, 1600200, 8229600, 3000000),
+                 paragraph([(zwsp, False), ("x = 1", True), (" sets x", False)])
+                 + paragraph([(zwsp, False), ("plain", False)], bullet=False)
+                 + paragraph([("\u0e01" + zwsp + "\u0e02", False)])))
+    path = os.path.join(work, "code.pptx")
+    deck(path, [{"shapes": [title(2, "Code", box=TITLE_BOX), shape]}])
+    doc, _record = pptxsource.read(path, work, work)
+
+    def text(node):
+        found = []
+
+        def walk(node):
+            if isinstance(node, dict):
+                if node.get("t") == "Str":
+                    found.append(node["c"])
+                elif node.get("t") == "Space":
+                    found.append(" ")
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+        walk(node)
+        return "".join(found)
+    items = [text(item) for b in doc.get("blocks", []) if b.get("t") == "BulletList"
+             for item in b["c"]]
+    others = [text(b) for b in doc.get("blocks", []) if b.get("t") == "Para"]
+    yield "a list's item opening with Pandoc's zero-width space is read without it", \
+        bool(items) and items[0] == "x = 1 sets x", items
+    yield "one opening a paragraph that's no list's item, and one between letters, are kept", \
+        others == [zwsp + "plain"] and items[1:] == ["\u0e01" + zwsp + "\u0e02"], \
+        (items, others)
+
+
 def case_untargeted_part(work):
     """A project's slides part that no target names, its decks a zip in
     upstream/: a run builds the book, then unpacks the decks and checks
@@ -7712,6 +7764,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),
          ("a deck's own title from the slide-titles sidecar", case_deck_title_row),
          ("a deck's text composed, an accent with its letter", case_composed_text),
+         ("Pandoc's zero-width space before an item of code", case_zero_width_space),
          ("a slides part no target names unpacked and checked", case_untargeted_part),
          ("a book and its decks in one cartridge", case_decks_in_cartridge),
          ("a course of decks alone", case_decks_alone),
