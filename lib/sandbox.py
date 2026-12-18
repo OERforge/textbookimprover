@@ -14,13 +14,16 @@ made its sidecars UTF-8, starts itself again inside the sandbox and
 waits for it (convert.py's enter_sandbox). Inside:
 
 - bubblewrap (bwrap), where it works: the system's programs and
-  libraries (/usr), the parts of /etc a run reads (SHOWN_ETC), a passwd,
-  group, and hosts file of its own, TeX's trees, TextbookImprover's
-  folder, its Python, the programs on the path and the tools the
-  environment names, the person's own fonts, and the project, all
-  read-only; output/ writable; /tmp and the home folder empty and
-  writable, and gone when the run ends; no network; a new session, so
-  it can't type into the terminal it was started from.
+  libraries (/usr), the parts of /etc a run reads (SHOWN_ETC, and of
+  /etc/ssl the certificates and OpenSSL's settings alone, SHOWN_SSL), a
+  passwd, group, and hosts file of its own, TeX's trees,
+  TextbookImprover's folder, its Python, the programs on the path and
+  the tools the environment names (program_folders; of a folder that
+  keeps a person's secrets, its bin/ alone, keeps_secrets), the person's
+  own fonts, and the project, all read-only; output/ writable; /tmp and
+  the home folder empty and writable, and gone when the run ends; no
+  network; a new session, so it can't type into the terminal it was
+  started from.
 - Landlock, where bubblewrap doesn't work: the same folders, read-only,
   and output/ writable, but an outside file's name and size are still
   visible, though not its contents, /etc's passwd is the system's, and
@@ -111,9 +114,16 @@ NAMING = ("EPUBCHECK_JAR", "VNU_JAR", "VERAPDF", "VERAPDF_WCAG", "ACE", "AXE_COR
 SHOWN_ETC = ("alternatives", "fonts", "ghostscript", "gnutls", "ImageMagick-6",
              "ImageMagick-7", "java", "LatexMk", "ld.so.cache", "ld.so.conf", "ld.so.conf.d",
              "libpaper.d", "libreoffice", "localtime", "magic", "mime.types",
-             "nsswitch.conf", "os-release", "papersize", "paperspecs", "perl", "ssl",
+             "nsswitch.conf", "os-release", "papersize", "paperspecs", "perl",
              "texmf", "timezone", "xdg", "xml", "xpdfrc")
 ETC_PREFIXES = ("java-", "ImageMagick")
+# Of /etc/ssl, the certificates and OpenSSL's settings, and not the folder
+# whole: its private/ holds the machine's keys, which the kernel keeps from
+# most people but not from a run as root, a container's default, or as a
+# member of ssl-cert, and what a book's program reads there can leave in
+# its output (a file put there was read inside, as root; measured,
+# 2026-12-18). Java's own certificates are under certs/.
+SHOWN_SSL = ("certs", "cert.pem", "openssl.cnf")
 # The person's own fonts and fontconfig's settings, under the home folder.
 HOME_SHOWN = (".fonts", ".fonts.conf", ".fonts.conf.d", os.path.join(".local", "share", "fonts"),
               os.path.join(".config", "fontconfig"))
@@ -254,8 +264,11 @@ def etc_shown():
         names = os.listdir("/etc")
     except OSError:
         return []
-    return sorted(os.path.join("/etc", n) for n in names
-                  if n in SHOWN_ETC or n.startswith(ETC_PREFIXES))
+    shown = [os.path.join("/etc", n) for n in names
+             if n in SHOWN_ETC or n.startswith(ETC_PREFIXES)]
+    shown += [path for path in (os.path.join("/etc", "ssl", n) for n in SHOWN_SSL)
+              if os.path.exists(path)]
+    return sorted(shown)
 
 
 # Mounts of another machine's drives: WSL's of Windows' (drvfs, over 9p),
@@ -312,7 +325,8 @@ def program_folders(mounts=None):
     would read Windows' folders over its slow file system on every run.
     A program in a bin/ folder is shown with the install around it, but
     for one that holds a temporary folder (projectpaths'
-    shared_temporary_folders), whose bin/ alone is shown then."""
+    shared_temporary_folders) or keeps a person's secrets (keeps_secrets),
+    whose bin/ alone is shown then."""
     temporary = projectpaths.shared_temporary_folders()
     found = []
     for folder in os.environ.get("PATH", "").split(os.pathsep):
@@ -338,8 +352,32 @@ def program_folders(mounts=None):
             parent = os.path.dirname(target)
             install = os.path.dirname(parent)
             found.append(install if os.path.basename(parent) == "bin" and not any(
-                _under(t, install) for t in temporary) else parent)
+                _under(t, install) for t in temporary) and not keeps_secrets(install)
+                else parent)
     return found
+
+
+# Names that mark a folder as a working copy, or as one a program keeps
+# what a person signed in with in.
+SECRET_MARKS = (".git", ".hg", ".svn", ".env", ".netrc", ".npmrc", "credentials.toml")
+
+
+def keeps_secrets(install, home=None):
+    """Whether install, the folder around a linked program's bin/, is one
+    whose bin/ alone is shown: a folder of the home folder's own whose name
+    begins with a dot (~/.cargo, ~/.local), where a program keeps a
+    person's settings, caches, and what it signed in with beside its
+    programs, or one that holds a working copy's or a credential's mark
+    (SECRET_MARKS). rustup's programs in ~/.cargo/bin are links to one
+    another where it can't make hard links, and the folder around them,
+    shown whole, held Cargo's credentials.toml (a file beside bin/ was
+    read inside; measured, 2026-12-18). A tool that needs more of such a
+    folder is given it with --sandbox-read."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    install = os.path.realpath(install)
+    if os.path.dirname(install) == home and os.path.basename(install).startswith("."):
+        return True
+    return any(os.path.lexists(os.path.join(install, mark)) for mark in SECRET_MARKS)
 
 
 def python_folders():
@@ -497,8 +535,31 @@ def run_folder(base, name):
     variable tree (texmf-var), the caches (cache), the faces the build
     record looks up (font-lookups). None is inside another: LuaTeX lets a
     page's Lua write under TEXMFVAR, a folder whose name begins the same
-    included."""
-    return os.path.join(os.path.realpath(projectpaths.of(base).run_work("tmp")), name)
+    included.
+
+    Named from the project's own folder, whose real path is taken, and by
+    no real path below it: a program in the sandbox can write output/, so
+    it can leave a link where output/work/tmp/ was, and a path resolved
+    after that would name wherever the link leads (measured, 2026-12-18:
+    the run's end took three folders out of a folder outside the
+    project). No folder from the project's top down to this one is a link
+    when a run starts (projectpaths.refused_link), so the two paths are
+    one until something makes them differ."""
+    project = projectpaths.of(base)
+    top = project.top()
+    return os.path.join(os.path.realpath(top),
+                        os.path.relpath(project.run_work("tmp"), top), name)
+
+
+def _through_link(base, path):
+    """The first folder from the project's top down to path, path too,
+    that is a link, or None (projectpaths.linked_above): where one is,
+    what the run does at path outside the sandbox it would do wherever the
+    link leads."""
+    root = os.path.realpath(projectpaths.of(base).top())
+    if os.path.commonpath([root, os.path.abspath(path)]) != root:
+        return None
+    return projectpaths.linked_above(root, path, itself=True)
 
 
 def own_tex(base):
@@ -536,9 +597,24 @@ def use_own_tex(base, ends_here=False):
 
 
 def take_out_own(base):
-    """Take the run's own folders out of output/work/tmp/ (RUN_FOLDERS)."""
+    """Take the run's own folders out of output/work/tmp/ (RUN_FOLDERS),
+    through no link: where one of them, or a folder on the way to it, has
+    become a link since the run began, which only a program inside the
+    sandbox can have made, that folder is left as it is and the link is
+    named, once; the next run stops on it (projectpaths.refused_link)."""
+    named = set()
     for name in RUN_FOLDERS:
-        shutil.rmtree(run_folder(base, name), ignore_errors=True)
+        path = run_folder(base, name)
+        link = _through_link(base, path)
+        if link:
+            if link not in named:
+                named.add(link)
+                print(f"WARNING: {projectpaths.shown(link)} became a link while the run was "
+                      "building, which no run makes, so it was left as it is: taking the "
+                      "run's own folders out there would have deleted wherever it leads. "
+                      "Delete the link before the next run.", file=sys.stderr)
+            continue
+        shutil.rmtree(path, ignore_errors=True)
 
 
 # -- bubblewrap ---------------------------------------------------------------
@@ -1175,8 +1251,13 @@ def run(kind, command, base, environment_inside, paths, sockets=()):
     (LIBREOFFICE_SOCKETS, for a run that saves a deck through LibreOffice);
     bubblewrap's /tmp is its own already."""
     root = os.path.realpath(projectpaths.of(base).top())
-    os.makedirs(environment_inside["TEXMFVAR"], exist_ok=True)
-    os.makedirs(environment_inside["XDG_CACHE_HOME"], exist_ok=True)
+    # Made outside the sandbox, and a step in a sandbox may have run since
+    # the links were looked for (a first run's reading of the sources'
+    # metadata), so each is checked again before it's made.
+    for own in (environment_inside["TEXMFVAR"], environment_inside["XDG_CACHE_HOME"]):
+        if os.path.commonpath([root, os.path.abspath(own)]) == root:
+            projectpaths.own_folder(root, own)
+        os.makedirs(own, exist_ok=True)
     if kind == "bwrap":
         process = subprocess.Popen(bwrap_command(base, command, paths), env=environment_inside)
         try:

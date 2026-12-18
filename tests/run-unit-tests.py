@@ -29898,6 +29898,181 @@ def check_tar_expansion():
     ]
 
 
+def check_run_folders_through_no_link():
+    """lib/sandbox.py's folders of the run's own, named and removed
+    through no link: run_folder names one from the project's real folder
+    and by no real path below it; take_out_own removes the three where
+    output/work/tmp/ is a folder, and where it has become a link to a
+    folder elsewhere removes nothing there and says so; sandbox.run stops
+    before it makes one through such a link; and projectpaths.claim_output
+    writes the marker through no link, one left at its name after output/
+    was looked at included (the look is made to miss it here)."""
+    import contextlib
+    import projectpaths
+    import sandbox
+    work = scratch("run-folders-")
+    base = os.path.join(work, "project")
+    tmp = os.path.join(base, "output", "work", "tmp")
+    os.makedirs(tmp)
+    os.makedirs(os.path.join(base, "src", "book"))
+    for name in sandbox.RUN_FOLDERS:
+        os.makedirs(os.path.join(tmp, name))
+    named = sandbox.run_folder(base, "cache")
+    sandbox.take_out_own(base)
+    plain = sorted(os.listdir(tmp))
+    elsewhere = os.path.join(work, "elsewhere")
+    for name in sandbox.RUN_FOLDERS:
+        os.makedirs(os.path.join(elsewhere, name))
+        with open(os.path.join(elsewhere, name, "mine.txt"), "w", encoding="utf-8") as fh:
+            fh.write("a person's own file\n")
+    os.rmdir(tmp)
+    os.symlink(elsewhere, tmp)
+    linked = sandbox.run_folder(base, "cache")
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        sandbox.take_out_own(base)
+    left = sorted(n for n in sandbox.RUN_FOLDERS
+                  if os.path.isfile(os.path.join(elsewhere, n, "mine.txt")))
+    shutil.rmtree(os.path.join(elsewhere, "cache"), ignore_errors=True)
+    inside = {"TEXMFVAR": sandbox.run_folder(base, "texmf-var"),
+              "XDG_CACHE_HOME": sandbox.run_folder(base, "cache")}
+    try:
+        sandbox.run("bwrap", [sys.executable, "-c", "pass"], base, inside, [])
+        ran = "ran"
+    except SystemExit as error:
+        ran = str(error)
+    except OSError as error:        # no bubblewrap here: the run went on to start it
+        ran = f"went on: {error}"
+    made = os.path.isdir(os.path.join(elsewhere, "cache"))
+    other = os.path.join(work, "other")
+    os.makedirs(os.path.join(other, "output"))
+    os.makedirs(os.path.join(other, "src", "book"))
+    os.symlink(os.path.join(other, "written-elsewhere.txt"),
+               os.path.join(other, "output", projectpaths.MARKER))
+    try:
+        projectpaths.claim_output(other)
+        seen = "claimed"
+    except SystemExit as error:
+        seen = str(error)
+    looked = os.listdir
+    os.listdir = lambda path=".": [] if path == os.path.join(other, "output") else looked(path)
+    try:
+        projectpaths.claim_output(other)
+        claimed = "claimed"
+    except SystemExit as error:
+        claimed = str(error)
+    finally:
+        os.listdir = looked
+    return [
+        ("a folder of the run's own is named from the project's real folder, by no real path "
+         "below it",
+         lambda: named == linked == os.path.join(os.path.realpath(base), "output", "work", "tmp",
+                                                 "cache") or fail(repr((named, linked)))),
+        ("the run's folders are taken out where output/work/tmp/ is a folder",
+         lambda: plain == [] or fail(repr(plain))),
+        ("where it has become a link, nothing is removed where it leads, and the link is named, "
+         "once",
+         lambda: left == sorted(sandbox.RUN_FOLDERS)
+         and said.getvalue().count("became a link") == 1
+         and "output/work/tmp" in said.getvalue().replace(os.sep, "/")
+         or fail(repr((left, said.getvalue())))),
+        ("a run stops before it makes a folder of its own through such a link",
+         lambda: "is a link" in ran and not made or fail(repr((ran, made)))),
+        ("the marker in output/ is written through no link, one that's there when output/ "
+         "is looked at or one left after",
+         lambda: "wasn't made by a run" in seen and "is a link" in claimed
+         and not os.path.exists(os.path.join(other, "written-elsewhere.txt"))
+         or fail(repr((seen, claimed)))),
+    ]
+
+
+def check_sandbox_shows_no_secrets():
+    """What lib/sandbox.py shows of /etc/ssl and of a linked program's
+    folder: etc_shown gives the certificates and OpenSSL's settings where
+    they're here, never /etc/ssl whole or its private/; keeps_secrets, a
+    folder whose bin/ alone is shown, is a dot folder of the home folder's
+    own and one holding a working copy's or a credential's mark, and no
+    other; program_folders, on a path made for the check, shows the
+    folder around a linked program's bin/ but for those; and a program run
+    in each sandbox this machine has lists nothing of /etc/ssl but those,
+    and loads as many of the system's certificates as one outside."""
+    import sandbox
+    import ssl
+    etc = sandbox.etc_shown()
+    base = os.path.join(scratch("shown-ssl-"), "project")
+    os.makedirs(os.path.join(base, "output"))
+    os.makedirs(os.path.join(base, "src", "book"))
+    probe = os.path.join(os.path.dirname(base), "shown", "probe.py")
+    os.makedirs(os.path.dirname(probe))
+    with open(probe, "w", encoding="utf-8") as fh:
+        fh.write(textwrap.dedent("""\
+            import json, os, ssl
+            try:
+                listed = sorted(os.listdir("/etc/ssl"))
+            except OSError as exc:
+                listed = type(exc).__name__
+            with open(os.path.join("output", "found.json"), "w") as out:
+                json.dump([listed, ssl.create_default_context().cert_store_stats()["x509_ca"]], out)
+            """))
+    outside = ssl.create_default_context().cert_store_stats()["x509_ca"]
+    kinds = (["bwrap"] if sandbox.bwrap_works() is None else []) + (
+        ["landlock"] if sandbox.landlock_version() else [])
+    seen = {}
+    for kind in kinds:
+        inside = sandbox.environment(base, kind)
+        paths, _left = sandbox.shown(base, inside, also=[os.path.dirname(probe)])
+        sandbox.run(kind, [sys.executable, "-I", probe], base, inside, paths)
+        found_path = os.path.join(base, "output", "found.json")
+        with open(found_path, encoding="utf-8") as fh:
+            seen[kind] = json.load(fh)
+        os.remove(found_path)
+    work = os.path.realpath(scratch("shown-secrets-"))
+    home = os.path.join(work, "home")
+    made = {}
+    for name, mark in (("tool", None), ("copy", ".git"), ("signed-in", "credentials.toml"),
+                       ("home/.cargo", None), ("home/plain", None), ("home/.local/share/venv",
+                                                                     None)):
+        folder = os.path.join(work, *name.split("/"))
+        os.makedirs(os.path.join(folder, "bin"))
+        with open(os.path.join(folder, "bin", "program"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n")
+        if mark:
+            with open(os.path.join(folder, mark), "w", encoding="utf-8") as fh:
+                fh.write("dummy\n")
+        made[name] = folder
+    kept = {name: sandbox.keeps_secrets(folder, home) for name, folder in made.items()}
+    on_path = os.path.join(work, "on-path")
+    os.makedirs(on_path)
+    for name in ("tool", "copy"):
+        os.symlink(os.path.join(made[name], "bin", "program"), os.path.join(on_path, name))
+    before = os.environ.get("PATH", "")
+    os.environ["PATH"] = on_path
+    try:
+        folders = sandbox.program_folders(mounts=[])
+    finally:
+        os.environ["PATH"] = before
+    return [
+        ("of /etc/ssl, the certificates and OpenSSL's settings, never the folder whole",
+         lambda: "/etc/ssl" not in etc and "/etc/ssl/private" not in etc
+         and (not os.path.isdir("/etc/ssl/certs") or "/etc/ssl/certs" in etc)
+         or fail(repr([p for p in etc if "ssl" in p]))),
+        ("a dot folder of the home folder's own, and a folder with a working copy's or a "
+         "credential's mark, keep secrets; a plain install doesn't",
+         lambda: kept == {"tool": False, "copy": True, "signed-in": True, "home/.cargo": True,
+                          "home/plain": False, "home/.local/share/venv": False}
+         or fail(repr(kept))),
+        ("a linked program's install is shown around its bin/, and a working copy's bin/ alone",
+         lambda: made["tool"] in folders and made["copy"] not in folders
+         and os.path.join(made["copy"], "bin") in folders or fail(repr(folders))),
+        ("inside each sandbox here, /etc/ssl lists the certificates and OpenSSL's settings "
+         "alone, or isn't listed, and as many certificates are loaded as outside"
+         + ("" if kinds else " (this machine has no sandbox to try)"),
+         lambda: all((isinstance(listed, str) or set(listed) <= set(sandbox.SHOWN_SSL))
+                     and loaded == outside for listed, loaded in seen.values())
+         or fail(repr((seen, outside)))),
+    ]
+
+
 def check_active_xslt():
     """lib/activecontent.py's finding for XSLT, which makes markup no tag
     names: a style sheet, by its namespace on any element under any
@@ -30353,6 +30528,10 @@ GROUPS = [
      check_active_base_and_refresh),
     ("the names an unpacker leaves out as a program's own settings", check_settings_names),
     ("how far a compressed tar may expand", check_tar_expansion),
+    ("the run's own folders, named and removed through no link",
+     check_run_folders_through_no_link),
+    ("what the sandbox shows of /etc/ssl and of a linked program's folder",
+     check_sandbox_shows_no_secrets),
     ("XSLT, found by the active-content check", check_active_xslt),
 ]
 

@@ -780,7 +780,10 @@ def claim_output(folder, nothing="Nothing was converted."):
             f"it. {nothing}")
     os.makedirs(output, exist_ok=True)
     if not os.path.isfile(marker):
-        with open(marker, "w", encoding="utf-8") as fh:
+        # Through no link: one left at the marker's name since output/ was
+        # looked at, just above, would have the marker written wherever it
+        # leads.
+        with open_below(output, marker, "w", encoding="utf-8") as fh:
             fh.write(MARKER_TEXT)
     return marker
 
