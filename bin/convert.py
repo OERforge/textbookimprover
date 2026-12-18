@@ -3516,6 +3516,16 @@ def read_latex_to_json(base, masters, env, work, titles=None):
                    + " It may be where Pandoc stopped." if prep["counts"].get("passages_left")
                    else "")
                 + " Nothing was converted.")
+        # From Pandoc 3.15, the reader closes a group the book never closes
+        # and reads on, so a book whose brace isn't matched is read; LaTeX
+        # still can't build it, if the brace is in the preamble.
+        braces = latexsource.brace_problems(base, prep["files"]) \
+            if latexsource.braces_left(base, prep["files"]) else []
+        if braces:
+            say(f"WARNING: a brace isn't matched in the book's files: {'; '.join(braces[:5])}. "
+                "Pandoc read the book around it, but LaTeX can't build the book as it is if "
+                "it's in the preamble (\"Loading a class or package in a group\"). Match it "
+                "in the book's file.")
         # A book's citations Pandoc's citeproc makes: one under biblatex, or
         # with no BibTeX here to make its bibliography as it does.
         citations = prep["citations"] or {}

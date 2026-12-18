@@ -554,6 +554,18 @@ def brace_problems(base, files):
     return found
 
 
+def braces_left(base, files):
+    """Whether the files a master reaches leave a { open, or close a }
+    they never opened, counted over them all: a group one file opens and
+    a later one closes, which Pandoc and LaTeX read across the files, is
+    none."""
+    net = 0
+    for name in files:
+        opened, closed = unbalanced_braces(read_text(P(base).source(name)))
+        net += len(opened) - len(closed)
+    return net != 0
+
+
 def package_names(value):
     """The names a \\usepackage{...} or \\RequirePackage{...} loads, its
     braces' content split at commas, a comment in it left out (OpenIntro's

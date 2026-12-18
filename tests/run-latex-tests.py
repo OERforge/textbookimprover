@@ -8589,6 +8589,10 @@ def case_pieces(work):
     import latexsource
     import pandocversion
     import texremediate
+    spanned = project(place(work, "spanned"))
+    for name, text in (("open.tex", "\\begingroup\n{\\bfseries A\n"), ("close.tex", "B}\n")):
+        with open(place(spanned, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
     log = ("(./Topic 03 Financial Statements.tex\n"
            "./Topic 03 Financial Statements.tex:65: Package titlesec Error: No format for "
            "this command.\n\nSee the titlesec package documentation.\n l.65 \\section*{Goals}\n")
@@ -9539,6 +9543,10 @@ def case_pieces(work):
         ("a brace nothing closes, and one that closes nothing, are found, a \\{ and a "
          "comment's not counted", lambda: latexsource.unbalanced_braces("a{b}{c \\{ % {\n} }")
          == ([], [16]) and latexsource.unbalanced_braces("x{ {y}") == ([1], [])),
+        ("a group one file opens and a later one closes leaves no brace in the book's "
+         "files; one a file never closes does", lambda: not latexsource.braces_left(
+             spanned, ["open.tex", "close.tex"])
+         and latexsource.braces_left(spanned, ["open.tex"])),
         ("a macro without arguments in a file's name is its value at the call, when that "
          "is plain text", lambda: latexsource.with_values(
              "\\chapterfolder/figures/#3", {"chapterfolder": "ch_one"}) == "ch_one/figures/#3"
@@ -9855,6 +9863,8 @@ def case_customized(work):
     page per chapter, its images found and its constructs read; the sample
     suggesting its alt-text argument be passed on, and, adopted, the pages
     and the source target's copy carrying it; a stray brace named."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import pandocversion
     project(work)
     for name, text in CUSTOM_FILES.items():
         os.makedirs(place(work, os.path.dirname(name)), exist_ok=True)
@@ -10169,9 +10179,11 @@ def case_customized(work):
         ("and the EPUB's contents give a heading's formula as its text, in the navigation "
          "document and toc.ncx alike, the package declaring no MathML there", epub_contents),
         ("and each chapter file's title is its heading's text, a formula's as text", epub_titles),
-        ("a brace a style file never closes stops the run, which names the file and line",
-         lambda: stopped.returncode != 0
-         and "style/style.tex:2 (a { that nothing in the file closes)" in told),
+        ("a brace a style file never closes stops the run, which names the file and line; "
+         "from Pandoc 3.15, whose reader reads on, the run warns of it, naming them",
+         lambda: "style/style.tex:2 (a { that nothing in the file closes)" in told
+         and ("WARNING: a brace isn't matched in the book's files" in told
+              if pandocversion.engine() >= (3, 15) else stopped.returncode != 0)),
         ("a display formula LaTeX numbers is numbered beside it, each row its own, a tag "
          "as tagged, and subequations' rows by letter; each label is an anchor, and a "
          "reference to it, on its page or another, its number, \\eqref's in parentheses",
