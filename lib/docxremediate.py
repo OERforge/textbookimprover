@@ -538,7 +538,12 @@ def _operator(eq, base):
 # \overset{...}{...}. Measured with 3.14 and 3.15: texmath goes by m:pos and
 # m:chr alone, not m:vertJc.
 BRACES_UNDER_TEXT = (3, 15)
-BRACES = ("\u23df", "\u23de")
+# And a parenthesis or a square bracket set flat, and the vertical forms
+# of the three, as it reads a brace: the ten characters of texmath's
+# isHorizBracket (Readers/OMML.hs, texmath 0.13.4), the character a value's
+# first, as texmath takes it.
+BRACES = ("\u23df", "\u23de", "\u23dc", "\u23dd", "\u23b4", "\u23b5",
+          "\ufe35", "\ufe36", "\ufe37", "\ufe38")
 
 
 def _a_mark(eq, container):
@@ -557,7 +562,8 @@ def _a_mark(eq, container):
         props = _child(parent, "m:groupChrPr")
         if _value(props, "m:pos") == "top":
             return False
-        return not ((_value(props, "m:chr") or BRACES[0]) in BRACES
+        character = html.unescape(_value(props, "m:chr") or "")[:1] or BRACES[0]
+        return not (character in BRACES
                     and pandocversion.engine() >= BRACES_UNDER_TEXT)
     return False
 

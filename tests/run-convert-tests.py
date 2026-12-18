@@ -14139,6 +14139,14 @@ WORD_EQUATION_TEXTS = [
     + _text_run("a \u2013 b") + "</m:e></m:groupChr>",
     "<m:limLow><m:e><m:r><m:t>x</m:t></m:r></m:e><m:lim><m:r><m:t>y</m:t></m:r>"
     + _text_run("\u2013") + "</m:lim></m:limLow>",
+    # A parenthesis under its text, a square bracket named by its number,
+    # and an arrow, which is no bracket.
+    '<m:groupChr><m:groupChrPr><m:chr m:val="\u23dd" /></m:groupChrPr><m:e>'
+    + _text_run("a \u2013 b") + "</m:e></m:groupChr>",
+    '<m:groupChr><m:groupChrPr><m:chr m:val="&#x23B5;" /></m:groupChrPr><m:e>'
+    + _text_run("a \u2013 b") + "</m:e></m:groupChr>",
+    '<m:groupChr><m:groupChrPr><m:chr m:val="\u2192" /></m:groupChrPr><m:e>'
+    + _text_run("a \u2013 b") + "</m:e></m:groupChr>",
 ]
 
 
@@ -14213,9 +14221,19 @@ def case_word_equation_text(work):
          and copied[13] == "\\overbrace{\\text{a \u2212 b}}"),
         ("text after math in a limit isn't its mark: a dash alone there is the operator",
          lambda: "".join(copied[14].split()) == "\\underset{y-}{x}"),
-        ("the run counts the characters, the text over a brace among them from Pandoc 3.15",
+        ("text over a parenthesis or a square bracket below it is as text over a brace, a "
+         "mark that stays and from Pandoc 3.15 text that gets its sign, the bracket named "
+         "by its number too; text over an arrow is a mark with both",
+         lambda: (("\u2212" in copied[15] and "\u2212" in copied[16]
+                   and "\u2013" not in copied[15] + copied[16])
+                  if pandocversion.engine() >= (3, 15)
+                  else copied[15].startswith("\\overset{\\text{a \u2013 b}}")
+                  and copied[16].startswith("\\overset{\\text{a \u2013 b}}"))
+         and copied[17].startswith("\\overset{\\text{a \u2013 b}}")),
+        ("the run counts the characters, the text over a brace or a bracket among them from "
+         "Pandoc 3.15",
          lambda: "given the characters they mean (%d change(s))" % (
-             11 if pandocversion.engine() >= (3, 15) else 10) in result.stdout + result.stderr),
+             13 if pandocversion.engine() >= (3, 15) else 10) in result.stdout + result.stderr),
     ]
 
 
