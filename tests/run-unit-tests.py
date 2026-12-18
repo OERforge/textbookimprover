@@ -30073,6 +30073,69 @@ def check_sandbox_shows_no_secrets():
     ]
 
 
+def check_svg_ids_in_time():
+    """build-epub.py's reading of an SVG for the ids it repeats, in about
+    the file's length: a megabyte of "<a" that nothing closes, of
+    comments, of processing instructions, and of DOCTYPEs left open, of
+    unclosed values, of <style> openings, forty thousand ids each
+    repeated with a style sheet of "#" names, a hundred thousand each
+    repeated and each named by the style sheet, and one id given to sixty
+    thousand elements, each of which cost the square (the first, more
+    than 90 s for 300 KB in a build, and the last more than two minutes
+    for 660 KB; measured, 2026-12-18); and the same tags, ids renamed,
+    and ids left as before on a file that holds each form closed. Run in
+    a child with a time limit, since a pattern that backtracks can't be
+    stopped from within."""
+    code = textwrap.dedent(r"""
+        import importlib.util, sys, time
+        sys.argv = ["build-epub.py"]
+        spec = importlib.util.spec_from_file_location("buildepub", sys.argv[0] if False else SCRIPT)
+        be = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(be)
+        started = time.process_time()
+        runs = [b"<svg>" + b"<a" * 500000, b"<svg>" + b"<!--" * 250000, b"<svg>" + b"<?" * 500000,
+                b"<!DOCTYPE [" * 90000, b"<svg>" + b'<a b="' * 150000,
+                b"<svg><g id='a'/><g id='a'/>" + b"<style>" * 140000,
+                b"<svg>" + b"".join(b'<g id="i%d"/><g id="i%d"/>' % (n, n) for n in range(40000))
+                + b"<style>" + b"#i1 #zz " * 60000 + b"</style></svg>",
+                b"<svg>" + b"".join(b'<g id="a.%d"/><g id="a.%d"/>' % (n, n) for n in range(30000))
+                + b"<style>" + b"#a.1 " * 100000 + b"</style></svg>"]
+        counts = [be.svg_unique_ids(data)[1:] for data in runs]
+        many = range(100000)
+        styled = be.svg_unique_ids(
+            b"<svg>" + b"".join(b'<g id="i%d"/><g id="i%d"/>' % (n, n) for n in many)
+            + b"<style>" + b"".join(b"#i%d{} " % n for n in many) + b"</style></svg>")
+        one = be.svg_unique_ids(b"<svg>" + b'<g id="a"/><g id="a-3"/>' * 60000 + b"</svg>")
+        counts += [(styled[1], len(styled[2])),
+                   (one[1], one[0].count(b'"a-60001"'), one[0].count(b'"a-3"'))]
+        took = round(time.process_time() - started, 1)
+        plain = (b'<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd" '
+                 b'[ <!ENTITY a "b>c"> ]><svg xmlns="http://www.w3.org/2000/svg">'
+                 b'<!-- <g id="no"> --><style>#a{fill:red} #x:y{}</style><g id="a" class=\'k\'>'
+                 b'<path id="a" d="M0 0"/><![CDATA[ <g id="no"> ]]></g><g id="b"/><g id="b"/>'
+                 b'<g id="x:y"/><g id="x:y"/><text id = "c" >x &lt; y</text></svg>')
+        tags = [tag.split(b" ")[0] for _, tag in be.svg_start_tags(plain)]
+        new, renamed, left = be.svg_unique_ids(plain)
+        print(took, counts, tags, renamed, left, new.count(b'id="b-2"'), new.count(b'id="no"'))
+    """).replace("SCRIPT", repr(os.path.join(ROOT, "bin", "build-epub.py")))
+    try:
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                              timeout=300, stdin=subprocess.DEVNULL)
+        said, wrong = done.stdout.strip(), done.stderr[-400:]
+    except subprocess.TimeoutExpired:
+        said, wrong = "", "not done in 300 s"
+    took, _, rest = said.partition(" ")
+    want = ("[(0, []), (0, []), (0, []), (0, []), (0, []), (1, []), (39999, ['i1']), "
+            "(29999, ['a.1']), (0, 100000), (119998, 1, 1)] "
+            "[b'<svg', b'<style>', b'<g', b'<path', b'<g', b'<g', b'<g', b'<g', b'<text'] "
+            "1 ['a', 'x:y'] 1 2")
+    return [("an SVG of a megabyte of unclosed openings, one of forty thousand repeated ids, one "
+             "whose style sheet names a hundred thousand, and one id on sixty thousand elements, "
+             "read in time, and a plain one's tags and ids as before",
+             lambda: said != "" and float(took) < 40 and rest == want
+             or fail(said or wrong))]
+
+
 def check_active_xslt():
     """lib/activecontent.py's finding for XSLT, which makes markup no tag
     names: a style sheet, by its namespace on any element under any
@@ -30532,6 +30595,7 @@ GROUPS = [
      check_run_folders_through_no_link),
     ("what the sandbox shows of /etc/ssl and of a linked program's folder",
      check_sandbox_shows_no_secrets),
+    ("an SVG's repeated ids found in time", check_svg_ids_in_time),
     ("XSLT, found by the active-content check", check_active_xslt),
 ]
 

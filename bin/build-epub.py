@@ -42,6 +42,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
+import collections
 from html import escape as html_escape, unescape as html_unescape
 import json
 import os
@@ -489,13 +490,102 @@ LINK_OPENING = re.compile(r"<a\b")
 # An XML file's start tags, and what has to be passed over to find them:
 # a comment, a CDATA section, a processing instruction, or a DOCTYPE with
 # its internal subset, any of which can hold text that looks like a tag.
-# Text between tags holds no "<", which XML escapes there.
-SVG_MARKUP = re.compile(
-    rb"(?P<skip><!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<!DOCTYPE(?:[^\[>]|\[.*?\])*>)"
-    rb"""|(?P<tag><[A-Za-z_][^\s/>]*(?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*/?>)""",
-    re.S)
+# Text between tags holds no "<", which XML escapes there, and neither does
+# a name or an attribute's value, so a tag is read no further than the next
+# "<": read to the next ">" instead, each "<a" that nothing closes cost the
+# rest of the file, the square of a run of them, and a picture of 300 KB
+# held a build for minutes (measured, 2026-12-18).
+SVG_TAG = re.compile(
+    rb"""<[A-Za-z_][^\s/<>]*(?:\s+[^\s=/<>]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*\s*/?>""")
 SVG_ATTRIBUTE = re.compile(rb"""\s([^\s=/>]+)\s*=\s*(["'])(.*?)\2""", re.S)
-SVG_STYLESHEET = re.compile(rb"<(?:[\w.-]+:)?style\b[^>]*>(.*?)</(?:[\w.-]+:)?style\s*>", re.S)
+SVG_STYLE_OPENING = re.compile(rb"<(?:[\w.-]+:)?style\b[^<>]*>")
+SVG_STYLE_CLOSING = re.compile(rb"</(?:[\w.-]+:)?style\s*>")
+
+
+def svg_start_tags(data):
+    """(where it starts, its bytes) for each start tag of an XML file's
+    bytes, in order, read once: what can hold text that looks like a tag
+    (SVG_TAG's comment) is passed over, each found by its opening and the
+    first end after it, and where one has no end the rest of the file is
+    inside it and holds no tag."""
+    at = 0
+    while True:
+        at = data.find(b"<", at)
+        if at < 0:
+            return
+        end = None
+        for opening, closing in ((b"<!--", b"-->"), (b"<![CDATA[", b"]]>"), (b"<?", b"?>")):
+            if data.startswith(opening, at):
+                end = data.find(closing, at + len(opening))
+                if end < 0:
+                    return
+                end += len(closing)
+                break
+        if end is None and data.startswith(b"<!DOCTYPE", at):
+            # To its ">", an internal subset in brackets passed over whole.
+            end = at + len(b"<!DOCTYPE")
+            while True:
+                bracket, close = data.find(b"[", end), data.find(b">", end)
+                if close < 0:
+                    return
+                if bracket < 0 or close < bracket:
+                    end = close + 1
+                    break
+                end = data.find(b"]", bracket + 1)
+                if end < 0:
+                    return
+                end += 1
+        if end is None:
+            tag = SVG_TAG.match(data, at)
+            if tag is None:
+                at += 1
+                continue
+            yield at, tag.group()
+            end = tag.end()
+        at = end
+
+
+SVG_NAME_RUN = re.compile(rb"[\w-]*")
+
+
+def svg_ids_named(styles, ids):
+    """Those of ids, bytes, that styles, a style sheet's bytes, names as
+    #id with no letter, digit, underscore, or hyphen after it. Read at
+    each "#" once, not once for each id: the run of such characters after
+    it is an id's whole name, or the start of one that goes on with
+    another character, which is then looked up by its length."""
+    whole, longer = set(), {}
+    for ident in ids:
+        head = SVG_NAME_RUN.match(ident).group()
+        if head == ident:
+            whole.add(ident)
+        else:
+            longer.setdefault(head, {}).setdefault(len(ident), set()).add(ident)
+    named, at = set(), styles.find(b"#")
+    while at >= 0:
+        run = SVG_NAME_RUN.match(styles, at + 1).group()
+        if run in whole:
+            named.add(run)
+        for length, those in longer.get(run, {}).items():
+            ident = styles[at + 1:at + 1 + length]
+            if ident in those and not SVG_NAME_RUN.match(styles, at + 1 + length).group():
+                named.add(ident)
+        at = styles.find(b"#", at + 1)
+    return named
+
+
+def svg_stylesheets(data):
+    """The text of each <style> element of an XML file's bytes, joined,
+    read once: an opening with no end after it ends the reading, since no
+    later one has an end either."""
+    found, at = [], 0
+    while True:
+        opening = SVG_STYLE_OPENING.search(data, at)
+        closing = SVG_STYLE_CLOSING.search(data, opening.end()) if opening else None
+        if closing is None:
+            return b"".join(found)
+        found.append(data[opening.end():closing.start()])
+        at = closing.end()
 
 
 def svg_unique_ids(data):
@@ -509,28 +599,31 @@ def svg_unique_ids(data):
     has. A stylesheet's #id styles every element with the id, so an id
     one names is left repeated."""
     found = []
-    for m in SVG_MARKUP.finditer(data):
-        if m.group("tag") is None:
-            continue
-        for a in SVG_ATTRIBUTE.finditer(m.group("tag")):
+    for start, tag in svg_start_tags(data):
+        for a in SVG_ATTRIBUTE.finditer(tag):
             if a.group(1) == b"id":
-                found.append((m.start("tag") + a.start(3), m.start("tag") + a.end(3),
-                              a.group(3)))
+                found.append((start + a.start(3), start + a.end(3), a.group(3)))
     ids = [ident for _, _, ident in found]
-    repeated = {ident for ident in ids if ids.count(ident) > 1}
+    counted = collections.Counter(ids)
+    repeated = {ident for ident in ids if counted[ident] > 1}
     if not repeated:
         return None, 0, []
-    styles = b"".join(m.group(1) for m in SVG_STYLESHEET.finditer(data))
-    styled = sorted(ident for ident in repeated
-                    if re.search(rb"#" + re.escape(ident) + rb"(?![\w-])", styles))
-    taken, seen, pieces, last, renamed = set(ids), set(), [], 0, 0
+    left = svg_ids_named(svg_stylesheets(data), repeated)
+    styled = sorted(left)
+    # numbered: the number an id's last repeat got, where the next one's
+    # search goes on from, since every number up to it is taken; begun at
+    # 2 each time, an id a picture gives sixty thousand elements cost the
+    # square of that (more than two minutes for 660 KB; measured,
+    # 2026-12-18).
+    taken, seen, pieces, last, renamed, numbered = set(ids), set(), [], 0, 0, {}
     for start, end, ident in found:
-        if ident not in seen or ident in styled:
+        if ident not in seen or ident in left:
             seen.add(ident)
             continue
-        number = 2
+        number = numbered.get(ident, 1) + 1
         while ident + b"-%d" % number in taken:
             number += 1
+        numbered[ident] = number
         new = ident + b"-%d" % number
         taken.add(new)
         pieces += [data[last:start], new]
