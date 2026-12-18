@@ -444,6 +444,25 @@ local function embed(el, block)
   return inlines
 end
 
+-- An mtable's empty last row, which texmath writes as an empty line before
+-- the matrix's end (PANDOC-NOTES), as OpenStax places an evaluation bar's
+-- limits and a synthetic division's divisor: from Pandoc 3.15, texmath's
+-- reader makes no row of a last row that's empty or holds only {}, as
+-- LaTeX makes none of a \\ before a matrix's end (though LaTeX makes one
+-- of {}), so every target lost the row, a page's and an EPUB's MathML, a
+-- Word file's equation, and a Markdown or AsciiDoc target read again, the
+-- bar's lower limit out of its place. The empty line is {}{}, which texmath
+-- 3.14 and 3.15 and LaTeX each set as the row, before the target's writer
+-- reads it; markdown-source.lua and pdf-target.lua write it as {} for
+-- 3.14, which reads that as the row, and find no empty line here.
+local EMPTY_LAST_ROW = PANDOC_VERSION >= { 3, 15 }
+local function empty_last_row(math_)
+  if not EMPTY_LAST_ROW then return nil end
+  local text, n = math_.text:gsub('\n%s*\n(%s*\\end%s*{)', '\n{}{}\n%1')
+  if n == 0 then return nil end
+  return pandoc.Math(math_.mathtype, text)
+end
+
 -- A formula in display style, its TeX opening with \displaystyle (as
 -- html-source.lua makes a formula a page marks so): for a page, an EPUB, or
 -- a reveal.js presentation, each written with MathML, its MathML in an
@@ -1132,6 +1151,7 @@ return {
   -- function before the div or span around it, and an EPUB reported a
   -- picture on another server and a link to a file it left out.
   { Div = resolve, Span = resolve },
+  { Math = empty_last_row },
   { Pandoc = screen_reader_pairs },
   -- A formula in a picture's description is its text before an EPUB names
   -- a link by the description, and a caption is compared with the alt

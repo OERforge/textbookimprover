@@ -10648,7 +10648,9 @@ def case_empty_rows(work):
     ended the paragraph there, the formula read back as text and raw TeX;
     and the asciidoc target, which writes a formula in text on one line,
     writes the row as {} too, so LaTeX, for which \\\\ before a matrix's end
-    makes no row, sets it."""
+    makes no row, sets it. From Pandoc 3.15, whose reader makes no row of a
+    last row that's empty or holds only {}, every target writes it as {}{}
+    (target-blocks.lua), so a page keeps it too."""
     import importlib.util
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
@@ -10656,9 +10658,12 @@ def case_empty_rows(work):
     with open(place(work, "bars.html"), "w", encoding="utf-8") as fh:
         fh.write(EMPTY_ROWS)
     with open(place(work, "conversion.yaml"), "w") as fh:
-        fh.write("targets:\n  md:\n    format: markdown\n  adoc:\n    format: asciidoc\n")
+        fh.write("targets:\n  md:\n    format: markdown\n  adoc:\n    format: asciidoc\n"
+                 "  html:\n    format: html\n")
     started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
                    cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    kept = "{}{}" if pandocversion.engine() >= (3, 15) else "{}"
+    page = read(work, "html", "bars.html") if exists(work, "html", "bars.html") else ""
     md = read(work, "md", "bars.md") if exists(work, "md", "bars.md") else ""
     adoc = read(work, "adoc", "bars.adoc") if exists(work, "adoc", "bars.adoc") else ""
 
@@ -10668,17 +10673,21 @@ def case_empty_rows(work):
                               input=source, capture_output=True, text=True)
         return done.stdout if done.returncode == 0 else ""
     md_back, adoc_back = back(md, "markdown"), back(adoc, "asciidoc")
-    rows = r"<mtr>\s*<mtd[^>]*>\s*</mtd>\s*</mtr>"
+    rows = r"<mtr>\s*<mtd[^>]*>\s*(?:<mrow>\s*</mrow>\s*)*</mtd>\s*</mtr>"
     return [
-        ("the markdown target writes an empty row as {}, no empty line in a formula",
-         lambda: md.count("\\\\\n{}\n\\end{matrix}") == 2 and "$|_{" in md
+        ("the page keeps each formula's empty rows",
+         lambda: page.count("<math") == 2 and len(re.findall(rows, page)) == 4),
+        ("the markdown target writes an empty row as {}, or {}{} from Pandoc 3.15, no "
+         "empty line in a formula",
+         lambda: md.count("\\\\\n" + kept + "\n\\end{matrix}") == 2 and "$|_{" in md
          and not re.search(r"\\\\\s*\n\s*\n\s*\\end", md)),
         ("read back, each formula is whole, its empty rows kept",
          lambda: md_back.count("<math") == 2 and len(re.findall(rows, md_back)) == 4
          and "$" not in re.sub(r"<[^>]+>", "", md_back)),
         ("the asciidoc target writes the row as {} in a formula in text and a display, "
          "which reads back with its empty rows",
-         lambda: "0 \\\\ {} \\end{matrix}" in adoc and "1 \\\\\n{}\n\\end{matrix}" in adoc
+         lambda: "0 \\\\ " + kept + " \\end{matrix}" in adoc
+         and "1 \\\\\n" + kept + "\n\\end{matrix}" in adoc
          and adoc_back.count("<math") == 2 and len(re.findall(rows, adoc_back)) == 4),
     ]
 
