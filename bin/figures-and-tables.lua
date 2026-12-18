@@ -1218,6 +1218,39 @@ function Image(img)
   -- equation images scale on narrow viewports too.
   if RESPONSIVE_IMAGES then img.attributes.height = nil end
 
+  -- A Markdown picture's alt text given as an attribute: Pandoc's own
+  -- alt="...", or Quarto's fig-alt="...", which Pandoc keeps as an
+  -- attribute it knows nothing of and writes as data-fig-alt, leaving the
+  -- caption as the alt text, so that a screen reader hears the caption
+  -- twice and never the description. Either becomes the picture's text,
+  -- which the rest of this filter reads, reports, and lets a sidecar
+  -- replace, and which every writer gives as the picture's alt text; on a
+  -- figure, a text apart from its caption, so the caption isn't hidden
+  -- from a screen reader either. An empty one is kept as alt="", as
+  -- Pandoc's writers give it. Where both are given, fig-alt: on a figure
+  -- Pandoc's reader has already made its alt the picture's text, where
+  -- it can't be told from the caption it stands in for. (Here rather
+  -- than in a function of its own: the file is at Lua's limit of locals.)
+  do
+    local given = img.attributes.alt
+    local quarto = img.attributes['fig-alt']
+    if quarto ~= nil then
+      img.attributes['fig-alt'] = nil
+      given = quarto
+    end
+    if given ~= nil and trim(given) == '' then
+      img.attributes.alt = ''
+    elseif given ~= nil then
+      img.attributes.alt = nil
+      local words = pandoc.Inlines({})
+      for word in given:gmatch('%S+') do
+        if #words > 0 then words:insert(pandoc.Space()) end
+        words:insert(pandoc.Str(word))
+      end
+      img.caption = words
+    end
+  end
+
   -- Alt text is a string, not a line of type: a non-breaking space the
   -- markdown reader put after "vs." or "e.g." (its smart extension
   -- keeps such a pair on one line) has nothing to hold together here

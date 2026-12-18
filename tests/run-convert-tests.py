@@ -10607,6 +10607,56 @@ def case_raw_figures(work):
          or fail(missing)),
     ]
 
+def case_fig_alt(work):
+    """A Markdown picture's alt text given as Quarto's fig-alt attribute,
+    which Pandoc writes as data-fig-alt, leaving the caption as the alt
+    text, so a screen reader heard the caption twice and never the
+    description: read as its alt text, on a figure and on a picture
+    alone, as Pandoc's own alt is; fig-alt where both are given, on a
+    figure and off one; an empty one kept as alt=""; a long one reported
+    as any alt text is."""
+    os.makedirs(work)
+    for name in ("a.png", "b.png", "c.png", "d.png", "e.png", "f.png"):
+        with open(place(work, name), "wb") as fh:
+            fh.write(PNG_1PX)
+    long_alt = " ".join(["word"] * 30)
+    with open(place(work, "pictures.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Pictures\n\n"
+                 "![Figure 1.1. A caption](a.png){fig-alt=\"A short description\"}\n\n"
+                 "![](b.png){fig-alt=\"A picture alone\"}\n\n"
+                 "![Figure 1.2. Both](c.png){alt=\"Pandoc's own\" fig-alt=\"Quarto's\"}\n\n"
+                 "![](d.png){fig-alt=\"\"}\n\n"
+                 "![](f.png){alt=\"Pandoc's alone\" fig-alt=\"Quarto's alone\"}\n\n"
+                 f"![Figure 1.3. Long](e.png){{fig-alt=\"{long_alt}\"}}\n")
+    with open(place(work, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    run = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                  cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    page = read(work, "html", "pictures.html") if exists(work, "html", "pictures.html") else ""
+    missing = read(work, "image-alt-missing.csv") if exists(work, "image-alt-missing.csv") \
+        else ""
+    imgs = {m.group(1): m.group(0) for m in re.finditer(r'<img src="[^"]*?(\w)\.png"[^>]*>', page)}
+    return [
+        ("a figure's fig-alt its picture's alt text, its caption not hidden from a screen "
+         "reader, no data-fig-alt left",
+         lambda: 'alt="A short description"' in imgs.get("a", "")
+         and '<figcaption aria-hidden' not in page.split("a.png", 1)[-1].split("</figure>", 1)[0]
+         and "data-fig-alt" not in page or fail(page)),
+        ("a picture alone given fig-alt has it as its alt text, and isn't reported missing",
+         lambda: 'alt="A picture alone"' in imgs.get("b", "") and "b.png" not in missing
+         or fail(missing)),
+        ("fig-alt where both are given, on a figure and off one",
+         lambda: re.search(r'(?<![-\w])alt="Quarto&#39;s"', imgs.get("c", ""))
+         and re.search(r'(?<![-\w])alt="Quarto&#39;s alone"', imgs.get("f", ""))
+         or fail(imgs.get("c", "") + imgs.get("f", ""))),
+        ("an empty fig-alt kept as alt=\"\"",
+         lambda: re.search(r'(?<![-\w])alt=""', imgs.get("d", ""))
+         and "data-fig-alt" not in imgs.get("d", "") or fail(imgs.get("d", ""))),
+        ("a long fig-alt reported as any alt text is",
+         lambda: "alt text is 149 characters (limit 120): e.png" in run.stderr + run.stdout
+         or fail(run.stderr[-2000:])),
+    ]
+
 def case_math_words(work):
     """A word in a formula's identifier, an <mi> of more than two letters,
     is written whole and upright, as the page shows it, where Pandoc made
@@ -18996,6 +19046,7 @@ CASES = [
     ("a formula's words", case_math_words),
     ("\\notag written as \\nonumber", case_notag),
     ("a picture written as raw LaTeX read as the picture", case_raw_figures),
+    ("a picture's fig-alt read as its alt text", case_fig_alt),
     ("AsciiDoc layout attributes", case_asciidoc_layout),
     ("a pdf target without LuaLaTeX", case_pdf_without_latex),
     ("a pdf target with a LaTeX too old to tag", case_pdf_with_old_latex),
