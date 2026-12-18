@@ -10657,6 +10657,56 @@ def case_fig_alt(work):
          or fail(run.stderr[-2000:])),
     ]
 
+def case_empty_alt_attributes(work):
+    """A picture's empty fig-alt or alt attribute, which Pandoc's HTML and
+    LaTeX writers give before its description and its Word writer after
+    it: a row of image-alt.csv for the picture is its alt text in every
+    output, where the page had kept alt="" and lost the row; and on a
+    figure with no row, no alt text in every output, reported, where the
+    Word file had said its caption and the page alt=""."""
+    os.makedirs(work)
+    for name in ("d.png", "h.png", "k.png", "q.png"):
+        with open(place(work, name), "wb") as fh:
+            fh.write(PNG_1PX)
+    with open(place(work, "pictures.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Pictures\n\n"
+                 "![](d.png){fig-alt=\"\"}\n\n"
+                 "![Figure 1.1. A caption](h.png){fig-alt=\"\"}\n\n"
+                 "![](k.png){alt=\"\"}\n\n"
+                 "Text ![a description](q.png){alt=\"\"} more.\n")
+    with open(place(work, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  word:\n    format: docx\n")
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
+        fh.write("Image,Alt\nd.png,A row for d\nk.png,A row for k\nq.png,A row for q\n")
+    run = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                  cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    page = read(work, "html", "pictures.html") if exists(work, "html", "pictures.html") else ""
+    alts = {m.group(1): m.group(2) for m in re.finditer(
+        r'<img src="[^"]*?(\w)\.png"[^>]*?(?<![-\w])alt="([^"]*)"', page)}
+    described = []
+    if exists(work, "word"):
+        for root, _, files in os.walk(place(work, "word")):
+            for name in sorted(files):
+                if name == "pictures.docx":
+                    with zipfile.ZipFile(os.path.join(root, name)) as z:
+                        xml = z.read("word/document.xml").decode("utf-8")
+                    described = re.findall(r'<wp:docPr [^>]*?descr="([^"]*)"', xml)
+    missing = read(work, "image-alt-missing.csv") if exists(work, "image-alt-missing.csv") \
+        else ""
+    rows = {"d": "A row for d", "k": "A row for k", "q": "A row for q"}
+    return [
+        ("a picture's row is its alt text on the page and in the Word file where an empty "
+         "fig-alt or alt stood",
+         lambda: all(alts.get(n) == text for n, text in rows.items())
+         and described[:1] + described[2:] == list(rows.values())
+         or fail(f"{alts} {described} {run.stderr[-1500:]}")),
+        ("a figure's empty fig-alt, with no row, is no alt text on the page and in the Word "
+         "file, and reported, its caption shown",
+         lambda: alts.get("h") == "" and described[1:2] == [""] and "h.png" in missing
+         and '<figcaption aria-hidden' not in page or fail(f"{alts} {described} {missing}")),
+    ]
+
+
 def case_math_words(work):
     """A word in a formula's identifier, an <mi> of more than two letters,
     is written whole and upright, as the page shows it, where Pandoc made
@@ -19047,6 +19097,8 @@ CASES = [
     ("\\notag written as \\nonumber", case_notag),
     ("a picture written as raw LaTeX read as the picture", case_raw_figures),
     ("a picture's fig-alt read as its alt text", case_fig_alt),
+    ("a picture's empty fig-alt or alt beside its row, or on a figure",
+     case_empty_alt_attributes),
     ("AsciiDoc layout attributes", case_asciidoc_layout),
     ("a pdf target without LuaLaTeX", case_pdf_without_latex),
     ("a pdf target with a LaTeX too old to tag", case_pdf_with_old_latex),

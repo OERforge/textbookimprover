@@ -1227,10 +1227,13 @@ function Image(img)
   -- replace, and which every writer gives as the picture's alt text; on a
   -- figure, a text apart from its caption, so the caption isn't hidden
   -- from a screen reader either. An empty one is kept as alt="", as
-  -- Pandoc's writers give it. Where both are given, fig-alt: on a figure
-  -- Pandoc's reader has already made its alt the picture's text, where
-  -- it can't be told from the caption it stands in for. (Here rather
-  -- than in a function of its own: the file is at Lua's limit of locals.)
+  -- Pandoc's HTML and LaTeX writers give it, and the description goes
+  -- with it, which the Word writer gives instead, so that every output
+  -- and the report say the picture has no alt text. Where both are
+  -- given, fig-alt: on a figure Pandoc's reader has already made its alt
+  -- the picture's text, where it can't be told from the caption it
+  -- stands in for. (Here rather than in a function of its own: the file
+  -- is at Lua's limit of locals.)
   do
     local given = img.attributes.alt
     local quarto = img.attributes['fig-alt']
@@ -1240,6 +1243,7 @@ function Image(img)
     end
     if given ~= nil and trim(given) == '' then
       img.attributes.alt = ''
+      img.caption = pandoc.Inlines({})
     elseif given ~= nil then
       img.attributes.alt = nil
       local words = pandoc.Inlines({})
@@ -1316,6 +1320,10 @@ function Image(img)
       img.attributes.alt = ''
       img.attributes['aria-hidden'] = 'true'
     elseif replacement ~= '' then
+      -- The row's text in every output: an alt attribute left (alt=""),
+      -- which Pandoc's HTML and LaTeX writers give before a description,
+      -- goes.
+      img.attributes.alt = nil
       img.caption = pandoc.Inlines({ pandoc.Str(replacement) })
       local length = char_len(replacement)
       if length > ALT_MAX_CHARS then
