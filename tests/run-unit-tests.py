@@ -17965,7 +17965,11 @@ def check_pages_in_time():
     def formulas():
         page = ("<html><body><p>" + '<span class="MathJax">x</span>'
                 '<script type="math/tex">x</script>t' * 20000 + "</p></body></html>")
-        done = timed(lambda: mathjax.rebuilt(page), 10)
+        # 1.4 s under Python 3.13 and 2.1 to 2.4 under Python 3.10, alone on
+        # two processors, where the reading took 39 s before it was mended
+        # (measured, 2026-12-18): a limit of 10 was less than five times
+        # the second.
+        done = timed(lambda: mathjax.rebuilt(page), 20)
         return done is not None and done[1]["tex-follows"] == 20000 \
             and done[0].count("MathJax") == 0 and done[0].count("</script>t") == 20000
 
@@ -18179,7 +18183,14 @@ def check_formula_rows_in_time():
 def check_settings_nesting_bounded():
     """A settings file nested past oerconfig.MAX_NESTING refused as YAML
     that can't be read, in time, and one at it read: PyYAML composes each
-    level by calling itself, and stopped at some 500 with a traceback."""
+    level by calling itself, and stopped at some 500 with a traceback.
+    The refusal costs what PyYAML's scanner reads ahead before the first
+    level is composed, about a thousand characters whatever the nesting:
+    0.23 to 0.34 s under Python 3.13 and 0.37 to 0.65 under Python 3.10,
+    alone on two processors, where scanning all hundred thousand levels
+    first takes 56 s (measured, 2026-12-18). So the limit is 8 s: at 2,
+    the check failed in a run of every suite under Python 3.10 and
+    passed alone there (Rob's machine, the same day)."""
     sys.path.insert(0, os.path.join(ROOT, "lib"))
     import oerconfig
     import yaml
@@ -18196,7 +18207,7 @@ def check_settings_nesting_bounded():
             said = str(why)
         return read == [] and "nest more than %d deep" % nesting in said \
             and refused(lambda: oerconfig.safe_load("[" * 100000 + "]" * 100000),
-                        yaml.YAMLError, 2)
+                        yaml.YAMLError, 8)
 
     return [
         ("a settings file nested past %d refused as YAML, in time" % oerconfig.MAX_NESTING,
