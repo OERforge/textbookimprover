@@ -14098,14 +14098,18 @@ def case_word_equation_text(work):
          "run, and an insertion's run is one with the run beside it",
          lambda: copied[10] == "\\frac{\\text{H\u2013Cl}}{\\text{H\u2013Cl}}"
          and copied[11] == "\\text{16 \u2212 2P \u2212 2}"),
-        ("text Pandoc sets over a brace below it is a mark, and stays; text under a brace "
-         "above it gets its sign",
-         lambda: copied[12].startswith("\\overset{\\text{a \u2013 b}}")
+        ("text Pandoc sets over a brace below it is a mark, and stays; from Pandoc 3.15, "
+         "which sets the brace under the text, it gets its sign, as text under a brace "
+         "above it does",
+         lambda: (copied[12] == "\\underbrace{\\text{a \u2212 b}}"
+                  if pandocversion.engine() >= (3, 15)
+                  else copied[12].startswith("\\overset{\\text{a \u2013 b}}"))
          and copied[13] == "\\overbrace{\\text{a \u2212 b}}"),
         ("text after math in a limit isn't its mark: a dash alone there is the operator",
          lambda: "".join(copied[14].split()) == "\\underset{y-}{x}"),
-        ("the run counts the characters",
-         lambda: "given the characters they mean (10 change(s))" in result.stdout + result.stderr),
+        ("the run counts the characters, the text over a brace among them from Pandoc 3.15",
+         lambda: "given the characters they mean (%d change(s))" % (
+             11 if pandocversion.engine() >= (3, 15) else 10) in result.stdout + result.stderr),
     ]
 
 

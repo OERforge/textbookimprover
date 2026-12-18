@@ -71,6 +71,7 @@ import bags
 import docxtarget
 import languages
 import pandocrun
+import pandocversion
 import xmltext
 import sidecars
 import projectpaths
@@ -530,11 +531,22 @@ def _operator(eq, base):
     return text in OPERATOR_NAMES or (len(text) == 1 and ord(text) in BIG_OPERATORS)
 
 
+# A group character texmath reads as a brace under or over its text, the
+# text the base, from Pandoc 3.15: the bottom brace (Word's default, U+23DF)
+# or the top one (U+23DE), set below the text, as \underbrace{...} and
+# \underset{\overbrace{}}{...}, where 3.14 set the text over the brace,
+# \overset{...}{...}. Measured with 3.14 and 3.15: texmath goes by m:pos and
+# m:chr alone, not m:vertJc.
+BRACES_UNDER_TEXT = (3, 15)
+BRACES = ("\u23df", "\u23de")
+
+
 def _a_mark(eq, container):
     """Whether a \\text{} first in container is set under or over something
     as its mark, as Pandoc writes it (\\underset{\\text{...}}): an m:lim whose
     base isn't an operator, or the m:e of a group character Pandoc sets it
-    over or under."""
+    over: one set below it (not m:pos top), but for a brace from Pandoc 3.15
+    (BRACES_UNDER_TEXT)."""
     parent = container["parent"]
     if not parent:
         return False
@@ -543,7 +555,10 @@ def _a_mark(eq, container):
         return base is not None and not _operator(eq, base)
     if container["name"] == "m:e" and parent["name"] == "m:groupChr":
         props = _child(parent, "m:groupChrPr")
-        return (_value(props, "m:pos") == "top") == (_value(props, "m:vertJC") == "top")
+        if _value(props, "m:pos") == "top":
+            return False
+        return not ((_value(props, "m:chr") or BRACES[0]) in BRACES
+                    and pandocversion.engine() >= BRACES_UNDER_TEXT)
     return False
 
 
