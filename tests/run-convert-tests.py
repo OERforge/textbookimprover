@@ -815,27 +815,33 @@ def case_one_moment(work):
     write("conversion.yaml", "targets:\n  epub:\n    format: epub3\n  word:\n"
           "    format: docx\n")
     write("src/book/one.md", "# One\n\nA page.\n")
-    began = time.time()
     first, first_built = build()
-    ended = time.time()
     stamped = dates()
+    # The moment the run took, as its build record names it. The case's
+    # own clock can't say which second that was: the run takes it once
+    # under way, which on a busy machine can be seconds after the case
+    # started it, and a machine's clock can be set back while it runs.
+    import yaml
+    record_path = os.path.join(work, "output", "ti-build.yaml")
+    run = {}
+    if os.path.isfile(record_path):
+        with open(record_path, encoding="utf-8") as fh:
+            run = (yaml.safe_load(fh) or {}).get("run") or {}
+    moment = run.get("moment, UTC")
     time.sleep(1.5)
     second, second_built = build()
-    # The run takes its moment once it has started, which on a busy
-    # machine can be seconds after this case started it: any second from
-    # then to the run's end is the run's own, where both files must agree.
-    moments = {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
-               for at in range(int(began), int(ended) + 1)}
-    moment = min(moments)
     return [
         ("the EPUB and the Word file are dated by one moment, the run's start",
          lambda: first.returncode == 0 and first_built == {"epub", "word"}
-         and stamped.get("epub") and stamped.get("epub") == stamped.get("word")
-         and stamped["epub"] in moments
-         or fail(first.stderr[-600:] + repr((stamped, moment)))),
+         and run.get("moment from") == "the run's start" and moment
+         and stamped.get("epub") == moment and stamped.get("word") == moment
+         or fail(repr((stamped, run.get("moment"), moment, run.get("moment from"),
+                       sorted(first_built), first.returncode)) + "\n"
+                 + first.stderr[-600:])),
         ("and a second run, at another moment, builds nothing",
          lambda: second.returncode == 0 and second_built == set()
-         or fail(second.stderr[-600:] + repr(second_built))),
+         or fail(repr((sorted(second_built), second.returncode)) + "\n"
+                 + second.stderr[-600:])),
     ]
 
 
