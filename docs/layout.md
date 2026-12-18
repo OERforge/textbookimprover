@@ -91,6 +91,8 @@ A run says which targets are up to date, and for each one it builds, what change
 
 **One run at a time.** A run holds a lock while it goes, and a second run started in the same project stops. `build-epub.py`, `build-pdf.py`, and `build-cartridge.py` run by hand hold the same lock, so none of them writes while a run goes, and each makes the run's checks of the folder first. (There's no lock on Windows itself.)
 
+**A build by hand reads the pages the last run wrote.** `build-epub.py` and `build-pdf.py` run by hand build from the pages `convert.py` read and filtered, under `output/work/`, or the folder `--intermediates` names, which are Pandoc's JSON in the version of its document types the Pandoc that wrote them writes (`pandoc-api-version`). An older Pandoc can't read a newer one's: Pandoc 3.14 refuses what 3.15 writes, though 3.15 reads 3.14's. So each asks the Pandoc on the path whether it reads the pages' version before it runs Pandoc on them, and where it can't, or the pages are of two versions, it stops, saying so, and builds nothing. Convert the book again with that Pandoc, or build it with the one that converted it. `convert.py` itself reads its pages anew whenever it builds, and a Pandoc other than the last build's builds every target again, since its version is in each target's stamp.
+
 **An `output/` a run didn't make is left alone.** A run marks the `output/` it makes (`output/.textbookimprover`), and stops at one that holds files and has no mark, since it would otherwise delete folders there.
 
 ## What a part reads

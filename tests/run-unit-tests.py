@@ -4839,6 +4839,49 @@ end
     ]
 
 
+def check_api_problem():
+    """A build run by hand (build-epub.py, build-pdf.py) stops before it
+    builds anything where the Pandoc on the path can't read the pages a
+    run wrote, as an older Pandoc can't read a newer one's JSON
+    (bookassembly.api_problem, pandocrun.reads_api): the version is asked
+    of Pandoc itself, once a version."""
+    import bookassembly
+    import pandocrun
+    work = scratch("api-problem-")
+    own = json.loads(subprocess.run(["pandoc", "-f", "markdown", "-t", "json"], input="",
+                                    capture_output=True, text=True,
+                                    check=True).stdout)["pandoc-api-version"]
+
+    def folder(name, versions):
+        path = os.path.join(work, name)
+        os.makedirs(path)
+        for n, version in enumerate(versions):
+            with open(os.path.join(path, "p%d%s" % (n, bookassembly.INTERMEDIATE)), "w",
+                      encoding="utf-8") as fh:
+                json.dump({"pandoc-api-version": version, "meta": {}, "blocks": []}, fh)
+        return path, ["p%d" % n for n in range(len(versions))]
+    same = bookassembly.api_problem(*folder("same", [own, own]))
+    newer = bookassembly.api_problem(*folder("newer", [[own[0], own[1] + 50]] * 2))
+    mixed = bookassembly.api_problem(*folder("mixed", [own, [own[0], own[1] + 50]]))
+    odd = bookassembly.api_problem(*folder("odd", ["1.23"]))
+    return [
+        ("pages in the Pandoc's own version: no problem", lambda: same is None or fail(same)),
+        ("pages in a newer version than the Pandoc reads: the build stops, saying so",
+         lambda: newer is not None and "(p0 first)" in newer
+         and "version %d.%d (pandoc-api-version)" % (own[0], own[1] + 50) in newer
+         and "Convert the book again" in newer or fail(newer)),
+        ("pages in two versions: the build stops, saying to convert again",
+         lambda: mixed is not None and "2 JSON versions" in mixed or fail(mixed)),
+        ("a version that isn't a list of numbers: refused, and not given to Pandoc",
+         lambda: odd is not None and "version unknown" in odd
+         and pandocrun.reads_api("1.23") is False
+         and pandocrun.reads_api([1, True]) is False or fail(odd)),
+        ("Pandoc asked once a version",
+         lambda: (own[0], own[1] + 50) in pandocrun._API_READS
+         and tuple(own) in pandocrun._API_READS),
+    ]
+
+
 def check_limits():
     """lib/limits.py: sizes and times as given; how many of a kind run side
     by side, from the machine's memory or --jobs; what a run warns of; and
@@ -29623,6 +29666,8 @@ GROUPS = [
      check_output_links),
     ("bin/deck-hidden.lua and lib/decks.py, a deck's slides headed {.hidden}",
      check_hidden_slides),
+    ("lib/bookassembly.py, pages a Pandoc newer than the one on the path wrote",
+     check_api_problem),
     ("lib/limits.py, what each program a run starts may use", check_limits),
     ("a JVM a run starts given the run's temporary folder", check_java_temp),
     ("veraPDF that writes no report says why", check_verapdf_no_report),

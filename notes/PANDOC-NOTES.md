@@ -628,6 +628,8 @@ Measured on 3.12.1, 2026-10-09, for the question of ODT and ODP as formats for d
 
 **A heading in a deck's speaker notes counts toward the slide level Pandoc works out**: a cue written `# Cue` in the notes made a deck's sections slides (Pandoc 3.12.1, 2026-10-11). The run notes such a heading, with what the level would be without it (`docs/slides.md`).
 
+**3.15's JSON is pandoc-types 1.24, which 3.14 can't read.** 3.15 writes `"pandoc-api-version":[1,24]` and reads 3.14's `[1,23,1]`; 3.14 refuses 1.24 with "Incompatible API versions: encoded with [1,24] but attempted to decode with [1,23,1,2]" (measured 2026-12-17). A document's `meta` is an object in both. A page converted with 3.15 and built by hand with 3.14 stopped so; `build-epub.py` and `build-pdf.py` now ask the Pandoc on the path first (`bookassembly.api_problem`).
+
 ## Reproducible builds
 
 What building twice the same way showed, measured by 2026-11-06 with 3.13, on `main` at a851945, and not run again since.

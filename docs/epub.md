@@ -1,6 +1,6 @@
 # Building an EPUB
 
-One EPUB for the whole book, assembled from the same pages the cartridge holds and ordered by the same `project.contents`. Declare an `epub3` target and `convert.py` builds it after the pages, or run `bin/build-epub.py` on its own in a project that has already been converted.
+One EPUB for the whole book, assembled from the same pages the cartridge holds and ordered by the same `project.contents`. Declare an `epub3` target and `convert.py` builds it after the pages, or run `bin/build-epub.py` on its own in a project that has already been converted. Run so, it builds with the Pandoc on the path, which must read the pages the conversion wrote ([A build by hand](layout.md#what-a-run-writes)).
 
 ## Declaring the target
 

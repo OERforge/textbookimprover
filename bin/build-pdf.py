@@ -69,7 +69,7 @@ except ImportError:
     sys.exit("Cannot find the configuration library. It should be in a "
              "lib/ directory beside bin/.")
 from bookassembly import (  # noqa: E402
-    INTERMEDIATE, Assembly, load_documents, targets_of, plan_book, load_page,
+    INTERMEDIATE, api_problem, Assembly, load_documents, targets_of, plan_book, load_page,
     page_id, page_title, stringify, wants_title_page, cut_edition,
 )
 from bookcontents import (flatten_pages, is_generated, generated_kinds, leave_out,  # noqa: E402
@@ -2856,6 +2856,11 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     if not wants_title_page(str(resolved["title_page"]), tree, assembly) \
             and "title" in meta:
         meta["title-meta"] = meta_string(meta_plain(meta.pop("title")))
+    # Pages a Pandoc newer than this one wrote stop the build here, saying
+    # so, where Pandoc would stop it with "Incompatible API versions".
+    problem = api_problem(pages_dir, real)
+    if problem:
+        sys.exit(problem + " Nothing was built.")
     document = {
         "pandoc-api-version": load_page(pages_dir,
                                         real[0])["pandoc-api-version"],

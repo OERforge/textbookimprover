@@ -75,9 +75,54 @@ def page_stems(pages_dir):
                    if f.endswith(INTERMEDIATE)), key=natural_key)
 
 
+# The pandoc-api-version of each page load_page has read, by its path.
+API_VERSIONS = {}
+
+
 def load_page(pages_dir, stem):
-    with open(os.path.join(pages_dir, stem + INTERMEDIATE), encoding="utf-8") as fh:
-        return json.load(fh)
+    path = os.path.join(pages_dir, stem + INTERMEDIATE)
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    API_VERSIONS[os.path.abspath(path)] = doc.get("pandoc-api-version") \
+        if isinstance(doc, dict) else None
+    return doc
+
+
+def api_problem(pages_dir, stems):
+    """Why the Pandoc this build runs can't read the pages, or None. A
+    page convert.py wrote is Pandoc's JSON, in the version of
+    pandoc-types the Pandoc that converted it writes, and a build run by
+    hand reads it with whatever Pandoc is on the path then, which may be
+    older: Pandoc 3.14 refuses what 3.15 writes. Said before anything is
+    built, where Pandoc would have stopped later, as "Incompatible API
+    versions". Each page is read as load_page reads it, but those it has
+    read already."""
+    import pandocrun
+    versions = {}
+    for stem in stems:
+        path = os.path.abspath(os.path.join(pages_dir, stem + INTERMEDIATE))
+        if path not in API_VERSIONS:
+            try:
+                load_page(pages_dir, stem)
+            except (OSError, ValueError):
+                continue
+        version = API_VERSIONS.get(path)
+        versions.setdefault(json.dumps(version), (version, stem))
+    where = projectpaths.placed(pages_dir)
+    if len(versions) > 1:
+        return (f"The pages in {where} were written by Pandocs of {len(versions)} JSON "
+                "versions (pandoc-api-version): convert the book again with convert.py, "
+                "which writes them all anew.")
+    for version, stem in versions.values():
+        reads = pandocrun.reads_api(version)
+        if reads is False:
+            shown = ".".join(map(str, version)) if isinstance(version, list) \
+                and all(type(n) is int for n in version) else "unknown"
+            return (f"The pages in {where} ({stem} first) were written by a Pandoc whose "
+                    f"JSON is version {shown} (pandoc-api-version), which the Pandoc on the "
+                    "path can't read. Convert the book again with this Pandoc (convert.py "
+                    "writes the pages anew), or build it with the Pandoc that converted it.")
+    return None
 
 
 def stringify(node, texts=None):

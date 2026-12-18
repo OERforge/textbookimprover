@@ -147,6 +147,35 @@ def too_deep(path):
     return False
 
 
+_API_READS = {}
+
+
+def reads_api(version):
+    """Whether the Pandoc a script starts (PANDOC) reads JSON written in
+    pandoc-types' version, a list of numbers as a document's
+    pandoc-api-version gives it: Pandoc 3.15 writes 1.24 and reads 1.23,
+    and 3.14, which writes 1.23, refuses 1.24 ("Incompatible API
+    versions"). Asked of Pandoc itself, with an empty document of that
+    version, since its rule isn't written here; once a version a process.
+    False for a version that isn't a short list of numbers, None where
+    Pandoc couldn't be asked."""
+    import json
+    if not (isinstance(version, list) and 1 <= len(version) <= 4
+            and all(type(n) is int and 0 <= n < 1000000 for n in version)):
+        return False
+    key = tuple(version)
+    if key not in _API_READS:
+        try:
+            done = subprocess.run([*command(), "-f", "json", "-t", "json"],
+                                  input=json.dumps({"pandoc-api-version": version, "meta": {},
+                                                    "blocks": []}),
+                                  capture_output=True, text=True, timeout=60)
+            _API_READS[key] = done.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            _API_READS[key] = None
+    return _API_READS[key]
+
+
 def json_reading(command):
     """(source, output) where command runs Pandoc to read a source in
     another format into JSON in a file (-f FORMAT -t json -o FILE), the

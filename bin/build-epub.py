@@ -82,7 +82,7 @@ import people  # noqa: E402
 import projectpaths  # noqa: E402
 import tiversion  # noqa: E402
 from bookassembly import (  # noqa: E402
-    INTERMEDIATE, page_id, load_page, inlines, header, Assembly, meta_text,
+    INTERMEDIATE, api_problem, page_id, load_page, inlines, header, Assembly, meta_text,
     load_documents, targets_of, plan_book, wants_title_page, formula_texts,
     cut_edition,
     # not used here, but the EPUB tests reach them through this module
@@ -1364,6 +1364,11 @@ def build(paths, name, resolved, keep, intermediates=None):
         assembly.mark_notes()
         assembly.blocks.append(header(1, inlines(assembly.notes_title), page_id("notes")))
 
+    # Pages a Pandoc newer than this one wrote stop the build here, saying
+    # so, where Pandoc would stop it with "Incompatible API versions".
+    problem = api_problem(pages_dir, real)
+    if problem:
+        sys.exit(problem + " Nothing was built.")
     document = {
         "pandoc-api-version": load_page(pages_dir,
                                         real[0])["pandoc-api-version"],
