@@ -252,6 +252,91 @@ def case_beside_package(work):
     ]
 
 
+def case_settings_names(work):
+    """Names a program run in the part's folder may take for its own
+    settings: an EPUB whose manifest names a .git/ folder's files, an
+    .envrc, and, in a folder of pictures, a HEAD beside objects/ and
+    refs/, which Git takes for a repository with no dot name at all; a
+    cartridge whose resource names the same; and a Jekyll site that holds
+    them. Each unpacker writes none of the dot names and not the HEAD,
+    says so in its report, and writes the rest. The files here hold a
+    word each and are nobody's repository."""
+    os.makedirs(work)
+    names = [".git/HEAD", ".git/config", ".git/objects/keep", ".git/refs/keep", ".envrc",
+             "figs/HEAD", "figs/config", "figs/objects/keep", "figs/refs/keep", "figs/a.txt"]
+    epub = os.path.join(work, "small.epub")
+    build_epub(epub, OPF.replace(
+        '<item id="css" href="style.css" media-type="text/css"/>',
+        '<item id="css" href="style.css" media-type="text/css"/>\n' + "\n".join(
+            f'<item id="x{n}" href="{name}" media-type="text/plain"/>'
+            for n, name in enumerate(names))))
+    with zipfile.ZipFile(epub, "a") as z:
+        for name in names:
+            z.writestr("OEBPS/" + name, "dummy\n")
+    out = os.path.join(work, "small")
+    result = tool("unpack-epub.py", epub, "-o", out, "--part", "book")
+    with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+        report = sorted(r["Where"] for r in csv.DictReader(fh) if r["Check"] == "settings-name")
+    course = os.path.join(work, "course.imscc")
+    with zipfile.ZipFile(course, "w") as z:
+        z.writestr("imsmanifest.xml", SMALL_CARTRIDGE.replace(
+            '<file href="a.html"/>',
+            '<file href="a.html"/>' + "".join(f'<file href="{name}"/>' for name in names)))
+        z.writestr("a.html", "<html><head><title>Page A</title></head>"
+                             "<body><p>A page.</p></body></html>")
+        for name in names:
+            z.writestr(name, "dummy\n")
+    lms = os.path.join(work, "lms")
+    cartridge = tool("unpack-cartridge.py", course, "-o", lms, "--part", "book")
+    with open(P(lms).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+        lms_report = sorted(r["Where"] for r in csv.DictReader(fh)
+                            if r["Check"] == "settings-name")
+    site = os.path.join(work, "site")
+    for name, text in list(JEKYLL.items()) + [(name, "dummy\n") for name in names]:
+        path = os.path.join(site, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb" if isinstance(text, bytes) else "w") as fh:
+            fh.write(text)
+    book = os.path.join(work, "book")
+    jekyll = tool("unpack-jekyll.py", site, "-o", book, "--part", "book")
+    with open(P(book).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+        site_report = sorted(r["Where"] for r in csv.DictReader(fh)
+                             if r["Check"] == "settings-name")
+
+    def written(project):
+        top = P(project).sources()
+        return sorted(os.path.relpath(os.path.join(here, name), top).replace(os.sep, "/")
+                      for here, _, files in os.walk(top) for name in files
+                      if name.startswith(".") or "/." in here.replace(os.sep, "/")
+                      or here.endswith("figs"))
+
+    kept = ["figs/a.txt", "figs/config"]
+    return [
+        ("an EPUB's dot names and the HEAD that would make a folder a repository aren't "
+         "written, and the files beside them are",
+         lambda: result.returncode == 0
+         and written(out) == kept
+         and os.path.isfile(P(out).source("figs", "objects", "keep"))
+         or fail(repr((result.returncode, written(out), result.stderr[-300:])))),
+        ("and the report names each",
+         lambda: report == ["OEBPS/.envrc", "OEBPS/.git/HEAD", "OEBPS/.git/config",
+                            "OEBPS/.git/objects/keep", "OEBPS/.git/refs/keep",
+                            "OEBPS/figs/HEAD"] or fail(repr(report))),
+        ("a cartridge's aren't written either, and its report names each",
+         lambda: cartridge.returncode == 0 and written(lms) == kept
+         and lms_report == [".envrc", ".git/HEAD", ".git/config", ".git/objects/keep",
+                            ".git/refs/keep", "figs/HEAD"]
+         or fail(repr((cartridge.returncode, written(lms), lms_report,
+                       cartridge.stderr[-300:])))),
+        ("a Jekyll site's dot files are left where they are, as its dot folders are, and "
+         "the HEAD is named in its report",
+         lambda: jekyll.returncode == 0 and written(book) == kept
+         and site_report == ["figs/HEAD"]
+         or fail(repr((jekyll.returncode, written(book), site_report,
+                       jekyll.stderr[-300:])))),
+    ]
+
+
 def case_people(work):
     os.makedirs(work)
     epub = os.path.join(work, "people.epub")
@@ -1235,6 +1320,7 @@ def case_from_address(work):
 CASES = [
     ("unpacking", case_unpack),
     ("a file the manifest names beside the package", case_beside_package),
+    ("names a program may take for its own settings", case_settings_names),
     ("an EPUB's people, by their roles", case_people),
     ("a declared page that was split", case_split_source),
     ("converting what was unpacked", case_convert),

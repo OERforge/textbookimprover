@@ -272,6 +272,47 @@ def unwrapped(entries):
     return strip
 
 
+def without_settings_names(entries, strip, notes):
+    """entries, [(info, parts)] of an archive's files, less those a program
+    run in the book's folder may take for its own settings, which aren't
+    extracted (unpacking.settings_names): one under a name beginning with
+    a dot, a .git/ above all, whose config can name a command for Git to
+    run, and a file named HEAD that Git would take its folder for a
+    repository by. A zip whose book held a .git/ had it written among the
+    sources (measured, 2026-12-18). notes gets a row for each dot name at
+    the place it begins, with how many files it held, since a folder
+    zipped with its repository holds thousands, and one for each HEAD. A
+    LaTeX book's .latexmkrc beside its sources is kept: a run reads it
+    only with --trust-latexmkrc (LATEXMKRC_NAMES)."""
+    import unpacking
+    relative = {id(info): "/".join(parts[strip:]) for info, parts in entries}
+
+    def kept_dot(parts):
+        return parts[-1] == ".latexmkrc" and not any(p.startswith(".") for p in parts[:-1])
+
+    refused = unpacking.settings_names(
+        [relative[id(info)] for info, parts in entries if not kept_dot(parts[strip:])])
+    dotted, kept = {}, []
+    for info, parts in entries:
+        why = refused.get(relative[id(info)])
+        if why is None or kept_dot(parts[strip:]):
+            kept.append((info, parts))
+            continue
+        first = next((i for i, p in enumerate(parts) if p.startswith(".")), None)
+        if first is None:
+            notes.append(("/".join(parts), unpacking.SETTINGS_NAME,
+                          why.replace("not written", "not extracted")))
+        else:
+            shown = "/".join(parts[:first + 1]) + ("/" if len(parts) > first + 1 else "")
+            dotted[shown] = dotted.get(shown, 0) + 1
+    for shown, count in sorted(dotted.items()):
+        notes.append((shown, unpacking.SETTINGS_NAME,
+                      f"{count} file(s) under a name beginning with a dot, which a program "
+                      "run in the folder may take for its own settings (Git's can name a "
+                      "command to run); not extracted"))
+    return kept
+
+
 def extract_zip(path, work):
     """A plain zip's files, written into work. Folders that wrap everything
     ("My Book/...") are dropped, so the sources sit at the top where
@@ -304,7 +345,7 @@ def extract_zip(path, work):
                 continue
             entries.append((info, parts))
         strip = unwrapped(entries)
-        for info, parts in entries:
+        for info, parts in without_settings_names(entries, strip, notes):
             dest = os.path.join(work, *parts[strip:])
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with archive.open(info) as source, open(dest, "wb") as out:
@@ -327,7 +368,8 @@ def extract_tar(path, work):
         for info in archive:
             if info.isfile():
                 files, total = files + 1, total + info.size
-                problem = unpacking.over_limits(os.path.basename(path), files, total)
+                problem = unpacking.over_limits(os.path.basename(path), files, total,
+                                                os.path.getsize(path))
                 if problem:
                     die(f"{problem}, more than a run unpacks. Nothing was converted.")
             parts = archive_entry(info.name)
@@ -343,7 +385,7 @@ def extract_tar(path, work):
                 continue
             entries.append((info, parts))
         strip = unwrapped(entries)
-        for info, parts in entries:
+        for info, parts in without_settings_names(entries, strip, notes):
             dest = os.path.join(work, *parts[strip:])
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with archive.extractfile(info) as source, open(dest, "wb") as out:

@@ -175,13 +175,47 @@ def outside_part(relative):
             or ".." in name.split("/"))
 
 
+# The kind, in an unpacker's report, of a file left out as one a program
+# run in the part's folder may take for its own settings.
+SETTINGS_NAME = "settings-name"
+
+
+def settings_names(relatives):
+    """{relative: why it isn't written} for those of relatives, paths below
+    a part's sources made from an archive's own names, that a program run
+    in the part's folder may take for its own settings: one under a name
+    beginning with a dot (.git/config, .envrc), and a file named HEAD that
+    Git would take its folder for a repository by, no dot needed
+    (bags.repository_heads, among those left once the dot names are out).
+    An EPUB whose manifest named .git/HEAD, .git/config, and a file in
+    each of .git/objects/ and .git/refs/ had them written among the
+    sources, where git status ran the command its config named (measured,
+    2026-12-18); a project archive refuses a dot name for the same reason
+    (archives.check)."""
+    refused = {}
+    for relative in relatives:
+        if bags.dot_name(relative):
+            refused[relative] = ("it's under a name beginning with a dot, which a program run "
+                                 "in the folder may take for its own settings (Git's can name "
+                                 "a command to run); not written")
+    for relative in bags.repository_heads([r for r in relatives if r not in refused]):
+        refused[relative] = ("with objects and refs beside it, or a commondir, Git would take "
+                             "its folder for a repository and run what the folder's config "
+                             "names; not written")
+    return refused
+
+
 def write_file(out, relative, data):
     """data, bytes, written to relative below the part's sources, through
     no link (projectpaths.open_below); returns the file's path. A path
-    outside_part refuses raises ValueError, so an unpacker that didn't ask
-    first writes nothing outside the part."""
+    outside_part refuses, or one under a name beginning with a dot, raises
+    ValueError, so an unpacker that didn't ask first (outside_part,
+    settings_names) writes nothing outside the part, and no dot name in
+    it."""
     if outside_part(relative):
         raise ValueError(f"{relative} would land outside the part's folder")
+    if bags.dot_name(relative):
+        raise ValueError(f"{relative} is under a name beginning with a dot")
     dest = P(out).source(*str(relative).split("/"))
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     with projectpaths.open_below(P(out).top(), dest, "wb") as fh:
@@ -189,14 +223,17 @@ def write_file(out, relative, data):
     return dest
 
 
-def over_limits(label, files, total):
+def over_limits(label, files, total, packed=None):
     """Why an archive of files files and total bytes in all is more than
     an unpacker takes, or None: the limits a project archive is held to
-    (bags.MOST_FILES, bags.MOST_BYTES)."""
+    (bags.MOST_FILES, bags.MOST_BYTES), and for a tar, whose file is
+    packed bytes, how far it may expand (bags.tar_expands)."""
     if files > bags.MOST_FILES:
         return f"{label} holds more than {bags.MOST_FILES} files"
     if total > bags.MOST_BYTES:
         return f"{label} holds more than {bags.MOST_BYTES >> 30} GB"
+    if packed is not None and bags.tar_expands(total, packed):
+        return f"{label} expands more than {bags.MOST_RATIO} times"
     return None
 
 

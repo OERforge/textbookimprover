@@ -10435,6 +10435,13 @@ def case_zip(work):
         z.writestr("My Book/.DS_Store", "junk")
         z.writestr("__MACOSX/My Book/._ch1.md", "junk")
         z.writestr("../evil.txt", "outside")
+        # Names a program run in the part's folder may take for its own
+        # settings: a repository's folder zipped with the book, and a
+        # HEAD beside objects/ and refs/, a repository to Git with no dot
+        # name. A word each, nobody's repository.
+        for name in (".git/HEAD", ".git/config", ".git/objects/keep", ".gitignore",
+                     "figs/HEAD", "figs/config", "figs/objects/keep", "figs/refs/keep"):
+            z.writestr("My Book/" + name, "dummy\n")
     sources = os.path.join(book, "src", "book")
     first = run(book)
     if os.path.exists(os.path.join(sources, "ch2.md")):
@@ -10488,6 +10495,8 @@ def case_zip(work):
         fh.write("# One\n")
     with tarfile.open(os.path.join(short, "upstream", "chapters.tbz2"), "w:bz2") as t:
         t.add(os.path.join(short, "ch1.md"), "chapters/ch1.md")
+        t.add(os.path.join(short, "ch1.md"), "chapters/.git/config")
+        t.add(os.path.join(short, "ch1.md"), "chapters/.envrc")
     os.remove(os.path.join(short, "ch1.md"))
     with open(os.path.join(short, "project.yaml"), "w") as fh:
         fh.write("project:\n  parts:\n    book:\n      kind: book\n"
@@ -10529,6 +10538,21 @@ def case_zip(work):
          and "unsafe-path" in report),
         ("in unpack-report.csv, which starts with a byte-order mark, for Excel",
          lambda: report_marked),
+        ("a name beginning with a dot, a repository's folder among them, and a HEAD that "
+         "would make its folder a repository aren't extracted from a zip or a tar, the "
+         "files beside them are, and the report names each",
+         lambda: sorted(os.path.relpath(os.path.join(here, name), sources).replace(os.sep, "/")
+                        for here, _dirs, names in os.walk(sources) for name in names
+                        if name.startswith(".") or "/." in here.replace(os.sep, "/")
+                        or here.endswith("figs")) == ["figs/config"]
+         and os.path.isfile(os.path.join(sources, "figs", "objects", "keep"))
+         and all(row in report for row in (
+             'My Book/.git/,settings-name,"3 file(s)',
+             'My Book/.gitignore,settings-name,"1 file(s)',
+             "My Book/figs/HEAD,settings-name,"))
+         and [name for _here, _dirs, names in os.walk(os.path.join(short, "src"))
+              for name in names] == ["ch1.md"]
+         or fail(repr(sorted(os.listdir(sources))) + report[-600:])),
         ("the project's own conversion.yaml is the one read, the zip's left among the "
          "sources",
          lambda: os.path.exists(os.path.join(sources, "conversion.yaml"))

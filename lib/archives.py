@@ -526,6 +526,12 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         check_thin([f for f in kept_files if f.get("held") == "no" and "url" in f])
     clash = [f["path"] for f in held if f["path"] in OWN]
     problems = portable_problems([f["path"] for f in held])
+    # What unpacking would refuse the archive for (check): better said here.
+    heads = bags.repository_heads([f["path"] for f in held])
+    if heads:
+        problems.append(f"{_listed(heads)} has objects and refs beside it, or a commondir: "
+                        "Git would take that folder for a repository, so an archive that "
+                        "held it would be refused")
     if clash:
         problems.append(f"{_listed(clash)} has a name an archive gives a file of "
                         "TextbookImprover's own")
@@ -923,6 +929,11 @@ def _outputs_to_pack(root, made):
         raise Stop("--with-outputs packs the outputs the build record lists, and it lists "
                    "none. Nothing was packed.")
     problems = portable_problems([e["path"] for e in entries])
+    heads = bags.repository_heads([e["path"] for e in entries])
+    if heads:
+        problems.append(f"{_listed(heads)} has objects and refs beside it, or a commondir: "
+                        "Git would take that folder for a repository, so an archive that "
+                        "held it would be refused")
     if problems:
         raise Stop("The build's outputs can't all be packed:\n  " + "\n  ".join(problems)
                    + "\nNothing was packed.")
@@ -1242,6 +1253,12 @@ def check(folder):
                                 "which packing never puts in a project archive and which a "
                                 "program run in the folder may take for its own settings (Git's "
                                 "can name a command to run)")
+            heads = _repository_heads(data, held | listed)
+            if heads:
+                problems.append(f"it holds {_listed(heads)} beside objects and refs, or a "
+                                "commondir: Git would take that folder for a repository, "
+                                "with no name starting with a dot, and its config can name "
+                                "a command to run")
             problems.extend(_record_problems(data, manifest, held))
             outputs = {e["path"] for e in manifest["files"]
                        if e.get("role") == projectarchive.OUTPUT_ROLE}
@@ -1257,6 +1274,11 @@ def check(folder):
             warnings.append(f"data/ holds {_listed(dotted)}, under a name starting with a dot; "
                             "a program run in the folder extracted may take it for its own "
                             "settings (Git's can name a command to run)")
+        heads = _repository_heads(data, {p[5:] for p in found.payload})
+        if heads:
+            warnings.append(f"data/ holds {_listed(heads)} beside objects and refs, or a "
+                            "commondir: Git would take that folder, once extracted, for a "
+                            "repository, and its config can name a command to run")
     said = crate.check(data) if os.path.isdir(data) else None
     if said is not None:
         problems.extend(f"its crate: {p}" for p in said[0])
@@ -1324,7 +1346,21 @@ def _record_problems(data, manifest, held):
 
 
 def _dot_name(path):
-    return any(name.startswith(".") for name in path.split("/"))
+    return bags.dot_name(path)
+
+
+def _repository_heads(data, paths):
+    """Those of paths, files from data, an extracted bag's data/ folder,
+    that Git would take their folder for a repository by
+    (bags.repository_heads), with the folders data/ holds counted in:
+    extracting makes a folder a zip holds alone, and an empty objects/
+    and refs/ are all Git asks beside a HEAD."""
+    folders = []
+    for here, dirs, _files in os.walk(data):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(here, d)))
+        folders.extend(os.path.relpath(os.path.join(here, d), data).replace(os.sep, "/")
+                       for d in dirs)
+    return bags.repository_heads(sorted(paths), folders)
 
 
 def _sha256(path):
@@ -1411,6 +1447,16 @@ def extract(path, dest=None, cwd=None, fetch=None, outputs=True, as_sources=None
                            "program run in the folder may take for its own settings: "
                            + ", ".join(projectarchive.shown(d) for d in dotted[:5])
                            + ". Nothing was extracted.")
+            heads = _repository_heads(data, [
+                os.path.relpath(os.path.join(here, n), data).replace(os.sep, "/")
+                for here, _dirs, files in os.walk(data) for n in files])
+            if heads:
+                raise Stop("It's a bag of someone else's whose files would be a project's "
+                           "sources, and it holds "
+                           + ", ".join(projectarchive.shown(h) for h in heads[:5])
+                           + " beside objects and refs, or a commondir: Git would take "
+                           "that folder for a repository, and its config can name a command "
+                           "to run. Nothing was extracted.")
         name = os.path.basename(checked.root)
         if dest is None:
             if bags.name_problem(name) or "/" in name or name.startswith((".", "-")):

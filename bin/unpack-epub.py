@@ -49,9 +49,9 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import epubsource
-    from unpacking import (Placed, add_part_option, contents_tree, outside_part,
-                           project_yaml, sort_people, write_file, write_report,
-                           summarize, zip_problem)
+    from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
+                           outside_part, project_yaml, settings_names, sort_people,
+                           write_file, write_report, summarize, zip_problem)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -122,8 +122,13 @@ def main():
                           "the spine marks this file as outside the reading "
                           "order"))
 
-    # Everything else the manifest names, where it sat.
+    # Everything else the manifest names, where it sat, but a name a
+    # program run in the part's folder may take for its own settings.
     pages = {p for p, _ in package.spine}
+    refused = settings_names([
+        posixpath.relpath(path, package.root or ".")
+        for path, _kind, _props in package.manifest.values()
+        if path not in pages and path not in (package.nav_path, package.ncx_path)])
     for path, kind, _props in package.manifest.values():
         if path in pages or path in (package.nav_path, package.ncx_path):
             continue
@@ -141,6 +146,9 @@ def main():
             notes.append((path, "unsafe-path",
                           "the manifest names it outside the package's folder, "
                           "so it would land outside the part; not written"))
+            continue
+        if relative in refused:
+            notes.append((path, SETTINGS_NAME, refused[relative]))
             continue
         write_file(out, relative, data)
         shown = kind.startswith("image/") or relative.lower().endswith(

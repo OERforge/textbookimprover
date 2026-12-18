@@ -68,7 +68,8 @@ try:
     import yaml
     from names import safe_stem
     from oerconfig import safe_load
-    from unpacking import CONTENTS_DEPTH, Placed, add_part_option, write_report, summarize
+    from unpacking import (CONTENTS_DEPTH, SETTINGS_NAME, Placed, add_part_option,
+                           settings_names, write_report, summarize)
 except ImportError as exc:
     sys.exit(f"Cannot find the library ({exc}). It should be in a lib/ "
              "directory beside bin/, and PyYAML must be installed.")
@@ -354,14 +355,20 @@ def main():
             notes.append(("site", kind, f"{counts[kind]} {label}"))
 
     # The files the pages use: everything outside the skipped directories
-    # that isn't a page or the site's own machinery.
+    # that isn't a page or the site's own machinery, or a name a program
+    # run in the part's folder may take for its own settings: a dot file,
+    # as a dot folder (a .git file names a repository's folder to Git as a
+    # .git folder is one), and a HEAD that makes its folder a repository
+    # to Git (unpacking.settings_names).
+    copies = []
     for directory, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS
                    and not d.startswith(".")
                    and not os.path.islink(os.path.join(directory, d))]
         for name in files:
-            if name.endswith((".md", ".markdown", ".yml", ".yaml", ".gemspec",
-                              ".lock")) or name in ("Gemfile", "CNAME"):
+            if name.startswith(".") or name.endswith(
+                    (".md", ".markdown", ".yml", ".yaml", ".gemspec",
+                     ".lock")) or name in ("Gemfile", "CNAME"):
                 continue
             path = os.path.join(directory, name)
             if os.path.islink(path):
@@ -372,9 +379,15 @@ def main():
                 with open(path, "rb") as fh:
                     if fh.read(3) == b"---":
                         continue
-            dest = P(out).source(os.path.relpath(path, src))
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            shutil.copy2(path, dest, follow_symlinks=False)
+            copies.append((path, os.path.relpath(path, src).replace(os.sep, "/")))
+    refused = settings_names([relative for _, relative in copies])
+    for path, relative in copies:
+        if relative in refused:
+            notes.append((relative, SETTINGS_NAME, refused[relative]))
+            continue
+        dest = P(out).source(*relative.split("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(path, dest, follow_symlinks=False)
 
     tree = tree_from_front_matter(pages)
     project = {"project": {

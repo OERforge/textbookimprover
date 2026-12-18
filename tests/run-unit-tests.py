@@ -29789,6 +29789,115 @@ def check_active_base_and_refresh():
     ]
 
 
+def check_settings_names():
+    """What an unpacker leaves out as a name a program run in the part's
+    folder may take for its own settings: bags.dot_name, a name beginning
+    with a dot anywhere in a path; bags.repository_heads, a file named
+    HEAD beside objects and refs, or beside a commondir, in any case and
+    with a folder a zip holds alone counted, and no other HEAD;
+    unpacking.settings_names, both, a HEAD looked for among what's left
+    once the dot names are out; unpacking.write_file refusing a dot name;
+    convert.py's without_settings_names, a zip's or a tar's entries
+    without them, a row for each dot name where it begins with its count
+    and one for each HEAD, a LaTeX book's .latexmkrc beside its sources
+    kept; and archives._repository_heads, which a project archive's check
+    asks, on a folder holding an empty objects/ and refs/."""
+    import archives
+    import bags
+    import unpacking
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_settings_names")
+    dotted = [bags.dot_name(n) for n in (".git/config", "a/.envrc", "a\\.git\\x", "a/b.c",
+                                         "a.b/c", "..x")]
+    heads = [
+        bags.repository_heads(["src/book/HEAD", "src/book/config", "src/book/objects/k",
+                               "src/book/refs/k", "src/book/one.md"]),
+        bags.repository_heads(["a/Head", "a/COMMONDIR", "b/HEAD", "b/objects/x"]),
+        bags.repository_heads(["HEAD", "one.md"], folders=["objects", "refs"]),
+        bags.repository_heads(["x/HEAD.md", "x/objects/a", "x/refs/b", "HEAD", "refs/x"]),
+    ]
+    refused = unpacking.settings_names([".git/HEAD", ".git/objects/a", ".git/refs/a", "one.md",
+                                        "fig/HEAD", "fig/objects/a", "fig/refs/a", "img/HEAD"])
+    out = scratch("settings-names-")
+    try:
+        unpacking.write_file(out, ".git/config", b"x")
+        wrote = "written"
+    except ValueError as error:
+        wrote = str(error)
+
+    class Entry:
+        pass
+
+    names = ["Book/one.md", "Book/.git/HEAD", "Book/.git/config", "Book/.git/objects/a",
+             "Book/.gitignore", "Book/.latexmkrc", "Book/sub/.latexmkrc", "Book/.x/.latexmkrc",
+             "Book/fig/HEAD", "Book/fig/objects/a", "Book/fig/refs/a"]
+    entries = [(Entry(), name.split("/")) for name in names]
+    notes = []
+    kept = ["/".join(parts) for _, parts in convert.without_settings_names(entries, 1, notes)]
+    data = os.path.join(out, "data")
+    for folder in ("src/book/objects", "src/book/refs", "src/slides"):
+        os.makedirs(os.path.join(data, *folder.split("/")))
+    on_disk = archives._repository_heads(data, {"src/book/HEAD", "src/slides/HEAD"})
+    return [
+        ("a name beginning with a dot, anywhere in a path, with either slash",
+         lambda: dotted == [True, True, True, False, False, True] or fail(repr(dotted))),
+        ("a HEAD beside objects and refs, or a commondir, in any case, a folder held alone "
+         "counted, and no other HEAD",
+         lambda: heads == [["src/book/HEAD"], ["a/Head"], ["HEAD"], []] or fail(repr(heads))),
+        ("an unpacker's rule names each dot name and the HEAD that would make a repository, "
+         "and no other file",
+         lambda: sorted(refused) == [".git/HEAD", ".git/objects/a", ".git/refs/a", "fig/HEAD"]
+         and "beginning with a dot" in refused[".git/HEAD"]
+         and "repository" in refused["fig/HEAD"] or fail(repr(refused))),
+        ("write_file writes no dot name",
+         lambda: "beginning with a dot" in wrote
+         and not os.path.exists(os.path.join(out, "src")) or fail(wrote)),
+        ("a zip's or a tar's entries without them, .latexmkrc beside the sources kept, a row "
+         "for each dot name where it begins and for each HEAD",
+         lambda: kept == ["Book/one.md", "Book/.latexmkrc", "Book/sub/.latexmkrc",
+                          "Book/fig/objects/a", "Book/fig/refs/a"]
+         and sorted((where, kind, detail.split(" ", 1)[0]) for where, kind, detail in notes) == [
+             ("Book/.git/", "settings-name", "3"), ("Book/.gitignore", "settings-name", "1"),
+             ("Book/.x/", "settings-name", "1"), ("Book/fig/HEAD", "settings-name", "with")]
+         or fail(repr((kept, notes)))),
+        ("a project archive's check counts a folder that holds no file",
+         lambda: on_disk == ["src/book/HEAD"] or fail(repr(on_disk))),
+    ]
+
+
+def check_tar_expansion():
+    """bags.tar_expands, how far a tar may expand: MOST_RATIO times its
+    file once past RATIO_FROM, as a zip's member; and bags.unpack refusing
+    a compressed tar past it before its member is written, one within it
+    unpacked. The tar here holds 4 MB of zeros, 4 KB compressed."""
+    import bags
+    import tarfile
+    work = scratch("tar-expands-")
+    big, small = os.path.join(work, "big.tar.bz2"), os.path.join(work, "small.tar.bz2")
+    for path, size in ((big, 4 << 20), (small, 200 << 10)):
+        with tarfile.open(path, "w:bz2") as archive:
+            info = tarfile.TarInfo("book/zeros.bin")
+            info.size = size
+            archive.addfile(info, io.BytesIO(b"\0" * size))
+    try:
+        bags.unpack(big, os.path.join(work, "big"))
+        said = "unpacked"
+    except bags.Refused as error:
+        said = str(error)
+    took = bags.unpack(small, os.path.join(work, "small"))
+    return [
+        ("a tar may expand to a thousand times its file, once past a megabyte",
+         lambda: bags.tar_expands(bags.RATIO_FROM + 1, 10)
+         and not bags.tar_expands(bags.RATIO_FROM, 10)
+         and not bags.tar_expands(50 << 20, 1 << 20) or fail("tar_expands")),
+        ("a compressed tar that expands further is refused, nothing of it kept",
+         lambda: "expands more than 1000 times" in said
+         and not os.path.exists(os.path.join(work, "big")) or fail(said)),
+        ("one within the limit is unpacked",
+         lambda: os.path.getsize(os.path.join(took, "book", "zeros.bin")) == 200 << 10
+         or fail(repr(os.listdir(took)))),
+    ]
+
+
 def check_active_xslt():
     """lib/activecontent.py's finding for XSLT, which makes markup no tag
     names: a style sheet, by its namespace on any element under any
@@ -30242,6 +30351,8 @@ GROUPS = [
     ("a deprecated setting, packaging.yaml's source_dir", check_deprecated_settings),
     ("a <base> and a refresh, found by both of the active-content check's readings",
      check_active_base_and_refresh),
+    ("the names an unpacker leaves out as a program's own settings", check_settings_names),
+    ("how far a compressed tar may expand", check_tar_expansion),
     ("XSLT, found by the active-content check", check_active_xslt),
 ]
 

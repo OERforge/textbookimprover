@@ -30,8 +30,9 @@ found to be a relative path of printable names in NFC, with no . or ..,
 no backslash, and no name twice, even in another normalization; no
 link, device, or pipe; nothing encrypted; no more than MOST_FILES files
 or MOST_BYTES bytes in all, a zip's member no more than MOST_RATIO times
-its compressed size; no path longer than LONGEST_PATH characters or
-deeper than DEEPEST. A tar is read once, as a stream, so a compressed
+its compressed size, and a tar's members together no more than that many
+times its file (tar_expands); no path longer than LONGEST_PATH characters
+or deeper than DEEPEST. A tar is read once, as a stream, so a compressed
 one is never expanded past what its headers say. Any of those refuses
 the whole archive, writing nothing: a project archive missing a file
 isn't the project. Each file is written through a new name that a link
@@ -259,6 +260,51 @@ def human_size(octets):
 
 # -- unpacking ----------------------------------------------------------------
 
+def dot_name(path):
+    """True where a name in path, a file's from an archive's top with /
+    between its names, begins with a dot: a name a program run in the
+    folder extracted may take for its own settings, as Git takes .git,
+    whose config can name a command to run."""
+    return any(name.startswith(".") for name in str(path).replace("\\", "/").split("/"))
+
+
+def repository_heads(files, folders=()):
+    """The paths among files that Git would take their folder for a
+    repository by, sorted: a file named HEAD that has beside it folders or
+    files named objects and refs, or a file named commondir, which names
+    where those are. files and folders are paths from one top, / between
+    their names; folders, those that may hold no file (a zip can hold a
+    folder alone, and extracting makes it).
+
+    Git needs no .git to take a folder so (is_git_directory, in its
+    setup.c): any command run in such a folder, or below it, reads the
+    folder's config, which can name a command for git status to run
+    (core.fsmonitor), unless the person's safe.bareRepository is
+    "explicit", which isn't Git's default. Git 2.43 ran one in a folder
+    extracted from a project archive whose names passed every other rule
+    here (measured, 2026-12-18). A shell's prompt or an editor may run git
+    status unasked. So an archive from elsewhere is held to this as it is
+    to dot names: without the HEAD the folder isn't a repository. Names
+    are compared without case, as a file system that folds case finds
+    them."""
+    def names_of(path):
+        return [n for n in str(path).replace("\\", "/").split("/") if n not in ("", ".")]
+
+    beside = {}
+    for path in list(files) + list(folders):
+        names = names_of(path)
+        for depth, name in enumerate(names):
+            beside.setdefault("/".join(names[:depth]).casefold(), set()).add(name.casefold())
+    heads = []
+    for path in files:
+        names = names_of(path)
+        if names and names[-1].casefold() == "head":
+            here = beside.get("/".join(names[:-1]).casefold(), set())
+            if {"objects", "refs"} <= here or "commondir" in here:
+                heads.append(path)
+    return sorted(heads)
+
+
 def member_name(name):
     """A member's name with the ./ a tar made of . puts first taken off."""
     while name.startswith("./"):
@@ -418,8 +464,19 @@ def _unpack_zip(path, into, label):
                 _write_member(into, info.filename, source, info.file_size)
 
 
+def tar_expands(total, packed):
+    """Whether total, the bytes a tar's members hold so far by its headers,
+    is more than a tar of packed bytes is let expand to: MOST_RATIO times
+    its file, once past RATIO_FROM, the rule a zip's member is held to. A
+    tar's compression is of the whole, so the whole is what's compared: a
+    gigabyte of zeros is 785 bytes in bzip2 (measured, 2026-12-18), so 12
+    KB would otherwise write MOST_BYTES."""
+    return total > RATIO_FROM and total > MOST_RATIO * max(packed, 1)
+
+
 def _unpack_tar(path, into, label):
     seen = _Members(label)
+    packed = os.path.getsize(path)
     # As a stream, read once: a member's bytes are written as its header
     # is met, so a compressed tar is never expanded past what the headers
     # say, and nothing is written until the folder it lands in is checked
@@ -437,6 +494,9 @@ def _unpack_tar(path, into, label):
             if not info.isreg():
                 seen.refuse(info.name, "it's a link or a special file, not a file")
             seen.add(info.name, info.size)
+            if tar_expands(seen.total, packed):
+                raise Refused(f"{label} expands more than {MOST_RATIO} times; nothing was "
+                              "unpacked")
             source = archive.extractfile(info)
             _write_member(into, info.name, source, info.size)
 

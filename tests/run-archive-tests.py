@@ -502,6 +502,9 @@ def case_pack_refusals(work):
     attempt("case", PROJECT, lambda f: write(os.path.join(f, "src", "book", "02-Markets.md"),
                                              "# Again\n"))
     attempt("inside", PROJECT, None, "-o", os.path.join(work, "inside", "elsewhere.tiproj"))
+    attempt("repository", PROJECT, lambda f: [
+        write(os.path.join(f, "src", "book", *name.split("/")), "dummy\n")
+        for name in ("figs/HEAD", "figs/objects/keep", "figs/refs/keep")])
     attempt("decomposed", PROJECT, lambda f: write(
         os.path.join(f, "src", "book", "cafe\u0301.md"), "# Caf\u00e9\n"))
     nothing = os.path.join(work, "nothing")
@@ -554,6 +557,10 @@ def case_pack_refusals(work):
                     "decomposed-1.2/data/src/book/caf\u00e9.md") == "# Caf\u00e9\n".encode()),
         ("an archive written inside the project, outside output/, is refused",
          lambda: stopped("inside", "inside the project")),
+        ("a HEAD beside objects and refs, which unpacking would refuse the archive for, is "
+         "refused here, by name",
+         lambda: stopped("repository", "src/book/figs/HEAD", "repository")
+         or fail(results["repository"][1].stderr[-400:])),
         ("a project with no project.yaml is refused, and given project-sample.yaml",
          lambda: sample.returncode != 0 and "project-sample.yaml" in sample.stderr
          and os.path.isfile(os.path.join(nothing, "project-sample.yaml"))),
@@ -2189,6 +2196,17 @@ def case_unsafe_archives(work):
     dotted_out = os.path.join(work, "out-dotted")
     os.makedirs(dotted_out)
     dotted_done = run("unpack-project.py", dotted, cwd=dotted_out)
+    # A repository's layout with no dot name: a HEAD beside objects/ and
+    # refs/ in a part's folder, each listed in the manifests. A word
+    # each, nobody's repository.
+    layout = good
+    for step, name in enumerate(("HEAD", "objects/keep", "refs/keep")):
+        layout = _repack(layout, os.path.join(work, f"layout-{step}.tiproj"),
+                         lambda n, d, name=name: _with_manifests(
+                             n, d, top, "src/book/" + name, b"dummy\n"))
+    layout_out = os.path.join(work, "out-layout")
+    os.makedirs(layout_out)
+    layout_done = run("unpack-project.py", layout, cwd=layout_out)
     in_output_check = run("unpack-project.py", "--check", in_output)
     tampered_check = run("unpack-project.py", "--check", tampered)
     smuggled_check = run("unpack-project.py", "--check", smuggled)
@@ -2276,6 +2294,12 @@ def case_unsafe_archives(work):
          "and nothing written",
          lambda: dotted_done.returncode == 1 and "starting with a dot" in dotted_done.stderr
          and os.listdir(dotted_out) == []),
+        ("and so is one holding a HEAD beside objects and refs, a repository to Git with no "
+         "dot name, and nothing written",
+         lambda: layout_done.returncode == 1
+         and "src/book/HEAD beside objects and refs" in layout_done.stderr
+         and "repository" in layout_done.stderr and os.listdir(layout_out) == []
+         or fail(layout_done.stdout[-300:] + layout_done.stderr[-400:])),
         ("and so is one holding a file in output/, which runs write",
          lambda: in_output_check.returncode == 1 and "output/.ti-output" in in_output_check.stdout
          and "runs write" in in_output_check.stdout),
@@ -2726,6 +2750,14 @@ def case_convert_archive(work):
     dotted = _hand_bag(os.path.join(work, "dotted.zip"), "dotted",
                        {"01-intro.md": "# Intro\n", ".git/config": "[core]\n"})
     dotted_run = convert(dotted)
+    # A repository's layout with no dot name, a word in each file.
+    layout = _hand_bag(os.path.join(work, "layout.zip"), "layout",
+                       {"01-intro.md": "# Intro\n", "figs/HEAD": "dummy\n",
+                        "figs/objects/keep": "dummy\n", "figs/refs/keep": "dummy\n"})
+    layout_run = convert(layout)
+    layout_out = os.path.join(work, "out-layout-bag")
+    os.makedirs(layout_out)
+    layout_extracted = run("unpack-project.py", layout, cwd=layout_out)
     incomplete = _hand_bag(os.path.join(work, "incomplete.zip"), "incomplete",
                            {"01-intro.md": "# Intro\n"}, fetched={"02-more.md": "# More\n"})
     incomplete_run = convert(incomplete)
@@ -2796,6 +2828,16 @@ def case_convert_archive(work):
          and "isn't complete" in incomplete_run.stdout + incomplete_run.stderr
          and not os.path.exists(os.path.join(work, "incomplete"))
          or fail(dotted_run.stdout + dotted_run.stderr + incomplete_run.stderr)),
+        ("one holding a HEAD beside objects and refs, a repository to Git with no dot name, is "
+         "refused as sources, nothing written, and extracted as a bag with the HEAD warned of",
+         lambda: layout_run.returncode != 0
+         and "figs/HEAD" in layout_run.stdout + layout_run.stderr
+         and "repository" in layout_run.stdout + layout_run.stderr
+         and not os.path.exists(os.path.join(work, "layout"))
+         and layout_extracted.returncode == 0 and "figs/HEAD" in layout_extracted.stdout
+         and "repository" in layout_extracted.stdout
+         or fail(layout_run.stdout[-500:] + layout_run.stderr[-500:]
+                 + layout_extracted.stdout[-500:] + layout_extracted.stderr[-500:])),
         ("the build's record names the folder as -d, and none of the options that "
          "extracted the archive",
          lambda: commands.get("elsewhere") and "-d" in commands["elsewhere"]

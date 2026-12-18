@@ -40,9 +40,9 @@ P = projectpaths.of
 try:
     import cartridgesource as cs
     import epubsource
-    from unpacking import (Placed, add_part_option, contents_tree, outside_part,
-                           project_yaml, write_file, write_report, summarize,
-                           zip_problem)
+    from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
+                           outside_part, project_yaml, settings_names, write_file,
+                           write_report, summarize, zip_problem)
     from names import safe_stem
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -271,9 +271,18 @@ def main():
                       f"${placeholder}$ points into the LMS the course came "
                       "from; left as it is"))
 
-    # Every other file a webcontent resource uses, where it sat.
+    # Every other file a webcontent resource uses, where it sat, but a
+    # name a program run in the part's folder may take for its own
+    # settings.
     pages = set(order)
     copied = 0
+    used = [cs.path_in(archive, href)
+            for resource in cartridge.resources.values()
+            if resource["type"].lower().startswith("webcontent")
+            for href in resource["files"] or [resource["href"]]]
+    refused = settings_names(sorted({
+        posixpath.relpath(path, root or ".") for path in used
+        if path not in pages and path in archive}))
     for identifier, resource in cartridge.resources.items():
         if not cartridge.resources[identifier]["type"].lower().startswith(
                 "webcontent"):
@@ -290,6 +299,10 @@ def main():
                 notes.append((path, "unsafe-path",
                               "a resource names it by a path that would land "
                               "outside the part; not written"))
+                continue
+            if relative in refused:
+                if (path, SETTINGS_NAME, refused[relative]) not in notes:
+                    notes.append((path, SETTINGS_NAME, refused[relative]))
                 continue
             if os.path.exists(P(out).source(*relative.split("/"))):
                 continue
