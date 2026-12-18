@@ -4545,6 +4545,13 @@ def check_verapdf_no_report():
         sys.exit(1)
         """)
     listed = run('print("[]")\n')
+    # An object, but no report in it, nor jobs in its report, nor rules in
+    # a result, of the kinds veraPDF writes: each had stopped with a
+    # traceback ('list' object has no attribute 'get').
+    hollow = [run("print('%s')\n" % text) for text in (
+        '{"report": []}', '{"report": {"jobs": {}}}',
+        '{"report": {"jobs": [7, {"validationResult": [{"details": []}, 3]}]}}',
+        '{"report": {"jobs": [{"validationResult": [{"details": {"ruleSummaries": [1]}}]}]}}')]
     passed = run("print('{\"report\": {\"jobs\": [{\"validationResult\": "
                  "[{\"details\": {\"ruleSummaries\": []}}]}]}}')\n")
     # A job with no result, as veraPDF 1.28.2 writes one for a PDF it
@@ -4578,6 +4585,10 @@ def check_verapdf_no_report():
         ("JSON that isn't a report: one verapdf:failed, no traceback",
          lambda: [c for c, _ in listed] == ["verapdf:failed"] or fail(repr(listed))),
         ("and a report with no rule failed: nothing", lambda: passed == [] or fail(repr(passed))),
+        ("an object that isn't a report, or a report's parts that aren't what veraPDF writes:"
+         " no report, or nothing found, no traceback",
+         lambda: [[c for c, _ in found] for found in hollow]
+         == [["verapdf:failed"], ["verapdf:failed"], [], []] or fail(repr(hollow))),
         ("a PDF reported on with no result: the cause the report gives, past its duration, "
          "each character it can't print a space",
          lambda: unparsed == [("verapdf:failed", "Exception: Caught unexpected exception "

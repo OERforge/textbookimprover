@@ -629,21 +629,27 @@ def run_verapdf(command, path):
         report = _json_report(result.stdout)
         if not _clock_went_back(result, report):
             break
-    if not isinstance(report, dict):
+    jobs = _jobs(report)
+    if jobs is None:
         return [Finding(name, "verapdf:failed",
                         "veraPDF wrote no report: " + _no_report(result)[:200],
                         file=name, kind="pdf", tool="verapdf")]
     out = []
-    for job in report.get("report", {}).get("jobs", []):
+    for job in jobs:
         results = job.get("validationResult") or []
         if isinstance(results, dict):
             results = [results]
+        results = [r for r in results if isinstance(r, dict)] if isinstance(results, list) \
+            else []
         if not results:
             out.append(Finding(name, "verapdf:failed",
                                _task_exception(job),
                                file=name, kind="pdf", tool="verapdf"))
         for profile in results:
-            for rule in profile.get("details", {}).get("ruleSummaries", []):
+            details = profile.get("details")
+            rules = details.get("ruleSummaries") if isinstance(details, dict) else None
+            for rule in (r for r in (rules if isinstance(rules, list) else [])
+                         if isinstance(r, dict)):
                 spec = rule.get("specification", "")
                 clause = rule.get("clause", "")
                 test = rule.get("testNumber", "")
@@ -1236,6 +1242,17 @@ def _json_report(stdout):
     return report if isinstance(report, dict) else None
 
 
+def _jobs(report):
+    """The jobs of veraPDF's JSON report, each a dictionary, or None where
+    it isn't a report: not an object, or its report, or the report's
+    jobs, not of the kind veraPDF writes ({"report": []}, say)."""
+    inner = report.get("report") if isinstance(report, dict) else None
+    jobs = inner.get("jobs", []) if isinstance(inner, dict) else None
+    if not isinstance(jobs, list):
+        return None
+    return [job for job in jobs if isinstance(job, dict)]
+
+
 def _clock_went_back(result, report):
     """Whether a run of veraPDF was stopped by the clock's going back,
     not by anything in the PDFs: with no report, by an exception's line
@@ -1245,11 +1262,8 @@ def _clock_went_back(result, report):
     if report is None:
         return any(JAVA_EXCEPTION.match(line.strip()) and CLOCK_BACK.search(line)
                    for line in (result.stderr or "").splitlines())
-    jobs = report.get("report", {})
-    jobs = jobs.get("jobs", []) if isinstance(jobs, dict) else []
-    for job in jobs if isinstance(jobs, list) else []:
-        if isinstance(job, dict) and not job.get("validationResult") \
-                and CLOCK_BACK.search(_task_exception(job)):
+    for job in _jobs(report) or []:
+        if not job.get("validationResult") and CLOCK_BACK.search(_task_exception(job)):
             return True
     return False
 
