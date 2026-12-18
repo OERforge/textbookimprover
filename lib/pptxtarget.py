@@ -2006,12 +2006,23 @@ def ordered_properties(xml, counts):
     (PROPERTY_ORDER), each child whole and those sharing a place as they
     were; properties holding a child the order doesn't name are left as
     they are. counts["properties_ordered"] counts those put in order."""
+    # Each element's end found among its kind's ends in order, and one
+    # holding another's start left as it is (the schema nests none): a
+    # slide's raw OpenXML of thousands of runs' properties, one in another,
+    # had each read on to the first end after it, the square of them.
+    opens = list(CHARACTER_PROPERTIES.finditer(xml))
+    ends = {name: [m.start() for m in re.finditer("</a:%s>" % name, xml)]
+            for name in ("rPr", "endParaRPr", "defRPr")}
     out, pos = [], 0
-    for match in CHARACTER_PROPERTIES.finditer(xml):
+    for k, match in enumerate(opens):
         if match.start() < pos or match.group(3):
             continue
-        close = xml.find("</a:%s>" % match.group(1), match.end())
-        if close < 0:
+        found = ends[match.group(1)]
+        at = bisect.bisect_left(found, match.end())
+        if at == len(found):
+            continue
+        close = found[at]
+        if k + 1 < len(opens) and opens[k + 1].start() < close:
             continue
         children = pptxorder.children(xml, match.end(), close)
         ranks = [PROPERTY_ORDER.get(name.split(":", 1)[-1]) if name.startswith("a:") else None
@@ -2266,8 +2277,32 @@ SLIDE_ROOT = re.compile(r"<p:sld" + ATTRS + r"(/?)>")
 SHAPE = re.compile(r"<p:sp>(?:(?!</p:sp>).)*</p:sp>", re.S)
 TITLE_PLACEHOLDER = re.compile(r"<p:ph\b[^>]*\stype=\"(?:title|ctrTitle)\"")
 TITLE_TEXT = re.compile(r"<a:t>([^<]*)</a:t>")
-MARK_RUN = re.compile(r"<a:r>(?:<a:rPr\b[^>]*/>|<a:rPr\b[^>]*>(?:(?!</a:rPr>).)*</a:rPr>)?"
-                      r"<a:t>%s</a:t></a:r>" % HIDDEN_MARK, re.S)
+# A run holding the mark alone ends so; what's before it back to the run's
+# start is the run's properties alone, or nothing.
+MARK_END = "<a:t>%s</a:t></a:r>" % HIDDEN_MARK
+RUN_START = re.compile(r"<a:r>(?:<a:rPr\b[^>]*/>|<a:rPr\b[^>]*>(?:(?!</a:rPr>|<a:r>).)*</a:rPr>)?",
+                       re.S)
+
+
+def _without_mark_runs(xml):
+    """xml without each run that holds the mark alone: each found from the
+    mark's end back to the last run's start before it, so that a slide's
+    raw OpenXML of thousands of runs' properties, one in another, is read
+    once, where a pattern from each run's start read on to the first
+    </a:rPr> after it, the square of them."""
+    out, at = [], 0
+    while True:
+        end = xml.find(MARK_END, at)
+        if end < 0:
+            break
+        start = xml.rfind("<a:r>", at, end)
+        if start >= 0 and RUN_START.fullmatch(xml, start, end):
+            out.append(xml[at:start])
+        else:
+            out.append(xml[at:end + len(MARK_END)])
+        at = end + len(MARK_END)
+    out.append(xml[at:])
+    return "".join(out)
 
 
 def hidden_slide(xml):
@@ -2286,7 +2321,7 @@ def hidden_slide(xml):
             return ""
         return piece
     xml = SHAPE.sub(shape, xml)
-    xml = MARK_RUN.sub("", xml).replace(HIDDEN_MARK, "")
+    xml = _without_mark_runs(xml).replace(HIDDEN_MARK, "")
     xml = SLIDE_ROOT.sub(lambda m: "<p:sld%s%s>" % (_set_attr(m.group(1), "show", "0"),
                                                     m.group(2)), xml, count=1)
     return xml, True

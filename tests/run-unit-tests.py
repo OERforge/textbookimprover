@@ -18925,6 +18925,55 @@ def check_stranger_runs_in_time():
              lambda: said != "" and float(took) < 10 and rest == repr([True] * 14))]
 
 
+def check_pptx_nested_runs_in_time():
+    """A deck's PowerPoint file whose slide holds raw OpenXML of thousands
+    of runs' properties, one in another, which is well-formed and passes
+    the writer's check: pptxtarget's ordered_properties read on from each
+    to the first end after it, and hidden_slide's pattern for the mark's
+    run from each run's start, each the square of them (forty thousand
+    took minutes). Each now read once, giving what it gave: the innermost
+    properties and the last run's put in the schema's order, and the
+    mark's run taken out, the slide hidden. Run in a child with a time
+    limit."""
+    code = textwrap.dedent("""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import pptxtarget
+        n = 40000
+        nested = ('<a:p>' + '<a:r><a:rPr b="1">' * n + '<a:latin typeface="x"/><a:solidFill/>'
+                  + '</a:rPr></a:r>' * n)
+        last = '<a:r><a:rPr><a:latin typeface="y"/><a:solidFill/></a:rPr><a:t>z</a:t></a:r></a:p>'
+        slide = ('<p:sld><p:cSld><p:spTree><p:sp><p:txBody>' + nested + '<a:p><a:r><a:rPr lang="en"/>'
+                 '<a:t>' + pptxtarget.HIDDEN_MARK + '</a:t></a:r><a:r><a:t>Title</a:t></a:r></a:p>'
+                 '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
+        started = time.process_time()
+        counts = {"properties_ordered": 0}
+        ordered = pptxtarget.ordered_properties(nested + last, counts)
+        hidden, was = pptxtarget.hidden_slide(slide)
+        said = [
+            counts["properties_ordered"] == 2,
+            ordered.endswith('<a:rPr><a:solidFill/><a:latin typeface="y"/></a:rPr><a:t>z</a:t></a:r></a:p>'),
+            ordered.count('<a:solidFill/><a:latin typeface="x"/>') == 1,
+            was and hidden.startswith('<p:sld show="0">') and pptxtarget.HIDDEN_MARK not in hidden
+            and '<a:r><a:rPr lang="en"/>' not in hidden and '<a:t>Title</a:t>' in hidden
+            and hidden.count('<a:rPr b="1">') == n,
+        ]
+        print(round(time.process_time() - started, 1), said)
+    """)
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        said = done.stdout.strip()
+    except subprocess.TimeoutExpired:
+        said = ""
+        print("  not done in 60 s")
+    took, _, rest = said.partition(" ")
+    return [("forty thousand runs' properties, one in another, in a slide's raw OpenXML: the "
+             "properties put in order and a hidden slide's mark taken out, each read in time, "
+             "each giving what it gave",
+             lambda: said != "" and float(took) < 10 and rest == repr([True] * 4))]
+
+
 def check_stranger_links_in_time():
     """The patterns that read a stranger's HTML links (htmlremediate's,
     cartridgesource's, and importpages' unwrap) and table cells
@@ -29832,6 +29881,8 @@ GROUPS = [
      check_stranger_runs_in_time),
     ("a stranger's links and table cells with no end, each opening tried once at most, read in time",
      check_stranger_links_in_time),
+    ("a deck's raw OpenXML of runs' properties one in another, ordered and its hidden slide's mark "
+     "taken out in time", check_pptx_nested_runs_in_time),
     ("a LaTeX source's minipages, \\includepdf, and code among comments, read in time",
      check_latex_runs_in_time),
     ("a LaTeX source's comments and formulas, against which each match is checked, read in time",
