@@ -2948,6 +2948,113 @@ def case_active_content_browser(work):
     ]
 
 
+BASE_FORMS = {
+    "math-style": '<math><style><p><base href="https://elsewhere.example/b/"></style></math>',
+    "svg-style": '<svg><style><p><base href="https://elsewhere.example/b/"></style></svg>',
+    "refresh": '<math><style><p><meta http-equiv="refresh" content="9;https://elsewhere.example/">'
+               '</style></math>',
+}
+XSLT_SHEET = ('<?xml version="1.0"?>\n<xsl:stylesheet version="1.0" '
+              'xmlns:xsl="http://www.w3.org/1999/XSL/Transform">\n<xsl:template match="/">'
+              '<html><body><p>dummy</p><xsl:element name="script">window.marked = 1;'
+              '</xsl:element></body></html></xsl:template>\n</xsl:stylesheet>\n')
+XSLT_SHOWN = ('<?xml version="1.0"?>\n<?xml-stylesheet type="text/xsl" href="notes.xsl"?>\n'
+              '<notes><note>dummy</note></notes>\n')
+
+
+def case_active_content_base(work):
+    """--active-content refuse and --active-content strip on what no
+    event handler or script marks: a <base>, which gives every relative
+    address after it another place, and a refresh with no "url=", each
+    behind a <p> in a raw <math>'s or <svg>'s <style>, where the cleaner
+    reads a style sheet's text and a browser reads markup after the
+    formula; and XSLT, a style sheet that writes markup no tag names, in
+    a linked file and in the file shown through it. Each form in a page's
+    raw block is refused, and stripped with none left in the page, its
+    words kept; the linked files are listed in the report, refused, and
+    stop the strip."""
+    try:
+        import html5lib
+    except ImportError:
+        return [("a <base>, a refresh, and XSLT",
+                 lambda: print("  skip  no html5lib, which reads a page as a browser does")
+                 or True)]
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    page = "# One\n\nBefore.\n\n" + "".join(
+        f"```{{=html}}\n{form}\n```\n\nAfter {name}.\n\n" for name, form in BASE_FORMS.items())
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write(page)
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.base\n  title: A Book\n"
+                 "  language: en\n  license: CC-BY-4.0\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+
+    def run(*options):
+        return started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", *options], cwd=work, capture_output=True, text=True)
+
+    def found(path):
+        """The <base> elements and refreshes a browser's reading finds in a page."""
+        with open(path, encoding="utf-8") as fh:
+            tree = html5lib.parse(fh.read(), namespaceHTMLElements=False)
+        return sorted(el.tag for el in tree.iter() if el.tag == "base" or (
+            el.tag == "meta" and (el.get("http-equiv") or "").lower() == "refresh"))
+    built = os.path.join(work, "output", "html", "one.html")
+    plain = run()
+    plain_found = found(built) if os.path.isfile(built) else None
+    refused = run("--active-content", "refuse")
+    stripped = run("--active-content", "strip")
+    stripped_found = found(built) if os.path.isfile(built) else None
+    with open(built, encoding="utf-8") as fh:
+        stripped_page = fh.read()
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nSee [the notes](notes.xml) and [their style sheet](notes.xsl).\n")
+    with open(os.path.join(sources, "notes.xml"), "w", encoding="utf-8") as fh:
+        fh.write(XSLT_SHOWN)
+    with open(os.path.join(sources, "notes.xsl"), "w", encoding="utf-8") as fh:
+        fh.write(XSLT_SHEET)
+    listed = run()
+    report_path = os.path.join(work, "output", "reports", "book", "active-content.csv")
+    report = open(report_path, encoding="utf-8-sig").read() if os.path.isfile(report_path) else ""
+    linked_refused = run("--active-content", "refuse")
+    linked_stripped = run("--active-content", "strip")
+    said = refused.stdout + refused.stderr
+    return [
+        ("built without either option, the page holds a <base> and a refresh a browser would "
+         "act on",
+         lambda: plain.returncode == 0 and "base" in plain_found and "meta" in plain_found
+         or fail(repr(plain_found) + plain.stderr[-800:])),
+        ("--active-content refuse refuses the page, naming its base elements and its "
+         "refresh, and builds nothing",
+         lambda: refused.returncode != 0 and "--active-content refuse: 1 page(s)" in said
+         and "base elements (" in said
+         and "a refresh that sends the reader elsewhere (1)" in said
+         or fail(said[-1500:])),
+        ("--active-content strip leaves neither in the page, its words kept",
+         lambda: stripped.returncode == 0 and stripped_found == []
+         and "elsewhere.example" not in stripped_page
+         and all(f"After {name}." in stripped_page for name in BASE_FORMS)
+         and "Before." in stripped_page
+         or fail(repr(stripped_found) + stripped.stdout[-1000:] + stripped.stderr[-1000:])),
+        ("a linked XSLT style sheet and the file shown through it are listed in the report",
+         lambda: listed.returncode == 0
+         and all(any(name in line and "XSLT" in line for line in report.splitlines())
+                 for name in ("notes.xml", "notes.xsl"))
+         or fail(report[-800:] + listed.stderr[-600:])),
+        ("each is refused, and stops the strip, which can't read what a style sheet would "
+         "make",
+         lambda: linked_refused.returncode != 0
+         and all(name in linked_refused.stdout + linked_refused.stderr
+                 for name in ("notes.xml", "notes.xsl"))
+         and linked_stripped.returncode != 0
+         and "XSLT" in linked_stripped.stdout + linked_stripped.stderr
+         or fail(linked_refused.stderr[-800:] + linked_stripped.stdout[-800:]
+                 + linked_stripped.stderr[-800:])),
+    ]
+
+
 def case_active_content_foreign_open(work):
     """A page's fenced raw blocks of <math>, a <style> holding a handler,
     and </math>, each clean alone, which a browser reads together, the
@@ -19035,6 +19142,8 @@ CASES = [
      case_active_content_kinds),
     ("markup a browser reads otherwise than the check's parser, refused or stripped",
      case_active_content_browser),
+    ("a <base>, a refresh, and XSLT, which no handler or script marks, refused or stripped",
+     case_active_content_base),
     ("a fragment a browser reads inside a MathML an earlier one left open",
      case_active_content_foreign_open),
     ("a Word file's number Python won't read, from a page's raw Office markup",

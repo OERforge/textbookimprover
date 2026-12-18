@@ -832,10 +832,27 @@ def _referrer_meta(tag, attrs):
         and (values.get("content") or "").strip().lower() in WHOLE_ADDRESS
 
 
+def _first(attrs, name):
+    """An attribute's value among a start tag's (name, value) pairs, the
+    first of its name, which is the one a browser keeps where a tag gives
+    a name twice; None where it has none."""
+    for given, value in attrs:
+        if given == name:
+            return value
+    return None
+
+
 def _tag_findings(found, tag, attrs, written=False):
     """What a start tag holds that can run, added to found: tag its name,
     attrs its (name, value) pairs; written, in a page the run wrote, where
-    a picture Pandoc writes as an <embed> is the picture (_written_picture)."""
+    a picture Pandoc writes as an <embed> is the picture (_written_picture).
+
+    Every kind the cleaner takes out by a tag's name (_Cleaner._tag) is
+    named here too: the cleaner reads as HTMLParser does, for which a
+    <style>'s content is text, and inside an SVG or a MathML a browser
+    reads it as markup, which a <p> there leaves, so
+    <math><style><p><base href=...> held a <base> only this reading, of
+    the browser's tree, could find (measured, 2026-12-18)."""
     tag = _local(tag)
     if tag == "script":
         src = dict(attrs).get("src")
@@ -853,10 +870,21 @@ def _tag_findings(found, tag, attrs, written=False):
         found.add("foreignObject elements, which can hold a page's markup")
     elif tag in ("set", "animate") and _local(dict(attrs).get("attributename")) == "href":
         found.add("animations that set a link")
-    elif tag == "meta" and (dict(attrs).get("http-equiv") or "").lower() == "refresh" \
-            and "url" in (dict(attrs).get("content") or "").lower():
+    elif tag == "meta" and (_first(attrs, "http-equiv") or "").lower() == "refresh":
+        # Whatever its content: a browser takes what follows the delay for
+        # the address with "url=" before it or without (Chromium 158,
+        # measured 2026-12-18; the HTML Standard's shared declarative
+        # refresh steps are where it's given), so
+        # content="0;https://elsewhere.example/" sends the reader there as
+        # content="0;url=..." does.
         found.add("a refresh that sends the reader elsewhere",
-                  _cut(dict(attrs).get("content") or ""))
+                  _cut(_first(attrs, "content") or ""))
+    elif tag == "base":
+        # Wherever it is in the page, a <base> gives every relative address
+        # after it the place it names: a presentation's own scripts, which
+        # come after its slides, were asked of it (Chromium 158, measured
+        # 2026-12-18).
+        found.add("base elements", _cut(_first(attrs, "href") or ""))
     elif _referrer_meta(tag, attrs):
         found.add(REFERRERS, _cut(f"{dict(attrs).get('content', '').strip()} in <meta>"))
     for name, value in attrs:
@@ -865,8 +893,24 @@ def _tag_findings(found, tag, attrs, written=False):
             found.add(*said)
 
 
+# A style sheet in XSLT, and an XML file's instruction that names one: a
+# browser that runs XSLT shows what the style sheet makes of the file, and
+# what it makes is named by no tag here (<xsl:element name="script"> writes
+# a script), so neither is read for what it would make, and each is a
+# finding as it is. An instruction that says it names CSS is a style
+# sheet's link, as a page has. Chrome's stable releases stopped running
+# XSLT with 158, by its plan of 2025 (a stylesheet's script didn't run in
+# Chromium 158; measured, 2026-12-18); other browsers weren't tried.
+XSLT_NAMESPACE = "http://www.w3.org/1999/XSL/Transform"
+XSLT = ("XSLT, a style sheet that makes markup, or a file's instruction to show it through "
+        "one: what it makes can't be read here")
+XSLT_INSTRUCTION = re.compile(r"""xml-stylesheet\b(?![^?]*\btype\s*=\s*["']text/css["'])""",
+                              re.I)
+
+
 class _Markup(HTMLParser):
-    """A page's or an SVG's active parts, by its tags and attributes."""
+    """A page's or an SVG's active parts, by its tags and attributes, and
+    XSLT (XSLT)."""
 
     def __init__(self, written=False):
         super().__init__(convert_charrefs=True)
@@ -875,9 +919,16 @@ class _Markup(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         _tag_findings(self.found, tag, attrs, self.written)
+        if any((name == "xmlns" or name.startswith("xmlns:"))
+               and (value or "").strip() == XSLT_NAMESPACE for name, value in attrs):
+            self.found.add(XSLT)
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
+
+    def handle_pi(self, data):
+        if XSLT_INSTRUCTION.match(data):
+            self.found.add(XSLT, _cut(data.rstrip("?").strip()))
 
     def unknown_decl(self, data):
         pass
@@ -1192,7 +1243,7 @@ class _Cleaner(HTMLParser):
         tag_l = tag.lower()
         kind = _local(tag_l)
         why = None
-        if kind == "meta" and (dict(attrs).get("http-equiv") or "").lower() == "refresh":
+        if kind == "meta" and (_first(attrs, "http-equiv") or "").lower() == "refresh":
             why = ("a refresh that sends the reader elsewhere", "")
         elif _referrer_meta(tag_l, attrs):
             why = (REFERRERS, "")
@@ -2134,6 +2185,14 @@ def _strip_gzip_bytes(data):
     return gzip.compress(new, mtime=0), rows, None
 
 
+def _may_hold_xslt(data):
+    """Whether a markup file's bytes name XSLT's namespace or a style
+    sheet's instruction, in any encoding the check reads: a cheap test for
+    whether to read the file again for XSLT."""
+    plain = data.replace(b"\0", b"").lower()
+    return b"xsl/transform" in plain or b"xml-stylesheet" in plain
+
+
 def _strip_bytes(name, data, kind=None):
     kind = _kind_of(name, kind)
     if kind == "unread":
@@ -2154,8 +2213,11 @@ def _strip_bytes(name, data, kind=None):
         except Exception:
             holds = True
         return data, rows, why if holds else None
+    # What's left is looked for where something was taken out, and where
+    # the file may hold XSLT, which the check finds and no stripper takes
+    # out: a style sheet stripped of what it would make is no style sheet.
     left = [row for row in _left_in(name, new, kind) if row[0] not in NOTICES] \
-        if rows else []
+        if rows or (kind == "markup" and _may_hold_xslt(new)) else []
     if left:
         return data, rows, "still holds " + ", ".join(w for w, _, _ in left[:4])
     return new, rows, None

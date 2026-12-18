@@ -125,6 +125,16 @@ REVEALJS_URL = "reveal.js"
 # shape.
 HEIGHT = 720
 VIEWPORT = re.compile(r'(<meta name="viewport" content=")[^"]*(")')
+# A policy, put in the page's head after its encoding, under which a
+# browser gives a <base> element no effect. The page's own scripts are
+# relative and come after its slides, so a <base> among the slides would
+# have them asked of the address it names (Chromium 158, measured
+# 2026-12-18). The check of a page's markup finds a <base> and stops the
+# run or takes it out (lib/activecontent.py); this is a second layer, for
+# one the check doesn't see, and it holds with --active-content allow too.
+# A presentation makes no <base> of its own, and reveal.js makes none.
+CHARSET = re.compile(r'<meta charset="[^"]*"\s*/?>')
+BASE_POLICY = '<meta http-equiv="Content-Security-Policy" content="base-uri \'none\'">'
 # The template's start of reveal.js, which a setting is put first in.
 INITIALIZE = "Reveal.initialize({"
 # reveal.js's own scroll view, which a window 435 pixels wide or less
@@ -278,11 +288,13 @@ def flatten(html):
 
 
 def finish(html):
-    """The writer's page put right: the viewport, each address src and
+    """The writer's page put right: the viewport, a policy that gives a
+    <base> element no effect (BASE_POLICY), each address src and
     loaded with the page, reveal.js's own scroll view off, each heading
     at its level, and each empty header cell a data cell
     (lib/headercells.py)."""
     html = VIEWPORT.sub(r"\1width=device-width, initial-scale=1.0\2", html, count=1)
+    html = CHARSET.sub(lambda m: m[0] + "\n  " + BASE_POLICY, html, count=1)
     html = html.replace(INITIALIZE, INITIALIZE + NO_SCROLL_VIEW, 1)
     html = LEVELED.sub(lambda m: f"<h{m[3]}{m[2]}{m[4]}>{m[5]}</h{m[3]}>", html)
     html = LEVEL_ATTRIBUTE.sub("", html)

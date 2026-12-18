@@ -29692,6 +29692,137 @@ def check_output_links():
          and home is None or fail(repr((away, home)))),
     ]
 
+def check_active_base_and_refresh():
+    """lib/activecontent.py's two readings name the same kinds: a <base>
+    and a refresh are found by the reading of a browser's tree as by the
+    cleaner, so one behind a <p> in a raw <math>'s or <svg>'s <style>,
+    which the cleaner reads as the <style>'s text and a browser as markup
+    after the MathML, is found and the fragment taken out whole; a refresh
+    is one with "url=" or without, and by the first http-equiv a tag
+    gives; a whole page's <base> and its refresh without "url=" are found;
+    every kind the cleaner takes out by a tag's name is one the tree's
+    reading finds under the same name; and a presentation's page gets the
+    policy that gives a <base> no effect (revealtarget.BASE_POLICY), once,
+    after its encoding."""
+    import activecontent
+    import revealtarget
+    base, refresh = "base elements", "a refresh that sends the reader elsewhere"
+    hidden = {
+        '<math><style><p><base href="https://elsewhere.example/b/"></style></math>': base,
+        '<svg><style><p><base href="https://elsewhere.example/b/"></style></svg>': base,
+        '<math><textarea><p><base href="b/"></textarea></math>': base,
+        '<math><style><p><meta http-equiv="refresh" content="0;https://elsewhere.example/">'
+        '</style></math>': refresh,
+    }
+    cleaned = {text: activecontent.clean_html(text) for text in hidden}
+    forms = {
+        '<meta http-equiv="refresh" content="0;https://elsewhere.example/">': [refresh],
+        '<meta http-equiv="refresh" content="0;url=x">': [refresh],
+        '<meta http-equiv="refresh" http-equiv="x" content="0;https://elsewhere.example/">':
+            [refresh],
+        '<meta http-equiv="x" http-equiv="refresh" content="0;y">': [],
+        '<svg viewBox="0 0 1 1"><style>.a{fill:red}</style><rect class="a"/></svg>': [],
+        '<math><mi>x</mi></math>': [],
+    }
+    found = {text: sorted(activecontent.browser_findings(text)) for text in forms}
+    # The cleaner's own reading of a name given twice: the first, as a
+    # browser's, so it takes out the tag alone, and leaves one that isn't
+    # a refresh to a browser.
+    twice = [activecontent.clean_html(text)[0] for text in (
+        '<p>a</p><meta http-equiv="refresh" http-equiv="x" content="0;https://elsewhere.example/">',
+        '<p>a</p><meta http-equiv="x" http-equiv="refresh" content="0;y">')]
+    page = ('<!doctype html><html><head><meta charset="utf-8"><title>t</title>%s</head>'
+            '<body><p>x</p></body></html>')
+    pages = {
+        '<meta http-equiv="refresh" content="0;https://elsewhere.example/">': [refresh],
+        '<base href="https://elsewhere.example/">': [base],
+        '<base target="_blank">': [base],
+        '': [],
+    }
+    whole = {head: [row[1] for row in activecontent.markup_bytes((page % head).encode(), html=True)]
+             for head in pages}
+    # Each tag the cleaner takes out by its name, read both ways: by the
+    # cleaner's own lists, so a name added to one is asked of the other.
+    tags = {name: f'<{name} src="http://example.org/x" href="x" action="x"></{name}>'
+            for name in activecontent.DROPPED_TAGS + activecontent.DROPPED_WHOLE
+            if name != "foreignobject"}
+    tags["foreignobject"] = '<svg><foreignObject><p>x</p></foreignObject></svg>'
+    tags["frame"] = tags["frameset"] = '<frameset><frame src="x"></frameset>'
+    tags["meta"] = '<meta http-equiv="refresh" content="3">'
+    tags["animate"] = '<svg><a><animate attributeName="href" to="x"/></a></svg>'
+    tags["set"] = '<svg><a><set attributeName="href" to="x"/></a></svg>'
+    both = {}
+    for name, text in tags.items():
+        cleaner = activecontent._Cleaner()
+        cleaner.feed(text)
+        cleaner.close()
+        both[name] = (bool(cleaner.found.rows()),
+                      bool(activecontent.browser_findings(
+                          text, fragment=name not in ("frame", "frameset"))))
+    written = ('<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n'
+               '  <meta name="viewport" content="width=device-width">\n  <title>t</title>\n'
+               '</head>\n<body>\n</body>\n</html>\n')
+    finished = revealtarget.finish(written)
+    return [
+        ("a <base> or a refresh behind a <p> in a raw <math>'s or <svg>'s <style>, or a <math>'s "
+         "<textarea>, is found, and the fragment taken out whole",
+         lambda: all(cleaned[text][0] == "" and [row[0] for row in cleaned[text][1]] == [what]
+                     for text, what in hidden.items())
+         or fail(repr({t: c for t, c in cleaned.items() if c[0] or not c[1]}))),
+        ("a refresh is one without \"url=\", and by the first http-equiv its tag gives; an SVG's "
+         "own style sheet and a formula are nothing",
+         lambda: found == forms and twice == [
+             '<p>a</p>', '<p>a</p><meta http-equiv="x" http-equiv="refresh" content="0;y">']
+         or fail(repr(({t: f for t, f in found.items() if f != forms[t]}, twice)))),
+        ("a whole page's <base>, with an address or a target alone, and its refresh without "
+         "\"url=\" are found",
+         lambda: whole == pages or fail(repr(whole))),
+        ("every tag the cleaner takes out by its name, the reading of a browser's tree finds "
+         "too",
+         lambda: len(both) >= 14 and all(v == (True, True) for v in both.values())
+         or fail(repr({t: v for t, v in both.items() if v != (True, True)}))),
+        ("a presentation's page carries the policy that gives a <base> no effect, once, after "
+         "its encoding",
+         lambda: finished.count(revealtarget.BASE_POLICY) == 1
+         and '<meta charset="utf-8">\n  ' + revealtarget.BASE_POLICY in finished
+         and "base-uri 'none'" in revealtarget.BASE_POLICY or fail(finished[:300])),
+    ]
+
+
+def check_active_xslt():
+    """lib/activecontent.py's finding for XSLT, which makes markup no tag
+    names: a style sheet, by its namespace on any element under any
+    prefix, and an XML file's instruction to show it through one, but for
+    an instruction that says it names CSS; nothing in a plain SVG; and a
+    file holding either is one a strip can't take it out of."""
+    import activecontent
+    sheet = (b'<?xml version="1.0"?><x:stylesheet version="1.0" '
+             b'xmlns:x="http://www.w3.org/1999/XSL/Transform"><x:template match="/">'
+             b'<x:element name="script">y()</x:element></x:template></x:stylesheet>')
+    shown = (b'<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="notes.xsl"?>'
+             b'<notes><note>dummy</note></notes>')
+    untyped = b'<?xml-stylesheet href="notes.xsl"?><notes/>'
+    css = (b'<?xml version="1.0"?><?xml-stylesheet type="text/css" href="a.css"?>'
+           b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+           b'<rect/></svg>')
+    found = [[row[1] for row in activecontent.markup_bytes(data, html=False)]
+             for data in (sheet, shown, untyped, css)]
+    stripped = [activecontent._strip_bytes(name, data, "markup")
+                for name, data in (("notes.xsl", sheet), ("notes.xml", shown), ("a.svg", css))]
+    return [
+        ("a style sheet in XSLT and a file's instruction to show it through one are found, an "
+         "instruction naming CSS and a plain SVG not",
+         lambda: found == [[activecontent.XSLT], [activecontent.XSLT], [activecontent.XSLT], []]
+         or fail(repr(found))),
+        ("a strip leaves each as it was and says it still holds XSLT; a plain SVG is left "
+         "with nothing said",
+         lambda: [(new == data, bool(why and "XSLT" in why)) for (new, _, why), data
+                  in zip(stripped, (sheet, shown, css))] == [(True, True), (True, True),
+                                                             (True, False)]
+         or fail(repr([s[1:] for s in stripped]))),
+    ]
+
+
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
@@ -30109,6 +30240,9 @@ GROUPS = [
     ("run-all.sh, on stand-ins for its suites", check_run_all),
     ("the portability test's scan of f-strings", check_portability_scan),
     ("a deprecated setting, packaging.yaml's source_dir", check_deprecated_settings),
+    ("a <base> and a refresh, found by both of the active-content check's readings",
+     check_active_base_and_refresh),
+    ("XSLT, found by the active-content check", check_active_xslt),
 ]
 
 

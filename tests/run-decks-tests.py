@@ -6245,6 +6245,11 @@ def case_revealjs(work):
              (3, "Steps"), (3, "A Picture"), (3, "A Big Picture"), (3, "Some Code"),
              (2, "Part Two"), (3, "A Bit Long"), (3, "A Long List"), (3, "Too Long")]
          and "oer-level" not in page and "Untitled block text." in page),
+        ("the page's policy gives a <base> no effect, said in its head before anything of "
+         "the deck's, so the page's own scripts are asked of the page's own place",
+         lambda: page.count("<meta http-equiv=\"Content-Security-Policy\" "
+                            "content=\"base-uri 'none'\">") == 1
+         and page.index("base-uri 'none'") < page.index("<title") < page.index("<body")),
         ("a section's slides in one row with the rest, and reveal.js's own scroll view off",
          lambda: not re.search(r"<section>\s*<section", page)
          and "Reveal.initialize({\n        scrollActivationWidth: null," in page),
