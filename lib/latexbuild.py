@@ -2993,6 +2993,8 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
 % (\__template_insert_collected_separators:), which tagpdf had marked as a
 % space already, so a heading read "1.1  Sets", two spaces: before tagpdf
 % writes a page (pre_shipout_filter), a \pdffakespace's glue, of no width,
+% or from tagpdf 2026-12-14 its whatsit, which has a space's marks where
+% the glue had them (a glue was a place to break a line),
 % that follows a marked space with nothing between them is marked as no
 % space (tagpdf's interwordspaceOff), so tagpdf writes the one. None of
 % this runs while LaTeX builds a page (build/page/reset, in the page's
@@ -3123,6 +3125,7 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
   local GLYPH, GLUE, PENALTY = node.id("glyph"), node.id("glue"), node.id("penalty")
   local DISC, MATH, KERN = node.id("disc"), node.id("math"), node.id("kern")
   local HLIST, VLIST = node.id("hlist"), node.id("vlist")
+  local WHATSIT = node.id("whatsit")
   local RIGHT = nil
   for subtype, name in pairs(node.subtypes("glue")) do
     if name == "rightskip" then RIGHT = subtype end
@@ -3134,7 +3137,8 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
   end
   local function space(n)
     local a = luatexbase.attributes
-    return n.id == GLUE and node.has_attribute(n, a.g__tag_interwordspace_attr, 1)
+    return (n.id == GLUE or n.id == WHATSIT)
+      and node.has_attribute(n, a.g__tag_interwordspace_attr, 1)
       and not node.has_attribute(n, a.g__tag_interwordspaceOff_attr)
   end
   local function lettered(head)
@@ -3276,6 +3280,14 @@ LINE_BREAK_SPACE = r"""% A line that a line break ends has a space at its end in
           end
         elseif not (n.width == 0) then
           after = false
+        end
+      elseif id == WHATSIT then
+        if node.has_attribute(n, space, 1) and not node.has_attribute(n, off) then
+          if after then
+            node.set_attribute(n, off, 1)
+          else
+            after = true
+          end
         end
       elseif id == GLYPH or id == DISC or id == RULE or id == MATH then
         after = false
