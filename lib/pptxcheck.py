@@ -591,10 +591,33 @@ def _captioned(shape):
     return any(cues for _, _, _, cues in shape.tracks)
 
 
+# The schemes whose links can be bare, as bin/figures-and-tables.lua's
+# BARE_SCHEMES has them.
+BARE_SCHEMES = ("http", "https", "ftp")
+SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
+SCHEME_BYTES = re.compile(rb"^[A-Za-z][A-Za-z0-9+.-]*://")
+PERCENT = re.compile(rb"%([0-9A-Fa-f]{2})")
+# What Lua's %s matches, which the filter's trim takes off.
+LUA_SPACE = " \t\n\v\f\r"
+
+
+def address_form(value):
+    """An address or a link's text as bin/figures-and-tables.lua's
+    address_form makes it, to compare: its ends' white space off, its
+    percent-encoding decoded, a scheme and trailing slashes taken off,
+    and its ASCII letters lower case, as bytes, as Lua has them."""
+    raw = value.strip(LUA_SPACE).encode("utf-8", "surrogatepass")
+    raw = PERCENT.sub(lambda m: bytes([int(m.group(1), 16)]), raw)
+    return SCHEME_BYTES.sub(b"", raw, count=1).rstrip(b"/").lower()
+
+
 def bare(text, target):
-    """Whether a link's text is its own address: a scheme, www., a
-    trailing slash, and case aside."""
-    def squash(value):
-        value = re.sub(r"^(https?://)?(www\.)?", "", value.strip().lower())
-        return value.rstrip("/")
-    return squash(text) == squash(target)
+    """Whether a link's text is its own address, by a book's rule
+    (bin/figures-and-tables.lua, docs/bare-links.md): an http, https, or
+    ftp link whose text, a scheme, a trailing slash, percent-encoding,
+    and the case of ASCII letters aside, is its address. A text naming
+    the site without its address's www. isn't, as in a book."""
+    scheme = SCHEME.match(target or "")
+    if not scheme or scheme.group(1).lower() not in BARE_SCHEMES:
+        return False
+    return bool((text or "").strip(LUA_SPACE)) and address_form(text) == address_form(target)

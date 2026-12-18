@@ -4728,6 +4728,53 @@ Back to [the span](#span-gone) and [B](#b).
 """
 
 
+# Links whose text is or isn't its own address, (text, address, bare):
+# the book's rule (docs/bare-links.md), which a deck's links follow.
+BARE_CASES = [
+    ("IdentityTheft.gov", "https://www.identitytheft.gov/", False),
+    ("www.consumer.ftc.gov", "https://www.consumer.ftc.gov/", True),
+    ("https://Example.com/a/", "https://example.com/a", True),
+    ("http://example.com", "https://example.com", True),
+    ("example.com/a b", "https://example.com/a%20b", True),
+    ("ftp://files.example.org/x", "ftp://files.example.org/x", True),
+    ("mailto:a@example.com", "mailto:a@example.com", False),
+    ("Example", "https://example.net", False),
+    ("\u00c9cole.fr", "https://\u00e9cole.fr", False),
+    ("\u00e9cole.org", "https://\u00e9cole.org/", True),
+]
+
+
+def check_bare_rule():
+    """A deck's link is bare by a book's rule: lib/pptxcheck.py's bare,
+    which the deck's check, its report, and its copy's sidecar use, finds
+    the same links bin/figures-and-tables.lua finds in a page, among them
+    a site's name without its address's www., which neither finds."""
+    import pptxcheck
+    work = scratch("bare-rule-")
+    found = os.path.join(work, "found.csv")
+    page = "".join("[%s](<%s>)\n\n" % (text, target) for text, target, _ in BARE_CASES)
+    done = subprocess.run(
+        ["pandoc", "-f", "markdown", "-t", "html", "--lua-filter",
+         os.path.join(ROOT, "bin", "figures-and-tables.lua")],
+        input=page, capture_output=True, text=True, cwd=work,
+        env=dict(os.environ, BARE_LINKS=os.path.join(work, "none.csv"),
+                 BARE_LINKS_FOUND=found))
+    rows = []
+    if os.path.exists(found):
+        with open(found, encoding="utf-8", newline="") as fh:
+            rows = [row[1] for row in csv.reader(fh) if len(row) > 1]
+    book = [target in rows for _text, target, _bare in BARE_CASES]
+    deck = [pptxcheck.bare(text, target) for text, target, _bare in BARE_CASES]
+    wanted = [b for _text, _target, b in BARE_CASES]
+    return [
+        ("the filter reads every case", lambda: done.returncode == 0 or fail(done.stderr)),
+        ("a book's page finds the bare links the docs' rule names",
+         lambda: book == wanted or fail(repr(list(zip(BARE_CASES, book))))),
+        ("a deck's link finds the same, a site's name without www. not among them",
+         lambda: deck == wanted or fail(repr(list(zip(BARE_CASES, deck))))),
+    ]
+
+
 def check_hidden_slides():
     """A deck's slides and sections headed {.hidden}, as bin/deck-hidden.lua
     leaves them out of a page, a presentation, and a PDF (drop), and as
@@ -29724,6 +29771,7 @@ GROUPS = [
      check_pdfa4f_note),
     ("lib/projectpaths.py, links in output/ the run's own work could follow",
      check_output_links),
+    ("lib/pptxcheck.py's bare links, by a book's rule", check_bare_rule),
     ("bin/deck-hidden.lua and lib/decks.py, a deck's slides headed {.hidden}",
      check_hidden_slides),
     ("lib/bookassembly.py, pages a Pandoc newer than the one on the path wrote",
