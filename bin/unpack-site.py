@@ -271,6 +271,7 @@ def main():
         placed.unrecorded = ("More than one input was given, so the part's from, which "
                              "names one file, isn't written.")
     notes = list(site.notes)
+    read_notes = len(site.notes)
     keep_hosts = set(THIRD_PARTY) | set(args.third_party)
 
     profile = next((p for p in sitesource.PROFILES
@@ -456,7 +457,7 @@ def main():
                           f"{count} {profile['name']} table(s) of this kind "
                           "rewritten as what they are"))
     names = sitesource.resource_names(site, used)
-    notes += [n for n in site.notes if n[1] in (
+    notes += [n for n in site.notes[read_notes:] if n[1] in (
         "extension-corrected", "data-picture-left", "data-picture-unread", "name-changed")]
     for name, count in sorted(lines.items()):
         notes.append((name + ".html", "stylesheet-line",

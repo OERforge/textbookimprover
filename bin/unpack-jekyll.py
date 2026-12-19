@@ -68,8 +68,9 @@ try:
     import yaml
     from names import safe_stem
     from oerconfig import safe_load
-    from unpacking import (CONTENTS_DEPTH, SETTINGS_NAME, Placed, add_part_option,
-                           settings_names, write_report, summarize)
+    import bags
+    from unpacking import (CONTENTS_DEPTH, INSTRUCTION_WHY, SETTINGS_NAME, Placed,
+                           add_part_option, settings_names, write_report, summarize)
 except ImportError as exc:
     sys.exit(f"Cannot find the library ({exc}). It should be in a lib/ "
              "directory beside bin/, and PyYAML must be installed.")
@@ -305,6 +306,13 @@ def main():
             if os.path.islink(path):
                 continue
             relative = os.path.relpath(path, src).replace(os.sep, "/")
+            # A page of a name a coding assistant reads (CLAUDE.md) isn't
+            # read, as the files a page uses aren't copied (below): it
+            # would be written under it at the part's top, and its folder
+            # isn't copied to upstream/ with it (unpacking.copy_folder).
+            if bags.instruction_file(relative):
+                notes.append((relative, SETTINGS_NAME, INSTRUCTION_WHY + "; left out"))
+                continue
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
             m = FRONT.match(text)

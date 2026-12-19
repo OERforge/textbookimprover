@@ -7828,7 +7828,8 @@ def check_import_pages():
     os.makedirs(os.path.join(part, "media"))
     os.makedirs(os.path.join(part, "_pt"))
     for name in ("ch1.md", "ch1.instructors.md", "ch2.html", "ch3-a.md", "ch3-b.md",
-                 "readme.md", "media/a b.png", "media/x&y.png", "_pt/about.html"):
+                 "readme.md", "media/a b.png", "media/x&y.png", "_pt/about.html",
+                 "media/Claude.md"):
         with open(os.path.join(part, name), "w") as fh:
             fh.write("x")
     os.symlink(os.path.join(part, "ch2.html"), os.path.join(part, "linked.md"))
@@ -7845,7 +7846,8 @@ def check_import_pages():
                                     ("/etc/passwd", False), ("https://x.org/a", True),
                                     ("FILE:///etc/passwd", True),
                                     ("#top", True), ("media/none.png", False),
-                                    ("linked.md", False), ("ch2.html", False))}
+                                    ("linked.md", False), ("ch2.html", False),
+                                    ("media/Claude.md", True))}
     from_pt = ctx.resolve("../media/a%20b.png", "_pt/about.html", "_pt/econ-about.html", False)
     md = ("[d](ch2.html#d \"Demand\") and [t](ch3-a.md){.x} and ![p](<media/a b.png>)\n\n"
           "[r]: media/x&y.png\n\n<img src=\"media/a%20b.png\" srcset=\"media/x&amp;y.png 2x\">\n"
@@ -8120,6 +8122,11 @@ def check_import_pages():
          and "isn't one of the part's files" in resolved["media/none.png"][1]
          and "isn't one of the part's files" in resolved["linked.md"][1]
          and "as a picture" in resolved["ch2.html"][1]),
+        ("refused too: a file a coding assistant takes for its instructions, its name in any "
+         "case",
+         lambda: resolved["media/Claude.md"][0] is None
+         and "coding assistant" in (resolved["media/Claude.md"][1] or "")
+         or fail(repr(resolved["media/Claude.md"]))),
         ("Markdown rewritten where it names a file: a title kept, <a b.png>, a reference's "
          "definition, raw HTML escaped and in a srcset and a style's url(); links to a page "
          "not imported made their words, attributes and all",
@@ -30096,6 +30103,107 @@ def check_settings_names():
     ]
 
 
+def check_instruction_files():
+    """A file a coding assistant takes for its instructions, which no
+    unpacker writes among a part's sources: bags.instruction_file, the
+    last name in a path one of bags.INSTRUCTION_NAMES in any case, and no
+    name that only holds one; unpacking.settings_names and write_file
+    leaving it out; unpacking.copy_folder leaving it, a dot name, and a
+    HEAD that makes a repository out of a part's upstream/ copy, and
+    saying so; the CNX unpacker's media; and a web save's file, which a
+    saved page's folder doesn't give and a web archive's address gives
+    under another name. The files here hold a word each and instruct
+    nobody."""
+    import bags
+    import sitesource
+    import unpacking
+    from cnx.project import copy_media
+    told = [bags.instruction_file(n) for n in (
+        "CLAUDE.md", "a/claude.MD", "a\\AGENTS.md", "x/Agents.Override.md",
+        "CLAUDE.local.md", "notes/gemini.md", "my-claude.md", "CLAUDE.md.txt",
+        "CLAUDE.md/x", "SKILL.md", "claude.markdown")]
+    refused = unpacking.settings_names(["one.md", "notes/CLAUDE.md", ".claude/CLAUDE.md"])
+    out = scratch("instruction-files-")
+    try:
+        unpacking.write_file(out, "notes/Agents.md", b"x")
+        wrote = "written"
+    except ValueError as error:
+        wrote = str(error)
+    source = os.path.join(out, "site")
+    for name in ("one.md", "CLAUDE.md", "sub/gemini.md", ".claude/skills/x/SKILL.md",
+                 ".gitignore", "fig/HEAD", "fig/objects/a"):
+        os.makedirs(os.path.dirname(os.path.join(source, *name.split("/"))), exist_ok=True)
+        with open(os.path.join(source, *name.split("/")), "w") as fh:
+            fh.write("dummy\n")
+    os.makedirs(os.path.join(source, "fig", "refs"))
+    dest = os.path.join(out, "copy")
+    files, left = unpacking.copy_folder(source, dest)
+    copied = sorted(os.path.relpath(os.path.join(here, n), dest).replace(os.sep, "/")
+                    for here, dirs, names in os.walk(dest) for n in names + dirs)
+
+    class Assembly:
+        media = {}
+        missing_media = {}
+
+    for name in ("a.png", "CLAUDE.md", ".x"):
+        with open(os.path.join(out, name.strip(".")), "w") as fh:
+            fh.write("dummy\n")
+        Assembly.media["media/" + name] = os.path.join(out, name.strip("."))
+    cnx_out, cnx_notes = os.path.join(out, "cnx"), []
+    cnx_copied = copy_media(Assembly, cnx_out, cnx_notes)
+    saved = os.path.join(out, "saved")
+    os.makedirs(os.path.join(saved, "index_files"))
+    with open(os.path.join(saved, "index.html"), "w") as fh:
+        fh.write('<!DOCTYPE html><html><head><title>A</title></head><body>'
+                 '<a href="index_files/CLAUDE.md">notes</a></body></html>\n')
+    for name in ("CLAUDE.md", "dot.png"):
+        with open(os.path.join(saved, "index_files", name), "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 24 if name == "dot.png" else b"dummy\n")
+    site = sitesource.load_saved(saved)
+    held = sorted(name for _data, name in site.resources.values())
+    web = sitesource.Site()
+    keys = [web.add_resource(b"dummy\n", "CLAUDE.md"), web.add_resource(b"other\n", "a.md")]
+    web_names = sitesource.resource_names(web, set(keys))
+    return [
+        ("the last name of a path, in any case, with either slash, and no other",
+         lambda: told == [True] * 6 + [False] * 5 or fail(repr(told))),
+        ("an unpacker's rule names it as one a coding assistant reads, and a dot name as a "
+         "dot name",
+         lambda: sorted(refused) == [".claude/CLAUDE.md", "notes/CLAUDE.md"]
+         and "coding assistant" in refused["notes/CLAUDE.md"]
+         and "beginning with a dot" in refused[".claude/CLAUDE.md"] or fail(repr(refused))),
+        ("write_file writes none",
+         lambda: "coding assistant" in wrote
+         and not os.path.exists(os.path.join(out, "src")) or fail(wrote)),
+        ("a folder's copy in upstream/ holds none, nor a dot name or a HEAD that would make a "
+         "repository, and the files and folders beside them are copied",
+         lambda: files == 2 and copied == ["fig", "fig/objects", "fig/objects/a", "fig/refs",
+                                           "one.md", "sub"]
+         or fail(repr((files, copied)))),
+        ("and what was left out is said",
+         lambda: left == [".claude/, .gitignore (a name beginning with a dot)",
+                          "CLAUDE.md, sub/gemini.md (a coding assistant takes each for its "
+                          "instructions)",
+                          "fig/HEAD (Git would take its folder for a repository)"]
+         or fail(repr(left))),
+        ("a CNX book's media of such a name, or a dot name, aren't copied, and are reported",
+         lambda: cnx_copied == 1 and os.listdir(os.path.join(cnx_out, "media")) == ["a.png"]
+         and sorted(n[0] for n in cnx_notes if n[1] == "settings-name")
+         == ["media/.x", "media/CLAUDE.md"] or fail(repr(cnx_notes))),
+        ("a saved page's folder doesn't give one, and says so",
+         lambda: held == ["dot.png"]
+         and [n[:2] for n in site.notes if n[1] == "settings-name"]
+         == [("index_files/CLAUDE.md", "settings-name")]
+         or fail(repr((held, site.notes)))),
+        ("a web archive's resource of such a name is written under another, and said as a "
+         "name changed",
+         lambda: web_names[keys[0]].startswith("assets/CLAUDE-")
+         and web_names[keys[0]].endswith(".md") and web_names[keys[1]] == "assets/a.md"
+         and [n[:2] for n in web.notes] == [("CLAUDE.md", "name-changed")]
+         or fail(repr((web_names, web.notes)))),
+    ]
+
+
 def check_tar_expansion():
     """bags.tar_expands, how far a tar may expand: MOST_RATIO times its
     file once past RATIO_FROM, as a zip's member; and bags.unpack refusing
@@ -31194,6 +31302,8 @@ GROUPS = [
     ("a <base> and a refresh, found by both of the active-content check's readings",
      check_active_base_and_refresh),
     ("the names an unpacker leaves out as a program's own settings", check_settings_names),
+    ("the files an unpacker leaves out as a coding assistant's instructions",
+     check_instruction_files),
     ("how far a compressed tar may expand", check_tar_expansion),
     ("the run's own folders, named and removed through no link",
      check_run_folders_through_no_link),

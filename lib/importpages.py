@@ -1279,6 +1279,11 @@ class _Context:
                 or not _plain_file(os.path.join(self.pages.folder, *real.split("/"))):
             return None, (f"it names {projectpaths.shown(value)}, which isn't one of the part's "
                           "files")
+        # One of a name a coding assistant takes for its instructions, which
+        # no unpacker writes (bags.instruction_file), isn't brought in.
+        if bags.instruction_file(real):
+            return None, (f"it names {projectpaths.shown(value)}, a file a coding assistant takes "
+                          "for its instructions")
         self.files.setdefault(real, referrer)
         return posixpath.relpath(self.file_dest(joined), start) + suffix, None
 

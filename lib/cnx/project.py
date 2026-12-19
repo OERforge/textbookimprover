@@ -312,8 +312,13 @@ def copy_media(asm, out, notes, top=None):
     """The book's media copied below out. Under top, the project's
     folder, each is written through no link (projectpaths.open_below), as
     the other unpackers write: a run's sandboxed programs may have left
-    one in a project unpacked into again."""
+    one in a project unpacked into again. One the other unpackers never
+    write among a part's sources (unpacking.settings_names), a file a
+    coding assistant takes for its instructions among them, is left out
+    and reported."""
+    import unpacking
     copied = 0
+    refused = unpacking.settings_names(sorted(asm.media))
     for rel, source in sorted(asm.media.items()):
         parts = rel.split("/")
         if rel.startswith("/") or any(part in ("", ".", "..") for part in parts):
@@ -326,6 +331,11 @@ def copy_media(asm, out, notes, top=None):
             notes.append((rel, "settings-name",
                           "a name beginning with a dot, which a program run in the folder "
                           "could take for its own settings; not copied"))
+            continue
+        # Nor a HEAD that makes its folder a repository, or a file a coding
+        # assistant takes for its instructions (unpacking.settings_names).
+        if rel in refused:
+            notes.append((rel, unpacking.SETTINGS_NAME, refused[rel]))
             continue
         dest = os.path.join(out, *parts)
         os.makedirs(os.path.dirname(dest), exist_ok=True)

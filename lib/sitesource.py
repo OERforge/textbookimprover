@@ -685,6 +685,14 @@ def load_saved(directory):
                 name = os.path.basename(resource)
                 if name.endswith(".download"):     # Chrome's name for a script
                     name = name[:-len(".download")]
+                # A file of a name a coding assistant reads (CLAUDE.md) isn't
+                # read, so a page's link to it is to a file the save doesn't
+                # hold: its folder's copy in upstream/ hasn't it either
+                # (unpacking.copy_folder).
+                if bags.instruction_file(relative):
+                    site.notes.append((relative, unpacking.SETTINGS_NAME,
+                                       unpacking.INSTRUCTION_WHY + "; not read"))
+                    continue
                 # Read where it is when it's written out, never held whole.
                 page.local[relative] = site.add_file(resource, name)
         if page.url in site.pages:
@@ -2418,7 +2426,8 @@ def plain_name(stem, extension, tail):
 
 def resource_names(site, used):
     """A file under assets/ for each resource a page uses: its own name,
-    unless two different files share it."""
+    unless two different files share it, or it's one a coding assistant
+    reads (bags.instruction_file)."""
     import filekinds
     from names import safe_stem
     from epubsource import sniff
@@ -2456,7 +2465,15 @@ def resource_names(site, used):
         if changed:
             site.notes.append((name[:80], "name-changed", changed + f": {stem}{ext.lower()}"))
         candidate = stem + ext.lower()
-        if candidate in taken and taken[candidate] != key:
+        # A name a coding assistant takes a file for its instructions by
+        # (CLAUDE.md) is given as two different files' names would be: an
+        # address's last name in a web archive or an MHTML is a stranger's.
+        if bags.instruction_file(candidate):
+            candidate = f"{stem}-{key[5:13]}{ext.lower()}"
+            site.notes.append((name[:80], "name-changed",
+                               "written under another name, since a coding assistant takes "
+                               f"one of its own for its instructions: {candidate}"))
+        elif candidate in taken and taken[candidate] != key:
             candidate = f"{stem}-{key[5:13]}{ext.lower()}"
         taken[candidate] = key
         names[key] = "assets/" + candidate

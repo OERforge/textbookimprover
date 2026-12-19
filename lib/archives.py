@@ -532,6 +532,10 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         problems.append(f"{_listed(heads)} has objects and refs beside it, or a commondir: "
                         "Git would take that folder for a repository, so an archive that "
                         "held it would be refused")
+    told = sorted(f["path"] for f in kept_files if bags.instruction_file(f["path"]))
+    if told:
+        problems.append(f"{_listed(told)} has a name a coding assistant takes for its "
+                        "instructions, so an archive that held it would be refused")
     if clash:
         problems.append(f"{_listed(clash)} has a name an archive gives a file of "
                         "TextbookImprover's own")
@@ -934,6 +938,10 @@ def _outputs_to_pack(root, made):
         problems.append(f"{_listed(heads)} has objects and refs beside it, or a commondir: "
                         "Git would take that folder for a repository, so an archive that "
                         "held it would be refused")
+    told = sorted(e["path"] for e in entries if bags.instruction_file(e["path"]))
+    if told:
+        problems.append(f"{_listed(told)} has a name a coding assistant takes for its "
+                        "instructions, so an archive that held it would be refused")
     if problems:
         raise Stop("The build's outputs can't all be packed:\n  " + "\n  ".join(problems)
                    + "\nNothing was packed.")
@@ -1259,6 +1267,11 @@ def check(folder):
                                 "commondir: Git would take that folder for a repository, "
                                 "with no name starting with a dot, and its config can name "
                                 "a command to run")
+            told = sorted(p for p in held | listed if bags.instruction_file(p))
+            if told:
+                problems.append(f"it holds {_listed(told)}, a name a coding assistant takes "
+                                "for its instructions when it opens a file in the folder, "
+                                "which packing never puts in a project archive")
             problems.extend(_record_problems(data, manifest, held))
             outputs = {e["path"] for e in manifest["files"]
                        if e.get("role") == projectarchive.OUTPUT_ROLE}
@@ -1279,6 +1292,11 @@ def check(folder):
             warnings.append(f"data/ holds {_listed(heads)} beside objects and refs, or a "
                             "commondir: Git would take that folder, once extracted, for a "
                             "repository, and its config can name a command to run")
+        told = sorted(p[5:] for p in found.payload if bags.instruction_file(p[5:]))
+        if told:
+            warnings.append(f"data/ holds {_listed(told)}, a name a coding assistant takes "
+                            "for its instructions when it opens a file in the folder "
+                            "extracted")
     said = crate.check(data) if os.path.isdir(data) else None
     if said is not None:
         problems.extend(f"its crate: {p}" for p in said[0])
@@ -1457,6 +1475,15 @@ def extract(path, dest=None, cwd=None, fetch=None, outputs=True, as_sources=None
                            + " beside objects and refs, or a commondir: Git would take "
                            "that folder for a repository, and its config can name a command "
                            "to run. Nothing was extracted.")
+            told = sorted(os.path.relpath(os.path.join(here, n), data).replace(os.sep, "/")
+                          for here, _dirs, files in os.walk(data) for n in files
+                          if bags.instruction_file(n))
+            if told:
+                raise Stop("It's a bag of someone else's whose files would be a project's "
+                           "sources, and it holds "
+                           + ", ".join(projectarchive.shown(t) for t in told[:5])
+                           + ", a name a coding assistant takes for its instructions when "
+                           "it opens a file in the folder. Nothing was extracted.")
         name = os.path.basename(checked.root)
         if dest is None:
             if bags.name_problem(name) or "/" in name or name.startswith((".", "-")):

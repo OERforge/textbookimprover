@@ -178,6 +178,10 @@ def outside_part(relative):
 # The kind, in an unpacker's report, of a file left out as one a program
 # run in the part's folder may take for its own settings.
 SETTINGS_NAME = "settings-name"
+# Why a file of a name a coding assistant reads isn't written, for a
+# report (bags.instruction_file).
+INSTRUCTION_WHY = ("it has a name a coding assistant takes for its instructions (CLAUDE.md, "
+                   "AGENTS.md, GEMINI.md) when it opens a file in the folder")
 
 
 def settings_names(relatives):
@@ -191,13 +195,18 @@ def settings_names(relatives):
     each of .git/objects/ and .git/refs/ had them written among the
     sources, where git status ran the command its config named (measured,
     2026-12-18); a project archive refuses a dot name for the same reason
-    (archives.check)."""
+    (archives.check). And a file a coding assistant takes for its
+    instructions (bags.instruction_file): a zip's CLAUDE.md and AGENTS.md
+    were written among the sources, where an assistant that opens a page
+    beside them is given them as instructions (measured, 2026-12-18)."""
     refused = {}
     for relative in relatives:
         if bags.dot_name(relative):
             refused[relative] = ("it's under a name beginning with a dot, which a program run "
                                  "in the folder may take for its own settings (Git's can name "
                                  "a command to run); not written")
+        elif bags.instruction_file(relative):
+            refused[relative] = (INSTRUCTION_WHY + "; not written")
     for relative in bags.repository_heads([r for r in relatives if r not in refused]):
         refused[relative] = ("with objects and refs beside it, or a commondir, Git would take "
                              "its folder for a repository and run what the folder's config "
@@ -208,14 +217,16 @@ def settings_names(relatives):
 def write_file(out, relative, data):
     """data, bytes, written to relative below the part's sources, through
     no link (projectpaths.open_below); returns the file's path. A path
-    outside_part refuses, or one under a name beginning with a dot, raises
-    ValueError, so an unpacker that didn't ask first (outside_part,
-    settings_names) writes nothing outside the part, and no dot name in
-    it."""
+    outside_part refuses, one under a name beginning with a dot, or a file
+    a coding assistant takes for its instructions, raises ValueError, so
+    an unpacker that didn't ask first (outside_part, settings_names)
+    writes nothing outside the part, and neither of those in it."""
     if outside_part(relative):
         raise ValueError(f"{relative} would land outside the part's folder")
     if bags.dot_name(relative):
         raise ValueError(f"{relative} is under a name beginning with a dot")
+    if bags.instruction_file(relative):
+        raise ValueError(f"{relative} has a name a coding assistant takes for its instructions")
     dest = P(out).source(*str(relative).split("/"))
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     with projectpaths.open_below(P(out).top(), dest, "wb") as fh:
@@ -277,9 +288,6 @@ def add_part_option(parser):
              "file this was unpacked from as the part's from")
 
 
-# A version-control folder isn't the book's: Git's can hold a token
-# (.git/config), and its objects are the book's files again.
-NOT_COPIED = (".git", ".hg", ".svn")
 # A name the project's upstream/ takes for a file or folder copied there.
 UPSTREAM_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ ()+-]*\Z")
 
@@ -297,18 +305,27 @@ def copied_in(out, path):
 
 def copy_folder(source, dest):
     """Copy a folder of sources to dest, which isn't there: its files and
-    folders, without a version-control folder, a link (which could lead
-    anywhere, and would lead there from the copy), or anything that is
-    neither file nor folder. Returns how many files were copied and what
-    was left out, as phrases."""
-    files, links, others, kept_out = 0, 0, 0, set()
+    folders, without a link (which could lead anywhere, and would lead
+    there from the copy), anything that is neither file nor folder, or
+    what an unpacker never writes among a part's sources (settings_names):
+    a name beginning with a dot, a version-control folder above all, a
+    HEAD that makes its folder a repository to Git, and a file a coding
+    assistant takes for its instructions. A Jekyll site's folder had its
+    CLAUDE.md, AGENTS.md, and .claude/skills/ copied into upstream/, where
+    Claude Code reads the first two once it opens a file beside them, and
+    the skills once it opens one below their folder's (measured and read,
+    2026-12-18); an unpacker reads none of them, so a later unpacking of
+    the copy is the same. Returns how many files were copied and what was
+    left out, as phrases."""
+    found, folders, links, others, kept_out = [], [], 0, 0, set()
     for directory, dirs, names in os.walk(source):
-        kept_out |= {d for d in dirs if d in NOT_COPIED}
+        here = os.path.relpath(directory, source).replace(os.sep, "/")
+        here = "" if here == "." else here + "/"
+        kept_out |= {here + d for d in dirs if d.startswith(".")}
         links += sum(1 for d in dirs if os.path.islink(os.path.join(directory, d)))
-        dirs[:] = sorted(d for d in dirs if d not in NOT_COPIED
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".")
                          and not os.path.islink(os.path.join(directory, d)))
-        to = os.path.join(dest, os.path.relpath(directory, source))
-        os.makedirs(to, exist_ok=True)
+        folders.extend(here + d for d in dirs)
         for name in sorted(names):
             path = os.path.join(directory, name)
             if os.path.islink(path):
@@ -316,9 +333,38 @@ def copy_folder(source, dest):
             elif not os.path.isfile(path):
                 others += 1
             else:
-                shutil.copyfile(path, os.path.join(to, name))
-                files += 1
-    left = [f"{name}/" for name in sorted(kept_out)]
+                found.append(here + name)
+    refused = settings_names(found)
+    # The folders count too: extracting made each, and an empty objects/
+    # and refs/ are all Git asks beside a HEAD.
+    refused.update((head, "") for head in bags.repository_heads(
+        [f for f in found if f not in refused], folders))
+    files = 0
+    for relative in found:
+        if relative in refused:
+            continue
+        to = os.path.join(dest, *relative.split("/"))
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        shutil.copyfile(os.path.join(source, *relative.split("/")), to)
+        files += 1
+    os.makedirs(dest, exist_ok=True)
+    for folder in folders:
+        os.makedirs(os.path.join(dest, *folder.split("/")), exist_ok=True)
+
+    def some(paths):
+        return ", ".join(paths[:5]) + (f", and {len(paths) - 5} more" if len(paths) > 5 else "")
+
+    dotted = sorted(r for r in refused if bags.dot_name(r))
+    left = []
+    if kept_out or dotted:
+        left.append(some(sorted(f"{name}/" for name in kept_out) + dotted)
+                    + " (a name beginning with a dot)")
+    told = sorted(r for r in refused if not bags.dot_name(r) and bags.instruction_file(r))
+    if told:
+        left.append(some(told) + " (a coding assistant takes each for its instructions)")
+    heads = sorted(r for r in refused if r not in dotted and r not in told)
+    if heads:
+        left.append(some(heads) + " (Git would take its folder for a repository)")
     if links:
         left.append(f"{links} link(s)")
     if others:

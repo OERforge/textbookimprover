@@ -277,13 +277,16 @@ def without_settings_names(entries, strip, notes):
     run in the book's folder may take for its own settings, which aren't
     extracted (unpacking.settings_names): one under a name beginning with
     a dot, a .git/ above all, whose config can name a command for Git to
-    run, and a file named HEAD that Git would take its folder for a
-    repository by. A zip whose book held a .git/ had it written among the
-    sources (measured, 2026-12-18). notes gets a row for each dot name at
-    the place it begins, with how many files it held, since a folder
-    zipped with its repository holds thousands, and one for each HEAD. A
-    LaTeX book's .latexmkrc beside its sources is kept: a run reads it
-    only with --trust-latexmkrc (LATEXMKRC_NAMES)."""
+    run, a file named HEAD that Git would take its folder for a
+    repository by, and a file a coding assistant takes for its
+    instructions (CLAUDE.md, AGENTS.md). A zip whose book held a .git/ had
+    it written among the sources, and one holding a CLAUDE.md had it
+    written beside the pages (measured, 2026-12-18). notes gets a row for
+    each dot name at the place it begins, with how many files it held,
+    since a folder zipped with its repository holds thousands, and one
+    for each HEAD and each instruction file. A LaTeX book's .latexmkrc
+    beside its sources is kept: a run reads it only with
+    --trust-latexmkrc (LATEXMKRC_NAMES)."""
     import unpacking
     relative = {id(info): "/".join(parts[strip:]) for info, parts in entries}
 

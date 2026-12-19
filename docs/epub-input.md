@@ -24,7 +24,7 @@ python3 $T/bin/convert.py
 | `entries-inside-pages` | Navigation entries that point inside a page already named. A book that arrives as one long file has nothing else. Set `pages.split_level` and the page is cut at its headings. |
 | `not-linear`, `missing-from-archive` | The spine marks the file as outside the reading order; the manifest names a file the archive doesn't have. |
 | `unsafe-path` | The manifest names a file by a path that would land outside the part's folder (`../fonts/serif.otf` beside a package in `OEBPS/`, or an absolute path). It isn't written. |
-| `settings-name` | The manifest names a file under a name beginning with a dot (`.git/config`, `.envrc`), or a `HEAD` with `objects` and `refs` beside it, which Git takes for a repository: a name a program run in the part's folder may take for its own settings ([Unpacking a part from upstream](layout.md#unpacking-a-part-from-upstream)). It isn't written; the files beside it are. |
+| `settings-name` | The manifest names a file under a name beginning with a dot (`.git/config`, `.envrc`), a `HEAD` with `objects` and `refs` beside it, which Git takes for a repository, or a file a coding assistant takes for its instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`): a name a program run in the part's folder may take for its own settings ([Unpacking a part from upstream](layout.md#unpacking-a-part-from-upstream)). It isn't written; the files beside it are. |
 
 ## A book that is one file
 

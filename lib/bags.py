@@ -268,6 +268,30 @@ def dot_name(path):
     return any(name.startswith(".") for name in str(path).replace("\\", "/").split("/"))
 
 
+# The names a coding assistant takes a file for its instructions by, in
+# the folder it was started in or above it, and in a folder below once it
+# reads a file there: Claude Code's CLAUDE.md and CLAUDE.local.md, and its
+# AGENTS.md where a folder has no CLAUDE.md (since 2.1.277); Codex's
+# AGENTS.md and AGENTS.override.md; Gemini CLI's GEMINI.md (each tool's
+# documentation, read 2026-12-18). Each tool's other files are under a
+# name beginning with a dot (.claude/, .cursor/, .github/), dot_name's; a
+# skill's SKILL.md is read only inside one, or in a plugin's folder,
+# which a dot name marks too. Compared without case, as a file system
+# that folds case finds them.
+INSTRUCTION_NAMES = ("agents.md", "agents.override.md", "claude.md", "claude.local.md",
+                     "gemini.md")
+
+
+def instruction_file(path):
+    """True where the last name in path, a file's from an archive's top
+    with / between its names, is one a coding assistant takes for its
+    instructions (INSTRUCTION_NAMES): a book from someone else that put
+    one among a project's files would instruct the assistant of whoever
+    works on it."""
+    return str(path).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].casefold() \
+        in INSTRUCTION_NAMES
+
+
 def repository_heads(files, folders=()):
     """The paths among files that Git would take their folder for a
     repository by, sorted: a file named HEAD that has beside it folders or

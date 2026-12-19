@@ -10539,6 +10539,10 @@ def case_zip(work):
         for name in (".git/HEAD", ".git/config", ".git/objects/keep", ".gitignore",
                      "figs/HEAD", "figs/config", "figs/objects/keep", "figs/refs/keep"):
             z.writestr("My Book/" + name, "dummy\n")
+        # Files a coding assistant takes for its instructions, at the top
+        # and below it, a name in another case among them. A word each.
+        for name in ("CLAUDE.md", "figs/Agents.md", "notes/GEMINI.md"):
+            z.writestr("My Book/" + name, "dummy\n")
     sources = os.path.join(book, "src", "book")
     first = run(book)
     if os.path.exists(os.path.join(sources, "ch2.md")):
@@ -10594,6 +10598,7 @@ def case_zip(work):
         t.add(os.path.join(short, "ch1.md"), "chapters/ch1.md")
         t.add(os.path.join(short, "ch1.md"), "chapters/.git/config")
         t.add(os.path.join(short, "ch1.md"), "chapters/.envrc")
+        t.add(os.path.join(short, "ch1.md"), "chapters/AGENTS.md")
     os.remove(os.path.join(short, "ch1.md"))
     with open(os.path.join(short, "project.yaml"), "w") as fh:
         fh.write("project:\n  parts:\n    book:\n      kind: book\n"
@@ -10650,6 +10655,19 @@ def case_zip(work):
          and [name for _here, _dirs, names in os.walk(os.path.join(short, "src"))
               for name in names] == ["ch1.md"]
          or fail(repr(sorted(os.listdir(sources))) + report[-600:])),
+        ("a file a coding assistant takes for its instructions isn't extracted from a "
+         "zip or a tar, at the top or below it, its name compared without case, and the "
+         "report names each",
+         lambda: not [name for _here, _dirs, names in os.walk(os.path.join(book, "src"))
+                      for name in names if name.casefold() in (
+                          "claude.md", "agents.md", "gemini.md")]
+         and all(f"{name},settings-name,\"it has a name a coding assistant" in report
+                 for name in ("My Book/CLAUDE.md", "My Book/figs/Agents.md",
+                              "My Book/notes/GEMINI.md"))
+         and os.path.isfile(os.path.join(sources, "figs", "config"))
+         and not os.path.exists(os.path.join(book, "output", "html", "CLAUDE.html"))
+         and not os.path.exists(os.path.join(short, "src", "book", "AGENTS.md"))
+         or fail(report[-900:])),
         ("the project's own conversion.yaml is the one read, the zip's left among the "
          "sources",
          lambda: os.path.exists(os.path.join(sources, "conversion.yaml"))

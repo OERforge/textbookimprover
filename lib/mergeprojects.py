@@ -907,6 +907,18 @@ def merge(ours, theirs, base, dest, trust="onlysafe", active="allow", sandboxed=
                    "repository, with no name starting with a dot, and its config can name a "
                    "command to run. Take it out of the side that brings it. Nothing was "
                    "written.")
+    # A file a coding assistant takes for its instructions, which no
+    # unpacker writes and no project archive holds (bags.instruction_file),
+    # isn't taken from THEIRS or the base: OURS' own is the person's.
+    own = _table(ours.manifest)
+    told = sorted(p for p in written if bags.instruction_file(p) and p not in own)
+    if told:
+        for source in sources.values():
+            if not isinstance(source, bytes):
+                source.close()
+        raise Stop(f"{projectarchive.shown(told[0])} has a name a coding assistant takes for its "
+                   "instructions when it opens a file in the folder, which a book from someone "
+                   "else doesn't put among a project's files. Nothing was written.")
     try:
         os.makedirs(dest, exist_ok=True)
         for path, source in sources.items():

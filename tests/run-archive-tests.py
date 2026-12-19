@@ -505,6 +505,8 @@ def case_pack_refusals(work):
     attempt("repository", PROJECT, lambda f: [
         write(os.path.join(f, "src", "book", *name.split("/")), "dummy\n")
         for name in ("figs/HEAD", "figs/objects/keep", "figs/refs/keep")])
+    attempt("instructions", PROJECT, lambda f: write(
+        os.path.join(f, "src", "book", "notes", "CLAUDE.md"), "dummy\n"))
     attempt("decomposed", PROJECT, lambda f: write(
         os.path.join(f, "src", "book", "cafe\u0301.md"), "# Caf\u00e9\n"))
     nothing = os.path.join(work, "nothing")
@@ -561,6 +563,10 @@ def case_pack_refusals(work):
          "refused here, by name",
          lambda: stopped("repository", "src/book/figs/HEAD", "repository")
          or fail(results["repository"][1].stderr[-400:])),
+        ("a file a coding assistant takes for its instructions, which unpacking would "
+         "refuse the archive for, is refused here, by name",
+         lambda: stopped("instructions", "src/book/notes/CLAUDE.md", "coding assistant")
+         or fail(results["instructions"][1].stderr[-400:])),
         ("a project with no project.yaml is refused, and given project-sample.yaml",
          lambda: sample.returncode != 0 and "project-sample.yaml" in sample.stderr
          and os.path.isfile(os.path.join(nothing, "project-sample.yaml"))),
@@ -2207,6 +2213,14 @@ def case_unsafe_archives(work):
     layout_out = os.path.join(work, "out-layout")
     os.makedirs(layout_out)
     layout_done = run("unpack-project.py", layout, cwd=layout_out)
+    # A file a coding assistant takes for its instructions, in a part's
+    # folder and listed in the manifests: a word, no instruction.
+    told = _repack(good, os.path.join(work, "told.tiproj"),
+                   lambda n, d: _with_manifests(n, d, top, "src/book/notes/Agents.md",
+                                                b"dummy\n"))
+    told_out = os.path.join(work, "out-told")
+    os.makedirs(told_out)
+    told_done = run("unpack-project.py", told, cwd=told_out)
     in_output_check = run("unpack-project.py", "--check", in_output)
     tampered_check = run("unpack-project.py", "--check", tampered)
     smuggled_check = run("unpack-project.py", "--check", smuggled)
@@ -2300,6 +2314,12 @@ def case_unsafe_archives(work):
          and "src/book/HEAD beside objects and refs" in layout_done.stderr
          and "repository" in layout_done.stderr and os.listdir(layout_out) == []
          or fail(layout_done.stdout[-300:] + layout_done.stderr[-400:])),
+        ("and so is one holding a file a coding assistant takes for its instructions, "
+         "its name compared without case, and nothing written",
+         lambda: told_done.returncode == 1
+         and "src/book/notes/Agents.md, a name a coding assistant" in told_done.stderr
+         and os.listdir(told_out) == []
+         or fail(told_done.stdout[-300:] + told_done.stderr[-400:])),
         ("and so is one holding a file in output/, which runs write",
          lambda: in_output_check.returncode == 1 and "output/.ti-output" in in_output_check.stdout
          and "runs write" in in_output_check.stdout),
@@ -3162,6 +3182,15 @@ def case_merge(work):
     os.symlink(os.path.join(work, "outside.md"), page(linking, "04-linked.md"))
     link_merged = os.path.join(work, "link-merged")
     linked_page = run("compare-projects.py", "--merge", base, linking, "-o", link_merged)
+    # THEIRS adds a file a coding assistant takes for its instructions, a
+    # word in it: refused, nothing written. OURS' own is taken.
+    telling = os.path.join(work, "telling")
+    shutil.copytree(folder, telling)
+    write(page(telling, "notes/Claude.md"), "dummy\n")
+    told_merged = run("compare-projects.py", "--merge", base, telling, "-o",
+                      os.path.join(work, "told-merged"))
+    own_merged = run("compare-projects.py", "--merge", telling, base, "-o",
+                     os.path.join(work, "own-merged"))
     for done in packed:
         if done.returncode != 0:
             print("    " + (done.stderr or done.stdout).strip().replace("\n", "\n    "))
@@ -3249,6 +3278,15 @@ def case_merge(work):
          and "a link in the side it's taken from: src/book/04-linked.md" in linked_page.stdout
          and not os.path.lexists(page(link_merged, "04-linked.md"))
          or fail(linked_page.stdout + linked_page.stderr)),
+        ("a file a coding assistant takes for its instructions, from THEIRS, is refused, "
+         "named, and nothing written; OURS' own is merged",
+         lambda: told_merged.returncode == 2
+         and "src/book/notes/Claude.md has a name a coding assistant" in told_merged.stderr
+         and not os.path.exists(os.path.join(work, "told-merged"))
+         and own_merged.returncode == 0
+         and os.path.isfile(os.path.join(work, "own-merged", "src", "book", "notes",
+                                         "Claude.md"))
+         or fail(told_merged.stdout + told_merged.stderr + own_merged.stderr)),
     ]
 
 

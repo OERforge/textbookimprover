@@ -258,12 +258,16 @@ def case_settings_names(work):
     .envrc, and, in a folder of pictures, a HEAD beside objects/ and
     refs/, which Git takes for a repository with no dot name at all; a
     cartridge whose resource names the same; and a Jekyll site that holds
-    them. Each unpacker writes none of the dot names and not the HEAD,
-    says so in its report, and writes the rest. The files here hold a
-    word each and are nobody's repository."""
+    them. And a file a coding assistant takes for its instructions, at the
+    top and below it, in any case. Each unpacker writes none of the dot
+    names, not the HEAD, and no instruction file, says so in its report,
+    and writes the rest; the Jekyll site's copy in upstream/ holds none of
+    them either. The files here hold a word each, are nobody's repository,
+    and instruct nobody."""
     os.makedirs(work)
     names = [".git/HEAD", ".git/config", ".git/objects/keep", ".git/refs/keep", ".envrc",
-             "figs/HEAD", "figs/config", "figs/objects/keep", "figs/refs/keep", "figs/a.txt"]
+             "figs/HEAD", "figs/config", "figs/objects/keep", "figs/refs/keep", "figs/a.txt",
+             "CLAUDE.md", "figs/Agents.md", "notes/GEMINI.md"]
     epub = os.path.join(work, "small.epub")
     build_epub(epub, OPF.replace(
         '<item id="css" href="style.css" media-type="text/css"/>',
@@ -292,7 +296,10 @@ def case_settings_names(work):
         lms_report = sorted(r["Where"] for r in csv.DictReader(fh)
                             if r["Check"] == "settings-name")
     site = os.path.join(work, "site")
-    for name, text in list(JEKYLL.items()) + [(name, "dummy\n") for name in names]:
+    # The site's CLAUDE.md is a page of it, with front matter.
+    for name, text in list(JEKYLL.items()) + [
+            (name, "---\ntitle: C\n---\n\ndummy\n" if name == "CLAUDE.md" else "dummy\n")
+            for name in names]:
         path = os.path.join(site, *name.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb" if isinstance(text, bytes) else "w") as fh:
@@ -310,6 +317,14 @@ def case_settings_names(work):
                       if name.startswith(".") or "/." in here.replace(os.sep, "/")
                       or here.endswith("figs"))
 
+    def told(top):
+        return sorted(os.path.relpath(os.path.join(here, name), top).replace(os.sep, "/")
+                      for here, _, files in os.walk(top) for name in files
+                      if name.casefold() in ("claude.md", "agents.md", "gemini.md"))
+
+    copy = os.path.join(book, "upstream", "site")
+    copied = sorted(os.path.relpath(os.path.join(here, name), copy).replace(os.sep, "/")
+                    for here, _, files in os.walk(copy) for name in files)
     kept = ["figs/a.txt", "figs/config"]
     return [
         ("an EPUB's dot names and the HEAD that would make a folder a repository aren't "
@@ -321,19 +336,36 @@ def case_settings_names(work):
         ("and the report names each",
          lambda: report == ["OEBPS/.envrc", "OEBPS/.git/HEAD", "OEBPS/.git/config",
                             "OEBPS/.git/objects/keep", "OEBPS/.git/refs/keep",
-                            "OEBPS/figs/HEAD"] or fail(repr(report))),
+                            "OEBPS/CLAUDE.md", "OEBPS/figs/Agents.md", "OEBPS/figs/HEAD",
+                            "OEBPS/notes/GEMINI.md"] or fail(repr(report))),
+        ("no file a coding assistant takes for its instructions is written from an EPUB, a "
+         "cartridge, or a Jekyll site, its name compared without case",
+         lambda: told(P(out).sources()) == told(P(lms).sources()) == told(P(book).sources())
+         == [] or fail(repr((told(P(out).sources()), told(P(lms).sources()),
+                             told(P(book).sources()))))),
         ("a cartridge's aren't written either, and its report names each",
          lambda: cartridge.returncode == 0 and written(lms) == kept
          and lms_report == [".envrc", ".git/HEAD", ".git/config", ".git/objects/keep",
-                            ".git/refs/keep", "figs/HEAD"]
+                            ".git/refs/keep", "CLAUDE.md", "figs/Agents.md", "figs/HEAD",
+                            "notes/GEMINI.md"]
          or fail(repr((cartridge.returncode, written(lms), lms_report,
                        cartridge.stderr[-300:])))),
         ("a Jekyll site's dot files are left where they are, as its dot folders are, and "
          "the HEAD is named in its report",
          lambda: jekyll.returncode == 0 and written(book) == kept
-         and site_report == ["figs/HEAD"]
+         and site_report == ["CLAUDE.md", "figs/Agents.md", "figs/HEAD", "notes/GEMINI.md"]
          or fail(repr((jekyll.returncode, written(book), site_report,
                        jekyll.stderr[-300:])))),
+        ("the site's copy in upstream/ holds no dot name, HEAD, or instruction file either, "
+         "and the unpacker says what it left out",
+         lambda: [c for c in copied if c.startswith("figs/") or c.startswith(".")
+                  or c.casefold() in ("claude.md", "notes/gemini.md")]
+         == ["figs/a.txt", "figs/config", "figs/objects/keep", "figs/refs/keep"]
+         and ".git/, .envrc (a name beginning with a dot)" in jekyll.stdout
+         and "CLAUDE.md, figs/Agents.md, notes/GEMINI.md (a coding assistant takes each "
+             "for its instructions)" in jekyll.stdout
+         and "figs/HEAD (Git would take its folder for a repository)" in jekyll.stdout
+         or fail(repr(copied) + jekyll.stdout[-600:])),
     ]
 
 
