@@ -668,7 +668,10 @@ keys:
           the packager groups the pieces under their source without
           being told. Each piece is named after its heading unless the
           page_names sidecar says otherwise, its heading becomes its
-          title, and links between pieces are rewritten to follow.
+          title, and links between pieces are rewritten to follow. In a
+          part of decks, only an html target's page is cut, a page per
+          section or slide; a deck's PDF, PowerPoint file, presentation,
+          Markdown, and source's copy are each the whole deck.
 
   links:
     stage: filter

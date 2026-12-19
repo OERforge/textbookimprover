@@ -174,7 +174,7 @@ What a page is, when the source's files are not already the pages you want.
 
 **`pages.split_level`**—`int`; default `0`
 
-Cut every source into one page per heading of this level or shallower, after the filter has run and before anything is rendered. 0 leaves each file as one page. A book that arrived as one file per chapter gets one page per section with 2, and the packager groups the pieces under their source without being told. Each piece is named after its heading unless the page_names sidecar says otherwise, its heading becomes its title, and links between pieces are rewritten to follow.
+Cut every source into one page per heading of this level or shallower, after the filter has run and before anything is rendered. 0 leaves each file as one page. A book that arrived as one file per chapter gets one page per section with 2, and the packager groups the pieces under their source without being told. Each piece is named after its heading unless the page_names sidecar says otherwise, its heading becomes its title, and links between pieces are rewritten to follow. In a part of decks, only an html target's page is cut, a page per section or slide; a deck's PDF, PowerPoint file, presentation, Markdown, and source's copy are each the whole deck.
 
 ## links
 

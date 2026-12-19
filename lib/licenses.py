@@ -361,21 +361,27 @@ def check_entries(value, where):
     return out, problems
 
 
-def covers(entry, stem):
-    """Whether the entry names the page, by its name or a pattern."""
-    return any(fnmatch.fnmatchcase(stem, pattern) for pattern in entry.get("pages") or [])
+def covers(entry, stem, source=None):
+    """Whether the entry names the page, by its name or a pattern, or
+    names source, the deck a page of a deck's was cut from
+    (pages.split_level), where one is given."""
+    names = [stem] + ([source] if source and source != stem else [])
+    return any(fnmatch.fnmatchcase(name, pattern)
+               for pattern in entry.get("pages") or [] for name in names)
 
 
-def page_licenses(entries, stems, default):
+def page_licenses(entries, stems, default, sources=None):
     """{page: [its licenses]}: each license the entries naming it give,
     in order, and the part's (default) where none does; a page with none
-    at all is left out."""
+    at all is left out. sources: {page: the deck it was cut from}, for a
+    part of decks, whose entries name a deck's pages by the deck too."""
     out = {}
     for stem in stems:
         own = []
         for entry in entries or []:
             license_id = entry.get("license")
-            if license_id and covers(entry, stem) and license_id not in own:
+            if license_id and covers(entry, stem, (sources or {}).get(stem)) \
+                    and license_id not in own:
                 own.append(license_id)
         if own or one_line(default):
             out[stem] = own or [one_line(default)]
@@ -390,22 +396,35 @@ def exceptions(entries, default):
                for entry in entries or [])
 
 
-def unmatched(entries, stems):
+def unmatched(entries, stems, sources=None):
     """The entries that name no page among stems, each by its place (1 is
-    the first)."""
+    the first). sources as page_licenses takes it."""
+    sources = sources or {}
     return [index for index, entry in enumerate(entries or [], 1)
-            if not any(covers(entry, stem) for stem in stems)]
+            if not any(covers(entry, stem, sources.get(stem)) for stem in stems)]
 
 
-def statement_pages(entries, ordered, each=False):
+def statement_pages(entries, ordered, each=False, sources=None):
     """{page: [the entries whose sentence goes at its end]}: an entry's
     last page in the book's order, or each of its pages with each_page,
     or with each, as a part of decks has it: a deck is handed out alone,
-    as its own file, so each one an entry names carries the credit."""
+    as its own file, so each one an entry names carries the credit, at
+    the end of its last page where it's cut into pages (sources, as
+    page_licenses takes it)."""
+    sources = sources or {}
     out = {}
     for entry in entries or []:
-        pages = [stem for stem in ordered if covers(entry, stem)]
-        for stem in (pages if each or entry.get("each_page") else pages[-1:]):
+        pages = [stem for stem in ordered if covers(entry, stem, sources.get(stem))]
+        if entry.get("each_page"):
+            chosen = pages
+        elif each:
+            last = {}
+            for stem in pages:
+                last[sources.get(stem) or stem] = stem
+            chosen = [stem for stem in pages if stem in last.values()]
+        else:
+            chosen = pages[-1:]
+        for stem in chosen:
             out.setdefault(stem, []).append(entry)
     return out
 

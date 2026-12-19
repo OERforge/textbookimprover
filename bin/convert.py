@@ -2386,9 +2386,11 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
                 say(f"WARNING: target {target.name} is format {target.format}, which "
                     "isn't written for decks (" + ", ".join(DECK_FORMATS)
                     + " are); nothing is written for it.")
-            elif target.format in ("pdf", "revealjs"):
-                # A deck's PDF, and its presentation, is the whole deck,
-                # whatever cuts its pages.
+            elif target.format != "html":
+                # A deck's PDF, its presentation, its PowerPoint file, its
+                # Markdown, and its source's copy are each the whole deck,
+                # whatever cuts its pages: only its page is cut, where
+                # pages.split_level says.
                 target.derived["pages.split_level"] = 0
         targets = [t for t in targets if t.format in DECK_FORMATS]
         if not targets:
@@ -6223,7 +6225,11 @@ def add_license_statements(project, pages, decks=False):
     if not entries:
         return []
     stems = [os.path.basename(p)[:-len(INTERMEDIATE)] for p in pages]
-    missing = licenses.unmatched(entries, stems)
+    # A deck's pages, where pages.split_level cuts its page, are named by
+    # the deck too, its credits at the end of its last.
+    sources = {os.path.basename(p)[:-len(INTERMEDIATE)]: deck_of(p) for p in pages} \
+        if decks else {}
+    missing = licenses.unmatched(entries, stems, sources)
     if missing:
         import people
         die("ERROR: " + "; ".join(
@@ -6231,12 +6237,13 @@ def add_license_statements(project, pages, decks=False):
             f"({', '.join(entries[index - 1]['pages'])})" for index in missing)
             + ". A page is named as the run names it (its file's name without "
             "the extension, or a piece of a split page's, ch03--intro), or by a "
-            "pattern (ch03-*).")
+            "pattern (ch03-*)" + ("; a deck by its file's name, its pages with it"
+                                  if decks else "") + ".")
     known = set(stems)
     order = [stem for stem in flatten_pages(unsaid_tree(project, pages)[0]) if stem in known]
     order += sorted(known - set(order))
     by_stem = dict(zip(stems, pages))
-    placed = licenses.statement_pages(entries, order, each=decks)
+    placed = licenses.statement_pages(entries, order, each=decks, sources=sources)
     for stem, chosen in placed.items():
         with open(by_stem[stem], encoding="utf-8") as fh:
             doc = json.load(fh)
@@ -6262,6 +6269,18 @@ def add_license_statements(project, pages, decks=False):
     return sorted(placed)
 
 
+def deck_of(page):
+    """The deck a page of a deck's was cut from (split-pages.py's
+    source-page), or its own name where it's the deck whole."""
+    stem = os.path.basename(page)[:-len(INTERMEDIATE)]
+    try:
+        with open(page, encoding="utf-8") as fh:
+            source = meta_text(json.load(fh).get("meta", {}), "source-page")
+    except (OSError, ValueError):
+        return stem
+    return source or stem
+
+
 def deck_license(project, stem):
     """A deck's licenses by their short names, "CC BY 4.0", or two
     joined, as its page has them (licenses.page_licenses): what
@@ -6273,12 +6292,13 @@ def deck_license(project, stem):
     return licenses.names_joined([licenses.short_name(one) for one in own])
 
 
-def license_links(project, stem):
+def license_links(project, stem, source=None):
     """A page's <link rel="license"> elements, one for each of its
-    licenses that has a deed (licenses.page_licenses), for its head."""
+    licenses that has a deed (licenses.page_licenses), for its head: a
+    deck's page cut from it (source) by the deck's too."""
     import licenses
-    own = licenses.page_licenses(project.get("licenses"), [stem],
-                                 project.get("license")).get(stem, [])
+    own = licenses.page_licenses(project.get("licenses"), [stem], project.get("license"),
+                                 {stem: source} if source else None).get(stem, [])
     links = []
     for license_id in own:
         found = licenses.known(license_id)
@@ -9170,7 +9190,7 @@ def render_html(target, pages, base, fragments, language, env, project=None):
             text = fh.read()
         headed = notes_lib.titled(text, " ".join(str(target["notes.title"] or "").split()))
         headed = headercells.empty_as_data(headed, marked=True)[0]
-        links = license_links(project or {}, stem)
+        links = license_links(project or {}, stem, deck_of(page) if DECK_RUN else None)
         if links and "</head>" in headed:
             headed = headed.replace("</head>", links + "\n</head>", 1)
         if headed != text:

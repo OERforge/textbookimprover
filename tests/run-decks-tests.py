@@ -1650,6 +1650,80 @@ def case_credits(work):
     return checks
 
 
+def case_credits_cut(work):
+    """pages.split_level under defaults, a deck a licenses entry names by
+    its file's name: only its page is cut, its PowerPoint file, its
+    presentation, and its source's copy each the whole deck; the entry
+    names the pages cut from it, its credits at the end of the last, and
+    each cut page's head links the entry's license, where the entry had
+    named no page and stopped the run."""
+    def fail(message):
+        raise AssertionError(message)
+    no_pptx = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
+    no_reveal = revealjs_ready()
+    config = ("defaults:\n  pages:\n    split_level: 2\ntargets:\n  copy:\n    format: source\n"
+              "  pages:\n    format: html\n"
+              + ("" if no_pptx else "  slides:\n    format: pptx\n")
+              + ("" if no_reveal else "  present:\n    format: revealjs\n"))
+    work = folder(work, config, project=False, decks_given={"sectioned.md": SECTIONED})
+    write(place(work, "project.yaml"),
+          "project:\n  identifier: org.example.decks\n  title: The Decks\n"
+          "  language: en-US\n  kind: slides\n  license: CC-BY-4.0\n  licenses:\n"
+          "    - {pages: [sectioned], title: Old Deck, author: A. Lecturer, "
+          "license: CC-BY-SA-4.0}\n")
+    result = convert(work, "--quick")
+    said = result.stdout + result.stderr
+    where = place(work, "pages")
+    cut = sorted(n for n in os.listdir(where) if n.endswith(".html")) \
+        if os.path.isdir(where) else []
+    texts = {n: read(os.path.join(where, n)) for n in cut}
+    credited = [n for n, text in texts.items() if "Adapted from" in text]
+    named = re.search(r"given the sentence their licenses entry asks for: (.*)", said)
+    checks = [
+        ("the run builds, the entry naming the deck's cut pages",
+         lambda: result.returncode == 0 or fail(said[-1500:])),
+        ("only the page is cut, into a page per slide",
+         lambda: len(cut) > 2 and "sectioned.html" not in cut
+         and all(n.startswith("sectioned--") for n in cut) or fail(repr(cut))),
+        ("the deck's credits on the last page cut from it, its last slide's, alone",
+         lambda: len(credited) == 1 and named
+         and credited[0][:-len(".html")] in named.group(1).split(", ")
+         and "A Footnote" in texts[credited[0]]
+         and not any("A Footnote" in texts[n] for n in cut if n != credited[0])
+         or fail(repr((credited, named and named.group(1))))),
+        ("each cut page's head links the entry's license, not the part's",
+         lambda: cut and all('rel="license" href="https://creativecommons.org/licenses/'
+                             'by-sa/4.0/"' in text and "/licenses/by/4.0/" not in text
+                             for text in texts.values())
+         or fail(repr({n: re.findall(r'rel="license"[^>]*', t) for n, t in texts.items()}))),
+        ("the source's copy the whole deck",
+         lambda: os.listdir(place(work, "copy")) and any(
+             n.startswith("sectioned") and n.endswith(".md")
+             for n in os.listdir(place(work, "copy")))
+         and not any("--" in n for n in os.listdir(place(work, "copy")))
+         or fail(repr(os.listdir(place(work, "copy"))
+                      if os.path.isdir(place(work, "copy")) else None))),
+    ]
+    if no_pptx:
+        print(f"  skip  {no_pptx}; a cut deck's PowerPoint file isn't checked")
+    else:
+        checks.append(("its PowerPoint file the whole deck, the credits on its last slide",
+                       lambda: os.listdir(place(work, "slides")) == ["sectioned.pptx"]
+                       and "Adapted from " in "".join(pptx_slides(pptx_parts(
+                           place(work, "slides", "sectioned.pptx")))[-2:])
+                       or fail(repr(os.listdir(place(work, "slides"))
+                                    if os.path.isdir(place(work, "slides")) else None))))
+    if no_reveal:
+        print(f"  skip  {no_reveal}; a cut deck's presentation isn't checked")
+    else:
+        checks.append(("its presentation the whole deck, with the credits",
+                       lambda: os.path.isfile(place(work, "present", "sectioned.html"))
+                       and "Adapted from" in read(place(work, "present", "sectioned.html"))
+                       or fail(repr(os.listdir(place(work, "present"))
+                                    if os.path.isdir(place(work, "present")) else None))))
+    return checks
+
+
 def case_deck_colophon(work):
     """slides.colophon, on a target: how the copy was made at the end of
     each deck, on its credits slide where it has one and otherwise on a
@@ -6590,6 +6664,7 @@ CASES = [("the pieces", case_pieces),
          ("a PowerPoint caption with a link", case_linked_caption),
          ("a PowerPoint file's list of slide titles", case_titles_list),
          ("a deck's credits on a slide of their own", case_credits),
+         ("a deck cut into pages, credited by its name", case_credits_cut),
          ("a deck's license in every slide's footer", case_license_footer),
          ("a deck's colophon, on a target", case_deck_colophon),
          ("file names lowercased", case_lowercase_names),

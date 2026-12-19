@@ -3437,6 +3437,12 @@ def check_page_licenses():
     owned = licenses.page_licenses(entries, order, "CC-BY-SA-4.0")
     placed = licenses.statement_pages(entries, order)
     placed_each = licenses.statement_pages(entries, order, each=True)
+    # A part of decks, one cut into pages (pages.split_level): an entry
+    # names its pages by the deck.
+    decks = [{"pages": ["talk"], "title": "Talk", "license": "CC-BY-SA-4.0"},
+             {"pages": ["talk"], "statement": "Each.", "each_page": True}]
+    deck_order = ["intro", "talk--one", "talk--two", "talk--three"]
+    cut_from = {"talk--one": "talk", "talk--two": "talk", "talk--three": "talk"}
     conversion = oerconfig.load_schema(os.path.join(ROOT, "bin", "schema-conversion.yaml"))
     project_schema = oerconfig.load_schema(os.path.join(ROOT, "lib", "schema-project.yaml"))
     import projectpaths
@@ -3507,6 +3513,20 @@ def check_page_licenses():
              "ch03-body": ["Principles of Economics 3e"],
              "ch07": ["Used with permission."], "ch08": ["Used with permission."]}
          or fail(repr(placed_each))),
+        ("in a part of decks, an entry naming a deck cut into pages names them: its credits at "
+         "the end of the last, with each_page at the end of each, and its license each one's; "
+         "a page not cut from it not named, and without the deck the entry names none",
+         lambda: licenses.unmatched(decks, deck_order, cut_from) == []
+         and licenses.unmatched(decks, deck_order) == [1, 2]
+         and {stem: [e.get("title") or e.get("statement") for e in chosen] for stem, chosen
+              in licenses.statement_pages(decks, deck_order, each=True,
+                                          sources=cut_from).items()}
+         == {"talk--one": ["Each."], "talk--two": ["Each."], "talk--three": ["Talk", "Each."]}
+         and licenses.page_licenses(decks, deck_order, "CC-BY-4.0", cut_from) == {
+             "intro": ["CC-BY-4.0"], "talk--one": ["CC-BY-SA-4.0"],
+             "talk--two": ["CC-BY-SA-4.0"], "talk--three": ["CC-BY-SA-4.0"]}
+         or fail(repr(licenses.statement_pages(decks, deck_order, each=True,
+                                               sources=cut_from)))),
         ("an entry naming no page found by its place, and the rights except where otherwise "
          "noted only where a license differs from the part's",
          lambda: licenses.unmatched(entries + [{"pages": ["nothing*"]}], order) == [4]
