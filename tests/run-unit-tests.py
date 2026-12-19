@@ -15134,6 +15134,42 @@ def check_notes_before_footer():
     ]
 
 
+def check_notes_without_notes_page():
+    """notes.placement book with no page to gather the notes on, as an
+    EPUB has none for a book without a footnote: every page is left as
+    it was, nothing changed, and where a page has notes (which no build
+    makes now) they stay on it, with a word."""
+    import notes
+
+    def chapter(words, note=None):
+        aside = ('<section id="footnotes" class="footnotes footnotes-end-of-document" '
+                 'role="doc-endnotes">\n<hr />\n<aside id="fn1" class="footnote" '
+                 'role="doc-footnote">\n<p>%s<a href="#fnref1" class="footnote-back" '
+                 'role="doc-backlink">\u21a9\ufe0e</a></p>\n</aside>\n</section>\n'
+                 % note) if note else ""
+        return ('<body>\n<section id="page-a">\n<p>%s</p>\n%s</section>\n</body>\n'
+                % (words, aside))
+    plain = [notes.Page("ch001.xhtml", chapter("One."), (0,), "One", "xhtml"),
+             notes.Page("ch002.xhtml", chapter("Two."), (1,), "Two", "xhtml")]
+    texts = [p.text for p in plain]
+    noted = notes.Page("ch001.xhtml", chapter("One.", "A note."), (0,), "One", "xhtml")
+    noted_text = noted.text
+    quiet, plain_changed = io.StringIO(), None
+    with contextlib.redirect_stderr(quiet):
+        plain_changed = notes.arrange(plain, "page", "book", None)
+    told = io.StringIO()
+    with contextlib.redirect_stderr(told):
+        noted_changed = notes.arrange([noted], "group", "book", None)
+    return [
+        ("with no page of notes and no note, nothing changes and nothing is said",
+         lambda: plain_changed == [] and quiet.getvalue() == ""
+         and [p.text for p in plain] == texts),
+        ("with no page of notes, a page's note stays on it, with a word",
+         lambda: noted_changed == [] and noted.notes == [(1, noted.notes[0][1])]
+         and "keeps its own" in told.getvalue() and noted_text.count("A note.") == 1),
+    ]
+
+
 def check_page_footer():
     """The footer setting outside an HTML page (lib/pagefooter.py): a Word
     footer's line keeps a no-break space, where its other white space runs
@@ -30832,6 +30868,7 @@ GROUPS = [
     ("a title's and a moved note's language", check_notes_languages),
     ("a page's notes heading", check_notes_heading),
     ("a chapter's notes, before the footer", check_notes_before_footer),
+    ("notes gathered with no page of notes", check_notes_without_notes_page),
     ("the footer outside an HTML page", check_page_footer),
     ("the names a target copies files under", check_output_names),
     ("identifiers", check_identifiers),

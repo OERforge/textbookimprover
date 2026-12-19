@@ -198,7 +198,7 @@ page restarts the numbers on every page. group continues them across the pages o
 
 **`notes.placement`**—one of `page`, `group`, `book`; default `page`
 
-page keeps each page's notes at its end. group gathers a group's notes at the end of its last page, numbered across the group. book gathers every note on one Notes page at the end, with a heading for each group, in the contents' order, numbered per group. A reference always links to its note wherever it went, and the note links back, and a note's code goes with it, highlighted as it was.
+page keeps each page's notes at its end. group gathers a group's notes at the end of its last page, numbered across the group. book gathers every note on one Notes page at the end, with a heading for each group, in the contents' order, numbered per group; a book with no footnote has no Notes page, in the pages or the EPUB. A reference always links to its note wherever it went, and the note links back, and a note's code goes with it, highlighted as it was.
 
 **`notes.title`**—`string`; default `Notes`
 

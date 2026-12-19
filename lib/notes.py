@@ -68,6 +68,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import html
 import re
+import sys
 
 import highlighting
 import htmlparse
@@ -324,7 +325,9 @@ def arrange(pages, numbering, placement, notes_page=None, title=None, title_lang
     pages: [Page]; notes_page: a Page to hold everything when placement
     is "book" (its text gets the sections, each headed by its group, in
     the group title's language when title_languages, {group key:
-    language}, gives one). title: the heading of each page's notes
+    language}, gives one), or None where there's none, as an EPUB has
+    none for a book without a footnote: every page is then left as it
+    was. title: the heading of each page's notes
     (notes.title), given for HTML pages and not for an EPUB's chapter
     files. A note moved to a page in another language than its own keeps
     its page's. Returns the pages whose text changed.
@@ -334,6 +337,14 @@ def arrange(pages, numbering, placement, notes_page=None, title=None, title_lang
     changed = []
     for page in pages:
         page.take_notes()
+    if placement == "book" and notes_page is None:
+        # No page to hold them: the EPUB has none where its sources have
+        # no footnote. Pages are left as they were written, so any notes
+        # stay at the end of each.
+        if any(page.notes for page in pages):
+            print("notes.placement is book, but there's no page of notes to gather them "
+                  "on, so each page keeps its own.", file=sys.stderr)
+        return []
 
     groups = []
     for page in pages:

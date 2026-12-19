@@ -72,7 +72,7 @@ defaults:
 
 On an HTML page the notes are headed `Notes`, after the rule above them, so a screen reader can move to them as to any heading; Pandoc writes no heading there, and the Nu checker says the notes' section lacks one. `notes.title` gives the word in the book's language, or none when it's empty, and titles the `notes` page too, in the pages and the EPUB, where each group's notes are headed by the group's title. An EPUB's notes at the end of a chapter have no heading, since a reading system may show each note beside its reference.
 
-The `notes` page is back matter to the packager's guess and to the EPUB; list it in `contents` where you want it if that isn't the end.
+The `notes` page is back matter to the packager's guess and to the EPUB; list it in `contents` where you want it if that isn't the end. A book with no footnote has no `notes` page, in the pages or the EPUB, whatever `placement` says.
 
 ## Headings that aren't headings
 

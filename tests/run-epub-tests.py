@@ -821,18 +821,25 @@ def case_one_page_notes(work):
     into a chapter file per top-level heading: notes.numbering group
     numbers its notes across them, as the book's one page numbers them,
     and notes.placement book gathers them on the Notes chapter, which
-    had been left empty, with the notes where the writer put them."""
-    def book(name, notes):
+    had been left empty, with the notes where the writer put them; and a
+    book with no footnote under notes.placement book, which has no Notes
+    chapter to gather them on, is built as it would be without the
+    setting, where it had stopped the build with a traceback."""
+    def book(name, notes, text=None):
         folder = os.path.join(work, name)
         os.makedirs(folder)
-        markdown_page(folder, "book", "# Preface\n\nWhy.[^1]\n\n[^1]: A note on why.\n\n"
-                                      "# Chapter one\n\nText.[^2] More.[^3]\n\n"
-                                      "[^2]: A second note.\n[^3]: A third note.\n\n"
-                                      "# Chapter two\n\nPlain.\n")
+        markdown_page(folder, "book", text or (
+            "# Preface\n\nWhy.[^1]\n\n[^1]: A note on why.\n\n"
+            "# Chapter one\n\nText.[^2] More.[^3]\n\n"
+            "[^2]: A second note.\n[^3]: A third note.\n\n"
+            "# Chapter two\n\nPlain.\n"))
         write_config(folder, "    - book\n", extra_epub="    notes:\n" + notes)
         return Built(folder)
     numbered = book("numbered", "      numbering: group\n")
     gathered = book("gathered", "      placement: book\n")
+    plain = "# Preface\n\nWhy.\n\n# Chapter one\n\nText.\n"
+    none_gathered = book("none-gathered", "      placement: book\n", plain)
+    none_left = book("none-left", "      placement: page\n", plain)
 
     def notes_in(built):
         """Each chapter file's title and the ids of the notes it holds."""
@@ -849,6 +856,12 @@ def case_one_page_notes(work):
              ("Preface", []), ("Chapter one", []), ("Chapter two", []),
              ("Notes", ["g1-fn1", "g1-fn2", "g1-fn3"])]
          and 'href="ch004.xhtml#g1-fn2"' in gathered.files.get("EPUB/text/ch002.xhtml", "")),
+        ("a book with no footnote under notes.placement book is built, with no Notes "
+         "chapter, its chapter files as notes.placement page has them",
+         lambda: none_gathered.status == 0 and "Traceback" not in none_gathered.stderr
+         and notes_in(none_gathered) == [("Preface", []), ("Chapter one", [])]
+         and [none_gathered.files[n] for n in none_gathered.chapters()]
+         == [none_left.files[n] for n in none_left.chapters()]),
     ]
 
 
