@@ -1,0 +1,434 @@
+# A filled-in project.yaml, to read beside docs/project-settings.md.
+#
+# Every project setting is here once, at a value made up for a book that
+# doesn't exist, and each setting that holds entries has an entry of each
+# form it takes. A comment says what a setting is and what its value
+# shows; docs/project-settings.md has each setting's whole description
+# and its default, and docs/configuration.md explains the larger ones.
+#
+# It isn't a file to copy whole, since no book sets everything: take the
+# lines a book needs. A setting left out has its default, and a run with
+# nothing naming the book writes project-sample.yaml, these settings at
+# their defaults, to start from (docs/configuration.md, "Samples").
+#
+# The people, organizations, and addresses are invented. The ORCID iD
+# and the ROR ID are the ones those registries' own documentation gives
+# as examples, and the ISBNs are no book's, though their check digits
+# and hyphens are right, as a run checks them.
+#
+# The book here is an adaptation of an earlier one, with an instructor's
+# edition, a set of lecture slides, and a workbook beside it, so that
+# every setting has something to say.
+
+project:
+
+  # ---- What the book is ------------------------------------------------
+
+  # The book's name for life, which no other book uses: an LMS takes a
+  # re-import under it as the same course. An XML name: a letter, then
+  # letters, digits, and . - _ only.
+  identifier: org.example.statistics
+
+  # This release, as readers see it. Quoted, since YAML reads 2.10 as the
+  # number 2.1.
+  version: "2.1"
+
+  # What the folder holds: a book, or slides, a set of decks.
+  kind: book
+
+  title: Statistics by Example
+
+  # Shown after the title.
+  subtitle: An Open Textbook
+
+  # A BCP 47 language tag. Quote no, yes, and on, which YAML reads as
+  # booleans.
+  language: en
+
+  # A sentence or two, used wherever a format asks for a description.
+  description: >-
+    An introduction to statistics for students in any field, built around
+    worked examples and public data.
+
+  # What kind of work it is, as one of DataCite's types. Left out, a book
+  # is a Book, slides a Presentation, and a folder of files a Dataset.
+  work_type: Book
+
+  # ---- Its identifiers and where it's found ----------------------------
+
+  # Bare, as here, or as its address (https://doi.org/...).
+  doi: 10.5555/statistics-by-example
+
+  # One ISBN for each format that has its own, with the agency's hyphens
+  # or with none.
+  isbn:
+    epub: 978-1-234-56789-7
+    pdf: 978-1-234-56790-3
+    paperback: 978-1-234-56791-0
+    hardcover: 978-1-234-56792-7
+
+  # A series the book is part of, and its place in it, quoted.
+  series:
+    name: Example Open Textbooks
+    position: "3"
+
+  # The book's own address, where readers find it.
+  url: https://books.example.org/statistics/
+
+  # Words a catalog can find the book by.
+  keywords: [statistics, data analysis, probability]
+
+  # ---- Its people ------------------------------------------------------
+
+  # Who wrote it, each a name or a mapping. A mapping takes name, given
+  # and family (the name's parts, which nothing works out), orcid, and
+  # affiliation, an organization written as the publisher is.
+  authors:
+    - name: Alex Author
+      given: Alex
+      family: Author
+      orcid: 0000-0002-1825-0097
+      affiliation:
+        name: Example University
+        url: https://www.example.edu
+    - Robin Writer
+
+  # Who adapted another's book into this one, written as authors are.
+  adapters:
+    - Pat Adapter
+
+  # Who edited it, written as authors are.
+  editors:
+    - Sam Editor
+
+  # Who else had a hand in it, each a mapping with a role: a MARC
+  # relator, by its term or its code (illustrator or ill). An
+  # organization is a mapping with name, ror or url, and role.
+  contributors:
+    - name: Ira Illustrator
+      role: illustrator
+    - name: Tracy Translator
+      given: Tracy
+      family: Translator
+      role: trl
+    - name: Example Statistics Society
+      url: https://society.example.org
+      role: sponsor
+
+  # Who published it: a name alone, or a mapping with name and, as you
+  # like, ror (the ID or its address, checked for its checksum) and url.
+  publisher:
+    name: Example University Press
+    ror: 02mhbdp94
+    url: https://press.example.edu
+
+  # Where it's published, where that says something of it.
+  place:
+    city: Springfield
+    country: United States
+
+  # Who paid for it: a funder's name alone, or a mapping with funder, an
+  # organization, and award, the award's number or name alone or a
+  # mapping with number, title, and url.
+  funding:
+    - Example Trust
+    - funder:
+        name: Example Foundation
+        url: https://foundation.example.org
+      award:
+        number: OER-2026-17
+        title: Open Textbooks for Statistics
+        url: https://foundation.example.org/awards/oer-2026-17
+    - funder: Example State Library
+      award: Grant 42
+
+  # Where a reader writes about the book: an email address or an http or
+  # https address.
+  contact: statistics@example.edu
+
+  # ---- Its rights ------------------------------------------------------
+
+  # The day this version was published, not the day a copy is built.
+  published: 2026-08-17
+
+  # The copyright line whole ("© 2026 Alex Author"), or its parts, as
+  # here: holder, a person or an organization or a list of them; year, a
+  # year or a range; and text, words of your own after them.
+  copyright:
+    holder:
+      - Alex Author
+      - name: Example University
+        url: https://www.example.edu
+    year: 2024-2026
+    text: Some rights reserved.
+
+  # The book's license, as its SPDX identifier where it has one.
+  license: CC-BY-4.0
+
+  # Pages with a license of their own, or adapted from another work, an
+  # entry for each work. pages names the pages, as a run names them or by
+  # pattern. Then either the work's parts, as in the first entry, from
+  # which the credit's sentence is written, or a statement in your own
+  # words, as in the second. each_page puts the sentence at the end of
+  # every page named and not only the last; permission is the right to
+  # use the work where its license doesn't give it.
+  licenses:
+    - pages: [02-*]
+      title: Sampling in Practice
+      author: [Lee Coauthor, Morgan Coauthor]
+      source: https://books.example.org/sampling/
+      license: CC-BY-SA-4.0
+      changes: Shortened, with new exercises.
+      each_page: true
+    - pages: a1-math-review
+      statement: The figures in this appendix are from the Example Atlas of Data.
+      license: CC-BY-NC-4.0
+      permission: Used in this book with the permission of the Example Atlas's publisher.
+
+  # The books this one is adapted from or based on, an entry for each, as
+  # convert.py --new-adapter and --new-author write it. Only title is
+  # needed. relation is adaptation, the default, or new-work; inputs is
+  # the digest the original's manifest gives; permission is the right to
+  # adapt it where its license doesn't give it; and an original's own
+  # based_on carries a chain of adaptations back.
+  based_on:
+    - title: A First Course in Statistics
+      identifier: org.example.first-course
+      version: "3.0"
+      authors:
+        - Alex Author
+      adapters: [Jo Reviser]
+      editors: [Sam Editor]
+      publisher:
+        name: Example University Press
+        url: https://press.example.edu
+      copyright: © 2022 Alex Author
+      license: CC-BY-NC-ND-4.0
+      doi: 10.5555/first-course
+      url: https://books.example.org/first-course/
+      inputs: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      relation: adaptation
+      changes: Chapters 1 and 2 rewritten around public data, and an appendix added.
+      permission: Adapted and relicensed with the permission of its copyright holder, Alex Author.
+      based_on:
+        - title: Lecture Notes on Statistics
+          authors: [Alex Author]
+          license: CC-BY-4.0
+          relation: new-work
+
+  # The license of the book's metadata, as distinct from the book.
+  metadata_license: CC0-1.0
+
+  # ---- Its use in teaching ---------------------------------------------
+
+  education:
+    # The level it's written for, in your own words.
+    level: Undergraduate, lower division
+    # Where it's used: higher education, school, training, or other.
+    context: higher education
+    # Who reads it, in your own words.
+    audience: learners
+    # What it's classed under, each a name or a mapping with name, id
+    # (its code in a scheme, quoted), scheme, and url.
+    subjects:
+      - name: Statistics, General
+        id: "27.0501"
+        scheme: CIP 2020
+      - name: Data analysis
+        url: https://vocabulary.example.org/subjects/data-analysis
+      - Probability
+    # What a reader learns from it, one entry each.
+    objectives:
+      - Describe a set of data with graphs and summary statistics
+      - Say what a sample can and can't show about a population
+    # What a reader should know first, one entry each.
+    prerequisites:
+      - High school algebra
+    # What kind of resource it is, in your own words.
+    resource_type: textbook
+    # Its readers' ages: a range (18-22), or 18- for 18 and over.
+    typical_age: 18-
+    # How long working through it takes, as an ISO 8601 duration: 40
+    # hours here.
+    time_required: PT40H
+
+  # The place and the time the book is about, where it's about one. The
+  # time is in your own words or an ISO 8601 interval, as here.
+  coverage:
+    place: United States
+    time: 1990/2020
+
+  # ---- Its editions ----------------------------------------------------
+
+  # The book's editions, by name. Each has an audience, the readers whose
+  # pages and passages it keeps, and may have a title. The one named
+  # default is the book as published, which a target that names no
+  # edition builds; its identifier, ISBNs, and DOI are the book's own.
+  # Another may give its own, and needs an ISBN of its own to have one.
+  editions:
+    default:
+      audience: learners
+      title: Student Edition
+    instructors:
+      audience: [learners, instructors]
+      title: Instructor's Edition
+      identifier: org.example.statistics.instructors
+      isbn:
+        epub: 978-1-234-56793-4
+        pdf: 978-1-234-56794-1
+      doi: 10.5555/statistics-by-example.instructors
+
+  # ---- Its pages and their order ---------------------------------------
+
+  # Number the structure as a printed book is: chapters 1, 2, their pages
+  # 1.1, 1.2, appendices A, B, front and back matter unnumbered. Leave it
+  # off for a book whose titles carry their own numbers.
+  numbering: true
+
+  # The book's structure: pages and groups, in order.
+  #
+  # A page is its name, as a run names it, or a mapping with page and a
+  # title to use in place of its own. A group is a title and its items.
+  # Either may carry a role (front, main, appendix, or back), a type
+  # (preface, part, glossary, and the others docs/configuration.md
+  # lists), and an audience (learners, instructors, or mentors, or a list
+  # of them), which a group's pages take.
+  #
+  # A generate entry is a page the run writes: title, verso, toc, or
+  # colophon, each with a name and a title of its own unless the entry
+  # gives them. review: true, on the colophon or else the verso, adds how
+  # much of what the sidecars supply a person has checked.
+  #
+  # A deck entry places a deck of a part of slides in a package that
+  # holds that part's decks; the book's own targets pass over it.
+  contents:
+    - generate: title
+    - generate: verso
+      name: copyright
+      title: Copyright and Credits
+    - generate: toc
+    - page: preface
+      type: preface
+    - title: To the Instructor
+      role: front
+      audience: instructors
+      items:
+        - teaching-notes
+    - title: Data
+      type: part
+      items:
+        - title: Describing Data
+          items:
+            - 01-introduction
+            - page: 01-1-variables
+              title: Types of Variables
+            - 01-2-displaying-data
+            - page: 01-answers
+              audience: [instructors, mentors]
+        - title: Collecting Data
+          items:
+            - 02-introduction
+            - 02-1-sampling
+    - title: Appendices
+      role: appendix
+      items:
+        - a1-math-review
+    - page: glossary
+      type: glossary
+    - deck: slides/01-describing-data
+      title: Slides for Describing Data
+      role: back
+      audience: instructors
+    - generate: colophon
+      review: true
+
+  # A folder among the book's sources for pages that aren't converted: an
+  # .html there is copied into every HTML target as it stands.
+  passthrough: _pt
+
+  # ---- What the project is made of -------------------------------------
+
+  # The project's parts, by name, when it's more than one thing. Each has
+  # a kind: book, slides, or files (a folder that travels with the
+  # project and that no target uses).
+  #
+  # from names what a part is unpacked from, in one of three forms: a
+  # path inside the project; a block with file, unpacker, and the
+  # unpacker's options; or a block with the address and commit of a Git
+  # repository, its full hash quoted, which fetch-project.py fetches.
+  #
+  # A part may have a license, identifier, title, contents, numbering,
+  # licenses, and work_type of its own, which its run takes in place of
+  # the project's.
+  parts:
+    book:
+      kind: book
+      from:
+        address: https://git.example.org/statistics/book.git
+        commit: "0123456789abcdef0123456789abcdef01234567"
+        unpacker: jekyll
+    slides:
+      kind: slides
+      from: upstream/slides.zip
+      license: CC-BY-SA-4.0
+      work_type: Presentation
+      licenses:
+        - pages: 01-describing-data
+          title: Slides on Describing Data
+          author: Lee Coauthor
+          license: CC-BY-SA-4.0
+    workbook:
+      kind: book
+      from:
+        file: upstream/workbook.imscc
+        unpacker: cartridge
+        options: [--linked-documents]
+      identifier: org.example.statistics.workbook
+      title: Statistics by Example Workbook
+      numbering: false
+      licenses: []
+      contents:
+        - exercises-1
+        - exercises-2
+    data:
+      kind: files
+
+  # Where the project's files can be fetched from, for a thin archive and
+  # for a copy of the project without them. Each entry is one file or
+  # folder under src/ or upstream/, in one of four forms: a file at an
+  # address; a folder at a base address; a folder from a zip or tar at an
+  # address; and a folder from a Git repository at a commit. A run never
+  # fetches.
+  fetch:
+    - path: upstream/workbook.imscc
+      url: https://files.example.org/statistics/workbook.imscc
+      sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    - folder: src/data/
+      url: https://files.example.org/statistics/data/
+    - folder: upstream/figures/
+      archive: https://files.example.org/statistics/figures.zip
+      within: figures/
+      digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    - folder: src/workbook/
+      repository: https://git.example.org/statistics/workbook.git
+      commit: "0123456789abcdef0123456789abcdef01234567"
+      within: pages/
+
+  # Files that travel with the project in its archive and that no run
+  # reads: paths from the project's top, or patterns.
+  include:
+    - README.md
+    - LICENSE.txt
+    - notes/*.txt
+
+  # ---- Pictures' own metadata ------------------------------------------
+
+  # What's taken out of the pictures in every output: private keeps what
+  # a picture needs and its credit and description, and takes out the
+  # rest; bare keeps only its color profile and orientation; report
+  # changes nothing and lists what private would take out.
+  strip_metadata: private
+
+  # What private keeps besides: a category (gps, software, timestamps, or
+  # device) or an EXIF field by the name exiftool gives it.
+  keep_metadata: [timestamps, LensModel]

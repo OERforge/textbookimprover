@@ -27830,6 +27830,171 @@ def check_man_pages():
     return checks
 
 
+def sample_comments(text):
+    """{a key's path: the comment right above it and its own line, as one
+    text} for a YAML file's keys, each path its keys from the top joined
+    by dots. A blank line ends a comment's hold on what follows, and a
+    list's entries aren't followed."""
+    found, stack, pending = {}, [], []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            pending = []
+            continue
+        if stripped.startswith("#"):
+            pending.append(stripped.lstrip("#").strip())
+            continue
+        key = re.match(r"( *)([A-Za-z_][\w.-]*):(?: |$)", line)
+        if not key:
+            pending = []
+            continue
+        indent = len(key.group(1))
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        stack.append((indent, key.group(2)))
+        found[".".join(name for _, name in stack)] = " ".join(pending + [stripped])
+        pending = []
+    return found
+
+
+def check_filled_in_samples(folder=None):
+    """docs/samples/project.yaml and conversion.yaml, the settings files
+    filled in for reading: the two resolve, alone and for each target,
+    with nothing refused or warned of, their editions, audiences, and
+    contents as a run takes them; the first names every project setting
+    and the second every conversion setting, a target's own in a target,
+    but a deprecated one and the two sections a project's layout gives
+    no say (sidecars and reports, which read-conversion-config.py --init
+    leaves out of its sample too); the targets show every format; and
+    every choice a setting has is named in the comment above it or is
+    its value. folder: where the two are read from, for a check of this
+    check."""
+    import editions
+    folder = folder or os.path.join(ROOT, "docs", "samples")
+    project_schema = oerconfig.load_schema(os.path.join(ROOT, "lib", "schema-project.yaml"))
+    conversion = oerconfig.load_schema(os.path.join(ROOT, "bin", "schema-conversion.yaml"))
+    paths = {"project": os.path.join(folder, "project.yaml"),
+             "conversion": os.path.join(folder, "conversion.yaml")}
+    texts = {}
+    for name, path in paths.items():
+        with open(path, encoding="utf-8") as handle:
+            texts[name] = handle.read()
+    documents = [oerconfig.load_document(paths["project"], project_schema),
+                 oerconfig.load_document(paths["conversion"], conversion)]
+    project_block = documents[0].project or {}
+    defaults_block = documents[1].defaults or {}
+    target_blocks = documents[1].targets or {}
+    omitted = ("sidecars", "reports")
+
+    def refused():
+        said = []
+        for target in [None] + list(target_blocks):
+            try:
+                resolved = oerconfig.resolve(conversion, project_schema, documents,
+                                             target=target)
+            except oerconfig.ConfigError as exc:
+                said.append(f"{target}: {exc}")
+                continue
+            said += [f"{target}: {warning}" for warning in resolved.warnings]
+        return said
+
+    def entries_refused():
+        project = oerconfig.resolve(conversion, project_schema, documents).project
+        said = editions.problems(project)
+        trees = [("contents", project.get("contents"))] + [
+            (f"parts.{name}.contents", block.get("contents"))
+            for name, block in (project.get("parts") or {}).items()
+            if isinstance(block, dict) and block.get("contents")]
+        for where, tree in trees:
+            said += bookcontents.audience_problems(tree, where)
+            problems = []
+            bookcontents.walk_contents(tree, bookcontents.declared_pages(tree), set(),
+                                       problems, decks=lambda named: named)
+            said += [f"{where}: {problem}" for problem in problems]
+        return said
+
+    def settings(node, target_only, prefix=""):
+        """The schema's settings a sample is to name, as dotted paths."""
+        found = set()
+        for name, child in node.keys.items():
+            if child.deprecated or (not prefix and name in omitted
+                                    and node is conversion.root):
+                continue
+            if child.is_section:
+                found |= settings(child, target_only, f"{prefix}{name}.")
+            elif bool(child.target_only) == target_only:
+                found.add(prefix + name)
+        return found
+
+    def given(node, values, prefix=""):
+        """The settings a block gives, sections followed as the schema
+        has them."""
+        found = set()
+        for name, value in (values or {}).items():
+            child = node.keys.get(name)
+            if child is not None and child.is_section:
+                found |= given(child, value, f"{prefix}{name}.")
+            else:
+                found.add(prefix + name)
+        return found
+
+    in_targets = set()
+    for block in target_blocks.values():
+        in_targets |= given(conversion.root, block)
+    formats = {(block or {}).get("format") for block in target_blocks.values()}
+
+    def unnamed_choices():
+        """Each choice of a setting's that neither its comment nor its
+        value names."""
+        comments = {"project": sample_comments(texts["project"]),
+                    "conversion": sample_comments(texts["conversion"])}
+        missing = []
+
+        def walk(node, sample, heads, prefix=""):
+            for name, child in node.keys.items():
+                if child.deprecated or (node is conversion.root and name in omitted):
+                    continue
+                if child.is_section:
+                    walk(child, sample, heads, f"{prefix}{name}.")
+                    continue
+                if child.type != "enum":
+                    continue
+                said = " ".join(text for path, text in comments[sample].items()
+                                if any(path == head + prefix + name for head in heads))
+                missing.extend(
+                    f"{sample}: {prefix}{name}: {value}" for value in child.values
+                    if value and not re.search(
+                        r"(?<![\w-])" + re.escape(value) + r"(?![\w-])", said))
+
+        walk(project_schema.root, "project", ["project."])
+        walk(conversion.root, "conversion",
+             ["defaults."] + [f"targets.{target}." for target in target_blocks])
+        return missing
+
+    return [
+        ("the filled-in samples resolve, for each target, with nothing refused or warned of",
+         lambda: refused() == [] or fail(refused())),
+        ("and their editions, audiences, and contents are ones a run takes",
+         lambda: entries_refused() == [] or fail(entries_refused())),
+        ("the project sample names every project setting",
+         lambda: given(project_schema.root, project_block)
+         == settings(project_schema.root, False)
+         or fail(sorted(given(project_schema.root, project_block)
+                        ^ settings(project_schema.root, False)))),
+        ("the conversion sample's defaults name every setting but sidecars' and reports'",
+         lambda: given(conversion.root, defaults_block) == settings(conversion.root, False)
+         or fail(sorted(given(conversion.root, defaults_block)
+                        ^ settings(conversion.root, False)))),
+        ("and its targets every setting that's a target's alone, and every format",
+         lambda: settings(conversion.root, True) <= in_targets
+         and formats == set(conversion.node("format").values)
+         or fail((sorted(settings(conversion.root, True) - in_targets),
+                  sorted(set(conversion.node("format").values) ^ formats)))),
+        ("every choice a setting has is named above it in its sample",
+         lambda: unnamed_choices() == [] or fail(unnamed_choices())),
+    ]
+
+
 def check_run_all():
     """run-all.sh on stand-ins for the suites it lists, each saying when
     it started and ended: side by side, the suites that do one thing at a
@@ -30656,6 +30821,7 @@ GROUPS = [
     ("the warning for a class's own contents", check_own_contents_warning),
     ("the workers a run's suites share", check_shared_workers),
     ("the manual pages' sources and the pages built from them", check_man_pages),
+    ("the filled-in samples of project.yaml and conversion.yaml", check_filled_in_samples),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
     ("the portability test's scan of f-strings", check_portability_scan),
     ("a deprecated setting, packaging.yaml's source_dir", check_deprecated_settings),

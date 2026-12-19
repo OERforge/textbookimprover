@@ -249,8 +249,8 @@ keys:
     default: ""
     description: >
       Who published the book: a name, or a mapping with name and, as you
-      like, ror, the organization's ROR ID (https://ror.org/00y93ak93 or
-      00y93ak93), checked for its checksum, and url, its own address
+      like, ror, the organization's ROR ID (https://ror.org/02mhbdp94 or
+      02mhbdp94), checked for its checksum, and url, its own address
       (http or https), which is never fetched. The credits link the name
       to its address, or else its ROR ID. An EPUB records the name as its
       publisher, as a PDF's XMP does, and a cartridge's manifest the
@@ -333,13 +333,13 @@ keys:
     type: copyright
     default: ""
     description: >
-      The book's copyright line, as it should read (© 2026 Robert
-      Szarka), or its parts: holder, a person, or an organization as the
+      The book's copyright line, as it should read (© 2026 A. Writer),
+      or its parts: holder, a person, or an organization as the
       publisher is given (a mapping with ror or url is an organization's),
       or a list of them; year, a year or a range of
       years (2024-2026), the year of published where it's not given; and
       text, words of your own after them. From the parts the line reads
-      "Copyright 2026 Robert Szarka." and then the text. An EPUB records
+      "Copyright 2026 A. Writer." and then the text. An EPUB records
       the line, with the license, as its rights; a PDF as its copyright;
       a cartridge's manifest in its rights' description.
 
@@ -398,7 +398,7 @@ keys:
       adaptation (the default) or new-work; changes, what you changed, in
       a sentence or two; permission, the right to adapt or relicense it
       where its license doesn't give it ("Adapted by its copyright holder,
-      Robert Szarka.", or a permission obtained), as --holder and
+      A. Writer.", or a permission obtained), as --holder and
       --permission write it; and its own based_on, for a chain of
       adaptations. The verso, or the colophon with no verso, credits each
       as Creative Commons asks: "Adapted from" or "Based on", the title

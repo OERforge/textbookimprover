@@ -26,6 +26,8 @@ Each file has a sample written from its schema: every setting with its descripti
 
 `conversion-sample.yaml` has no `sidecars` or `reports` section, since a part's sidecars and reports each have one place ([A project's folders](layout.md)).
 
+A sample has each setting at its default, so a setting that holds entries is empty in it: no author, no contents, no part. Two files show those settings filled in, for reading beside the reference pages: [`samples/project.yaml`](samples/project.yaml) and [`samples/conversion.yaml`](samples/conversion.yaml). Each has every setting of its file at a value made up for a book that doesn't exist, with an entry of each form a setting takes (an author as a name and as a mapping, a contents entry with a `role`, a `type`, and an `audience`, a part's `from` in its three forms, a target of each format), and a comment on each that names its choices. They aren't files to copy whole, since no book sets everything: `latex.main`, for one, names the master files of a LaTeX book, and a run stops at a name that isn't among the sources.
+
 A run also writes `project-sample.yaml` for review when it worked out the contents itself: guessed from the file names, taken from a master file's order, read from an outline with `--toc`, or resolved from a page the split cut. For an order the packager works out, guessed or read with `--toc`, a book named in `packaging.yaml`'s own `project:` block gets `packaging-sample.yaml` instead, the contents in its block, since that's where the book is named. [Project settings](project-settings.md), [conversion settings](conversion-settings.md), and [packaging settings](packaging-settings.md) list the same settings.
 
 ### Where the book is named
@@ -81,7 +83,7 @@ An ORCID iD is checked for its check digit, a ROR ID for its checksum, and an or
 project:
   subtitle: An Open Textbook
   doi: 10.5281/zenodo.1234567           # or its address, or doi:
-  isbn: {epub: 978-1-234567-89-7, paperback: 0-306-40615-2}
+  isbn: {epub: 978-1-234-56789-7, paperback: 0-306-40615-2}
   series: {name: Shepherd Open Textbooks, position: "3"}
   url: https://example.edu/econ/
   keywords: [economics, microeconomics]

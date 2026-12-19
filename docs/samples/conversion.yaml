@@ -1,0 +1,398 @@
+# A filled-in conversion.yaml, to read beside docs/conversion-settings.md.
+#
+# Every conversion setting is here, at a value made up for the book that
+# docs/samples/project.yaml describes: each default under defaults, and
+# each setting that only a target takes in a target below. A comment says
+# what a setting is and names its choices; docs/conversion-settings.md
+# has each setting's whole description and its default, and
+# docs/configuration.md explains targets and how values are settled.
+#
+# It isn't a file to copy whole. No book sets everything, and some
+# settings here are read only for a kind of source this book needn't
+# have, a Word file, a LaTeX book, or a deck: take the lines a book
+# needs. A setting left out has its default, and
+# read-conversion-config.py --init writes conversion-sample.yaml, these
+# settings at their defaults, to start from (docs/configuration.md,
+# "Samples").
+#
+# Two sections of the schema aren't here, sidecars and reports: in a
+# project, a part's sidecars are in sidecars/<part>/ and its reports in
+# output/reports/<part>/, under their standard names, and a run stops at
+# a setting that names another place.
+#
+# A path to a file of the book's own (a template, a stylesheet, a cover)
+# is written from the project's top; a full path or ../ stops the run.
+# on and off are quoted, since YAML reads them bare as true and false.
+
+# The book itself (its identifier, title, language, and contents) is
+# named in project.yaml. A project: block here would be read by the
+# conversion alone.
+
+defaults:
+
+  # ---- On every page ---------------------------------------------------
+
+  # Markdown at the top of every page, or the path to a file holding it.
+  header: "*Second edition, 2026.*"
+
+  # Markdown at the bottom of every page, in every format, or the path to
+  # a file holding it. The usual use is an attribution line.
+  footer: |
+    *Statistics by Example* is licensed
+    [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+  # Whether a target shows the book's structure numbered: project follows
+  # project.numbering; on and off decide for the target alone.
+  numbering: project
+
+  # Whether a page's own subtitle, date, and abstract are shown on it: on
+  # or off.
+  title_block: "on"
+
+  # Whether the colophon that the book's contents place is written: on or
+  # off.
+  colophon: "on"
+
+  # ---- Reading the sources ---------------------------------------------
+
+  # Which title a page has when it declares one and its only H1 says
+  # something else: if-absent keeps the declared title; always makes the
+  # H1 the title; longer and shorter do so when one contains the other;
+  # never keeps every H1 a heading.
+  promote_h1_to_title: if-absent
+
+  # What a heading that skips a level becomes: outline lifts it so that
+  # none skips; source keeps the source's level.
+  heading_levels: outline
+
+  # What is done with a page's author: meta writes it to the metadata and
+  # shows no byline; visible keeps both; drop removes it.
+  author_byline: meta
+
+  # Math written in the wrong characters, or as text.
+  math:
+    # Give each equation the characters it means (mu for the micro sign,
+    # a minus for an en dash).
+    repair_equations: true
+    # Make an equation of math typed as ordinary text.
+    from_text: true
+    # Make a minus sign of an en dash written for one in text.
+    minus_in_text: true
+    # Keep the display style an HTML page sets a formula in running text
+    # in.
+    display_style_in_text: false
+
+  images:
+    # The width in inches below which an image is taken for a layout
+    # spacer; 0 reports candidates and treats none so.
+    spacer_below: 0.1
+    # Remove spacer images, where false hides them from assistive
+    # technology.
+    strip_spacer: false
+    # Alt text longer than this is reported.
+    alt_max_chars: 150
+    # Alt text that says nothing, besides what's always reported: each
+    # matched against the whole text, or a regular expression after re:.
+    alt_placeholders:
+      - chart
+      - "re:figure \\d+"
+    # Let images shrink on a narrow screen.
+    responsive: true
+    # The most times an image may be as wide in pixels as it's shown; 0
+    # leaves it to compress.
+    downsample: 2
+    # Smaller images at one of three levels, print, screen, or small;
+    # none leaves downsample alone to say.
+    compress: screen
+
+  tables:
+    # What a table whose rows are grouped under bands becomes: auto goes
+    # by the target's format; split makes a table of each band; group
+    # keeps one table with a body per band; column gives the bands a
+    # column of their own.
+    bands: auto
+    # Put a wide table in a container that scrolls by itself.
+    wrap: true
+    # What a fenced div around a table in a Markdown source says of its
+    # headers, by its class: first-row, first-column, both, or none.
+    markers:
+      matrix: both
+      row-headers: first-column
+      survey-table: first-row
+
+  pages:
+    # Cut each source into a page per heading of this level or
+    # shallower: 2 gives a page per section of a book that arrived a
+    # file per chapter. 0, as here, leaves each file one page.
+    split_level: 0
+
+  links:
+    # Make a link to one of the book's own pages on the publisher's site
+    # a link to the page here.
+    rewrite_publisher: true
+
+  # Where footnotes go and how they count, once sources are cut into
+  # pages.
+  notes:
+    # page restarts the numbers on every page; group continues them
+    # across a group's pages.
+    numbering: group
+    # page keeps each page's notes at its end; group gathers a group's on
+    # its last page; book gathers every note on one page at the end.
+    placement: group
+    # The heading over the notes.
+    title: Notes
+
+  # How table and figure labels are recognized in the source.
+  captions:
+    table_prefixes: [Table, Exhibit]
+    figure_prefixes: [Figure, Chart]
+
+  media:
+    # Stop at the first image that can't be identified, where false
+    # collects every one first.
+    strict: false
+    # Read a name that doesn't name its file as every reader would (a
+    # backslash, a difference of case, a PNG named .jpg) as its file,
+    # with a warning, where false stops the run.
+    fix_names: true
+    # Copy each file a page names under its name in lowercase.
+    lowercase: false
+
+  # Repairs to a Word source, decided once for the book.
+  word:
+    # What becomes of text deleted with tracked changes: accept drops
+    # it; strike keeps it struck through.
+    tracked_deletions: accept
+    # Which paragraph styles are headings: keep; from-toc; or a map of
+    # style ids, FROM=TO, as here.
+    headings: Title=Heading1,Heading1=Heading2
+
+  # A LaTeX book, read through its master file.
+  latex:
+    # The master file, where more than one of the sources is a whole
+    # document, or a list of them, each built on its own. Only for a
+    # LaTeX book: a run stops at a name that isn't among the sources.
+    main: [textbook.tex, workbook.tex]
+    # A file of definitions read after the book's own preamble.
+    macros: latex-conversion-macros.tex
+
+  # ---- An html target --------------------------------------------------
+
+  # Whether every page carries the book's contents as a menu and links to
+  # the previous and next page: on or off.
+  menu: "off"
+
+  html:
+    # A Pandoc template for every page, in place of Pandoc's own.
+    template: templates/page.html
+    # A stylesheet put into every page after TextbookImprover's own.
+    css: styles/book.css
+
+  # ---- An epub3 target -------------------------------------------------
+
+  # Whether an EPUB or a PDF opens with a title page: auto goes by the
+  # book's structure; on; off. A title page the contents place takes its
+  # place.
+  title_page: auto
+
+  epub:
+    # How many levels the table of contents shows.
+    toc_depth: 2
+    # An image for the cover page, JPEG or PNG.
+    cover_image: images/cover.jpg
+    # A stylesheet added after the EPUB's own.
+    css: styles/epub.css
+    # What a screen reader says for the cover.
+    cover_alt: >-
+      Cover of Statistics by Example: a scatter plot whose points rise
+      from lower left to upper right.
+    # What a reading system tells a reader of the book's accessibility;
+    # left out, it's written from what the run found.
+    accessibility_summary: >-
+      Every image has alternative text, and every equation is MathML.
+
+  # ---- A pdf or latex target -------------------------------------------
+
+  pdf:
+    # What a LaTeX book's PDF is built from: book, its own LaTeX; or
+    # pages, the converted pages, as any other book's is.
+    from: book
+    # The standards the PDF declares: ua-2 or ua-1, and a PDF/A part as
+    # you like.
+    standard: [ua-2, a-4f]
+    # A YAML file whose metadata goes to Pandoc's LaTeX writer: the
+    # page's size, margins, and faces.
+    metadata: pdf-layout.yaml
+    # A Pandoc LaTeX template, in place of Pandoc's own.
+    template: templates/book.latex
+    # Where a figure is printed: in_place; section, floating within its
+    # section; or float, LaTeX's own placement.
+    figures: section
+    # Retag each table's caption as the table's Caption.
+    repair_captions: true
+    # How a PDF/UA-1 file carries its math: office writes the MathML as
+    # Microsoft Office's attribute too; alt leaves it out.
+    ua1_math: office
+    # Remove the paragraph elements LaTeX's tagging leaves empty.
+    remove_empty_paragraphs: true
+    # How many levels the printed contents and the bookmarks show.
+    toc_depth: 3
+
+  # Whether LaTeX's picture mode is drawn with paths, by pict2e: on or
+  # off.
+  picture_paths: "on"
+
+  # How far a block of code too wide for its line is set smaller before
+  # its lines wrap, as a part of its size, from 0.5 to 1.
+  code_wrap: 0.8
+
+  # ---- A docx, markdown, or asciidoc target ----------------------------
+
+  # Which of Pandoc's bookmarks a Word file keeps: linked, those a link
+  # goes to; or all.
+  bookmarks: linked
+
+  docx:
+    # A Word file whose styles the target's Word files take.
+    reference_doc: templates/reference.docx
+
+  # off writes a file per page; groups writes a file per top-level entry
+  # of the contents.
+  merge: "off"
+
+  # ---- A source target, the author's own file made accessible ----------
+
+  # Whether a remediated Word file keeps its compatibility mode or is
+  # set to 15: keep or "15".
+  compatibility_mode: keep
+
+  # On a LaTeX book: whether the copy gets the definitions in the
+  # latex.macros file: on or off.
+  latex_definitions: "on"
+
+  # On a LaTeX book: whether the copy is made to build with LaTeX's own
+  # tagging: off or on.
+  tagging: "off"
+
+  # On a LaTeX book with tagging on: whether the copy loads unicode-math,
+  # for each formula's MathML: on or off.
+  latex_mathml: "on"
+
+  # Fonts whose license keeps a PowerPoint deck from being edited where
+  # they aren't installed.
+  fonts:
+    # keep leaves such a font; replace gives each copy another in its
+    # place.
+    restricted: replace
+    # Fonts to use in place of others, each a font's name and its
+    # replacement's.
+    replacements:
+      Avenir Next: Arial
+      Gotham: Verdana
+
+  # ---- Decks -----------------------------------------------------------
+
+  slides:
+    # Where a deck's speaker notes go on its page: collapsed, visible, or
+    # omitted.
+    notes: collapsed
+    # What the control that opens a slide's notes says.
+    notes_label: Speaker notes
+    # The shape of a deck's slides: auto, or width to height, quoted,
+    # since YAML reads 16:9 bare as a number.
+    aspect_ratio: "16:9"
+    # How large a 16:9 deck's PowerPoint slides are: widescreen or
+    # on-screen-show.
+    size: widescreen
+    # Whether each slide shows the deck's license in its footer.
+    license_footer: true
+    # Whether each deck ends with how the copy was made: off, on, or
+    # review, which adds how much a person has checked.
+    colophon: review
+    # A PowerPoint file whose look a deck's PowerPoint file takes.
+    reference_doc: templates/slides.pptx
+
+  # ---- A target's folder -----------------------------------------------
+
+  # Whether a target's folder is packed into one file too: none, zip, or
+  # tar.gz.
+  archive: none
+
+# Each target is one rendering, written to a folder of its own under
+# output/. A target has a format, and may override any default above;
+# what it doesn't name it inherits. Six settings belong to a target
+# alone: format, output_dir, part, url, filename, and edition.
+
+targets:
+
+  web:
+    # What the target produces: html, epub3, pdf, latex, docx, pptx,
+    # revealjs, markdown, asciidoc, or source, the author's own files
+    # made accessible.
+    format: html
+    # Where the target's output is published.
+    url: https://books.example.org/statistics/
+    # Overrides of the defaults.
+    menu: "on"
+    archive: zip
+
+  web-instructors:
+    format: html
+    # The edition it builds, by its name in project.editions; left out,
+    # the default edition.
+    edition: instructors
+    # The folder it writes under output/; left out, the target's own
+    # name.
+    output_dir: instructors
+    menu: "on"
+
+  ebook:
+    format: epub3
+    # The file a format that makes one file for the book writes; left
+    # out, it's named after the book's identifier.
+    filename: statistics-by-example.epub
+    url: https://books.example.org/statistics/statistics-by-example.epub
+    notes:
+      placement: book
+
+  print:
+    format: pdf
+    filename: statistics-by-example.pdf
+    numbering: "on"
+    pdf:
+      figures: float
+
+  word:
+    format: docx
+    merge: groups
+
+  latex:
+    format: latex
+
+  markdown:
+    format: markdown
+
+  asciidoc:
+    format: asciidoc
+
+  # The part a target is built from, by its name in project.parts; left
+  # out, the book.
+  workbook:
+    format: html
+    part: workbook
+
+  decks:
+    format: source
+    part: slides
+    archive: tar.gz
+
+  decks-pptx:
+    format: pptx
+    part: slides
+
+  decks-talk:
+    format: revealjs
+    part: slides
+    slides:
+      notes: visible

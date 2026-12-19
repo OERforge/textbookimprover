@@ -61,7 +61,10 @@ PAGES = [
             "rename it to "
             "`project.yaml` (`T` is the directory you cloned the tools into). "
             "[Configuration](configuration.md#samples) has the other two "
-            "samples. Generated from `lib/schema-project.yaml` "
+            "samples. [`samples/project.yaml`](samples/project.yaml) is the "
+            "file filled in, for reading beside this page: every setting at "
+            "a made-up value, and an entry of each form where a setting "
+            "holds entries. Generated from `lib/schema-project.yaml` "
             "by `util/settings-reference.py`; edit the schema, not this "
             "page."),
     },
@@ -78,7 +81,10 @@ PAGES = [
             "the value `conversion.yaml` gives it or else its default; rename "
             "it to `conversion.yaml` to use it (`T` is the directory you cloned "
             "the tools into). A setting marked *target only* "
-            "can appear only inside a target. Generated from "
+            "can appear only inside a target. "
+            "[`samples/conversion.yaml`](samples/conversion.yaml) is the "
+            "file filled in, for reading beside this page: every setting at "
+            "a made-up value, and a target of each format. Generated from "
             "`bin/schema-conversion.yaml` by `util/settings-reference.py`; "
             "edit the schema, not this page."),
     },
