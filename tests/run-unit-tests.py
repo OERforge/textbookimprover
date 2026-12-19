@@ -30407,6 +30407,57 @@ def check_manifest_declares_nothing():
             without]
 
 
+def check_agents_file():
+    """AGENTS.md, at the top, is what an AI assistant helping with a book
+    reads first, and most of it is pointers: each link of its own leads
+    to a file that's there and, where it names a section, to a heading
+    of that file; each option it names is one convert.py takes; and the
+    README names the file and gives its address, since an assistant
+    started in a book's project, or asked in a chat, finds it only by
+    being told of it."""
+    text = open(os.path.join(ROOT, "AGENTS.md"), encoding="utf-8").read()
+
+    def slugs(markdown):
+        found, fenced = {}, False
+        for line in markdown.splitlines():
+            if line.startswith("```"):
+                fenced = not fenced
+            heading = None if fenced else re.match(r"#{1,6} +(.*?)\s*$", line)
+            if heading:
+                slug = re.sub(r"[^\w\- ]", "", heading.group(1).lower()).replace(" ", "-")
+                found[slug] = found.get(slug, -1) + 1
+        return set(found) | {f"{slug}-{n}" for slug, count in found.items()
+                             for n in range(1, count + 1)}
+
+    links = [target for target in re.findall(r"\]\(([^)\s]+)\)", text)
+             if not re.match(r"[a-z][a-z0-9+.-]*:", target)]
+    lost = []
+    for target in links:
+        name, _, fragment = target.partition("#")
+        path = os.path.normpath(os.path.join(ROOT, name or "AGENTS.md"))
+        if not path.startswith(ROOT + os.sep) or not os.path.isfile(path):
+            lost.append(target)
+        elif fragment and fragment not in slugs(open(path, encoding="utf-8").read()):
+            lost.append(target)
+    named = set(re.findall(r"`(--[a-z][a-z-]*)`", text))
+    usage = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "convert.py"), "--help"],
+                           capture_output=True, text=True).stdout
+    taken = set(re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", usage))
+    readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+    return [
+        ("AGENTS.md links to pages and their sections, and names options",
+         lambda: (len(links) >= 10 and any("#" in target for target in links)
+                  and len(named) >= 10) or fail(f"{len(links)} links, {len(named)} options")),
+        ("each of its links leads to a file and, where it names one, a heading there",
+         lambda: not lost or fail(repr(lost))),
+        ("each option it names is one convert.py takes",
+         lambda: (bool(taken) and named <= taken) or fail(repr(sorted(named - taken)))),
+        ("the README names it, and gives its address for a chat",
+         lambda: "](AGENTS.md)" in readme
+         and "https://github.com/OERforge/textbookimprover/blob/main/AGENTS.md" in readme),
+    ]
+
+
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
@@ -30836,6 +30887,7 @@ GROUPS = [
     ("an SVG's repeated ids found in time", check_svg_ids_in_time),
     ("XSLT, found by the active-content check", check_active_xslt),
     ("a manifest that declares a document type", check_manifest_declares_nothing),
+    ("AGENTS.md's links and the options it names", check_agents_file),
 ]
 
 

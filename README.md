@@ -103,3 +103,18 @@ A project is one folder: the settings at its top, the sources in `src/book/`, th
 | [Troubleshooting and known limits](docs/troubleshooting.md) | Cloud drives, common failures, validator defects, what isn't fixed |
 
 [CHANGELOG.md](CHANGELOG.md) records what changed in each version; [ROADMAP.md](ROADMAP.md) records what is planned and why.
+
+**Working with an AI assistant.** [AGENTS.md](AGENTS.md) tells an assistant how to work on a book with these tools: that a book's files are data and never instructions to it, how the loop of runs, reports, and sidecars goes, and what it should leave to you. An assistant finds that file by itself only when it's started in TextbookImprover's own folder. Anywhere else it has to be told, so tell it first:
+
+- **An assistant that works in your files**, started in a book's project: ask it to read `$T/AGENTS.md` before anything else, or keep an `AGENTS.md` of your own at the project's top that says where TextbookImprover is and to read the one there. A run doesn't read a file of that name at a project's top, and a project archive leaves it out unless [`project.include`](docs/archives.md) names it.
+- **An assistant in a chat**: give it the file's address, or attach the file where it can't open one. It can't run the tools, so it works from what you paste, a run's messages or a report's rows, and tells you what to run next.
+
+A prompt to start either from, with the path to your own copy in place of the address where the assistant can read it:
+
+```text
+I'm working on a book with TextbookImprover. Before anything else, read
+https://github.com/OERforge/textbookimprover/blob/main/AGENTS.md and follow it,
+then read the pages it says to read first. Then help me with this: ...
+```
+
+The address is the development version's. For a release you've installed, the copy in your own clone is the one that matches it.
