@@ -1472,6 +1472,16 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
         out.rows.append((ctx.files.get(real, ""), "file copied", real, ctx.file_dest(real), ""))
         for what, count, example in found:
             out.rows.append((real, "active content", what, str(count), example))
+    # A folder of the other book's that Git would take for a repository is
+    # refused in a folder as it is in an archive (bags.repository_heads):
+    # the files a page names can be a HEAD, an objects, and a refs, and the
+    # config beside them can name a command for git status to run.
+    placed = {f"{dest_sources}/{ctx.file_dest(real)}": real for real in out.copied}
+    for head in bags.repository_heads(out.files):
+        out.refused.append((placed.get(head, head), "it's a HEAD with objects and refs beside "
+                            "it among the files to import, or a commondir: Git would take "
+                            "their folder for a repository, with no name starting with a dot, "
+                            "and its config can name a command to run"))
     if out.refused:
         return out
     _plan_sidecars(out, source, dest_top, ctx, texts, names_for)

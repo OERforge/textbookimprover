@@ -95,6 +95,7 @@ import os
 import shutil
 import stat
 
+import bags
 import compareprojects
 import linematch
 import oerconfig
@@ -892,6 +893,20 @@ def merge(ours, theirs, base, dest, trust="onlysafe", active="allow", sandboxed=
                 source.close()
         raise Stop(f"{projectarchive.shown(clash[0])} would be both a file and a folder in "
                    "the merged project, or isn't a path to write. Nothing was written.")
+    # A folder Git would take for a repository is refused in the merged
+    # project as it is in an archive (bags.repository_heads): a side that's
+    # a folder was never held to an archive's check, and the two sides'
+    # files can make the layout between them.
+    heads = bags.repository_heads(written)
+    if heads:
+        for source in sources.values():
+            if not isinstance(source, bytes):
+                source.close()
+        raise Stop(f"{projectarchive.shown(heads[0])} would have objects and refs beside it in "
+                   "the merged project, or is a commondir: Git would take that folder for a "
+                   "repository, with no name starting with a dot, and its config can name a "
+                   "command to run. Take it out of the side that brings it. Nothing was "
+                   "written.")
     try:
         os.makedirs(dest, exist_ok=True)
         for path, source in sources.items():

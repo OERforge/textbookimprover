@@ -4163,6 +4163,84 @@ def case_identifier_by_hand(work):
     ]
 
 
+def case_repository_from_a_folder(work):
+    """A folder Git would take for a repository, refused where the other
+    book is a project's folder, which no archive's check has read: an
+    import whose page names a HEAD, an objects, and a refs, and a merge
+    that would hold them, each stop and write nothing; a merge whose two
+    sides make the layout between them stops too; and the same files
+    without the HEAD are an import's and a merge's as any are."""
+    def book(top, identifier, pages):
+        write(os.path.join(top, "project.yaml"),
+              f"project:\n  identifier: {identifier}\n  title: A Book\n  language: en\n"
+              "  license: CC-BY-4.0\n")
+        write(os.path.join(top, "conversion.yaml"), "targets:\n  html:\n    format: html\n")
+        for name, text in pages.items():
+            write(os.path.join(top, "src", "book", name), text)
+
+    links = "[h](repo/HEAD) [c](repo/config) [o](repo/objects/x) [r](repo/refs/y)"
+    held = {"repo/HEAD": "ref: refs/heads/main\n", "repo/config": "[core]\n\tbare = false\n",
+            "repo/objects/x": "x\n", "repo/refs/y": "y\n"}
+    theirs = os.path.join(work, "theirs")
+    book(theirs, "org.example.theirs", dict(held, **{"ch1.md": f"# One\n\nTheir words. {links}\n"}))
+    plain = os.path.join(work, "plain")
+    book(plain, "org.example.theirs", dict(
+        {k: v for k, v in held.items() if k != "repo/HEAD"},
+        **{"ch1.md": "# One\n\nTheir words. " + links.replace("[h](repo/HEAD) ", "") + "\n"}))
+    ours = {}
+    for name in ("import", "import-plain", "merge", "merge-plain", "between"):
+        ours[name] = os.path.join(work, "ours-" + name)
+        book(ours[name], "org.example.theirs", {"own.md": "# Ours\n\nOur words.\n"})
+    # OURS holds an objects and a refs of its own; THEIRS brings the HEAD.
+    for name in ("repo/objects/x", "repo/refs/y"):
+        write(os.path.join(ours["between"], "src", "book", name), "ours\n")
+    head_only = os.path.join(work, "head-only")
+    book(head_only, "org.example.theirs", {"own.md": "# Ours\n\nOur words.\n",
+                                           "repo/HEAD": "ref: refs/heads/main\n"})
+
+    def imported(dest, source):
+        return run("import-pages.py", "-d", dest, "--prefix", "imp", "--no-sandbox", source,
+                   "--pages", "ch1")
+
+    def merged(dest, source, into):
+        return run("compare-projects.py", "--merge", "--no-sandbox", dest, source, "-o", into)
+
+    def below(top):
+        return sorted(os.path.relpath(os.path.join(root, name), top).replace(os.sep, "/")
+                      for root, _, names in os.walk(top) for name in names)
+    refused = imported(ours["import"], theirs)
+    taken = imported(ours["import-plain"], plain)
+    stopped = merged(ours["merge"], theirs, os.path.join(work, "merged"))
+    joined = merged(ours["merge-plain"], plain, os.path.join(work, "merged-plain"))
+    between = merged(ours["between"], head_only, os.path.join(work, "merged-between"))
+    said = "Git would take"
+    return [
+        ("an import from a folder whose page names a HEAD beside objects and refs stops, "
+         "names the HEAD, and writes nothing",
+         lambda: refused.returncode != 0 and said in refused.stdout + refused.stderr
+         and "repo/HEAD" in refused.stdout + refused.stderr
+         and below(os.path.join(ours["import"], "src")) == ["book/own.md"]
+         or fail((refused.stdout + refused.stderr)[-1200:])),
+        ("the same files without the HEAD are imported",
+         lambda: taken.returncode == 0
+         and "book/imp/repo/objects/x" in below(os.path.join(ours["import-plain"], "src"))
+         or fail((taken.stdout + taken.stderr)[-1200:])),
+        ("a merge that would hold the layout stops, and makes no folder",
+         lambda: stopped.returncode != 0 and said in stopped.stdout + stopped.stderr
+         and not os.path.exists(os.path.join(work, "merged"))
+         or fail((stopped.stdout + stopped.stderr)[-1200:])),
+        ("a merge of the same files without the HEAD is made",
+         lambda: joined.returncode == 0
+         and "src/book/repo/refs/y" in below(os.path.join(work, "merged-plain"))
+         or fail((joined.stdout + joined.stderr)[-1200:])),
+        ("a merge whose sides make the layout between them, one's HEAD beside the other's "
+         "objects and refs, stops",
+         lambda: between.returncode != 0 and said in between.stdout + between.stderr
+         and not os.path.exists(os.path.join(work, "merged-between"))
+         or fail((between.stdout + between.stderr)[-1200:])),
+    ]
+
+
 CASES = [
     ("pack and extract", case_pack_and_extract),
     ("release day", case_release_day),
@@ -4185,6 +4263,8 @@ CASES = [
     ("compare", case_compare),
     ("merge", case_merge),
     ("import", case_import),
+    ("a repository's layout from a folder, in an import and a merge",
+     case_repository_from_a_folder),
     ("merge trust", case_merge_trust),
     ("merge, what OURS' own LaTeX reads", case_merge_ours_reads),
     ("merge presets", case_merge_presets),
