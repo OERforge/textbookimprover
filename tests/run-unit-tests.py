@@ -30402,6 +30402,66 @@ def check_active_xslt():
     ]
 
 
+def check_active_charset_switch():
+    """lib/activecontent.py's finding for a sequence that changes the
+    character set a browser reads the rest in where a page is read as
+    ISO-2022-JP, after which a quote and a > are part of a character and
+    the words after an element are its attributes: counted in a page's
+    words, attributes, and addresses, in raw HTML, and in a file's bytes,
+    whatever encoding they name; the return to ASCII and a terminal's
+    sequence aren't; and a strip takes every escape character out of what
+    held one."""
+    import json
+    import activecontent as ac
+    esc = "\x1b"
+    words = f'<p><img src="pic.png" alt="{esc}$B">{esc}(B" onload="x()"></p>'
+    cleaned, rows = ac.clean_html(words)
+    doc = {"pandoc-api-version": [1, 23], "meta": {}, "blocks": [
+        {"t": "Para", "c": [
+            {"t": "Image", "c": [["", [], [["title", f"{esc}(I t"]]],
+                                 [{"t": "Str", "c": f"{esc}$B"}], ["pic.png", f"{esc}$@"]]},
+            {"t": "Str", "c": f'{esc}(B" onload="x()"'}]},
+        {"t": "CodeBlock", "c": [["", [], []], f"red: {esc}[31m plain: {esc}(B"]}]}
+    in_page = ac.page_rows(doc)
+    out, taken = ac.strip_page(json.loads(json.dumps(doc)))
+    page = ('<!DOCTYPE html><html><head><meta charset="iso-2022-jp"><title>t</title></head>'
+            '<body>' + words + '</body></html>').encode()
+    svg = (b'<?xml version="1.0" encoding="ISO-2022-JP"?><svg xmlns="http://www.w3.org/2000/svg"'
+           b' id="\x1b$B">\x1b(B" onload="x()"><rect/></svg>')
+    plain = b"<p>red: \x1b[31m back: \x1b(B</p>"
+    in_bytes = [[row[1] for row in ac.markup_bytes(data, html=html)] for data, html in (
+        (page, True), (svg, False), (plain, True), ("<p>x</p>".encode("utf-16-le"), True))]
+    new, svg_rows, why = ac._strip_bytes("a.svg", svg, "markup")
+    return [
+        ("a sequence that designates or shifts a character set is counted, in text and in "
+         "bytes; the return to ASCII, a terminal's sequence, and a bare escape aren't",
+         lambda: [(ac._switches(esc + s), ac._switches((esc + s).encode())) for s in
+                  ("$B", "$@", "(I", "(J", "$(D", "N", "(B", "[31m", "")]
+         == [(1, 1)] * 6 + [(0, 0)] * 3 or fail("the sequences are counted otherwise")),
+        ("raw HTML holding one is a finding, and cleaned holds no escape character and "
+         "nothing a browser would run",
+         lambda: [row[:2] for row in rows] == [(ac.SWITCH, 1)]
+         and rows[0][2].startswith("ESC $B") and esc not in cleaned
+         and not ac._live(ac.browser_findings(cleaned)) or fail(repr((cleaned, rows)))),
+        ("a page's words, an image's title, and an attribute's value holding one are each "
+         "found; a code block's terminal sequence isn't",
+         lambda: in_page == [(ac.SWITCH, 3, "ESC (I t")] or fail(repr(in_page))),
+        ("a strip takes every escape character out of each that held one, and leaves the "
+         "code block's and the words that only return to ASCII",
+         lambda: taken == [(ac.SWITCH, 3, "ESC (I t")] and ac.page_rows(out) == []
+         and out["blocks"][1] == doc["blocks"][1]
+         and out["blocks"][0]["c"][1] == doc["blocks"][0]["c"][1]
+         and json.dumps(out).count("\\u001b") == 3 or fail(json.dumps(out))),
+        ("a page's and an SVG's bytes holding one are that finding whatever encoding they "
+         "name, plain bytes none, and UTF-16 without a mark the other",
+         lambda: in_bytes == [[ac.SWITCH], [ac.SWITCH], [], [ac.UNREAD_ENCODING]]
+         or fail(repr(in_bytes))),
+        ("a strip of an SVG's bytes takes its escape characters out",
+         lambda: why is None and b"\x1b" not in new and [r[0] for r in svg_rows] == [ac.SWITCH]
+         or fail(repr((new, svg_rows, why)))),
+    ]
+
+
 def check_manifest_declares_nothing():
     """validate-manifest.py reads a manifest that may be a stranger's
     with a parser that puts no entity in its place: one that declares a
@@ -30945,6 +31005,7 @@ GROUPS = [
     ("XSLT, found by the active-content check", check_active_xslt),
     ("a manifest that declares a document type", check_manifest_declares_nothing),
     ("AGENTS.md's links and the options it names", check_agents_file),
+    ("a character-set switch, found by the active-content check", check_active_charset_switch),
 ]
 
 

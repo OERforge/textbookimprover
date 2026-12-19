@@ -3055,6 +3055,103 @@ def case_active_content_base(work):
     ]
 
 
+def case_active_content_charset(work):
+    """--active-content refuse and --active-content strip on a sequence
+    that changes the character set a browser reads the rest in where a
+    page is read as ISO-2022-JP, which a page can name for itself: after
+    it a quote and a > are part of a character, and the words after an
+    element are its attributes. In a Markdown page's own words, with a
+    template of the book's that names the encoding, it's refused, and
+    stripped from the page with the words kept; in a finished page copied
+    as it stands it's refused, and stops the strip; and in an SVG's bytes
+    it's refused, and stripped from the copy."""
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(os.path.join(sources, "_pt"))
+    os.makedirs(os.path.join(work, "templates"))
+    esc = "\x1b"
+    trick = f'{esc}(B\\" onload=\\"console.log(1)\\"'
+
+    def page(text):
+        with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    page(f"# One\n\nBefore.\n\n![{esc}$B](pic.png){trick}\n\nAfter.\n")
+    from PIL import Image
+    Image.new("RGB", (4, 4), (200, 30, 30)).save(os.path.join(sources, "pic.png"))
+    with open(os.path.join(work, "templates", "page.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html>\n<html lang="$lang$">\n<head>\n<meta charset="iso-2022-jp">\n'
+                 "<title>$pagetitle$</title>\n</head>\n<body>\n$body$\n</body>\n</html>\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.charset\n  title: A Book\n"
+                 "  language: en\n  license: CC-BY-4.0\n")
+    with open(os.path.join(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n    html:\n"
+                 "      template: templates/page.html\n")
+
+    def run(*options):
+        done = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                        "--quick", "--rebuild", *options], cwd=work, capture_output=True,
+                       text=True)
+        return done, done.stdout + done.stderr
+
+    def held(name):
+        path = os.path.join(work, "output", "html", name)
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as fh:
+            return fh.read()
+    switch = "changes a browser's character set"
+    plain, _ = run()
+    plain_page = held("one.html")
+    refused, refused_said = run("--active-content", "refuse")
+    stripped, stripped_said = run("--active-content", "strip")
+    stripped_page = held("one.html")
+    # A finished page, copied as it stands.
+    page("# One\n\nSee [the finished page](finished.html).\n")
+    with open(os.path.join(sources, "_pt", "finished.html"), "wb") as fh:
+        fh.write(b'<!DOCTYPE html>\n<html lang="en"><head><meta charset="iso-2022-jp">'
+                 b"<title>Finished</title></head>\n<body><h1>Finished</h1>"
+                 b'<p><img src="pic.png" alt="\x1b$B">\x1b(B" onload="console.log(1)"></p>'
+                 b"</body></html>\n")
+    copied_refused, copied_said = run("--active-content", "refuse")
+    copied_stripped, copied_strip_said = run("--active-content", "strip")
+    os.remove(os.path.join(sources, "_pt", "finished.html"))
+    # An SVG, by its XML declaration.
+    page("# One\n\n![A drawing](drawing.svg)\n")
+    with open(os.path.join(sources, "drawing.svg"), "wb") as fh:
+        fh.write(b'<?xml version="1.0" encoding="ISO-2022-JP"?>\n<svg xmlns="http://www.w3.org/'
+                 b'2000/svg" width="40" height="20" id="\x1b$B">\x1b(B" onload="console.log(1)">'
+                 b'<rect width="40" height="20"/></svg>\n')
+    drawn_refused, drawn_said = run("--active-content", "refuse")
+    drawn_stripped, drawn_strip_said = run("--active-content", "strip")
+    drawing = held("drawing.svg")
+    return [
+        ("built without either option, the page holds the sequence as the words gave it",
+         lambda: plain.returncode == 0 and plain_page is not None and b"\x1b$B" in plain_page
+         or fail(plain.stderr[-800:])),
+        ("--active-content refuse refuses a page whose words hold it, by what it does, and "
+         "builds nothing",
+         lambda: refused.returncode != 0 and "--active-content refuse: 1 page(s)" in refused_said
+         and switch in refused_said or fail(refused_said[-1500:])),
+        ("--active-content strip takes it out of the page, the words before and after kept",
+         lambda: stripped.returncode == 0 and stripped_page is not None
+         and b"\x1b$" not in stripped_page and b"Before." in stripped_page
+         and b"After." in stripped_page and switch in stripped_said
+         or fail(stripped_said[-1500:])),
+        ("a finished page holding it is refused by name, and stops the strip, which can't "
+         "take it out of a page it copies",
+         lambda: copied_refused.returncode != 0 and "finished.html" in copied_said
+         and switch in copied_said and copied_stripped.returncode != 0
+         and "finished.html" in copied_strip_said and switch in copied_strip_said
+         or fail(copied_said[-900:] + copied_strip_said[-900:])),
+        ("an SVG holding it, by an XML declaration's encoding, is refused by name, and the "
+         "strip takes it out of the copy",
+         lambda: drawn_refused.returncode != 0 and "drawing.svg" in drawn_said
+         and switch in drawn_said and drawn_stripped.returncode == 0
+         and drawing is not None and b"\x1b" not in drawing and b"<rect" in drawing
+         or fail(drawn_said[-900:] + drawn_strip_said[-900:])),
+    ]
+
+
 def case_active_content_foreign_open(work):
     """A page's fenced raw blocks of <math>, a <style> holding a handler,
     and </math>, each clean alone, which a browser reads together, the
@@ -19168,6 +19265,8 @@ CASES = [
      case_active_content_browser),
     ("a <base>, a refresh, and XSLT, which no handler or script marks, refused or stripped",
      case_active_content_base),
+    ("a character-set switch, by which a browser reads other markup, refused or stripped",
+     case_active_content_charset),
     ("a fragment a browser reads inside a MathML an earlier one left open",
      case_active_content_foreign_open),
     ("a Word file's number Python won't read, from a page's raw Office markup",

@@ -907,6 +907,47 @@ XSLT = ("XSLT, a style sheet that makes markup, or a file's instruction to show 
 XSLT_INSTRUCTION = re.compile(r"""xml-stylesheet\b(?![^?]*\btype\s*=\s*["']text/css["'])""",
                               re.I)
 
+# An escape sequence of ISO 2022's: a browser given no charset in a
+# page's header reads the page in the encoding the page names, and
+# ISO-2022-JP changes character sets at an escape sequence. After
+# ESC $ B each two bytes are one character, a quote and a > among them,
+# so what this module reads as the end of an element and the words after
+# it, a browser reads as that element's attributes (an event handler ran
+# so in Chromium 158, from a page, from a book's own template with a
+# Markdown page of words alone, and from an SVG's XML declaration;
+# measured, 2026-12-18). Without such a sequence a page reads the same
+# in both, whatever encoding it names, so the sequence is the finding,
+# in a page's words and attributes, in raw HTML, and in a file's bytes;
+# a strip takes every escape character out of what holds one. The
+# sequences: an escape and a byte that designates a character set or
+# shifts to one ($ ( ) * + - . / N O n o | } ~), but ESC ( B, which only
+# returns to ASCII, and so not a terminal's ESC [ either.
+SWITCH = ("an escape sequence that changes a browser's character set (ISO-2022-JP), after "
+          "which it reads other markup than this check")
+ISO2022_SWITCH = re.compile("\x1b(?:\\((?!B)|[$)*+\\-./NOno|}~])")
+ISO2022_SWITCH_BYTES = re.compile(b"\x1b(?:\\((?!B)|[$)*+\\-./NOno|}~])")
+UNREAD_ENCODING = "markup in an encoding this check can't read"
+
+
+def _switches(text):
+    """How many of ISO 2022's switching sequences text (or bytes) holds."""
+    if isinstance(text, bytes):
+        return len(ISO2022_SWITCH_BYTES.findall(text)) if b"\x1b" in text else 0
+    return len(ISO2022_SWITCH.findall(text)) if "\x1b" in text else 0
+
+
+def _switch_shown(text):
+    """The first switching sequence in text and a little after it, its
+    escape character written ESC, for a report: the character itself
+    shows as nothing."""
+    at = ISO2022_SWITCH.search(text).start()
+    return text[at:at + 24].replace("\x1b", "ESC ").strip()[:40]
+
+
+def _unread_why(data):
+    """What to call bytes _markup_text gives no text for."""
+    return SWITCH if _switches(data) else UNREAD_ENCODING
+
 
 class _Markup(HTMLParser):
     """A page's or an SVG's active parts, by its tags and attributes, and
@@ -1064,13 +1105,15 @@ def _markup_text(data):
     says, a byte of another ASCII-based encoding read as a replacement
     character, which leaves its tags as they are; None for one in no
     ASCII-based encoding (UTF-16 or -32 without a mark), whose tags a
-    browser would see and this module wouldn't."""
+    browser would see and this module wouldn't, and for one that holds a
+    sequence by which ISO-2022-JP changes character sets (SWITCH), after
+    which a browser's tags aren't this module's."""
     import codecs
     for mark, name in ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
                        (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16")):
         if data.startswith(mark):
             return data.decode(name, "replace")
-    if b"\x00" in data[:4096]:
+    if b"\x00" in data[:4096] or _switches(data):
         return None
     return data.decode("utf-8", "replace")
 
@@ -1089,7 +1132,7 @@ def markup_bytes(data, html=False, written=False):
         return [("", "too big to check", 1, "")]
     text = _markup_text(data)
     if text is None:
-        return [("", "markup in an encoding this check can't read", 1, "")]
+        return [("", _unread_why(data), 1, "")]
     parser = _Markup(written)
     if re.search(r"<!ENTITY\b", text):
         parser.found.add("declared entities, which can hold markup no tag shows")
@@ -1437,8 +1480,16 @@ def clean_html(text):
     fragment, a page, or a template written again as it was but for what
     this module finds active in it, which goes (the module's description).
     A fragment is cut where a script or a foreignObject opens and isn't
-    closed in it."""
+    closed in it. Where it holds a sequence that changes a browser's
+    character set (SWITCH), every escape character goes first, and the
+    rest is read as a browser would then read it."""
+    switched = _switches(text)
+    if switched:
+        shown = _switch_shown(text)
+        text = text.replace("\x1b", "")
     cleaner = _Cleaner()
+    if switched:
+        cleaner.found[SWITCH] = [switched, shown]
     try:
         cleaner.feed(text)
         cleaner.close()
@@ -1452,6 +1503,8 @@ def clean_html(text):
         return "", rows    # what a declaration holds is cut where the parser can't say
     if not rows:
         return text, []
+    if switched and len(rows) == 1:
+        return text, rows  # nothing else found: the text less its escape characters
     cleaned = "".join(cleaner.out)
     # What a browser would still find live in it goes whole: the cleaner
     # reads the fragment as HTMLParser does, not as a browser does.
@@ -1672,6 +1725,14 @@ def _page_walk(node, found, strip, opened=None, foreign=()):
             else:
                 out.append(done)
         return out
+    if isinstance(node, str):
+        # A page's words, code, addresses, and attributes: Pandoc writes an
+        # escape character as it is, and a browser reading the page as
+        # ISO-2022-JP would change character sets at it (SWITCH).
+        if _switches(node):
+            found.add(SWITCH, _switch_shown(node))
+            return node.replace("\x1b", "") if strip else node
+        return node
     if not isinstance(node, dict):
         return node
     kind = node.get("t")
@@ -1710,6 +1771,8 @@ def _page_walk(node, found, strip, opened=None, foreign=()):
         return node
     if kind in ("Link", "Image") and isinstance(content, list) and len(content) == 3:
         attr, words, (address, title) = content
+        attr, address, title = (_page_walk(part, found, strip, opened, foreign)
+                                for part in (attr, address, title))
         _attributes(attr, kind.lower(), found, strip)
         safe = kind == "Image" and PICTURE_DATA.match(address or "")
         if _script_address(address) and not safe:
@@ -2375,7 +2438,7 @@ def _own_scripts_findings(data, own_script):
         return [("too big to check", 1, "")]
     text = _markup_text(data)
     if text is None:
-        return [("markup in an encoding this check can't read", 1, "")]
+        return [(_unread_why(data), 1, "")]
     found = browser_findings(text, fragment=False, written=True, own_script=own_script)
     return [(what, count, example) for _, what, count, example in found.rows()
             if what not in NOTICES]
