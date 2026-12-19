@@ -30462,6 +30462,204 @@ def check_active_charset_switch():
     ]
 
 
+def check_site_page_encodings():
+    """lib/sitesource.py reads a page in the encoding its header names
+    only where that's one a browser decodes (page_codec): a name Python
+    doesn't know, or a codec of Python's that isn't for a stranger's text
+    (punycode, which costs the square; undefined, which raises), is read as
+    UTF-8 with a note, in time; each name in the table is a codec Python
+    has by that name; and an MHTML's part goes through the same."""
+    import codecs
+    import sitesource
+    labels = [("utf-8", "utf-8"), ("UTF8", "utf-8"), (" Shift_JIS ", "cp932"),
+              ("x-sjis", "cp932"), ("latin1", "cp1252"), ("ISO-8859-1", "cp1252"),
+              ("ascii", "cp1252"), ("gb2312", "gbk"), ("euc-kr", "cp949"),
+              ("x-mac-roman", "mac-roman"), ("iso-2022-jp", "iso2022_jp"),
+              ("punycode", None), ("idna", None), ("undefined", None), ("bogus", None),
+              ("unicode_escape", None), ("utf-7", None), ("rot13", None), ("hex", None),
+              ("", None), ("x" * 50, None)]
+    site = sitesource.Site()
+    slow = b"a" * 8 + b"-" + b"9" * 400000
+    taken = timed(lambda: sitesource.page_text(site, "slow.html", slow, "punycode"), 4)
+    read = [sitesource.page_text(site, "p", text.encode(codec), label) == text
+            for codec, label, text in (
+                ("utf-8", None, "caf\u00e9"), ("cp1252", "latin1", "caf\u00e9"),
+                ("utf-8", "bogus", "caf\u00e9"), ("shift_jis", "x-sjis", "\u65e5\u672c"))]
+    work = scratch("site-mhtml-charset-")
+    path = os.path.join(work, "page.mhtml")
+    with open(path, "wb") as fh:
+        fh.write(b"From: <Saved by Blink>\r\nSnapshot-Content-Location: http://book.example/p\r\n"
+                 b"MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"B\"\r\n\r\n"
+                 b"--B\r\nContent-Type: text/html; charset=bogus\r\n"
+                 b"Content-Location: http://book.example/p\r\n\r\n"
+                 b"<html><body><p>caf\xc3\xa9</p></body></html>\r\n--B--\r\n")
+    saved = sitesource.load_mhtml([path])
+    return [
+        ("a header's label gives the codec a browser would read by, and none for a name "
+         "Python doesn't know or a codec that isn't a page's",
+         lambda: [sitesource.page_codec(label) for label, _ in labels]
+         == [codec for _, codec in labels]
+         or fail(repr([(l, sitesource.page_codec(l)) for l, c in labels
+                       if sitesource.page_codec(l) != c]))),
+        ("each codec the table names is one Python has by that name",
+         lambda: all(codecs.lookup(name).name == name for name in
+                     set(sitesource.PAGE_CODECS) | set(sitesource.PAGE_LABELS.values())
+                     | set(sitesource.PAGE_WIDER.values()))
+         or fail(repr(sorted(n for n in sitesource.PAGE_CODECS
+                             if codecs.lookup(n).name != n)))),
+        ("a page of 400 KB that says it's in punycode is read as UTF-8, in time, and said",
+         lambda: taken == slow.decode("ascii")
+         and ("slow.html", "encoding-not-known") in [n[:2] for n in site.notes]
+         or fail(repr(site.notes[:2]))),
+        ("a page is read by its label where there's a codec for it, and as UTF-8 where "
+         "there's none",
+         lambda: read == [True] * 4 or fail(repr(read))),
+        ("an MHTML's page that names an encoding Python doesn't know is read, and said",
+         lambda: len(saved.pages) == 1 and "caf\u00e9" in list(saved.pages.values())[0].text
+         and [n[1] for n in saved.notes] == ["encoding-not-known"]
+         or fail(repr((saved.notes, list(saved.pages))))),
+    ]
+
+
+def check_site_reads_no_link():
+    """lib/sitesource.py's reading of a folder of saved pages follows no
+    link: a page that is a link, a link among a page's files, and a
+    folder of them that is a link are each left and said, so a file
+    outside the folder is neither a page nor a file of the book's; a
+    file's name beginning with a dot is passed over as before."""
+    import sitesource
+    work = scratch("site-saved-links-")
+    saved, outside = os.path.join(work, "saved"), os.path.join(work, "outside")
+    os.makedirs(os.path.join(saved, "page_files", "sub"))
+    os.makedirs(os.path.join(outside, "folder"))
+    for name, text in (("secret.txt", "DUMMY-OUTSIDE-TEXT"), ("folder/inner.txt", "DUMMY-INNER"),
+                       ("page.html", "<html><body><p>DUMMY-OUTSIDE-PAGE</p></body></html>")):
+        with open(os.path.join(outside, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    with open(os.path.join(saved, "page.html"), "w", encoding="utf-8") as fh:
+        fh.write("<!DOCTYPE html>\n<!-- saved from url=(0029)http://book.example/page.html -->\n"
+                 "<html><body><p>Saved.</p></body></html>")
+    for name in ("own.txt", "sub/deep.txt", ".hidden"):
+        with open(os.path.join(saved, "page_files", name), "w", encoding="utf-8") as fh:
+            fh.write("the page's own " + name)
+    os.symlink(os.path.join(outside, "secret.txt"), os.path.join(saved, "page_files", "notes.txt"))
+    os.symlink(os.path.join(outside, "folder"), os.path.join(saved, "page_files", "more"))
+    os.symlink(os.path.join(outside, "page.html"), os.path.join(saved, "linked.html"))
+    os.makedirs(os.path.join(saved, "other_files.real"))
+    with open(os.path.join(saved, "other.html"), "w", encoding="utf-8") as fh:
+        fh.write("<!DOCTYPE html>\n<!-- saved from url=(0030)http://book.example/other.html -->\n"
+                 "<html><body><p>Other.</p></body></html>")
+    os.symlink(os.path.join(outside, "folder"), os.path.join(saved, "other_files"))
+    site = sitesource.load_saved(saved)
+    names = sorted(name for _, name in site.resources.values())
+    held = b"".join(site.resource_bytes(key) for key in site.resources)
+    return [
+        ("the two pages that are files are read, and the one that is a link isn't",
+         lambda: sorted(site.pages) == ["http://book.example/other.html",
+                                        "http://book.example/page.html"]
+         or fail(repr(sorted(site.pages)))),
+        ("a page's own files are taken, in its subfolder too; a link, a linked folder's, "
+         "and a dot name's aren't, and nothing outside the folder is held",
+         lambda: names == ["deep.txt", "own.txt"] and b"DUMMY" not in held
+         or fail(repr(names))),
+        ("each link left out is said: the page, the two among a page's files, and the "
+         "folder of files that is one",
+         lambda: sorted((n[0], n[1]) for n in site.notes if n[1] == "link-left-out")
+         == [("linked.html", "link-left-out"), ("other_files", "link-left-out"),
+             ("page_files", "link-left-out")]
+         and "2 link(s)" in [n[2] for n in site.notes if n[0] == "page_files"][0]
+         or fail(repr(site.notes))),
+    ]
+
+
+def check_site_mhtml_in_time():
+    """lib/sitesource.py reads an MHTML's headers as the text they are:
+    one whose Content-Type holds 480 KB of parameters, and one whose part
+    has a Content-Location of 400 KB, are each read in time (22 s and
+    4.6 s under the email package's newer policy, which parses a header as
+    it's asked for; 0.05 s and under 0.01 s so); a folded header is read
+    joined; and parts nested deeper than Python follows end in a note,
+    not a traceback."""
+    import sitesource
+    work = scratch("site-mhtml-time-")
+    head = (b"From: <Saved by Blink>\r\nSnapshot-Content-Location: http://book.example/a p.html\r\n"
+            b"MIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n\tboundary=\"B0\"\r\n\r\n")
+    page = (b"--B0\r\nContent-Type: text/html%s\r\nContent-Location: http://book.example/a\r\n"
+            b" p.html\r\n\r\n<html><body><p>dummy</p></body></html>\r\n")
+
+    def written(name, data):
+        path = os.path.join(work, name)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    params = written("params.mhtml", head + page % (b"; " + b"; ".join(
+        b"a%d=b" % n for n in range(60000))) + b"--B0--\r\n")
+    location = written("location.mhtml", head + page % b"" + b"--B0\r\nContent-Type: text/plain"
+                       b"\r\nContent-Location: " + b"a " * 200000 + b"\r\n\r\nx\r\n--B0--\r\n")
+    nested = written("nested.mhtml", head + b"".join(
+        b"--B%d\r\nContent-Type: multipart/mixed; boundary=\"B%d\"\r\n\r\n" % (n, n + 1)
+        for n in range(6000)) + b"--B0--\r\n")
+    sites = [timed(lambda path=path: sitesource.load_mhtml([path]), 8)
+             for path in (params, location)]
+    deep = sitesource.load_mhtml([nested])
+    return [
+        ("an MHTML with 480 KB of a Content-Type's parameters, and one with a "
+         "Content-Location of 400 KB, each read in time, its page found by a folded header",
+         lambda: [len(site.pages) for site in sites] == [1, 1]
+         and not [n for site in sites for n in site.notes if n[1] == "no-page"]
+         or fail(repr([(sorted(site.pages), site.notes) for site in sites]))),
+        ("parts nested 6,000 deep end in no traceback: no page, and a note",
+         lambda: not deep.pages and [n[1] for n in deep.notes][:1] in (
+             ["unreadable-mhtml"], ["no-page"]) or fail(repr(deep.notes))),
+    ]
+
+
+def check_unpacked_names_plain():
+    """What the site unpacker and the CNX unpacker write is under a plain
+    name: sitesource.plain_name takes a dot from a name's start and cuts
+    one longer than a file's can be, keeping two long names apart; a
+    resource and a page so named are said; and cnx's copy of a book's
+    media leaves out a name beginning with a dot, with a note."""
+    import types
+    import sitesource
+    from cnx import project as cnx_project
+    cases = [sitesource.plain_name(stem, ext, tail) for stem, ext, tail in (
+        ("figure", ".png", "abcd1234"), (".latexmkrc", "", "abcd1234"),
+        ("..", "", "abcd1234"), ("x" * 300, ".txt", "abcd1234"),
+        ("\u00e9" * 200, ".txt", "abcd1234"), ("." + "y" * 300, ".html", ""))]
+    work = scratch("cnx-media-dots-")
+    for name in ("plain.png", ".hidden.png"):
+        with open(os.path.join(work, name), "wb") as fh:
+            fh.write(b"dummy")
+    out = os.path.join(work, "out")
+    notes = []
+    asm = types.SimpleNamespace(media={"media/plain.png": os.path.join(work, "plain.png"),
+                                       "media/.hidden.png": os.path.join(work, ".hidden.png"),
+                                       ".git/config": os.path.join(work, "plain.png")},
+                                missing_media={})
+    copied = cnx_project.copy_media(asm, out, notes)
+    return [
+        ("a plain name is left; a dot at a name's start goes, and a name of dots alone is "
+         "\"file\"",
+         lambda: cases[:3] == [("figure", ""), ("latexmkrc", cases[1][1]), ("file", cases[2][1])]
+         and "dot" in cases[1][1] and "dot" in cases[2][1] or fail(repr(cases[:3]))),
+        ("a name longer than a file's can be is cut to fit with its extension, in bytes, "
+         "its tail keeping two apart",
+         lambda: all(len((stem + ext).encode("utf-8")) <= sitesource.LONGEST_NAME and why
+                     for (stem, why), ext in zip(cases[3:], (".txt", ".txt", ".html")))
+         and cases[3][0].endswith("-abcd1234") and not cases[5][0].startswith(".")
+         or fail(repr([(len(s.encode()), w) for s, w in cases[3:]]))),
+        ("cnx's copy of a book's media writes the plain name and leaves the two under a "
+         "dot name, each said",
+         lambda: copied == 1 and sorted(os.listdir(out)) == ["media"]
+         and os.listdir(os.path.join(out, "media")) == ["plain.png"]
+         and sorted(n[:2] for n in notes) == [(".git/config", "settings-name"),
+                                              ("media/.hidden.png", "settings-name")]
+         or fail(repr((copied, notes)))),
+    ]
+
+
 def check_manifest_declares_nothing():
     """validate-manifest.py reads a manifest that may be a stranger's
     with a parser that puts no entity in its place: one that declares a
@@ -31006,6 +31204,10 @@ GROUPS = [
     ("a manifest that declares a document type", check_manifest_declares_nothing),
     ("AGENTS.md's links and the options it names", check_agents_file),
     ("a character-set switch, found by the active-content check", check_active_charset_switch),
+    ("a page's encoding as the site unpacker reads it", check_site_page_encodings),
+    ("a folder of saved pages read through no link", check_site_reads_no_link),
+    ("an MHTML's headers read in time", check_site_mhtml_in_time),
+    ("plain names for what an unpacker writes", check_unpacked_names_plain),
 ]
 
 

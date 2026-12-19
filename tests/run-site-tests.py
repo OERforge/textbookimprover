@@ -2238,11 +2238,92 @@ def case_mathjax_site(work):
     ]
 
 
+def case_stranger_names(work):
+    """What a stranger's archive or folder names that a book's files
+    don't: a page whose header gives an encoding Python has no codec for
+    is read as UTF-8 and said, where the name once ended the unpacking;
+    a resource named with a dot at its start, and one whose name is
+    longer than a file's can be, are written under plain names and said;
+    and in a folder of saved pages, a page that is a link and a link
+    among a page's files are left and said, so nothing outside the folder
+    becomes the book's."""
+    os.makedirs(work)
+    page = SITE + "book/one.html"
+    long_name = "x" * 300 + ".txt"
+    body = ("<html><head><title>One</title></head><body><h1>One</h1><p>caf\u00e9 "
+            f"<a href=\".latexmkrc\">settings</a> <a href=\"{long_name}\">long</a> "
+            "<img src=\"fig.png\" alt=\"A figure\"></p></body></html>").encode("utf-8")
+    archive = os.path.join(work, "names.warc.gz")
+    with open(archive, "wb") as fh:
+        fh.write(warc_record(page, "200 OK\r\nContent-Type: text/html; charset=no-such-codec",
+                             body)
+                 + warc_record(SITE + "book/.latexmkrc", "200 OK\r\nContent-Type: text/plain",
+                               b"dummy settings\n")
+                 + warc_record(SITE + "book/" + long_name, "200 OK\r\nContent-Type: text/plain",
+                               b"dummy text\n")
+                 + warc_record(SITE + "book/fig.png", "200 OK\r\nContent-Type: image/png", PNG))
+    out = os.path.join(work, "book")
+    result = unpack([archive], out)
+
+    def below(top):
+        return sorted(os.path.relpath(os.path.join(root, name), top).replace(os.sep, "/")
+                      for root, _, names in os.walk(top) for name in names)
+    written = below(os.path.join(out, "src", "book")) if result.returncode == 0 else []
+    kinds = [row["Check"] for row in report(out)] if result.returncode == 0 else []
+    saves, outside = os.path.join(work, "saves"), os.path.join(work, "outside")
+    os.makedirs(outside)
+    saved_page(saves, "ch1/alpha", "Alpha One")
+    with open(os.path.join(outside, "secret.txt"), "w", encoding="utf-8") as fh:
+        fh.write("DUMMY-OUTSIDE-TEXT")
+    with open(os.path.join(outside, "page.html"), "w", encoding="utf-8") as fh:
+        fh.write(f"<!DOCTYPE html>\n<!-- saved from url=(0040){SITE}ch1/beta.html -->\n"
+                 "<html><head><title>Beta</title></head><body><main><h1>Beta</h1>"
+                 "<p>DUMMY-OUTSIDE-PAGE</p></main></body></html>")
+    os.symlink(os.path.join(outside, "secret.txt"),
+               os.path.join(saves, "Alpha_One_files", "notes.txt"))
+    os.symlink(os.path.join(outside, "page.html"), os.path.join(saves, "Beta.html"))
+    with open(os.path.join(saves, "Alpha_One.html"), encoding="utf-8") as fh:
+        alpha = fh.read()
+    with open(os.path.join(saves, "Alpha_One.html"), "w", encoding="utf-8") as fh:
+        fh.write(alpha.replace("<p>Text with", "<p><a href=\"./Alpha_One_files/notes.txt\">"
+                               "notes</a></p>\n<p>Text with", 1))
+    kept = os.path.join(work, "kept")
+    saved = unpack([saves], kept)
+    held = ""
+    for name in below(kept) if saved.returncode == 0 else []:
+        with open(os.path.join(kept, name), "rb") as fh:
+            held += fh.read().decode("utf-8", "replace")
+    left = [row for row in report(kept) if row["Check"] == "link-left-out"] \
+        if saved.returncode == 0 else []
+    return [
+        ("a WARC whose page names an encoding Python doesn't know is unpacked, the page "
+         "read as UTF-8, and the report says so",
+         lambda: result.returncode == 0 and "caf\u00e9" in read(out, "one.html")
+         and "encoding-not-known" in kinds
+         or fail(result.stdout[-600:] + result.stderr[-1200:])),
+        ("no file is written under a name beginning with a dot or longer than a file's can "
+         "be: each is under a plain name, and said",
+         lambda: written and not [name for name in written if "/." in "/" + name]
+         and "assets/latexmkrc" in written
+         and all(len(os.path.basename(name).encode("utf-8")) <= 200 for name in written)
+         and len([name for name in written if name.startswith("assets/xxx")]) == 1
+         and kinds.count("name-changed") == 2
+         or fail(repr((written, kinds)))),
+        ("a folder of saved pages is read through no link: the page that is one isn't a "
+         "page, the file a link leads to isn't the book's, and each is said",
+         lambda: saved.returncode == 0 and "DUMMY-OUTSIDE" not in held
+         and "Alpha One" in held and len(left) == 2
+         or fail(repr(left) + saved.stdout[-600:] + saved.stderr[-900:])),
+    ]
+
+
 CASES = [
     ("a browser's saves", case_browser_save),
     ("an MHTML set", case_mhtml),
     ("a WARC and a WACZ", case_warc),
     ("a WARC held to an unpacker's limits", case_warc_limits),
+    ("an encoding, a dot name, and a link, in a stranger's archive or folder",
+     case_stranger_names),
     ("a browser's archive of a lesson", case_browser_archive),
     ("a browser's archive holding its maker's sign-ins", case_held_sign_ins),
     ("the copy of a browser's archive that upstream/ is given", case_cut_down_copy),

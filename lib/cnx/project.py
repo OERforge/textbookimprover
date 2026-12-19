@@ -320,6 +320,13 @@ def copy_media(asm, out, notes, top=None):
             # Never made by the assembly; refused if it ever were, since
             # it would be written outside out.
             raise ValueError(f"{rel!r} isn't a path inside the book")
+        if any(part.startswith(".") for part in parts):
+            # As no unpacker writes one: a program run in the folder may
+            # take a name beginning with a dot for its own settings.
+            notes.append((rel, "settings-name",
+                          "a name beginning with a dot, which a program run in the folder "
+                          "could take for its own settings; not copied"))
+            continue
         dest = os.path.join(out, *parts)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if top is None:

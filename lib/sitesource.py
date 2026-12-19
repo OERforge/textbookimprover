@@ -45,6 +45,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import atexit
 import base64
 import binascii
+import codecs
 import email
 import glob
 import gzip
@@ -57,7 +58,6 @@ import posixpath
 import re
 import shutil
 import uuid
-from email import policy
 from urllib.parse import (quote, unquote, unquote_to_bytes, urldefrag, urljoin,
                           urlsplit)
 
@@ -565,12 +565,104 @@ def _count_body(held, url, kind, body):
 SAVED_FROM = re.compile(r"<!--\s*saved from url=\(\d+\)(\S+?)\s*-->")
 CANONICAL = re.compile(r'<link[^>]*rel="canonical"[^>]*href="([^"]+)"', re.I)
 
+# The encodings a page is read in: those a browser decodes (the Encoding
+# Standard's), by Python's names for their codecs. A page's header can
+# name any codec Python has, and some aren't for a stranger's text:
+# punycode costs the square of what it's given (30 s for a page of 400 KB;
+# measured, 2026-12-18), undefined raises whatever it's given, and a name
+# Python doesn't know raised LookupError and ended the unpacking. A page
+# whose encoding isn't here is read as UTF-8, and said (page_text).
+PAGE_CODECS = frozenset((
+    "utf-8", "cp866", "iso8859-2", "iso8859-3", "iso8859-4", "iso8859-5", "iso8859-6",
+    "iso8859-7", "iso8859-8", "iso8859-10", "iso8859-13", "iso8859-14", "iso8859-15",
+    "iso8859-16", "koi8-r", "koi8-u", "mac-roman", "mac-cyrillic", "cp874", "cp1250",
+    "cp1251", "cp1252", "cp1253", "cp1254", "cp1255", "cp1256", "cp1257", "cp1258", "gbk",
+    "gb18030", "big5", "big5hkscs", "euc_jp", "iso2022_jp", "cp932", "cp949", "utf-16",
+    "utf-16-le", "utf-16-be"))
+# A label the Encoding Standard takes and Python doesn't, and Python's
+# codec for an encoding a browser reads as a wider one of its own.
+PAGE_LABELS = {
+    "unicode-1-1-utf-8": "utf-8", "unicode11utf8": "utf-8", "unicode20utf8": "utf-8",
+    "x-unicode20utf8": "utf-8", "x-sjis": "cp932", "windows-31j": "cp932", "ms_kanji": "cp932",
+    "x-euc-jp": "euc_jp", "x-gbk": "gbk", "chinese": "gbk", "csgb2312": "gbk",
+    "gb_2312-80": "gbk", "iso-ir-58": "gbk", "x-big5": "big5hkscs", "cn-big5": "big5hkscs",
+    "big5": "big5hkscs", "csbig5": "big5hkscs", "big5-hkscs": "big5hkscs",
+    "x-x-big5": "big5hkscs", "ks_c_5601-1987": "cp949", "ks_c_5601-1989": "cp949",
+    "ksc_5601": "cp949", "ksc5601": "cp949", "korean": "cp949", "windows-949": "cp949",
+    "macintosh": "mac-roman", "x-mac-roman": "mac-roman", "csmacintosh": "mac-roman",
+    "x-mac-cyrillic": "mac-cyrillic", "x-mac-ukrainian": "mac-cyrillic", "dos-874": "cp874",
+    "iso-8859-8-i": "iso8859-8", "logical": "iso8859-8", "visual": "iso8859-8",
+    "x-cp1250": "cp1250", "x-cp1251": "cp1251", "x-cp1252": "cp1252", "x-cp1253": "cp1253",
+    "x-cp1254": "cp1254", "x-cp1255": "cp1255", "x-cp1256": "cp1256", "x-cp1257": "cp1257",
+    "x-cp1258": "cp1258"}
+PAGE_WIDER = {"ascii": "cp1252", "iso8859-1": "cp1252", "iso8859-9": "cp1254",
+              "iso8859-11": "cp874", "tis-620": "cp874", "gb2312": "gbk", "euc_kr": "cp949",
+              "shift_jis": "cp932", "big5": "big5hkscs"}
+
+
+def page_codec(label):
+    """Python's codec for the encoding a page's header names (PAGE_CODECS),
+    or None where it names none a browser decodes. A label is read without
+    case, and without the spaces around it."""
+    label = str(label or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9_:+-]{1,40}", label):
+        return None
+    try:
+        name = codecs.lookup(PAGE_LABELS.get(label, label)).name
+    except (LookupError, ValueError, TypeError):
+        return None
+    name = PAGE_WIDER.get(name, name)
+    return name if name in PAGE_CODECS else None
+
+
+def page_text(site, where, data, label):
+    """A page's bytes as text, in the encoding its header names where
+    that's one a browser decodes (page_codec), and otherwise as UTF-8,
+    with a note for where: a name is never given to Python's decoder as
+    it came."""
+    name = page_codec(label) if label else "utf-8"
+    if name is None:
+        site.notes.append((where, "encoding-not-known",
+                           f"it says it's in {projectpaths.shown(str(label)[:40])}, which "
+                           "isn't an encoding a browser reads; read as UTF-8"))
+        name = "utf-8"
+    return data.decode(name, errors="replace")
+
+
+def _saved_files(site, folder, shown):
+    """The files under a saved page's X_files/, sorted, no link followed
+    and none taken: a link, a folder that is one, and a name beginning
+    with a dot are left, and said once for the folder. A folder of saved
+    pages from elsewhere can hold a link that leads out of it, and the file
+    there would become a file of the book's (a page's notes.txt was copied
+    from outside the folder so; measured, 2026-12-18)."""
+    found, links = [], 0
+    for root, dirs, files in os.walk(folder):
+        links += sum(1 for d in dirs if os.path.islink(os.path.join(root, d)))
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".")
+                         and not os.path.islink(os.path.join(root, d)))
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            if os.path.islink(path):
+                links += 1
+            elif not name.startswith(".") and os.path.isfile(path):
+                found.append(path)
+    if links:
+        site.notes.append((shown, "link-left-out",
+                           f"{links} link(s) among its files, which could lead anywhere; "
+                           "not read"))
+    return sorted(found)
+
 
 def load_saved(directory):
     """A browser's "complete" saves: X.html beside X_files/."""
     site = Site()
     site.kind = "browser save"
     for path in sorted(glob.glob(os.path.join(directory, "*.htm*"))):
+        if os.path.islink(path) or not os.path.isfile(path):
+            site.notes.append((os.path.basename(path), "link-left-out",
+                               "a link or a folder, not a file; not read"))
+            continue
         with open(path, "rb") as fh:
             raw = fh.read()
         text = raw.decode("utf-8", errors="replace")
@@ -583,11 +675,11 @@ def load_saved(directory):
                                "find it"))
         page = Page(url, text, path)
         files = os.path.splitext(path)[0] + "_files"
-        if os.path.isdir(files):
-            for resource in sorted(glob.glob(os.path.join(files, "**", "*"),
-                                             recursive=True)):
-                if not os.path.isfile(resource):
-                    continue
+        if os.path.islink(files):
+            site.notes.append((os.path.basename(files), "link-left-out",
+                               "a link, not a folder; not read"))
+        elif os.path.isdir(files):
+            for resource in _saved_files(site, files, os.path.basename(files)):
                 relative = os.path.relpath(resource, directory).replace(
                     os.sep, "/")
                 name = os.path.basename(resource)
@@ -603,24 +695,42 @@ def load_saved(directory):
     return site
 
 
+def _mhtml_header(part, name):
+    """A header's value as text, its folded lines joined, or ""."""
+    return re.sub(r"[\r\n]+", "", str(part[name] or "")).strip()
+
+
 def load_mhtml(paths):
     """One .mhtml per page, as Chrome writes it."""
     site = Site()
     site.kind = "MHTML"
     for path in sorted(paths):
-        with open(path, "rb") as fh:
-            message = email.message_from_binary_file(fh, policy=policy.default)
-        url = message["Snapshot-Content-Location"] or ""
+        shown = os.path.basename(path)
+        # Read under the email package's older policy, which keeps a header
+        # as the text it is. Under policy.default each header is parsed as
+        # it's asked for, at a cost that grows faster than its length (22 s
+        # for 489 KB of a Content-Type's parameters, 4.6 s for a 400 KB
+        # Content-Location, against 0.05 s and under 0.01 s read this way;
+        # measured, 2026-12-18), and nothing here needs what that parse
+        # gives: an address is written as it is, on one line.
+        try:
+            with open(path, "rb") as fh:
+                message = email.message_from_binary_file(fh)
+            parts = list(message.walk())
+        except RecursionError:
+            site.notes.append((shown, "unreadable-mhtml", "its parts nest deeper than a "
+                               "saved page's do; not read"))
+            continue
+        url = _mhtml_header(message, "Snapshot-Content-Location")
         html = None
-        for part in message.walk():
+        for part in parts:
             if part.is_multipart():
                 continue
-            location = part["Content-Location"] or ""
+            location = _mhtml_header(part, "Content-Location")
             data = part.get_payload(decode=True) or b""
             if part.get_content_type() == "text/html" and location == url \
                     and html is None:
-                charset = part.get_content_charset() or "utf-8"
-                html = data.decode(charset, errors="replace")
+                html = page_text(site, shown, data, part.get_content_charset())
             elif location:
                 name = posixpath.basename(urlsplit(location).path) or "file"
                 site.add_resource(data, name, location)
@@ -1060,7 +1170,7 @@ def _read_record(site, label, budget, held, headers, block, htmls, aliases, part
         parts.append((url, fragment, body))
     elif kind in ("text/html", "application/xhtml+xml"):
         charset = re.search(r"charset=([\w-]+)", http.get("content-type", ""))
-        text = body.decode(charset.group(1) if charset else "utf-8", errors="replace")
+        text = page_text(site, url, body, charset.group(1) if charset else None)
         inner = apps_script_page(url, text)
         if inner:
             site.unwrapped[canonical(url)] = "apps-script"
@@ -2270,11 +2380,40 @@ def page_names(site, leaf=False):
         if query:
             stem = query if one_path else stem + "-" + query
         stem = safe_stem(stem) or "page"
+        stem, changed = plain_name(stem, ".html", "")
+        if changed:
+            site.notes.append((url[:200], "name-changed", changed + f": {stem}.html"))
         base, n = stem, 2
         while stem in taken:
             stem, n = f"{base}-{n}", n + 1
         taken.add(stem)
         page.name = stem
+
+
+# The longest name a page or a resource is written under, in UTF-8's
+# bytes: a file system takes 255, and a name from an address can be any
+# length (one of 300 characters ended the unpacking in a traceback;
+# measured, 2026-12-18).
+LONGEST_NAME = 180
+
+
+def plain_name(stem, extension, tail):
+    """(a stem to write a file under, what was changed or ""): stem with
+    no dot at its start, as no unpacker writes a name beginning with one
+    (a program run in the folder may take it for its own settings), and
+    cut, with tail put after it so two long names stay apart, where it and
+    its extension pass LONGEST_NAME."""
+    changed = ""
+    plain = stem.lstrip(".")
+    if plain != stem:
+        changed = "written without the dot its name began with"
+        stem = plain or "file"
+    room = LONGEST_NAME - len(extension.encode("utf-8"))
+    if len(stem.encode("utf-8")) > room:
+        end = "-" + tail if tail else ""
+        stem = stem.encode("utf-8")[:max(room - len(end), 1)].decode("utf-8", "ignore") + end
+        changed = (changed + ", and " if changed else "") + "its name cut to a length a file can have"
+    return stem, changed
 
 
 def resource_names(site, used):
@@ -2311,7 +2450,11 @@ def resource_names(site, used):
             ext = right
         elif right and not ext:
             ext = right
-        stem = safe_stem(stem) or "file"
+        if len(ext.encode("utf-8")) > 20:
+            stem, ext = stem + ext, ""    # no extension is that long
+        stem, changed = plain_name(safe_stem(stem) or "file", ext, key[5:13])
+        if changed:
+            site.notes.append((name[:80], "name-changed", changed + f": {stem}{ext.lower()}"))
         candidate = stem + ext.lower()
         if candidate in taken and taken[candidate] != key:
             candidate = f"{stem}-{key[5:13]}{ext.lower()}"

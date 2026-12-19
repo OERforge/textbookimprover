@@ -457,7 +457,7 @@ def main():
                           "rewritten as what they are"))
     names = sitesource.resource_names(site, used)
     notes += [n for n in site.notes if n[1] in (
-        "extension-corrected", "data-picture-left", "data-picture-unread")]
+        "extension-corrected", "data-picture-left", "data-picture-unread", "name-changed")]
     for name, count in sorted(lines.items()):
         notes.append((name + ".html", "stylesheet-line",
                       f"{count} element(s) the page's own styles set on a "
