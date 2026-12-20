@@ -406,6 +406,14 @@ def says_nothing(summary):
 # the square of the summary's length (8,000 digits after "Column one
 # lists:", 2.3 s; 24,000 characters of x=1, 1.5 s; 2026-12-19). Neither
 # changes what a summary is found to do, but for such words past 200.
+#
+# The spaces after an ordered pair or a quoted word are read once, before
+# the comma or semicolon that may follow them (\s*(?:[,;]\s*)?): read
+# each side of one that needn't be there (\s*[,;]?\s*), a run of them was
+# shared between the two every way it can be, the square of its length
+# again (16,000 spaces after "(a,b)", 3.4 s; after two quoted words in a
+# summary that gives its table's shape, 16 s; 2026-12-20). The two forms
+# take the same words.
 _NUMBER = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
            r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|(?<!\d)\d+)")
 _NUMBER_PL = (r"(?:jedn\w*|dw\w+|trzy|trzech|czter\w+|pię\w+|sześ\w+|siedem\w*|"
@@ -415,7 +423,7 @@ _ORDINAL = (r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tent
 _SHAPE = re.compile(_NUMBER + r"[\s-]+(?:rows?|columns?)\b|"
                     + _NUMBER_PL + r"\s+(?:kolumn\w*|wiersz\w*|rzęd\w*)", re.I)
 _PAIRS = re.compile(r"\bordered (?:pairs|triples)\b"
-                    r"|(?:\([^()]{1,40},[^()]{1,40}\)\s*[,;]?\s*(?:and\s+)?){3,}", re.I)
+                    r"|(?:\([^()]{1,40},[^()]{1,40}\)\s*(?:[,;]\s*)?(?:and\s+)?){3,}", re.I)
 _A_ROW_READ = re.compile(
     r"\b" + _ORDINAL + r"(?:\s+data)?\s+row\b[^.]{0,40}?\b(?:contains?|has|reads?|"
     r"is labell?ed|lists?|shows?|includes?|states?)\b"
@@ -436,7 +444,7 @@ _A_COLUMN_NAMED = re.compile(r"\bcolumn\s+(?:\d+|one|two|three)\s+(?:lists?|show
                              r"is labell?ed|contains?|has)\b", re.I)
 _VALUES = re.compile(
     r"-?\$?(?<!\d)\d[\d,]*(?:\.\d+)?%?(?:\s*[,;]\s*(?:and\s+|i\s+)?-?\$?\d[\d,]*(?:\.\d+)?%?){3,}"
-    r"|(?:[“\"'‘][^”\"'’]{1,60}[”\"'’]\s*[,;]?\s*(?:and\s+|i\s+)?){3,}", re.I)
+    r"|(?:[“\"'‘][^”\"'’]{1,60}[”\"'’]\s*(?:[,;]\s*)?(?:and\s+|i\s+)?){3,}", re.I)
 _EQUATIONS = re.compile(
     r"(?:(?:(?<!\w)\w+\([^()]{0,20}\)|[\w)])\s*=\s*-?\$?\d+(?:\.\d+)?[^.;]{0,200}?[.;,]\s*"
     r"(?:and\s+)?){3,}")
@@ -455,8 +463,20 @@ def _comparable(text):
 # Each cell's words are looked for in the whole summary, so the time is
 # the summary's length times the cells' number (8,000 words and 7,000
 # cells, 1.6 s a table; 2026-12-19). A summary's first 20,000 characters
-# and a table's first 5,000 different cells are compared, far past a
-# summary of a sentence or two and a table a page can show.
+# and a table's first 5,000 different cells are compared: past a table a
+# page can show, and past all but two of the 4,193 summaries in twelve of
+# OpenStax's books, of 24,833 and 21,592 characters, beside two tables of
+# an appendix of Chemistry's with 1,284 and 265 different cells. The
+# first is found to repeat its table within the limits as without them,
+# and the second isn't either way (2026-12-20).
+#
+# A cell's words are looked for as they stand before a pattern is made
+# of them, since making the pattern is most of the cost and most cells
+# aren't in their summary (31,192 of the 50,199 beside those books'
+# summaries): 5,000 cells that aren't in a summary of 20,000 characters
+# took 0.5 s, and take 0.08; 5,000 that are in it, none of them at a
+# word's edge, take 0.7 s as they did (1.5 s under Python 3.10;
+# 2026-12-20).
 SUMMARY_COMPARED = 20000
 CELLS_COMPARED = 5000
 
@@ -476,7 +496,8 @@ def repeats(summary, rows):
                     and (words in cells or len(cells) < CELLS_COMPARED):
                 cells.setdefault(words, set()).add(column)
     found = [where for words, where in cells.items()
-             if re.search(r"(?<![\w.])" + re.escape(words) + r"(?!\w|\.\d)", said)]
+             if words in said
+             and re.search(r"(?<![\w.])" + re.escape(words) + r"(?!\w|\.\d)", said)]
     return (len(found) >= 6 or len(found) == 5 and len(cells) <= 10) \
         and len(set().union(*found)) >= 2
 

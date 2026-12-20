@@ -18243,23 +18243,35 @@ def check_formula_rows_in_time():
     ]
 
 
-
 def check_table_summaries_in_time():
     """A CNX table's summary read for whether it reads its table out
     (cnx.project.reads_out) in about its length: a number begun at each
     digit of a run, and an equation's words read to the next stop from
     each x=1, cost the square of the summary's length (8,000 digits after
-    "Column one lists:", 2.3 s; 24,000 characters of x=1, 1.5 s). And its
+    "Column one lists:", 2.3 s; 24,000 characters of x=1, 1.5 s), and so
+    did the spaces after an ordered pair or a quoted word, read each side
+    of a comma that needn't be there (16,000 after "(a,b)", 3.4 s). And its
     cells looked for in its first SUMMARY_COMPARED characters, the first
-    CELLS_COMPARED of them (8,000 words and 7,000 cells, 1.6 s). Each
-    takes under 0.5 s alone on two processors (2026-12-19); what each
-    gives checked, with summaries the patterns find."""
+    CELLS_COMPARED of them (8,000 words and 7,000 cells, 1.6 s), each as
+    it stands before a pattern is made of it (5,000 cells of 4,000
+    characters that aren't in the summary, 9.8 s). Each takes under 0.5 s
+    alone on two processors (2026-12-19), but the cells that are in their
+    summary and never at a word's edge, which cost the most a table of
+    short cells can: 1.2 to 1.6 s with the 300,000 cells read here, and
+    2.2 to 2.7 under Python 3.10, so the limit is 24 (2026-12-20). What
+    each gives is checked, with summaries the patterns find."""
     sys.path.insert(0, os.path.join(ROOT, "lib"))
     from cnx import project
     n = 160000
     strangers = ["Column one lists: " + "0" * n, "two columns " + "0" * n, "x=1" * (n // 3),
                  "a" * n + "=", "Column one lists: " + "0." * (n // 2)]
-    words = " ".join(f"x{k}" for k in range(n // 6))
+    spaced = ["(a,b) (c,d)" + " " * 30000, "Two rows: 'a'" + " " * 30000]
+    # One word of 20,000 characters, 150 times over; and 300,000 cells that
+    # are in it, each after a letter and so never at a word's edge.
+    chunks = "".join(f"q{k:04d}" for k in range(4000))
+    inside = [[chunks[5 * k + 1:5 * k + 1 + width] for width in range(4, 79)]
+              for k in range(4000)]
+    lengthy = [[f"w{k}" + "y" * 4000, f"v{k}" + "y" * 4000] for k in range(2500)]
     cells = [[f"w{k}", f"v{k}"] for k in range(10000)]
     late = "Of " + " ".join("y" for _ in range(20000)) + " w1 v2 w3 v4 w5 v6"
     early = "w1 v2 w3 v4 w5 v6 " + " ".join("y" for _ in range(20000))
@@ -18268,8 +18280,16 @@ def check_table_summaries_in_time():
          "found to read its table out",
          lambda: all(timed(lambda: (project.reads_out(text),), 4) == (False,)
                      for text in strangers)),
-        ("a summary of 27,000 words and a table of 20,000 cells compared in time",
-         lambda: timed(lambda: (project.repeats(words, cells),), 6) == (False,)),
+        ("the spaces after a stranger's ordered pairs, and after a quoted word, read in "
+         "time, neither found to read its table out",
+         lambda: all(timed(lambda: (project.reads_out(text),), 4) == (False,)
+                     for text in spaced)),
+        ("a summary of 3,000,000 characters and a table of 300,000 cells, each in the "
+         "summary and none at a word's edge, compared in time",
+         lambda: timed(lambda: (project.repeats(chunks * 150, inside),), 24) == (False,)),
+        ("a table's 5,000 cells of 4,000 characters, none in its summary, compared in time",
+         lambda: timed(lambda: (project.repeats("A summary of a few words.", lengthy),), 4)
+         == (False,)),
         ("a summary's cells found in its first 20,000 characters, and not past them; and "
          "among a table's first 5,000 different cells, and not past them",
          lambda: project.repeats(early, cells) and not project.repeats(late, cells)
@@ -18284,6 +18304,14 @@ def check_table_summaries_in_time():
          and project.reads_out("The values of f(x) are: f(1)=3, f(2)=2, and f(5)=5.")
          and project.reads_out("When x=3,000, g(3)=2, f(g(3))=8, and f(3)=3.")
          and not project.reads_out("f(1)=3 " + "y" * 300 + ", f(2)=2, f(5)=5.")),
+        ("ordered pairs and quoted words still found: with a comma or a semicolon between "
+         "them and spaces each side of it, and with spaces alone; and two of either not",
+         lambda: project.reads_out("(1,2), (3,4), and (5,6)")
+         and project.reads_out("(1,2) ; (3,4)   (5,6)")
+         and project.reads_out("Two rows: 'a' , 'b' ;'c' and 'd'")
+         and project.reads_out("Two rows: \u201ca\u201d \u201cb\u201d \u201cc\u201d")
+         and not project.reads_out("(1,2), (3,4)")
+         and not project.reads_out("Two rows: 'a', 'b'")),
     ]
 
 
@@ -18330,11 +18358,13 @@ def check_move_names_in_time():
     and an AsciiDoc file name in about their length: url( with any
     address but ' " ) read on to the text's end, and its spaces each way
     (url( and 8,000 spaces, 126 s); a LaTeX command's option and argument
-    to the next ] or } (8,000 \\input{, 1 s); an AsciiDoc target to the
-    next [ (8,000 image:, 2.6 s). Each under 0.3 s alone on two processors
-    at 160,000 characters (2026-12-19). A url() is read as CSS writes it:
-    a quoted address whole, parentheses and the other quotation mark
-    in it included."""
+    to the next ] or } (8,000 \\input{, 1 s; 20,000 \\input[, 1.1 s); an
+    AsciiDoc target to the next [ (8,000 image:, 2.6 s); a \\graphicspath's
+    folder to the next } (12,000 \\graphicspath{{, 0.9 s). Each under 0.3 s
+    alone on two processors at 160,000 characters, and \\input[ and
+    \\graphicspath{{ at 60,000 of them (2026-12-19, 2026-12-20). A url()
+    is read as CSS writes it: a quoted address whole, parentheses and the
+    other quotation mark in it included."""
     tool = load(os.path.join(ROOT, "util", "move-to-src.py"), "movetosrc_names")
     n = 160000
     strangers = [lambda: tool._html_names("url(" * (n // 4)),
@@ -18342,19 +18372,24 @@ def check_move_names_in_time():
                  lambda: tool._html_names("url(a" + " a" * (n // 2) + " "),
                  lambda: tool.LATEX_NAMES.findall("\\input{" * (n // 7)),
                  lambda: tool.LATEX_NAMES.findall("\\input" + " " * n),
-                 lambda: tool.ASCIIDOC_NAMES.findall("image:a" * (n // 7))]
+                 lambda: tool.ASCIIDOC_NAMES.findall("image:a" * (n // 7)),
+                 lambda: tool.LATEX_NAMES.findall("\\input[" * 60000),
+                 lambda: tool.GRAPHICSPATH.findall("\\graphicspath{{" * 60000)]
     css = ("background: url(img/x.svg) no-repeat, url( \"img/y b.svg\" ), url('a(1).png'), "
            "url(\"it's.png\"), url( c d.png )")
     return [
-        ("a stranger's url(, \\input{, and image: repeated, and their spaces, read in time",
+        ("a stranger's url(, \\input{, \\input[, image:, and \\graphicspath{{ repeated, and "
+         "their spaces, read in time",
          lambda: all(timed(lambda: (work(),), 4) is not None for work in strangers)),
         ("a stylesheet's url() read as CSS writes it",
          lambda: tool._html_names(css) == ["img/x.svg", "img/y b.svg", "a(1).png", "it's.png",
                                            "c d.png"]),
-        ("a LaTeX file's names read with an option and spaces, and an AsciiDoc file's",
+        ("a LaTeX file's names read with an option and spaces, its \\graphicspath's folders, "
+         "and an AsciiDoc file's",
          lambda: tool.LATEX_NAMES.findall("\\includegraphics [width=0.5\\textwidth]\n{fig/a.png}"
                                           " \\input {ch1}")
          == [("includegraphics", "fig/a.png"), ("input", "ch1")]
+         and tool.GRAPHICSPATH.findall("\\graphicspath {{figs/}{../img/}}") == ["{figs/}{../img/}"]
          and tool.ASCIIDOC_NAMES.findall("image::fig.png[] and image:b.png[x]")
          == ["fig.png", "b.png"]),
     ]
@@ -18389,6 +18424,7 @@ def check_executable_bits():
             wrong.append(f"{name} ({mode})")
     return [("each script outside lib/ executable and nothing else",
              lambda: not wrong or fail(", ".join(wrong)))]
+
 
 def check_settings_nesting_bounded():
     """A settings file nested past oerconfig.MAX_NESTING refused as YAML

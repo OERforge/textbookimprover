@@ -397,7 +397,10 @@ LATEX_NAMES = re.compile(
 # isn't there, and nothing is copied for it.
 LATEX_OWN = {"usepackage": ".sty", "RequirePackage": ".sty", "documentclass": ".cls",
              "LoadClass": ".cls", "bibliographystyle": ".bst"}
-GRAPHICSPATH = re.compile(r"\\graphicspath\s*\{((?:\{[^}]*\})+)\}")
+# A \graphicspath's folder is read to the next brace of either kind: read
+# to the next closing one, each folder begun and not closed was read on
+# to the text's end (12,000 \graphicspath{{, 0.9 s; 2026-12-20).
+GRAPHICSPATH = re.compile(r"\\graphicspath\s*\{((?:\{[^{}]*\})+)\}")
 ASCIIDOC_NAMES = re.compile(r"(?:image::?|include::|video::|audio::|link:)([^\[\s]{1,1024})\[")
 
 
