@@ -2814,6 +2814,89 @@ def audience_variants(base):
     return out
 
 
+def plain_media(folder, intermediate, name):
+    """The media Pandoc wrote for the Word file name, under folder
+    (--extract-media), with none left under a name no unpacker writes into
+    a part (unpacking.settings_names): Pandoc writes each under the name
+    the Word file gives it, so one stored as word/media/CLAUDE.md that no
+    picture's kind could be told for stayed in the run's work folder as
+    media/CLAUDE.md, where the run, stopping for it, sends whoever looks
+    (measured, 2026-12-19); a name beginning with a dot and a HEAD beside
+    objects and refs are written the same way (read). Each is moved to a
+    name without the dot, or with -kept before its extension, the
+    reference to it in intermediate, the file's page as Pandoc read it,
+    following, and the run says so. Returns how many were moved."""
+    import unpacking
+    found = []
+    for here, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(here, d)))
+        found.extend(os.path.relpath(os.path.join(here, f), folder).replace(os.sep, "/")
+                     for f in sorted(files))
+    refused = unpacking.settings_names(found)
+    if not refused:
+        return 0
+    taken, moved = set(found), {}
+    real = os.path.realpath(folder)
+    for old in sorted(refused):
+        parts = [part.translate(bags.PASSED_OVER).lstrip(".") or "file" for part in old.split("/")]
+        stem, extension = os.path.splitext(parts[-1])
+        new = "/".join(parts)
+        if new == old or new in taken or unpacking.settings_names([new]):
+            new = "/".join(parts[:-1] + [stem.rstrip(". ") + "-kept" + extension.rstrip(". ")])
+        base_name, n = new, 2
+        while new in taken:
+            head, tail = os.path.splitext(base_name)
+            new, n = f"{head}-{n}{tail}", n + 1
+        taken.add(new)
+        moved[old] = new
+        dest = os.path.join(folder, *new.split("/"))
+        # This runs outside the sandbox, in a folder a program inside it
+        # could write to: a link standing where the new name's folder
+        # would be made isn't followed out of the media's own folder.
+        where = os.path.realpath(os.path.dirname(dest))
+        if where != real and not where.startswith(real.rstrip(os.sep) + os.sep):
+            die(f"{name}: {projectpaths.shown(old)}, one of its media, can't be kept in the "
+                f"run's work folder under another name: "
+                f"{os.path.relpath(os.path.dirname(dest), os.path.dirname(folder))} leads "
+                "out of it by a link. Delete output/work/, and run this again.")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        os.replace(os.path.join(folder, *old.split("/")), dest)
+        # A folder under a dot name that held nothing else goes too.
+        emptied = os.path.dirname(old)
+        while emptied:
+            try:
+                os.rmdir(os.path.join(folder, *emptied.split("/")))
+            except OSError:
+                break
+            emptied = os.path.dirname(emptied)
+    top = os.path.basename(folder.rstrip(os.sep))
+    references = {f"{top}/{old}": f"{top}/{new}" for old, new in moved.items()}
+
+    def follow(node):
+        stack = [node]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                if node.get("t") == "Image" and node["c"][2][0] in references:
+                    node["c"][2][0] = references[node["c"][2][0]]
+                stack.extend(node.values())
+            elif isinstance(node, list):
+                stack.extend(node)
+    with open(intermediate, encoding="utf-8") as fh:
+        document = json.load(fh)
+    follow(document)
+    with open(intermediate, "w", encoding="utf-8") as fh:
+        json.dump(document, fh)
+    shown = ", ".join(f"{projectpaths.shown(old)} as {projectpaths.shown(new)}"
+                      for old, new in sorted(moved.items())[:5])
+    say(f"WARNING: {name}: {len(moved)} of its media "
+        f"{'is' if len(moved) == 1 else 'are'} kept in the run's work folder under another "
+        f"name ({shown}{', ...' if len(moved) > 5 else ''}): each had a name a program or a "
+        "coding assistant working in that folder may take for its own settings or "
+        "instructions.")
+    return len(moved)
+
+
 def variant_media(name):
     """The folder a Word variant's pictures are extracted into, named by
     the variant's file: ch03.instructors.docx's in ch03.instructors/media,
@@ -4843,6 +4926,7 @@ def read_to_json(base, docs, env, work):
              "-o", stem + ".json",
              "--lua-filter=" + MEDIA_FILTER, "--extract-media=" + stem],
             env=env, cwd=P(base).run_dir())
+        plain_media(os.path.join(P(base).run_dir(), stem), P(base).raw(stem), name)
         # ScreenTips, which Pandoc's reader drops, as the links' titles.
         tips = docxrepair.apply_screentips(repaired, P(base).raw(stem))
         # Word's decorative marker, which Pandoc's reader doesn't read.
@@ -5087,6 +5171,8 @@ def read_variant(base, stem, path, work, env):
              "--lua-filter=" + MEDIA_FILTER,
              "--extract-media=" + variant_media(name)],
             env=env, cwd=P(base).run_dir())
+        plain_media(os.path.join(P(base).run_dir(), variant_media(name)),
+                    P(base).media(out) if not os.path.isabs(out) else out, name)
         docxrepair.apply_screentips(repaired, P(base).media(out)
                                     if not os.path.isabs(out) else out)
         docxrepair.apply_decorative(repaired, P(base).media(out)
@@ -6493,10 +6579,12 @@ def shift_headers(blocks, by):
                                   else [value], by)
 
 
-def retarget_links(blocks, where, extension=".md"):
+def retarget_links(blocks, where, extension=".md", files=()):
     """A link to a page becomes a link to the file that page is in:
     inside this file, just the fragment; in another, that file and the
-    page's anchor, the file named with extension."""
+    page's anchor, the file named with extension. A link that names a
+    file itself, its own name or one of files, the names files had before
+    they were given others (markdown_file_stems), gets no page's anchor."""
     def walk(node, here):
         if isinstance(node, dict):
             if node.get("t") == "Link":
@@ -6505,7 +6593,7 @@ def retarget_links(blocks, where, extension=".md"):
                 if m and m.group(1) in where:
                     stem, fragment = m.group(1), m.group(2) or ""
                     holder = where[stem]
-                    names_file = stem == holder    # the file, not a page
+                    names_file = stem == holder or stem in files  # the file, not a page
                     if holder == here:
                         node["c"][2][0] = fragment or (
                             "" if names_file else "#" + stem)
@@ -6614,12 +6702,13 @@ def unique_within_file(body, seen):
 
 
 def merged_document(members, title, where, holder, base, book_language=None,
-                    extension=".md"):
+                    extension=".md", files=()):
     """One document from several pages: the group's title as its own
     heading, each page a section under it, every page anchored by its
     stem so a link can still name it, a link to another file naming it
-    with extension. Its language is its pages', when they're all in
-    one, else the book's, and a page in another is a div in its own."""
+    with extension (retarget_links, which files is for). Its language is
+    its pages', when they're all in one, else the book's, and a page in
+    another is a div in its own."""
     api, blocks, seen, moved = None, [], set(), 0
     docs = []
     for stem, _, _ in members:
@@ -6665,7 +6754,7 @@ def merged_document(members, title, where, holder, base, book_language=None,
             part = [{"t": "Div", "c": [["", [], [["lang", own]]], part]}]
         blocks += part
     where = dict(where); where["__here__"] = holder
-    retarget_links(blocks, where, extension)
+    retarget_links(blocks, where, extension, files)
     if moved:
         say(f"  {holder}: {moved} id(s) renamed where two pages used one")
     meta = {"title": {"t": "MetaString", "c": title}}
@@ -8858,6 +8947,56 @@ def colophon_documents(target, pages, work, project, withheld=()):
     return out
 
 
+def markdown_file_stems(stems, target):
+    """{stem: the stem its file is written under} for those of stems, the
+    pages or the merged files a Markdown target writes, that wouldn't be
+    written under their own (bags.written_stem): a page's name is the
+    book's, and the .md after it is the run's, so a page named CLAUDE.html
+    or a Word file named CLAUDE.docx was written as CLAUDE.md, which a
+    coding assistant takes for its instructions once it opens a file in
+    the target's folder (measured, 2026-12-19). Each is said, and the
+    links to it follow: a merged file's as the files are joined
+    (retarget_links), a page's by links_to_renamed."""
+    taken, changed = set(stems), {}
+    for stem in stems:
+        name, why = bags.written_stem(stem, ".md", taken)
+        if why:
+            taken.add(name)
+            changed[stem] = name
+            say(f"{target.name}: {projectpaths.shown(stem)}.md is {why}: "
+                f"{projectpaths.shown(name)}.md.")
+    return changed
+
+
+def links_to_renamed(page, renamed, out):
+    """The page whose intermediate is the file page, with each link to a
+    page of renamed, {a page's name: the name its file is written under},
+    written to that name: a Markdown target's link to a page is to the
+    page's name with .html, which reading the target back as a source
+    takes for the file of that name, so a link left as it was would name
+    no page there. Written to the file out, which is returned, where a
+    link changed; page is returned where none did."""
+    with open(page, encoding="utf-8") as fh:
+        document = json.load(fh)
+    changed, stack = 0, [document]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if node.get("t") == "Link":
+                found = re.match(r"^([^/#?]+)\.html(#.*)?$", node["c"][2][0])
+                if found and found.group(1) in renamed:
+                    node["c"][2][0] = renamed[found.group(1)] + ".html" + (found.group(2) or "")
+                    changed += 1
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    if not changed:
+        return page
+    with open(out, "w", encoding="utf-8") as fh:
+        json.dump(document, fh)
+    return out
+
+
 def render_markdown(target, pages, base, work, project, env, losses=None, left=()):
     """Markdown or AsciiDoc files as source: what the author decided, in
     Pandoc's own flavor of each, and nothing the filter derived. Or Word
@@ -8882,19 +9021,30 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
         tree, titles, _ = book_tree(project, every, numbering_for(target, project),
                                     target_audience(target))
         plan = merge_plan(tree, titles, pages)
+        # A merged file named for its source or its entry, where the
+        # target is Markdown: named otherwise before any link to it is
+        # written, so each follows (markdown_file_stems), a link that
+        # named the file by the name it would have had still naming the
+        # file, with no page's anchor after it.
+        other = markdown_file_stems([holder for holder, _, _ in plan], target) \
+            if target.format == "markdown" else {}
+        plan = [(other.get(holder, holder), title, members) for holder, title, members in plan]
         where = {stem: holder for holder, _, members in plan
                  for stem, _, _ in members}
         # A link may name the file itself (the source a chapter's pages
         # were cut from), which is no longer a page of its own.
         for holder, _, _ in plan:
             where.setdefault(holder, holder)
+        for old, new in other.items():
+            where.setdefault(old, new)
         jobs = []
         for holder, title, members in plan:
             # A Word file's link to another is written once each file's
             # name is known (docxtarget.page_links), from the page's.
             document = merged_document(members, title, where, holder,
                                        os.path.dirname(pages[0]), project["language"],
-                                       ".html" if target.format == "docx" else ".md")
+                                       ".html" if target.format == "docx" else ".md",
+                                       files=set(other))
             if target.format == "docx":
                 # Word's outline opens at Heading 1, the group's title, as
                 # a page's does (target-blocks.lua), not at its pages'
@@ -8942,8 +9092,13 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
         with open(rendered, "w", encoding="utf-8") as fh:
             fh.write(source_footer)
     env = dict(env, FOOTER_JSON=rendered if source_footer else "")
+    # A page's file, where the target is Markdown and the page's name with
+    # .md after it isn't one to write (markdown_file_stems); a merged
+    # file's was settled above.
+    other = markdown_file_stems([stem for stem, _ in jobs], target) \
+        if not (asciidoc or word) else {}
     for stem, page in jobs:
-        out = os.path.join(target.output_dir, stem + (
+        out = os.path.join(target.output_dir, other.get(stem, stem) + (
             ".adoc" if asciidoc else ".docx" if word else ".md"))
         if word:
             # Pandoc's writer, then what it leaves out; see docxtarget.
@@ -9020,6 +9175,9 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
         # which the reader keeps whole and the filter reads back into
         # the table or figure it was; plain raw HTML would come back one
         # tag at a time.
+        if other:
+            page = links_to_renamed(page, other,
+                                    os.path.join(work, f"{target.name}-{stem}.md.json"))
         found = os.path.join(work, f"fidelity-{target.name}-{stem}.tsv")
         if os.path.exists(found):
             os.remove(found)

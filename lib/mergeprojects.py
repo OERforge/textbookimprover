@@ -909,13 +909,30 @@ def merge(ours, theirs, base, dest, trust="onlysafe", active="allow", sandboxed=
                    "written.")
     # A file a coding assistant takes for its instructions, which no
     # unpacker writes and no project archive holds (bags.instruction_file),
-    # isn't taken from THEIRS or the base: OURS' own is the person's.
+    # isn't taken from THEIRS or the base: OURS' own is the person's, and
+    # only as OURS has it. The name alone doesn't make it so: where OURS
+    # and BASE held the same file and THEIRS had changed it, the merged
+    # project held THEIRS' words under OURS' name, "Nothing conflicts"
+    # (measured, 2026-12-19).
     own = _table(ours.manifest)
-    told = sorted(p for p in written if bags.instruction_file(p) and p not in own)
+
+    def as_ours(path):
+        mine, source = own.get(path), plan.get(path)
+        if mine is None or source is None or isinstance(source, bytes):
+            return False        # not OURS', a copy of a conflict's side, or text merged from both
+        return source[0] is ours or source[1].get("sha256") == mine.get("sha256")
+    told = sorted(p for p in written if bags.instruction_file(p) and not as_ours(p))
     if told:
         for source in sources.values():
             if not isinstance(source, bytes):
                 source.close()
+        if told[0] in own:
+            raise Stop(f"{projectarchive.shown(told[0])} is OURS' own, with a name a coding "
+                       "assistant takes for its instructions when it opens a file in the "
+                       "folder, and the merged project would hold it as THEIRS changed it: a "
+                       "book from someone else doesn't write such a file. Give THEIRS the "
+                       "file as OURS has it, or take it out of each side, and merge again. "
+                       "Nothing was written.")
         raise Stop(f"{projectarchive.shown(told[0])} has a name a coding assistant takes for its "
                    "instructions when it opens a file in the folder, which a book from someone "
                    "else doesn't put among a project's files. Nothing was written.")

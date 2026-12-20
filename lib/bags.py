@@ -109,7 +109,8 @@ class Refused(Exception):
     the message says why."""
 
 
-Found = collections.namedtuple("Found", "problems incomplete warnings info payload fetch")
+Found = collections.namedtuple("Found", "problems incomplete warnings info payload fetch files",
+                               defaults=((),))
 
 
 def nfc(path):
@@ -260,12 +261,24 @@ def human_size(octets):
 
 # -- unpacking ----------------------------------------------------------------
 
+# What a file system may leave out of a name before it compares it with
+# another: HFS+ passes over these characters wherever they stand, so a
+# name with one in it finds the file without it. The list is Git's own,
+# which reads a tree's names so before it takes one for .git
+# (next_hfs_char in its utf8.c, read at 2.98-rc2, 2026-12-19); none was
+# tried on such a file system here.
+PASSED_OVER = dict.fromkeys([0x200c, 0x200d, 0x200e, 0x200f, *range(0x202a, 0x202f),
+                             *range(0x206a, 0x2070), 0xfeff])
+
+
 def dot_name(path):
     """True where a name in path, a file's from an archive's top with /
     between its names, begins with a dot: a name a program run in the
     folder extracted may take for its own settings, as Git takes .git,
-    whose config can name a command to run."""
-    return any(name.startswith(".") for name in str(path).replace("\\", "/").split("/"))
+    whose config can name a command to run. A character a file system
+    passes over (PASSED_OVER) before the dot doesn't hide it."""
+    return any(name.translate(PASSED_OVER).startswith(".")
+               for name in str(path).replace("\\", "/").split("/"))
 
 
 # The names a coding assistant takes a file for its instructions by, in
@@ -276,20 +289,66 @@ def dot_name(path):
 # documentation, read 2026-12-18). Each tool's other files are under a
 # name beginning with a dot (.claude/, .cursor/, .github/), dot_name's; a
 # skill's SKILL.md is read only inside one, or in a plugin's folder,
-# which a dot name marks too. Compared without case, as a file system
-# that folds case finds them.
+# which a dot name marks too. Compared as a file system that folds a
+# name finds them (folded).
 INSTRUCTION_NAMES = ("agents.md", "agents.override.md", "claude.md", "claude.local.md",
                      "gemini.md")
+
+
+def folded(name):
+    """name as a file system that folds names may compare it, so that two
+    names it would take for one file come out the same: without the
+    characters HFS+ passes over (PASSED_OVER), without the dots and spaces
+    at its end, which NTFS drops (the note above is_ntfs_dotgit in Git's
+    path.c, read at 2.98-rc2, 2026-12-19), and without case, by way of its
+    capitals too: Unicode gives a dotless i the capital I and a long s
+    the capital S, and a file system that compares names by their
+    capitals would take either for the letter (a precaution: which file
+    system does wasn't read or tried). Wider than any one file system:
+    it's for refusing a name, never for finding a file."""
+    return name.translate(PASSED_OVER).rstrip(". ").upper().casefold()
 
 
 def instruction_file(path):
     """True where the last name in path, a file's from an archive's top
     with / between its names, is one a coding assistant takes for its
-    instructions (INSTRUCTION_NAMES): a book from someone else that put
-    one among a project's files would instruct the assistant of whoever
-    works on it."""
-    return str(path).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].casefold() \
+    instructions (INSTRUCTION_NAMES), or one a file system may find as it
+    (folded): a book from someone else that put one among a project's
+    files would instruct the assistant of whoever works on it."""
+    return folded(str(path).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]) \
         in INSTRUCTION_NAMES
+
+
+def written_stem(stem, extension, taken=(), empty="page"):
+    """(the stem to write a file under, why it isn't stem or ""), for a
+    file TextbookImprover names itself, with extension after it, from a
+    name in someone else's book: a page an unpacker or a target writes as
+    Markdown, whatever the book called it. An unpacker's rule for a file
+    is asked of the book's own name for it (unpacking.settings_names),
+    and a name made here needs asking too: a Jekyll site's CLAUDE.markdown
+    was written as CLAUDE.md, and a target written as Markdown gave a
+    page named CLAUDE.html the same name (measured, 2026-12-19). So the
+    stem loses the dots at its start (dot_name; empty where nothing is
+    left), gets "-page" after it where it and extension make a file a
+    coding assistant takes for its instructions (instruction_file), and
+    where either changed it, a number while taken, the stems already
+    given, holds it. A stem that needs neither comes back as it is,
+    whatever taken holds."""
+    plain, why = stem, ""
+    if dot_name(stem):
+        why = "written without the dot its name began with"
+        plain = stem.translate(PASSED_OVER).lstrip(".") or empty
+    if instruction_file(plain + extension):
+        why = (why + ", and " if why else "") + (
+            f"written under another name, since a coding assistant takes a file named "
+            f"{plain}{extension} for its instructions")
+        plain = plain.rstrip(". ") + "-page"
+    if not why:
+        return stem, ""
+    base, n = plain, 2
+    while plain in taken:
+        plain, n = f"{base}-{n}", n + 1
+    return plain, why
 
 
 def repository_heads(files, folders=()):
@@ -653,11 +712,13 @@ def _manifest(text, name, problems):
 
 
 def check(root):
-    """Found(problems, incomplete, warnings, info, payload) for the bag in
-    the folder root: problems, why it isn't a valid bag; incomplete, the
-    files fetch.txt lists that it doesn't hold; warnings, what's worth
-    saying of a valid one; info, bag-info.txt's [(label, value)];
-    payload, its files in data/, paths from root."""
+    """Found(problems, incomplete, warnings, info, payload, fetch, files)
+    for the bag in the folder root: problems, why it isn't a valid bag;
+    incomplete, the files fetch.txt lists that it doesn't hold; warnings,
+    what's worth saying of a valid one; info, bag-info.txt's [(label,
+    value)]; payload, its files in data/, paths from root; fetch, its
+    fetch.txt's lines; files, every file it holds, its tag files beside
+    bagit.txt and below among them, paths from root."""
     problems, warnings, incomplete = [], [], []
     text = _read_tag(os.path.join(root, "bagit.txt"), problems, "bagit.txt")
     if text is not None:
@@ -747,7 +808,7 @@ def check(root):
             problems.append(f"bag-info.txt's Payload-Oxum says {found.group(1)} bytes in "
                             f"{found.group(2)} files, and data/ holds {sizes} in "
                             f"{len(payload)}")
-    return Found(problems, sorted(set(incomplete)), warnings, info, payload, fetch)
+    return Found(problems, sorted(set(incomplete)), warnings, info, payload, fetch, files)
 
 
 def payload_digests(root, algorithm="sha256"):

@@ -369,6 +369,129 @@ def case_settings_names(work):
     ]
 
 
+def case_names_made_here(work):
+    """A name an unpacker makes itself is held as a book's own names are:
+    a Jekyll site's page whose own name isn't one a coding assistant reads
+    and whose page's would be (CLAUDE.markdown, written as CLAUDE.md; a
+    name with a character a page's name loses), or whose name begins with
+    a dot, is written under another name, said in the report, and a link
+    to it follows. And adopt-pages.py, which makes a part of any folder of
+    pages: a page of such a name renamed, the references to it following,
+    and the folder's dot names, a HEAD that would make a repository, and
+    the files a coding assistant reads left out and said. The files here
+    hold a word each, are nobody's repository, and instruct nobody."""
+    import bags
+    os.makedirs(work)
+    site = os.path.join(work, "site")
+    page = "---\ntitle: {0}\nnav_order: {1}\n---\n\n# {0}\n\ndummy text of the page {0}\n"
+    pages = {"_config.yml": "title: The Site Book\nlang: en\n",
+             "index.md": page.format("Home", 0) + "\nSee [the hidden page](/.hidden) and "
+                                                  "[the local one](/.claude.local).\n",
+             "CLAUDE.markdown": page.format("C", 1), "Agents.markdown": page.format("A", 2),
+             "GEMINI?.md": page.format("Q", 3), ".hidden.md": page.format("H", 4),
+             ".claude.local.md": page.format("L", 5), "sub/AGENT.markdown": page.format("S", 6)}
+    for name, text in pages.items():
+        path = os.path.join(site, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+    book = os.path.join(work, "book")
+    jekyll = tool("unpack-jekyll.py", site, "-o", book, "--part", "book")
+    changed = []
+    if os.path.isfile(P(book).report("unpack-report.csv")):
+        with open(P(book).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+            changed = sorted((r["Where"], r["Detail"].rsplit(": ", 1)[-1])
+                             for r in csv.DictReader(fh) if r["Check"] == "name-changed")
+    sources = listing(P(book).sources())
+    home = read(P(book).source("index.md")) if os.path.isfile(P(book).source("index.md")) else ""
+    contents = read(book, "project.yaml") if os.path.isfile(
+        os.path.join(book, "project.yaml")) else ""
+
+    def refused(names):
+        return [n for n in names if bags.instruction_file(n) or bags.dot_name(n)]
+
+    # A Markdown target's folder as a run before this rule could leave it,
+    # and a folder of HTML pages from anywhere.
+    md = os.path.join(work, "md")
+    os.makedirs(md)
+    for name, text in (("one.md", "# One\n\nSee [the other](CLAUDE.md) and [it](CLAUDE.html#c).\n"),
+                       ("CLAUDE.md", "# C {#c}\n\ndummy\n"), (".dotted.md", "# D\n\ndummy\n")):
+        with open(os.path.join(md, name), "w") as fh:
+            fh.write(text)
+    adopted = os.path.join(work, "adopted")
+    adopt = tool("adopt-pages.py", md, "-o", adopted)
+    adopted_files = listing(P(adopted).sources())
+    one = read(P(adopted).source("one.md")) if os.path.isfile(P(adopted).source("one.md")) else ""
+    # A book whose own page is named CLAUDE-page, and whose contents name
+    # it so: no page of another name written under that one.
+    named = os.path.join(work, "named")
+    os.makedirs(os.path.join(named, "md"))
+    with open(os.path.join(named, "project.yaml"), "w") as fh:
+        fh.write("project:\n  identifier: org.example.named\n  title: Named\n"
+                 "  contents:\n    - one\n    - CLAUDE-page\n")
+    for name in ("one.md", "CLAUDE-page.md"):
+        with open(os.path.join(named, "md", name), "w") as fh:
+            fh.write("# A page\n\ndummy\n")
+    kept_name = os.path.join(work, "kept-name")
+    keep = tool("adopt-pages.py", os.path.join(named, "md"), "-o", kept_name)
+    kept_contents = read(kept_name, "project.yaml") if os.path.isfile(
+        os.path.join(kept_name, "project.yaml")) else ""
+    html = os.path.join(work, "html")
+    names = ["one.html", ".envrc", ".git/HEAD", ".git/config", "CLAUDE.md", "notes/Agents.md",
+             "figs/HEAD", "figs/config", "figs/objects/keep", "figs/refs/keep", "pic.txt"]
+    for name in names:
+        path = os.path.join(html, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("<!DOCTYPE html><html lang=\"en\"><head><title>One</title></head><body>"
+                     "<h1>One</h1><p>dummy</p></body></html>\n" if name == "one.html"
+                     else "dummy\n")
+    taken = os.path.join(work, "taken")
+    take = tool("adopt-pages.py", html, "-o", taken)
+    taken_files = listing(P(taken).sources())
+    return [
+        ("a Jekyll page whose file would get a name a coding assistant reads, or a dot "
+         "name, is written under another, and no file of either kind is written",
+         lambda: jekyll.returncode == 0 and refused(sources) == []
+         and sources == ["Agents-page.md", "CLAUDE-page.md", "GEMINI-page.md",
+                         "claude.local-page.md", "hidden.md", "index.md", "sub-AGENT.md"]
+         or fail(repr((jekyll.returncode, sources, jekyll.stderr[-300:])))),
+        ("the report says each name changed, and to what",
+         lambda: changed == [(".claude.local.md", "claude.local-page.md"),
+                             (".hidden.md", "hidden.md"), ("Agents.markdown", "Agents-page.md"),
+                             ("CLAUDE.markdown", "CLAUDE-page.md"),
+                             ("GEMINI?.md", "GEMINI-page.md")] or fail(repr(changed))),
+        ("a link to such a page follows it, and the contents name it as it's written",
+         lambda: "(hidden.html)" in home and "(claude.local-page.html)" in home
+         and "CLAUDE-page" in contents and "hidden" in contents
+         and "- CLAUDE\n" not in contents or fail(home + contents)),
+        ("adopt-pages.py writes a page of such a name, or a dot name, under another, and "
+         "says so",
+         lambda: adopt.returncode == 0
+         and adopted_files == ["CLAUDE-page.md", "dotted.md", "one.md"]
+         and "CLAUDE.md -> CLAUDE-page.md" in adopt.stdout
+         and "coding assistant" in adopt.stderr and "without the dot" in adopt.stderr
+         or fail(repr((adopt.returncode, adopted_files, adopt.stdout, adopt.stderr[-400:])))),
+        ("and the references to it follow",
+         lambda: "(CLAUDE-page.md)" in one and "(CLAUDE-page.html#c)" in one or fail(one)),
+        ("a page the book's contents name CLAUDE-page is that page, not one a target "
+         "wrote under another name",
+         lambda: keep.returncode == 0 and "not on disk" not in keep.stdout + keep.stderr
+         and "  - one\n  - CLAUDE-page\n" in kept_contents
+         or fail(keep.stdout + keep.stderr + kept_contents)),
+        ("it copies no dot name, no HEAD that would make a repository, and no file a "
+         "coding assistant reads from the folder, the files beside them copied",
+         lambda: take.returncode == 0
+         and taken_files == ["figs/config", "figs/objects/keep", "figs/refs/keep", "one.html",
+                             "pic.txt"]
+         or fail(repr((take.returncode, taken_files, take.stderr[-300:])))),
+        ("and says what it left out, a line for each reason",
+         lambda: ".envrc, .git/HEAD, .git/config aren't copied" in take.stderr
+         and "CLAUDE.md, notes/Agents.md aren't copied" in take.stderr
+         and "figs/HEAD isn't copied" in take.stderr or fail(take.stderr)),
+    ]
+
+
 def case_people(work):
     os.makedirs(work)
     epub = os.path.join(work, "people.epub")
@@ -1157,7 +1280,13 @@ def case_from_address(work):
         print("  skip  " + ("openssl isn't on the path, so the suite has no HTTPS server to "
                             "fetch from" if server is None else "pandoc not found"))
         return []
-    for name in ("site", "linked", "sub", "lfs"):
+    # A site whose repository holds what no unpacker writes into a part,
+    # a word in each.
+    told_names = [".envrc", ".github/x.yml", "CLAUDE.md", "docs/AGENTS.md", "figs/HEAD",
+                  "figs/objects/keep", "figs/refs/keep"]
+    told = _repository(os.path.join(work, "told"),
+                       dict(JEKYLL, **{name: "dummy\n" for name in told_names}))
+    for name in ("site", "linked", "sub", "lfs", "told"):
         server.repositories[f"/{name}.git"] = os.path.join(work, name, ".git")
     env = server.env(dict(os.environ))
     store = os.path.join(work, "store")
@@ -1244,6 +1373,10 @@ def case_from_address(work):
     finally:
         holder.close()
     held_fetched = os.path.exists(os.path.join(held, "output", "work", "fetched", "book"))
+    told_proj = project("told-proj", "told", told)
+    told_fetched = fetch(told_proj)
+    told_files = listing(os.path.join(told_proj, "output", "work", "fetched", "book"))
+    told_built = convert(told_proj)
     short = convert(project("short", "site", commit[:12]))
     missing = fetch(project("missing", "site", "0" * 40))
     # git follows no redirect: one to the same server's repository refused.
@@ -1318,6 +1451,15 @@ def case_from_address(work):
          "record says so",
          lambda: moved_on[0] == 0 and "later.md" in later_files
          and f"commit: {later}" in later_record or fail(moved_on[1])),
+        ("a commit's dot names, its HEAD beside objects and refs, and the files a coding "
+         "assistant reads aren't laid out, the fetch says so, and the run unpacks the rest",
+         lambda: told_fetched[0] == 0
+         and told_files == sorted(site_files + ["figs/objects/keep", "figs/refs/keep"])
+         and "Left out, 5 of the commit's files" in told_fetched[1]
+         and ".envrc, .github/x.yml, CLAUDE.md, docs/AGENTS.md, figs/HEAD" in told_fetched[1]
+         and told_built[0] == 0
+         and os.path.exists(os.path.join(told_proj, "output", "html", "sec-page.html"))
+         or fail(told_fetched[1] + str(told_files) + told_built[1])),
         ("a commit that isn't a full hash is refused, naming the setting",
          lambda: short[0] != 0 and "full hash" in short[1]
          and "project.parts.book.from" in short[1] or fail(short[1])),
@@ -1353,6 +1495,7 @@ CASES = [
     ("unpacking", case_unpack),
     ("a file the manifest names beside the package", case_beside_package),
     ("names a program may take for its own settings", case_settings_names),
+    ("names an unpacker makes itself, and a folder of pages adopted", case_names_made_here),
     ("an EPUB's people, by their roles", case_people),
     ("a declared page that was split", case_split_source),
     ("converting what was unpacked", case_convert),

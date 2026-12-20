@@ -30204,6 +30204,92 @@ def check_instruction_files():
     ]
 
 
+def check_names_made_here():
+    """A name TextbookImprover makes itself, or one a file system would
+    find a refused name by, held as a book's own names are: a name with
+    dots or spaces at its end, a character HFS+ passes over, or a letter
+    whose capital is the refused name's, taken for the name (bags.folded),
+    and a dot name behind such a character; bags.written_stem, the stem a page
+    is written under where a Jekyll page or a Markdown target's would
+    come to a refused name; a build's outputs with such a file or a
+    repository's layout among them not packed; and what the copy to
+    upstream/ left out, said in time. The files here hold a word each and
+    instruct nobody."""
+    import archives
+    import bags
+    import unpacking
+    found = [bags.instruction_file(n) for n in (
+        "CLAUDE.md.", "CLAUDE.md ", "claude.md. .", "CLAUDE\u200d.md", "\ufeffAGENTS.md",
+        "AGENTS.md\u202c", "GEM\u0131N\u0131.md", "AGENT\u017f.md",
+        " CLAUDE.md", "CLAUDE .md", "CLAUDE-page.md", "CLAUDE.markdown", "C\u00adLAUDE.md")]
+    dotted = [bags.dot_name(n) for n in (".git/config", "\u200d.git/config", "a/\u200e\u200f.envrc",
+                                         "a/b.c", "a/\u00ad.x", "a/x\u200d.y")]
+    stems = [bags.written_stem(*given) for given in (
+        ("ch1", ".md"), ("CLAUDE", ".md"), ("claude.local", ".md"), ("CLAUDE", ".html"),
+        ("Agents", ".md", {"Agents", "Agents-page"}), (".hidden", ".md"), ("..", ".md"),
+        ("\u200d.git", ".md"), (".GEMINI", ".md"), ("ch\u200d1", ".md"),
+        ("GEM\u0131N\u0131", ".md"),
+        (".hidden", ".md", {"hidden"}), ("ch1", ".md", {"ch1"}))]
+    root = scratch("outputs-named-")
+    listed = {}
+    for name in ("output/html/one.html", "output/md/CLAUDE.md", "output/html/figs/HEAD",
+                 "output/html/figs/objects/keep", "output/html/figs/refs/keep"):
+        os.makedirs(os.path.dirname(os.path.join(root, *name.split("/"))), exist_ok=True)
+        with open(os.path.join(root, *name.split("/")), "w") as fh:
+            fh.write("dummy\n")
+        listed[name] = hashlib.sha256(b"dummy\n").hexdigest()
+
+    def packing(names):
+        try:
+            return [e["path"] for e in archives._outputs_to_pack(
+                root, {"outputs": {n: listed[n] for n in names}})]
+        except archives.Stop as stop:
+            return str(stop)
+    plain = packing(["output/html/one.html"])
+    told = packing(["output/html/one.html", "output/md/CLAUDE.md"])
+    layout = packing([n for n in listed if n != "output/md/CLAUDE.md"])
+    many = {f".d{n:06d}": "" for n in range(100000)}
+    said = timed(lambda: unpacking.left_out_said(many, {".git"}, 2, 1), 4)
+    return [
+        ("a name a file system would find one by is one: dots and spaces at its end, a "
+         "character HFS+ passes over, a dotless i, a long s; and no name it would keep apart",
+         lambda: found == [True] * 8 + [False] * 5 or fail(repr(found))),
+        ("a dot name behind a character HFS+ passes over is a dot name",
+         lambda: dotted == [True, True, True, False, False, False] or fail(repr(dotted))),
+        ("a stem that makes no refused name is written as it is, whatever is taken",
+         lambda: stems[0] == ("ch1", "") and stems[3] == ("CLAUDE", "")
+         and stems[9] == ("ch\u200d1", "") and stems[12] == ("ch1", "")
+         or fail(repr([stems[0], stems[3], stems[9], stems[12]]))),
+        ("one that would make a file a coding assistant reads gets -page after it, in any "
+         "case and as a file system would fold it, and a number where that's taken",
+         lambda: [stems[n][0] for n in (1, 2, 4, 10)]
+         == ["CLAUDE-page", "claude.local-page", "Agents-page-2", "GEM\u0131N\u0131-page"]
+         and all("coding assistant" in stems[n][1] for n in (1, 2, 4, 10))
+         or fail(repr([stems[n] for n in (1, 2, 4, 10)]))),
+        ("one that begins with a dot loses it, behind a character HFS+ passes over too, "
+         "is 'page' where nothing is left, and is numbered where the plain name is taken",
+         lambda: [stems[n][0] for n in (5, 6, 7, 11)] == ["hidden", "page", "git", "hidden-2"]
+         and all("without the dot" in stems[n][1] for n in (5, 6, 7, 11))
+         or fail(repr([stems[n] for n in (5, 6, 7, 11)]))),
+        ("and one that's both loses the dot and gets -page, each said",
+         lambda: stems[8][0] == "GEMINI-page" and "without the dot" in stems[8][1]
+         and "coding assistant" in stems[8][1] or fail(repr(stems[8]))),
+        ("a build's outputs are packed where none has such a name",
+         lambda: plain == ["output/html/one.html"] or fail(repr(plain))),
+        ("an output a coding assistant would read stops the packing, named",
+         lambda: isinstance(told, str) and "output/md/CLAUDE.md" in told
+         and "coding assistant" in told and "Nothing was packed" in told or fail(repr(told))),
+        ("and so does a HEAD beside objects and refs among the outputs",
+         lambda: isinstance(layout, str) and "output/html/figs/HEAD" in layout
+         and "repository" in layout and "Nothing was packed" in layout or fail(repr(layout))),
+        ("what a copy to upstream/ left out, a hundred thousand names, is said in time",
+         lambda: said is not None and len(said) == 3
+         and said[0].startswith(".git/, .d000000, .d000001, .d000002, .d000003, and 99996 more")
+         and said[1:] == ["2 link(s)", "1 thing(s) that are neither file nor folder"]
+         or fail(repr(said)[:300])),
+    ]
+
+
 def check_tar_expansion():
     """bags.tar_expands, how far a tar may expand: MOST_RATIO times its
     file once past RATIO_FROM, as a zip's member; and bags.unpack refusing
@@ -31318,6 +31404,7 @@ GROUPS = [
     ("a folder of saved pages read through no link", check_site_reads_no_link),
     ("an MHTML's headers read in time", check_site_mhtml_in_time),
     ("plain names for what an unpacker writes", check_unpacked_names_plain),
+    ("names TextbookImprover makes, and names a file system folds", check_names_made_here),
 ]
 
 

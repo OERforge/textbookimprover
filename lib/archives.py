@@ -1282,19 +1282,27 @@ def check(folder):
                                 f"({' or '.join(f'{n}/' for n in inputs.NOT_INCLUDED)}), which "
                                 "packing never puts in a project archive")
     elif kind == "bag":
-        dotted = sorted(p[5:] for p in found.payload if _dot_name(p[5:]))
+        # Every file it holds, by its path from the bag's top, and not its
+        # payload alone: extract() writes such a bag whole, so a tag file
+        # beside bagit.txt, which BagIt lets a bag hold under any name,
+        # lands at the top of the folder extracted. A bag whose data/ held
+        # one page, with CLAUDE.md, .envrc, and a .git/ of four files
+        # beside bagit.txt, was extracted with none of them said, where a
+        # .git/ makes the whole folder a repository to Git (measured,
+        # 2026-12-19; Git wasn't run there).
+        dotted = sorted(p for p in found.files if _dot_name(p))
         if dotted:
-            warnings.append(f"data/ holds {_listed(dotted)}, under a name starting with a dot; "
+            warnings.append(f"it holds {_listed(dotted)}, under a name starting with a dot; "
                             "a program run in the folder extracted may take it for its own "
                             "settings (Git's can name a command to run)")
-        heads = _repository_heads(data, {p[5:] for p in found.payload})
+        heads = _repository_heads(root, set(found.files))
         if heads:
-            warnings.append(f"data/ holds {_listed(heads)} beside objects and refs, or a "
+            warnings.append(f"it holds {_listed(heads)} beside objects and refs, or a "
                             "commondir: Git would take that folder, once extracted, for a "
                             "repository, and its config can name a command to run")
-        told = sorted(p[5:] for p in found.payload if bags.instruction_file(p[5:]))
+        told = sorted(p for p in found.files if bags.instruction_file(p))
         if told:
-            warnings.append(f"data/ holds {_listed(told)}, a name a coding assistant takes "
+            warnings.append(f"it holds {_listed(told)}, a name a coding assistant takes "
                             "for its instructions when it opens a file in the folder "
                             "extracted")
     said = crate.check(data) if os.path.isdir(data) else None
@@ -1368,11 +1376,12 @@ def _dot_name(path):
 
 
 def _repository_heads(data, paths):
-    """Those of paths, files from data, an extracted bag's data/ folder,
-    that Git would take their folder for a repository by
-    (bags.repository_heads), with the folders data/ holds counted in:
-    extracting makes a folder a zip holds alone, and an empty objects/
-    and refs/ are all Git asks beside a HEAD."""
+    """Those of paths, files from the folder data (an extracted bag's
+    data/, or for a bag that isn't a project archive, its top), that Git
+    would take their folder for a repository by (bags.repository_heads),
+    with the folders it holds counted in: extracting makes a folder a zip
+    holds alone, and an empty objects/ and refs/ are all Git asks beside a
+    HEAD."""
     folders = []
     for here, dirs, _files in os.walk(data):
         dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(here, d)))

@@ -305,8 +305,17 @@ def fetch_repositories(top, found, options):
             work = _fetched_work(top)
             fresh = projectpaths.mkdtemp(prefix=f".{part}-", dir=work)
             # Laid out from what git wrote, not kept in the store: a later
-            # commit is fetched again by git whatever the store holds.
-            whole.lay_out(fresh, [(inside, inside) for inside in sorted(whole.files)])
+            # commit is fetched again by git whatever the store holds. And
+            # without what no unpacker writes into a part
+            # (unpacking.settings_names): a site's own .envrc, its
+            # .github/, and its CLAUDE.md are files of its repository, not
+            # of the book, and no unpacker reads one, but laid out here
+            # they'd be among the project's files, where a program or a
+            # coding assistant at work in the folder takes them for its
+            # own (measured on a repository of dummy files, 2026-12-19).
+            left_out = unpacking.settings_names(sorted(whole.files))
+            kept = [inside for inside in sorted(whole.files) if inside not in left_out]
+            whole.lay_out(fresh, [(inside, inside) for inside in kept])
             dest, record = fetched_folder(top, part), fetched_record(top, part)
             if os.path.islink(dest) or os.path.islink(record):
                 raise fetching.Stop(f"{os.path.relpath(dest, top)} or its record is a link. "
@@ -320,10 +329,18 @@ def fetch_repositories(top, found, options):
             fresh = None
             with projectpaths.open_below(top, record, "w", encoding="utf-8") as fh:
                 yaml.safe_dump({"address": address, "commit": commit,
-                                "files": len(whole.files), "fetched_by": tiversion.describe()},
+                                "files": len(kept), "fetched_by": tiversion.describe()},
                                fh, sort_keys=False, allow_unicode=True)
-            print(f"The part {part}'s repository, at {commit[:12]}: {len(whole.files)} "
+            print(f"The part {part}'s repository, at {commit[:12]}: {len(kept)} "
                   f"file(s) in {os.path.relpath(dest, top)}/.")
+            if left_out:
+                names = sorted(left_out)
+                print(f"  Left out, {len(names)} of the commit's files that no unpacker reads "
+                      "and that a program or a coding assistant at work in the folder may "
+                      "take for its own settings or instructions (a name beginning with a "
+                      "dot, a HEAD beside objects and refs, CLAUDE.md, AGENTS.md): "
+                      + ", ".join(projectpaths.shown(n) for n in names[:5])
+                      + (f", and {len(names) - 5} more" if len(names) > 5 else "") + ".")
             done += 1
         finally:
             whole.close()

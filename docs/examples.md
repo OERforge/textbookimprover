@@ -728,11 +728,12 @@ The fetch itself took 3.7 seconds:
 Fetching the commit 1fb76e647756 of https://github.com/openstax/osbooks-introduction-sociology.git whole by git, at most 4.0 GB.
 Each host sees this computer's address, and when it's asked.
 NOTE: Git 2.34 can't be held to the addresses its host was checked at, as Git 2.37 or later can, so a name whose answer changed after the check could lead it to another address. A newer Git closes that.
-The part book's repository, at 1fb76e647756: 748 file(s) in output/work/fetched/book/.
+The part book's repository, at 1fb76e647756: 742 file(s) in output/work/fetched/book/.
+  Left out, 6 of the commit's files that no unpacker reads and that a program or a coding assistant at work in the folder may take for its own settings or instructions (a name beginning with a dot, a HEAD beside objects and refs, CLAUDE.md, AGENTS.md): .devcontainer/devcontainer.json, .github/settings.yml, .gitignore, .gitpod.yml, .vscode/settings.json, and 1 more.
 Fetched and checked: 0 file(s) laid out, 1 part's repository.
 ```
 
-The NOTE is Ubuntu 22.04's Git, which is older than 2.37 ([Requirements](installation.md#requirements)); with a newer Git it isn't printed. The repository's files are in `output/work/fetched/book/`, which a run unpacks and never changes. A fetch that fails is often the network rather than the repository: a plain `git fetch` of the same commit, in an empty folder, says which. A run itself never touches the network.
+The NOTE is Ubuntu 22.04's Git, which is older than 2.37 ([Requirements](installation.md#requirements)); with a newer Git it isn't printed. The repository's files are in `output/work/fetched/book/`, which a run unpacks and never changes; the six left out are the repository's own files for the tools its authors use and a `.DS_Store`, none of them the book's. A fetch that fails is often the network rather than the repository: a plain `git fetch` of the same commit, in an empty folder, says which. A run itself never touches the network.
 
 ### 3. A first run
 

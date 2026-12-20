@@ -2680,11 +2680,12 @@ def case_fetch_project(work):
     ]
 
 
-def _hand_bag(path, top, files, fetched=None):
+def _hand_bag(path, top, files, fetched=None, tags=None):
     """A zipped bag another tool could have made, with no manifest of
     TextbookImprover's: bagit.txt, its SHA-256 manifest, and data/ holding
     files {path: text}; fetched, {path: text} its fetch.txt lists and it
-    doesn't hold."""
+    doesn't hold; tags, {path: text} it holds as tag files, outside data/
+    and in no manifest, as BagIt lets a bag hold them."""
     with zipfile.ZipFile(path, "w") as z:
         z.writestr(f"{top}/bagit.txt",
                    "BagIt-Version: 1.0\nTag-File-Character-Encoding: UTF-8\n")
@@ -2694,6 +2695,8 @@ def _hand_bag(path, top, files, fetched=None):
                 z.writestr(f"{top}/data/{name}", text)
             lines.append(f"{hashlib.sha256(text.encode()).hexdigest()}  data/{name}\n")
         z.writestr(f"{top}/manifest-sha256.txt", "".join(lines))
+        for name, text in (tags or {}).items():
+            z.writestr(f"{top}/{name}", text)
         if fetched:
             z.writestr(f"{top}/fetch.txt", "".join(
                 f"https://example.org/{name} {len(text.encode())} data/{name}\n"
@@ -2778,6 +2781,22 @@ def case_convert_archive(work):
     layout_out = os.path.join(work, "out-layout-bag")
     os.makedirs(layout_out)
     layout_extracted = run("unpack-project.py", layout, cwd=layout_out)
+    # A file a coding assistant reads in the payload, a word in it.
+    telling = _hand_bag(os.path.join(work, "telling.zip"), "telling",
+                        {"01-intro.md": "# Intro\n", "notes/Claude.md": "dummy\n"})
+    telling_run = convert(telling)
+    telling_out = os.path.join(work, "out-telling-bag")
+    os.makedirs(telling_out)
+    telling_extracted = run("unpack-project.py", telling, cwd=telling_out)
+    # And the same three kinds of name among a bag's tag files, beside
+    # bagit.txt, which are written when the bag is extracted whole.
+    tagged = _hand_bag(os.path.join(work, "tagged.zip"), "tagged", {"01-intro.md": "# Intro\n"},
+                       tags={"AGENTS.md": "dummy\n", ".envrc": "dummy\n", "kept/HEAD": "dummy\n",
+                             "kept/objects/keep": "dummy\n", "kept/refs/keep": "dummy\n"})
+    tagged_checked = run("unpack-project.py", "--check", tagged)
+    tagged_out = os.path.join(work, "out-tagged-bag")
+    os.makedirs(tagged_out)
+    tagged_extracted = run("unpack-project.py", tagged, cwd=tagged_out)
     incomplete = _hand_bag(os.path.join(work, "incomplete.zip"), "incomplete",
                            {"01-intro.md": "# Intro\n"}, fetched={"02-more.md": "# More\n"})
     incomplete_run = convert(incomplete)
@@ -2858,6 +2877,29 @@ def case_convert_archive(work):
          and "repository" in layout_extracted.stdout
          or fail(layout_run.stdout[-500:] + layout_run.stderr[-500:]
                  + layout_extracted.stdout[-500:] + layout_extracted.stderr[-500:])),
+        ("one holding a file a coding assistant reads is refused as sources, nothing "
+         "written, and extracted as a bag with the file warned of",
+         lambda: telling_run.returncode != 0
+         and "notes/Claude.md" in telling_run.stdout + telling_run.stderr
+         and "coding assistant" in telling_run.stdout + telling_run.stderr
+         and not os.path.exists(os.path.join(work, "telling"))
+         and telling_extracted.returncode == 0
+         and "data/notes/Claude.md, a name a coding assistant" in (
+             telling_extracted.stdout + telling_extracted.stderr)
+         or fail(telling_run.stdout[-500:] + telling_run.stderr[-500:]
+                 + telling_extracted.stdout[-500:] + telling_extracted.stderr[-500:])),
+        ("a bag's tag files, which extracting writes beside its data/, are warned of as its "
+         "payload is: a dot name, a HEAD beside objects and refs, and a file a coding "
+         "assistant reads, when it's checked and when it's extracted",
+         lambda: all(done.returncode == 0
+                     and "it holds .envrc, under a name starting with a dot" in said
+                     and "it holds kept/HEAD beside objects and refs" in said
+                     and "it holds AGENTS.md, a name a coding assistant" in said
+                     for done in (tagged_checked, tagged_extracted)
+                     for said in [done.stdout + done.stderr])
+         and os.path.isfile(os.path.join(tagged_out, "tagged", "AGENTS.md"))
+         or fail(tagged_checked.stdout[-700:] + tagged_checked.stderr[-700:]
+                 + tagged_extracted.stdout[-700:] + tagged_extracted.stderr[-700:])),
         ("the build's record names the folder as -d, and none of the options that "
          "extracted the archive",
          lambda: commands.get("elsewhere") and "-d" in commands["elsewhere"]
@@ -3191,6 +3233,24 @@ def case_merge(work):
                       os.path.join(work, "told-merged"))
     own_merged = run("compare-projects.py", "--merge", telling, base, "-o",
                      os.path.join(work, "own-merged"))
+    # OURS holds such a file of its own, as BASE does, and has changed a
+    # page; THEIRS changes the file's word: refused, since the name would
+    # be OURS' and the word THEIRS'. Where THEIRS changes another page
+    # only, OURS' own is kept as OURS has it.
+    ours_own, ours_same, theirs_word, theirs_page = (os.path.join(work, n) for n in (
+        "ours-own", "ours-same", "theirs-word", "theirs-page"))
+    for copy in (ours_own, ours_same, theirs_word, theirs_page):
+        shutil.copytree(telling, copy)
+    write(page(ours_own), read(page(ours_own)) + "\nA line of OURS'.\n")
+    write(page(theirs_word, "notes/Claude.md"), "dummy, as THEIRS has it\n")
+    write(page(theirs_page, "01 Intro.md"), read(page(theirs_page, "01 Intro.md"))
+          + "\nA line of THEIRS'.\n")
+    word_merged = run("compare-projects.py", "--merge", ours_own, theirs_word, "--base",
+                      telling, "-o", os.path.join(work, "word-merged"))
+    same_merged = run("compare-projects.py", "--merge", ours_same, theirs_word, "--base",
+                      telling, "-o", os.path.join(work, "same-merged"))
+    page_merged = run("compare-projects.py", "--merge", ours_own, theirs_page, "--base",
+                      telling, "-o", os.path.join(work, "page-merged"))
     for done in packed:
         if done.returncode != 0:
             print("    " + (done.stderr or done.stdout).strip().replace("\n", "\n    "))
@@ -3287,6 +3347,24 @@ def case_merge(work):
          and os.path.isfile(os.path.join(work, "own-merged", "src", "book", "notes",
                                          "Claude.md"))
          or fail(told_merged.stdout + told_merged.stderr + own_merged.stderr)),
+        ("OURS' own file of such a name isn't written as THEIRS changed it, where OURS has "
+         "changed other files and where it holds BASE's as they are; nothing is written",
+         lambda: all(done.returncode == 2
+                     and "src/book/notes/Claude.md is OURS' own" in done.stderr
+                     and "as THEIRS changed it" in done.stderr
+                     and "Nothing was written" in done.stderr
+                     for done in (word_merged, same_merged))
+         and not os.path.exists(os.path.join(work, "word-merged"))
+         and not os.path.exists(os.path.join(work, "same-merged"))
+         or fail(word_merged.stdout + word_merged.stderr + same_merged.stdout
+                 + same_merged.stderr)),
+        ("and it's kept as OURS has it where THEIRS changes another page",
+         lambda: page_merged.returncode == 0
+         and read(os.path.join(work, "page-merged", "src", "book", "notes", "Claude.md"))
+         == "dummy\n"
+         and "A line of THEIRS'." in read(os.path.join(work, "page-merged", "src", "book",
+                                                      "01 Intro.md"))
+         or fail(page_merged.stdout + page_merged.stderr)),
     ]
 
 

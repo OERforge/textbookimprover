@@ -23,7 +23,12 @@ sources as they stand. This writes a new directory where they can:
   - a page the book copied from its pass-through directory goes back
     into one, so it stays a page someone finished;
   - everything else in the directory (media, stylesheets) is copied as
-    it is;
+    it is, but for a file no unpacker writes into a part: one under a
+    name beginning with a dot, a HEAD that would make its folder a
+    repository to Git, and a file a coding assistant takes for its
+    instructions (CLAUDE.md), each left out and said; a page whose own
+    name would be such a file's is written under another, and the
+    references to it follow;
   - project.yaml is the book's, with contents naming the pages as they
     are now: the book's own contents, as it resolved, or the order the
     run guessed. The book's sidecars keyed on a table's content or an
@@ -67,6 +72,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import bags  # noqa: E402
 import limits  # noqa: E402
 import projectpaths  # noqa: E402
 import renaming  # noqa: E402
@@ -78,7 +84,7 @@ try:
     import yaml
     import oerconfig
     import sidecars
-    from bookcontents import (guess_contents, walk_contents,
+    from bookcontents import (guess_contents, walk_contents, declared_pages,
                               contents_from_tree, expand_split_sources,
                               page_title, page_provenance, page_role)
 except ImportError as exc:
@@ -183,6 +189,18 @@ def main():
     if not stems:
         sys.exit(f"No pages in {pages_dir}.")
     names = new_names(stems)
+    # The folder may be anyone's, so a page is written under no name an
+    # unpacker wouldn't write (bags.written_stem): a Markdown target's
+    # CLAUDE.md, which a run before 2026-12-19 wrote for a page named
+    # CLAUDE.html, or a page whose name begins with a dot. Renamed as a
+    # piece is, its references following.
+    taken, other = set(stems) | set(names.values()), {}
+    for stem in stems:
+        name, why = bags.written_stem(names.get(stem, stem), ext, taken)
+        if why:
+            taken.add(name)
+            names[stem] = name
+            other[stem] = why
 
     # The contents, as the book resolved it, before anything is renamed.
     titles, parts, roles = {}, {}, {}
@@ -210,11 +228,27 @@ def main():
                         and value is not None})
     project["parts"] = {args.part: {"kind": "book"}}
     declared = project.get("contents")
+    # A page a Markdown target wrote under another name (CLAUDE-page.md
+    # for the page CLAUDE; convert.py's markdown_file_stems) is the
+    # book's page still: the book's contents name it CLAUDE, and the
+    # pieces a split cut from its source are named for it (CLAUDE--one).
+    # So the contents are read by the pages' own names, and written by
+    # their files'. A file the contents name as it is, is a page of that
+    # name.
+    own = {}
+    if ext == ".md":
+        have, listed = set(stems), declared_pages(declared) if declared else set()
+        for stem in stems:
+            page = stem[:-len("-page")] if stem.endswith("-page") else ""
+            if page and page not in have and stem not in listed \
+                    and bags.written_stem(page, ext)[0] == stem:
+                own[page] = stem
+    by_page = sorted((set(stems) - set(own.values())) | set(own))
     problems = []
-    contents = expand_split_sources(declared, stems, titles, parts, roles) \
-        if declared else guess_contents(stems, None, titles, parts, roles)
-    tree = walk_contents(contents, set(stems), set(), problems)
-    project["contents"] = rename_contents(contents_from_tree(tree), names)
+    contents = expand_split_sources(declared, by_page, titles, parts, roles) \
+        if declared else guess_contents(by_page, None, titles, parts, roles)
+    tree = walk_contents(contents, set(by_page), set(), problems)
+    project["contents"] = rename_contents(rename_contents(contents_from_tree(tree), own), names)
     document["project"] = project
 
     # Every file planned, read through no link and written as a new file
@@ -223,8 +257,16 @@ def main():
     passthrough = str(project.get("passthrough", "_pt") or "")
     pages = {stem + ext for stem in stems}
     planned = renaming.NewFiles(out)
+    found = target_files(pages_dir)
+    # What an unpacker leaves out of a part, left out here too, since the
+    # pages' folder becomes one (unpacking.settings_names): its .envrc,
+    # its .git/, a HEAD beside objects and refs, and its CLAUDE.md were
+    # each copied into the new book's sources (measured, 2026-12-19).
+    left_out = unpacking.settings_names([path for path in found if path not in pages])
     try:
-        for path in target_files(pages_dir):
+        for path in found:
+            if path in left_out:
+                continue
             data = renaming.read_below(pages_dir, path)
             if path not in pages:
                 planned.add(f"{sources}/{path}", data)
@@ -260,6 +302,21 @@ def main():
                 data = renaming.read_below(os.path.dirname(kept), name)
                 with projectpaths.open_below(out, dest, "wb") as fh:
                     fh.write(data)
+    # One line for each reason, its first few files named: a folder
+    # holding a repository holds thousands under one dot name.
+    reasons = {}
+    for path in sorted(left_out):
+        reasons.setdefault(left_out[path], []).append(path)
+    for why, paths in reasons.items():
+        if len(paths) == 1:
+            problems.append(f"{projectpaths.shown(paths[0])} isn't copied: {why}")
+            continue
+        problems.append(
+            ", ".join(projectpaths.shown(p) for p in paths[:5])
+            + (f", and {len(paths) - 5} more" if len(paths) > 5 else "") + " aren't copied: "
+            + why.replace("it's under", "each is under").replace("it has", "each has"))
+    for stem in sorted(other):
+        problems.append(f"{projectpaths.shown(stem + ext)} is {other[stem]}")
     for problem in problems:
         print(f"WARNING: {problem}", file=sys.stderr)
     print(f"{len(stems)} page(s) written to {placed.where}/, "

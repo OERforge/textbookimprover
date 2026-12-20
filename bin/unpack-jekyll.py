@@ -70,7 +70,8 @@ try:
     from oerconfig import safe_load
     import bags
     from unpacking import (CONTENTS_DEPTH, INSTRUCTION_WHY, SETTINGS_NAME, Placed,
-                           add_part_option, settings_names, write_report, summarize)
+                           add_part_option, settings_names, write_file, write_report,
+                           summarize)
 except ImportError as exc:
     sys.exit(f"Cannot find the library ({exc}). It should be in a lib/ "
              "directory beside bin/, and PyYAML must be installed.")
@@ -331,6 +332,20 @@ def main():
             pages.append({"relative": relative, "name": page_name(relative),
                           "meta": meta, "body": text[m.end():],
                           "title": str(meta.get("title") or page_name(relative))})
+    # The name each page is written under is made here, from its path, so
+    # the rule for a file's name is asked of it too, as it's asked of the
+    # path above and of the files a page uses below (bags.written_stem):
+    # CLAUDE.markdown, and GEMINI?.md, whose "?" a page's name loses, were
+    # each written as one of those names (measured, 2026-12-19). Such a
+    # page gets another name, and the links to it follow, where a page
+    # whose own file has the name is left out.
+    taken = {p["name"] for p in pages}
+    for page in pages:
+        name, why = bags.written_stem(page["name"], ".md", taken)
+        if why:
+            notes.append((page["relative"], "name-changed", f"{why}: {name}.md"))
+            taken.add(name)
+            page["name"] = name
     by_path = {p["relative"]: p["name"] for p in pages}
 
     counts = {"attribute-list": 0, "inline-math": 0, "path": 0}
@@ -352,9 +367,10 @@ def main():
     for page, body in zip(pages, bodies):
         front = yaml.safe_dump({"title": page["title"]}, allow_unicode=True,
                                sort_keys=False)
-        with open(P(out).source(page["name"] + ".md"), "w",
-                  encoding="utf-8") as fh:
-            fh.write("---\n" + front + "---\n\n" + body)
+        # Through the one way an unpacker writes a part's file, which
+        # follows no link and refuses a name the rule above didn't see.
+        write_file(out, page["name"] + ".md",
+                   ("---\n" + front + "---\n\n" + body).encode("utf-8"))
     for kind, label in (("inline-math", "kramdown inline formula(s) made "
                          "inline"), ("attribute-list", "kramdown attribute "
                          "list(s) removed"), ("path", "root-relative "

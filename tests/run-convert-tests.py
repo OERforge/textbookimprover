@@ -5944,6 +5944,237 @@ def case_stamps(work):
     ]
 
 
+def case_names_made_here(work):
+    """A name the run makes itself is held as a book's own names are. A
+    Markdown target writes a page's file under the page's name with .md
+    after it, so a page from CLAUDE.html, or a merged file named for an
+    entry titled Agents, would be a file a coding assistant takes for its
+    instructions: each is written under another name, the run says so,
+    the links to it follow, and adopt-pages.py finds the page by that name
+    for the book's contents. And Pandoc writes a
+    Word file's media under the names the Word file gives them: one stored
+    as media/CLAUDE.md, which stops the run since it's no picture, and a
+    picture stored under a dot name, in a page or in its variant for an
+    audience, are kept in the run's work folder under other names, the
+    page's picture following. The files here hold a word each and
+    instruct nobody."""
+    import bags
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def project(name, files, links=()):
+        folder = os.path.join(work, name)
+        for path, data in files.items():
+            full = os.path.join(folder, path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as fh:
+                fh.write(data if isinstance(data, bytes) else data.encode("utf-8"))
+        for path, target in links:
+            os.makedirs(os.path.dirname(os.path.join(folder, path)), exist_ok=True)
+            os.symlink(target, os.path.join(folder, path))
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return folder, done, done.stdout + done.stderr
+
+    def refused(folder):
+        """Every file under folder a coding assistant takes for its
+        instructions, and every dot name among a Word file's media, a
+        folder's too."""
+        return sorted(
+            os.path.relpath(os.path.join(here, name), folder).replace(os.sep, "/")
+            for here, folders, names in os.walk(folder) for name in names + folders
+            if bags.instruction_file(name)
+            or (bags.dot_name(name) and "media" in here.split(os.sep)[-2:] + [name]))
+
+    def text(*parts):
+        path = os.path.join(*parts)
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    pages, pages_run, pages_said = project("pages", {
+        "project.yaml": "project:\n  identifier: org.example.names\n  title: Names\n"
+                        "  contents:\n    - title: Agents\n      items: [a, b]\n"
+                        "    - title: Second\n      items: [c]\n    - CLAUDE\n",
+        "conversion.yaml": "targets:\n  merged:\n    format: markdown\n    merge: groups\n"
+                           "  flat:\n    format: markdown\n  adoc:\n    format: asciidoc\n",
+        "src/book/a.md": "# Alpha\n\n## Here {#here}\n\nSee [the told page](CLAUDE.html#c), "
+                         "[beta](b.md#there), and [gamma](c.md).\n",
+        "src/book/b.md": "# Beta\n\n## There {#there}\n\nBack to [alpha](a.md#here).\n",
+        "src/book/c.md": "# Gamma\n\nTo [alpha](a.md#here), [the told page](CLAUDE.html), and "
+                         "[the group's file](Agents.html).\n",
+        "src/book/CLAUDE.html": '<!DOCTYPE html><html lang="en"><head><title>Told</title></head>'
+                                '<body><h1>Told</h1><h2 id="c">C</h2><p>dummy. See '
+                                '<a href="a.md#here">alpha</a>.</p></body></html>\n'})
+    flat = sorted(os.listdir(os.path.join(pages, "output", "flat"))) \
+        if os.path.isdir(os.path.join(pages, "output", "flat")) else []
+    merged = sorted(os.listdir(os.path.join(pages, "output", "merged"))) \
+        if os.path.isdir(os.path.join(pages, "output", "merged")) else []
+    adoc = sorted(os.listdir(os.path.join(pages, "output", "adoc"))) \
+        if os.path.isdir(os.path.join(pages, "output", "adoc")) else []
+    # The target's folder taken as a new book's sources, as it's written to be.
+    adopted = os.path.join(work, "adopted")
+    adopt = subprocess.run(
+        ["python3", os.path.join(BIN, "adopt-pages.py"), os.path.join(pages, "output", "flat"),
+         "-o", adopted], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    # A source of such a name cut into pages, its target adopted: the
+    # source's own page, written under another name, is still the first
+    # of its pieces in the book's contents.
+    cut, cut_run, cut_said = project("cut", {
+        "project.yaml": "project:\n  identifier: org.example.names\n  title: Names\n"
+                        "  contents:\n    - a\n    - CLAUDE\n",
+        "conversion.yaml": "defaults:\n  pages:\n    split_level: 2\n"
+                           "targets:\n  flat:\n    format: markdown\n",
+        "src/book/a.md": "# Alpha\n\nSee [the told file](CLAUDE.html) and "
+                         "[its part](CLAUDE.html#d).\n",
+        "src/book/CLAUDE.html": '<!DOCTYPE html><html lang="en"><head><title>Told</title></head>'
+                                '<body><h1>Told</h1><p>dummy</p><h2 id="c">C</h2><p>dummy c</p>'
+                                '<h2 id="d">D</h2><p>dummy d</p></body></html>\n'})
+    cut_adopted = os.path.join(work, "cut-adopted")
+    cut_adopt = subprocess.run(
+        ["python3", os.path.join(BIN, "adopt-pages.py"), os.path.join(cut, "output", "flat"),
+         "-o", cut_adopted], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    # A Word file's medium that's text, stored under the name, and a
+    # picture stored under a dot name.
+    with zipfile.ZipFile(os.path.join(FIXTURES, "media-a.docx")) as source:
+        parts = {item.filename: source.read(item.filename) for item in source.infolist()}
+
+    def word(stored, data):
+        held = io.BytesIO()
+        with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as copy:
+            for name, part in parts.items():
+                if name == "word/media/image1.png":
+                    name, part = "word/media/" + stored, data
+                elif name == "word/_rels/document.xml.rels":
+                    part = part.replace(b"media/image1.png", b"media/" + stored.encode())
+                copy.writestr(name, part)
+        return held.getvalue()
+    settings = {"project.yaml": "project:\n  identifier: org.example.names\n  title: Names\n",
+                "conversion.yaml": "targets:\n  html:\n    format: html\n"}
+    told, told_run, told_said = project("told", dict(
+        settings, **{"src/book/doc.docx": word("CLAUDE.md", b"dummy\n")}))
+    told_media = os.path.join(told, "output", "work", "parts", "book", "doc", "media")
+    told_kept = sorted(os.listdir(told_media)) if os.path.isdir(told_media) else []
+    dotted, dotted_run, dotted_said = project("dotted", dict(
+        settings, **{"src/book/doc.docx": word(".hidden.png", parts["word/media/image1.png"])}))
+    dotted_page = text(dotted, "output", "html", "doc.html")
+    # And a variant of a page for an audience, whose media Pandoc writes
+    # to a folder of the variant's own.
+    variant, variant_run, variant_said = project("variant", {
+        "project.yaml": settings["project.yaml"]
+        + "  editions:\n    instructors: {audience: instructors}\n",
+        "conversion.yaml": "targets:\n  teach:\n    format: html\n    edition: instructors\n",
+        "src/book/doc.docx": word("image1.png", parts["word/media/image1.png"]),
+        "src/book/doc.instructors.docx": word(".hidden.png", parts["word/media/image1.png"])})
+    # A picture stored in a folder under a dot name, and the same where
+    # the folder it would be kept in is a link, as a program an earlier
+    # run started could have left one, to the part's own sources.
+    foldered, foldered_run, foldered_said = project("foldered", dict(
+        settings, **{"src/book/doc.docx": word(".kept/image1.png",
+                                               parts["word/media/image1.png"])}))
+    linked, linked_run, linked_said = project(
+        "linked", dict(settings, **{
+            "output/.textbookimprover": "Made by a run.\n",
+            "src/book/doc.docx": word(".kept/image1.png", parts["word/media/image1.png"])}),
+        links=[("output/work/parts/book/doc/media/kept",
+                os.path.join(*[os.pardir] * 6, "src", "book"))])
+    return [
+        ("a Markdown target writes no page as a file a coding assistant takes for its "
+         "instructions: the page from CLAUDE.html is written under another name, and the "
+         "run says so",
+         lambda: pages_run.returncode == 0
+         and flat == ["CLAUDE-page.md", "a.md", "b.md", "c.md"]
+         and "flat: CLAUDE.md is written under another name, since a coding assistant takes "
+             "a file named CLAUDE.md for its instructions: CLAUDE-page.md." in pages_said
+         or fail(repr(flat) + pages_said[-600:])),
+        ("a link to that page from another names the page as its file is named, so the "
+         "target read back as a source finds it",
+         lambda: "[the told page](CLAUDE-page.html#c)" in text(pages, "output", "flat", "a.md")
+         and "[the told page](CLAUDE-page.html)" in text(pages, "output", "flat", "c.md")
+         and "[alpha](a.html#here)" in text(pages, "output", "flat", "b.md")
+         or fail(text(pages, "output", "flat", "a.md") + text(pages, "output", "flat", "c.md"))),
+        ("and adopt-pages.py, given the target's folder, finds the book's contents entry "
+         "for the page under the name its file has",
+         lambda: adopt.returncode == 0 and "not on disk" not in adopt.stdout + adopt.stderr
+         and "\n  - CLAUDE-page\n" in text(adopted, "project.yaml")
+         and os.path.isfile(os.path.join(adopted, "src", "book", "CLAUDE-page.md"))
+         or fail(adopt.stdout + adopt.stderr + text(adopted, "project.yaml"))),
+        ("and where the page is a source's own, cut into pieces, it's the first of them "
+         "in the adopted book's contents, the links to it and to a piece following",
+         lambda: cut_run.returncode == 0 and cut_adopt.returncode == 0
+         and "    - CLAUDE-page\n    - CLAUDE-c\n    - CLAUDE-d\n" in text(cut_adopted,
+                                                                         "project.yaml")
+         and "[the told file](CLAUDE-page.html)" in text(cut_adopted, "src", "book", "a.md")
+         and "[its part](CLAUDE-d.html#d)" in text(cut_adopted, "src", "book", "a.md")
+         or fail(cut_said[-400:] + cut_adopt.stdout + cut_adopt.stderr
+                 + text(cut_adopted, "project.yaml") + text(cut_adopted, "src", "book", "a.md"))),
+        ("with merge: groups, a merged file named for its entry or its page is written "
+         "under another name too",
+         lambda: merged == ["Agents-page.md", "CLAUDE-page.md", "c.md"]
+         and "merged: Agents.md is written under another name" in pages_said
+         and "merged: CLAUDE.md is written under another name" in pages_said
+         or fail(repr(merged) + pages_said[-600:])),
+        ("and the links to it follow, to a page in it and a place on one",
+         lambda: "(CLAUDE-page.md#c)" in text(pages, "output", "merged", "Agents-page.md")
+         and "(Agents-page.md#here)" in text(pages, "output", "merged", "c.md")
+         and "(Agents-page.md#here)" in text(pages, "output", "merged", "CLAUDE-page.md")
+         or fail(text(pages, "output", "merged", "Agents-page.md")
+                 + text(pages, "output", "merged", "c.md"))),
+        ("a link that named the file itself names it still, with no page's anchor after it",
+         lambda: "[the told page](CLAUDE-page.md)" in text(pages, "output", "merged", "c.md")
+         and "[the group's file](Agents-page.md)" in text(pages, "output", "merged", "c.md")
+         or fail(text(pages, "output", "merged", "c.md"))),
+        ("an AsciiDoc target's file keeps the page's name, which no assistant reads, and "
+         "nothing under output/ has a name one does",
+         lambda: "CLAUDE.adoc" in adoc and refused(os.path.join(pages, "output")) == []
+         or fail(repr(adoc) + repr(refused(os.path.join(pages, "output"))))),
+        ("a Word file's medium stored under such a name, which stops the run since it's no "
+         "picture, is kept in the run's work folder under another, the run saying so and "
+         "naming it as the Word file does",
+         lambda: told_run.returncode != 0 and told_kept == ["CLAUDE-kept.md"]
+         and refused(os.path.join(told, "output")) == []
+         and "doc.docx: 1 of its media is kept in the run's work folder under another name "
+             "(media/CLAUDE.md as media/CLAUDE-kept.md)" in told_said
+         and "media/CLAUDE.md could not be identified" in told_said
+         or fail(repr(told_kept) + told_said[-900:])),
+        ("a Word file's picture stored under a dot name is written without the dot, in "
+         "the work folder and in the page's media, and the page shows it",
+         lambda: dotted_run.returncode == 0 and refused(os.path.join(dotted, "output")) == []
+         and os.path.isfile(os.path.join(dotted, "output", "html", "doc", "media", "hidden.png"))
+         and 'src="doc/media/hidden.png"' in dotted_page
+         and "media/.hidden.png as media/hidden.png" in dotted_said
+         or fail(repr(refused(os.path.join(dotted, "output"))) + dotted_said[-900:]
+                 + dotted_page[-400:])),
+        ("and so is one in a page's variant for an audience, whose media are in a folder of "
+         "the variant's own",
+         lambda: variant_run.returncode == 0 and refused(os.path.join(variant, "output")) == []
+         and os.path.isfile(os.path.join(variant, "output", "teach", "doc.instructors", "media",
+                                         "hidden.png"))
+         and 'src="doc.instructors/media/hidden.png"' in text(variant, "output", "teach",
+                                                              "doc.html")
+         and "doc.instructors.docx: 1 of its media is kept" in variant_said
+         or fail(repr(refused(os.path.join(variant, "output"))) + variant_said[-900:])),
+        ("one stored in a folder under a dot name is kept in a folder without the dot, and "
+         "the folder it emptied is gone",
+         lambda: foldered_run.returncode == 0
+         and refused(os.path.join(foldered, "output")) == []
+         and os.path.isfile(os.path.join(foldered, "output", "work", "parts", "book", "doc",
+                                         "media", "kept", "image1.png"))
+         or fail(repr(refused(os.path.join(foldered, "output"))) + foldered_said[-900:])),
+        ("where a link stands for the folder it would be kept in, the run stops, saying so, "
+         "and nothing is written where the link leads",
+         lambda: linked_run.returncode != 0
+         and "can't be kept in the run's work folder under another name" in linked_said
+         and "leads out of it by a link" in linked_said
+         and sorted(os.listdir(os.path.join(linked, "src", "book"))) == ["doc.docx"]
+         or fail(repr(sorted(os.listdir(os.path.join(linked, "src", "book"))))
+                 + linked_said[-900:])),
+    ]
+
+
 def case_kinds(work):
     """A file whose first bytes aren't what its name says stops the run
     before any program opens it: a web page under a picture's name a page
@@ -19322,6 +19553,8 @@ CASES = [
     ("the presets, --paranoid and --dont-blame-ti", case_presets),
     ("a run's programs are held to its limits", case_limits),
     ("a file that isn't what its name says stops the run", case_kinds),
+    ("names a run makes itself, a Markdown target's files and a Word file's media",
+     case_names_made_here),
     ("a picture named by URL stops the run", case_remote_pictures),
     ("two books in one project, each a course of its own", case_two_books),
     ("an HTML source", case_html_source),
