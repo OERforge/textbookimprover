@@ -18360,6 +18360,36 @@ def check_move_names_in_time():
     ]
 
 
+def check_executable_bits():
+    """In a Git checkout, a tracked file outside lib/ is executable where
+    it begins with #! and not otherwise, and none in lib/ is: three of
+    the archive scripts and the archive suite were added without the bit
+    (found 2026-12-19), which a patch carries and a person's ./ needs."""
+    top = subprocess.run(["git", "-C", ROOT, "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(ROOT):
+        def skipped():
+            print("  skip  not a Git checkout, so there are no file modes to read")
+            return True
+        return [("each script executable and nothing else", skipped)]
+    listed = subprocess.run(["git", "-C", ROOT, "ls-files", "-s", "-z"],
+                            capture_output=True, check=True).stdout.decode("utf-8")
+    wrong = []
+    for entry in filter(None, listed.split("\0")):
+        meta, name = entry.split("\t", 1)
+        mode = meta.split()[0]
+        if mode not in ("100644", "100755"):
+            continue
+        try:
+            with open(os.path.join(ROOT, name), "rb") as fh:
+                script = fh.read(2) == b"#!" and not name.startswith("lib/")
+        except FileNotFoundError:
+            continue
+        if (mode == "100755") != script:
+            wrong.append(f"{name} ({mode})")
+    return [("each script outside lib/ executable and nothing else",
+             lambda: not wrong or fail(", ".join(wrong)))]
+
 def check_settings_nesting_bounded():
     """A settings file nested past oerconfig.MAX_NESTING refused as YAML
     that can't be read, in time, and one at it read: PyYAML composes each
@@ -31308,6 +31338,7 @@ GROUPS = [
     ("a CNX formula's row ends and CDATA section read in time", check_formula_ends_in_time),
     ("what util/move-to-src.py reads in a page, LaTeX, and AsciiDoc read in time",
      check_move_names_in_time),
+    ("each script executable and nothing else", check_executable_bits),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),
     ("a stranger's page read only as deep as both parsers and the walks can",
