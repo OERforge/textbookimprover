@@ -2814,6 +2814,55 @@ def audience_variants(base):
     return out
 
 
+def kept_names(found):
+    """({a medium's name as Pandoc wrote it: the name it's kept under} for
+    found, paths from a Word file's media folder; those still refused,
+    none unless the rounds ran out). A name no unpacker writes into a part
+    (unpacking.settings_names) gets one without the dots its names begin
+    with, or with -kept before its extension, and a number after that
+    where the name is taken.
+
+    Every new name is chosen before a file is moved, and the names as
+    they'll be are asked the same question together: chosen one at a
+    time, media/.git/ became media/git/, the repository it was, and a
+    HEAD beside .objects/ and .refs/, no repository, became one once
+    their dots were gone (measured, 2026-12-20). A HEAD that the new
+    names make a repository's is HEAD-kept. A name is looked for among
+    those taken as a file system that folds names may compare it, so that
+    no medium is moved onto another; and a number goes on from the last
+    one its name was given: begun at 2 each time, ten thousand media that
+    come to one name once their dots are gone took 23 s, the square of
+    them (measured, 2026-12-20)."""
+    import unpacking
+
+    def folded(path):
+        return "/".join(bags.folded(part) for part in path.split("/"))
+
+    refused = unpacking.settings_names(found)
+    taken, named, numbers = {folded(f) for f in found}, {f: f for f in found}, {}
+    for _ in range(8):
+        if not refused:
+            break
+        first = {now: old for old, now in named.items()}
+        for now in sorted(refused):
+            parts = [part.translate(bags.PASSED_OVER).lstrip(".") or "file"
+                     for part in now.split("/")]
+            stem, extension = os.path.splitext(parts[-1])
+            new = "/".join(parts)
+            if new == now or folded(new) in taken or unpacking.settings_names([new]):
+                new = "/".join(parts[:-1] + [stem.rstrip(". ") + "-kept" + extension.rstrip(". ")])
+            base_name = new
+            head, tail = os.path.splitext(base_name)
+            n = numbers.get(folded(base_name), 2)
+            while folded(new) in taken:
+                new, n = f"{head}-{n}{tail}", n + 1
+            numbers[folded(base_name)] = n
+            taken.add(folded(new))
+            named[first[now]] = new
+        refused = unpacking.settings_names(sorted(named.values()))
+    return named, sorted(refused)
+
+
 def plain_media(folder, intermediate, name):
     """The media Pandoc wrote for the Word file name, under folder
     (--extract-media), with none left under a name no unpacker writes into
@@ -2822,33 +2871,25 @@ def plain_media(folder, intermediate, name):
     picture's kind could be told for stayed in the run's work folder as
     media/CLAUDE.md, where the run, stopping for it, sends whoever looks
     (measured, 2026-12-19); a name beginning with a dot and a HEAD beside
-    objects and refs are written the same way (read). Each is moved to a
-    name without the dot, or with -kept before its extension, the
-    reference to it in intermediate, the file's page as Pandoc read it,
-    following, and the run says so. Returns how many were moved."""
-    import unpacking
+    objects and refs are written the same way (read). Each is moved to
+    another name (kept_names), the reference to it in intermediate, the
+    file's page as Pandoc read it, following, and the run says so. Returns
+    how many were moved."""
     found = []
     for here, dirs, files in os.walk(folder):
         dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(here, d)))
         found.extend(os.path.relpath(os.path.join(here, f), folder).replace(os.sep, "/")
                      for f in sorted(files))
-    refused = unpacking.settings_names(found)
-    if not refused:
+    named, refused = kept_names(found)
+    if refused:
+        die(f"{name}: its media can't be kept in the run's work folder under names a program "
+            f"working there wouldn't take for its own: {projectpaths.shown(refused[0])} is "
+            "still one.")
+    moved = {old: new for old, new in named.items() if old != new}
+    if not moved:
         return 0
-    taken, moved = set(found), {}
     real = os.path.realpath(folder)
-    for old in sorted(refused):
-        parts = [part.translate(bags.PASSED_OVER).lstrip(".") or "file" for part in old.split("/")]
-        stem, extension = os.path.splitext(parts[-1])
-        new = "/".join(parts)
-        if new == old or new in taken or unpacking.settings_names([new]):
-            new = "/".join(parts[:-1] + [stem.rstrip(". ") + "-kept" + extension.rstrip(". ")])
-        base_name, n = new, 2
-        while new in taken:
-            head, tail = os.path.splitext(base_name)
-            new, n = f"{head}-{n}{tail}", n + 1
-        taken.add(new)
-        moved[old] = new
+    for old, new in sorted(moved.items()):
         dest = os.path.join(folder, *new.split("/"))
         # This runs outside the sandbox, in a folder a program inside it
         # could write to: a link standing where the new name's folder

@@ -500,6 +500,7 @@ SVG_TAG = re.compile(
 SVG_ATTRIBUTE = re.compile(rb"""\s([^\s=/>]+)\s*=\s*(["'])(.*?)\2""", re.S)
 SVG_STYLE_OPENING = re.compile(rb"<(?:[\w.-]+:)?style\b[^<>]*>")
 SVG_STYLE_CLOSING = re.compile(rb"</(?:[\w.-]+:)?style\s*>")
+SVG_SUBSET_OR_END = re.compile(rb"[\[>]")
 
 
 def svg_start_tags(data):
@@ -523,15 +524,19 @@ def svg_start_tags(data):
                 break
         if end is None and data.startswith(b"<!DOCTYPE", at):
             # To its ">", an internal subset in brackets passed over whole.
+            # The nearer of "[" and ">" is found in one search: each looked
+            # for alone from the same place, a ">" far past many bracketed
+            # groups was searched for again at each group, the square of
+            # them (800,000 of "[]", 7 s; 0.2 s now; measured, 2026-12-20).
             end = at + len(b"<!DOCTYPE")
             while True:
-                bracket, close = data.find(b"[", end), data.find(b">", end)
-                if close < 0:
+                found = SVG_SUBSET_OR_END.search(data, end)
+                if found is None:
                     return
-                if bracket < 0 or close < bracket:
-                    end = close + 1
+                if found.group() == b">":
+                    end = found.end()
                     break
-                end = data.find(b"]", bracket + 1)
+                end = data.find(b"]", found.end())
                 if end < 0:
                     return
                 end += 1
@@ -546,30 +551,40 @@ def svg_start_tags(data):
 
 
 SVG_NAME_RUN = re.compile(rb"[\w-]*")
+SVG_WIDER_NAME_RUN = re.compile(rb"[\w\x80-\xff-]*")
 
 
 def svg_ids_named(styles, ids):
     """Those of ids, bytes, that styles, a style sheet's bytes, names as
-    #id with no letter, digit, underscore, or hyphen after it. Read at
-    each "#" once, not once for each id: the run of such characters after
-    it is an id's whole name, or the start of one that goes on with
-    another character, which is then looked up by its length."""
-    whole, longer = set(), {}
-    for ident in ids:
-        head = SVG_NAME_RUN.match(ident).group()
-        if head == ident:
-            whole.add(ident)
-        else:
-            longer.setdefault(head, {}).setdefault(len(ident), set()).add(ident)
+    CSS reads a "#": the run of name characters after it is an id's whole
+    name. Read at each "#" once, with a look in a set, so in the style
+    sheet's length. An id of letters, digits, underscores, and hyphens is
+    named by that run of them, whatever comes after, as it always was; one
+    with a character past ASCII in it, by the run of those and such
+    characters, which CSS takes for a name's too.
+
+    An id holding any other character (a dot, a colon, a space) is never
+    named: CSS reads "#a.b" as the id a and a class, and writes such an id
+    only with an escape, which isn't read here. Until 2026-12-20 such an
+    id was looked for as it's spelled, by each length an id beginning with
+    the run has, and a picture whose ids were a., a.., a..., and so on,
+    with a style sheet of "#a", cost the "#"s times those lengths (a
+    thousand lengths and 130,000 "#a", 1.4 MB, 32 s; 0.09 s now; measured,
+    2026-12-20); and it was left repeated where a style sheet spelled it
+    out, which styled nothing."""
+    plain = {ident for ident in ids if SVG_NAME_RUN.fullmatch(ident)}
+    # others: the rest, of which only one of name characters and
+    # characters past ASCII can be the run after a "#".
+    others = set(ids) - plain
     named, at = set(), styles.find(b"#")
     while at >= 0:
         run = SVG_NAME_RUN.match(styles, at + 1).group()
-        if run in whole:
+        if run in plain:
             named.add(run)
-        for length, those in longer.get(run, {}).items():
-            ident = styles[at + 1:at + 1 + length]
-            if ident in those and not SVG_NAME_RUN.match(styles, at + 1 + length).group():
-                named.add(ident)
+        if others:
+            run = SVG_WIDER_NAME_RUN.match(styles, at + 1).group()
+            if run in others:
+                named.add(run)
         at = styles.find(b"#", at + 1)
     return named
 

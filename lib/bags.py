@@ -371,21 +371,23 @@ def repository_heads(files, folders=()):
     here (measured, 2026-12-18). A shell's prompt or an editor may run git
     status unasked. So an archive from elsewhere is held to this as it is
     to dot names: without the HEAD the folder isn't a repository. Names
-    are compared without case, as a file system that folds case finds
-    them."""
+    are compared as a file system that folds names may compare them
+    (folded), a folder's too, as a dot name and an instruction file are:
+    such a file system finds a HEAD by the name "HEAD." or by one with a
+    character HFS+ passes over in it."""
     def names_of(path):
-        return [n for n in str(path).replace("\\", "/").split("/") if n not in ("", ".")]
+        return [folded(n) for n in str(path).replace("\\", "/").split("/") if n not in ("", ".")]
 
     beside = {}
     for path in list(files) + list(folders):
         names = names_of(path)
         for depth, name in enumerate(names):
-            beside.setdefault("/".join(names[:depth]).casefold(), set()).add(name.casefold())
+            beside.setdefault("/".join(names[:depth]), set()).add(name)
     heads = []
     for path in files:
         names = names_of(path)
-        if names and names[-1].casefold() == "head":
-            here = beside.get("/".join(names[:-1]).casefold(), set())
+        if names and names[-1] == "head":
+            here = beside.get("/".join(names[:-1]), set())
             if {"objects", "refs"} <= here or "commondir" in here:
                 heads.append(path)
     return sorted(heads)

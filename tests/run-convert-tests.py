@@ -5956,8 +5956,11 @@ def case_names_made_here(work):
     as media/CLAUDE.md, which stops the run since it's no picture, and a
     picture stored under a dot name, in a page or in its variant for an
     audience, are kept in the run's work folder under other names, the
-    page's picture following. The files here hold a word each and
-    instruct nobody."""
+    page's picture following; and the names they're kept under make no
+    repository's layout together, where a .git/ kept as git/ was the
+    repository again and a HEAD beside .objects/ and .refs/ became one
+    (measured, 2026-12-20), nor one name of two. The files here hold a
+    word each and instruct nobody; no file is a repository's config."""
     import bags
 
     def fail(message):
@@ -6052,6 +6055,40 @@ def case_names_made_here(work):
                     part = part.replace(b"media/image1.png", b"media/" + stored.encode())
                 copy.writestr(name, part)
         return held.getvalue()
+
+    def word_of(stored):
+        """The Word file with a picture for each of stored, a name under
+        word/media/ and its bytes: the fixture's paragraph of one picture
+        once for each, each with a relationship of its own."""
+        names = sorted(stored)
+        document = parts["word/document.xml"].decode("utf-8")
+        start = document.rfind("<w:p>", 0, document.find("<w:drawing"))
+        end = document.find("</w:p>", start) + len("</w:p>")
+        document = document[:end] + "".join(
+            document[start:end].replace('r:embed="rId9"', f'r:embed="rIdM{n}"')
+            for n in range(1, len(names))) + document[end:]
+        relationships = parts["word/_rels/document.xml.rels"].decode("utf-8")
+        image = re.search(r'<Relationship Id="rId9"[^>]*/>', relationships).group()
+        relationships = relationships.replace(image, "".join(
+            image.replace('Id="rId9"', 'Id="rId9"' if n == 0 else f'Id="rIdM{n}"')
+            .replace("media/image1.png", "media/" + name) for n, name in enumerate(names)))
+        held = io.BytesIO()
+        with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as copy:
+            for name, part in parts.items():
+                if name == "word/document.xml":
+                    part = document.encode("utf-8")
+                elif name == "word/_rels/document.xml.rels":
+                    part = relationships.encode("utf-8")
+                if name != "word/media/image1.png":
+                    copy.writestr(name, part)
+            for name in names:
+                copy.writestr("word/media/" + name, stored[name])
+        return held.getvalue()
+
+    def media_of(folder):
+        top = os.path.join(folder, "output", "work", "parts", "book", "doc", "media")
+        return sorted(os.path.relpath(os.path.join(here, name), top).replace(os.sep, "/")
+                      for here, _, names in os.walk(top) for name in names)
     settings = {"project.yaml": "project:\n  identifier: org.example.names\n  title: Names\n",
                 "conversion.yaml": "targets:\n  html:\n    format: html\n"}
     told, told_run, told_said = project("told", dict(
@@ -6081,6 +6118,21 @@ def case_names_made_here(work):
             "src/book/doc.docx": word(".kept/image1.png", parts["word/media/image1.png"])}),
         links=[("output/work/parts/book/doc/media/kept",
                 os.path.join(*[os.pardir] * 6, "src", "book"))])
+    # Media that are a repository's files under dot names, and a HEAD beside
+    # two folders under dot names; and two pictures whose names differ by a
+    # dot and a capital.
+    picture = parts["word/media/image1.png"]
+    apart, apart_run, apart_said = project("apart", dict(
+        settings, **{"src/book/doc.docx": word_of({
+            ".git/HEAD": b"dummy\n", ".git/description": b"dummy\n",
+            ".git/objects/info/packs": b"dummy\n", ".git/refs/heads/main": b"dummy\n"})}))
+    beside, beside_run, beside_said = project("beside", dict(
+        settings, **{"src/book/doc.docx": word_of({
+            "x/HEAD": b"dummy\n", "x/.objects/info/packs": b"dummy\n",
+            "x/.refs/heads/main": b"dummy\n"})}))
+    alike, alike_run, alike_said = project("alike", dict(
+        settings, **{"src/book/doc.docx": word_of({".Hidden.png": picture,
+                                                   "hidden.png": picture})}))
     return [
         ("a Markdown target writes no page as a file a coding assistant takes for its "
          "instructions: the page from CLAUDE.html is written under another name, and the "
@@ -6172,6 +6224,27 @@ def case_names_made_here(work):
          and sorted(os.listdir(os.path.join(linked, "src", "book"))) == ["doc.docx"]
          or fail(repr(sorted(os.listdir(os.path.join(linked, "src", "book"))))
                  + linked_said[-900:])),
+        ("a Word file's media stored as a repository's files under .git/ aren't kept as one "
+         "under git/: the HEAD is kept under another name, and the run says so",
+         lambda: apart_run.returncode != 0
+         and media_of(apart) == ["git/HEAD-kept", "git/description", "git/objects/info/packs",
+                                 "git/refs/heads/main"]
+         and bags.repository_heads(media_of(apart)) == []
+         and "media/.git/HEAD as media/git/HEAD-kept" in apart_said
+         or fail(repr(media_of(apart)) + apart_said[-900:])),
+        ("and a HEAD beside two folders under dot names isn't left beside objects/ and "
+         "refs/ once their dots are gone",
+         lambda: beside_run.returncode != 0
+         and media_of(beside) == ["x/HEAD-kept", "x/objects/info/packs", "x/refs/heads/main"]
+         and "media/x/HEAD as media/x/HEAD-kept" in beside_said
+         or fail(repr(media_of(beside)) + beside_said[-900:])),
+        ("two pictures whose names a file system that folds names would take for one, once "
+         "a dot is gone, are kept under two it wouldn't, and the page shows both",
+         lambda: alike_run.returncode == 0
+         and media_of(alike) == ["Hidden-kept.png", "hidden.png"]
+         and 'src="doc/media/Hidden-kept.png"' in text(alike, "output", "html", "doc.html")
+         and 'src="doc/media/hidden.png"' in text(alike, "output", "html", "doc.html")
+         or fail(repr(media_of(alike)) + alike_said[-900:])),
     ]
 
 

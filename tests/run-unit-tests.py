@@ -30402,6 +30402,9 @@ def check_names_made_here():
     import archives
     import bags
     import unpacking
+    kept_names = load(os.path.join(ROOT, "bin", "convert.py"), "convert_kept").kept_names
+    alike = ["media/" + "." * i + "d/" + "." * j + "a.png"
+             for i in range(1, 201) for j in range(1, 61)]
     more = [bags.instruction_file(n) for n in ("AGENT.md", "notes/agents.LOCAL.md")]
     found = [bags.instruction_file(n) for n in (
         "CLAUDE.md.", "CLAUDE.md ", "claude.md. .", "CLAUDE\u200d.md", "\ufeffAGENTS.md",
@@ -30443,6 +30446,35 @@ def check_names_made_here():
          lambda: found == [True] * 8 + [False] * 5 or fail(repr(found))),
         ("a dot name behind a character HFS+ passes over is a dot name",
          lambda: dotted == [True, True, True, False, False, False] or fail(repr(dotted))),
+        ("a repository's layout is found by the names a file system would fold to HEAD, "
+         "objects, and refs, a folder's too, and by no others",
+         lambda: [bags.repository_heads(names) for names in (
+             ["x/HEAD.", "x/objects/a", "x/refs/b"], ["x/HEAD\u200d", "x/objects/a", "x/refs/b"],
+             ["x/HEAD", "x/objects./a", "x/refs /b"], ["x./HEAD", "x/Objects/a", "x/refs/b"],
+             ["x/HEAD", "x./objects/a", "x /refs/b"],
+             ["x/Head ", "x/commondir."], ["x/HEADS", "x/objects/a", "x/refs/b"],
+             ["x/HEAD", "x/objects-/a", "x/refs/b"], ["y/HEAD", "x/objects/a", "x/refs/b"])]
+         == [["x/HEAD."], ["x/HEAD\u200d"], ["x/HEAD"], ["x./HEAD"], ["x/HEAD"], ["x/Head "],
+             [], [], []]
+         or fail("not as expected")),
+        ("the names a Word file's media are kept under are chosen together: no HEAD is left "
+         "beside objects and refs, under git/ or once two folders' dots are gone, and no two "
+         "names a file system would fold to one",
+         lambda: [sorted(kept_names(names)[0].items()) for names in (
+             [".git/HEAD", ".git/objects/a", ".git/refs/b"],
+             ["x/HEAD", "x/.objects/a", "x/.refs/b", "y/HEAD"],
+             [".Hidden.png", "hidden.png", "plain.png"])]
+         == [[(".git/HEAD", "git/HEAD-kept"), (".git/objects/a", "git/objects/a"),
+              (".git/refs/b", "git/refs/b")],
+             [("x/.objects/a", "x/objects/a"), ("x/.refs/b", "x/refs/b"),
+              ("x/HEAD", "x/HEAD-kept"), ("y/HEAD", "y/HEAD")],
+             [(".Hidden.png", "Hidden-kept.png"), ("hidden.png", "hidden.png"),
+              ("plain.png", "plain.png")]]
+         or fail("not as expected")),
+        ("twelve thousand media that come to one name once their dots are gone are each "
+         "given a name of its own, in time",
+         lambda: (lambda kept: kept is not None and len(set(kept[0].values())) == 12000
+                  and kept[1] == [])(timed(lambda: kept_names(alike), 4))),
         ("a stem that makes no refused name is written as it is, whatever is taken",
          lambda: stems[0] == ("ch1", "") and stems[3] == ("CLAUDE", "")
          and stems[9] == ("ch\u200d1", "") and stems[12] == ("ch1", "")
@@ -30696,9 +30728,16 @@ def check_svg_ids_in_time():
     thousand elements, each of which cost the square (the first, more
     than 90 s for 300 KB in a build, and the last more than two minutes
     for 660 KB; measured, 2026-12-18); and the same tags, ids renamed,
-    and ids left as before on a file that holds each form closed. Run in
-    a child with a time limit, since a pattern that backtracks can't be
-    stopped from within."""
+    and ids left as before on a file that holds each form closed, but
+    for an id with a character CSS writes only by an escape, which a
+    style sheet's "#" never names. Timed apart, each with a limit of its
+    own: ids of five hundred lengths that begin alike, a., a.., and so
+    on, with a style sheet of a hundred thousand "#a", which cost the
+    "#"s times the lengths (8.5 s; 0.04 s now), and a DOCTYPE whose subset
+    holds a million bracketed groups before its ">", which cost the
+    square of them (14 s; 0.2 s now, 0.25 under Python 3.10; measured,
+    2026-12-20). Run in a child with a time limit, since a pattern that
+    backtracks can't be stopped from within."""
     code = textwrap.dedent(r"""
         import importlib.util, sys, time
         sys.argv = ["build-epub.py"]
@@ -30730,6 +30769,22 @@ def check_svg_ids_in_time():
         tags = [tag.split(b" ")[0] for _, tag in be.svg_start_tags(plain)]
         new, renamed, left = be.svg_unique_ids(plain)
         print(took, counts, tags, renamed, left, new.count(b'id="b-2"'), new.count(b'id="no"'))
+        started = time.process_time()
+        lengths = be.svg_unique_ids(
+            b"<svg>" + b"".join(b'<g id="a%s"/><g id="a%s"/>' % (dots, dots)
+                                for dots in (b"." * n for n in range(1, 501)))
+            + b"<style>" + b"#a " * 100000 + b"</style></svg>")
+        named = round(time.process_time() - started, 2)
+        started = time.process_time()
+        subset = be.svg_unique_ids(b"<!DOCTYPE svg " + b"[]" * 1000000
+                                   + b"><svg><g id='a'/><g id='a'/></svg>")
+        odd = be.svg_unique_ids(
+            b'<svg><style>#\xc3\xa9{} #a.b{} #ab\xc3\xa9{} #c\xc3\xa9d </style><g id="\xc3\xa9"/>'
+            b'<g id="\xc3\xa9"/><g id="a.b"/><g id="a.b"/><g id="ab"/><g id="ab"/>'
+            b'<g id="c\xc3\xa9"/><g id="c\xc3\xa9"/></svg>')
+        print(named, round(time.process_time() - started, 2), lengths[1:], subset[1:], odd[1:],
+              [tag for _, tag in be.svg_start_tags(
+                  b"<!DOCTYPE a [ <!ENTITY b '>'> <e/> ] [x><f/>] ><svg><!DOCTYPE b [<c>]><d/>")])
     """).replace("SCRIPT", repr(os.path.join(ROOT, "bin", "build-epub.py")))
     try:
         done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
@@ -30737,16 +30792,24 @@ def check_svg_ids_in_time():
         said, wrong = done.stdout.strip(), done.stderr[-400:]
     except subprocess.TimeoutExpired:
         said, wrong = "", "not done in 300 s"
+    said, _, apart = said.partition("\n")
     took, _, rest = said.partition(" ")
     want = ("[(0, []), (0, []), (0, []), (0, []), (0, []), (1, []), (39999, ['i1']), "
-            "(29999, ['a.1']), (0, 100000), (119998, 1, 1)] "
+            "(30000, []), (0, 100000), (119998, 1, 1)] "
             "[b'<svg', b'<style>', b'<g', b'<path', b'<g', b'<g', b'<g', b'<g', b'<text'] "
-            "1 ['a', 'x:y'] 1 2")
+            "2 ['a'] 1 2")
+    named, subset, results = (apart.split(" ", 2) + ["", "", ""])[:3]
     return [("an SVG of a megabyte of unclosed openings, one of forty thousand repeated ids, one "
              "whose style sheet names a hundred thousand, and one id on sixty thousand elements, "
              "read in time, and a plain one's tags and ids as before",
              lambda: said != "" and float(took) < 40 and rest == want
-             or fail(said or wrong))]
+             or fail(said or wrong)),
+            ("an SVG's ids of five hundred lengths that begin alike, beside a style sheet of a "
+             "hundred thousand names, and a DOCTYPE of a million bracketed groups, each read in "
+             "time, the ids renamed; an id of characters past ASCII named by a style sheet "
+             "left, one with a dot renamed; and no tag found inside a DOCTYPE's subsets",
+             lambda: results == "(500, []) (1, []) (2, ['ab', '\u00e9']) [b'<svg>', b'<d/>']"
+             and float(named) < 4 and float(subset) < 8 or fail(apart or wrong))]
 
 
 def check_active_xslt():
