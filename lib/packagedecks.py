@@ -54,6 +54,9 @@ PAGE_FORMATS = ("html",)
 # The most of a deck's properties (docProps/core.xml) read for its
 # title: a deck's are a few kilobytes.
 MOST_CORE = 1 << 20
+# The package of a project of decks alone with no packaging.yaml
+# (implied_includes), named as a book's cartridge is.
+IMPLIED_PACKAGE = "cartridge"
 
 
 # What a run reads at a part's top as a book's page, and the files a
@@ -123,6 +126,77 @@ def part_kinds(project_path, conversion_path, default_part, sources):
     if kind is None:
         kind = "slides" if folder_is_slides(sources, conversion_path) else "book"
     return {default_part: kind}
+
+
+def powerpoint_decks(sources, conversion_path):
+    """Whether a part's folder holds PowerPoint decks, as a run takes it
+    (convert.py's pptx_decks): a deck at its top, a lock file and a
+    reference document conversion.yaml names passed over, or one a run
+    saves as PowerPoint first (decksave.other_decks) where no Markdown
+    file is beside it, since decks written in Markdown are read alone."""
+    import decksave
+    try:
+        entries = os.listdir(sources)
+    except OSError:
+        return False
+    top = os.path.dirname(os.path.abspath(conversion_path))
+    looks = {os.path.normcase(os.path.abspath(os.path.join(top, str(name))))
+             for name in oerconfig.reference_docs(conversion_path)}
+    pptx = others = markdown = False
+    for name in entries:
+        path = os.path.join(sources, name)
+        lower = name.lower()
+        if name.startswith("~$") or not os.path.isfile(path):
+            continue
+        if lower.endswith(".pptx"):
+            pptx = pptx or os.path.normcase(os.path.abspath(path)) not in looks
+        elif lower.endswith(decksave.EXTENSIONS):
+            others = True
+        elif lower.endswith(".md") and lower not in REPOSITORY_FILES \
+                and not name.startswith("."):
+            markdown = True
+    return pptx or (others and not markdown)
+
+
+def run_targets(conversion_path, kinds, default_part, sources):
+    """The targets a run builds, {name: block}: those conversion.yaml
+    declares, or, where it declares none, the one a run implies
+    (convert.py's load_targets): remediated, format source, where the
+    project's part is slides of PowerPoint decks (sources(part) its
+    folder), else html."""
+    declared = oerconfig.declared_targets(conversion_path)
+    if declared:
+        return declared
+    if kinds.get(default_part) == "slides" \
+            and powerpoint_decks(sources(default_part), conversion_path):
+        return {"remediated": {"format": "source"}}
+    return {"html": {"format": "html"}}
+
+
+def implied_includes(packaging_path, conversion_path, targets, kinds, default_part, sources):
+    """What the package of a project of decks alone with no packaging.yaml
+    includes, which a run with --zip builds as a book's cartridge is
+    built with none: for each part, all of them slides, in kinds' order,
+    the first of targets (run_targets) made from it that a deck goes
+    into a package as (deck_targets), a source target only where its
+    decks are PowerPoint, since one of decks written in Markdown copies
+    the Markdown. [] where packaging.yaml is there, the project has a
+    part that isn't slides, or no part has such a target."""
+    if os.path.lexists(packaging_path) or not kinds \
+            or any(kind != "slides" for kind in kinds.values()):
+        return []
+    includes = []
+    for part in kinds:
+        for name, block in targets.items():
+            fmt = str(block.get("format") or "")
+            if (str(block.get("part") or "").strip() or default_part) != part \
+                    or (fmt not in FILE_FORMATS and fmt not in PAGE_FORMATS) \
+                    or (fmt == "source"
+                        and not powerpoint_decks(sources(part), conversion_path)):
+                continue
+            includes.append(name)
+            break
+    return includes
 
 
 class Problem(Exception):

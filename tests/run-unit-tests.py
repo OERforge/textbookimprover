@@ -323,6 +323,68 @@ def check_deck_core_title():
     ]
 
 
+def check_implied_decks_package():
+    """The cartridge of a project of decks alone with no packaging.yaml,
+    which a run with --zip builds: the targets a run builds, the one it
+    implies where conversion.yaml declares none (remediated for PowerPoint
+    decks, html for decks written in Markdown); for each part, the first
+    a deck goes into a package as, a source target of decks written in
+    Markdown passed over; and none where packaging.yaml is there or a
+    part isn't slides."""
+    import packagedecks
+    work = scratch("implied-decks-")
+
+    def folder(name, files, conversion=None, packaging=None):
+        top = os.path.join(work, name)
+        os.makedirs(os.path.join(top, "src"))
+        for part, names in files.items():
+            os.makedirs(os.path.join(top, "src", part))
+            for each in names:
+                with open(os.path.join(top, "src", part, each), "w", encoding="utf-8") as fh:
+                    fh.write("x")
+        for file, text in (("conversion.yaml", conversion), ("packaging.yaml", packaging)):
+            if text is not None:
+                with open(os.path.join(top, file), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+        conv = os.path.join(top, "conversion.yaml")
+        return top, conv, lambda part: os.path.join(top, "src", part)
+
+    def implied(top, conv, sources, kinds):
+        built = packagedecks.run_targets(conv, kinds, "slides", sources)
+        return built, packagedecks.implied_includes(
+            os.path.join(top, "packaging.yaml"), conv, built, kinds, "slides", sources)
+
+    slides = {"slides": "slides"}
+    pptx = folder("pptx", {"slides": ["a.pptx", "~$a.pptx", "README.md"]})
+    markdown = folder("markdown", {"slides": ["talk.md", "look.pptx", "old.odp"]},
+                      "defaults:\n  slides:\n    reference_doc: src/slides/look.pptx\n")
+    ordered = folder("ordered", {"slides": ["talk.md"]},
+                     "targets:\n  copy:\n    format: source\n  show:\n    format: revealjs\n"
+                     "  files:\n    format: pptx\n  pages:\n    format: html\n")
+    packaged = folder("packaged", {"slides": ["a.pptx"]}, packaging="targets: {}\n")
+    two = folder("two", {"one": ["a.pptx"], "two": ["b.pptx"]},
+                 "targets:\n  first:\n    format: pdf\n    part: one\n  second:\n"
+                 "    format: source\n    part: two\n  later:\n    format: html\n"
+                 "    part: one\n")
+    return [
+        ("PowerPoint decks with no target: the run's remediated, which the cartridge holds",
+         lambda: implied(*pptx, slides) == ({"remediated": {"format": "source"}},
+                                            ["remediated"])),
+        ("decks written in Markdown, a reference document and a deck in another format "
+         "beside them: html",
+         lambda: implied(*markdown, slides) == ({"html": {"format": "html"}}, ["html"])),
+        ("the first target a deck goes into a package as, a Markdown source target's copy "
+         "passed over, and a revealjs one",
+         lambda: implied(*ordered, slides)[1] == ["files"]),
+        ("each part's first, in the parts' order",
+         lambda: implied(*two, {"one": "slides", "two": "slides"})[1] == ["first", "second"]),
+        ("none where packaging.yaml is there, though it declares no package",
+         lambda: implied(*packaged, slides)[1] == []),
+        ("none in a project with a book",
+         lambda: implied(*two, {"one": "slides", "two": "book"})[1] == []),
+    ]
+
+
 def check_deck_folder_kind():
     """A project that names no parts is slides, for its packages, as a run
     takes it: where project.kind says so, or where its folder holds a deck
@@ -31579,6 +31641,7 @@ GROUPS = [
     ("a target a package takes decks from held to a folder under output/",
      check_deck_targets_held),
     ("a deck's title in a package, its properties in UTF-8 or UTF-16", check_deck_core_title),
+    ("the cartridge of decks alone with no packaging.yaml", check_implied_decks_package),
     ("a folder taken for slides, for its packages, as a run takes it", check_deck_folder_kind),
     ("a srcset's candidates, as unpack-site.py reads them", check_srcset_candidates),
     ("the site's name and the book's, as unpack-site.py reads them from a page's tree",

@@ -12049,13 +12049,39 @@ def deck_parts(base):
         P(base).top("src", DEFAULT_PART)).items() if kind == "slides"}
 
 
-def decks_alone(base, part):
-    """The packages packaging.yaml declares of decks alone (no book's
-    pages, oerconfig.pages_target) that this part's run builds: those
-    whose includes names a target of it, built by the run of the last of
-    the parts they hold decks of, in the order the parts are built, once
-    every one is."""
-    targets = oerconfig.declared_targets(P(base).config_file())
+def implied_decks(base):
+    """What the cartridge of a project of decks alone with no
+    packaging.yaml includes, which a run with --zip builds
+    (packagedecks.implied_includes): [] for any other project."""
+    import packagedecks
+    kinds = packagedecks.part_kinds(P(base).project_file(), P(base).config_file(),
+                                    DEFAULT_PART, P(base).top("src", DEFAULT_PART))
+    return packagedecks.implied_includes(
+        P(base).packaging_file(), P(base).config_file(), run_targets(base, kinds), kinds,
+        DEFAULT_PART, lambda part: P(base).sources(part))
+
+
+def run_targets(base, kinds=None):
+    """The targets a run builds, by name, the one it implies among them
+    where conversion.yaml declares none, as the packager takes them
+    (packagedecks.run_targets)."""
+    import packagedecks
+    if kinds is None:
+        kinds = packagedecks.part_kinds(P(base).project_file(), P(base).config_file(),
+                                        DEFAULT_PART, P(base).top("src", DEFAULT_PART))
+    return packagedecks.run_targets(P(base).config_file(), kinds, DEFAULT_PART,
+                                    lambda part: P(base).sources(part))
+
+
+def decks_alone(base, part, zipping=False):
+    """The packages of decks alone (no book's pages, oerconfig.pages_target)
+    that this part's run builds: those packaging.yaml declares whose
+    includes names a target of it, or, in a project of decks alone with
+    no packaging.yaml, its cartridge (implied_decks, given as None) where
+    the run was given --zip (zipping); each built by the run of the last
+    of the parts it holds decks of, in the order the parts are built,
+    once every one is."""
+    targets = run_targets(base)
 
     def made_from(name):
         return str(targets[name].get("part") or "").strip() or DEFAULT_PART
@@ -12064,7 +12090,11 @@ def decks_alone(base, part):
     order = part_order(base, [p for p in parts if p in targets_parts(base, DEFAULT_PART)]) \
         or [part]
     out = []
-    for name, block in oerconfig.declared_targets(P(base).packaging_file()).items():
+    packages = oerconfig.declared_targets(P(base).packaging_file())
+    implied = implied_decks(base) if zipping else []
+    if implied:
+        packages = {None: {"includes": implied}}
+    for name, block in packages.items():
         includes = block.get("includes")
         if not isinstance(includes, list):
             continue
@@ -12090,30 +12120,52 @@ def package_decks(base, args, passthrough, code=0):
     what the run returns without them."""
     if args.check_only or not os.path.isfile(CARTRIDGE_TOOL):
         return code
-    alone = decks_alone(base, PART)
+    import packagedecks
+    zipping = "--zip" in passthrough
+    alone = decks_alone(base, PART, zipping)
+    implied = implied_decks(base)
+    # The cartridge of decks alone no packaging.yaml declares, named as a
+    # book's is.
+    shown = [name or packagedecks.IMPLIED_PACKAGE for name in alone]
     beside = [name for name in decks_packaged(base, PART) if name not in alone]
+    targets = run_targets(base)
+    later = zipping and not alone and any(
+        (str(targets[name].get("part") or "").strip() or DEFAULT_PART) == PART
+        for name in implied)
     if beside:
         listed = " and ".join([", ".join(beside[:-1]), beside[-1]] if len(beside) > 1
                               else beside)
         say(f"The decks are packaged with a book's pages, in {listed}, when that part is "
             "built.")
+    elif later:
+        say(f"No {PACKAGING_NAME}, so --zip packages the decks alone, in "
+            f"{packagedecks.IMPLIED_PACKAGE}, with the other parts' when the last is built.")
     elif not alone:
         say("No package includes a target of this part, so its decks aren't packaged; a "
-            "package whose includes names one holds them, alone or beside a book's pages.")
-    if alone and PART != DEFAULT_PART and not part_setting(base, PART, "identifier"):
+            "package whose includes names one holds them, alone or beside a book's pages."
+            + (f" With no {PACKAGING_NAME}, a run with --zip builds a cartridge of the "
+               "decks alone." if not zipping and implied else ""))
+    if None in alone:
+        say(f"No {PACKAGING_NAME}, so --zip packages the decks alone, in "
+            f"{packagedecks.IMPLIED_PACKAGE}, from {', '.join(implied)}.")
+    # The project's own package, in a project of nothing but decks, is
+    # the one the LMS takes for its course, whichever part builds it.
+    if [name for name in alone if name is not None] and PART != DEFAULT_PART \
+            and not part_setting(base, PART, "identifier"):
         say(f"WARNING: the part {PART} has no identifier of its own (project.parts.{PART}."
-            f"identifier), so its package of decks alone, {', '.join(alone)}, carries the "
+            f"identifier), so its package of decks alone, {', '.join(shown)}, carries the "
             f"project's: an LMS would take it and {DEFAULT_PART}'s cartridge for one course, "
             "the second imported over the first.")
     if alone and code:
-        say(f"NOTE: {', '.join(alone)} isn't packaged, since this part's run didn't end "
+        say(f"NOTE: {', '.join(shown)} isn't packaged, since this part's run didn't end "
             "well; each target's folder is as its last good build left it.")
         return code
     command = ["python3", CARTRIDGE_TOOL, "-d", base, *PART_ARGS, *BESIDE_ARGS] \
         + (["--rebuild"] if args.rebuild else [])
     worst = 0
     for package in alone:
-        result = run(command + ["--package", package] + passthrough, check=False)
+        result = run(command + (["--package", package] if package else []) + passthrough,
+                     check=False)
         worst = max(worst, result.returncode)
     return code or worst
 

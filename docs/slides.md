@@ -4,7 +4,7 @@ A folder of PowerPoint decks is slides. Each deck is checked as PowerPoint's own
 
 So is a folder of decks written in Markdown, when `project.yaml` says so: each deck is read and filtered as a book's page is, and becomes a page, a tagged PDF, a PowerPoint file, or a reveal.js presentation of its own, as its targets say ([Decks written in Markdown](#decks-written-in-markdown)).
 
-A project can keep a book and its decks as two parts, each built by its own targets ([Parts](layout.md#parts)), and a package can hold the decks beside the book's pages, each deck in its chapter as its PowerPoint file, its PDF, or its page, or the decks alone, as a course of them ([Decks beside the book](packaging.md#decks-beside-the-book)).
+A project can keep a book and its decks as two parts, each built by its own targets ([Parts](layout.md#parts)), and a package can hold the decks beside the book's pages, each deck in its chapter as its PowerPoint file, its PDF, or its page, or the decks alone, as a course of them, which a project of decks with no `packaging.yaml` gets as its cartridge when the run is given `--zip` ([Decks beside the book](packaging.md#decks-beside-the-book)).
 
 Testing with assistive technology has been limited. Where this page says what a screen reader did, it's NVDA in PowerPoint, in Acrobat, and in Chrome, and as far as it was tried Firefox, and Narrator in PowerPoint, on small decks made for the purpose and a few real ones. Reports of how these outputs work with other screen readers, browsers, and readers are welcome ([How the paths are rated](formats.md#how-the-paths-are-rated)).
 

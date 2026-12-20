@@ -6044,6 +6044,64 @@ def case_decks_alone(work):
         (again.stdout + again.stderr)[-600:]
 
 
+def case_decks_zip(work):
+    """A project of decks alone with no packaging.yaml: a run without
+    --zip packages nothing and says --zip would; with it, a cartridge,
+    named as a book's, holds the copies of the target the run implies;
+    named in no project.yaml, the run stops for the decks' identifier and
+    title with a sample whose kind is slides; and a packaging.yaml naming
+    the implied target packages them as it says."""
+    folder = os.path.join(work, "weeks")
+    project(folder)
+    for name, own in (("b-week.pptx", "Week B"), ("a-week.pptx", "Week A")):
+        deck(place(folder, name), [{"shapes": [title(2, own, "ctrTitle", box=TITLE_BOX)]}],
+             core_title=own)
+    plain = convert(folder)
+    plain_said = plain.stdout + plain.stderr
+    paths = laidout.projectpaths.of(folder)
+    packages = os.path.join(folder, "output", "packages")
+    unpackaged = not os.path.exists(packages)
+    nameless = convert(folder, "--zip")
+    nameless_said = nameless.stdout + nameless.stderr
+    sample = os.path.join(folder, "output", "reports", "slides", "project-sample.yaml")
+    kind = re.findall(r"^  kind: (\S+)", open(sample, encoding="utf-8").read(), re.M) \
+        if os.path.isfile(sample) else []
+    with open(place(folder, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.weeks\n  title: Weeks\n  language: en\n")
+    zipped = convert(folder, "--zip")
+    said = zipped.stdout + zipped.stderr
+    path = paths.package_file("imsmanifest.xml", "cartridge")
+    xml = open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+    titles = re.findall(r"<title>([^<]*)</title>", xml)
+    archives = [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".imscc")] \
+        if os.path.isdir(os.path.dirname(path)) else []
+    names_in = zipfile.ZipFile(os.path.join(os.path.dirname(path), archives[0])).namelist() \
+        if archives else []
+    with open(place(folder, "packaging.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  course:\n    format: common-cartridge\n"
+                 "    includes: [remediated]\n")
+    declared = convert(folder, "--zip")
+    declared_said = declared.stdout + declared.stderr
+    yield "without --zip, nothing is packaged, and the run says --zip would package them", \
+        plain.returncode == 0 and unpackaged and "With no packaging.yaml, a run with --zip " \
+        "builds a cartridge of the decks alone." in plain_said, plain_said[-600:]
+    yield "named in no project.yaml, --zip stops for the decks' name, its sample of kind slides", \
+        nameless.returncode != 0 and "project.yaml not found, so the decks have no " \
+        "identifier or title" in nameless_said and kind == ["slides"], \
+        (kind, nameless_said[-600:])
+    yield "with --zip, the cartridge holds the copies of the target the run implies, by name", \
+        zipped.returncode == 0 and "No packaging.yaml, so --zip packages the decks alone, in " \
+        "cartridge, from remediated." in said and titles[-3:] == ["Weeks (1.0)", "Week A",
+                                                                  "Week B"] \
+        and "Wrote output/packages/cartridge/imsmanifest.xml: 2 deck(s)." in said \
+        and sorted(n.rsplit("/", 1)[-1] for n in names_in) == [
+            "a-week.pptx", "b-week.pptx", "imsmanifest.xml"], (titles, names_in, said[-900:])
+    yield "a packaging.yaml naming the implied target packages them as it says, and alone", \
+        declared.returncode == 0 and "Wrote output/packages/course/imsmanifest.xml: 2 " \
+        "deck(s)." in declared_said and "No packaging.yaml" not in declared_said, \
+        declared_said[-900:]
+
+
 def drawn_list_slides():
     """Three slides: four items drawn with a small square for each bullet,
     on a card behind them (slide 1); three with a box for each number, 03
@@ -7768,6 +7826,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a slides part no target names unpacked and checked", case_untargeted_part),
          ("a book and its decks in one cartridge", case_decks_in_cartridge),
          ("a course of decks alone", case_decks_alone),
+         ("a cartridge of decks alone with no packaging.yaml, with --zip", case_decks_zip),
          ("a list drawn with marks found, drafted, and read as a list", case_drawn_lists),
          ("decks in other formats", case_other_formats),
          ("a deck in ODP, saved by LibreOffice", case_other_formats_libreoffice),

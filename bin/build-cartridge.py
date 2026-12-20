@@ -609,9 +609,10 @@ def legacy_view(resolved, target):
     }
 
 
-def sample_inputs(resolved, documents, target, contents):
+def sample_inputs(resolved, documents, target, contents, includes=("html",)):
     """What dump_sample needs: the resolved config with the contents this
-    run worked out, and the target blocks to write back.
+    run worked out, and the target blocks to write back: where the file
+    declares none, the cartridge a run implies, of includes' targets.
 
     guess_contents produces an ordering from the filenames when the config
     has none, and putting it in the sample is the whole point of writing
@@ -628,7 +629,7 @@ def sample_inputs(resolved, documents, target, contents):
             targets[name] = block or {}
     if not targets:
         targets[target or "cartridge"] = {"format": "common-cartridge",
-                                          "includes": ["html"]}
+                                          "includes": list(includes)}
     return settled, targets
 
 
@@ -1618,6 +1619,18 @@ def main():
     kinds = packagedecks.part_kinds(P(base).project_file(), P(base).config_file(),
                                     default_part, P(base).top("src", default_part))
     deck_parts = {part for part, kind in kinds.items() if kind == "slides"}
+    # The targets a run builds, the one it implies among them where
+    # conversion.yaml declares none.
+    targets_built = packagedecks.run_targets(P(base).config_file(), kinds, default_part,
+                                     lambda part: P(base).sources(part))
+    implied = [] if args.config or package else packagedecks.implied_includes(
+        config_path, P(base).config_file(), targets_built, kinds, default_part,
+        lambda part: P(base).sources(part))
+    if implied:
+        # A project of decks alone with no packaging.yaml: its cartridge
+        # holds them, as a book's with none holds its pages, and is named
+        # as the book's is, whichever part's run builds it.
+        includes, package = implied, packagedecks.IMPLIED_PACKAGE
     try:
         found = oerconfig.pages_target(
             P(base).config_file(), includes,
@@ -1630,8 +1643,7 @@ def main():
     if not args.init:
         try:
             deck_targets = packagedecks.deck_targets(
-                oerconfig.declared_targets(P(base).config_file()), includes, kinds,
-                default_part, P(base).target_place)
+                targets_built, includes, kinds, default_part, P(base).target_place)
             for deck_target in deck_targets:
                 held = stamps.read_stamp(P(base).stamp_file(
                     stamps.stamp_name("target", deck_target.name))) \
@@ -1794,7 +1806,8 @@ def main():
         with open(args.project_hint, encoding="utf-8") as handle:
             hint = json.load(handle)
     if unnamed:
-        fatal.append(f"{project_path} not found, so the book has no "
+        fatal.append(f"{project_path} not found, so the "
+                     + ("decks have" if decks_alone else "book has") + " no "
                      "identifier or title"
                      + (f" for packaging: {hint['project_source']} names it "
                         "for conversion alone. Name it where packaging reads "
@@ -2212,7 +2225,12 @@ def main():
             else contents_from_tree(tree) if tree else \
             guess_contents(stems, back_matter, TITLES, PARTS, ROLES)
         settled, sample_targets = sample_inputs(
-            resolved, documents, target, sample["contents"])
+            resolved, documents, target, sample["contents"], implied or ("html",))
+        if decks_alone and not oerconfig.part_kinds(P(base).project_file()) \
+                and "kind" not in oerconfig.declared_project(documents):
+            # A project of decks alone, which project.yaml's kind, the
+            # schema's book, would make a book once the sample is moved there.
+            settled.project["kind"] = "slides"
         project_sample_path = P(base).report(PROJECT_SAMPLE_NAME)
         # A sample beside the file it stands for is renamed; one among
         # the run's reports is moved to where the settings are read.
@@ -2363,7 +2381,7 @@ def main():
 
     if (extra and args.include_all_html) or args.toc or guessed_contents:
         settled, sample_targets = sample_inputs(
-            resolved, documents, target, contents_from_tree(tree))
+            resolved, documents, target, contents_from_tree(tree), implied or ("html",))
         # Contents are the project's, so they go where the book is named.
         if inline_named:
             dump_sample(config, sample_path, notes, unknown_roles,
