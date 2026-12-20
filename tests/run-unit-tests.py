@@ -30206,10 +30206,11 @@ def check_instruction_files():
 
 def check_names_made_here():
     """A name TextbookImprover makes itself, or one a file system would
-    find a refused name by, held as a book's own names are: a name with
-    dots or spaces at its end, a character HFS+ passes over, or a letter
-    whose capital is the refused name's, taken for the name (bags.folded),
-    and a dot name behind such a character; bags.written_stem, the stem a page
+    find a refused name by, held as a book's own names are: two more names
+    a coding assistant reads (bags.INSTRUCTION_NAMES); a name with dots or
+    spaces at its end, a character HFS+ passes over, or a letter whose
+    capital is the refused name's, taken for the name (bags.folded), and a
+    dot name behind such a character; bags.written_stem, the stem a page
     is written under where a Jekyll page or a Markdown target's would
     come to a refused name; a build's outputs with such a file or a
     repository's layout among them not packed; and what the copy to
@@ -30218,6 +30219,7 @@ def check_names_made_here():
     import archives
     import bags
     import unpacking
+    more = [bags.instruction_file(n) for n in ("AGENT.md", "notes/agents.LOCAL.md")]
     found = [bags.instruction_file(n) for n in (
         "CLAUDE.md.", "CLAUDE.md ", "claude.md. .", "CLAUDE\u200d.md", "\ufeffAGENTS.md",
         "AGENTS.md\u202c", "GEM\u0131N\u0131.md", "AGENT\u017f.md",
@@ -30251,6 +30253,8 @@ def check_names_made_here():
     many = {f".d{n:06d}": "" for n in range(100000)}
     said = timed(lambda: unpacking.left_out_said(many, {".git"}, 2, 1), 4)
     return [
+        ("AGENT.md and AGENTS.local.md are files a coding assistant reads too",
+         lambda: more == [True, True] or fail(repr(more))),
         ("a name a file system would find one by is one: dots and spaces at its end, a "
          "character HFS+ passes over, a dotless i, a long s; and no name it would keep apart",
          lambda: found == [True] * 8 + [False] * 5 or fail(repr(found))),

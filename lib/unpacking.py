@@ -181,7 +181,7 @@ SETTINGS_NAME = "settings-name"
 # Why a file of a name a coding assistant reads isn't written, for a
 # report (bags.instruction_file).
 INSTRUCTION_WHY = ("it has a name a coding assistant takes for its instructions (CLAUDE.md, "
-                   "AGENTS.md, GEMINI.md) when it opens a file in the folder")
+                   "AGENTS.md, AGENT.md, GEMINI.md) when it opens a file in the folder")
 
 
 def settings_names(relatives):

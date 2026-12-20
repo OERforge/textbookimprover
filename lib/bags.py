@@ -289,10 +289,13 @@ def dot_name(path):
 # documentation, read 2026-12-18). Each tool's other files are under a
 # name beginning with a dot (.claude/, .cursor/, .github/), dot_name's; a
 # skill's SKILL.md is read only inside one, or in a plugin's folder,
-# which a dot name marks too. Compared as a file system that folds a
-# name finds them (folded).
-INSTRUCTION_NAMES = ("agents.md", "agents.override.md", "claude.md", "claude.local.md",
-                     "gemini.md")
+# which a dot name marks too. And two more that Devin's command-line
+# tool reads in any folder as it reads AGENTS.md, AGENT.md and
+# AGENTS.local.md, the first of which Zed reads too at a project's top
+# (each tool's documentation, read 2026-12-19). Compared as a file system
+# that folds a name finds them (folded).
+INSTRUCTION_NAMES = ("agent.md", "agents.md", "agents.local.md", "agents.override.md",
+                     "claude.md", "claude.local.md", "gemini.md")
 
 
 def folded(name):
