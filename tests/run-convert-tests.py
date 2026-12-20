@@ -15392,6 +15392,13 @@ def case_markdown_table_captions(work):
                  "<tr><th scope=\"col\">SB</th><th scope=\"col\">b</th></tr>\n"
                  "<tr><td>3</td><td>4</td></tr>\n</table>\n\n"
                  "| S3 | c |\n|----|---|\n| 5  | 6 |\n")
+    # An HTML table and a Markdown table of the same rows and words: the
+    # page's first could be the file's either, so neither is described in
+    # the copy, and the table after them, which has one place, is.
+    with open(place(work, "same.md"), "w", encoding="utf-8") as fh:
+        fh.write("<table>\n<tr><th>SS</th><th>a</th></tr>\n<tr><td>1</td><td>2</td></tr>\n"
+                 "</table>\n\n| SS | a |\n|----|---|\n| 1  | 2 |\n\n"
+                 "| ST | c |\n|----|---|\n| 5  | 6 |\n")
     with open(place(work, "bold.md"), "w", encoding="utf-8") as fh:
         fh.write("**Table 1.1**\n\n| B1 | a |\n|----|---|\n| 1  | 2 |\n\n"
                  "| B2 | b |\n|----|---|\n| 3  | 4 |\n\nTable: **Table 2.1**\n\n"
@@ -15399,7 +15406,9 @@ def case_markdown_table_captions(work):
     with open(place(work, "table-captions.csv"), "a", encoding="utf-8") as fh:
         fh.write("fig#table-1,For F1\nfig#table-2,For FH\nfig#table-3,For F3\n"
                  "Table 1.1,For bold\nTable 2.1,For caption\nTable 3.1,For italics\n"
-                 "split#table-1,For SA\nsplit#table-2,For SB\nsplit#table-3,For S3\n")
+                 "split#table-1,For SA\nsplit#table-2,For SB\nsplit#table-3,For S3\n"
+                 "same#table-1,For the HTML\nsame#table-2,For the Markdown\n"
+                 "same#table-3,For ST\n")
     done = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                           cwd=work, capture_output=True, text=True)
     copy = read(work, "mine", "ch.md") if exists(work, "mine", "ch.md") else ""
@@ -15407,6 +15416,8 @@ def case_markdown_table_captions(work):
     bold = read(work, "mine", "bold.md") if exists(work, "mine", "bold.md") else ""
     split = read(work, "mine", "split.md") if exists(work, "mine", "split.md") else ""
     split_page = read(work, "html", "split.html") if exists(work, "html", "split.html") else ""
+    same = read(work, "mine", "same.md") if exists(work, "mine", "same.md") else ""
+    same_page = read(work, "html", "same.html") if exists(work, "html", "same.html") else ""
     bold_back = started(["pandoc", "-f", "markdown", "-t", "plain"], input=bold,
                         capture_output=True, text=True).stdout
     page = read(work, "html", "ch.html") if exists(work, "html", "ch.html") else ""
@@ -15444,7 +15455,7 @@ def case_markdown_table_captions(work):
          lambda: "For H" not in copy and "| 3  | 3 |\n\nTable: For T7\n" in copy
          and "For T7" in captions(back)
          and "Table: For F1" in fig and "For FH" not in fig and "| 5  | 6 |\n\nTable: For F3\n" in fig
-         and "4 table description(s) not written into a Markdown file: the table is "
+         and "6 table description(s) not written into a Markdown file: the table is "
              "written there in HTML" in done.stderr
          or fail(done.stderr[-1500:] + copy[-300:] + fig)),
         ("an HTML table the pages make two tables of, and the table after it its own "
@@ -15453,6 +15464,13 @@ def case_markdown_table_captions(work):
          and "| 5  | 6 |\n\nTable: For S3\n" in split
          and "For SA" not in split and "For SB" not in split
          or fail(split + str(captions(split_page)))),
+        ("an HTML table with the rows and words of the Markdown table after it: neither "
+         "is described in the copy, the HTML table's description not written under the "
+         "Markdown table, and the table after them is",
+         lambda: captions(same_page) == ["For the HTML", "For the Markdown", "For ST"]
+         and "For the HTML" not in same and "For the Markdown" not in same
+         and "| 5  | 6 |\n\nTable: For ST\n" in same
+         or fail(same + str(captions(same_page)))),
         ("a label in bold or italics joined by its description, a paragraph's and a "
          "caption line's",
          lambda: "**Table 1.1** For bold\n" in bold

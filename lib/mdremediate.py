@@ -362,9 +362,20 @@ def _table_words(table):
 def filtered_tables(text, doc):
     """[index or None] for each table the filter numbers on the page, in
     its order: the index, in numbered_tables(doc, through=True), of the
-    Markdown table it is, or None for one of a table written in HTML; or
-    None where the two readings can't be lined up, each Markdown table in
-    order and each once, or text holds no table written in HTML."""
+    Markdown table it is, or None for one of a table written in HTML, or
+    for one that can't be told from one; or None where the two readings
+    can't be lined up, each Markdown table in order and each once, or
+    text holds no table written in HTML.
+
+    A Markdown table is given a place only where it has one place alone:
+    a table written in HTML with the rows and words of a Markdown table
+    beside it can take that table's place, and taking each Markdown
+    table's first place gave the HTML table's description to the
+    Markdown table and left the Markdown table's own out (measured,
+    2026-12-20). The first place a table can take, with each table before
+    it in its first, and the last, with each after it in its last, are
+    the same where it has one alone; where they aren't, neither table
+    gets a description, and the tables that have one place still do."""
     plain, cut = numbered_tables(doc["blocks"], through=True)
     if not cut:
         return None
@@ -373,14 +384,25 @@ def filtered_tables(text, doc):
         return None
     run, _ = numbered_tables(blocks, through=True)
     keys = [_table_words(t) for t in plain]
-    out, j = [], 0
-    for table in run:
-        if j < len(keys) and _table_words(table) == keys[j]:
-            out.append(j)
+    found = [_table_words(t) for t in run]
+    first, j = [], 0
+    for place, key in enumerate(found):
+        if j < len(keys) and key == keys[j]:
+            first.append(place)
             j += 1
-        else:
-            out.append(None)
-    return out if j == len(keys) else None
+    if j != len(keys):
+        return None
+    last, j = [], len(keys) - 1
+    for place in range(len(found) - 1, -1, -1):
+        if j >= 0 and found[place] == keys[j]:
+            last.append(place)
+            j -= 1
+    last.reverse()
+    out = [None] * len(found)
+    for index, place in enumerate(first):
+        if place == last[index]:
+            out[place] = index
+    return out
 
 
 def numbered_tables(blocks, through=False):
@@ -432,16 +454,19 @@ def numbered_tables(blocks, through=False):
     return tables, cut or bool(seen)
 
 
-def table_stretches(text, doc):
+def table_stretches(text, doc, order=False):
     """([(first line, end line, wrapped)] for each table the filter numbers
     (numbered_tables), in its order, or None where it can't be found: the
     stretch of lines between blank lines, up to six together, that
     Pandoc's reader reads as exactly that table, alone or inside one div;
     and which positions are a table written in HTML's, a set, or True
     where one ended the list. Past a table written in HTML, the list goes
-    on where filtered_tables lines the two readings up."""
+    on where filtered_tables lines the two readings up: order, its
+    answer where the caller has it already, since it reads the file
+    again with Pandoc, and each raw block the figures filter reads."""
     lines = text.split("\n")
-    order = filtered_tables(text, doc)
+    if order is False:
+        order = filtered_tables(text, doc)
     if order is not None:
         tables, _ = numbered_tables(doc["blocks"], through=True)
         found = _stretches(lines, tables)
@@ -540,8 +565,8 @@ def remediate_captions(text, doc, applied):
     counts = {"captions": 0, "labels_joined": 0, "captions_left": 0, "captions_html": 0}
     if not applied:
         return text, counts
-    places, cut = table_stretches(text, doc)
-    order = filtered_tables(text, doc) if isinstance(cut, set) else None
+    order = filtered_tables(text, doc)
+    places, cut = table_stretches(text, doc, order)
     lines = text.split("\n")
     inserts = []                      # (line index, lines to insert)
     appends = []                      # (line index, text, where in it or None for the end)
