@@ -376,18 +376,29 @@ def set_path(data, path, value):
 RAW_ATTRIBUTES = re.compile(
     r"""\b(?:src|href|data|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.I)
 SRCSET = re.compile(r"""\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
-CSS_URL = re.compile(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""", re.I)
+# A stylesheet's url() as CSS writes it: a quoted address to its closing
+# quotation mark, or words without quotation marks or parentheses, with
+# no spaces at their ends. Read so, each url( is read to the next of those
+# at most; with an address of any characters but ' " ), each read to the
+# text's end, and its spaces each way, the square or the cube of the
+# text's length (url( and 8,000 spaces, 126 s; 2026-12-19).
+CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^'"()\s]+(?:\s+[^'"()\s]+)*))\s*\)""",
+                     re.I)
+# A LaTeX command's option and argument read to the next bracket or brace
+# at most, its spaces once, and an AsciiDoc target to 1,024 characters: each
+# read on to the text's end where none closed, the square of its length
+# (8,000 \\input{, 1 s; 8,000 image:, 2.6 s; 2026-12-19).
 LATEX_NAMES = re.compile(
     r"\\(includegraphics|input|include|subfile|bibliography|addbibresource|"
     r"lstinputlisting|verbatiminput|includepdf|includesvg|usepackage|RequirePackage|"
-    r"documentclass|LoadClass|bibliographystyle)\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}")
+    r"documentclass|LoadClass|bibliographystyle)\s*(?:\[[^\][]*\]\s*)?\{([^{}]+)\}")
 # A package, class, or bibliography style a book keeps beside its sources
 # is found by its name and this extension; one TeX's own tree supplies
 # isn't there, and nothing is copied for it.
 LATEX_OWN = {"usepackage": ".sty", "RequirePackage": ".sty", "documentclass": ".cls",
              "LoadClass": ".cls", "bibliographystyle": ".bst"}
 GRAPHICSPATH = re.compile(r"\\graphicspath\s*\{((?:\{[^}]*\})+)\}")
-ASCIIDOC_NAMES = re.compile(r"(?:image::?|include::|video::|audio::|link:)([^\[\s]+)\[")
+ASCIIDOC_NAMES = re.compile(r"(?:image::?|include::|video::|audio::|link:)([^\[\s]{1,1024})\[")
 
 
 def local_target(target):
@@ -426,7 +437,7 @@ def _html_names(text):
         for item in (match.group(1) or match.group(2) or "").split(","):
             if item.strip():
                 names.append(item.strip().split()[0])
-    names += CSS_URL.findall(text)
+    names += [next(g for g in m.groups() if g is not None) for m in CSS_URL.finditer(text)]
     return names
 
 

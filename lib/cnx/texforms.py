@@ -115,7 +115,11 @@ BETWEEN_WORDS = {"wedge", "vee", "land", "lor", "neg", "lnot", "times", "cdot",
 MU = {"mu": 1.0, "pt": 1.8, "em": 18.0}
 
 _TOKEN = re.compile(r"\\([A-Za-z]+)(\s*)|\\(.)|([{}])|(.)", re.S)
-_CDATA = re.compile(r"\s*\\?%?\s*<!\[CDATA\[(.*?)\\?%?\s*\]\]>\s*\Z", re.S)
+# A CDATA section's opening; its end is read back from the text's end
+# (_cdata_text), where a pattern tried each space before ]]> and each way
+# to split the spaces before <![CDATA[, the square of their number
+# (16,000 spaces, 0.2 s; 2026-12-19).
+_CDATA_OPEN = re.compile(r"\s*(?:(?:\\%?|%)\s*)?<!\[CDATA\[")
 # What XML doesn't allow, which can't stand in a page: a control
 # character but a tab or a line's end, half a surrogate pair, U+FFFE, and
 # U+FFFF (exercises._NOT_XML).
@@ -512,18 +516,49 @@ def _closing_breaks_dropped(items):
     return out
 
 
+def _cdata_text(tex):
+    """The text of tex's CDATA section where tex is one, with spaces, a
+    % and a \\ before it, or None: what's between <![CDATA[ and the ]]> at
+    tex's end, without the spaces, the % and the \\ before that ]]>."""
+    m = _CDATA_OPEN.match(tex)
+    if not m:
+        return None
+    text = tex[m.end():].rstrip()
+    if not text.endswith("]]>"):
+        return None
+    text = text[:-3].rstrip()
+    if text.endswith("%"):
+        text = text[:-1]
+    if text.endswith("\\"):
+        text = text[:-1]
+    return text
+
+
 def latex_forms(tex):
     """tex with MathJax's and plain TeX's forms written as LaTeX's, or
     None where its braces don't balance."""
-    m = _CDATA.match(tex)
-    if m:
-        tex = m.group(1)
+    within = _cdata_text(tex)
+    if within is not None:
+        tex = within
     tree = _tree(_tokens(tex))
     if tree is None:
         return None
     tree = _fix(_rows_aligned_left(_fractions(_closing_breaks_dropped(tree))))
     out = _write(tree).strip()
     if _breaks_outside(tree):
-        out = re.sub(r"(\\\\\s*)+\Z", "", out)
-        out = "\\begin{array}{l}" + out + "\\end{array}"
+        out = "\\begin{array}{l}" + _closing_row_ends_cut(out) + "\\end{array}"
     return out
+
+
+def _closing_row_ends_cut(text):
+    """text without the row ends at its end, and the spaces after each:
+    read back from its end, where a pattern tried at each \\\\ read on to
+    the text's end, the square of the row ends before a letter (24,000,
+    23 s; 2026-12-19)."""
+    end = cut = len(text)
+    while True:
+        while end and text[end - 1].isspace():
+            end -= 1
+        if not text.endswith("\\\\", 0, end):
+            return text[:cut]
+        end = cut = end - 2

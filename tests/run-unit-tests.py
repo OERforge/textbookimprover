@@ -18243,6 +18243,123 @@ def check_formula_rows_in_time():
     ]
 
 
+
+def check_table_summaries_in_time():
+    """A CNX table's summary read for whether it reads its table out
+    (cnx.project.reads_out) in about its length: a number begun at each
+    digit of a run, and an equation's words read to the next stop from
+    each x=1, cost the square of the summary's length (8,000 digits after
+    "Column one lists:", 2.3 s; 24,000 characters of x=1, 1.5 s). And its
+    cells looked for in its first SUMMARY_COMPARED characters, the first
+    CELLS_COMPARED of them (8,000 words and 7,000 cells, 1.6 s). Each
+    takes under 0.5 s alone on two processors (2026-12-19); what each
+    gives checked, with summaries the patterns find."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    from cnx import project
+    n = 160000
+    strangers = ["Column one lists: " + "0" * n, "two columns " + "0" * n, "x=1" * (n // 3),
+                 "a" * n + "=", "Column one lists: " + "0." * (n // 2)]
+    words = " ".join(f"x{k}" for k in range(n // 6))
+    cells = [[f"w{k}", f"v{k}"] for k in range(10000)]
+    late = "Of " + " ".join("y" for _ in range(20000)) + " w1 v2 w3 v4 w5 v6"
+    early = "w1 v2 w3 v4 w5 v6 " + " ".join("y" for _ in range(20000))
+    return [
+        ("a stranger's runs of digits, of x=1, and of a word's letters read in time, none "
+         "found to read its table out",
+         lambda: all(timed(lambda: (project.reads_out(text),), 4) == (False,)
+                     for text in strangers)),
+        ("a summary of 27,000 words and a table of 20,000 cells compared in time",
+         lambda: timed(lambda: (project.repeats(words, cells),), 6) == (False,)),
+        ("a summary's cells found in its first 20,000 characters, and not past them; and "
+         "among a table's first 5,000 different cells, and not past them",
+         lambda: project.repeats(early, cells) and not project.repeats(late, cells)
+         and project.repeats("w1 v2 w3 v4 w5 v6", cells)
+         and not project.repeats("w2600 v2601 w2602 v2603 w2604 v2605", cells)),
+        ("summaries the patterns find still found: a column's values, a number of rows, "
+         "a run of digits, a function's values; and an equation's words past 200 characters "
+         "not",
+         lambda: project.reads_out("Column one lists: 1, 2, 3, and 4.")
+         and project.reads_out("The table has 12 rows: 1; 2; 3; 4")
+         and project.reads_out("The 123456 rows are 1, 2, 3, 4")
+         and project.reads_out("The values of f(x) are: f(1)=3, f(2)=2, and f(5)=5.")
+         and project.reads_out("When x=3,000, g(3)=2, f(g(3))=8, and f(3)=3.")
+         and not project.reads_out("f(1)=3 " + "y" * 300 + ", f(2)=2, f(5)=5.")),
+    ]
+
+
+def check_formula_ends_in_time():
+    """A CNX formula's row ends and CDATA section read in about its length
+    (cnx.texforms.latex_forms): the row ends at its end were taken off by
+    a pattern tried at each \\\\, which read on to the end (8,000 row ends
+    before a letter, 1.9 s), and its CDATA section's spaces were split
+    each way (16,000 spaces, 0.2 s). Each under 0.2 s alone on two
+    processors at 160,000 (2026-12-19); what each gives checked."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    from cnx import texforms
+    n = 160000
+
+    def ends():
+        made = timed(lambda: texforms.latex_forms("a" + "\\\\ " * (n // 3) + "b"), 2)
+        return made == "\\begin{array}{l}a" + "\\\\ " * (n // 3) + "b\\end{array}"
+
+    return [
+        ("a formula's 53,000 row ends before a letter written in time, each kept",
+         ends),
+        ("a formula's row ends at its end taken off, and the spaces after each, and those "
+         "before the first kept",
+         lambda: texforms._closing_row_ends_cut("a \\\\ \\\\\t\\\\") == "a "
+         and texforms._closing_row_ends_cut("a\\\\\\") == "a\\"
+         and texforms._closing_row_ends_cut("a\\\\ b") == "a\\\\ b"
+         and texforms._closing_row_ends_cut("\\\\") == ""),
+        ("160,000 spaces before a formula and in its CDATA section read in time",
+         lambda: timed(lambda: texforms.latex_forms(" " * n + "x"), 2) == "x"
+         and timed(lambda: texforms.latex_forms("<![CDATA[" + " " * n + "x" + " " * n + "]]>"),
+                   2) == "x"),
+        ("a CDATA section's text read as before: its % and \\ before ]]> and the spaces "
+         "each side taken off, a ]]> inside it kept",
+         lambda: texforms._cdata_text(" \\% <![CDATA[x\\%  ]]> ") == "x"
+         and texforms._cdata_text("<![CDATA[a]]>b]]>") == "a]]>b"
+         and texforms._cdata_text("<![CDATA[x %]]>") == "x "
+         and texforms._cdata_text("<![CDATA[x]]") is None
+         and texforms._cdata_text("x<![CDATA[x]]>") is None),
+    ]
+
+
+def check_move_names_in_time():
+    """util/move-to-src.py reads what a page's stylesheet, a LaTeX file,
+    and an AsciiDoc file name in about their length: url( with any
+    address but ' " ) read on to the text's end, and its spaces each way
+    (url( and 8,000 spaces, 126 s); a LaTeX command's option and argument
+    to the next ] or } (8,000 \\input{, 1 s); an AsciiDoc target to the
+    next [ (8,000 image:, 2.6 s). Each under 0.3 s alone on two processors
+    at 160,000 characters (2026-12-19). A url() is read as CSS writes it:
+    a quoted address whole, parentheses and the other quotation mark
+    in it included."""
+    tool = load(os.path.join(ROOT, "util", "move-to-src.py"), "movetosrc_names")
+    n = 160000
+    strangers = [lambda: tool._html_names("url(" * (n // 4)),
+                 lambda: tool._html_names("url(" + " " * n),
+                 lambda: tool._html_names("url(a" + " a" * (n // 2) + " "),
+                 lambda: tool.LATEX_NAMES.findall("\\input{" * (n // 7)),
+                 lambda: tool.LATEX_NAMES.findall("\\input" + " " * n),
+                 lambda: tool.ASCIIDOC_NAMES.findall("image:a" * (n // 7))]
+    css = ("background: url(img/x.svg) no-repeat, url( \"img/y b.svg\" ), url('a(1).png'), "
+           "url(\"it's.png\"), url( c d.png )")
+    return [
+        ("a stranger's url(, \\input{, and image: repeated, and their spaces, read in time",
+         lambda: all(timed(lambda: (work(),), 4) is not None for work in strangers)),
+        ("a stylesheet's url() read as CSS writes it",
+         lambda: tool._html_names(css) == ["img/x.svg", "img/y b.svg", "a(1).png", "it's.png",
+                                           "c d.png"]),
+        ("a LaTeX file's names read with an option and spaces, and an AsciiDoc file's",
+         lambda: tool.LATEX_NAMES.findall("\\includegraphics [width=0.5\\textwidth]\n{fig/a.png}"
+                                          " \\input {ch1}")
+         == [("includegraphics", "fig/a.png"), ("input", "ch1")]
+         and tool.ASCIIDOC_NAMES.findall("image::fig.png[] and image:b.png[x]")
+         == ["fig.png", "b.png"]),
+    ]
+
+
 def check_settings_nesting_bounded():
     """A settings file nested past oerconfig.MAX_NESTING refused as YAML
     that can't be read, in time, and one at it read: PyYAML composes each
@@ -31187,6 +31304,10 @@ GROUPS = [
     ("a MathJax page's labels, \\ce, \\text, and numbered formulas read in time",
      check_mathjax_tex_in_time),
     ("a display formula's rows read and numbered in time", check_formula_rows_in_time),
+    ("a CNX table's summary read in time", check_table_summaries_in_time),
+    ("a CNX formula's row ends and CDATA section read in time", check_formula_ends_in_time),
+    ("what util/move-to-src.py reads in a page, LaTeX, and AsciiDoc read in time",
+     check_move_names_in_time),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),
     ("a stranger's page read only as deep as both parsers and the walks can",

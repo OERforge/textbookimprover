@@ -398,10 +398,18 @@ def says_nothing(summary):
 # names; and miss some that read a table out in words they don't know,
 # with its numbers written as its cells don't have them ("10 to the power
 # minus 3", "eight"), or in English beside a table in Polish.
+#
+# A number or a function's name is begun only where a run of digits or of
+# word characters begins ((?<!\d), (?<!\w)), and an equation's words after
+# its value are read for 200 characters at most: begun at each digit of a
+# stranger's summary, or read on to its end from each x=1, a search cost
+# the square of the summary's length (8,000 digits after "Column one
+# lists:", 2.3 s; 24,000 characters of x=1, 1.5 s; 2026-12-19). Neither
+# changes what a summary is found to do, but for such words past 200.
 _NUMBER = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
-           r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+)")
+           r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|(?<!\d)\d+)")
 _NUMBER_PL = (r"(?:jedn\w*|dw\w+|trzy|trzech|czter\w+|pię\w+|sześ\w+|siedem\w*|"
-              r"osiem\w*|dziewię\w+|dziesię\w+|\d+)")
+              r"osiem\w*|dziewię\w+|dziesię\w+|(?<!\d)\d+)")
 _ORDINAL = (r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|"
             r"next|last|top|bottom|header|data|final|1st|2nd|3rd|\d+th)")
 _SHAPE = re.compile(_NUMBER + r"[\s-]+(?:rows?|columns?)\b|"
@@ -427,10 +435,11 @@ _A_ROW_READ = re.compile(
 _A_COLUMN_NAMED = re.compile(r"\bcolumn\s+(?:\d+|one|two|three)\s+(?:lists?|shows?|"
                              r"is labell?ed|contains?|has)\b", re.I)
 _VALUES = re.compile(
-    r"-?\$?\d[\d,]*(?:\.\d+)?%?(?:\s*[,;]\s*(?:and\s+|i\s+)?-?\$?\d[\d,]*(?:\.\d+)?%?){3,}"
+    r"-?\$?(?<!\d)\d[\d,]*(?:\.\d+)?%?(?:\s*[,;]\s*(?:and\s+|i\s+)?-?\$?\d[\d,]*(?:\.\d+)?%?){3,}"
     r"|(?:[“\"'‘][^”\"'’]{1,60}[”\"'’]\s*[,;]?\s*(?:and\s+|i\s+)?){3,}", re.I)
 _EQUATIONS = re.compile(
-    r"(?:(?:\w+\([^()]{0,20}\)|[\w)])\s*=\s*-?\$?\d+(?:\.\d+)?[^.;]*?[.;,]\s*(?:and\s+)?){3,}")
+    r"(?:(?:(?<!\w)\w+\([^()]{0,20}\)|[\w)])\s*=\s*-?\$?\d+(?:\.\d+)?[^.;]{0,200}?[.;,]\s*"
+    r"(?:and\s+)?){3,}")
 _HYPHENS = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2212"), "-")
 _QUOTES = dict.fromkeys(map(ord, "\u201c\u201d\u201e\u201f\"\u2018\u2019\u201a\u201b'"), None)
 
@@ -443,17 +452,28 @@ def _comparable(text):
     return " ".join(text.lower().split())
 
 
+# Each cell's words are looked for in the whole summary, so the time is
+# the summary's length times the cells' number (8,000 words and 7,000
+# cells, 1.6 s a table; 2026-12-19). A summary's first 20,000 characters
+# and a table's first 5,000 different cells are compared, far past a
+# summary of a sentence or two and a table a page can show.
+SUMMARY_COMPARED = 20000
+CELLS_COMPARED = 5000
+
+
 def repeats(summary, rows):
     """Whether a summary repeats its table: the words of six or more of
     the cells in its body's rows, or five if they're half of them, from
     two or more columns. The same words in two cells are counted once; a
-    letter alone isn't counted, a digit is."""
-    said = _comparable(summary)
+    letter alone isn't counted, a digit is. Read to SUMMARY_COMPARED and
+    CELLS_COMPARED."""
+    said = _comparable(summary[:SUMMARY_COMPARED])
     cells = {}       # a cell's words: the columns they're in
     for row in rows:
         for column, cell in enumerate(row):
             words = _comparable(cell).strip(" .,;:")
-            if len(words) > 1 or words.isdigit():
+            if (len(words) > 1 or words.isdigit()) \
+                    and (words in cells or len(cells) < CELLS_COMPARED):
                 cells.setdefault(words, set()).add(column)
     found = [where for words, where in cells.items()
              if re.search(r"(?<![\w.])" + re.escape(words) + r"(?!\w|\.\d)", said)]
