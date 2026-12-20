@@ -15344,13 +15344,14 @@ def case_markdown_table_captions(work):
     table in a table's cell after its table, and leaving out a note's; inside
     a list item, a definition, a block
     quote, or a div in one, as far in as the table, where Pandoc reads it
-    as the table's caption; and none for a table written in HTML or a
-    table after it, which the pages read the HTML into as many tables as
-    its header rows split it into, or none, so a table's place among the
-    filter's isn't its place in the file. Before, a description went to
-    the table before its own after a note's table, and to the table after
-    it after an HTML one, and in a list item or a quote it was a paragraph
-    after it (2026-11-01). A label in bold or italics, a paragraph's or a
+    as the table's caption; and none for a table written in HTML, which
+    the pages read into as many tables as its header rows split it into,
+    or none, but a table after it gets its own, the filter's positions
+    read as a run reads the file, one HTML table that the pages make two
+    of too. Before, a description went to the table before its own after
+    a note's table, and to the table after it after an HTML one, and in a
+    list item or a quote it was a paragraph after it (2026-11-01); then
+    none went to a table after an HTML one. A label in bold or italics, a paragraph's or a
     caption line's, is joined by its description, as a plain one is: it
     had been taken for another label than the filter's and left out."""
     os.makedirs(work, exist_ok=True)
@@ -15386,18 +15387,26 @@ def case_markdown_table_captions(work):
                  "<table><tr><th>FH</th><th>g</th></tr><tr><td>2</td><td>2</td></tr></table>\n"
                  "<figcaption>A figure</figcaption>\n</figure>\n```\n\n"
                  "| F3 | c |\n|----|---|\n| 5  | 6 |\n")
+    with open(place(work, "split.md"), "w", encoding="utf-8") as fh:
+        fh.write("<table>\n<tr><th>SA</th><th>a</th></tr>\n<tr><td>1</td><td>2</td></tr>\n"
+                 "<tr><th scope=\"col\">SB</th><th scope=\"col\">b</th></tr>\n"
+                 "<tr><td>3</td><td>4</td></tr>\n</table>\n\n"
+                 "| S3 | c |\n|----|---|\n| 5  | 6 |\n")
     with open(place(work, "bold.md"), "w", encoding="utf-8") as fh:
         fh.write("**Table 1.1**\n\n| B1 | a |\n|----|---|\n| 1  | 2 |\n\n"
                  "| B2 | b |\n|----|---|\n| 3  | 4 |\n\nTable: **Table 2.1**\n\n"
                  "| B3 | c |\n|----|---|\n| 5  | 6 |\n\n*Table 3.1*\n\nThe end.\n")
     with open(place(work, "table-captions.csv"), "a", encoding="utf-8") as fh:
         fh.write("fig#table-1,For F1\nfig#table-2,For FH\nfig#table-3,For F3\n"
-                 "Table 1.1,For bold\nTable 2.1,For caption\nTable 3.1,For italics\n")
+                 "Table 1.1,For bold\nTable 2.1,For caption\nTable 3.1,For italics\n"
+                 "split#table-1,For SA\nsplit#table-2,For SB\nsplit#table-3,For S3\n")
     done = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
                           cwd=work, capture_output=True, text=True)
     copy = read(work, "mine", "ch.md") if exists(work, "mine", "ch.md") else ""
     fig = read(work, "mine", "fig.md") if exists(work, "mine", "fig.md") else ""
     bold = read(work, "mine", "bold.md") if exists(work, "mine", "bold.md") else ""
+    split = read(work, "mine", "split.md") if exists(work, "mine", "split.md") else ""
+    split_page = read(work, "html", "split.html") if exists(work, "html", "split.html") else ""
     bold_back = started(["pandoc", "-f", "markdown", "-t", "plain"], input=bold,
                         capture_output=True, text=True).stdout
     page = read(work, "html", "ch.html") if exists(work, "html", "ch.html") else ""
@@ -15429,12 +15438,21 @@ def case_markdown_table_captions(work):
          lambda: "For TD" not in copy and "<p>Table:" not in back
          and "3 table description(s) not written: the table, its caption, or the label "
              "paragraph beside it isn't what the filter saw" in done.stderr),
-        ("and none for the HTML table or the table after it, nor for a table in a raw HTML "
-         "block that opens with a <figure>, or the table after that, and the run says why",
-         lambda: "For H" not in copy and "For T7" not in copy
-         and "Table: For F1" in fig and "For FH" not in fig and "For F3" not in fig
+        ("none for the HTML table, nor for a table in a raw HTML block that opens with a "
+         "<figure>, and the run says why; but the table after each its own, read back as "
+         "its caption",
+         lambda: "For H" not in copy and "| 3  | 3 |\n\nTable: For T7\n" in copy
+         and "For T7" in captions(back)
+         and "Table: For F1" in fig and "For FH" not in fig and "| 5  | 6 |\n\nTable: For F3\n" in fig
          and "4 table description(s) not written into a Markdown file: the table is "
-             "written there in HTML, or comes after one" in done.stderr),
+             "written there in HTML" in done.stderr
+         or fail(done.stderr[-1500:] + copy[-300:] + fig)),
+        ("an HTML table the pages make two tables of, and the table after it its own "
+         "description, the filter's third",
+         lambda: captions(split_page) == ["For SA", "For SB", "For S3"]
+         and "| 5  | 6 |\n\nTable: For S3\n" in split
+         and "For SA" not in split and "For SB" not in split
+         or fail(split + str(captions(split_page)))),
         ("a label in bold or italics joined by its description, a paragraph's and a "
          "caption line's",
          lambda: "**Table 1.1** For bold\n" in bold

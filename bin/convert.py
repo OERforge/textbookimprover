@@ -7514,9 +7514,9 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
             "saw.")
     if totals.get("captions_html"):
         say(f"{target.name}: {totals['captions_html']} table description(s) not written into "
-            "a Markdown file: the table is written there in HTML, or comes after one, which "
-            "the pages can make more tables of or none, so it can't be told which table in "
-            "the file is the one described.")
+            "a Markdown file: the table is written there in HTML, which the pages make "
+            "tables of their own, as many as its header rows split it into, or none; or it "
+            "comes after one whose tables couldn't be lined up with the file's.")
     if totals.get("undecided"):
         say(f"{target.name}: {totals['undecided']} table(s) left as they are, with only "
             "the census's guess; adopt their rows from the table_headers_new report "

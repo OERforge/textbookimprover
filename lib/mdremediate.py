@@ -25,10 +25,13 @@ and counted.
   any attributes the caption ends with. A table is found as a stretch of
   lines that Pandoc's Markdown reader reads as exactly that table, by its
   place among the tables the filter numbers, which a note's table isn't
-  among. A table written in HTML gets none, a raw block holding one, and
-  nor does a table after one: markdown-html.lua reads it into as many
-  tables as its header rows split it into, or none, so the filter's count
-  of the page's tables isn't the file's past it.
+  among. A table written in HTML gets none, a raw block holding one:
+  markdown-html.lua reads it into as many tables as its header rows split
+  it into, or none. The tables after one are found all the same, the
+  filter's positions read from the file as the run reads it, with
+  markdown-html.lua (filtered_tables), each Markdown table in order among
+  them and the rest the HTML's; where they can't be lined up so, nor are
+  the tables after it.
 - **Language.** The page's language (lib/languages.py) as lang in the
   front matter, when it has none; and languages.csv's row, when it gives
   another, in place of its own.
@@ -60,6 +63,12 @@ def unescape(text):
 
 def escape_inline(text):
     return re.sub(r"([\\\[\]*_`<])", r"\\\1", text)
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BIN = os.path.join(os.path.dirname(HERE), "bin")
+MARKDOWN_READER = os.path.join(BIN, "markdown-reader.lua")
+MARKDOWN_HTML_FILTER = os.path.join(BIN, "markdown-html.lua")
 
 
 def read(text):
@@ -274,7 +283,107 @@ HTML_TABLE = re.compile(r"<table[\s>/]", re.I)
 TABLE_RULE = re.compile(r"^[ \t>]*(?:\+[-=:]|\|[ \t]*:?-|:?-{3,})")
 
 
-def numbered_tables(blocks):
+def read_as_run(text):
+    """The blocks of Pandoc's reading of Markdown as a run reads a page
+    (convert.py's read_markdown_to_json): its own reader, and raw HTML
+    read as HTML by markdown-html.lua, a table written in HTML made the
+    tables the filter numbers; None where that reading fails."""
+    result = subprocess.run([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json",
+                             "--lua-filter=" + MARKDOWN_HTML_FILTER],
+                            input=text, capture_output=True, text=True)
+    if result.returncode != 0:
+        return None
+    try:
+        blocks = pandocrun.loads(result.stdout).get("blocks", [])
+    except pandocrun.TooDeep:
+        return None
+    return _raw_read(blocks)
+
+
+# A raw block that opens with a table or a figure, which
+# figures-and-tables.lua's RawBlock reads as HTML before it numbers a
+# page's tables, as a Markdown target writes either.
+RAW_TABLE_OR_FIGURE = re.compile(r"\s*<[tf][ai][bg]")
+
+
+class _Unread(Exception):
+    """A raw block the figures filter would read that Pandoc couldn't."""
+
+
+def _raw_read(blocks):
+    """blocks with each raw HTML block the figures filter reads as a table
+    or a figure (RAW_TABLE_OR_FIGURE: one block, a Table or a Figure) so
+    read, as the filter numbers it; None where one can't be read."""
+    def walk(node):
+        if isinstance(node, list):
+            out = []
+            for item in node:
+                if (isinstance(item, dict) and item.get("t") == "RawBlock"
+                        and item["c"][0] in ("html", "html5")
+                        and RAW_TABLE_OR_FIGURE.match(item["c"][1])):
+                    done = subprocess.run([*pandocrun.PANDOC, "-f", "html", "-t", "json"],
+                                          input=item["c"][1], capture_output=True, text=True)
+                    if done.returncode != 0:
+                        raise _Unread()
+                    try:
+                        read_blocks = pandocrun.loads(done.stdout).get("blocks", [])
+                    except pandocrun.TooDeep:
+                        raise _Unread() from None
+                    if len(read_blocks) == 1 and read_blocks[0].get("t") in ("Table", "Figure"):
+                        item = read_blocks[0]
+                    out.append(item)
+                else:
+                    out.append(walk(item))
+            return out
+        if isinstance(node, dict) and "c" in node:
+            return dict(node, c=walk(node["c"]))
+        return node
+    try:
+        return walk(blocks)
+    except _Unread:
+        return None
+
+
+def _table_words(table):
+    """A table's words and its shape in rows, to tell one table from
+    another across two readings: the filters a run reads with can change
+    a cell's markup, not its words."""
+    rows = list(table["c"][3][1])
+    for body in table["c"][4]:
+        rows.extend(body[2])
+        rows.extend(body[3])
+    rows.extend(table["c"][5][1])
+    words = [_letters("".join(x.get("c", "") for x in _all(cell[4], [])
+                              if x.get("t") in ("Str", "Code") and isinstance(x.get("c"), str)))
+             for row in rows for cell in row[1]]
+    return len(rows), tuple(words)
+
+
+def filtered_tables(text, doc):
+    """[index or None] for each table the filter numbers on the page, in
+    its order: the index, in numbered_tables(doc, through=True), of the
+    Markdown table it is, or None for one of a table written in HTML; or
+    None where the two readings can't be lined up, each Markdown table in
+    order and each once, or text holds no table written in HTML."""
+    plain, cut = numbered_tables(doc["blocks"], through=True)
+    if not cut:
+        return None
+    blocks = read_as_run(text)
+    if blocks is None:
+        return None
+    run, _ = numbered_tables(blocks, through=True)
+    keys = [_table_words(t) for t in plain]
+    out, j = [], 0
+    for table in run:
+        if j < len(keys) and _table_words(table) == keys[j]:
+            out.append(j)
+            j += 1
+        else:
+            out.append(None)
+    return out if j == len(keys) else None
+
+
+def numbered_tables(blocks, through=False):
     """(tables, cut): the tables figures-and-tables.lua numbers, in its
     order (number_tables: a table, then those in its head's and bodies'
     cells; a div's, a block quote's, a figure's, a list item's, a
@@ -283,14 +392,21 @@ def numbered_tables(blocks):
     reads that one into as many tables as its header rows split it into,
     or none (html-source.lua), so the filter's positions past it aren't
     the reading's. Before, a description for the table after one was
-    written under the table after that (2026-11-01)."""
+    written under the table after that (2026-11-01). through: every table
+    Pandoc's reader reads as one, past a table written in HTML too, cut
+    saying whether there was one; filtered_tables lines them up with the
+    filter's positions."""
     tables = []
+    seen = []
 
     def walk(blocks):
         for block in blocks:
             kind, c = block.get("t"), block.get("c")
             if kind == "RawBlock" and c[0] in ("html", "html5") and HTML_TABLE.search(c[1]):
-                return True
+                if not through:
+                    return True
+                seen.append(True)
+                continue
             if kind == "Table":
                 tables.append(block)
                 rows = list(c[3][1])
@@ -312,7 +428,8 @@ def numbered_tables(blocks):
                     return True
         return False
 
-    return tables, walk(blocks)
+    cut = walk(blocks)
+    return tables, cut or bool(seen)
 
 
 def table_stretches(text, doc):
@@ -320,11 +437,25 @@ def table_stretches(text, doc):
     (numbered_tables), in its order, or None where it can't be found: the
     stretch of lines between blank lines, up to six together, that
     Pandoc's reader reads as exactly that table, alone or inside one div;
-    and whether a table written in HTML ended the list."""
+    and which positions are a table written in HTML's, a set, or True
+    where one ended the list. Past a table written in HTML, the list goes
+    on where filtered_tables lines the two readings up."""
     lines = text.split("\n")
+    order = filtered_tables(text, doc)
+    if order is not None:
+        tables, _ = numbered_tables(doc["blocks"], through=True)
+        found = _stretches(lines, tables)
+        return ([found[i] if i is not None else None for i in order],
+                {k for k, i in enumerate(order) if i is None})
     tables, cut = numbered_tables(doc["blocks"])
+    return _stretches(lines, tables), cut
+
+
+def _stretches(lines, tables):
+    """table_stretches' stretches for tables, Pandoc's tables in the
+    filter's order."""
     if not tables:
-        return [], cut
+        return []
     stretches, start = [], None
     for i, line in enumerate(lines + [""]):
         if line.strip() and start is None:
@@ -375,7 +506,7 @@ def table_stretches(text, doc):
         if chosen:
             used[chosen[:2]] += 1
         out.append(chosen)
-    return out, cut
+    return out
 
 
 # A table's caption line as Pandoc's reader takes one (tableCaption,
@@ -410,13 +541,15 @@ def remediate_captions(text, doc, applied):
     if not applied:
         return text, counts
     places, cut = table_stretches(text, doc)
+    order = filtered_tables(text, doc) if isinstance(cut, set) else None
     lines = text.split("\n")
     inserts = []                      # (line index, lines to insert)
     appends = []                      # (line index, text, where in it or None for the end)
     for position, how, key, description in applied:
         place = places[position] if position < len(places) else None
         if place is None:
-            counts["captions_html" if cut and position >= len(places) else "captions_left"] += 1
+            html = position in cut if isinstance(cut, set) else cut and position >= len(places)
+            counts["captions_html" if html else "captions_left"] += 1
             continue
         a, b, wrapped = place
         if how == "position":
@@ -485,9 +618,19 @@ def remediate_captions(text, doc, applied):
     # Each Table: line read back as its table's caption, or taken out and
     # counted: where the stretch held more than the table, a div's next
     # paragraph, the line went after it, and read as a paragraph.
-    tables, _ = numbered_tables(read(written(inserts))["blocks"]) if inserts else ([], False)
-    kept = [i for i in inserts if i[2] < len(tables)
-            and _letters(description_of(tables[i[2]])) == _letters(i[3])]
+    # Past a table written in HTML, a position is the filter's, which
+    # order turns into the Markdown table's own among Pandoc's reading's.
+    if not inserts:
+        tables = []
+    elif order is not None:
+        tables, _ = numbered_tables(read(written(inserts))["blocks"], through=True)
+    else:
+        tables, _ = numbered_tables(read(written(inserts))["blocks"])
+
+    def index(position):
+        return order[position] if order is not None else position
+    kept = [i for i in inserts if index(i[2]) is not None and index(i[2]) < len(tables)
+            and _letters(description_of(tables[index(i[2])])) == _letters(i[3])]
     counts["captions"] -= len(inserts) - len(kept)
     counts["captions_left"] += len(inserts) - len(kept)
     return written(kept), counts
