@@ -5959,8 +5959,13 @@ def case_names_made_here(work):
     page's picture following; and the names they're kept under make no
     repository's layout together, where a .git/ kept as git/ was the
     repository again and a HEAD beside .objects/ and .refs/ became one
-    (measured, 2026-12-20), nor one name of two. The files here hold a
-    word each and instruct nobody; no file is a repository's config."""
+    (measured, 2026-12-20), nor one name of two. Where a medium can't be
+    moved to its new name, or Pandoc stops partway through writing them,
+    the run stops and the page's media are taken out of the work folder:
+    the media not yet moved, a .git/ among them, were left under the
+    names the Word file gave them (measured, 2026-12-21). The files here
+    hold a word each and instruct nobody; no file is a repository's
+    config."""
     import bags
 
     def fail(message):
@@ -6133,6 +6138,28 @@ def case_names_made_here(work):
     alike, alike_run, alike_said = project("alike", dict(
         settings, **{"src/book/doc.docx": word_of({".Hidden.png": picture,
                                                    "hidden.png": picture})}))
+    # Media whose moves fail: a new name a folder holds, before a .git/'s
+    # files; the same after a HEAD's objects/ and refs/ are moved beside
+    # it; and a new name too long for a file system's 255 bytes. And media
+    # Pandoc can't write all of, a file's name being another's folder.
+    repository = {".git/HEAD": b"dummy\n", ".git/description": b"dummy\n",
+                  ".git/objects/info/packs": b"dummy\n", ".git/refs/heads/main": b"dummy\n"}
+    stuck, stuck_run, stuck_said = project("stuck", dict(
+        settings, **{"src/book/doc.docx": word_of(dict(
+            repository, **{".a": b"dummy\n", "a/x.png": picture}))}))
+    halfway, halfway_run, halfway_said = project("halfway", dict(
+        settings, **{"src/book/doc.docx": word_of({
+            "x/HEAD": b"dummy\n", "x/.objects/info/packs": b"dummy\n",
+            "x/.refs/heads/main": b"dummy\n", "x/.s": b"dummy\n", "x/s/y.png": picture})}))
+    lengthy, lengthy_run, lengthy_said = project("lengthy", dict(
+        settings, **{"src/book/doc.docx": word_of(dict(
+            repository, **{"." + "a" * 250 + ".png": picture, "a" * 250 + ".png": picture}))}))
+    unwritten, unwritten_run, unwritten_said = project("unwritten", dict(
+        settings, **{"src/book/doc.docx": word_of(dict(
+            repository, **{"z": b"dummy\n", "z/y.png": picture}))}))
+
+    def page_folder(folder):
+        return os.path.join(folder, "output", "work", "parts", "book", "doc")
     return [
         ("a Markdown target writes no page as a file a coding assistant takes for its "
          "instructions: the page from CLAUDE.html is written under another name, and the "
@@ -6245,6 +6272,31 @@ def case_names_made_here(work):
          and 'src="doc/media/Hidden-kept.png"' in text(alike, "output", "html", "doc.html")
          and 'src="doc/media/hidden.png"' in text(alike, "output", "html", "doc.html")
          or fail(repr(media_of(alike)) + alike_said[-900:])),
+        ("where a medium can't be moved to the name it's kept under, the run stops, saying "
+         "which and why, and takes the page's media out of the work folder, so a .git/ "
+         "whose files come after it isn't left whole there",
+         lambda: stuck_run.returncode != 0 and "Traceback" not in stuck_said
+         and "doc.docx: media/.a, one of its media, can't be kept in the run's work folder "
+             "as media/a: " in stuck_said
+         and not os.path.exists(page_folder(stuck))
+         and refused(os.path.join(stuck, "output")) == []
+         or fail(repr(media_of(stuck)) + stuck_said[-900:])),
+        ("nor a HEAD beside objects/ and refs/ moved there before the move that failed",
+         lambda: halfway_run.returncode != 0 and "Traceback" not in halfway_said
+         and "media/x/.s, one of its media, can't be kept in the run's work folder as "
+             "media/x/s: " in halfway_said
+         and not os.path.exists(page_folder(halfway))
+         or fail(repr(media_of(halfway)) + halfway_said[-900:])),
+        ("and so where a name it's kept under is too long for a file system, or Pandoc stops "
+         "partway through writing the media",
+         lambda: lengthy_run.returncode != 0 and "Traceback" not in lengthy_said
+         and not os.path.exists(page_folder(lengthy))
+         and unwritten_run.returncode != 0 and "Traceback" not in unwritten_said
+         and not os.path.exists(page_folder(unwritten))
+         and refused(os.path.join(lengthy, "output")) == []
+         and refused(os.path.join(unwritten, "output")) == []
+         or fail(repr(media_of(lengthy)) + lengthy_said[-600:] + repr(media_of(unwritten))
+                 + unwritten_said[-600:])),
     ]
 
 

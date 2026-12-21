@@ -2874,7 +2874,16 @@ def plain_media(folder, intermediate, name):
     objects and refs are written the same way (read). Each is moved to
     another name (kept_names), the reference to it in intermediate, the
     file's page as Pandoc read it, following, and the run says so. Returns
-    how many were moved."""
+    how many were moved.
+
+    A move that fails stops the run with a message, where it was a
+    traceback: a new name a folder already held, one whose folder was a
+    file, or one past a name's 255 bytes (measured, 2026-12-21). Its
+    caller takes the media out of the work folder then (word_media), since
+    those not yet moved are still under the names Pandoc gave them: a .git/
+    left whole beside a dot name that sorts before it and failed, where
+    git status ran the command its config named, or a HEAD beside the
+    objects/ and refs/ moved before it (measured, 2026-12-21)."""
     found = []
     for here, dirs, files in os.walk(folder):
         dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(here, d)))
@@ -2900,8 +2909,13 @@ def plain_media(folder, intermediate, name):
                 f"run's work folder under another name: "
                 f"{os.path.relpath(os.path.dirname(dest), os.path.dirname(folder))} leads "
                 "out of it by a link. Delete output/work/, and run this again.")
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        os.replace(os.path.join(folder, *old.split("/")), dest)
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            os.replace(os.path.join(folder, *old.split("/")), dest)
+        except OSError as error:
+            die(f"{name}: {projectpaths.shown(old)}, one of its media, can't be kept in the "
+                f"run's work folder as {projectpaths.shown(new)}: "
+                f"{error.strerror or error}.")
         # A folder under a dot name that held nothing else goes too.
         emptied = os.path.dirname(old)
         while emptied:
@@ -2936,6 +2950,33 @@ def plain_media(folder, intermediate, name):
         "coding assistant working in that folder may take for its own settings or "
         "instructions.")
     return len(moved)
+
+
+def word_media(base, folder, read):
+    """read(), Pandoc's reading of a Word file with its media extracted
+    into folder and kept by plain_media, with the folder taken out of the
+    run's work folder where the run stops partway, or anything else ends
+    it there. Pandoc writes the media one by one under the names the Word
+    file stores them by, and plain_media moves those it refuses one by
+    one: a Word file whose media are .git/'s files and a name Pandoc
+    couldn't write after them, or a name plain_media couldn't move before
+    them, left .git/ whole in the work folder when the run stopped, where
+    git status ran the command its config named (measured, 2026-12-21).
+    The folder is taken out through no link (projectpaths.linked_above),
+    and left, the link named, where one is on the way to it."""
+    try:
+        return read()
+    except BaseException:
+        root, here = os.path.abspath(P(base).top()), os.path.abspath(folder)
+        if os.path.commonpath([root, here]) == root:
+            link = projectpaths.linked_above(root, here, itself=True)
+            if link:
+                say(f"WARNING: {projectpaths.shown(link)} is a link, so the media Pandoc "
+                    f"wrote under {projectpaths.shown(os.path.relpath(here, root))} were left "
+                    "as they are: delete output/work/.")
+            else:
+                shutil.rmtree(here, ignore_errors=True)
+        raise
 
 
 def variant_media(name):
@@ -4963,11 +5004,15 @@ def read_to_json(base, docs, env, work):
         if moved and TRACE:
             say(f"# {name}: {moved} bookmark(s) moved into the paragraphs "
                 "they precede")
-        run([*pandocrun.PANDOC, "-f", "docx", "-t", "json", repaired,
-             "-o", stem + ".json",
-             "--lua-filter=" + MEDIA_FILTER, "--extract-media=" + stem],
-            env=env, cwd=P(base).run_dir())
-        plain_media(os.path.join(P(base).run_dir(), stem), P(base).raw(stem), name)
+
+        def read():
+            run([*pandocrun.PANDOC, "-f", "docx", "-t", "json", repaired,
+                 "-o", stem + ".json",
+                 "--lua-filter=" + MEDIA_FILTER, "--extract-media=" + stem],
+                env=env, cwd=P(base).run_dir())
+            plain_media(os.path.join(P(base).run_dir(), stem), P(base).raw(stem), name)
+
+        word_media(base, os.path.join(P(base).run_dir(), stem), read)
         # ScreenTips, which Pandoc's reader drops, as the links' titles.
         tips = docxrepair.apply_screentips(repaired, P(base).raw(stem))
         # Word's decorative marker, which Pandoc's reader doesn't read.
@@ -5208,12 +5253,16 @@ def read_variant(base, stem, path, work, env):
         # its relationship ids, which another Word file reuses for other
         # pictures, so in the page's folder one file's pictures took the
         # other's place, and their rows in image-alt.csv were one.
-        run([*pandocrun.PANDOC, "-f", "docx", "-t", "json", repaired, "-o", out,
-             "--lua-filter=" + MEDIA_FILTER,
-             "--extract-media=" + variant_media(name)],
-            env=env, cwd=P(base).run_dir())
-        plain_media(os.path.join(P(base).run_dir(), variant_media(name)),
-                    P(base).media(out) if not os.path.isabs(out) else out, name)
+
+        def read():
+            run([*pandocrun.PANDOC, "-f", "docx", "-t", "json", repaired, "-o", out,
+                 "--lua-filter=" + MEDIA_FILTER,
+                 "--extract-media=" + variant_media(name)],
+                env=env, cwd=P(base).run_dir())
+            plain_media(os.path.join(P(base).run_dir(), variant_media(name)),
+                        P(base).media(out) if not os.path.isabs(out) else out, name)
+
+        word_media(base, os.path.join(P(base).run_dir(), variant_media(name)), read)
         docxrepair.apply_screentips(repaired, P(base).media(out)
                                     if not os.path.isabs(out) else out)
         docxrepair.apply_decorative(repaired, P(base).media(out)
