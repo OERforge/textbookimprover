@@ -18095,7 +18095,8 @@ def check_pages_in_time():
     """A stranger's page read in about its length where the import drops,
     replaces, and finds elements: thousands of siblings dropped
     (htmlparse.drop_all, and drop under lxml), thousands of MathJax
-    formulas in one paragraph and formulas nested thousands deep
+    formulas in one paragraph, formulas nested thousands deep, and a
+    table of thousands of cells as MathJax 2's HTML-CSS draws one
     (lib/mathjax.py), thousands of CKEditor marks (lib/libretexts.py),
     and an EdTech Books chapter or a JSON page holding thousands of
     openings never closed (lib/sitesource.py). Each timed alone, and what
@@ -18165,6 +18166,34 @@ def check_pages_in_time():
         return done is not None and done[1]["tex-follows"] == 20000 \
             and done[0].count("MathJax") == 0 and done[0].count("</script>t") == 20000
 
+    def cells():
+        # MathJax 2's HTML-CSS draws a table by columns, each cell in a box
+        # that says how high it sits and how it's set in its column, and
+        # the rows are found from the heights: 5,000 rows of two cells, set
+        # at the right and the left. 1.0 s under Python 3.13 and 1.4 under
+        # Python 3.9, alone on two processors, where each cell's box was
+        # looked for through a map of the whole table made for that cell,
+        # 46 s (measured, 2026-12-21).
+        spans = iter(range(3, 100000))
+        ids = [[(next(spans), next(spans)) for _ in range(2)] for _ in range(5000)]
+        columns = "".join(
+            '<span style="position: absolute; top: -4em; left: %dem;">'
+            '<span style="position: relative;">%s</span></span>' % (column, "".join(
+                '<span style="position: absolute; top: -%d.5em; %s: 0em;">'
+                '<span class="mtd" id="MathJax-Span-%d"><span class="mn" '
+                'id="MathJax-Span-%d">1</span></span></span>'
+                % ((row, "left" if column else "right") + ids[row][column])
+                for row in range(5000))) for column in range(2))
+        page = ('<html><body><p><span class="MathJax"><span class="math" '
+                'id="MathJax-Span-1"><span class="mtable" id="MathJax-Span-2">'
+                '<span style="position: relative;">%s</span></span></span></span>'
+                "</p></body></html>" % columns)
+        done = timed(lambda: mathjax.rebuilt(page), 20)
+        return done is not None and done[1]["rebuilt"] == 1 \
+            and done[0].count("<mtr>") == 5000 \
+            and done[0].count('<mtr><mtd columnalign="right"><mn>1</mn></mtd>'
+                              '<mtd columnalign="left"><mn>1</mn></mtd></mtr>') == 5000
+
     class Counted:
         def __init__(self):
             self.counts = {}
@@ -18216,6 +18245,8 @@ def check_pages_in_time():
         ("twenty thousand siblings dropped one by one with lxml in time", on("lxml", one_by_one)),
         ("twenty thousand MathJax formulas in one paragraph, each with its TeX after it, read "
          "in time", formulas),
+        ("a table of ten thousand cells as MathJax 2's HTML-CSS draws one read in time, its "
+         "rows found and each cell set as its box says", cells),
         ("twenty thousand CKEditor marks dropped in time, and the spans and paragraphs they "
          "leave empty, but not one holding text", on("lxml", marks)),
         ("and the parser the module chose is its own again after them",

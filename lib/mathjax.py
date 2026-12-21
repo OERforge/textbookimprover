@@ -24,7 +24,12 @@ before Pandoc reads the page, by the first of these that it has:
    CommonHTML in mjx-* element names, and their SVG in data-mml-node. A
    part's role (superscript, lower limit, root index) comes from the
    wrapper that names it, or in SVG from where it sits and its size,
-   since no version draws them in MathML's order.
+   since no version draws them in MathML's order. A table's cell is set
+   at the left or the right of its column where the rendering names
+   that: MathJax 2's HTML-CSS does, in the box that places the cell, and
+   every CommonHTML, in the cell's style; an SVG rendering doesn't, and
+   its tables come back centered. An operator drawn as nothing is left
+   out (_add).
 5. Otherwise a marker, "[formula]", which the output check reports: MathJax
    2's SVG keeps only positioned glyphs, and nothing else can be read.
 
@@ -80,17 +85,64 @@ ARITY = {"mfrac": 2, "mroot": 2, "msup": 2, "msub": 2, "munder": 2,
          "mover": 2, "msubsup": 3, "munderover": 3}
 
 
-def _top(element, within):
-    """The em offset of the nearest positioned span from element up to
-    within: how high MathJax placed it."""
-    parent_of = {c: p for p in within.iter() for c in p}
+def _placed(element, within, parent_of=None):
+    """The style of the nearest span placed at a height, from element up
+    to within: the box MathJax 2's HTML-CSS set it in. parent_of is
+    within's map of child to parent, for a caller that asks of many."""
+    if parent_of is None:
+        parent_of = {c: p for p in within.iter() for c in p}
     node = element
     while node is not None and node is not within:
-        found = re.search(r"(?:^|;)\s*top:\s*(-?[\d.]+)em", node.get("style") or "")
-        if found:
-            return float(found.group(1))
+        style = node.get("style") or ""
+        if re.search(r"(?:^|;)\s*top:\s*-?[\d.]+em", style):
+            return style
         node = parent_of.get(node)
+    return ""
+
+
+def _top(element, within, parent_of=None):
+    """The em offset of the nearest positioned span from element up to
+    within: how high MathJax placed it."""
+    found = re.search(r"(?:^|;)\s*top:\s*(-?[\d.]+)em",
+                      _placed(element, within, parent_of))
+    return float(found.group(1)) if found else None
+
+
+def _side(style):
+    """left or right, as MathJax 2's HTML-CSS set a cell in its column, from
+    its box's style: at the right by `right`, at the left by a `left` in
+    ems, at the center by a `left` in percent (alignBox, in its jax.js,
+    read at 2.7.9). None for the center, MathML's own default, and for a
+    box that says neither."""
+    if re.search(r"(?:^|;)\s*left:\s*-?[\d.]+em", style):
+        return "left"
+    if re.search(r"(?:^|;)\s*right:\s*-?[\d.]+em", style) \
+            and not re.search(r"(?:^|;)\s*left:", style):
+        return "right"
     return None
+
+
+def _text_align(element):
+    """left or right, as a CommonHTML cell's own style names it; every
+    version leaves the center unsaid, its style sheet's default (2.7.9's
+    autoload/mtable.js, and 3.2.1's and 4.1.3's Wrappers/mtd.js)."""
+    found = re.search(r"(?:^|;)\s*text-align:\s*(left|right)\s*(?:;|$)",
+                      element.get("style") or "")
+    return found.group(1) if found else None
+
+
+def _add(node, built):
+    """Append what was built to node, but for an operator MathJax drew
+    nothing for. It's \\left. or \\right., the delimiter that isn't there,
+    or in MathJax 2 one of MathML's invisible operators (U+2061 after a
+    function's name), and Pandoc reads an empty <mo> as neither: as
+    \\operatorname{}, and after a brace and a table as something more in the
+    braces, so no cases. Without it Pandoc reads what it reads from
+    MathJax's own MathML. Kept where the element's children are counted."""
+    if hp.local(built.tag) == "mo" and not built.text and not len(built) \
+            and hp.local(node.tag) not in ARITY:
+        return
+    node.append(built)
 
 
 def _build(element, maker):
@@ -120,8 +172,9 @@ def _build(element, maker):
     # a new row. Without heights, one row, which is at least MathML.
     if name == "mtable" and kids and all(_kind(k) == "mtd" for k in kids):
         rows = []
+        parent_of = {c: p for p in element.iter() for c in p}
         for child in kids:
-            top = _top(child, element)
+            top = _top(child, element, parent_of)
             if rows and rows[-1][0] == top:
                 rows[-1][1].append(child)
             else:
@@ -132,13 +185,18 @@ def _build(element, maker):
             row = maker("mtr", {})
             for child in cells:
                 built, count = _build(child, maker)
+                # A cell set at the left or the right of its column says
+                # so in the box that places it.
+                side = _side(_placed(child, element, parent_of))
+                if side:
+                    built.set("columnalign", side)
                 row.append(built)
                 tokens += count
             node.append(row)
         return node, tokens
     for child in kids:
         built, count = _build(child, maker)
-        node.append(built)
+        _add(node, built)
         tokens += count
     return node, tokens
 
@@ -196,6 +254,13 @@ class _Family:
     def chars(self, element):
         return hp.text_of(element)
 
+    def side(self, element):
+        """left or right, where the rendering names how a cell is set in
+        its column. An SVG rendering names nothing: a cell is drawn where
+        its alignment put it, which says how it's set only beside its
+        own width and its column's, and neither is written."""
+        return None
+
 
 class _CommonHTML2(_Family):
     """MathJax 2's CommonHTML: spans classed mjx-<element>, parts in
@@ -216,6 +281,9 @@ class _CommonHTML2(_Family):
         pieces = [hp.text_of(e) for e in element.iter()
                   if isinstance(e.tag, str) and "mjx-char" in _classes(e)]
         return "".join(pieces) if pieces else hp.text_of(element)
+
+    def side(self, element):
+        return _text_align(element)
 
 
 class _CommonHTML3(_Family):
@@ -241,6 +309,9 @@ class _CommonHTML3(_Family):
                 out.append(text or _hex_chars(re.findall(r"mjx-c([0-9A-F]+)",
                                                          e.get("class") or "")))
         return "".join(out)
+
+    def side(self, element):
+        return _text_align(element)
 
 
 class _SVG3(_Family):
@@ -380,10 +451,12 @@ def _build_named(element, family, maker):
     if name in ARITY and len(kids) != ARITY[name]:
         name = "mrow"
     node = maker(name, {})
+    if name == "mtd" and family.side(element):
+        node.set("columnalign", family.side(element))
     tokens = 0
     for child in kids:
         built, count = _build_named(child, family, maker)
-        node.append(built)
+        _add(node, built)
         tokens += count
     return node, tokens
 
@@ -578,7 +651,7 @@ def rebuilt(markup):
                 build = lambda child: _build_named(child, family, maker)
             for child in children:
                 built, count = build(child)
-                formula.append(built)
+                _add(formula, built)
                 tokens += count
         if formula is not None and tokens:
             _replace(parent, rendering, formula)

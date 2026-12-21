@@ -11,6 +11,11 @@ MathML for the formula (or the formula's source, where the TeX itself was
 recovered). No real page of these kinds has been read yet, so the path is
 rated as needing more testing in docs/formats.md.
 
+The renderings in tests/fixtures/mathjax/tables.json are of five formulas
+that turn on how a table's cells are set in their columns and on an
+operator MathJax draws nothing for, MathJax 2's HTML-CSS among them, drawn
+in a browser: what a rendering names of a cell's place must come back.
+
 Needs html5lib or lxml, and Pandoc.
 """
 import importlib.util
@@ -59,12 +64,15 @@ def pandoc_tex(html):
 
 def same(a, b):
     def norm(tex):
-        # Pandoc 3.15 writes a brace before a table of two columns set at
-        # the left, its closing fence empty, as cases; where the table's
-        # alignment is lost, still as a brace before a matrix.
+        # Pandoc writes a brace before a table of two columns set at the
+        # left, with nothing to close it, as cases. Which side has that
+        # differs: Pandoc 3.15 reads it from MathJax's own MathML, which
+        # says it once for the table, and 3.14 and 3.13 don't; every one
+        # reads it from a rebuilt cell that says it; and an SVG rendering
+        # doesn't say. table_checks() holds each to its own.
         tex = tex.replace("\\begin{cases}", "\\{\\begin{matrix}") \
                  .replace("\\end{cases}", "\\end{matrix}")
-        tex = re.sub(r"\\(left|right|operatorname|limits)", "", tex)
+        tex = re.sub(r"\\(left|right|limits)", "", tex)
         return re.sub(r"[\s{}.]", "", tex)
     return [norm(x) for x in a] == [norm(x) for x in b]
 
@@ -144,6 +152,67 @@ def rendering_checks(mathjax, samples):
                "; ".join(problems))
 
 
+# The renderings that name how a cell is set in its column: MathJax 2's
+# HTML-CSS in the box that places it, every CommonHTML in the cell's style.
+NAMED = {"mj2-htmlcss": "MathJax 2 HTML-CSS", "mj2-chtml": "MathJax 2 CommonHTML",
+         "mj3-chtml-bare": "MathJax 3 CommonHTML", "mj4-chtml-bare": "MathJax 4 CommonHTML"}
+UNNAMED = {"mj3-svg-bare": "MathJax 3 SVG"}
+
+
+def table_checks(mathjax, tables):
+    """Tables and operators drawn as nothing, read back from a rendering's
+    structure alone and handed to Pandoc."""
+    refs = {name: pandoc_tex(mml) for name, mml in tables["mj2-mml"].items()}
+
+    def read(family, name):
+        html = re.sub(r'\sdata-latex="[^"]*"', "", tables[family][name])
+        page, counts = mathjax.rebuilt(
+            "<!DOCTYPE html><html><body><p>%s</p></body></html>" % html)
+        if [k for k, n in counts.items() if n] != ["rebuilt"]:
+            return "went %s" % [k for k, n in counts.items() if n]
+        return " ".join(pandoc_tex(re.sub(r"^.*?<body>|</body>.*$", "", page,
+                                          flags=re.S)))
+
+    def held(families, name, test):
+        """(ok, detail): test holds of what each family's rendering of the
+        formula reads as."""
+        wrong = ["%s read as %s" % (label, got) for label, got in
+                 ((label, read(family, name)) for family, label in families.items())
+                 if not test(got)]
+        return not wrong, "; ".join(wrong)
+
+    everything = dict(NAMED, **UNNAMED)
+    yield ("a brace before a table set at the left is cases again, from a rendering "
+           "that names how a cell is set",) + held(
+               NAMED, "cases", lambda tex: "\\begin{cases}" in tex
+               and "\\left" not in tex and "matrix" not in tex)
+    yield ("and before a table set at the center it's a brace before a matrix",) + held(
+        everything, "brace", lambda tex: "\\left\\{" in tex and "\\begin{matrix}" in tex
+        and "\\right." in tex and "cases" not in tex)
+    yield ("columns set at the right and the left are aligned again",) + held(
+        NAMED, "aligned", lambda tex: "\\begin{aligned}" in tex)
+    yield ("and an array keeps each column's place, a null delimiter before it",) + held(
+        NAMED, "array", lambda tex: "\\left. \\begin{array}{rcl}" in tex
+        and "\\right\\}" in tex)
+    yield ("an SVG rendering names no cell's place, and its tables come back "
+           "centered",) + held(
+               UNNAMED, "cases", lambda tex: "\\left\\{" in tex
+               and "\\begin{matrix}" in tex and "\\right." in tex)
+    problems = []
+    for name in tables["_sources"]:
+        ok, detail = held(everything, name, lambda tex: "\\operatorname{}" not in tex)
+        if not ok:
+            problems.append(detail)
+    ok, detail = held(everything, "nothing",
+                      lambda tex: [tex] == [" ".join(refs["nothing"])]
+                      and "\\sin x" in tex and "\\left. \\frac" in tex)
+    if not ok:
+        problems.append(detail)
+    yield ("an operator drawn as nothing, a null delimiter or MathJax 2's function "
+           "application, leaves nothing: no \\operatorname{}, and a formula of both "
+           "reads as MathJax's own MathML does", not problems, "; ".join(problems))
+
+
 def pipeline_checks(samples):
     """A saved page with one formula that can be read back and one that
     can't, converted: MathML in the page, and the lost one reported. And
@@ -219,9 +288,12 @@ def main():
     with open(os.path.join(HERE, "fixtures", "mathjax", "renderings.json"),
               encoding="utf-8") as fh:
         samples = json.load(fh)
+    with open(os.path.join(HERE, "fixtures", "mathjax", "tables.json"),
+              encoding="utf-8") as fh:
+        tables = json.load(fh)
     failures = total = 0
     for name, ok, detail in list(rendering_checks(mathjax, samples)) + list(
-            pipeline_checks(samples)):
+            table_checks(mathjax, tables)) + list(pipeline_checks(samples)):
         total += 1
         if ok:
             print("  ok    %s" % name)
