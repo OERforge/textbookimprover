@@ -12607,6 +12607,56 @@ def case_word_part_ill_formed(work):
     ]
 
 
+def case_word_document_type(work):
+    """A Word source a part of which declares a document type stops the
+    run with a line naming the file and the part, before Pandoc reads it
+    and nothing converted: its document, whose entity Pandoc 3.14 and 3.15
+    each put in a page in place of its name, and its styles in UTF-16,
+    which Pandoc 3.15 reads. The entity is a word."""
+    results = {}
+    for name, part, change in (
+            ("entity", "word/document.xml",
+             lambda data: data.replace(b"?>", b'?><!DOCTYPE w:document [<!ENTITY said '
+                                       b'"entitys-word">]>', 1)
+             .replace(b"</w:body>", b"<w:p><w:r><w:t>&said;</w:t></w:r></w:p></w:body>", 1)),
+            ("wide", "word/styles.xml",
+             lambda data: data.replace(b"?>", b"?><!DOCTYPE w:styles>", 1)
+             .decode("utf-8").encode("utf-16"))):
+        folder = os.path.join(work, name)
+        os.makedirs(folder)
+        with zipfile.ZipFile(os.path.join(FIXTURES, "metadata.docx")) as source, \
+                zipfile.ZipFile(place(folder, name + ".docx"), "w",
+                                zipfile.ZIP_DEFLATED) as out:
+            for info in source.infolist():
+                data = source.read(info)
+                out.writestr(info, change(data) if info.filename == part else data)
+        result = convert(folder, fixtures=())
+        written = [os.path.join(here, f) for here, _, files in os.walk(folder) for f in files
+                   if not f.endswith(".docx")]
+        held = []
+        for path in written:
+            with open(path, "rb") as fh:
+                if b"entitys-word" in fh.read():
+                    held.append(path)
+        results[name] = (result, result.stdout + result.stderr, written, held)
+
+    def stopped(name, part):
+        result, said, written, held = results[name]
+        return result.returncode != 0 and "Traceback" not in said \
+            and f"{name}.docx can't be read as a Word file: its part {part} declares a " \
+                "document type" in said \
+            and not any(path.endswith((".html", os.sep + name + ".json")) for path in written) \
+            and held == [] or fail(said[-800:] + repr(held))
+    return [
+        ("a Word source whose document declares a document type and uses its entity stops the "
+         "run with a line naming the part, before Pandoc reads it: no page, no intermediate, "
+         "and the entity's word in no file the run wrote",
+         lambda: stopped("entity", "word/document.xml")),
+        ("and so does one whose styles declare one in UTF-16",
+         lambda: stopped("wide", "word/styles.xml")),
+    ]
+
+
 def case_word_bookmarks(work):
     """A docx target keeps the bookmarks a link goes to, from its own page
     or another, and JAWS's table bookmarks, and drops the rest, which NVDA
@@ -19769,6 +19819,7 @@ CASES = [
     ("a pdf target whose LaTeX runs out of room", case_pdf_capacity),
     ("a Word source whose part holds more than it declares", case_word_part_lies),
     ("a Word source whose document isn't well-formed XML", case_word_part_ill_formed),
+    ("a Word source whose part declares a document type", case_word_document_type),
     ("a docx target's bookmarks", case_word_bookmarks),
     ("a docx target's links between pages", case_word_page_links),
     ("a page's title heading, and the title page", case_title_heading),

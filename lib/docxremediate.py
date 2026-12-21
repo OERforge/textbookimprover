@@ -1458,7 +1458,8 @@ def remediate(source, destination, tables=None, alts=None, titles=None, compat=F
     (languages.for_copy); places and minus, the filter's places for this
     file's math typed as text and its minus signs, its pictures'
     descriptions' too (math_places, minus_places). Returns a dict of
-    counts."""
+    counts; raises ValueError where a part of source declares a document
+    type (docxrepair.refuse_typed)."""
     counts = {"compat": 0, "links": 0, "equations_repaired": 0,
               "equation_characters": 0, "text_equations": 0,
               "text_equations_left": 0, "equations_kept": 0, "relanguaged": 0,
@@ -1471,6 +1472,11 @@ def remediate(source, destination, tables=None, alts=None, titles=None, compat=F
     with zipfile.ZipFile(source) as z:
         infos = z.infolist()
         parts = {i.filename: bags.read_member(z, i.filename) for i in infos}
+    # Pandoc reads the file's own parts beside the document (its
+    # equations' probe), so one that declares a document type is refused
+    # here as a run's reading refuses it (docxrepair.typed_parts).
+    import docxrepair
+    docxrepair.refuse_typed(parts)
     source_parts = dict(parts)
     # Each part's text as a parser reads it (xmltext.plain), and a part
     # written again only where a decision changed that text.

@@ -30456,6 +30456,111 @@ def check_instruction_files():
     ]
 
 
+def check_word_document_types():
+    """A Word file a part of which declares a document type, whose
+    entities a reader puts in place of their names, refused before Pandoc
+    reads it (docxrepair.typed_parts): "<!DOCTYPE" found in any case, as
+    UTF-8 and as UTF-16 and UTF-32 in either byte order, which Pandoc 3.15
+    reads, and nothing else taken for it; in every XML part and in the
+    part _rels/.rels names as the document whatever its name, and not in a
+    picture's file, where a drawing's own may stand; by a run's reading
+    (repaired_copy), which writes nothing then, by a copy's remediation,
+    and by util/remediate.py, which says so and copies nothing; and a part
+    of 20 MB read for one in time. The files hold a word each, and the
+    entity is a word."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import docxrepair
+    import docxremediate
+    import xmltext
+    work = scratch("word-doctype-")
+    with zipfile.ZipFile(os.path.join(ROOT, "tests", "fixtures", "tables.docx")) as z:
+        parts = {i.filename: z.read(i.filename) for i in z.infolist()}
+    declared = b'<!DOCTYPE w:document [<!ENTITY said "dummy">]>'
+
+    def with_type(data, declaration=declared):
+        at = data.index(b"?>") + 2
+        return data[:at] + declaration + data[at:]
+
+    def typed(changes, gone=()):
+        given = {n: d for n, d in parts.items() if n not in gone}
+        given.update(changes)
+        return docxrepair.typed_parts(given)
+
+    def written(name, changes):
+        path = os.path.join(work, name)
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+            for n, d in dict(parts, **changes).items():
+                out.writestr(n, d)
+        return path
+
+    found = [xmltext.declares_type(d) for d in (
+        b"<!DOCTYPE a>", b"<!doctype a>", "<!DocType a>".encode("utf-16-le"),
+        "\ufeff<!DOCTYPE a>".encode("utf-16-be"), "<!DOCTYPE a>".encode("utf-32-le"),
+        "<!DOCTYPE a>".encode("utf-32-be"), b"<w:t>DOCTYPE</w:t>", b"<!-- -->",
+        b"<! DOCTYPE a>", "<w:t>&lt;!DOCTYPE</w:t>".encode("utf-16-le"))]
+    document = with_type(parts["word/document.xml"])
+    renamed_rels = parts["_rels/.rels"].replace(b'Target="word/document.xml"',
+                                                b'Target="/word/main.dat"')
+    named = [typed({"word/document.xml": document}),
+             typed({"word/styles.xml": with_type(parts["word/styles.xml"])
+                    .decode("utf-8").encode("utf-16")}),
+             typed({"word/_rels/document.xml.rels": with_type(
+                 parts["word/_rels/document.xml.rels"])}),
+             typed({"customXml/item1.xml": with_type(parts["customXml/item1.xml"],
+                                                     b"<!doctype item>")}),
+             typed({"_rels/.rels": renamed_rels, "word/main.dat": document},
+                   gone=("word/document.xml",)),
+             typed({"_rels/.rels": renamed_rels, "word/main.dat": parts["word/document.xml"]},
+                   gone=("word/document.xml",)),
+             typed({"word/media/drawn.svg": b'<?xml version="1.0"?><!DOCTYPE svg PUBLIC '
+                    b'"-//W3C//DTD SVG 1.1//EN" "svg11.dtd"><svg/>'}),
+             typed({})]
+    source = written("typed.docx", {"word/document.xml": document.replace(
+        b"</w:body>", b"<w:p><w:r><w:t>&said;</w:t></w:r></w:p></w:body>", 1)})
+    copy = os.path.join(work, "repaired.docx")
+    try:
+        docxrepair.repaired_copy(source, copy)
+        read = "read"
+    except ValueError as error:
+        read = str(error)
+    try:
+        docxremediate.remediate(source, os.path.join(work, "remediated.docx"))
+        remediated = "remediated"
+    except ValueError as error:
+        remediated = str(error)
+    out = os.path.join(work, "copies")
+    tool = subprocess.run([sys.executable, os.path.join(ROOT, "util", "remediate.py"), source,
+                           "--out", out], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    large = b"<w:p><w:r><w:t>dummy</w:t></w:r></w:p>" * 500000
+    return [
+        ("\"<!DOCTYPE\" found in any case, as UTF-8, UTF-16, and UTF-32 in either byte order, "
+         "and nothing else taken for it",
+         lambda: found == [True] * 6 + [False] * 4 or fail(repr(found))),
+        ("a Word file's part that declares one is named: its document, its styles in "
+         "UTF-16, a part's relationships, a part of its own in lower case, and the part "
+         "_rels/.rels names as the document whatever its name; not a picture's file, and "
+         "not a part of a file that declares none",
+         lambda: named == [["word/document.xml"], ["word/styles.xml"],
+                           ["word/_rels/document.xml.rels"], ["customXml/item1.xml"],
+                           ["word/main.dat"], [], [], []]
+         or fail(repr(named))),
+        ("a run's reading of such a file refuses it, naming the part, and writes no copy",
+         lambda: read.startswith("its part word/document.xml declares a document type")
+         and not os.path.exists(copy) or fail(read)),
+        ("and so does a copy's remediation, and util/remediate.py, which says so and copies "
+         "nothing",
+         lambda: remediated.startswith("its part word/document.xml declares a document type")
+         and tool.returncode == 1
+         and "typed.docx can't be read as a Word file: its part word/document.xml declares a "
+             "document type" in tool.stderr
+         and not os.path.exists(os.path.join(out, "typed.docx"))
+         or fail(remediated + tool.stderr[-600:])),
+        ("a part of 20 MB read for one in time",
+         lambda: timed(lambda: (xmltext.declares_type(large),), 4) == (False,)),
+    ]
+
+
 def check_names_made_here():
     """A name TextbookImprover makes itself, or one a file system would
     find a refused name by, held as a book's own names are: two more names
@@ -31759,6 +31864,7 @@ GROUPS = [
     ("an SVG's repeated ids found in time", check_svg_ids_in_time),
     ("XSLT, found by the active-content check", check_active_xslt),
     ("a manifest that declares a document type", check_manifest_declares_nothing),
+    ("a Word file whose part declares a document type", check_word_document_types),
     ("AGENTS.md's links and the options it names", check_agents_file),
     ("a character-set switch, found by the active-content check", check_active_charset_switch),
     ("a page's encoding as the site unpacker reads it", check_site_page_encodings),

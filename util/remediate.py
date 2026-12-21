@@ -105,11 +105,16 @@ def main(argv=None):
             print(f"remediate: {path} would be overwritten; choose another --out", file=sys.stderr)
             return 2
         if ext.lower() == ".docx":
-            counts = docxremediate.remediate(path, out, resolved.get(stem, []), alts.get(stem, {}),
-                                             titles, args.compat, args.include_guesses,
-                                             replacements={u: r for u, (r, _) in links.items() if r},
-                                             language=args.language,
-                                             equations=args.repair_equations)
+            try:
+                counts = docxremediate.remediate(
+                    path, out, resolved.get(stem, []), alts.get(stem, {}), titles, args.compat,
+                    args.include_guesses, replacements={u: r for u, (r, _) in links.items() if r},
+                    language=args.language, equations=args.repair_equations)
+            except ValueError as exc:
+                print(f"remediate: {path} can't be read as a Word file: {exc}; not copied",
+                      file=sys.stderr)
+                failed += 1
+                continue
         elif ext.lower() in (".html", ".htm"):
             counts = htmlremediate.remediate(path, out, resolved_html.get(stem, []), page_alts,
                                              links, args.language)

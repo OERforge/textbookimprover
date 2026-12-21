@@ -48,6 +48,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import html
+import posixpath
 import re
 import zipfile
 
@@ -1735,22 +1736,81 @@ READ_PARTS = ("word/document.xml", "word/footnotes.xml", "word/endnotes.xml",
               "word/numbering.xml", "word/styles.xml", "word/settings.xml")
 
 
+def typed_parts(parts):
+    """The names of those of parts, {a Word file's member: its bytes},
+    that declare a document type (xmltext.declares_type), sorted: every
+    XML part (.xml or .rels), and the part _rels/.rels names as the
+    document, which Pandoc's reader reads whatever its name
+    (getDocumentXmlPath, Readers/Docx/Parse.hs, read at 3.15). Word writes
+    none. A document type declares entities, which a parser puts in place
+    of their names: Pandoc put an internal entity's text in a page from
+    such a file under 3.14 and 3.15, and 3.15 read twenty million
+    characters an entity made of a declaration of eight megabytes, in 1.4
+    seconds, where it stops at ten million nested; an entity naming a
+    file stops both, the file not read (measured, 2026-12-17 and 18). So
+    a run refuses such a file before Pandoc reads it, as it refuses a part
+    that isn't XML, and its own reading of the parts never meets one."""
+    named = [name for name, data in parts.items()
+             if name.endswith((".xml", ".rels")) and xmltext.declares_type(data)]
+    document = _office_document(parts)
+    if document and document not in named and xmltext.declares_type(parts[document]):
+        named.append(document)
+    return sorted(named)
+
+
+def refuse_typed(parts):
+    """Raise ValueError, naming the first, where parts, a Word file's
+    members, hold a part that declares a document type (typed_parts)."""
+    typed = typed_parts(parts)
+    if typed:
+        raise ValueError(f"its part {typed[0]} declares a document type (<!DOCTYPE), which "
+                         "Word never writes and whose entities a reader would put in place of "
+                         "their names")
+
+
+def _office_document(parts):
+    """The member of parts that _rels/.rels names as the document, as
+    Pandoc's reader finds it (one / at its start dropped), or None: none
+    named, none there, or a .rels that isn't XML, which Pandoc can't read
+    either. Read only where _rels/.rels itself declares no document type."""
+    import xml.etree.ElementTree as ET
+    rels = parts.get("_rels/.rels")
+    if rels is None or xmltext.declares_type(rels):
+        return None
+    try:
+        root = ET.fromstring(rels)
+    except ET.ParseError:
+        return None
+    for rel in root:
+        if rel.tag.rsplit("}", 1)[-1] == "Relationship" \
+                and (rel.get("Type") or "").endswith("relationships/officeDocument"):
+            target = rel.get("Target") or ""
+            target = target[1:] if target.startswith("/") else target
+            for name in (target, posixpath.normpath(target)):
+                if name in parts:
+                    return name
+            return None
+    return None
+
+
 def repaired_copy(source, destination, headings="keep", deletions="accept", notes=None):
     """Write a copy of the .docx with the repairs applied to
     word/document.xml and word/footnotes.xml, the bar accents and the
     display paragraphs of several equations to word/endnotes.xml too, and every other part byte for byte (its XML as a parser reads it), after the book's word.headings and word.tracked_deletions
     (lib/wordrepairs.py). Returns how many bookmarks moved; a heading
     setting that can't apply to the file is appended to notes. Raises
-    ValueError where a part the repairs read (READ_PARTS, and the
-    document's relationships) isn't well-formed XML, which Pandoc's reader
-    refuses too: such a part can open thousands of an element it never
-    closes, which the patterns here would each read on from to its end
+    ValueError where a part declares a document type (typed_parts), and
+    where a part the repairs read (READ_PARTS, and the document's
+    relationships) isn't well-formed XML, which Pandoc's reader refuses
+    too: such a part can open thousands of an element it never closes,
+    which the patterns here would each read on from to its end
     (xmltext.ill_formed)."""
     import wordrepairs
     moved = 0
     with zipfile.ZipFile(source) as zin:
         infos = zin.infolist()
         parts = {i.filename: bags.read_member(zin, i.filename) for i in infos}
+    refuse_typed(parts)
     for name, data in parts.items():
         if name in READ_PARTS or name.startswith("word/_rels/") and name.endswith(".rels"):
             wrong = xmltext.ill_formed(data)

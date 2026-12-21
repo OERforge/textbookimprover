@@ -29,6 +29,12 @@ OPENER = re.compile(r"<!--|<\?|<!\[CDATA\[")
 CLOSER = {"<!--": "-->", "<?": "?>", "<![CDATA[": "]]>"}
 # An XML declaration, which may only come first and is kept.
 DECLARATION = re.compile(r"<\?xml\s")
+# "<!DOCTYPE" in a part's bytes, in any case, as UTF-8 or another
+# encoding that writes ASCII as itself, and as UTF-16 or UTF-32 in either
+# byte order: Pandoc 3.15 reads a part in UTF-16 (notes/PANDOC-NOTES.md).
+# Each gap is bounded, so a search reads a part once.
+DOCUMENT_TYPE = re.compile(b"\\x00{0,3}".join(re.escape(bytes([c])) for c in b"<!doctype"),
+                           re.IGNORECASE)
 
 
 def escape(text):
@@ -61,6 +67,14 @@ def plain(text):
         found = OPENER.search(text, at)
     out.append(text[at:])
     return "".join(out)
+
+
+def declares_type(data):
+    """True where data, a part's bytes, holds "<!DOCTYPE" anywhere, in any
+    case and in any of the encodings DOCUMENT_TYPE reads, so that a part a
+    parser could take for one with a document type, whose entities it
+    would put in place of their names, is never taken for one without."""
+    return bool(DOCUMENT_TYPE.search(data))
 
 
 def ill_formed(data):

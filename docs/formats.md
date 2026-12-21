@@ -46,6 +46,8 @@ A link to another of the book's Word files, to the file or to a bookmark in it, 
 
 A display paragraph of more than one equation, which PowerPoint shows one under another (it wasn't tried in Word), is read as a display formula for each, where Pandoc's reader reads the paragraph whole as one formula, its equations run together (`{a = 1}{b = 2}`). A paragraph holding anything else between its equations is read as the reader reads it.
 
+**A Word file a part of which declares a document type stops the run**, naming the file and the part, before Pandoc reads it. A document type (`<!DOCTYPE`) declares entities, which Pandoc's reader puts in place of their names, so a file from someone else could make a page's text of a declaration of any size; Word writes none. Every XML part is read for one, in any case and in UTF-8 or UTF-16, and so is the part the file names as its document, whatever its name; a picture's own file, an SVG's, isn't. A part that isn't well-formed XML stops the run the same way. `util/remediate.py` refuses such a file too, and copies the others.
+
 Two repairs change what reading a Word file means, and each is a setting, decided once for the book and applied both to what the conversion reads and to a `source` target's copy, so the book and the author's file agree ([settings](conversion-settings.md)):
 
 - **`word.tracked_deletions`.** Text deleted with Word's tracked changes is dropped on reading by default (`accept`), as Word's Accept All Changes and Pandoc drop it, and the run names each file that has any, since a before-and-after example loses its "before". `strike` keeps it as ordinary struck-through text, which reaches HTML as `<del>`.
