@@ -194,9 +194,9 @@ def main():
     # CLAUDE.md, which a run before 2026-12-19 wrote for a page named
     # CLAUDE.html, or a page whose name begins with a dot. Renamed as a
     # piece is, its references following.
-    taken, other = set(stems) | set(names.values()), {}
+    taken, other, numbers = set(stems) | set(names.values()), {}, {}
     for stem in stems:
-        name, why = bags.written_stem(names.get(stem, stem), ext, taken)
+        name, why = bags.written_stem(names.get(stem, stem), ext, taken, numbers=numbers)
         if why:
             taken.add(name)
             names[stem] = name

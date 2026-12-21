@@ -322,7 +322,7 @@ def instruction_file(path):
         in INSTRUCTION_NAMES
 
 
-def written_stem(stem, extension, taken=(), empty="page"):
+def written_stem(stem, extension, taken=(), empty="page", numbers=None):
     """(the stem to write a file under, why it isn't stem or ""), for a
     file TextbookImprover names itself, with extension after it, from a
     name in someone else's book: a page an unpacker or a target writes as
@@ -336,7 +336,14 @@ def written_stem(stem, extension, taken=(), empty="page"):
     coding assistant takes for its instructions (instruction_file), and
     where either changed it, a number while taken, the stems already
     given, holds it. A stem that needs neither comes back as it is,
-    whatever taken holds."""
+    whatever taken holds.
+
+    numbers, {a changed stem: the number its next search begins at}, is
+    kept by a caller that names many files with one taken, adding each
+    name given to it, so a stem's number goes on from the last one given:
+    begun at 2 each time, 8,000 pages that come to one name took 4.2 s,
+    the square of them (measured, 2026-12-21), as a Word file's kept media
+    had (convert.kept_names)."""
     plain, why = stem, ""
     if dot_name(stem):
         why = "written without the dot its name began with"
@@ -348,9 +355,12 @@ def written_stem(stem, extension, taken=(), empty="page"):
         plain = plain.rstrip(". ") + "-page"
     if not why:
         return stem, ""
-    base, n = plain, 2
+    base = plain
+    n = 2 if numbers is None else numbers.get(base, 2)
     while plain in taken:
         plain, n = f"{base}-{n}", n + 1
+    if numbers is not None:
+        numbers[base] = n
     return plain, why
 
 

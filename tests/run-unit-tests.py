@@ -30471,9 +30471,37 @@ def check_names_made_here():
     import archives
     import bags
     import unpacking
-    kept_names = load(os.path.join(ROOT, "bin", "convert.py"), "convert_kept").kept_names
+    converting = load(os.path.join(ROOT, "bin", "convert.py"), "convert_kept")
+    kept_names = converting.kept_names
     alike = ["media/" + "." * i + "d/" + "." * j + "a.png"
              for i in range(1, 201) for j in range(1, 61)]
+    # Twelve thousand pages' names that come to one, a, once their dots
+    # and the characters HFS+ passes over are gone.
+    pages = ["." + "\u200d" * i + "." * j + "a" for i in range(120) for j in range(1, 101)]
+
+    def page_files():
+        with contextlib.redirect_stderr(io.StringIO()):
+            return converting.markdown_file_stems(pages, type("Target", (), {"name": "md"}))
+
+    def numbers_dropped():
+        """Each call of bags.written_stem in bin/, lib/, and util/ that
+        gives it the names taken and not the numbers kept with them."""
+        import ast
+        calls, wrong = 0, []
+        for folder in ("bin", "lib", "util"):
+            for name in sorted(os.listdir(os.path.join(ROOT, folder))):
+                if not name.endswith(".py"):
+                    continue
+                with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
+                    tree = ast.parse(fh.read())
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(
+                            node.func, "id", None)) == "written_stem" and (
+                            len(node.args) > 2 or any(k.arg == "taken" for k in node.keywords)):
+                        calls += 1
+                        if not any(k.arg == "numbers" for k in node.keywords):
+                            wrong.append(f"{folder}/{name}:{node.lineno}")
+        return calls, wrong
     more = [bags.instruction_file(n) for n in ("AGENT.md", "notes/agents.LOCAL.md")]
     found = [bags.instruction_file(n) for n in (
         "CLAUDE.md.", "CLAUDE.md ", "claude.md. .", "CLAUDE\u200d.md", "\ufeffAGENTS.md",
@@ -30544,6 +30572,14 @@ def check_names_made_here():
          "given a name of its own, in time",
          lambda: (lambda kept: kept is not None and len(set(kept[0].values())) == 12000
                   and kept[1] == [])(timed(lambda: kept_names(alike), 4))),
+        ("and twelve thousand pages a Markdown target writes, which come to one name, each "
+         "given a file of its own, in time: a stem's number goes on from the last one given",
+         lambda: (lambda files: files is not None and len(set(files.values())) == 12000
+                  and "a" in files.values())(timed(page_files, 4))),
+        ("every call that gives bags.written_stem the names taken gives it the numbers kept "
+         "with them",
+         lambda: (lambda calls, wrong: calls >= 3 and wrong == [] or fail(repr(wrong)))(
+             *numbers_dropped())),
         ("a stem that makes no refused name is written as it is, whatever is taken",
          lambda: stems[0] == ("ch1", "") and stems[3] == ("CLAUDE", "")
          and stems[9] == ("ch\u200d1", "") and stems[12] == ("ch1", "")

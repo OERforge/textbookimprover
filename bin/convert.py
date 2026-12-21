@@ -9047,9 +9047,9 @@ def markdown_file_stems(stems, target):
     the target's folder (measured, 2026-12-19). Each is said, and the
     links to it follow: a merged file's as the files are joined
     (retarget_links), a page's by links_to_renamed."""
-    taken, changed = set(stems), {}
+    taken, changed, numbers = set(stems), {}, {}
     for stem in stems:
-        name, why = bags.written_stem(stem, ".md", taken)
+        name, why = bags.written_stem(stem, ".md", taken, numbers=numbers)
         if why:
             taken.add(name)
             changed[stem] = name

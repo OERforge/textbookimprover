@@ -339,9 +339,9 @@ def main():
     # each written as one of those names (measured, 2026-12-19). Such a
     # page gets another name, and the links to it follow, where a page
     # whose own file has the name is left out.
-    taken = {p["name"] for p in pages}
+    taken, numbers = {p["name"] for p in pages}, {}
     for page in pages:
-        name, why = bags.written_stem(page["name"], ".md", taken)
+        name, why = bags.written_stem(page["name"], ".md", taken, numbers=numbers)
         if why:
             notes.append((page["relative"], "name-changed", f"{why}: {name}.md"))
             taken.add(name)
