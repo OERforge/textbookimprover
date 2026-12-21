@@ -145,11 +145,26 @@ def _add(node, built):
     node.append(built)
 
 
+def _drawn(element):
+    """The characters an element holds, as they are: htmlparse.text_of
+    takes a no-break space for a space, and drops one at either end."""
+    return "".join(element.itertext())
+
+
+def _trimmed(text):
+    """A token's text without the zero-width spaces MathJax draws, and
+    with the spaces MathML itself passes over gone from its ends and one
+    for each run of them inside. A no-break space stays: it's how every
+    version draws the space that begins or ends \\text{ and }, and all
+    there is of ~."""
+    return re.sub(r"[ \t\n\r\f]+", " ", text.replace("\u200b", "")).strip(" ")
+
+
 def _build(element, maker):
     kind = _kind(element)
     if kind in TOKENS:
         node = maker(kind, {})
-        node.text = hp.text_of(element).replace("\u200b", "").strip()
+        node.text = _trimmed(_drawn(element))
         return node, 1
     name = "mrow" if kind == "texatom" else kind
     kids = [] if kind == "mspace" else _math_children(element)
@@ -252,7 +267,7 @@ class _Family:
         return None
 
     def chars(self, element):
-        return hp.text_of(element)
+        return _drawn(element)
 
     def side(self, element):
         """left or right, where the rendering names how a cell is set in
@@ -278,9 +293,9 @@ class _CommonHTML2(_Family):
         return None
 
     def chars(self, element):
-        pieces = [hp.text_of(e) for e in element.iter()
+        pieces = [_drawn(e) for e in element.iter()
                   if isinstance(e.tag, str) and "mjx-char" in _classes(e)]
-        return "".join(pieces) if pieces else hp.text_of(element)
+        return "".join(pieces) if pieces else _drawn(element)
 
     def side(self, element):
         return _text_align(element)
@@ -440,7 +455,7 @@ def _build_named(element, family, maker):
     kind = family.kind(element)
     if kind in TOKENS:
         node = maker(kind, {})
-        node.text = _plain(family.chars(element).replace("\u200b", "").strip(), kind)
+        node.text = _plain(_trimmed(family.chars(element)), kind)
         return node, 1
     name = "mrow" if kind in ("texatom", "semantics") else kind
     parts = [] if kind == "mspace" else _parts(element, family)

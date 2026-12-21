@@ -2,7 +2,8 @@
 // mathjax-node@2, then node make-tables.js, then python3 make-tables.py, which
 // adds MathJax 2's HTML-CSS renderings, drawn in a browser, and writes the file.
 // Renders formulas that turn on how a table's cells are set in their columns
-// and on operators MathJax draws nothing for, with MathJax 2, 3, and 4.
+// on operators MathJax draws nothing for, and on the spaces at the ends of a
+// formula's text, with MathJax 2, 3, and 4.
 const fs = require('fs');
 const FORMULAS = {
   cases: 'f(x) = \\begin{cases} x^2 & x \\ge 0 \\\\ -x & x < 0 \\end{cases}',
@@ -10,6 +11,7 @@ const FORMULAS = {
   aligned: '\\begin{aligned} a &= b + c \\\\ a + d &= e \\end{aligned}',
   array: '\\left. \\begin{array}{rcl} 1 & 22 & 333 \\\\ 333 & 1 & 22 \\end{array} \\right\\}',
   nothing: '\\sin x + \\left. \\frac{a}{b} \\right)',
+  text: 'x \\text{ and } y~z',
 };
 const names = Object.keys(FORMULAS);
 const out = {_sources: FORMULAS};

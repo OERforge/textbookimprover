@@ -11,10 +11,11 @@ MathML for the formula (or the formula's source, where the TeX itself was
 recovered). No real page of these kinds has been read yet, so the path is
 rated as needing more testing in docs/formats.md.
 
-The renderings in tests/fixtures/mathjax/tables.json are of five formulas
-that turn on how a table's cells are set in their columns and on an
-operator MathJax draws nothing for, MathJax 2's HTML-CSS among them, drawn
-in a browser: what a rendering names of a cell's place must come back.
+The renderings in tests/fixtures/mathjax/tables.json are of six formulas
+that turn on how a table's cells are set in their columns, on an operator
+MathJax draws nothing for, and on the spaces at the ends of a formula's
+text, MathJax 2's HTML-CSS among them, drawn in a browser: what a
+rendering names of a cell's place must come back, and each space.
 
 Needs html5lib or lxml, and Pandoc.
 """
@@ -211,6 +212,10 @@ def table_checks(mathjax, tables):
     yield ("an operator drawn as nothing, a null delimiter or MathJax 2's function "
            "application, leaves nothing: no \\operatorname{}, and a formula of both "
            "reads as MathJax's own MathML does", not problems, "; ".join(problems))
+    yield ("the space that begins or ends a formula's text, and the space ~ makes, are "
+           "kept, each a no-break space in the rendering",) + held(
+               everything, "text", lambda tex: [tex] == [" ".join(refs["text"])]
+               and "\\text{~and~}" in tex and "y\\ z" in tex)
 
 
 def pipeline_checks(samples):
