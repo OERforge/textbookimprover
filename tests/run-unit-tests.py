@@ -5439,6 +5439,12 @@ def check_sandbox():
     # A run told to end while it waits on the sandbox (convert.py's
     # stoppable takes SIGTERM as KeyboardInterrupt) ends what's inside,
     # which is in a session of its own, a program it started included.
+    # That program is found by its command line, a sleep of a length this
+    # process alone asks for: with one length for all, two unit suites
+    # running at once on a machine found each other's, so that one sent its
+    # signal before its own run had set up to take it, and each ended the
+    # other's sleep.
+    nap = f"97.{os.getpid()}"
     launcher = os.path.join(shown_dir, "launch.py")
     with open(launcher, "w", encoding="utf-8") as fh:
         fh.write(textwrap.dedent("""\
@@ -5448,13 +5454,14 @@ def check_sandbox():
             def ended(signum, frame):
                 raise KeyboardInterrupt
             signal.signal(signal.SIGTERM, ended)
-            kind, base, shown = sys.argv[2], sys.argv[3], sys.argv[4]
+            kind, base, shown, nap = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
             inside = sandbox.environment(base, kind)
             paths, _ = sandbox.shown(base, inside, also=[shown])
             try:
                 sandbox.run(kind, [sys.executable, "-c",
-                                   "import subprocess, time; subprocess.Popen(['sleep', '97.5']); "
-                                   "time.sleep(99)"], base, inside, paths)
+                                   "import subprocess, sys, time; "
+                                   "subprocess.Popen(['sleep', sys.argv[1]]); "
+                                   "time.sleep(99)", nap], base, inside, paths)
             except KeyboardInterrupt:
                 sys.exit(143)
             """))
@@ -5464,7 +5471,7 @@ def check_sandbox():
         for name in os.listdir("/proc"):
             try:
                 with open(f"/proc/{name}/cmdline", "rb") as fh:
-                    if fh.read() == b"sleep\x0097.5\x00":
+                    if fh.read() == b"sleep\x00" + nap.encode() + b"\x00":
                         found.append(name)
             except OSError:
                 pass
@@ -5478,7 +5485,7 @@ def check_sandbox():
         with open(said_path, "w", encoding="utf-8") as said_fh:
             began = time.monotonic()
             started = subprocess.Popen([sys.executable, launcher, os.path.join(ROOT, "lib"),
-                                        kind, base, shown_dir], stdout=said_fh,
+                                        kind, base, shown_dir, nap], stdout=said_fh,
                                        stderr=subprocess.STDOUT)
             for _ in range(600):
                 if sleepers():
