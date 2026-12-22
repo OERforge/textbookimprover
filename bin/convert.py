@@ -2519,6 +2519,32 @@ def own_file(target, setting, base):
     return path
 
 
+def refuse_typed_reference(target, setting, path, name, after=""):
+    """Stop the run where the Word or PowerPoint file a reference
+    document's setting names (docx.reference_doc, slides.reference_doc),
+    name as the setting gives it and at path, holds an XML part that
+    declares a document type (xmltext.typed_member), or whose parts can't
+    be read as a zip's. Pandoc's writers parse a reference document's parts
+    and put an entity such a part declares in place of its name in the
+    file they write, under 3.14 and 3.15 alike (measured, 2026-12-21);
+    neither Word nor PowerPoint writes one, and a run refuses a Word
+    source that holds one (docxrepair.typed_parts). after ends the
+    message, where the run has converted nothing yet."""
+    import xmltext
+    kind = "PowerPoint" if setting.startswith("slides.") else "Word"
+    try:
+        with zipfile.ZipFile(path) as z:
+            typed = xmltext.typed_member(z)
+    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
+            NotImplementedError) as error:
+        die(f"{setting} is {name} for target {target.name}, which can't be read as a {kind} "
+            f"file ({error})." + after)
+    if typed:
+        die(f"{setting} is {name} for target {target.name}, whose part {typed} declares a "
+            f"document type (<!DOCTYPE), which {kind} never writes and whose entities "
+            "Pandoc's writer would put in place of their names." + after)
+
+
 def html_template(target, base):
     """Pandoc's --template for a standalone page of an html target: the
     book's own (html.template), or nothing, for Pandoc's."""
@@ -8718,6 +8744,7 @@ def deck_pptxs(target, stems, names, base, language, work):
         if not size:
             die(f"slides.reference_doc is {reference} for target {target.name}, which isn't a "
                 "PowerPoint file (.pptx) whose slides have a size.")
+        refuse_typed_reference(target, "slides.reference_doc", reference, reference)
         # Its parts are read as text before Pandoc's writer reads them
         # (pptxtarget.footer_reference), where one that isn't well-formed
         # can open thousands of an element it never closes.
@@ -11294,7 +11321,10 @@ def main():
     for target in targets:
         target.variants = variant_sources(base, target)
         for setting in OWN_FILES:
-            own_file(target, setting, base)
+            path = own_file(target, setting, base)
+            if path and setting == "docx.reference_doc":
+                refuse_typed_reference(target, setting, path, str(target[setting]).strip(),
+                                       " Nothing was converted.")
     language = project["language"]
     first = targets[0]        # sidecars and reports are book-level settings,
     global WORD_HEADINGS, WORD_DELETIONS, LATEX_MAIN, LATEX_MACROS

@@ -20,6 +20,7 @@ for the second takes a tag ending "/>" as the whole element.
 Copyright 2026 Robert Szarka
 """
 
+import posixpath
 import re
 import xml.parsers.expat
 
@@ -75,6 +76,42 @@ def declares_type(data):
     parser could take for one with a document type, whose entities it
     would put in place of their names, is never taken for one without."""
     return bool(DOCUMENT_TYPE.search(data))
+
+
+# The most of a "<!DOCTYPE" one piece of a part can hold where the next
+# holds the rest: its nine characters, three bytes between each, but one.
+_TYPE_SPAN = 9 + 8 * 3 - 1
+
+
+def _xml_member(name):
+    """Whether a zip's member is an XML part, .xml or .rels, by its name
+    however a reader may write it: a backslash as a slash, ./ and // and
+    a / at its end gone, and without case, as docxrepair._place reads a
+    Word file's names."""
+    return posixpath.normpath("/" + name.replace("\\", "/")).casefold().endswith(
+        (".xml", ".rels"))
+
+
+def typed_member(zf):
+    """The name of the first XML part (_xml_member) of the zip zf that
+    declares a document type (declares_type), or None. Each
+    is read a piece at a time, the end of one piece read again with the
+    next, so that a part is never held whole and a declaration two pieces
+    share is found. A part that holds more than the zip says raises
+    zipfile.BadZipFile, which a caller takes as a file it can't read:
+    Pandoc reads what lies past the size the zip gives, and put the
+    entity a reference document's styles declared there in place of its
+    name (measured, Pandoc 3.15, 2026-12-21)."""
+    for info in zf.infolist():
+        if not _xml_member(info.filename):
+            continue
+        tail = b""
+        with zf.open(info) as fh:
+            for piece in iter(lambda: fh.read(65536), b""):
+                if DOCUMENT_TYPE.search(tail + piece):
+                    return info.filename
+                tail = (tail + piece)[-_TYPE_SPAN:]
+    return None
 
 
 def ill_formed(data):

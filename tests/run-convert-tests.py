@@ -12676,6 +12676,87 @@ def case_word_document_type(work):
     ]
 
 
+def case_reference_document_type(work):
+    """A Word reference document (docx.reference_doc) a part of which
+    declares a document type stops the run before anything is converted,
+    with a line naming the setting, the file, and the part: its styles,
+    whose entity Pandoc's Word writer, under 3.14 and 3.15 alike, puts in
+    place of its name in the Word file it writes. So does one whose
+    styles hold more than its zip says, which Pandoc reads past. The
+    entity is a word."""
+    import struct
+    pandoc = shutil.which("pandoc")
+    if not pandoc:
+        return []
+    empty = place(work, "empty")
+    os.makedirs(empty, exist_ok=True)
+    reference = started([pandoc, "--data-dir", empty, "--print-default-data-file",
+                         "reference.docx"], capture_output=True, check=True).stdout
+    declared = b'<!DOCTYPE w:styles [<!ENTITY said "entitys-ref">]>'
+
+    def typed(data):
+        return data.replace(b"?>", b"?>" + declared, 1).replace(
+            b"</w:styles>", b'<w:style w:type="paragraph" w:customStyle="1" '
+            b'w:styleId="Said"><w:name w:val="&said;"/></w:style></w:styles>', 1)
+
+    def made(short):
+        data = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(reference)) as old, \
+                zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as new:
+            for item in old.infolist():
+                part = old.read(item.filename)
+                new.writestr(item, typed(part) if item.filename == "word/styles.xml" else part)
+        data = bytearray(data.getvalue())
+        if short:
+            # the styles' sizes given as ten bytes, the declaration past them
+            with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
+                info = z.getinfo("word/styles.xml")
+            at = data.find(b"PK\x01\x02")
+            while data[at + 46:at + 46 + len(b"word/styles.xml")] != b"word/styles.xml":
+                at = data.find(b"PK\x01\x02", at + 4)
+            struct.pack_into("<I", data, at + 24, 10)
+            struct.pack_into("<I", data, info.header_offset + 22, 10)
+        return bytes(data)
+
+    results = {}
+    for name, short in (("entity", False), ("short", True)):
+        folder = os.path.join(work, name)
+        os.makedirs(os.path.join(folder, "templates"))
+        with open(os.path.join(folder, "templates", "reference.docx"), "wb") as fh:
+            fh.write(made(short))
+        result = convert(folder, "targets:\n  html:\n    format: html\n"
+                         "  word:\n    format: docx\n"
+                         "    docx:\n      reference_doc: templates/reference.docx\n",
+                         fixtures=("metadata",))
+        given = {place(folder, "metadata.docx"),
+                 os.path.join(folder, "templates", "reference.docx")}
+        written = [os.path.join(here, f) for here, _, files in os.walk(folder) for f in files
+                   if os.path.join(here, f) not in given]
+        held = []
+        for path in written:
+            with open(path, "rb") as fh:
+                if b"entitys-ref" in fh.read():
+                    held.append(path)
+        results[name] = (result, result.stdout + result.stderr, written, held)
+
+    def stopped(name, said_here):
+        result, said, written, held = results[name]
+        return result.returncode != 0 and "Traceback" not in said \
+            and said_here in said and "Nothing was converted." in said \
+            and not any(path.endswith((".html", ".docx")) for path in written) \
+            and held == [] or fail(said[-800:] + repr(held))
+    return [
+        ("a Word reference document whose styles declare a document type, and use its entity, "
+         "stops the run before anything is converted, naming the setting, the file, and the "
+         "part: no page, no Word file, and the entity's word in no file the run wrote",
+         lambda: stopped("entity", "docx.reference_doc is templates/reference.docx for target "
+                         "word, whose part word/styles.xml declares a document type")),
+        ("and so does one whose styles hold more than its zip says, which can't be read",
+         lambda: stopped("short", "docx.reference_doc is templates/reference.docx for target "
+                         "word, which can't be read as a Word file (")),
+    ]
+
+
 def case_word_bookmarks(work):
     """A docx target keeps the bookmarks a link goes to, from its own page
     or another, and JAWS's table bookmarks, and drops the rest, which NVDA
@@ -19839,6 +19920,8 @@ CASES = [
     ("a Word source whose part holds more than it declares", case_word_part_lies),
     ("a Word source whose document isn't well-formed XML", case_word_part_ill_formed),
     ("a Word source whose part declares a document type", case_word_document_type),
+    ("a Word reference document whose part declares a document type",
+     case_reference_document_type),
     ("a docx target's bookmarks", case_word_bookmarks),
     ("a docx target's links between pages", case_word_page_links),
     ("a page's title heading, and the title page", case_title_heading),

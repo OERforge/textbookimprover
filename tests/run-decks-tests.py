@@ -5442,11 +5442,28 @@ def foreign_reference(source, out):
             o.writestr(info, data)
 
 
+def typed_reference(source, out):
+    """A reference document whose presentation part declares a document
+    type, with an entity of a word, and names a face by it, which Pandoc's
+    PowerPoint writer, under 3.14 and 3.15, puts in place of its name."""
+    import zipfile
+    with zipfile.ZipFile(source) as z, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as o:
+        for info in z.infolist():
+            data = z.read(info.filename)
+            if info.filename == "ppt/presentation.xml":
+                data, n = re.subn(rb'(<a:latin typeface=")[^"]*(")', rb"\1&said;\2", data,
+                                  count=1)
+                assert n == 1
+                data = data.replace(b"?>", b'?><!DOCTYPE p:presentation [<!ENTITY said '
+                                    b'"entitys-ref">]>', 1)
+            o.writestr(info, data)
+
+
 def case_pptx_settings(work):
     """slides.notes omitted, slides.reference_doc and slides.aspect_ratio
-    and slides.size beside it, a reference document unlike Pandoc's,
-    slides.size on-screen-show, a book's pptx target, and a Pandoc too
-    old."""
+    and slides.size beside it, a reference document unlike Pandoc's, one
+    a part of which declares a document type, slides.size
+    on-screen-show, a book's pptx target, and a Pandoc too old."""
     import pptxtarget
     unready = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
     config = PPTX + "    slides:\n      notes: omitted\n      reference_doc: look.pptx\n" \
@@ -5472,6 +5489,20 @@ def case_pptx_settings(work):
     missing = folder(place(work, "missing"), PPTX + "    slides:\n      reference_doc: "
                      "nowhere.pptx\n", decks_given={"one.md": UNTITLED})
     nowhere = convert(missing, "--quick")
+    typed_dir = folder(place(work, "typed"), PPTX + "    slides:\n      reference_doc: "
+                       "typed.pptx\n", decks_given={"one.md": UNTITLED})
+    typed_reference(place(work, "pandoc-look.pptx"), named(typed_dir, "typed.pptx"))
+    typed = convert(typed_dir, "--quick")
+    typed_held = []
+
+    def fail(message):
+        raise AssertionError(message)
+    for here, _, files in os.walk(typed_dir):
+        for name in files:
+            if name != "typed.pptx":
+                with open(os.path.join(here, name), "rb") as fh:
+                    if b"entitys-ref" in fh.read():
+                        typed_held.append(os.path.join(here, name))
     book = place(work, "book")
     laidout.project(book)
     write(place(book, "one.md"), "# A Page\n\nText.\n")
@@ -5522,6 +5553,14 @@ def case_pptx_settings(work):
          and 'WARNING: slides.reference_doc, house.pptx, has no layout named "Comparison", '
          "which Pandoc's PowerPoint writer looks for by name" in foreign.stderr
          and "Traceback" not in foreign.stderr),
+        ("a reference document a part of which declares a document type stops the target "
+         "before Pandoc's writer reads it, naming the part, and the entity's word is in no "
+         "file the run wrote",
+         lambda: typed.returncode != 0 and "Traceback" not in typed.stderr
+         and "slides.reference_doc is typed.pptx for target slides, whose part "
+         "ppt/presentation.xml declares a document type" in typed.stderr
+         and not os.path.exists(place(typed_dir, "slides", "one.pptx")) and typed_held == []
+         or fail(typed.stderr[-800:] + repr(typed_held))),
         ("a reference document that isn't there stops the run, saying it's named from the "
          "project's top",
          lambda: nowhere.returncode != 0

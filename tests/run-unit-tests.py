@@ -30887,6 +30887,85 @@ def check_word_media_out():
     ]
 
 
+def check_reference_document_types():
+    """A reference document's XML part that declares a document type, whose
+    entities Pandoc's writers put in the file they write, found before a
+    run gives Pandoc the file (xmltext.typed_member): in a part named in
+    any case or another way a reader may take for its name, a part's
+    relationships, and in UTF-16, and not in a picture's
+    file, where a drawing's own may stand; one piece of a part read at a
+    time, a declaration two pieces share found as UTF-8 and as UTF-16; a
+    part that holds more than its zip says refused as a file that can't be
+    read, since Pandoc reads past it; and a part of 20 MB read in time.
+    The parts hold a word each."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import xmltext
+    declared = b'<?xml version="1.0"?><!DOCTYPE w:styles [<!ENTITY said "dummy">]>'
+    plain = b'<?xml version="1.0"?><w:styles><w:style><w:name w:val="dummy"/></w:style></w:styles>'
+    edge = 65536
+
+    def zipped(parts, stored=False):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_STORED if stored
+                             else zipfile.ZIP_DEFLATED) as out:
+            for name, part in parts.items():
+                out.writestr(name, part)
+        return data.getvalue()
+
+    def first(parts):
+        with zipfile.ZipFile(io.BytesIO(zipped(parts))) as z:
+            return xmltext.typed_member(z)
+
+    base = {"[Content_Types].xml": b'<?xml version="1.0"?><Types/>',
+            "word/styles.xml": plain, "word/media/logo.png": b"dummy"}
+    found = [first(dict(base, **change)) for change in (
+        {},
+        {"word/styles.xml": declared + plain[21:]},
+        {"word/styles.xml": (declared + plain[21:]).decode("utf-8").encode("utf-16")},
+        {"ppt/slideLayouts/slideLayout1.XML": b"<!doctype p:sldLayout><p:sldLayout/>"},
+        {"word/_rels/document.xml.rels": b"<!DOCTYPE Relationships><Relationships/>"},
+        {"word/./Styles.xml/.": b"<!DOCTYPE w:styles><w:styles/>"},
+        {"ppt/media/drawn.svg": b'<?xml version="1.0"?><!DOCTYPE svg PUBLIC '
+                                b'"-//W3C//DTD SVG 1.1//EN" "svg11.dtd"><svg/>'},
+        {"word/styles.xml": b" " * (edge - 4) + b"<!DOCTYPE a><a/>"},
+        {"word/styles.xml": b" " * (edge - 10) + "<!DOCTYPE a><a/>".encode("utf-16-le")},
+        {"word/styles.xml": b" " * edge + b"<a>DOCTYPE</a>"})]
+    # A part whose sizes the zip gives as ten bytes, its declaration past them.
+    short = bytearray(zipped({"word/styles.xml": declared + plain[21:]}, stored=True))
+    at = short.find(b"PK\x01\x02")
+    struct.pack_into("<I", short, at + 24, 10)
+    struct.pack_into("<I", short, 22, 10)
+    try:
+        with zipfile.ZipFile(io.BytesIO(bytes(short))) as z:
+            past = xmltext.typed_member(z)
+    except zipfile.BadZipFile:
+        past = "BadZipFile"
+    large = zipped({"word/styles.xml": b"<w:p><w:r><w:t>dummy</w:t></w:r></w:p>" * 500000})
+
+    def read_large():
+        with zipfile.ZipFile(io.BytesIO(large)) as z:
+            return xmltext.typed_member(z)
+    return [
+        ("a reference document's part that declares a document type is found: in its "
+         "styles, as UTF-16, in a part named in capitals, in a part's relationships, and in "
+         "one whose name is written another way; not "
+         "in a picture's file, and not where none declares one",
+         lambda: found[:7] == [None, "word/styles.xml", "word/styles.xml",
+                               "ppt/slideLayouts/slideLayout1.XML",
+                               "word/_rels/document.xml.rels", "word/./Styles.xml/.", None]
+         or fail(repr(found))),
+        ("a part is read a piece at a time, and a declaration two pieces share is found, as "
+         "UTF-8 and as UTF-16, and nothing else taken for one",
+         lambda: found[7:] == ["word/styles.xml", "word/styles.xml", None]
+         or fail(repr(found))),
+        ("a part that holds more than its zip says is a file that can't be read, not one "
+         "that declares nothing",
+         lambda: past == "BadZipFile" or fail(repr(past))),
+        ("a part of 20 MB read for one in time",
+         lambda: timed(lambda: (read_large(),), 4) == (None,)),
+    ]
+
+
 def check_names_made_here():
     """A name TextbookImprover makes itself, or one a file system would
     find a refused name by, held as a book's own names are: two more names
@@ -32192,6 +32271,7 @@ GROUPS = [
     ("a manifest that declares a document type", check_manifest_declares_nothing),
     ("a Word file whose part declares a document type", check_word_document_types),
     ("a Word file's media taken out where the run stops", check_word_media_out),
+    ("a reference document whose part declares a document type", check_reference_document_types),
     ("AGENTS.md's links and the options it names", check_agents_file),
     ("a character-set switch, found by the active-content check", check_active_charset_switch),
     ("a page's encoding as the site unpacker reads it", check_site_page_encodings),
