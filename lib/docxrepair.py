@@ -1739,58 +1739,98 @@ READ_PARTS = ("word/document.xml", "word/footnotes.xml", "word/endnotes.xml",
 def typed_parts(parts):
     """The names of those of parts, {a Word file's member: its bytes},
     that declare a document type (xmltext.declares_type), sorted: every
-    XML part (.xml or .rels), and the part _rels/.rels names as the
-    document, which Pandoc's reader reads whatever its name
-    (getDocumentXmlPath, Readers/Docx/Parse.hs, read at 3.15). Word writes
-    none. A document type declares entities, which a parser puts in place
-    of their names: Pandoc put an internal entity's text in a page from
-    such a file under 3.14 and 3.15, and 3.15 read twenty million
-    characters an entity made of a declaration of eight megabytes, in 1.4
-    seconds, where it stops at ten million nested; an entity naming a
-    file stops both, the file not read (measured, 2026-12-17 and 18). So
-    a run refuses such a file before Pandoc reads it, as it refuses a part
-    that isn't XML, and its own reading of the parts never meets one."""
-    named = [name for name, data in parts.items()
-             if name.endswith((".xml", ".rels")) and xmltext.declares_type(data)]
-    document = _office_document(parts)
-    if document and document not in named and xmltext.declares_type(parts[document]):
-        named.append(document)
+    XML part (.xml or .rels), and each part the package's relationships
+    may name as the document (package_documents), which Pandoc's reader
+    reads whatever its name (getDocumentXmlPath, Readers/Docx/Parse.hs,
+    read at 3.15). Word writes none. A document type declares entities,
+    which a parser puts in place of their names: Pandoc put an internal
+    entity's text in a page from such a file under 3.14 and 3.15, and 3.15
+    read twenty million characters an entity made of a declaration of
+    eight megabytes, in 1.4 seconds, where it stops at ten million nested;
+    an entity naming a file stops both, the file not read (measured,
+    2026-12-17 and 18). So a run refuses such a file before Pandoc reads
+    it, as it refuses a part that isn't XML, and its own reading of the
+    parts never meets one."""
+    named = {name for name, data in parts.items()
+             if _place(name).endswith((".xml", ".rels")) and xmltext.declares_type(data)}
+    named.update(name for name in package_documents(parts)[0]
+                 if xmltext.declares_type(parts[name]))
     return sorted(named)
 
 
 def refuse_typed(parts):
     """Raise ValueError, naming the first, where parts, a Word file's
-    members, hold a part that declares a document type (typed_parts)."""
+    members, hold a part that declares a document type (typed_parts), and
+    where the part Pandoc would read as the document can't be told
+    (package_documents), since that part could then declare one unseen."""
     typed = typed_parts(parts)
     if typed:
         raise ValueError(f"its part {typed[0]} declares a document type (<!DOCTYPE), which "
                          "Word never writes and whose entities a reader would put in place of "
                          "their names")
+    why = package_documents(parts)[1]
+    if why:
+        raise ValueError(why)
 
 
-def _office_document(parts):
-    """The member of parts that _rels/.rels names as the document, as
-    Pandoc's reader finds it (one / at its start dropped), or None: none
-    named, none there, or a .rels that isn't XML, which Pandoc can't read
-    either. Read only where _rels/.rels itself declares no document type."""
+def _place(name):
+    """A member's name, or a relationship's target, as loosely as a reader
+    may match one to the other: a backslash as a slash, no ./ or // or ../
+    in it, no slash before it, and without case. Pandoc 3.15 reads a part
+    stored as word/./doc.bin or ./word/doc.bin for the target word/doc.bin,
+    and the part word/doc.bin for the target ./word/doc.bin (measured,
+    2026-12-21); the rest is more than it matched, taken so that no reader
+    matches what this doesn't."""
+    return posixpath.normpath("/" + name.replace("\\", "/")).lstrip("/").casefold()
+
+
+def package_documents(parts):
+    """(the members of parts, a Word file's, that its relationships may
+    name as the document, sorted; why they can't be told, or ""). Pandoc's
+    reader takes the document from _rels/.rels, by a relationship's type,
+    and reads it whatever its name. Which relationship, and which member
+    for its target, is Pandoc's to say, so every relationship's target is
+    taken, whatever its type and wherever it stands, each matched to the
+    members loosely (_place), written with percent escapes or without.
+
+    The first form of this took the first relationship whose type ended as
+    the document's, and the member of its target's name, and three kinds
+    of file got a declared document type past it into a page (measured,
+    2026-12-21, Pandoc 3.15, the entity a word): one whose first such
+    relationship had a type Pandoc doesn't take and named a plain part,
+    the next naming the typed one; one whose _rels/.rels a strict parser
+    refuses and Pandoc reads, an attribute under a prefix nothing
+    declares, or an encoding said that isn't the bytes'; and one whose
+    document is stored under a name written another way (word/./doc.bin).
+    So relationships that can't be read here stop the run, and so does a
+    relationship of the document's type whose target no member has."""
     import xml.etree.ElementTree as ET
-    rels = parts.get("_rels/.rels")
-    if rels is None or xmltext.declares_type(rels):
-        return None
-    try:
-        root = ET.fromstring(rels)
-    except ET.ParseError:
-        return None
-    for rel in root:
-        if rel.tag.rsplit("}", 1)[-1] == "Relationship" \
-                and (rel.get("Type") or "").endswith("relationships/officeDocument"):
-            target = rel.get("Target") or ""
-            target = target[1:] if target.startswith("/") else target
-            for name in (target, posixpath.normpath(target)):
-                if name in parts:
-                    return name
-            return None
-    return None
+    from urllib.parse import unquote
+    places = {}
+    for name in parts:
+        places.setdefault(_place(name), []).append(name)
+    found, why = set(), ""
+    for rels in sorted(places.get("_rels/.rels", [])):
+        if xmltext.declares_type(parts[rels]):
+            continue
+        try:
+            root = ET.fromstring(parts[rels])
+        except (ET.ParseError, LookupError, ValueError) as error:
+            why = why or (f"its part {rels}, which names the part to read as its document, "
+                          f"isn't well-formed XML ({error})")
+            continue
+        for rel in root.iter():
+            target = rel.get("Target")
+            if target is None:
+                continue
+            held = set()
+            for written in (target, unquote(target)):
+                held.update(places.get(_place(written), []))
+            found.update(held)
+            if not held and (rel.get("Type") or "").rstrip("/").endswith("/officeDocument"):
+                why = why or (f"its part {rels} names {target} as its document, and it holds "
+                              "no part of that name")
+    return sorted(found), why
 
 
 def repaired_copy(source, destination, headings="keep", deletions="accept", notes=None):

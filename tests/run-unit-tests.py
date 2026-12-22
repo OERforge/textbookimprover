@@ -30462,8 +30462,10 @@ def check_word_document_types():
     reads it (docxrepair.typed_parts): "<!DOCTYPE" found in any case, as
     UTF-8 and as UTF-16 and UTF-32 in either byte order, which Pandoc 3.15
     reads, and nothing else taken for it; in every XML part and in the
-    part _rels/.rels names as the document whatever its name, and not in a
-    picture's file, where a drawing's own may stand; by a run's reading
+    part _rels/.rels names as the document whatever its name, found as
+    loosely as a reader may find it, and not in a picture's file, where a
+    drawing's own may stand; a file refused too where its relationships
+    can't be read or name a document it doesn't hold; by a run's reading
     (repaired_copy), which writes nothing then, by a copy's remediation,
     and by util/remediate.py, which says so and copies nothing; and a part
     of 20 MB read for one in time. The files hold a word each, and the
@@ -30533,6 +30535,70 @@ def check_word_document_types():
                            "--out", out], capture_output=True, text=True,
                           stdin=subprocess.DEVNULL)
     large = b"<w:p><w:r><w:t>dummy</w:t></w:r></w:p>" * 500000
+    # The part read as the document, found as loosely as Pandoc may find
+    # it: each got a declared document type into a page past the first
+    # form of the refusal (measured, 2026-12-21, Pandoc 3.15).
+    office = b"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+    relationship = b'<Relationship Id="rIdX" Type="%s" Target="%s"/>'
+
+    def rels(*inside, head=None):
+        text = parts["_rels/.rels"]
+        root = text.index(b"<Relationships")
+        start, end = text.index(b">", root) + 1, text.index(b"</Relationships>")
+        return (text[:root] if head is None else head) + text[root:start] + b"".join(inside) \
+            + text[end:]
+
+    def refusal(changes, gone=("word/document.xml",)):
+        given = {n: d for n, d in parts.items() if n not in gone}
+        given.update(changes)
+        try:
+            docxrepair.refuse_typed(given)
+        except ValueError as error:
+            return str(error)
+        return ""
+    plain = parts["word/document.xml"]
+    loosely = [
+        # A first relationship whose type only ends as the document's, to
+        # a plain part; the next, the type itself, to the typed one.
+        refusal({"word/a.dat": plain, "word/b.dat": document, "_rels/.rels": rels(
+            relationship % (b"http://example.org/x/relationships/officeDocument", b"word/a.dat"),
+            relationship % (office, b"word/b.dat"))}),
+        # The document stored under a name written another way.
+        refusal({"word/./main.dat": document,
+                 "_rels/.rels": rels(relationship % (office, b"word/main.dat"))}),
+        refusal({"word/main.dat": document,
+                 "_rels/.rels": rels(relationship % (office, b"./word/main.dat"))}),
+        # The relationships stored so.
+        refusal({"./_rels/.rels": rels(relationship % (office, b"word/main.dat")),
+                 "word/main.dat": document}, gone=("word/document.xml", "_rels/.rels")),
+        # An XML part whose name ends as one only by its place.
+        refusal({"word/extra.XML/.": document}, gone=()),
+        # A part a relationship of another type names: which type a reader
+        # takes for the document's is the reader's to say.
+        refusal({"word/main.dat": plain, "word/other.dat": document, "_rels/.rels": rels(
+            relationship % (office, b"word/main.dat"),
+            relationship % (b"http://example.org/other", b"word/other.dat"))}),
+        # Relationships a strict parser refuses and Pandoc reads: an
+        # attribute under a prefix nothing declares, an encoding nobody
+        # has, and one that isn't the bytes'.
+        refusal({"word/main.dat": document, "_rels/.rels": rels(
+            (relationship % (office, b"word/main.dat")).replace(b"/>", b' x:odd="1"/>'))}),
+        refusal({"word/main.dat": document, "_rels/.rels": rels(
+            relationship % (office, b"word/main.dat"),
+            head=b'<?xml version="1.0" encoding="x-none-such"?>')}),
+        refusal({"word/main.dat": document, "_rels/.rels": rels(
+            relationship % (office, b"word/main.dat"),
+            head=b'<?xml version="1.0" encoding="IBM037"?>')}),
+        # A document's relationship that names no part the file holds.
+        refusal({"word/main.dat": plain,
+                 "_rels/.rels": rels(relationship % (office, b"word/gone.dat"))}),
+        # And those that declare nothing: the fixture, a plain document
+        # under another name, and one named with percent escapes.
+        refusal({}, gone=()),
+        refusal({"word/main.dat": plain,
+                 "_rels/.rels": rels(relationship % (office, b"word/main.dat"))}),
+        refusal({"word/my main.dat": plain,
+                 "_rels/.rels": rels(relationship % (office, b"word/my%20main.dat"))})]
     return [
         ("\"<!DOCTYPE\" found in any case, as UTF-8, UTF-16, and UTF-32 in either byte order, "
          "and nothing else taken for it",
@@ -30558,6 +30624,25 @@ def check_word_document_types():
          or fail(remediated + tool.stderr[-600:])),
         ("a part of 20 MB read for one in time",
          lambda: timed(lambda: (xmltext.declares_type(large),), 4) == (False,)),
+        ("the part read as the document is found as loosely as a reader may find it: after a "
+         "relationship of another type, and stored, or named, or its relationships stored, "
+         "under a name written another way; an XML part is one by its name's place; and a "
+         "relationship of any type is taken",
+         lambda: [why[:60] for why in loosely[:6]] == [
+             "its part word/b.dat declares a document type (<!DOCTYPE), wh",
+             "its part word/./main.dat declares a document type (<!DOCTYPE",
+             "its part word/main.dat declares a document type (<!DOCTYPE),",
+             "its part word/main.dat declares a document type (<!DOCTYPE),",
+             "its part word/extra.XML/. declares a document type (<!DOCTYP",
+             "its part word/other.dat declares a document type (<!DOCTYPE)"]
+         or fail(repr(loosely[:6]))),
+        ("a file whose relationships can't be read here, or name a document it doesn't hold, "
+         "is refused, saying so, and one that declares nothing isn't",
+         lambda: all(why.startswith("its part _rels/.rels, which names the part to read as its "
+                                    "document, isn't well-formed XML (") for why in loosely[6:9])
+         and loosely[9] == "its part _rels/.rels names word/gone.dat as its document, and it "
+                           "holds no part of that name"
+         and loosely[10:] == ["", "", ""] or fail(repr(loosely[6:]))),
     ]
 
 
