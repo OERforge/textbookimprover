@@ -12688,7 +12688,9 @@ def case_reference_document_type(work):
     given the run's own copy of the document, as the run reads it: of two
     end to end, the first with such styles, the Word file is written with
     the second, its picture's document type, which only says which SVG it
-    is, no reason to stop. The entity is a word."""
+    is, no reason to stop. And one a member of which has a name marked as
+    UTF-8 that isn't stops the run as a file that can't be read, where
+    Python raises an error of another kind. The entity is a word."""
     import struct
     import zlib
     pandoc = shutil.which("pandoc")
@@ -12744,6 +12746,19 @@ def case_reference_document_type(work):
                 struct.pack_into("<I", data, crc, ten)
         return bytes(data)
 
+    def misnamed(data, directory):
+        """The styles' name marked as UTF-8 with a byte that isn't, in
+        their own header, and with directory in the zip's directory too."""
+        data = bytearray(data)
+        with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
+            own = z.getinfo("word/styles.xml").header_offset
+        at = data.find(b"PK\x01\x02")
+        while data[at + 46:at + 46 + len(b"word/styles.xml")] != b"word/styles.xml":
+            at = data.find(b"PK\x01\x02", at + 4)
+        for flags, name in [(own + 6, own + 30)] + [(at + 8, at + 46)] * directory:
+            struct.pack_into("<H", data, flags, struct.unpack_from("<H", data, flags)[0] | 0x800)
+            data[name + 1] = 0xFF
+        return bytes(data)
     styles = made({"word/styles.xml": typed})
     references = {
         "entity": styles,
@@ -12754,6 +12769,8 @@ def case_reference_document_type(work):
         "drawing": made({}, [("word/media/drawn.svg", picture(drawn + said))]),
         "short": shortened(styles, False),
         "checksum": shortened(styles, True),
+        "name": misnamed(made({}), False),
+        "listed": misnamed(made({}), True),
         "two": styles + made({}, [("word/media/drawn.svg", picture(drawn + b">"))])}
     results = {}
     for name, data in references.items():
@@ -12811,6 +12828,10 @@ def case_reference_document_type(work):
          "their own checksum or the checksum of what the zip says they hold",
          lambda: stopped("short", "which can't be read as a Word file (")
          and stopped("checksum", "which can't be read as a Word file (")),
+        ("and one whose styles' name is marked as UTF-8 and isn't, in their own header or in "
+         "the zip's directory too, each a file that can't be read, with no traceback",
+         lambda: stopped("name", "which can't be read as a Word file (")
+         and stopped("listed", "which can't be read as a Word file (")),
         ("of two reference documents end to end, the Word file is written with the second, "
          "which is the one the run reads, and holds nothing of the first; the second's SVG "
          "picture, whose document type only says which SVG it is, is in it",

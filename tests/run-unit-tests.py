@@ -2305,7 +2305,9 @@ def check_zip_member_bounded():
     whose checksum is given as its first bytes' beside their size, which
     ZipFile.read gives as those bytes, refused too, whole, in pieces
     (bags.member_pieces), and by the deck code's look for an ill-formed
-    part (pptxparse.ill_formed_part); and each reader of a zip
+    part (pptxparse.ill_formed_part), and one whose checksum is that of a
+    byte more than its size, which only its length tells; and each reader
+    of a zip
     someone else made that read members whole (the strip's, its
     comparison of copies, the import's Word rewriting, docxrepair's three,
     a WACZ's list of pages) refusing that member in as little memory."""
@@ -2389,6 +2391,29 @@ def check_zip_member_bounded():
                 except zipfile.BadZipFile:
                     told.append("BadZipFile")
         going_on.append(told)
+    # And one whose checksum is that of a byte more than its size, which
+    # the byte read past its size agrees with: only its length says it
+    # goes on.
+    one_more = []
+    for way in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", way) as zf:
+            zf.writestr("a.xml", b"<a/><b/>")
+        data = bytearray(data.getvalue())
+        at = data.find(b"PK\x01\x02")
+        for size, crc in ((at + 24, at + 16), (22, 14)):
+            struct.pack_into("<I", data, size, 4)
+            struct.pack_into("<I", data, crc, zlib.crc32(b"<a/><"))
+        with zipfile.ZipFile(io.BytesIO(bytes(data))) as zf:
+            told = []
+            for reading in (lambda: bags.read_member(zf, "a.xml"),
+                            lambda: b"".join(bags.member_pieces(zf, zf.getinfo("a.xml"))),
+                            lambda: pptxparse.ill_formed_part(zf)):
+                try:
+                    told.append(reading())
+                except zipfile.BadZipFile as exc:
+                    told.append(str(exc))
+        one_more.append(told)
     word = lambda liar: lying(  # noqa: E731
         os.path.join(work, liar.replace("/", "-") + ".docx"),
         [("word/document.xml", document if liar != "word/document.xml" else zeros),
@@ -2426,6 +2451,10 @@ def check_zip_member_bounded():
          "its own, refused whole, in pieces, and by the look for an ill-formed part, where "
          "ZipFile.read gives those bytes",
          lambda: going_on == [[b"<a/>"] + ["BadZipFile"] * 3] * 2 or fail(repr(going_on))),
+        ("and one whose checksum is given as that of a byte more than its size refused the "
+         "same three ways, by its length, the checksum agreeing",
+         lambda: one_more == [["a.xml holds more than its zip says"] * 3] * 2
+         or fail(repr(one_more))),
         ("each reader of a zip someone else made refusing that member in as little memory",
          lambda: all(top < 2 << 20 for top in measured.values()) or fail(repr(measured))),
         ("the import's rewriting of a Word page whose part holds more says so as a problem, "

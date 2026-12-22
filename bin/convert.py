@@ -2519,6 +2519,15 @@ def own_file(target, setting, base):
     return path
 
 
+# What reading a zip that isn't one, or one of its members, raises: zipfile's
+# own errors, the decompressor's, a member that's encrypted (RuntimeError)
+# or packed a way Python doesn't unpack (NotImplementedError), and a name
+# marked as UTF-8 that isn't (UnicodeError), in the zip's directory or in
+# the member's own header.
+UNREAD_ZIP = (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
+              NotImplementedError, UnicodeError)
+
+
 def checked_reference(target, setting, path, name, work=None, after=""):
     """Stop the run where the Word or PowerPoint file a reference
     document's setting names (docx.reference_doc, slides.reference_doc),
@@ -2550,8 +2559,7 @@ def checked_reference(target, setting, path, name, work=None, after=""):
             path = own
         with zipfile.ZipFile(path) as z:
             typed = xmltext.typed_member(z)
-    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
-            NotImplementedError) as error:
+    except UNREAD_ZIP as error:
         die(f"{setting} is {name} for target {target.name}, which can't be read as a {kind} "
             f"file ({error})." + after)
     if typed and typed.lower().endswith(".svg"):
@@ -8760,7 +8768,7 @@ def deck_pptxs(target, stems, names, base, language, work):
                 "exist: a file a setting names is read from the project's top.")
         try:
             size = pptxtarget.reference_size(reference)
-        except (OSError, KeyError, zipfile.BadZipFile):
+        except (KeyError, *UNREAD_ZIP):
             size = None
         if not size:
             die(f"slides.reference_doc is {reference} for target {target.name}, which isn't a "

@@ -5463,7 +5463,7 @@ def case_pptx_settings(work):
     """slides.notes omitted, slides.reference_doc and slides.aspect_ratio
     and slides.size beside it, a reference document unlike Pandoc's, one
     a part of which declares a document type, that one with another after
-    it end to end, slides.size
+    it end to end, one a part of which Python can't read, slides.size
     on-screen-show, a book's pptx target, and a Pandoc too old."""
     import pptxtarget
     unready = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
@@ -5502,6 +5502,31 @@ def case_pptx_settings(work):
             with open(path, "rb") as half:
                 fh.write(half.read())
     two = convert(two_dir, "--quick")
+    # Pandoc's own with a part Python can't read: its presentation part
+    # marked as packed a way nothing unpacks, and another part's name, in
+    # its own header, marked as UTF-8 with a byte that isn't.
+    with open(place(work, "pandoc-look.pptx"), "rb") as fh:
+        look = fh.read()
+    with zipfile.ZipFile(place(work, "pandoc-look.pptx")) as z:
+        slides_at = z.getinfo("ppt/presentation.xml").header_offset
+        other_at = z.getinfo("ppt/presProps.xml").header_offset
+    packed, misnamed = bytearray(look), bytearray(look)
+    at = packed.find(b"PK\x01\x02")
+    while packed[at + 46:at + 46 + 20] != b"ppt/presentation.xml":
+        at = packed.find(b"PK\x01\x02", at + 4)
+    for method in (at + 10, slides_at + 8):
+        struct.pack_into("<H", packed, method, 99)
+    struct.pack_into("<H", misnamed, other_at + 6,
+                     struct.unpack_from("<H", misnamed, other_at + 6)[0] | 0x800)
+    misnamed[other_at + 31] = 0xFF
+    unread = {}
+    for name, data in (("packed", packed), ("misnamed", misnamed)):
+        unread_dir = folder(place(work, name), PPTX + "    slides:\n      reference_doc: "
+                            f"{name}.pptx\n", decks_given={"one.md": UNTITLED})
+        with open(named(unread_dir, name + ".pptx"), "wb") as fh:
+            fh.write(bytes(data))
+        unread[name] = (convert(unread_dir, "--quick"),
+                        os.path.exists(place(unread_dir, "slides", "one.pptx")))
     typed_held, two_held = [], None
     if os.path.exists(place(two_dir, "slides", "one.pptx")):
         with zipfile.ZipFile(place(two_dir, "slides", "one.pptx")) as z:
@@ -5578,6 +5603,16 @@ def case_pptx_settings(work):
          "the setting does",
          lambda: two.returncode == 0 and two_held == [] and "each the size of two.pptx's"
          in two.stderr or fail(two.stderr[-800:] + repr(two_held))),
+        ("a reference document whose presentation part is packed a way Python doesn't "
+         "unpack, and one a part of which has a name marked as UTF-8 that isn't, each stop "
+         "the target with a line and no traceback, no deck written",
+         lambda: all(done.returncode != 0 and "Traceback" not in done.stderr and not made
+                     for done, made in unread.values())
+         and "slides.reference_doc is packed.pptx for target slides, which isn't a PowerPoint "
+         "file (.pptx) whose slides have a size." in unread["packed"][0].stderr
+         and "slides.reference_doc is misnamed.pptx for target slides, which can't be read "
+         "as a PowerPoint file (" in unread["misnamed"][0].stderr
+         or fail("".join(done.stderr[-500:] for done, _ in unread.values()))),
         ("a reference document that isn't there stops the run, saying it's named from the "
          "project's top",
          lambda: nowhere.returncode != 0
