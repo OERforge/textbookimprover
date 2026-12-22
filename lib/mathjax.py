@@ -62,7 +62,11 @@ def _kind(element):
 
 
 def _number(element):
-    found = re.match(r"MathJax-Span-(\d+)$", element.get("id") or "")
+    """An element's place in its formula, the number MathJax 2's HTML-CSS
+    ends its id with; after every numbered one, without. Digits past the
+    eighteen a count of a page's spans never needs are no number of
+    MathJax's: int() refuses to read more than 4,300 of them."""
+    found = re.match(r"MathJax-Span-(\d{1,18})$", element.get("id") or "")
     return int(found.group(1)) if found else float("inf")
 
 
@@ -197,13 +201,22 @@ def _drawn(element):
     return "".join(element.itertext())
 
 
+# What XML's text can't hold: a control character other than a tab or a
+# line's end, half of a surrogate pair, U+FFFE, and U+FFFF. A page as a
+# parser read it can hold any of them, and a rendering can name one by
+# its code. None is written into a formula made here: lxml refuses to set
+# a new element's text to one, and half a pair can't be written as UTF-8.
+NOT_XML = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
 def _trimmed(text):
     """A token's text without the zero-width spaces MathJax draws, and
     with the spaces MathML itself passes over gone from its ends and one
     for each run of them inside. A no-break space stays: it's how every
     version draws the space that begins or ends \\text{ and }, and all
-    there is of ~."""
-    return re.sub(r"[ \t\n\r\f]+", " ", text.replace("\u200b", "")).strip(" ")
+    there is of ~. What XML's text can't hold (NOT_XML) is left out."""
+    text = re.sub(r"[ \t\n\r\f]+", " ", text.replace("\u200b", ""))
+    return NOT_XML.sub("", text).strip(" ")
 
 
 def _build(element, maker, boxes):
@@ -293,12 +306,14 @@ def _plain(text, kind):
 
 
 def _hex_chars(codes):
+    """The characters codes name, each a code point as MathJax writes one,
+    in hexadecimal. Any other text names none: a sign, a prefix, or an
+    underscore, which int() reads, and a number past the last code point,
+    which chr() refuses, with another error under Python 3.10."""
     out = []
     for code in codes:
-        try:
+        if re.fullmatch(r"[0-9A-Fa-f]+", code) and int(code, 16) < 0x110000:
             out.append(chr(int(code, 16)))
-        except ValueError:
-            pass
     return "".join(out)
 
 
@@ -397,13 +412,21 @@ class _SVG3(_Family):
         return _hex_chars(codes)
 
 
+# A number in an SVG group's transform, as MathJax writes one: what
+# float() reads, so no other run of digits, dots, and hyphens is one.
+NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)"
+MOVED = re.compile(r"translate\(\s*-?%s\s*,\s*(-?%s)\s*\)" % (NUMBER, NUMBER))
+SCALED = re.compile(r"scale\(\s*(%s)\s*[,)]" % NUMBER)
+
+
 def _placement(element):
     """(scaled, height) from an SVG group's transform: a script is drawn
     smaller, and a superscript or upper limit higher (y up, as MathJax's
-    SVG is flipped)."""
+    SVG is flipped). A transform whose numbers aren't numbers says
+    neither."""
     transform = element.get("transform") or ""
-    found = re.search(r"translate\(\s*[-\d.]+\s*,\s*([-\d.]+)", transform)
-    scale = re.search(r"scale\(\s*([\d.]+)", transform)
+    found = MOVED.search(transform)
+    scale = SCALED.search(transform)
     return (bool(scale) and float(scale.group(1)) < 1,
             float(found.group(1)) if found else 0.0)
 
@@ -693,7 +716,9 @@ def rebuilt(markup):
         if tex:
             script = maker("script", {"type": "math/tex; mode=display" if display
                                       else "math/tex"})
-            script.text = tex
+            # What XML's text can't hold is a space here, which still
+            # parts the words it stood between.
+            script.text = NOT_XML.sub(" ", tex)
             _replace(parent, rendering, script)
             counts["tex"] += 1
             continue

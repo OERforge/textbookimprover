@@ -18396,6 +18396,75 @@ def check_pages_in_time():
         return counts["rebuilt"] == 1 and out.count("<mtr>") == 1 \
             and out.count("<mtd><mn>1</mn></mtd>") == 5
 
+    def no_number():
+        # Python reads no whole number of more than 4,300 digits, no
+        # "3.6.3", and no character past U+10FFFF, with one error or
+        # another, and can't write half a surrogate pair; a stranger's
+        # page may say each. A cell with no number comes after the
+        # numbered ones, a group moved by no number is at no height (so a
+        # lone script is a subscript), one scaled by none isn't smaller (so
+        # it's the base, where it comes first), and a code that isn't one
+        # names no character.
+        digits = "9" * 5000
+        table = ('<span class="MathJax"><span class="math" id="MathJax-Span-1"><span '
+                 'class="mtable" id="MathJax-Span-2"><span class="mtd" id="MathJax-Span-%s">'
+                 '<span class="mn" id="MathJax-Span-%s">1</span></span><span class="mtd" '
+                 'id="MathJax-Span-3"><span class="mn" id="MathJax-Span-4">2</span></span>'
+                 "</span></span></span>" % (digits, digits))
+
+        def drawn(placed, code="62", first=False):
+            parts = ['<g data-mml-node="mi"><path data-c="78"></path></g>',
+                     '<g data-mml-node="mi" transform="%s"><path data-c="%s"></path></g>'
+                     % (placed, code)]
+            return ('<mjx-container class="MathJax" jax="SVG"><svg xmlns='
+                    '"http://www.w3.org/2000/svg"><g data-mml-node="math"><g data-mml-node='
+                    '"msubsup">%s</g></g></svg></mjx-container>'
+                    % "".join(reversed(parts) if first else parts))
+        as_drawn = "translate(605,363) scale(0.707)"
+        named = ('<mjx-container class="MathJax" jax="CHTML"><mjx-math class="MJX-TEX">'
+                 '<mjx-mi class="mjx-i"><mjx-c class="mjx-c%s"></mjx-c></mjx-mi><mjx-mn '
+                 'class="mjx-n"><mjx-c class="mjx-c32"></mjx-c></mjx-mn></mjx-math>'
+                 "</mjx-container>" % ("F" * 24))
+        page = "<html><body><p>%s</p></body></html>" % " ".join(
+            [table, drawn(as_drawn), drawn("translate(605,3.6.3) scale(0.707)"),
+             drawn("translate(605,-) scale(0.707)"), drawn("translate(605,363) scale(0.7.07)"),
+             drawn(as_drawn, first=True), drawn("translate(605,363) scale(0.7.07)", first=True),
+             named] + [drawn(as_drawn, code)
+                       for code in ("D800", "110000", "F" * 24, "0x62", "-62")])
+        out, counts = mathjax.rebuilt(page)
+        try:
+            out.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        return counts["rebuilt"] == 13 \
+            and "<mtr><mtd><mn>2</mn></mtd><mtd><mn>1</mn></mtd></mtr>" in out \
+            and out.count("<msup><mi>x</mi><mi>b</mi></msup>") == 3 \
+            and out.count("<msub><mi>x</mi><mi>b</mi></msub>") == 2 \
+            and out.count("<msub><mi>b</mi><mi>x</mi></msub>") == 1 \
+            and out.count("<msup><mi>x</mi><mi></mi></msup>") == 5 \
+            and "<mi></mi><mn>2</mn>" in out
+
+    def no_character(backend):
+        # What XML's text can't hold, in a token as itself and as a
+        # reference, named by a character's code, and in the TeX a
+        # rendering carries. html5lib keeps one that a page holds, and so
+        # does lxml, in an attribute or, from libxml2 2.14 at the latest,
+        # anywhere, and refuses it in a new element's text.
+        hp.require(backend)
+        page = ('<html><body><p><span class="MathJax"><span class="math" '
+                'id="MathJax-Span-1"><span class="mn" id="MathJax-Span-2">1\x01&#11;2\uffff'
+                '</span></span></span> <mjx-container class="MathJax" jax="SVG"><svg xmlns='
+                '"http://www.w3.org/2000/svg"><g data-mml-node="math"><g data-mml-node="mi">'
+                '<path data-c="1F"></path></g><g data-mml-node="mn"><path data-c="33"></path>'
+                '</g></g></svg></mjx-container> <mjx-container class="MathJax" jax="CHTML">'
+                '<mjx-math class="MJX-TEX" data-latex="a\x01b\x1fc"><mjx-mi class="mjx-i">'
+                '<mjx-c class="mjx-c78"></mjx-c></mjx-mi></mjx-math></mjx-container></p>'
+                "</body></html>")
+        out, counts = mathjax.rebuilt(page)
+        return counts["rebuilt"] == 2 and counts["tex"] == 1 and "<mn>12</mn>" in out \
+            and "<mi></mi><mn>3</mn>" in out and ">a b c</script>" in out \
+            and not re.search("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", out)
+
     def below():
         # A table in a cell whose box sets the cell at the left, its own
         # cells in no box; the same with a style on the inner table's own
@@ -18501,6 +18570,15 @@ def check_pages_in_time():
          "a raised box", below),
         ("and of a CommonHTML rendering only a cell is set at a side, not a row whose style "
          "names one", cell_only),
+        ("a rendering's number Python doesn't read is no number, and a code that names no "
+         "character names none: a cell's number of five thousand digits, an SVG group moved "
+         "or scaled by 3.6.3, half a surrogate pair, a code past the last character",
+         no_number),
+        ("a character XML's text can't hold, in a token, named by its code, or in a "
+         "rendering's TeX, isn't written into the formula (html5lib)",
+         on("html5lib", lambda: no_character("html5lib"))),
+        ("the same with lxml, which refuses one in a new element's text",
+         on("lxml", lambda: no_character("lxml"))),
         ("twenty thousand CKEditor marks dropped in time, and the spans and paragraphs they "
          "leave empty, but not one holding text", on("lxml", marks)),
         ("and the parser the module chose is its own again after them",
