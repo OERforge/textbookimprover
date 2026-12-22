@@ -121,7 +121,10 @@ def check(base, master, say):
     packages, when any of them isn't rated compatible; master can be a
     list, for a book of several documents, and each class and package is
     named once. Returns the counts, or None when the data file isn't
-    installed."""
+    installed or none of its entries can be read: its commands are LaTeX's
+    own to rename (the package's README calls them internal and likely to
+    change), and a list read as empty would rate everything "not in the
+    list"."""
     path = installed(DATA)
     if not path:
         say("The tagging status check needs TeX's latex-tagging-status package, "
@@ -137,6 +140,14 @@ def check(base, master, say):
         say(f"The tagging status list is dated {date}, older than the LaTeX it "
             f"checks ({kernel}): `{latexbuild.tlmgr_command('update latex-tagging-status')}` "
             "brings it up to date.")
+    if not statuses:
+        say("WARNING: the tagging status list installed with TeX"
+            + (f" (dated {date})" if date else "")
+            + f" has no entry this program can read ({DATA}), so none of the book's class "
+            "and packages were checked, and the copy treats its packages as it does where "
+            "no list is installed. The list's form may have changed since this version of "
+            f"TextbookImprover, or the file may be damaged; {PAGE} has the list to read.")
+        return None
     groups, counts = {}, {}
     loaded = []
     for one in ([master] if isinstance(master, str) else master):

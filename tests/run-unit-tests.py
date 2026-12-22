@@ -17048,6 +17048,67 @@ def check_installed_tex_file():
     ]
 
 
+def check_unread_status_list():
+    """A tagging status list none of whose entries can be read, its command
+    renamed, say, is said to be unread, where every package was called
+    "not in the list"; the packages a copy replaces are those it replaces
+    with no list. A list that's read says what it did."""
+    import taggingstatus
+    import texremediate
+    work = tempfile.mkdtemp(prefix="status-list-")
+    os.makedirs(os.path.join(work, "src", "book"))
+    with open(os.path.join(work, "project.yaml"), "w") as fh:
+        fh.write("project:\n  title: T\n")
+    with open(os.path.join(work, "src", "book", "book.tex"), "w") as fh:
+        fh.write("\\documentclass{article}\n\\usepackage{amsthm,graphicx}\n"
+                 "\\begin{document}x\\end{document}\n")
+    entries = ("\\ProvidesFile{latex-tagging-status.ltx}[2099-01-01]\n"
+               "\\@kernel@tagging@status{article}{cls}{4}\n"
+               "\\@kernel@tagging@status{amsthm}{sty}{2}\n"
+               "\\@kernel@tagging@status{enumerate}{sty}{4}\n")
+    texts = {"read": entries,
+             "renamed": entries.replace("@kernel@tagging@status", "@@_tagging_status:nnn"),
+             "undated": ""}
+    results = {}
+    base = work
+    saved, saved_kernel = taggingstatus.installed, taggingstatus.kernel_date
+    try:
+        taggingstatus.kernel_date = lambda: "2026-11-01"
+        for name, text in texts.items():
+            path = os.path.join(work, name + ".ltx")
+            with open(path, "w") as fh:
+                fh.write(text)
+            taggingstatus.installed = lambda _, path=path: path
+            said = []
+            counts = taggingstatus.check(base, "book.tex", said.append)
+            results[name] = (counts, " ".join(said),
+                             texremediate.shimmed_packages({"enumerate", "soul"}, base))
+        taggingstatus.installed = lambda _: None
+        none = texremediate.shimmed_packages({"enumerate", "soul"}, base)
+    finally:
+        taggingstatus.installed, taggingstatus.kernel_date = saved, saved_kernel
+        shutil.rmtree(work, ignore_errors=True)
+    return [
+        ("a list that's read says each package's status, one it lacks not in the list",
+         lambda: "currently incompatible: amsthm" in results["read"][1]
+         and "not in the list: graphicx" in results["read"][1]
+         and results["read"][0] == {"compatible": 1, "currently incompatible": 1,
+                                    "not in the list": 1}
+         and "WARNING" not in results["read"][1]),
+        ("one whose entries can't be read is said to be unread, by its date, and nothing "
+         "called not in the list",
+         lambda: results["renamed"][0] is None
+         and "(dated 2099-01-01) has no entry this program can read" in results["renamed"][1]
+         and "not in the list" not in results["renamed"][1]),
+        ("and an empty one, with no date to give",
+         lambda: results["undated"][0] is None
+         and "installed with TeX has no entry" in results["undated"][1]),
+        ("the copy replaces what it does with no list",
+         lambda: results["renamed"][2] == none and "enumerate" in none
+         and "enumerate" not in results["read"][2]),
+    ]
+
+
 def check_suites_lay_out_only_books():
     """The suites' own laying out (tests/laidout.py) moves a folder's files
     into src/ when a tool is first run there, so it's held to a book's
@@ -32251,6 +32312,7 @@ GROUPS = [
     ("the WCAG modules' folder, and the summary their notes go in", check_wcag_setup),
     ("tlmgr, with sudo where it needs it", check_tlmgr_command),
     ("a file of TeX's own, looked for where TeX is installed", check_installed_tex_file),
+    ("a tagging status list whose entries can't be read", check_unread_status_list),
     ("the suites' own laying out, held to a book's folder", check_suites_lay_out_only_books),
     ("a folder that isn't a project, and what a tool says of it", check_not_a_project),
     ("a project's files named from its folder in what a tool says", check_named_from_project),
