@@ -20,6 +20,7 @@ for the second takes a tag ending "/>" as the whole element.
 Copyright 2026 Robert Szarka
 """
 
+import itertools
 import posixpath
 import re
 import xml.parsers.expat
@@ -80,38 +81,75 @@ def declares_type(data):
     return bool(DOCUMENT_TYPE.search(data))
 
 
-# The most of a "<!DOCTYPE" one piece of a part can hold where the next
-# holds the rest: its nine characters, three bytes between each, but one.
-_TYPE_SPAN = 9 + 8 * 3 - 1
+# More of a part than a document type passed over below can take, which is
+# also more than a "<!DOCTYPE" in UTF-32: a declaration is judged only
+# with this much of the part after its first byte, or the part's end.
+_TYPE_SPAN = 1024
+# How a file any XML parser could read begins: a byte-order mark or none,
+# spaces, and a "<", or nothing yet but spaces.
+_MARKUP = re.compile(rb"(?:\xef\xbb\xbf|\x00\x00\xfe\xff|\xff\xfe|\xfe\xff)?[\x00\s]*(?:<|\Z)")
+# The document type of an SVG picture that only says which SVG it is, as
+# drawing programs write it: nothing declared in it, and no file named but
+# the W3C's own, in letters that are the same in any encoding ASCII is
+# part of. Each repeat is bounded, so none is as long as _TYPE_SPAN.
+_SVG_NAMED = re.compile(
+    rb"""<!DOCTYPE\s{1,20}svg(?:\s{1,20}(?:SYSTEM|PUBLIC\s{1,20}(["'])[\w\s./-]{0,100}\1)"""
+    rb"""\s{1,20}(["'])https?://www\.w3\.org/[\w./-]{0,200}\2)?\s{0,20}>""")
 
 
-def _xml_member(name):
-    """Whether a zip's member is an XML part, .xml or .rels, by its name
-    however a reader may write it: a backslash as a slash, ./ and // and
-    a / at its end gone, and without case, as docxrepair._place reads a
-    Word file's names."""
-    return posixpath.normpath("/" + name.replace("\\", "/")).casefold().endswith(
-        (".xml", ".rels"))
+def _member_name(name):
+    """A zip member's name however a reader may write it: a backslash as a
+    slash, ./ and // and a / at its end gone, and without case, as
+    docxrepair._place reads a Word file's names."""
+    return posixpath.normpath("/" + name.replace("\\", "/")).casefold()
+
+
+def _type_declared(pieces, passed=None):
+    """Whether pieces, a part's bytes in turn, hold a "<!DOCTYPE"
+    (DOCUMENT_TYPE) other than one the pattern passed matches. The last of
+    each piece is read again with the next, so that a declaration two
+    pieces share is found, and judged whole."""
+    held = b""
+    for piece in itertools.chain(pieces, (None,)):
+        text = held + (piece or b"")
+        end = len(text) if piece is None else max(0, len(text) - _TYPE_SPAN)
+        for found in DOCUMENT_TYPE.finditer(text):
+            if found.start() < end and not (passed and passed.match(text, found.start())):
+                return True
+        held = text[end:]
+    return False
 
 
 def typed_member(zf):
-    """The name of the first XML part (_xml_member) of the zip zf that
-    declares a document type (declares_type), or None. Each
-    is read a piece at a time, the end of one piece read again with the
-    next, so that a part is never held whole and a declaration two pieces
-    share is found. A part that holds more than the zip says raises
-    zipfile.BadZipFile, which a caller takes as a file it can't read:
-    Pandoc reads what lies past the size the zip gives, and put the
-    entity a reference document's styles declared there in place of its
-    name (measured, Pandoc 3.15, 2026-12-21)."""
+    """The name of the first member of the zip zf, a Word or PowerPoint
+    file, that declares a document type, or None. Each is read a piece at
+    a time (bags.member_pieces), so none is held whole, and one that holds
+    more than the zip says raises zipfile.BadZipFile.
+
+    An XML part, .xml or .rels by its name however a reader may write it
+    (_member_name), is one that holds a "<!DOCTYPE" anywhere
+    (declares_type). So is a member of any other name that begins as XML
+    does: a Word file's header is the part its relationships name,
+    whatever its name, and Pandoc's writers copy a reference document's
+    headers, footers, pictures, and fonts as they are, a document type in
+    one among them (measured, 3.14 and 3.15, 2026-12-22). Which parts
+    those are isn't worked out here, since a reader may find them
+    otherwise than this would. A picture's bytes, or a font's, begin as no
+    XML does, and are passed over. An SVG picture is XML, and one a
+    drawing program wrote often names its document type: it's passed where
+    that only says which SVG it is (_SVG_NAMED), and not where it declares
+    an entity or anything else, or names another file to read."""
     for info in zf.infolist():
-        if not _xml_member(info.filename):
-            continue
-        tail = b""
-        for piece in bags.member_pieces(zf, info):
-            if DOCUMENT_TYPE.search(tail + piece):
-                return info.filename
-            tail = (tail + piece)[-_TYPE_SPAN:]
+        name = _member_name(info.filename)
+        pieces = bags.member_pieces(zf, info)
+        if not name.endswith((".xml", ".rels")):
+            first = next(pieces, b"")
+            if not _MARKUP.match(first):
+                pieces.close()
+                continue
+            pieces = itertools.chain((first,), pieces)
+        if _type_declared(pieces, _SVG_NAMED if name.endswith(".svg") else None):
+            return info.filename
     return None
 
 

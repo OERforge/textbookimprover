@@ -564,6 +564,29 @@ def member_pieces(archive, info):
             yield piece
 
 
+def own_copy(archive, out):
+    """Write to out the zip archive's members as they're read here, one
+    after another and nothing else: each under the name, the time, and
+    the attributes it has, compressed unless it was stored, and one of
+    each name, the last, which ZipFile.getinfo gives. What's read of the
+    copy is then what any other reader reads of it. Two readers needn't
+    agree on a zip as it came: zipfile finds its members from the
+    directory at its end, and one that reads from its front (Pandoc's,
+    notes/PANDOC-NOTES.md) finds others where two zips stand end to end.
+    Raises what member_pieces does."""
+    members = {info.filename: info for info in archive.infolist()}
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as written:
+        for name, info in members.items():
+            own = zipfile.ZipInfo(name, info.date_time)
+            own.external_attr = info.external_attr
+            own.file_size = info.file_size
+            own.compress_type = zipfile.ZIP_STORED \
+                if info.compress_type == zipfile.ZIP_STORED else zipfile.ZIP_DEFLATED
+            with written.open(own, "w") as fh:
+                for piece in member_pieces(archive, info):
+                    fh.write(piece)
+
+
 def _unpack_zip(path, into, label):
     with zipfile.ZipFile(path) as archive:
         seen = _Members(label)

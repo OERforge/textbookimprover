@@ -12681,10 +12681,16 @@ def case_reference_document_type(work):
     declares a document type stops the run before anything is converted,
     with a line naming the setting, the file, and the part: its styles,
     whose entity Pandoc's Word writer, under 3.14 and 3.15 alike, puts in
-    place of its name in the Word file it writes. So does one whose
-    styles hold more than its zip says, which Pandoc reads past. The
-    entity is a word."""
+    place of its name in the Word file it writes; a header under a name of
+    another kind, and an SVG picture, each of which the writer copies as
+    it is. So does one whose styles hold more than its zip says, which
+    Pandoc reads past, whatever checksum the zip gives them. And Pandoc is
+    given the run's own copy of the document, as the run reads it: of two
+    end to end, the first with such styles, the Word file is written with
+    the second, its picture's document type, which only says which SVG it
+    is, no reason to stop. The entity is a word."""
     import struct
+    import zlib
     pandoc = shutil.which("pandoc")
     if not pandoc:
         return []
@@ -12692,38 +12698,69 @@ def case_reference_document_type(work):
     os.makedirs(empty, exist_ok=True)
     reference = started([pandoc, "--data-dir", empty, "--print-default-data-file",
                          "reference.docx"], capture_output=True, check=True).stdout
-    declared = b'<!DOCTYPE w:styles [<!ENTITY said "entitys-ref">]>'
+    said = b'[<!ENTITY said "entitys-ref">]>'
+    drawn = b'<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" ' \
+        b'"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"'
+    office = b"http://schemas.openxmlformats.org/"
 
     def typed(data):
-        return data.replace(b"?>", b"?>" + declared, 1).replace(
+        return data.replace(b"?>", b"?><!DOCTYPE w:styles " + said, 1).replace(
             b"</w:styles>", b'<w:style w:type="paragraph" w:customStyle="1" '
             b'w:styleId="Said"><w:name w:val="&said;"/></w:style></w:styles>', 1)
 
-    def made(short):
+    def related(data):
+        return data.replace(
+            b"</Relationships>", b'<Relationship Id="rId90" Type="' + office
+            + b'officeDocument/2006/relationships/header" Target="header9.bin"/></Relationships>')
+
+    def picture(kind):
+        return b'<?xml version="1.0"?>' + kind + b'<svg xmlns="http://www.w3.org/2000/svg" ' \
+            b'width="9" height="9"><title>dummy</title></svg>'
+
+    def made(change, more=()):
         data = io.BytesIO()
         with zipfile.ZipFile(io.BytesIO(reference)) as old, \
                 zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as new:
             for item in old.infolist():
                 part = old.read(item.filename)
-                new.writestr(item, typed(part) if item.filename == "word/styles.xml" else part)
-        data = bytearray(data.getvalue())
-        if short:
-            # the styles' sizes given as ten bytes, the declaration past them
-            with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
-                info = z.getinfo("word/styles.xml")
-            at = data.find(b"PK\x01\x02")
-            while data[at + 46:at + 46 + len(b"word/styles.xml")] != b"word/styles.xml":
-                at = data.find(b"PK\x01\x02", at + 4)
-            struct.pack_into("<I", data, at + 24, 10)
-            struct.pack_into("<I", data, info.header_offset + 22, 10)
+                new.writestr(item, change.get(item.filename, lambda part: part)(part))
+            for name, part in more:
+                new.writestr(name, part)
+        return data.getvalue()
+
+    def shortened(data, checksum):
+        """The styles' sizes given as ten bytes, the declaration past
+        them; with checksum, their checksum as those ten bytes'."""
+        data = bytearray(data)
+        with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
+            info = z.getinfo("word/styles.xml")
+            ten = zlib.crc32(z.read(info)[:10])
+        at = data.find(b"PK\x01\x02")
+        while data[at + 46:at + 46 + len(b"word/styles.xml")] != b"word/styles.xml":
+            at = data.find(b"PK\x01\x02", at + 4)
+        for size, crc in ((at + 24, at + 16), (info.header_offset + 22, info.header_offset + 14)):
+            struct.pack_into("<I", data, size, 10)
+            if checksum:
+                struct.pack_into("<I", data, crc, ten)
         return bytes(data)
 
+    styles = made({"word/styles.xml": typed})
+    references = {
+        "entity": styles,
+        "header": made({"word/_rels/document.xml.rels": related},
+                       [("word/header9.bin", b'<?xml version="1.0"?><!DOCTYPE w:hdr ' + said
+                         + b'<w:hdr xmlns:w="' + office + b'wordprocessingml/2006/main"><w:p>'
+                         b"<w:r><w:t>&said;</w:t></w:r></w:p></w:hdr>")]),
+        "drawing": made({}, [("word/media/drawn.svg", picture(drawn + said))]),
+        "short": shortened(styles, False),
+        "checksum": shortened(styles, True),
+        "two": styles + made({}, [("word/media/drawn.svg", picture(drawn + b">"))])}
     results = {}
-    for name, short in (("entity", False), ("short", True)):
+    for name, data in references.items():
         folder = os.path.join(work, name)
         os.makedirs(os.path.join(folder, "templates"))
         with open(os.path.join(folder, "templates", "reference.docx"), "wb") as fh:
-            fh.write(made(short))
+            fh.write(data)
         result = convert(folder, "targets:\n  html:\n    format: html\n"
                          "  word:\n    format: docx\n"
                          "    docx:\n      reference_doc: templates/reference.docx\n",
@@ -12737,23 +12774,47 @@ def case_reference_document_type(work):
             with open(path, "rb") as fh:
                 if b"entitys-ref" in fh.read():
                     held.append(path)
+            if path.endswith(".docx"):
+                with zipfile.ZipFile(path) as z:
+                    held += [f"{path}: {part}" for part in z.namelist()
+                             if b"entitys-ref" in z.read(part)]
         results[name] = (result, result.stdout + result.stderr, written, held)
 
     def stopped(name, said_here):
         result, said, written, held = results[name]
         return result.returncode != 0 and "Traceback" not in said \
-            and said_here in said and "Nothing was converted." in said \
+            and "docx.reference_doc is templates/reference.docx for target word, " + said_here \
+            in said and "Nothing was converted." in said \
             and not any(path.endswith((".html", ".docx")) for path in written) \
             and held == [] or fail(said[-800:] + repr(held))
+
+    def second_alone():
+        result, said, written, held = results["two"]
+        word = [path for path in written if path.endswith(".docx")]
+        if result.returncode or len(word) != 1 or held:
+            fail(said[-800:] + repr((word, held)))
+        with zipfile.ZipFile(word[0]) as z:
+            return "word/media/drawn.svg" in z.namelist() or fail(repr(z.namelist()))
     return [
         ("a Word reference document whose styles declare a document type, and use its entity, "
          "stops the run before anything is converted, naming the setting, the file, and the "
          "part: no page, no Word file, and the entity's word in no file the run wrote",
-         lambda: stopped("entity", "docx.reference_doc is templates/reference.docx for target "
-                         "word, whose part word/styles.xml declares a document type")),
-        ("and so does one whose styles hold more than its zip says, which can't be read",
-         lambda: stopped("short", "docx.reference_doc is templates/reference.docx for target "
-                         "word, which can't be read as a Word file (")),
+         lambda: stopped("entity", "whose part word/styles.xml declares a document type")),
+        ("so does one whose header, under a name that isn't an XML part's, declares one",
+         lambda: stopped("header", "whose part word/header9.bin declares a document type")),
+        ("and one an SVG picture of which declares an entity, the message saying what to do",
+         lambda: stopped("drawing", "whose picture word/media/drawn.svg has a document type "
+                         "(<!DOCTYPE) that says more than which SVG it is")
+         and "Save the drawing as a plain SVG, or as a PNG" in results["drawing"][1]
+         or fail(results["drawing"][1][-800:])),
+        ("and so does one whose styles hold more than its zip says, which can't be read, with "
+         "their own checksum or the checksum of what the zip says they hold",
+         lambda: stopped("short", "which can't be read as a Word file (")
+         and stopped("checksum", "which can't be read as a Word file (")),
+        ("of two reference documents end to end, the Word file is written with the second, "
+         "which is the one the run reads, and holds nothing of the first; the second's SVG "
+         "picture, whose document type only says which SVG it is, is in it",
+         second_alone),
     ]
 
 

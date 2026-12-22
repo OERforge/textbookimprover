@@ -5462,7 +5462,8 @@ def typed_reference(source, out):
 def case_pptx_settings(work):
     """slides.notes omitted, slides.reference_doc and slides.aspect_ratio
     and slides.size beside it, a reference document unlike Pandoc's, one
-    a part of which declares a document type, slides.size
+    a part of which declares a document type, that one with another after
+    it end to end, slides.size
     on-screen-show, a book's pptx target, and a Pandoc too old."""
     import pptxtarget
     unready = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
@@ -5493,7 +5494,18 @@ def case_pptx_settings(work):
                        "typed.pptx\n", decks_given={"one.md": UNTITLED})
     typed_reference(place(work, "pandoc-look.pptx"), named(typed_dir, "typed.pptx"))
     typed = convert(typed_dir, "--quick")
-    typed_held = []
+    # The same file with Pandoc's own after it, end to end.
+    two_dir = folder(place(work, "two"), PPTX + "    slides:\n      reference_doc: "
+                     "two.pptx\n", decks_given={"one.md": UNTITLED})
+    with open(named(two_dir, "two.pptx"), "wb") as fh:
+        for path in (named(typed_dir, "typed.pptx"), place(work, "pandoc-look.pptx")):
+            with open(path, "rb") as half:
+                fh.write(half.read())
+    two = convert(two_dir, "--quick")
+    typed_held, two_held = [], None
+    if os.path.exists(place(two_dir, "slides", "one.pptx")):
+        with zipfile.ZipFile(place(two_dir, "slides", "one.pptx")) as z:
+            two_held = [part for part in z.namelist() if b"entitys-ref" in z.read(part)]
 
     def fail(message):
         raise AssertionError(message)
@@ -5561,6 +5573,11 @@ def case_pptx_settings(work):
          "ppt/presentation.xml declares a document type" in typed.stderr
          and not os.path.exists(place(typed_dir, "slides", "one.pptx")) and typed_held == []
          or fail(typed.stderr[-800:] + repr(typed_held))),
+        ("of two reference documents end to end, the deck is written with the second, which "
+         "is the one the run reads, and holds nothing of the first; the run names the file as "
+         "the setting does",
+         lambda: two.returncode == 0 and two_held == [] and "each the size of two.pptx's"
+         in two.stderr or fail(two.stderr[-800:] + repr(two_held))),
         ("a reference document that isn't there stops the run, saying it's named from the "
          "project's top",
          lambda: nowhere.returncode != 0

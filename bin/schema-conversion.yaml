@@ -869,7 +869,9 @@ keys:
           size says, its tables PowerPoint's Light Style 1 - Accent 1. A
           path that doesn't exist stops the run, and so does a file a part
           of which declares a document type, which PowerPoint never writes
-          and whose entities Pandoc's writer would put in the deck's file.
+          and whose entities Pandoc's writer would put in the deck's file,
+          or copy there with the part; an SVG picture may say which SVG it
+          is, as a drawing program writes it.
           A PowerPoint deck's pptx
           target is written only on one: it rebuilds each deck on the
           template, losing the deck's design, which its copy (format:
@@ -934,7 +936,9 @@ keys:
           take Pandoc's styles. A path that doesn't exist stops the run,
           and so does a file a part of which declares a document type,
           which Word never writes and whose entities Pandoc's writer would
-          put in the target's Word files.
+          put in the target's Word files, or copy there with the part, a
+          header's say; an SVG picture may say which SVG it is, as a
+          drawing program writes it.
 
   epub:
     stage: package

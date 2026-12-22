@@ -2519,30 +2519,51 @@ def own_file(target, setting, base):
     return path
 
 
-def refuse_typed_reference(target, setting, path, name, after=""):
+def checked_reference(target, setting, path, name, work=None, after=""):
     """Stop the run where the Word or PowerPoint file a reference
     document's setting names (docx.reference_doc, slides.reference_doc),
-    name as the setting gives it and at path, holds an XML part that
+    name as the setting gives it and at path, holds a part that
     declares a document type (xmltext.typed_member), or whose parts can't
-    be read as a zip's. Pandoc's writers parse a reference document's parts
-    and put an entity such a part declares in place of its name in the
-    file they write, under 3.14 and 3.15 alike (measured, 2026-12-21);
-    neither Word nor PowerPoint writes one, and a run refuses a Word
+    be read as a zip's. Pandoc's writers parse some of a reference
+    document's parts and put an entity such a part declares in place of its
+    name in the file they write, and copy others as they are, the document
+    type with them, under 3.14 and 3.15 alike (measured, 2026-12-21 and
+    22); neither Word nor PowerPoint writes one, and a run refuses a Word
     source that holds one (docxrepair.typed_parts). after ends the
-    message, where the run has converted nothing yet."""
+    message, where the run has converted nothing yet.
+
+    Given work, the run's work folder, returns the path of a copy of the
+    file there, which is what's checked and what Pandoc is to be given
+    (bags.own_copy), never the file itself. Pandoc's reader of a zip goes
+    from its front and compares no size or checksum, where zipfile goes
+    from the directory at its end: of two reference documents end to end,
+    the check read the second and Pandoc wrote with the first (measured,
+    3.14 and 3.15, 2026-12-22)."""
     import xmltext
-    kind = "PowerPoint" if setting.startswith("slides.") else "Word"
+    kind, ending = ("PowerPoint", ".pptx") if setting.startswith("slides.") else ("Word", ".docx")
     try:
+        if work:
+            own = os.path.join(work, "references", target.name + ending)
+            os.makedirs(os.path.dirname(own), exist_ok=True)
+            with zipfile.ZipFile(path) as z:
+                bags.own_copy(z, own)
+            path = own
         with zipfile.ZipFile(path) as z:
             typed = xmltext.typed_member(z)
     except (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
             NotImplementedError) as error:
         die(f"{setting} is {name} for target {target.name}, which can't be read as a {kind} "
             f"file ({error})." + after)
+    if typed and typed.lower().endswith(".svg"):
+        die(f"{setting} is {name} for target {target.name}, whose picture {typed} has a document "
+            "type (<!DOCTYPE) that says more than which SVG it is, as one that declares an "
+            f"entity does, for a program that opens the {kind} file to read. Save the drawing "
+            "as a plain SVG, or as a PNG, and put that in its place." + after)
     if typed:
         die(f"{setting} is {name} for target {target.name}, whose part {typed} declares a "
-            f"document type (<!DOCTYPE), which {kind} never writes and whose entities "
-            "Pandoc's writer would put in place of their names." + after)
+            f"document type (<!DOCTYPE), which {kind} never writes and whose entities a "
+            "program that reads it would put in place of their names." + after)
+    return path
 
 
 def html_template(target, base):
@@ -8731,9 +8752,9 @@ def deck_pptxs(target, stems, names, base, language, work):
         die(f"slides.aspect_ratio is {ratio!r} for target {target.name}; it's auto, or a "
             "width and a height with a colon between them, as 16:9 or 4:3.")
     slide_size = str(target["slides.size"] or "widescreen")
-    reference = str(target["slides.reference_doc"] or "").strip()
+    reference_name = reference = str(target["slides.reference_doc"] or "").strip()
     if reference:
-        reference = resolve_path(base, reference, "slides.reference_doc")
+        reference_name = reference = resolve_path(base, reference, "slides.reference_doc")
         if not os.path.isfile(reference):
             die(f"slides.reference_doc is {reference} for target {target.name}, which doesn't "
                 "exist: a file a setting names is read from the project's top.")
@@ -8744,7 +8765,10 @@ def deck_pptxs(target, stems, names, base, language, work):
         if not size:
             die(f"slides.reference_doc is {reference} for target {target.name}, which isn't a "
                 "PowerPoint file (.pptx) whose slides have a size.")
-        refuse_typed_reference(target, "slides.reference_doc", reference, reference)
+        # From here on the run's own copy, which its checks and Pandoc's
+        # writer both read.
+        reference = checked_reference(target, "slides.reference_doc", reference,
+                                      reference_name, work)
         # Its parts are read as text before Pandoc's writer reads them
         # (pptxtarget.footer_reference), where one that isn't well-formed
         # can open thousands of an element it never closes.
@@ -8754,7 +8778,7 @@ def deck_pptxs(target, stems, names, base, language, work):
         except (OSError, zipfile.BadZipFile, zlib.error, EOFError) as error:
             wrong = ("", str(error))
         if wrong:
-            die(f"slides.reference_doc is {reference} for target {target.name}, whose part "
+            die(f"slides.reference_doc is {reference_name} for target {target.name}, whose part "
                 f"{wrong[0]} isn't well-formed XML ({wrong[1]}).")
         unread = [name for name, given in (("slides.aspect_ratio", ratio != "auto"),
                                            ("slides.size", slide_size != "widescreen"))
@@ -8870,7 +8894,7 @@ def deck_pptxs(target, stems, names, base, language, work):
     if written:
         say(f"Wrote {len(written)} PowerPoint file(s) in {target.place}, one for each "
             f"deck, through Pandoc's PowerPoint writer: {slides} slide(s), "
-            + (f"each the size of {os.path.basename(reference)}'s" if reference else
+            + (f"each the size of {os.path.basename(reference_name)}'s" if reference else
                "; ".join(f"{shape} for {len(which)}" for shape, which in ratios.items()))
             + f"; {counts['described']} picture(s) described, {counts['decorative']} marked "
             f"decorative, {counts['captions_marked']} caption(s) that repeat their picture's "
@@ -8999,7 +9023,7 @@ def deck_pptxs(target, stems, names, base, language, work):
             "before the text), and a table or a horizontal rule in a list or a quotation aren't "
             "written.")
     if layouts:
-        say(f"WARNING: slides.reference_doc, {os.path.basename(reference)}, has no layout named "
+        say(f"WARNING: slides.reference_doc, {os.path.basename(reference_name)}, has no layout named "
             + ", ".join(f'"{name}"' for name in sorted(layouts)) + ", which Pandoc's "
             "PowerPoint writer looks for by name, so a slide that would take one takes the "
             "layout of that name in Pandoc's own reference document instead, which may not "
@@ -9325,6 +9349,11 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
     # file's was settled above.
     other = markdown_file_stems([stem for stem, _ in jobs], target) \
         if not (asciidoc or word) else {}
+    # The book's own reference document, as the run's copy of it.
+    reference = own_file(target, "docx.reference_doc", base) if word else None
+    if reference:
+        reference = checked_reference(target, "docx.reference_doc", reference,
+                                      str(target["docx.reference_doc"]).strip(), work)
     for stem, page in jobs:
         out = os.path.join(target.output_dir, other.get(stem, stem) + (
             ".adoc" if asciidoc else ".docx" if word else ".md"))
@@ -9345,7 +9374,6 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
             found = os.path.join(work, f"fidelity-{target.name}-{stem}.tsv")
             if os.path.exists(found):
                 os.remove(found)
-            reference = own_file(target, "docx.reference_doc", base)
             run([*pandocrun.PANDOC, "-f", "json", "-t", "docx", page, "-o", out,
                  "--lua-filter=" + TARGET_FILTER] + highlighting.ARGS
                 + (["--reference-doc", reference] if reference else [])
@@ -11323,8 +11351,8 @@ def main():
         for setting in OWN_FILES:
             path = own_file(target, setting, base)
             if path and setting == "docx.reference_doc":
-                refuse_typed_reference(target, setting, path, str(target[setting]).strip(),
-                                       " Nothing was converted.")
+                checked_reference(target, setting, path, str(target[setting]).strip(),
+                                  after=" Nothing was converted.")
     language = project["language"]
     first = targets[0]        # sidecars and reports are book-level settings,
     global WORD_HEADINGS, WORD_DELETIONS, LATEX_MAIN, LATEX_MACROS

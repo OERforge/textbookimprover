@@ -30969,20 +30969,24 @@ def check_word_media_out():
 
 
 def check_reference_document_types():
-    """A reference document's XML part that declares a document type, whose
-    entities Pandoc's writers put in the file they write, found before a
-    run gives Pandoc the file (xmltext.typed_member): in a part named in
-    any case or another way a reader may take for its name, a part's
-    relationships, and in UTF-16, and not in a picture's
-    file, where a drawing's own may stand; one piece of a part read at a
-    time, a declaration two pieces share found as UTF-8 and as UTF-16; a
-    part that holds more than its zip says refused as a file that can't be
-    read, since Pandoc reads past it; and a part of 20 MB read in time.
-    The parts hold a word each."""
+    """A reference document's part that declares a document type, whose
+    entities Pandoc's writers put in the file they write or copy to it,
+    found before a run gives Pandoc the file (xmltext.typed_member): in an
+    XML part named in any case or another way a reader may take for its
+    name, a part's relationships, and in UTF-16; and in a member of any
+    other name that begins as XML does, a header its relationships name,
+    a font, or a picture, after however many spaces, and not in the bytes
+    of one that doesn't; an SVG picture whose document type only says
+    which SVG it is passed, wherever the pieces it's read in end, and no
+    other; one piece of a part read at a time, a declaration two pieces
+    share found as UTF-8 and as UTF-16; a part that holds more than its
+    zip says refused as a file that can't be read, since Pandoc reads past
+    it; and a part of 20 MB read in time. The parts hold a word each."""
     sys.path.insert(0, os.path.join(ROOT, "lib"))
     import xmltext
     declared = b'<?xml version="1.0"?><!DOCTYPE w:styles [<!ENTITY said "dummy">]>'
     plain = b'<?xml version="1.0"?><w:styles><w:style><w:name w:val="dummy"/></w:style></w:styles>'
+    header = b'<?xml version="1.0"?><!DOCTYPE w:hdr [<!ENTITY said "dummy">]><w:hdr>&said;</w:hdr>'
     edge = 65536
 
     def zipped(parts, stored=False):
@@ -31006,21 +31010,58 @@ def check_reference_document_types():
         {"ppt/slideLayouts/slideLayout1.XML": b"<!doctype p:sldLayout><p:sldLayout/>"},
         {"word/_rels/document.xml.rels": b"<!DOCTYPE Relationships><Relationships/>"},
         {"word/./Styles.xml/.": b"<!DOCTYPE w:styles><w:styles/>"},
-        {"ppt/media/drawn.svg": b'<?xml version="1.0"?><!DOCTYPE svg PUBLIC '
-                                b'"-//W3C//DTD SVG 1.1//EN" "svg11.dtd"><svg/>'},
         {"word/styles.xml": b" " * (edge - 4) + b"<!DOCTYPE a><a/>"},
         {"word/styles.xml": b" " * (edge - 10) + "<!DOCTYPE a><a/>".encode("utf-16-le")},
         {"word/styles.xml": b" " * edge + b"<a>DOCTYPE</a>"})]
-    # A part whose sizes the zip gives as ten bytes, its declaration past them.
-    short = bytearray(zipped({"word/styles.xml": declared + plain[21:]}, stored=True))
-    at = short.find(b"PK\x01\x02")
-    struct.pack_into("<I", short, at + 24, 10)
-    struct.pack_into("<I", short, 22, 10)
-    try:
-        with zipfile.ZipFile(io.BytesIO(bytes(short))) as z:
-            past = xmltext.typed_member(z)
-    except zipfile.BadZipFile:
-        past = "BadZipFile"
+    # A member of another name, by how it begins.
+    named = {"word/header1.bin": header, "custom/head": b"\xef\xbb\xbf" + header,
+             "word/media/head.png": header.decode("ascii").encode("utf-16"),
+             "word/fonts/font1.odttf": header, "ppt/fonts/font1.fntdata": header,
+             "word/header2.bin": b" " * (2 * edge) + header[21:]}
+    by_content = {name: first(dict(base, **{name: part})) for name, part in named.items()}
+    # A picture's or a font's own bytes, which no reader takes for XML.
+    bytes_only = first(dict(base, **{
+        "word/media/image1.png": b"\x89PNG\r\n\x1a\n" + header,
+        "word/media/image2.jpeg": b"\xff\xd8\xff\xe1" + header,
+        "word/fonts/font1.odttf": b"dummy" + header}))
+    w3c = b'"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"'
+    which = b'<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" ' + w3c
+    drawing = b'<svg xmlns="http://www.w3.org/2000/svg"><title>dummy</title></svg>'
+
+    def picture(kind, lead=b'<?xml version="1.0"?>\n', name="word/media/drawn.svg"):
+        return first(dict(base, **{name: lead + kind + drawing})) == name
+    passed = [picture(kind) for kind in (
+        which + b">", which.replace(b" ", b"\n\t") + b"\n>", b"<!DOCTYPE svg>",
+        b"<!DOCTYPE svg SYSTEM 'https://www.w3.org/TR/SVG/svg.dtd' >")] \
+        + [picture(which + b">", b" " * (edge - 13 * n)) for n in range(1, 12)] \
+        + [picture(which + b">", b" " * (edge - n)) for n in (0, 1023, 1024, 1025)] \
+        + [picture(which + b">", name="ppt/media/Drawn.SVG")]
+    refused = [picture(kind) for kind in (
+        which + b' [<!ENTITY said "dummy">]>', which + b" [\n]>", b"<!DOCTYPE svg []>",
+        b'<!DOCTYPE svg [<!ATTLIST svg class CDATA "dummy">]>',
+        b'<!DOCTYPE svg SYSTEM "dummy.dtd">',
+        b'<!DOCTYPE svg SYSTEM "http://www.w3.org.example.org/dummy.dtd">',
+        b'<!DOCTYPE svg SYSTEM "http://www.w3.org/+ACIAPg-">',
+        b"<!DOCTYPE w:hdr>", b"<!doctype svg>",
+        b"<!-- " + which + b'> --><!DOCTYPE svg [<!ENTITY said "dummy">]>')] \
+        + [picture(which + b"[]>", b" " * (edge - 13 * n)) for n in range(1, 12)] \
+        + [picture(which + b">", name="word/media/drawn.png")]
+    # A part whose sizes the zip gives as ten bytes, its declaration past
+    # them, with its own checksum and with those ten bytes'.
+    past = []
+    for checksum in (None, zlib.crc32(declared[:10])):
+        short = bytearray(zipped({"word/styles.xml": declared + plain[21:]}, stored=True))
+        at = short.find(b"PK\x01\x02")
+        struct.pack_into("<I", short, at + 24, 10)
+        struct.pack_into("<I", short, 22, 10)
+        if checksum is not None:
+            struct.pack_into("<I", short, at + 16, checksum)
+            struct.pack_into("<I", short, 14, checksum)
+        try:
+            with zipfile.ZipFile(io.BytesIO(bytes(short))) as z:
+                past.append(xmltext.typed_member(z))
+        except zipfile.BadZipFile:
+            past.append("BadZipFile")
     large = zipped({"word/styles.xml": b"<w:p><w:r><w:t>dummy</w:t></w:r></w:p>" * 500000})
 
     def read_large():
@@ -31029,21 +31070,105 @@ def check_reference_document_types():
     return [
         ("a reference document's part that declares a document type is found: in its "
          "styles, as UTF-16, in a part named in capitals, in a part's relationships, and in "
-         "one whose name is written another way; not "
-         "in a picture's file, and not where none declares one",
-         lambda: found[:7] == [None, "word/styles.xml", "word/styles.xml",
+         "one whose name is written another way; and not where none declares one",
+         lambda: found[:6] == [None, "word/styles.xml", "word/styles.xml",
                                "ppt/slideLayouts/slideLayout1.XML",
-                               "word/_rels/document.xml.rels", "word/./Styles.xml/.", None]
+                               "word/_rels/document.xml.rels", "word/./Styles.xml/."]
          or fail(repr(found))),
+        ("and in a member of any other name that begins as XML does: a header its "
+         "relationships name, a font, or a file among the pictures, after a byte-order mark, "
+         "as UTF-16, and after spaces longer than a piece",
+         lambda: by_content == {name: name for name in named} or fail(repr(by_content))),
+        ("and not in a picture's or a font's own bytes, which begin as no XML does",
+         lambda: bytes_only is None or fail(repr(bytes_only))),
+        ("an SVG picture whose document type only says which SVG it is, as a drawing program "
+         "writes it, is passed, wherever the pieces it's read in end",
+         lambda: not any(passed) or fail(repr(passed))),
+        ("and one whose document type declares anything, names a file that isn't the W3C's, "
+         "or isn't an SVG's, or a file of another name, is not",
+         lambda: all(refused) or fail(repr(refused))),
         ("a part is read a piece at a time, and a declaration two pieces share is found, as "
          "UTF-8 and as UTF-16, and nothing else taken for one",
-         lambda: found[7:] == ["word/styles.xml", "word/styles.xml", None]
+         lambda: found[6:] == ["word/styles.xml", "word/styles.xml", None]
          or fail(repr(found))),
         ("a part that holds more than its zip says is a file that can't be read, not one "
-         "that declares nothing",
-         lambda: past == "BadZipFile" or fail(repr(past))),
+         "that declares nothing, with its own checksum or its first bytes'",
+         lambda: past == ["BadZipFile", "BadZipFile"] or fail(repr(past))),
         ("a part of 20 MB read for one in time",
          lambda: timed(lambda: (read_large(),), 4) == (None,)),
+    ]
+
+
+def check_own_zip_copy():
+    """bags.own_copy, a zip written again from its members as they're read
+    here, which is what a run gives Pandoc of a book's reference document:
+    each member's name, bytes, time, and attributes as they were; of two
+    zips end to end, the second's members alone, and the copy's first
+    bytes its own first member's, where a reader that goes from the front
+    would have read the first's; of two members of one name, the last,
+    which ZipFile.getinfo gives; and a member that holds more than its zip
+    says refused, with its own checksum or its first bytes'. The members
+    hold a word each."""
+    import bags
+    work = scratch("own-copy-")
+
+    def zipped(members, mode=zipfile.ZIP_DEFLATED):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as out, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for n, (name, part) in enumerate(members):
+                info = zipfile.ZipInfo(name, (2020, 1, 2 + n, 3, 4, 6))
+                info.external_attr = 0o640 << 16
+                info.compress_type = mode
+                out.writestr(info, part)
+        return data.getvalue()
+
+    def copied(data):
+        out = os.path.join(work, "copy.zip")
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                bags.own_copy(z, out)
+        except zipfile.BadZipFile:
+            return "BadZipFile"
+        with zipfile.ZipFile(out) as z:
+            return [(i.filename, i.date_time, i.external_attr >> 16, i.compress_type,
+                     bags.read_member(z, i)) for i in z.infolist()]
+
+    def is_as(data, members, mode=zipfile.ZIP_DEFLATED):
+        return copied(data) == [(name, (2020, 1, 2 + n, 3, 4, 6), 0o640, mode, part)
+                                for name, n, part in members]
+    front = zipped([("a.xml", b"front"), ("only-front.xml", b"front")])
+    back = zipped([("a.xml", b"back"), ("b/", b""), ("b/c.png", b"back" * 40000)])
+    behind = [("a.xml", 0, b"back"), ("b/", 1, b""), ("b/c.png", 2, b"back" * 40000)]
+    twice = zipped([("a.xml", b"first"), ("b.xml", b"dummy"), ("a.xml", b"last")])
+    whole = is_as(back, behind), is_as(zipped([("a.xml", b"dummy")], zipfile.ZIP_STORED),
+                                       [("a.xml", 0, b"dummy")], zipfile.ZIP_STORED)
+    ended = is_as(front + back, behind)
+    with open(os.path.join(work, "copy.zip"), "rb") as fh:
+        at_front = fh.read(4) == b"PK\x03\x04" and b"only-front.xml" not in fh.read()
+    last = is_as(twice, [("a.xml", 2, b"last"), ("b.xml", 1, b"dummy")])
+    past = []
+    for mode in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED):
+        for checksum in (None, zlib.crc32(b"dum")):
+            short = bytearray(zipped([("a.xml", b"dummy")], mode))
+            at = short.find(b"PK\x01\x02")
+            for size, crc in ((at + 24, at + 16), (22, 14)):
+                struct.pack_into("<I", short, size, 3)
+                if checksum is not None:
+                    struct.pack_into("<I", short, crc, checksum)
+            past.append(copied(bytes(short)))
+    return [
+        ("a zip written again has each member's name, bytes, time, and attributes, "
+         "compressed or stored as it was",
+         lambda: all(whole) or fail(repr(whole))),
+        ("of two zips end to end, the copy holds the second's members, which are the ones "
+         "read here, and none of the first's",
+         lambda: ended and at_front or fail(repr((ended, at_front)))),
+        ("and of two members of one name, the last, which is the one read here",
+         lambda: last or fail(repr(copied(twice)))),
+        ("a zip one of whose members holds more than the zip says isn't written again, "
+         "whether that member's checksum is its own or its first bytes'",
+         lambda: past == ["BadZipFile"] * 4 or fail(repr(past))),
     ]
 
 
@@ -32353,6 +32478,8 @@ GROUPS = [
     ("a Word file whose part declares a document type", check_word_document_types),
     ("a Word file's media taken out where the run stops", check_word_media_out),
     ("a reference document whose part declares a document type", check_reference_document_types),
+    ("a zip written again from its members as they're read here, for Pandoc to read",
+     check_own_zip_copy),
     ("AGENTS.md's links and the options it names", check_agents_file),
     ("a character-set switch, found by the active-content check", check_active_charset_switch),
     ("a page's encoding as the site unpacker reads it", check_site_page_encodings),
