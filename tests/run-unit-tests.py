@@ -19019,6 +19019,33 @@ def check_pages_depth_bounded():
         return read and past and found is not None \
             and [row[1] for row in found.rows()] == ["markup that couldn't be read whole"]
 
+    def characters():
+        # html5lib noted an error for each character HTML calls invalid and
+        # took them from the front of a list one at a time: 400,000 of them
+        # in a comment took 19 seconds to parse, under Python 3.13 and 3.10,
+        # and 0.01 now. Read in time by the reader and the active-content
+        # check, each character where it was, in a comment, an attribute,
+        # and a paragraph.
+        if not importlib.util.find_spec("html5lib"):
+            return True
+        many, odd = "\x01\x0b\x1f\uffff" * 100000, "\x01\uffff" * 10000
+        page = ('<html><body><!--%s--><p title="%s">a%sb</p></body></html>' % (many, odd, odd))
+        kept, saved = (hp.BACKEND, hp._WARNED), sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            hp.require("html5lib")
+            root = timed(lambda: hp.parse(page), 4)
+        finally:
+            sys.stderr = saved
+            hp.BACKEND, hp._WARNED = kept
+        if root is None:
+            return False
+        found = timed(lambda: activecontent.browser_findings(page), 4)
+        paragraph = hp.select(root, "p")[0]
+        return found is not None and found.rows() == [] \
+            and [e.text for e in root.iter() if not isinstance(e.tag, str)] == [many] \
+            and paragraph.get("title") == odd and paragraph.text == "a" + odd + "b"
+
     def slips():
         # Pages html5lib itself stops on, a few bytes each, refused as pages
         # that can't be read, where they stopped the reader with a traceback.
@@ -19104,6 +19131,8 @@ def check_pages_depth_bounded():
         ("a page html5lib itself stops partway through refused, not a traceback", slips),
         ("a tag of more than %d attributes refused under html5lib, by the reader and the "
          "active-content check, in time" % hp.MAX_ATTRIBUTES, attributes),
+        ("four hundred thousand characters HTML calls invalid read under html5lib in time, by "
+         "the reader and the active-content check, each kept where it was", characters),
         ("the deepest page read through the site reader's and the MathJax readers' walks, "
          "and a deeper one the MathJax reading can't read refused", walks),
         ("the active-content check's parse held to the same depth, in time, a script below "

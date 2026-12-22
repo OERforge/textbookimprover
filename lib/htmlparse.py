@@ -191,8 +191,9 @@ _PARSER = None
 
 def _parser_class():
     """html5lib's HTMLParser, its tokenizer refusing a tag's attribute past
-    MAX_ATTRIBUTES (Unread): the tokenizer is made anew for each parse, so
-    it's given its class as the parse begins (reset)."""
+    MAX_ATTRIBUTES (Unread), and its stream noting no error for a
+    character: the tokenizer is made anew for each parse, so it's given
+    its class, and its stream told, as the parse begins (reset)."""
     global _PARSER
     if _PARSER is None:
         try:
@@ -209,8 +210,20 @@ def _parser_class():
 
         class Parser(html5lib.HTMLParser):
             def reset(self):
-                if type(getattr(self, "tokenizer", None)) is base:
-                    self.tokenizer.__class__ = Tokenizer
+                tokenizer = getattr(self, "tokenizer", None)
+                if type(tokenizer) is base:
+                    tokenizer.__class__ = Tokenizer
+                    # html5lib's stream notes an error for each character
+                    # HTML calls invalid, a control character or U+FFFF
+                    # among them, and its tokenizer takes the errors from
+                    # the front of that list one at a time, each taking
+                    # moving the rest: a stranger's 400,000 such
+                    # characters, wherever in a page, took 19 seconds to
+                    # parse, and twice as many nearly five times that. The
+                    # tree is the same without the errors, which nothing
+                    # here reads, so the stream notes none. It's the one
+                    # stream for the parse, begun again or not.
+                    tokenizer.stream.reportCharacterErrors = None
                 html5lib.HTMLParser.reset(self)
         _PARSER = Parser
     return _PARSER
@@ -218,8 +231,9 @@ def _parser_class():
 
 def html5lib_parser():
     """html5lib's parser, its stack of open elements held to MAX_DEPTH and
-    a tag's attributes to MAX_ATTRIBUTES (Unread past either), for a
-    reader that parses with html5lib itself."""
+    a tag's attributes to MAX_ATTRIBUTES (Unread past either), and no
+    error noted for a character, for a reader that parses with html5lib
+    itself."""
     return _parser_class()(tree=_builder(), namespaceHTMLElements=False)
 
 
