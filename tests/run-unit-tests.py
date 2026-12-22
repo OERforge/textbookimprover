@@ -18220,8 +18220,10 @@ def check_pages_in_time():
     replaces, and finds elements: thousands of siblings dropped
     (htmlparse.drop_all, and drop under lxml), thousands of MathJax
     formulas in one paragraph, formulas nested thousands deep, and a
-    table of thousands of cells as MathJax 2's HTML-CSS draws one
-    (lib/mathjax.py), thousands of CKEditor marks (lib/libretexts.py),
+    table of thousands of cells as MathJax 2's HTML-CSS draws one, in
+    boxes of their own, in one box with a long style, far below their
+    table, and holding scripts nested in scripts (lib/mathjax.py),
+    thousands of CKEditor marks (lib/libretexts.py),
     and an EdTech Books chapter or a JSON page holding thousands of
     openings never closed (lib/sitesource.py). Each timed alone, and what
     it gives checked; each took the square of its size, or more. A check
@@ -18318,6 +18320,82 @@ def check_pages_in_time():
             and done[0].count('<mtr><mtd columnalign="right"><mn>1</mn></mtd>'
                               '<mtd columnalign="left"><mn>1</mn></mtd></mtr>') == 5000
 
+    def shared():
+        # 4,000 cells in one box, whose style is 400,000 characters of
+        # other things before the height and the side: a page of 767 KB.
+        # 0.4 s under Python 3.13 and 0.5 under Python 3.9, alone on two
+        # processors, where each cell read its box's style again, six
+        # times through, 185 s (measured, 2026-12-22).
+        style = "a: b; " * 66666 + "top: -1em; right: 0em"
+        page = ('<html><body><p><span class="MathJax"><span class="math" '
+                'id="MathJax-Span-1"><span class="mtable" id="MathJax-Span-2">'
+                '<span style="%s">%s</span></span></span></span></p></body></html>'
+                % (style, "".join(
+                    '<span class="mtd" id="MathJax-Span-%d"><span class="mn" '
+                    'id="MathJax-Span-%d">1</span></span>' % (3 + 2 * cell, 4 + 2 * cell)
+                    for cell in range(4000))))
+        done = timed(lambda: mathjax.rebuilt(page), 8)
+        return done is not None and done[1]["rebuilt"] == 1 \
+            and done[0].count("<mtr>") == 1 \
+            and done[0].count('<mtd columnalign="right"><mn>1</mn></mtd>') == 4000
+
+    class Reads:
+        """A pattern that counts how often it's searched with."""
+        def __init__(self, pattern):
+            self.pattern, self.count = pattern, 0
+
+        def search(self, text):
+            self.count += 1
+            return self.pattern.search(text)
+
+    def once():
+        # What no check of time can hold with room to spare, counted: a
+        # table's 500 cells under a chain of 100 spans, each cell holding a
+        # script nested in 60 scripts, every script's two parts in boxes.
+        # A cell's number was read again at each span on the way back up,
+        # and every element's style once for each table or script over it.
+        script = '<span class="mn" id="MathJax-Span-9">1</span>'
+        for _ in range(60):
+            script = ('<span class="msubsup" id="MathJax-Span-9"><span style="position: '
+                      'absolute; top: -1em;">%s</span><span style="position: absolute; '
+                      'top: -2em;"><span class="mn" id="MathJax-Span-9">2</span></span>'
+                      "</span>" % script)
+        cells = "".join('<span style="position: absolute; top: -%d.5em; left: 0em;">'
+                        '<span class="mtd" id="MathJax-Span-%d">%s</span></span>'
+                        % (cell // 2, 3 + cell, script if cell < 3 else
+                           '<span class="mn" id="MathJax-Span-9">1</span>')
+                        for cell in range(500))
+        page = ('<html><body><p><span class="MathJax"><span class="math" '
+                'id="MathJax-Span-1"><span class="mtable" id="MathJax-Span-2">%s%s%s'
+                "</span></span></span></p></body></html>"
+                % ("<span>" * 100, cells, "</span>" * 100))
+        kept = mathjax.HEIGHT, mathjax._number
+        heights, numbers = Reads(mathjax.HEIGHT), []
+        mathjax.HEIGHT = heights
+        mathjax._number = lambda element: numbers.append(1) or kept[1](element)
+        try:
+            out, counts = mathjax.rebuilt(page)
+        finally:
+            mathjax.HEIGHT, mathjax._number = kept
+        return counts["rebuilt"] == 1 and out.count("<mtr>") == 250 \
+            and out.count('<mtd columnalign="left">') == 500 \
+            and out.count("<msup>") == 180 \
+            and 0 < heights.count <= page.count("<span") \
+            and 0 < len(numbers) <= page.count("MathJax-Span-")
+
+    def no_height():
+        # float() reads no "1.2.3", and a stranger's page may say it.
+        page = ('<html><body><p><span class="MathJax"><span class="math" '
+                'id="MathJax-Span-1"><span class="mtable" id="MathJax-Span-2">%s</span>'
+                "</span></span></p></body></html>" % "".join(
+                    '<span style="top: %sem; left: 0em"><span class="mtd" '
+                    'id="MathJax-Span-%d"><span class="mn" id="MathJax-Span-%d">1</span>'
+                    "</span></span>" % (height, 3 + 2 * cell, 4 + 2 * cell)
+                    for cell, height in enumerate(("1.2.3", ".", "-.", "1..", "--1"))))
+        out, counts = mathjax.rebuilt(page)
+        return counts["rebuilt"] == 1 and out.count("<mtr>") == 1 \
+            and out.count("<mtd><mn>1</mn></mtd>") == 5
+
     class Counted:
         def __init__(self):
             self.counts = {}
@@ -18371,6 +18449,12 @@ def check_pages_in_time():
          "in time", formulas),
         ("a table of ten thousand cells as MathJax 2's HTML-CSS draws one read in time, its "
          "rows found and each cell set as its box says", cells),
+        ("four thousand of its cells in one box with a style of four hundred thousand "
+         "characters read in time, the style read once", shared),
+        ("a box's height read once for its formula, and a cell's number once, however deep "
+         "a table's cells sit and however many scripts nest in one", once),
+        ("a box whose height is no number is no box: the formula is read, its cells one row",
+         no_height),
         ("twenty thousand CKEditor marks dropped in time, and the spans and paragraphs they "
          "leave empty, but not one holding text", on("lxml", marks)),
         ("and the parser the module chose is its own again after them",

@@ -68,15 +68,21 @@ def _number(element):
 
 def _math_children(element):
     """The nearest descendants that name a MathML element, in the
-    formula's order: through the spans that only position things."""
-    out = []
-    for child in element:
-        if not isinstance(child.tag, str):
-            continue
-        if _kind(child):
-            out.append(child)
+    formula's order: through the spans that only position things. One walk
+    and one sort: sorting again at each span on the way back up cost a
+    stranger's table its cells times how deep they sit."""
+    out, open_spans = [], [iter(element)]
+    while open_spans:
+        for child in open_spans[-1]:
+            if not isinstance(child.tag, str):
+                continue
+            if _kind(child):
+                out.append(child)
+            else:
+                open_spans.append(iter(child))
+                break
         else:
-            out.extend(_math_children(child))
+            open_spans.pop()
     return sorted(out, key=_number)
 
 
@@ -85,27 +91,67 @@ ARITY = {"mfrac": 2, "mroot": 2, "msup": 2, "msub": 2, "munder": 2,
          "mover": 2, "msubsup": 3, "munderover": 3}
 
 
-def _placed(element, within, parent_of=None):
-    """The style of the nearest span placed at a height, from element up
-    to within: the box MathJax 2's HTML-CSS set it in. parent_of is
-    within's map of child to parent, for a caller that asks of many."""
-    if parent_of is None:
-        parent_of = {c: p for p in within.iter() for c in p}
-    node = element
-    while node is not None and node is not within:
-        style = node.get("style") or ""
-        if re.search(r"(?:^|;)\s*top:\s*-?[\d.]+em", style):
-            return style
-        node = parent_of.get(node)
-    return ""
+# A height MathJax 2's HTML-CSS gave a box, in ems: a number float() reads,
+# so no other run of digits and dots is taken for one.
+HEIGHT = re.compile(r"(?:^|;)\s*top:\s*(-?(?:\d+(?:\.\d*)?|\.\d+))em")
 
 
-def _top(element, within, parent_of=None):
-    """The em offset of the nearest positioned span from element up to
-    within: how high MathJax placed it."""
-    found = re.search(r"(?:^|;)\s*top:\s*(-?[\d.]+)em",
-                      _placed(element, within, parent_of))
-    return float(found.group(1)) if found else None
+class _Boxes:
+    """Where MathJax 2's HTML-CSS placed each element of a formula: its
+    box is the nearest span placed at a height, itself or above it.
+
+    Read once for the formula, a parent before its children, each style
+    once. Looked for from each element, a box cost a stranger's table its
+    cells times the length of a style they share, since every cell read
+    that style again; and with a map of child to parent made for each
+    table and each script, everything under one was walked once for each
+    level it's nested at."""
+
+    def __init__(self, formula):
+        self._formula = formula
+        self._depth = None
+
+    def _read(self):
+        self._depth, self._box = {self._formula: 0}, {}
+        self._height, self._side = {}, {}
+        for parent in self._formula.iter():
+            depth, above = self._depth[parent] + 1, self._box.get(parent)
+            for child in parent:
+                self._depth[child] = depth
+                found = HEIGHT.search(child.get("style") or "")
+                if found:
+                    self._box[child] = child
+                    self._height[child] = float(found.group(1))
+                elif above is not None:
+                    self._box[child] = above
+
+    def _of(self, element, within):
+        """element's box, where it has one below within. The formula is
+        read when the first is asked for: most formulas hold no table and
+        no script drawn as either of two kinds."""
+        if self._depth is None:
+            self._read()
+        box = self._box.get(element)
+        if box is None or self._depth[box] <= self._depth[within]:
+            return None
+        return box
+
+    def height(self, element, within):
+        """The em offset of element's box below within, how high MathJax
+        placed it; None without one."""
+        box = self._of(element, within)
+        return None if box is None else self._height[box]
+
+    def side(self, element, within):
+        """left or right, as element's box below within sets it in its
+        column (_side); None for the center and without a box. A box's
+        style is read for it when first asked, and once."""
+        box = self._of(element, within)
+        if box is None:
+            return None
+        if box not in self._side:
+            self._side[box] = _side(box.get("style") or "")
+        return self._side[box]
 
 
 def _side(style):
@@ -160,7 +206,7 @@ def _trimmed(text):
     return re.sub(r"[ \t\n\r\f]+", " ", text.replace("\u200b", "")).strip(" ")
 
 
-def _build(element, maker):
+def _build(element, maker, boxes):
     kind = _kind(element)
     if kind in TOKENS:
         node = maker(kind, {})
@@ -173,7 +219,7 @@ def _build(element, maker):
     # a superscript (over) when the layout raised it above its base, which
     # is also the likelier when the layout doesn't say.
     if name in ("msubsup", "munderover") and len(kids) == 2:
-        base, script = _top(kids[0], element), _top(kids[1], element)
+        base, script = boxes.height(kids[0], element), boxes.height(kids[1], element)
         raised = base is None or script is None or script < base
         name = {"msubsup": ("msup", "msub"),
                 "munderover": ("mover", "munder")}[name][0 if raised else 1]
@@ -187,9 +233,8 @@ def _build(element, maker):
     # a new row. Without heights, one row, which is at least MathML.
     if name == "mtable" and kids and all(_kind(k) == "mtd" for k in kids):
         rows = []
-        parent_of = {c: p for p in element.iter() for c in p}
         for child in kids:
-            top = _top(child, element, parent_of)
+            top = boxes.height(child, element)
             if rows and rows[-1][0] == top:
                 rows[-1][1].append(child)
             else:
@@ -199,10 +244,10 @@ def _build(element, maker):
         for _, cells in rows:
             row = maker("mtr", {})
             for child in cells:
-                built, count = _build(child, maker)
+                built, count = _build(child, maker, boxes)
                 # A cell set at the left or the right of its column says
                 # so in the box that places it.
-                side = _side(_placed(child, element, parent_of))
+                side = boxes.side(child, element)
                 if side:
                     built.set("columnalign", side)
                 row.append(built)
@@ -210,7 +255,7 @@ def _build(element, maker):
             node.append(row)
         return node, tokens
     for child in kids:
-        built, count = _build(child, maker)
+        built, count = _build(child, maker, boxes)
         _add(node, built)
         tokens += count
     return node, tokens
@@ -466,8 +511,9 @@ def _build_named(element, family, maker):
     if name in ARITY and len(kids) != ARITY[name]:
         name = "mrow"
     node = maker(name, {})
-    if name == "mtd" and family.side(element):
-        node.set("columnalign", family.side(element))
+    side = family.side(element) if name == "mtd" else None
+    if side:
+        node.set("columnalign", side)
     tokens = 0
     for child in kids:
         built, count = _build_named(child, family, maker)
@@ -660,7 +706,8 @@ def rebuilt(markup):
             formula = maker("math", attrs)
             if family == "html-css":
                 children = [c for top in tops for c in _math_children(top)]
-                build = lambda child: _build(child, maker)
+                boxes = _Boxes(tops[0])
+                build = lambda child: _build(child, maker, boxes)
             else:
                 children = [p[0] for top in tops for p in _parts(top, family)]
                 build = lambda child: _build_named(child, family, maker)
