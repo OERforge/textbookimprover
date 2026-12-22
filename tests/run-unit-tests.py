@@ -30556,7 +30556,8 @@ def check_word_document_types():
     part _rels/.rels names as the document whatever its name, found as
     loosely as a reader may find it, and not in a picture's file, where a
     drawing's own may stand; a file refused too where its relationships
-    can't be read or name a document it doesn't hold; by a run's reading
+    can't be read or name a document it doesn't hold, and many parts
+    under one place found in time; by a run's reading
     (repaired_copy), which writes nothing then, by a copy's remediation,
     and by util/remediate.py, which says so and copies nothing; and a part
     of 20 MB read for one in time. The files hold a word each, and the
@@ -30690,6 +30691,17 @@ def check_word_document_types():
                  "_rels/.rels": rels(relationship % (office, b"word/main.dat"))}),
         refusal({"word/my main.dat": plain,
                  "_rels/.rels": rels(relationship % (office, b"word/my%20main.dat"))})]
+    # Thirty-two thousand parts stored under one place, the same letters
+    # in other case, and a relationship to each: each relationship given
+    # the place's parts again, 16,000 took 18 s, the square of them
+    # (measured, 2026-12-21).
+    letters = "abcdefghijklmno"
+    crowd_names = ["word/" + "".join(c.upper() if i >> k & 1 else c
+                                     for k, c in enumerate(letters)) + ".dat"
+                   for i in range(32768)]
+    crowd = dict(parts, **{name: b"dummy" for name in crowd_names})
+    crowd["_rels/.rels"] = rels(relationship % (office, b"word/document.xml"), *(
+        relationship % (b"http://example.org/other", name.encode()) for name in crowd_names))
     return [
         ("\"<!DOCTYPE\" found in any case, as UTF-8, UTF-16, and UTF-32 in either byte order, "
          "and nothing else taken for it",
@@ -30734,6 +30746,10 @@ def check_word_document_types():
          and loosely[9] == "its part _rels/.rels names word/gone.dat as its document, and it "
                            "holds no part of that name"
          and loosely[10:] == ["", "", ""] or fail(repr(loosely[6:]))),
+        ("thirty-two thousand parts stored under one place, each named by a relationship, "
+         "found in time",
+         lambda: (lambda got: got is not None and len(got[0]) == 32769 and got[1] == "")(
+             timed(lambda: docxrepair.package_documents(crowd), 4))),
     ]
 
 

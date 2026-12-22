@@ -1809,7 +1809,11 @@ def package_documents(parts):
     places = {}
     for name in parts:
         places.setdefault(_place(name), []).append(name)
-    found, why = set(), ""
+    # The places named, not their members: many parts can be stored under
+    # one place, and a relationship for each of 16,000 of them, each given
+    # the place's members again, took 18 s, the square of them (measured,
+    # 2026-12-21).
+    named, why = set(), ""
     for rels in sorted(places.get("_rels/.rels", [])):
         if xmltext.declares_type(parts[rels]):
             continue
@@ -1823,14 +1827,13 @@ def package_documents(parts):
             target = rel.get("Target")
             if target is None:
                 continue
-            held = set()
-            for written in (target, unquote(target)):
-                held.update(places.get(_place(written), []))
-            found.update(held)
+            held = {place for place in (_place(target), _place(unquote(target)))
+                    if place in places}
+            named |= held
             if not held and (rel.get("Type") or "").rstrip("/").endswith("/officeDocument"):
                 why = why or (f"its part {rels} names {target} as its document, and it holds "
                               "no part of that name")
-    return sorted(found), why
+    return sorted(name for place in named for name in places[place]), why
 
 
 def repaired_copy(source, destination, headings="keep", deletions="accept", notes=None):
