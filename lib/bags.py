@@ -564,6 +564,28 @@ def member_pieces(archive, info):
             yield piece
 
 
+def declared(archive):
+    """What reading every member of an open zip comes to, by what its
+    directory says of each: (bytes in all, the largest member's name, its
+    bytes). The directory alone is read. A name the zip gives twice is
+    its last member wherever it's read by name (ZipFile.getinfo), so each
+    entry counts as the larger of its own size and that member's: no
+    reader that goes through the directory once, by entry or by name,
+    reads more than the total, and a thousand entries of one name, the
+    last of them large, count as a thousand large ones. An entry named as
+    a folder counts too, since it can hold bytes. read_member and
+    member_pieces then hold each member to the size counted here."""
+    infos = archive.infolist()
+    last = {info.filename: info.file_size for info in infos}
+    total, name, most = 0, "", 0
+    for info in infos:
+        size = max(info.file_size, last[info.filename])
+        total += size
+        if size > most:
+            name, most = info.filename, size
+    return total, name, most
+
+
 def own_copy(archive, out):
     """Write to out the zip archive's members as they're read here, one
     after another and nothing else: each under the name, the time, and

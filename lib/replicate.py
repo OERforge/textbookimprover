@@ -74,7 +74,8 @@ ACTIVE_KEPT = ("refuse", "strip")
 VALUED = ("-d", "--dir", "--allow-read", "--allow-read-anyway", "--sandbox-env",
           "--trust-latex",
           "--sandbox-read", "--max-memory", "--max-time", "--max-file-size",
-          "--max-processes", "--jobs", "--new-adapter", "--new-author", "--publisher",
+          "--max-processes", "--max-document-size", "--jobs", "--new-adapter",
+          "--new-author", "--publisher",
           "--editor", "--title", "--wcag-version", "--wcag-level", "-c", "--config", "-o",
           "--output", "--package", "--target", "--project-hint", "--emit-conversion-config",
           "--pages")

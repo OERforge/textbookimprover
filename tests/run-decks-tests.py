@@ -5519,8 +5519,12 @@ def case_pptx_settings(work):
     struct.pack_into("<H", misnamed, other_at + 6,
                      struct.unpack_from("<H", misnamed, other_at + 6)[0] | 0x800)
     misnamed[other_at + 31] = 0xFF
+    # And the first of those again, its directory saying the presentation
+    # part unpacks to 300 MB: the size is asked before the part is read.
+    large = bytearray(packed)
+    struct.pack_into("<I", large, at + 24, 300 << 20)
     unread = {}
-    for name, data in (("packed", packed), ("misnamed", misnamed)):
+    for name, data in (("packed", packed), ("misnamed", misnamed), ("large", large)):
         unread_dir = folder(place(work, name), PPTX + "    slides:\n      reference_doc: "
                             f"{name}.pptx\n", decks_given={"one.md": UNTITLED})
         with open(named(unread_dir, name + ".pptx"), "wb") as fh:
@@ -5613,6 +5617,13 @@ def case_pptx_settings(work):
          and "slides.reference_doc is misnamed.pptx for target slides, which can't be read "
          "as a PowerPoint file (" in unread["misnamed"][0].stderr
          or fail("".join(done.stderr[-500:] for done, _ in unread.values()))),
+        ("and one whose zip says its parts unpack to 300 MB stops it by that size, before "
+         "the part is read, naming the part and the option",
+         lambda: "slides.reference_doc is large.pptx for target slides, whose parts unpack to "
+         "300." in unread["large"][0].stderr and "(ppt/presentation.xml alone to 300.0 MB), "
+         "more than the 256.0 MB a run reads of a Word or PowerPoint file. --max-document-size "
+         "SIZE raises that, for a file you trust." in unread["large"][0].stderr
+         or fail(unread["large"][0].stderr[-800:])),
         ("a reference document that isn't there stops the run, saying it's named from the "
          "project's top",
          lambda: nowhere.returncode != 0

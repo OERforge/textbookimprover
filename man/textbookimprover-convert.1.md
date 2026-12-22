@@ -135,6 +135,10 @@ By default the programs a run starts (Pandoc, LuaLaTeX, and the others) run in a
 
   How many more processes and threads than you have when the run begins its programs may start (0 for no limit); by default 2048.
 
+- **--max-document-size** _SIZE_
+
+  What a Word file among the sources, or a Word or PowerPoint reference document, may unpack to in all, by what its zip says of its parts (1G, 500M; 0 for no limit); by default 256M.
+
 - **--jobs** _N_
 
   How many LaTeX builds, or Pandoc conversions, run side by side; by default as many as fit in three quarters of the machine's memory, at 4 GB a build and 2 GB a conversion, up to the processors and four.

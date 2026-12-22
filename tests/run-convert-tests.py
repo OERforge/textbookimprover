@@ -12839,6 +12839,92 @@ def case_reference_document_type(work):
     ]
 
 
+def case_document_size(work):
+    """A Word file among the sources, or a Word reference document, whose
+    zip says its parts unpack to more than a run reads (256 MB unless
+    --max-document-size gives another) stops the run before anything is
+    converted, with a line naming the file, its largest part, and the
+    option: the size is asked of the zip's directory, so the files here
+    hold what the fixtures do and say 300 MB of one part. A larger limit
+    lets the same Word file be read and its page built, a lower one stops
+    a file that passed, and a limit that isn't a size stops the run."""
+    import struct
+    pandoc = shutil.which("pandoc")
+    if not pandoc:
+        return []
+    empty = place(work, "empty")
+    os.makedirs(empty, exist_ok=True)
+    reference = started([pandoc, "--data-dir", empty, "--print-default-data-file",
+                         "reference.docx"], capture_output=True, check=True).stdout
+    with open(os.path.join(FIXTURES, "metadata.docx"), "rb") as fh:
+        page = fh.read()
+
+    def saying(data, part):
+        """The zip, its directory saying part unpacks to 300 MB."""
+        data = bytearray(data)
+        at = data.find(b"PK\x01\x02")
+        while data[at + 46:at + 46 + len(part)] != part:
+            at = data.find(b"PK\x01\x02", at + 4)
+        struct.pack_into("<I", data, at + 24, 300 << 20)
+        return bytes(data)
+    html = "targets:\n  html:\n    format: html\n"
+    word = html + "  word:\n    format: docx\n    docx:\n      reference_doc: " \
+        "templates/reference.docx\n"
+
+    def run(name, config, source=page, look=None, arguments=()):
+        """A run of a book whose one page is the Word file of source's
+        bytes, its reference document look's."""
+        folder = os.path.join(work, name)
+        os.makedirs(os.path.join(folder, "templates"))
+        with open(os.path.join(folder, "metadata.docx"), "wb") as fh:
+            fh.write(source)
+        if look:
+            with open(os.path.join(folder, "templates", "reference.docx"), "wb") as fh:
+                fh.write(look)
+        return convert(folder, config, fixtures=(), arguments=arguments), folder
+    large_page = saying(page, b"word/document.xml")
+    results = {
+        "reference": run("reference", word, look=saying(reference, b"word/styles.xml")),
+        "source": run("source", html, large_page),
+        "raised": run("raised", html, large_page, arguments=("--max-document-size", "400M")),
+        "lowered": run("lowered", html, arguments=("--max-document-size", "20K")),
+        "unread": run("unread", html, arguments=("--max-document-size", "big"))}
+
+    def nothing_built(name, said_here):
+        result, folder = results[name]
+        said = result.stdout + result.stderr
+        built = [f for here, _, files in os.walk(place(folder, "html")) for f in files] \
+            + [f for here, _, files in os.walk(place(folder, "word")) for f in files]
+        return result.returncode != 0 and "Traceback" not in said and said_here in said \
+            and "Nothing was converted." in said and not built \
+            or fail(said[-800:] + repr(built))
+    rest = " alone to 300.0 MB), more than the 256.0 MB a run reads of a Word or PowerPoint " \
+        "file. --max-document-size SIZE raises that, for a file you trust."
+    return [
+        ("a Word reference document whose zip says its parts unpack to 300 MB stops the run "
+         "before anything is converted, naming the setting, the file, its largest part, and "
+         "the option",
+         lambda: nothing_built("reference", "docx.reference_doc is templates/reference.docx "
+                               "for target word, whose parts unpack to 300.") and
+         "(word/styles.xml" + rest in results["reference"][0].stdout
+         + results["reference"][0].stderr or fail(results["reference"][0].stderr[-800:])),
+        ("so does a Word file among the sources that says so, named with its largest part",
+         lambda: nothing_built("source", "metadata.docx's parts unpack to 300.") and
+         "(word/document.xml" + rest in results["source"][0].stdout
+         + results["source"][0].stderr or fail(results["source"][0].stderr[-800:])),
+        ("with a larger --max-document-size the same Word file is read and its page built",
+         lambda: results["raised"][0].returncode == 0
+         and os.path.exists(place(results["raised"][1], "html", "metadata.html"))
+         or fail((results["raised"][0].stdout + results["raised"][0].stderr)[-800:])),
+        ("a lower one stops a Word file that passed, and one that isn't a size stops the run, "
+         "each before anything is converted",
+         lambda: nothing_built("lowered", "metadata.docx's parts unpack to ")
+         and "more than the 20.0 KB a run reads" in results["lowered"][0].stdout
+         + results["lowered"][0].stderr
+         and nothing_built("unread", "big isn't a size (6G, 6000M).")),
+    ]
+
+
 def case_word_bookmarks(work):
     """A docx target keeps the bookmarks a link goes to, from its own page
     or another, and JAWS's table bookmarks, and drops the rest, which NVDA
@@ -20004,6 +20090,7 @@ CASES = [
     ("a Word source whose part declares a document type", case_word_document_type),
     ("a Word reference document whose part declares a document type",
      case_reference_document_type),
+    ("what a Word source or a reference document may unpack to", case_document_size),
     ("a docx target's bookmarks", case_word_bookmarks),
     ("a docx target's links between pages", case_word_page_links),
     ("a page's title heading, and the title page", case_title_heading),

@@ -32076,6 +32076,188 @@ def check_manifest_declares_nothing():
             without]
 
 
+def check_document_size():
+    """What a Word file among a book's sources, or a reference document,
+    may unpack to (--max-document-size, 256 MB unless given), asked of
+    its zip's directory before a member is read: bags.declared's total
+    and largest member, a name given more than once counted each time at
+    the size of the member read under it, an entry named as a folder
+    counted, and a member said to be 300 MB sized so with nothing read;
+    the limit as given, 0 for none; a reference document past it refused
+    by its size before a part is read, and read where it's within the
+    limit or there's none; a Word source past it stopping the run, a file
+    that's no zip left for its reader; and a Word file whose reading back
+    runs out of memory taken away, the run stopped with a line. Each
+    member holds a few letters, whatever its zip says."""
+    import bags
+    import limits
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_document_size")
+    work = scratch("document-size-")
+    mb = 1 << 20
+
+    def zipped(members):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_STORED) as out, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for name, part in members:
+                out.writestr(name, part)
+        return data.getvalue()
+
+    def sized(data):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return bags.declared(z)
+
+    def saying(members, name, size):
+        """The zip of members, its directory saying name's member unpacks
+        to size bytes, which it doesn't hold."""
+        data = bytearray(zipped(members))
+        at = data.find(b"PK\x01\x02")
+        while at >= 0:
+            length = struct.unpack_from("<H", data, at + 28)[0]
+            if bytes(data[at + 46:at + 46 + length]) == name.encode("ascii"):
+                struct.pack_into("<I", data, at + 24, size)
+            at = data.find(b"PK\x01\x02", at + 46)
+        return bytes(data)
+    parts = [("[Content_Types].xml", b"<Types/>"), ("word/styles.xml", b"<w:styles/>"),
+             ("word/media/dummy.png", b"dummy")]
+    plain = sized(zipped(parts))
+    again = sized(zipped([("a.xml", b"a")] * 4 + [("b.xml", b"dummy"), ("a.xml", b"a" * 100)]))
+    folder = sized(zipped([("word/", b"dummy" * 10), ("word/a.xml", b"a")]))
+    large = saying(parts, "word/media/dummy.png", 300 * mb)
+    said = sized(large)
+    given = (limits.Limits().document_size, limits.Limits.given().document_size,
+             limits.Limits.given(max_document_size="0").document_size,
+             limits.Limits.given(max_document_size="1G").document_size,
+             limits.Limits.given(max_document_size="500K").document_size)
+    try:
+        limits.Limits.given(max_document_size="big")
+        no_size = ""
+    except ValueError as exc:
+        no_size = str(exc)
+
+    read = []
+    saved_pieces, saved_say, saved_limits = bags.member_pieces, convert.say, convert.LIMITS
+
+    def pieces(archive, info):
+        read.append(info.filename)
+        return saved_pieces(archive, info)
+
+    class Target:
+        name = "word"
+
+    def referred(data, limit, setting="docx.reference_doc"):
+        """What the run says of a reference document of these bytes under
+        the limit, and the parts it read."""
+        path = os.path.join(work, "reference.docx")
+        with open(path, "wb") as fh:
+            fh.write(data)
+        said, read[:] = [], []
+        bags.member_pieces, convert.say = pieces, said.append
+        convert.LIMITS = limits.Limits(document_size=limit)
+        try:
+            convert.checked_reference(Target, setting, path, "templates/reference.docx",
+                                      work=os.path.join(work, "run"),
+                                      after=" Nothing was converted.")
+        except SystemExit:
+            pass
+        finally:
+            bags.member_pieces, convert.say = saved_pieces, saved_say
+            convert.LIMITS = saved_limits
+        return " ".join(said), sorted(set(read))
+    names = sorted(name for name, _ in parts)
+    over = referred(large, limits.DEFAULT_DOCUMENT_SIZE)
+    deck = referred(large, limits.DEFAULT_DOCUMENT_SIZE, "slides.reference_doc")
+    within = referred(zipped(parts), limits.DEFAULT_DOCUMENT_SIZE)
+    at_limit = referred(zipped(parts), plain[0]), referred(zipped(parts), plain[0] - 1)
+    unlimited = referred(large, None)
+
+    # A Word source, in a plain folder: one past the limit, Word's lock
+    # file beside it, and a file that's no zip.
+    book = os.path.join(work, "book")
+    os.makedirs(book)
+    for name, data in (("~$one.docx", b"dummy"), ("notes.docx", b"dummy text"),
+                       ("one.docx", zipped(parts))):
+        with open(os.path.join(book, name), "wb") as fh:
+            fh.write(data)
+
+    def sources(limit):
+        said = []
+        convert.say, convert.LIMITS = said.append, limits.Limits(document_size=limit)
+        try:
+            convert.refuse_large_documents(book)
+        except SystemExit:
+            said.append("STOPPED")
+        finally:
+            convert.say, convert.LIMITS = saved_say, saved_limits
+        return " ".join(said)
+    passed = sources(limits.DEFAULT_DOCUMENT_SIZE), sources(None)
+    with open(os.path.join(book, "two.docx"), "wb") as fh:
+        fh.write(large)
+    stopped = sources(limits.DEFAULT_DOCUMENT_SIZE)
+    raised = sources(400 * mb), sources(None)
+
+    # The Word file Pandoc wrote, read back for its finishing by a
+    # stand-in that runs out of memory.
+    written = os.path.join(work, "one.docx")
+    with open(written, "wb") as fh:
+        fh.write(zipped(parts))
+    saved_finish = convert.docxtarget.finish
+
+    def no_memory(*arguments):
+        raise MemoryError("Unable to allocate output buffer.")
+    out_of = []
+    convert.docxtarget.finish, convert.say = no_memory, out_of.append
+    try:
+        convert.finish_word(written, None, (), None, (), "one", Target)
+    except SystemExit:
+        out_of.append("STOPPED")
+    finally:
+        convert.docxtarget.finish, convert.say = saved_finish, saved_say
+    return [
+        ("a zip's members sized by its directory, the largest named; a name given five times "
+         "counted five times at the size of the member read under it, and an entry named as "
+         "a folder counted",
+         lambda: plain == (24, "word/styles.xml", 11) and again == (505, "a.xml", 100)
+         and folder == (51, "word/", 50) or fail(repr((plain, again, folder)))),
+        ("a member its zip says is 300 MB sized so, the five letters it holds not read",
+         lambda: said == (300 * mb + 19, "word/media/dummy.png", 300 * mb) or fail(repr(said))),
+        ("the limit is 256 MB unless given, 0 is none, and a size that isn't one is refused",
+         lambda: given == (256 * mb, 256 * mb, None, 1 << 30, 500 << 10)
+         and "isn't a size" in no_size or fail(repr((given, no_size)))),
+        ("a reference document said to unpack to more is refused by its size, its largest "
+         "part named, before a part is read, a deck's too",
+         lambda: all("whose parts unpack to 300.0 MB (word/media/dummy.png alone to 300.0 MB), "
+                     "more than the 256.0 MB a run reads of a Word or PowerPoint file. "
+                     "--max-document-size SIZE raises that, for a file you trust. Nothing was "
+                     "converted." in told and told.startswith(setting + " is templates/")
+                     and not opened for setting, (told, opened) in (
+                         ("docx.reference_doc", over), ("slides.reference_doc", deck)))
+         or fail(repr((over, deck)))),
+        ("one within the limit is read, every part, as one at the limit is, and one a byte "
+         "past it isn't",
+         lambda: within == ("", names) and at_limit[0] == ("", names)
+         and "unpack to 24 bytes" in at_limit[1][0] and not at_limit[1][1]
+         or fail(repr((within, at_limit)))),
+        ("and with no limit the large one is read",
+         lambda: "unpack to" not in unlimited[0] and unlimited[1] == names
+         or fail(repr(unlimited))),
+        ("a Word source said to unpack to more stops the run, named with its largest part; "
+         "a larger limit or none lets it by; Word's lock file and a file that's no zip are "
+         "left for their readers",
+         lambda: passed == ("", "") and raised == ("", "")
+         and stopped.startswith("two.docx's parts unpack to 300.0 MB (word/media/dummy.png "
+                                "alone to 300.0 MB), more than the 256.0 MB")
+         and stopped.endswith("Nothing was converted. STOPPED")
+         or fail(repr((passed, stopped, raised)))),
+        ("a Word file whose reading back runs out of memory is taken away, the run stopped "
+         "with a line",
+         lambda: len(out_of) == 2 and out_of[1] == "STOPPED" and not os.path.exists(written)
+         and out_of[0].startswith("one's Word file for target word wasn't written: the run "
+                                  "ran out of memory reading it back, ")
+         or fail(repr(out_of))),
+    ]
+
+
 def check_agents_file():
     """AGENTS.md, at the top, is what an AI assistant helping with a book
     reads first, and most of it is pointers: each link of its own leads
@@ -32571,6 +32753,7 @@ GROUPS = [
     ("a reference document whose part declares a document type", check_reference_document_types),
     ("a zip written again from its members as they're read here, for Pandoc to read",
      check_own_zip_copy),
+    ("what a Word source or a reference document may unpack to", check_document_size),
     ("AGENTS.md's links and the options it names", check_agents_file),
     ("a character-set switch, found by the active-content check", check_active_charset_switch),
     ("a page's encoding as the site unpacker reads it", check_site_page_encodings),

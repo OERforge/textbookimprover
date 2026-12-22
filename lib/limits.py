@@ -32,6 +32,15 @@ memory, which .wslconfig's memory= sets).
   limit is what they had plus the margin, counted once, before the
   sandbox, whose own count of processes is its own; the run in the
   sandbox inherits it. Linux doesn't hold root to it.
+- A Word file among a book's sources, or a Word or PowerPoint reference
+  document, may unpack to 256 MB in all, by what its zip says of its
+  members (--max-document-size, 0 for none; bags.declared). This one is
+  the run's own to keep, before it reads a member: a zip says what it
+  likes of how far it unpacks (a gigabyte of zeros is a megabyte
+  packed), the run reads a Word source's parts whole, and Pandoc's
+  writers put a reference document's parts into every file they write,
+  the Word writer its pictures too. A Word file of a real book's chapter
+  is far below it.
 
 Memory is limited for the run itself, so every program it starts, inside
 the sandbox or not, inherits it; processor time only for the programs it
@@ -96,6 +105,10 @@ DEFAULT_SECONDS = 2 * 3600
 # threads than the person had when the run began.
 DEFAULT_FILE_SIZE = 8 * GB
 DEFAULT_PROCESS_MARGIN = 2048
+# What a Word source's zip, or a reference document's, may say its members
+# come to, unpacked: every member is read, and a reference document's
+# pictures are written into each file made from it.
+DEFAULT_DOCUMENT_SIZE = 256 << 20
 # Seconds past the processor-time limit before the kernel kills a program
 # that ignores the signal it's sent first (SIGXCPU).
 GRACE = 60
@@ -222,10 +235,14 @@ class Limits:
     """A run's limits: memory, what each program may use, in bytes (None
     for none); seconds, its processor time (None for none); jobs, how many
     of a kind run side by side, as --jobs gives it (None to work out);
-    machine, the memory the run has (None where Linux doesn't say)."""
+    machine, the memory the run has (None where Linux doesn't say);
+    document_size, what a Word source's or a reference document's zip may
+    say its members unpack to, in bytes (None for none), which the run
+    asks itself and apply sets nowhere."""
 
     def __init__(self, memory=None, seconds=DEFAULT_SECONDS, jobs=None, machine=None,
-                 cpus=None, file_size=DEFAULT_FILE_SIZE, processes=DEFAULT_PROCESS_MARGIN):
+                 cpus=None, file_size=DEFAULT_FILE_SIZE, processes=DEFAULT_PROCESS_MARGIN,
+                 document_size=DEFAULT_DOCUMENT_SIZE):
         self.machine = machine
         self.memory = memory
         self.seconds = seconds
@@ -233,10 +250,11 @@ class Limits:
         self.cpus = cpus or os.cpu_count() or 1
         self.file_size = file_size
         self.processes = processes
+        self.document_size = document_size
 
     @classmethod
     def given(cls, max_memory=None, max_time=None, jobs=None, max_file_size=None,
-              max_processes=None):
+              max_processes=None, max_document_size=None):
         """The limits from the command line's values, each None where it
         wasn't given; ValueError for one that doesn't read."""
         machine = machine_memory()
@@ -250,7 +268,10 @@ class Limits:
         file_size = DEFAULT_FILE_SIZE if max_file_size is None else parse_size(max_file_size)
         processes = DEFAULT_PROCESS_MARGIN if max_processes is None \
             else parse_count(max_processes)
-        return cls(memory, seconds, jobs, machine, file_size=file_size, processes=processes)
+        document_size = DEFAULT_DOCUMENT_SIZE if max_document_size is None \
+            else parse_size(max_document_size)
+        return cls(memory, seconds, jobs, machine, file_size=file_size, processes=processes,
+                   document_size=document_size)
 
     def side_by_side(self, room, items):
         """How many of items run at once, each given room bytes."""

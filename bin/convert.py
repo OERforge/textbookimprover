@@ -2528,12 +2528,73 @@ UNREAD_ZIP = (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
               NotImplementedError, UnicodeError)
 
 
+def too_large(archive):
+    """Why an open zip, a Word source or a reference document, is more
+    than a run reads, in words that follow "whose parts" or "'s parts",
+    or "": what its directory says its members unpack to (bags.declared)
+    is past --max-document-size (lib/limits.py). Asked before a member is
+    read, since the size is what the zip says and costs nothing to say: a
+    megabyte's file can say a gigabyte, which a run then reads whole from
+    a Word source (docxrepair.repaired_copy) and Pandoc's writers copy
+    from a reference document into every file they write (measured,
+    2026-12-22: a reference document of 1 MB holding a picture of a
+    gigabyte of zeros, 2.1 GB of memory for a page's Word file, the
+    picture in it; six such pictures, the run out of memory)."""
+    most = LIMITS.document_size
+    if not most:
+        return ""
+    total, name, largest = bags.declared(archive)
+    if total <= most:
+        return ""
+    name = name if len(name) <= 120 else name[:117] + "..."
+    return (f"unpack to {bags.human_size(total)} ({name} alone to "
+            f"{bags.human_size(largest)}), more than the {bags.human_size(most)} a run reads of "
+            "a Word or PowerPoint file. --max-document-size SIZE raises that, for a file you "
+            "trust.")
+
+
+def held_reference(target, setting, path, name, after=""):
+    """Stop the run where the Word or PowerPoint file a reference
+    document's setting names, name as the setting gives it and at path,
+    says its parts unpack to more than a run reads (too_large): asked of
+    the zip's directory, before a part is read for anything. One that
+    can't be opened as a zip is left for its reader to say so. after
+    ends the message, where the run has converted nothing yet."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            large = too_large(z)
+    except UNREAD_ZIP:
+        return
+    if large:
+        die(f"{setting} is {name} for target {target.name}, whose parts {large}" + after)
+
+
+def refuse_large_documents(base):
+    """Stop the run where a Word file at the top of the part's sources, a
+    page's or a variant's, says its members unpack to more than a run
+    reads (too_large), before anything opens one: every part of it is
+    read whole for the copy Pandoc reads (docxrepair.repaired_copy), and
+    the reports on the sources' metadata and active content read it
+    before that. A file that isn't a zip Python can read is left for its
+    reader to say so, and Word's lock file with it."""
+    for path in sorted(glob.glob(P(base).source("*.docx"))):
+        try:
+            with zipfile.ZipFile(path) as archive:
+                why = too_large(archive)
+        except UNREAD_ZIP:
+            continue
+        if why:
+            die(f"{os.path.basename(path)}'s parts {why} Nothing was converted.")
+
+
 def checked_reference(target, setting, path, name, work=None, after=""):
     """Stop the run where the Word or PowerPoint file a reference
     document's setting names (docx.reference_doc, slides.reference_doc),
     name as the setting gives it and at path, holds a part that
     declares a document type (xmltext.typed_member), or whose parts can't
-    be read as a zip's. Pandoc's writers parse some of a reference
+    be read as a zip's, or whose parts come to more than a run reads
+    (held_reference), which is asked first, of the zip's directory alone.
+    Pandoc's writers parse some of a reference
     document's parts and put an entity such a part declares in place of its
     name in the file they write, and copy others as they are, the document
     type with them, under 3.14 and 3.15 alike (measured, 2026-12-21 and
@@ -2550,6 +2611,7 @@ def checked_reference(target, setting, path, name, work=None, after=""):
     3.14 and 3.15, 2026-12-22)."""
     import xmltext
     kind, ending = ("PowerPoint", ".pptx") if setting.startswith("slides.") else ("Word", ".docx")
+    held_reference(target, setting, path, name, after)
     try:
         if work:
             own = os.path.join(work, "references", target.name + ending)
@@ -2735,7 +2797,8 @@ SANDBOX_ENV = []
 SANDBOX_READ = []
 # What each program the run starts may use, and how many run side by side
 # (--max-memory, --max-time, --max-file-size, --max-processes, --jobs;
-# lib/limits.py).
+# lib/limits.py), and what a Word source or a reference document may unpack
+# to (--max-document-size).
 LIMITS = limits.Limits()
 # The run's one moment and where it came from (tiversion.one_moment).
 MOMENT = (None, None)
@@ -8766,6 +8829,8 @@ def deck_pptxs(target, stems, names, base, language, work):
         if not os.path.isfile(reference):
             die(f"slides.reference_doc is {reference} for target {target.name}, which doesn't "
                 "exist: a file a setting names is read from the project's top.")
+        # Before its slides' size is read, which reads a part whole.
+        held_reference(target, "slides.reference_doc", reference, reference_name)
         try:
             size = pptxtarget.reference_size(reference)
         except (KeyError, *UNREAD_ZIP):
@@ -9257,6 +9322,36 @@ def links_to_renamed(page, renamed, out):
     return out
 
 
+def finish_word(out, page, keep, footer, files, stem, target):
+    """docxtarget.finish on the Word file Pandoc just wrote for a page,
+    or the file taken away and the run stopped with a line, where it
+    stopped with a traceback. The writer copies a page's raw OpenXML, and
+    the reference document's parts, as they are, so a mark of the
+    target's own or an indent can hold a number Python won't read (more
+    than 4,300 digits). And the finishing reads every part of the file
+    whole, so one that unpacks to more than the run's memory, by its
+    pictures or its reference document's, ends it there: a reference
+    document is held to a size before it's used (too_large), and a
+    page's pictures to none."""
+    try:
+        return docxtarget.finish(out, page, keep, footer, files)
+    except (ValueError, ArithmeticError) as exc:
+        os.remove(out)
+        die(f"{stem}'s Word file for target {target.name} wasn't written: a number in it "
+            f"can't be read ({docxtarget.unread_said(exc)}): the writer copies a page's raw "
+            "OpenXML, and the reference document's parts, as they are.")
+    except MemoryError:
+        size = os.path.getsize(out)
+        os.remove(out)
+        die(f"{stem}'s Word file for target {target.name} wasn't written: the run ran out of "
+            f"memory reading it back, {bags.human_size(size)} as Pandoc wrote it and more "
+            "unpacked"
+            + (f", within the {limits.shown(LIMITS.memory)} a program may use (--max-memory)"
+               if LIMITS.memory else "")
+            + ". Its pictures, the page's or the reference document's, are what make a Word "
+            "file that large.")
+
+
 def render_markdown(target, pages, base, work, project, env, losses=None, left=()):
     """Markdown or AsciiDoc files as source: what the author decided, in
     Pandoc's own flavor of each, and nothing the filter derived. Or Word
@@ -9394,18 +9489,7 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
                     originals=P(base).originals()),
                 env=dict(env, FIDELITY_FOUND=found, TITLE_WRITER="docx"), cwd=P(base).run_dir())
             collect_losses(found, target.name, stem, losses)
-            # The writer copies a page's raw OpenXML, and the reference
-            # document's parts, as they are, so a mark of the target's own
-            # or an indent can hold a number Python won't read (more than
-            # 4,300 digits): the file isn't kept, and the run stops saying
-            # why, where it stopped with a traceback.
-            try:
-                finished = docxtarget.finish(out, page, keep, footer, files)
-            except (ValueError, ArithmeticError) as exc:
-                os.remove(out)
-                die(f"{stem}'s Word file for target {target.name} wasn't written: a number in it "
-                    f"can't be read ({docxtarget.unread_said(exc)}): the writer copies a page's raw "
-                    "OpenXML, and the reference document's parts, as they are.")
+            finished = finish_word(out, page, keep, footer, files, stem, target)
             for key, n in finished.items():
                 added[key] = added.get(key, 0) + n
             written.append(out)
@@ -10850,6 +10934,10 @@ def main():
                         help="how many more processes and threads than you have when the "
                              "run begins its programs may start (0 for no limit); by "
                              "default 2048")
+    parser.add_argument("--max-document-size", metavar="SIZE",
+                        help="what a Word file among the sources, or a Word or PowerPoint "
+                             "reference document, may unpack to in all, by what its zip says "
+                             "of its parts (1G, 500M; 0 for no limit); by default 256M")
     parser.add_argument("--jobs", type=int, metavar="N",
                         help="how many LaTeX builds, or Pandoc conversions, run side by "
                              "side; by default as many as fit in three quarters of the "
@@ -10990,7 +11078,8 @@ def main():
     global LIMITS
     try:
         LIMITS = limits.Limits.given(args.max_memory, args.max_time, args.jobs,
-                                     args.max_file_size, args.max_processes)
+                                     args.max_file_size, args.max_processes,
+                                     args.max_document_size)
     except ValueError as exc:
         die(f"{exc}. Nothing was converted.")
     # The processes counted once, outside the sandbox, whose own count is
@@ -11236,6 +11325,7 @@ def main():
             f"them, and a part reads only its own folders (src/{PART}/, sidecars/{PART}/). "
             "Put a copy of each file in the link's place. Nothing was converted.")
     check_kinds(base)
+    refuse_large_documents(base)
 
     def before(run):
         # Outside the sandbox, where the sources can be written, once the
