@@ -5961,9 +5961,10 @@ def case_names_made_here(work):
     repository again and a HEAD beside .objects/ and .refs/ became one
     (measured, 2026-12-20), nor one name of two. Where a medium can't be
     moved to its new name, or Pandoc stops partway through writing them,
-    the run stops and the page's media are taken out of the work folder:
-    the media not yet moved, a .git/ among them, were left under the
-    names the Word file gave them (measured, 2026-12-21). The files here
+    the run stops and the page's media are taken out of the work folder,
+    a variant's as a page's: the media not yet moved, a .git/ among them,
+    were left under the names the Word file gave them (measured,
+    2026-12-21). The files here
     hold a word each and instruct nobody; no file is a repository's
     config."""
     import bags
@@ -6157,6 +6158,15 @@ def case_names_made_here(work):
     unwritten, unwritten_run, unwritten_said = project("unwritten", dict(
         settings, **{"src/book/doc.docx": word_of(dict(
             repository, **{"z": b"dummy\n", "z/y.png": picture}))}))
+    # The same in a page's variant for an audience, read apart from the
+    # page, whose own picture stays.
+    stuck_variant, stuck_variant_run, stuck_variant_said = project("stuck-variant", {
+        "project.yaml": settings["project.yaml"]
+        + "  editions:\n    instructors: {audience: instructors}\n",
+        "conversion.yaml": "targets:\n  teach:\n    format: html\n    edition: instructors\n",
+        "src/book/doc.docx": word("image1.png", picture),
+        "src/book/doc.instructors.docx": word_of(dict(
+            repository, **{".a": b"dummy\n", "a/x.png": picture}))})
 
     def page_folder(folder):
         return os.path.join(folder, "output", "work", "parts", "book", "doc")
@@ -6297,6 +6307,15 @@ def case_names_made_here(work):
          and refused(os.path.join(unwritten, "output")) == []
          or fail(repr(media_of(lengthy)) + lengthy_said[-600:] + repr(media_of(unwritten))
                  + unwritten_said[-600:])),
+        ("and so in a page's variant for an audience, whose own folder is taken out and the "
+         "page's left",
+         lambda: stuck_variant_run.returncode != 0 and "Traceback" not in stuck_variant_said
+         and "doc.instructors.docx: media/.a, one of its media, can't be kept in the run's "
+             "work folder as media/a: " in stuck_variant_said
+         and not os.path.exists(page_folder(stuck_variant) + ".instructors")
+         and media_of(stuck_variant) == ["image1.png"]
+         and refused(os.path.join(stuck_variant, "output")) == []
+         or fail(repr(media_of(stuck_variant)) + stuck_variant_said[-900:])),
     ]
 
 

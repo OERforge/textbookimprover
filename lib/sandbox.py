@@ -1245,11 +1245,12 @@ def run(kind, command, base, environment_inside, paths, sockets=()):
     its exit code. It runs in a session of its own (bubblewrap's
     --new-session, and Landlock's start_new_session), so a book's program
     can't type into the terminal (TIOCSTI) and the keyboard's Ctrl-C
-    doesn't reach it: a run stopped while it waits stops what it started
-    (stop), and is stopped itself. sockets: folders where, under Landlock,
-    a program may make and remove a socket and nothing else
-    (LIBREOFFICE_SOCKETS, for a run that saves a deck through LibreOffice);
-    bubblewrap's /tmp is its own already."""
+    doesn't reach it, nor bubblewrap's own process, which is started in a
+    session of its own as well: a run stopped while it waits stops what
+    it started (stop), and is stopped itself. sockets: folders where,
+    under Landlock, a program may make and remove a socket and nothing
+    else (LIBREOFFICE_SOCKETS, for a run that saves a deck through
+    LibreOffice); bubblewrap's /tmp is its own already."""
     root = os.path.realpath(projectpaths.of(base).top())
     # Made outside the sandbox, and a step in a sandbox may have run since
     # the links were looked for (a first run's reading of the sources'
@@ -1259,7 +1260,14 @@ def run(kind, command, base, environment_inside, paths, sockets=()):
             projectpaths.own_folder(root, own)
         os.makedirs(own, exist_ok=True)
     if kind == "bwrap":
-        process = subprocess.Popen(bwrap_command(base, command, paths), env=environment_inside)
+        # bubblewrap's own process in a session of its own too: left in
+        # this run's process group, it took a terminal's Ctrl-C, or any
+        # signal sent to the group, beside this run and ended at once, and
+        # the run inside ended with it, told nothing (measured, 2026-12-21:
+        # SIGINT to bubblewrap alone ended a run that was reading a Word
+        # file, before it took out what it had written).
+        process = subprocess.Popen(bwrap_command(base, command, paths), env=environment_inside,
+                                   start_new_session=True)
         try:
             return process.wait()
         except KeyboardInterrupt:

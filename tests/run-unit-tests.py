@@ -5566,6 +5566,62 @@ def check_sandbox():
         ended[kind] = (seen, code, sleepers(), waited, said)
         for pid in sleepers():
             os.kill(int(pid), signal.SIGKILL)
+    # And a run whose whole process group is told to end, as a terminal's
+    # Ctrl-C and a closed terminal tell it: what's inside is still told,
+    # and not killed. bubblewrap's own process was in the run's process
+    # group, took the signal beside the run, and ended at once, the
+    # program inside ending with it, told nothing (measured, 2026-12-21).
+    # The program inside says when it's up, and says so when it's told.
+    grouper = os.path.join(shown_dir, "launch-group.py")
+    with open(grouper, "w", encoding="utf-8") as fh:
+        fh.write(textwrap.dedent("""\
+            import os, signal, sys
+            sys.path.insert(0, sys.argv[1])
+            import sandbox
+            def ended(signum, frame):
+                raise KeyboardInterrupt
+            signal.signal(signal.SIGTERM, ended)
+            kind, base, shown = sys.argv[2], sys.argv[3], sys.argv[4]
+            inside = sandbox.environment(base, kind)
+            paths, _ = sandbox.shown(base, inside, also=[shown])
+            program = ("import signal, sys, time\\n"
+                       "def told(signum, frame):\\n"
+                       "    open(sys.argv[1], 'w').write('told')\\n"
+                       "    sys.exit(0)\\n"
+                       "signal.signal(signal.SIGTERM, told)\\n"
+                       "open(sys.argv[2], 'w').write('up')\\n"
+                       "time.sleep(99)\\n")
+            try:
+                sandbox.run(kind, [sys.executable, "-c", program, sys.argv[5], sys.argv[6]],
+                            base, inside, paths)
+            except KeyboardInterrupt:
+                sys.exit(143)
+            """))
+    grouped = {}
+    for kind in kinds:
+        told, up = (os.path.join(base, "output", f"{word}-{kind}.txt") for word in ("told", "up"))
+        said_path = os.path.join(shown_dir, f"launch-group-{kind}.txt")
+        with open(said_path, "w", encoding="utf-8") as said_fh:
+            started = subprocess.Popen([sys.executable, grouper, os.path.join(ROOT, "lib"), kind,
+                                        base, shown_dir, told, up], stdout=said_fh,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
+            for _ in range(600):
+                if os.path.exists(up) or started.poll() is not None:
+                    break
+                time.sleep(0.1)
+            seen = os.path.exists(up)
+            try:
+                os.killpg(started.pid, signal.SIGTERM)
+            except OSError:
+                pass
+            try:
+                code = started.wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                os.killpg(started.pid, signal.SIGKILL)
+                code = started.wait()
+        with open(said_path, encoding="utf-8", errors="replace") as fh:
+            said = fh.read()[-1500:]
+        grouped[kind] = (seen, code, os.path.exists(told), said)
     home = os.path.realpath(os.path.expanduser("~"))
     env = {"PATH": os.pathsep.join([os.sep, home, os.path.dirname(home), "/usr/bin"])}
     paths, left = sandbox.shown(base, env, also=[os.sep, home, os.path.dirname(home)])
@@ -5678,7 +5734,11 @@ def check_sandbox():
         (f"a run told to end while it waits on {kind}'s sandbox ends what's inside, a program "
          "it started too",
          lambda kind=kind: ended[kind][0] and ended[kind][1] == 143 and not ended[kind][2]
-         or fail(repr(ended[kind]))) for kind in kinds]
+         or fail(repr(ended[kind]))) for kind in kinds] + [
+        (f"a run whose whole process group is told to end, as a terminal's Ctrl-C tells it, "
+         f"still tells what's inside {kind}'s sandbox to end, and doesn't kill it untold",
+         lambda kind=kind: grouped[kind][0] and grouped[kind][1] == 143 and grouped[kind][2]
+         or fail(repr(grouped[kind]))) for kind in kinds]
     if not kinds:
         print("  skip  neither bubblewrap nor Landlock works here; no sandbox is run")
     return checks + [
@@ -30646,6 +30706,187 @@ def check_word_document_types():
     ]
 
 
+def check_word_media_out():
+    """A Word file's media taken out of the run's work folder where their
+    reading stops (word_media in bin/convert.py) however it stops, by a
+    message, an error, a signal, or the keyboard, and through no link that
+    stands on the way; and taken out by the run outside the sandbox where
+    the run inside it ended other than well (stored_media_out, run_inside),
+    which the reading inside never does when it's killed or ends with
+    bubblewrap: a Word file's own folder that still holds a name no
+    unpacker writes, a page's or a variant's, no other folder, and through
+    no link. The files hold a word each, and none is a repository's
+    config."""
+    converting = load(os.path.join(ROOT, "bin", "convert.py"), "convert_media_out")
+    work = scratch("word-media-out-")
+    stored_names = (".git/HEAD", ".git/objects/info/packs", ".git/refs/heads/main",
+                    "image1.png")
+
+    def project(name):
+        base = os.path.join(work, name)
+        os.makedirs(os.path.join(base, "src", "book"))
+        for source in ("My Doc.docx", "My Doc.instructors.docx", "plain.docx", "linked.docx"):
+            with open(os.path.join(base, "src", "book", source), "w", encoding="utf-8") as fh:
+                fh.write("dummy\n")
+        return base
+
+    def stored(top, folder, names=stored_names):
+        for name in names:
+            path = os.path.join(top, folder, "media", *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("dummy\n")
+        return os.path.join(top, folder)
+
+    def run_folder(base):
+        return os.path.join(base, "output", "work", "parts", "book")
+
+    def quietly(work_done):
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(said):
+                got = work_done()
+        except BaseException as caught:  # the keyboard's and a signal's among them
+            got = caught
+        return got, said.getvalue()
+
+    # The reading stopped each way, and not stopped.
+    readings = []
+    for n, raised in enumerate((SystemExit(1), OSError("dummy"), KeyboardInterrupt(),
+                                converting.Stopped(signal.SIGTERM), None)):
+        base = project(f"reading-{n}")
+        folder = stored(run_folder(base), "doc")
+
+        def read(raised=raised):
+            if raised is not None:
+                raise raised
+            return "read"
+        got, said = quietly(lambda: converting.word_media(base, folder, read))
+        readings.append((got is raised if raised is not None else got == "read",
+                         os.path.exists(folder)))
+    # A link on the way to the folder, as a program an earlier run started
+    # could have left one: the folder it leads to is left as it is.
+    base = project("reading-linked")
+    other = os.path.join(work, "other")
+    kept = stored(other, "doc")
+    os.makedirs(os.path.dirname(run_folder(base)))
+    os.symlink(other, run_folder(base))
+
+    def stop():
+        raise SystemExit(1)
+    got, said = quietly(lambda: converting.word_media(
+        base, os.path.join(run_folder(base), "doc"), stop))
+    linked = (isinstance(got, SystemExit), os.path.exists(os.path.join(kept, "media", ".git")),
+              said)
+    # The run outside: a page's folder and a variant's taken out, and
+    # nothing else.
+    base = project("outside")
+    top = run_folder(base)
+    page = stored(top, "My-Doc")
+    variant = stored(top, "My Doc.instructors", (".hidden.png",))
+    clean = stored(top, "plain", ("image1.png", "git/HEAD-kept"))
+    build = stored(top, "tex")
+    # A link in a Word file's folder's place is said and not followed,
+    # whatever it leads to: here, to a folder of plain names.
+    elsewhere = stored(os.path.join(work, "elsewhere"), "linked", ("image1.png",))
+    os.symlink(elsewhere, os.path.join(top, "linked"))
+    count, said = quietly(lambda: converting.stored_media_out(base))
+    outside = (count, [os.path.exists(folder) for folder in (page, variant, clean, build)],
+               os.path.exists(os.path.join(elsewhere, "media", "image1.png")), said)
+    base = project("outside-linked")
+    other = os.path.join(work, "other-outside")
+    kept = stored(other, "doc")
+    os.makedirs(os.path.dirname(run_folder(base)))
+    os.symlink(other, run_folder(base))
+    count, said = quietly(lambda: converting.stored_media_out(base))
+    outside_linked = (count, os.path.exists(os.path.join(kept, "media", ".git")), said)
+    # A folder that can't be taken out is said, not passed over.
+    base = project("outside-held")
+    held = stored(run_folder(base), "plain", (".hidden.png",))
+    real_rmtree = shutil.rmtree
+    try:
+        converting.shutil.rmtree = lambda *given, **named: None
+        count, said = quietly(lambda: converting.stored_media_out(base))
+    finally:
+        converting.shutil.rmtree = real_rmtree
+    outside_held = (count, os.path.exists(held), said)
+    # And where nothing can be said, the terminal gone: every folder is
+    # still taken out, and a reading's stop goes on as it was.
+    base = project("unheard")
+    top = run_folder(base)
+    unheard = [stored(top, "My-Doc"), stored(top, "My Doc.instructors", (".hidden.png",))]
+    # A reading's own folder with a link in its place, which is said.
+    reading = project("unheard-reading")
+    behind = stored(os.path.join(work, "unheard-behind"), "doc")
+    os.makedirs(run_folder(reading))
+    os.symlink(behind, os.path.join(run_folder(reading), "doc"))
+
+    def gone(text):
+        raise OSError("dummy: no terminal")
+
+    def stop_reading():
+        raise KeyboardInterrupt()
+    real_say = converting.say
+    try:
+        converting.say = gone
+        count, _ = quietly(lambda: converting.stored_media_out(base))
+        got, _ = quietly(lambda: converting.word_media(
+            reading, os.path.join(run_folder(reading), "doc"), stop_reading))
+    finally:
+        converting.say = real_say
+    unsaid = (count, [os.path.exists(folder) for folder in unheard],
+              isinstance(got, KeyboardInterrupt), os.path.exists(behind))
+    # And the run inside ending each way, its sandbox stood in for.
+    inside = []
+    real = converting.sandbox.run
+    try:
+        for n, ending in enumerate((0, 3, KeyboardInterrupt())):
+            base = project(f"inside-{n}")
+            folder = stored(run_folder(base), "My-Doc")
+
+            def ended(*given, ending=ending):
+                if isinstance(ending, BaseException):
+                    raise ending
+                return ending
+            converting.sandbox.run = ended
+            got, said = quietly(lambda: converting.run_inside("bwrap", [], base, {}, []))
+            inside.append((got is ending if isinstance(ending, BaseException) else got,
+                           os.path.exists(folder)))
+    finally:
+        converting.sandbox.run = real
+    return [
+        ("a Word file's media are taken out where their reading stops, by a message, an "
+         "error, the keyboard, or a signal, each going on as it was, and left where it "
+         "doesn't stop",
+         lambda: readings == [(True, False)] * 4 + [(True, True)] or fail(repr(readings))),
+        ("and left, the link named, where a link is on the way to them, the folder it leads "
+         "to as it was",
+         lambda: linked[0] and linked[1] and " is a link, so the media Pandoc wrote under "
+         in linked[2] or fail(repr(linked))),
+        ("the run outside the sandbox takes out a Word file's folder that still holds a name "
+         "no unpacker writes, a page's and a variant's, and says so; not one that holds none, "
+         "not a folder that's no Word file's, and not what a link leads to",
+         lambda: outside[0] == 2 and outside[1] == [False, False, True, True] and outside[2]
+         and outside[3].count("was taken out of the run's work folder") == 2
+         and outside[3].count(" is a link, so the media Pandoc wrote under ") == 1
+         or fail(repr(outside))),
+        ("nor through a link on the way to the part's run folder",
+         lambda: outside_linked[0] == 0 and outside_linked[1]
+         and " is a link, so the media Pandoc wrote under " in outside_linked[2]
+         or fail(repr(outside_linked))),
+        ("and a folder that couldn't be taken out is said to hold its media under the names "
+         "they were stored by",
+         lambda: outside_held[0] == 0 and outside_held[1]
+         and "couldn't all be taken out" in outside_held[2] or fail(repr(outside_held))),
+        ("where nothing can be said, the terminal gone, every such folder is still taken "
+         "out, and a reading's stop goes on as the stop it was",
+         lambda: unsaid == (2, [False, False], True, True) or fail(repr(unsaid))),
+        ("it does so where the run inside ended in a failure or was stopped, the stop going "
+         "on, and not where it ended well",
+         lambda: inside == [(0, True), (3, False), (True, False)] or fail(repr(inside))),
+    ]
+
+
 def check_names_made_here():
     """A name TextbookImprover makes itself, or one a file system would
     find a refused name by, held as a book's own names are: two more names
@@ -31950,6 +32191,7 @@ GROUPS = [
     ("XSLT, found by the active-content check", check_active_xslt),
     ("a manifest that declares a document type", check_manifest_declares_nothing),
     ("a Word file whose part declares a document type", check_word_document_types),
+    ("a Word file's media taken out where the run stops", check_word_media_out),
     ("AGENTS.md's links and the options it names", check_agents_file),
     ("a character-set switch, found by the active-content check", check_active_charset_switch),
     ("a page's encoding as the site unpacker reads it", check_site_page_encodings),

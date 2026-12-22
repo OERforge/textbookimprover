@@ -2900,9 +2900,11 @@ def plain_media(folder, intermediate, name):
     real = os.path.realpath(folder)
     for old, new in sorted(moved.items()):
         dest = os.path.join(folder, *new.split("/"))
-        # This runs outside the sandbox, in a folder a program inside it
-        # could write to: a link standing where the new name's folder
-        # would be made isn't followed out of the media's own folder.
+        # A link standing where the new name's folder would be made isn't
+        # followed out of the media's own folder. In a sandboxed run this
+        # runs inside the sandbox, which lets it write output/ alone; with
+        # --no-sandbox it runs with the person's own reach, in a folder a
+        # program of an earlier, sandboxed run could have left a link in.
         where = os.path.realpath(os.path.dirname(dest))
         if where != real and not where.startswith(real.rstrip(os.sep) + os.sep):
             die(f"{name}: {projectpaths.shown(old)}, one of its media, can't be kept in the "
@@ -2963,20 +2965,113 @@ def word_media(base, folder, read):
     them, left .git/ whole in the work folder when the run stopped, where
     git status ran the command its config named (measured, 2026-12-21).
     The folder is taken out through no link (projectpaths.linked_above),
-    and left, the link named, where one is on the way to it."""
+    and left, the link named, where one is on the way to it.
+
+    In a sandboxed run this runs inside the sandbox, as the reading does,
+    so it acts only where the run inside is let to end itself: one killed,
+    or ended with bubblewrap, leaves the folder, and the run outside takes
+    it out then (stored_media_out)."""
     try:
         return read()
     except BaseException:
         root, here = os.path.abspath(P(base).top()), os.path.abspath(folder)
         if os.path.commonpath([root, here]) == root:
-            link = projectpaths.linked_above(root, here, itself=True)
-            if link:
-                say(f"WARNING: {projectpaths.shown(link)} is a link, so the media Pandoc "
-                    f"wrote under {projectpaths.shown(os.path.relpath(here, root))} were left "
-                    "as they are: delete output/work/.")
-            else:
-                shutil.rmtree(here, ignore_errors=True)
+            taken_out(root, here)
         raise
+
+
+def say_ending(text):
+    """say, for a run that's stopping and has something left to do: a
+    terminal that's gone, as when the run is told to end because it
+    closed, refuses the words, and what's to be done goes on."""
+    try:
+        say(text)
+    except OSError:
+        pass
+
+
+def taken_out(root, here):
+    """A Word file's folder of the run's work folder, here, taken out,
+    through no link: True where it's gone. Where a link is on the way to
+    it, it's left and the link named; where it's still there afterward,
+    that's said too, since what it holds is under the names the Word file
+    stored it by."""
+    link = projectpaths.linked_above(root, here, itself=True)
+    shown = projectpaths.shown(os.path.relpath(here, root))
+    if link:
+        say_ending(f"WARNING: {projectpaths.shown(link)} is a link, so the media Pandoc wrote "
+                   f"under {shown} were left as they are: delete output/work/.")
+        return False
+    shutil.rmtree(here, ignore_errors=True)
+    if os.path.lexists(here):
+        say_ending(f"WARNING: the media Pandoc wrote under {shown} couldn't all be taken out, "
+                   "and are under the names their Word file stored them by: delete "
+                   "output/work/.")
+        return False
+    return True
+
+
+def stored_media_out(base):
+    """Outside the sandbox, once the run inside it has ended other than
+    well: each folder of the part's run folder that a Word file's media
+    are written to, and that still holds a name no unpacker writes into a
+    part (unpacking.settings_names), is taken out, through no link
+    (taken_out), and the run says so. Returns how many.
+
+    The reading takes its own media out where it stops (word_media), but
+    it runs inside the sandbox, and a run inside that's killed, or that
+    ends with bubblewrap, never gets to: Ctrl-C on a terminal, a signal to
+    the run's process group, and the run inside killed each left a .git/
+    whole under a page's media/, which Git took for a repository
+    (measured, 2026-12-21). The folders are those of the part's Word
+    files, a page's and a variant's, and no other: a build's own folder
+    there is what a person reads to see why it stopped."""
+    import unpacking
+    project = P(base)
+    if not isinstance(project, projectpaths.Tree):
+        return 0
+    # The part's run folder by its name, not made here: this runs outside
+    # the sandbox, after a program inside it could have left a link on the
+    # way, which nothing is made, listed, or taken out through.
+    root = os.path.abspath(project.top())
+    top = os.path.abspath(project.run_work("parts", project.part()))
+    link = projectpaths.linked_above(root, top, itself=True)
+    if link:
+        say_ending(f"WARNING: {projectpaths.shown(link)} is a link, so the media Pandoc wrote "
+                   f"under {projectpaths.shown(os.path.relpath(top, root))} were left as they "
+                   "are: delete output/work/.")
+        return 0
+    try:
+        sources = sorted(os.listdir(project.source()))
+    except OSError:
+        return 0
+    folders = set()
+    for name in sources:
+        if name.lower().endswith(".docx"):
+            folders.update((safe_stem(name[:-5]), variant_media(name)))
+    gone = []
+    for folder in sorted(folders):
+        here = os.path.join(top, folder)
+        if not folder or not os.path.lexists(here):
+            continue
+        if os.path.islink(here):
+            taken_out(root, here)
+            continue
+        if not os.path.isdir(here):
+            continue
+        found = []
+        for at, dirs, files in os.walk(here):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(at, d))]
+            found.extend(os.path.relpath(os.path.join(at, name), here).replace(os.sep, "/")
+                         for name in dirs + files)
+        if unpacking.settings_names(found) and taken_out(root, here):
+            gone.append(here)
+    for here in gone:
+        say_ending(f"NOTE: {projectpaths.shown(os.path.relpath(here, root))} held a Word "
+                   "file's media under the names the file stored them by, the run having "
+                   "stopped before they were kept under others, and was taken out of the "
+                   "run's work folder.")
+    return len(gone)
 
 
 def variant_media(name):
@@ -5731,7 +5826,23 @@ def enter_sandbox(base, args, before=None):
     sockets = sandbox.LIBREOFFICE_SOCKETS if kind == "landlock" and saves else ()
     if before:
         before(lambda program: sandbox.run(kind, program, base, inside, paths))
-    return sandbox.run(kind, command, base, inside, paths, sockets)
+    return run_inside(kind, command, base, inside, paths, sockets)
+
+
+def run_inside(kind, command, base, inside, paths, sockets=()):
+    """sandbox.run for the part's own run inside the sandbox: its exit
+    code. Where that run ends other than well, stopped with this one or
+    by itself, a Word file's media it left under the names the file
+    stored them by are taken out here, outside the sandbox
+    (stored_media_out)."""
+    try:
+        code = sandbox.run(kind, command, base, inside, paths, sockets)
+    except BaseException:
+        stored_media_out(base)
+        raise
+    if code:
+        stored_media_out(base)
+    return code
 
 
 def check_remote(remote):
