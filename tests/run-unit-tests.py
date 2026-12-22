@@ -18396,6 +18396,47 @@ def check_pages_in_time():
         return counts["rebuilt"] == 1 and out.count("<mtr>") == 1 \
             and out.count("<mtd><mn>1</mn></mtd>") == 5
 
+    def below():
+        # A table in a cell whose box sets the cell at the left, its own
+        # cells in no box; the same with a style on the inner table's own
+        # span; and a script with no box of its own in a raised one. The
+        # box above a table or a script, and its own span, place nothing
+        # inside it.
+        cells = "".join('<span class="mtd" id="MathJax-Span-%d"><span class="mn" '
+                        'id="MathJax-Span-%d">%d</span></span>' % (3 + 2 * n, 4 + 2 * n, n)
+                        for n in (1, 2))
+        table = ('<span class="mtable" id="MathJax-Span-2"><span style="top: -1em; '
+                 'left: 0em"><span class="mtd" id="MathJax-Span-3"><span class="mtable" '
+                 'id="MathJax-Span-4"%s>' + cells + "</span></span></span></span>")
+        script = ('<span class="mrow" id="MathJax-Span-2"><span style="top: -3em">'
+                  '<span class="msubsup" id="MathJax-Span-3"><span class="mi" '
+                  'id="MathJax-Span-4">x</span><span class="mn" id="MathJax-Span-5">2'
+                  "</span></span></span></span>")
+        page = "<html><body><p>%s</p></body></html>" % " ".join(
+            '<span class="MathJax"><span class="math" id="MathJax-Span-1">%s</span></span>'
+            % formula for formula in (table % "", table % ' style="top: -2em; left: 0em"',
+                                      script))
+        out, counts = mathjax.rebuilt(page)
+        inner = "<mtable><mtr><mtd><mn>1</mn></mtd><mtd><mn>2</mn></mtd></mtr></mtable>"
+        return counts["rebuilt"] == 3 and out.count("columnalign") == 2 \
+            and out.count('<mtd columnalign="left">' + inner + "</mtd>") == 2 \
+            and out.count("<msup><mi>x</mi><mn>2</mn></msup>") == 1
+
+    def cell_only():
+        # A CommonHTML cell's style names its side, and only a cell's: a
+        # row's, and a row of the formula's, name nothing.
+        page = ('<html><body><p><mjx-container class="MathJax" jax="CHTML"><mjx-math '
+                'class="MJX-TEX"><mjx-mrow style="text-align: left"><mjx-mi class="mjx-i">'
+                '<mjx-c class="mjx-c78"></mjx-c></mjx-mi><mjx-mtable><mjx-table>'
+                '<mjx-itable><mjx-mtr style="text-align: left"><mjx-mtd style="text-align: '
+                'left"><mjx-mn class="mjx-n"><mjx-c class="mjx-c31"></mjx-c></mjx-mn>'
+                "</mjx-mtd></mjx-mtr></mjx-itable></mjx-table></mjx-mtable></mjx-mrow>"
+                "</mjx-math></mjx-container></p></body></html>")
+        out, counts = mathjax.rebuilt(page)
+        return counts["rebuilt"] == 1 and out.count("columnalign") == 1 \
+            and ('<mrow><mi>x</mi><mtable><mtr><mtd columnalign="left"><mn>1</mn></mtd>'
+                 "</mtr></mtable></mrow>") in out
+
     class Counted:
         def __init__(self):
             self.counts = {}
@@ -18455,6 +18496,11 @@ def check_pages_in_time():
          "a table's cells sit and however many scripts nest in one", once),
         ("a box whose height is no number is no box: the formula is read, its cells one row",
          no_height),
+        ("a box places only what's below the table or script that asks: not a table in a "
+         "cell set at the left, by the cell's box or its own span's style, nor a script in "
+         "a raised box", below),
+        ("and of a CommonHTML rendering only a cell is set at a side, not a row whose style "
+         "names one", cell_only),
         ("twenty thousand CKEditor marks dropped in time, and the spans and paragraphs they "
          "leave empty, but not one holding text", on("lxml", marks)),
         ("and the parser the module chose is its own again after them",
