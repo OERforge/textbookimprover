@@ -59,6 +59,7 @@ import time
 import sys
 import warnings
 import zipfile
+import zlib
 
 # Pandoc 3.14 looks in the folders PANDOC_DATA_DIRS names for templates,
 # init.lua, and its other data files, and --data-dir doesn't stop it. The
@@ -2300,7 +2301,11 @@ def check_zip_member_bounded():
     past the size the zip declares: a member of 16 MB of zeros declaring
     1,000 bytes refused, the memory it took near what it declares, where
     ZipFile.read takes the 16 MB; a member that declares truly, deflated
-    or stored, read as ZipFile.read reads it; and each reader of a zip
+    or stored, read as ZipFile.read reads it, whole or in pieces; one
+    whose checksum is given as its first bytes' beside their size, which
+    ZipFile.read gives as those bytes, refused too, whole, in pieces
+    (bags.member_pieces), and by the deck code's look for an ill-formed
+    part (pptxparse.ill_formed_part); and each reader of a zip
     someone else made that read members whole (the strip's, its
     comparison of copies, the import's Word rewriting, docxrepair's three,
     a WACZ's list of pages) refusing that member in as little memory."""
@@ -2313,6 +2318,7 @@ def check_zip_member_bounded():
     import importpages
     import lockedbrowser
     import metastrip
+    import pptxparse
     import sitesource
     import sourcestrip
     work = scratch("zip-member-")
@@ -2359,7 +2365,30 @@ def check_zip_member_bounded():
         zf.writestr("s.xml", document, zipfile.ZIP_STORED)
     with zipfile.ZipFile(honest) as zf:
         same = [bags.read_member(zf, n) == zf.read(n) for n in ("d.xml", "s.xml")] \
-            + [bags.read_member(zf, zf.getinfo("d.xml")) == document]
+            + [bags.read_member(zf, zf.getinfo("d.xml")) == document] \
+            + [b"".join(bags.member_pieces(zf, i)) == document for i in zf.infolist()]
+    # A member that goes on past the size and the checksum the zip gives
+    # it, which are its first four bytes'.
+    going_on = []
+    for way in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", way) as zf:
+            zf.writestr("a.xml", b"<a/><b/>")
+        data = bytearray(data.getvalue())
+        at = data.find(b"PK\x01\x02")
+        for size, crc in ((at + 24, at + 16), (22, 14)):
+            struct.pack_into("<I", data, size, 4)
+            struct.pack_into("<I", data, crc, zlib.crc32(b"<a/>"))
+        with zipfile.ZipFile(io.BytesIO(bytes(data))) as zf:
+            told = [zf.read("a.xml")]
+            for reading in (lambda: bags.read_member(zf, "a.xml"),
+                            lambda: b"".join(bags.member_pieces(zf, zf.getinfo("a.xml"))),
+                            lambda: pptxparse.ill_formed_part(zf)):
+                try:
+                    told.append(reading())
+                except zipfile.BadZipFile:
+                    told.append("BadZipFile")
+        going_on.append(told)
     word = lambda liar: lying(  # noqa: E731
         os.path.join(work, liar.replace("/", "-") + ".docx"),
         [("word/document.xml", document if liar != "word/document.xml" else zeros),
@@ -2390,8 +2419,13 @@ def check_zip_member_bounded():
          "that, where ZipFile.read takes the 16 MB",
          lambda: bounded[1] is not None and bounded[0] < 2 << 20 and whole[0] > 16 << 20
          or fail(repr((bounded, whole)))),
-        ("a member that declares truly, deflated or stored, read as ZipFile.read reads it",
+        ("a member that declares truly, deflated or stored, read as ZipFile.read reads it, "
+         "whole and in pieces",
          lambda: all(same) or fail(repr(same))),
+        ("a member that goes on past its first bytes, whose size and checksum the zip gives as "
+         "its own, refused whole, in pieces, and by the look for an ill-formed part, where "
+         "ZipFile.read gives those bytes",
+         lambda: going_on == [[b"<a/>"] + ["BadZipFile"] * 3] * 2 or fail(repr(going_on))),
         ("each reader of a zip someone else made refusing that member in as little memory",
          lambda: all(top < 2 << 20 for top in measured.values()) or fail(repr(measured))),
         ("the import's rewriting of a Word page whose part holds more says so as a problem, "

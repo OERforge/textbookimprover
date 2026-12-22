@@ -24,6 +24,8 @@ import posixpath
 import re
 import xml.parsers.expat
 
+import bags
+
 # What opens a comment, a processing instruction, or a CDATA section,
 # with what ends each.
 OPENER = re.compile(r"<!--|<\?|<!\[CDATA\[")
@@ -106,11 +108,10 @@ def typed_member(zf):
         if not _xml_member(info.filename):
             continue
         tail = b""
-        with zf.open(info) as fh:
-            for piece in iter(lambda: fh.read(65536), b""):
-                if DOCUMENT_TYPE.search(tail + piece):
-                    return info.filename
-                tail = (tail + piece)[-_TYPE_SPAN:]
+        for piece in bags.member_pieces(zf, info):
+            if DOCUMENT_TYPE.search(tail + piece):
+                return info.filename
+            tail = (tail + piece)[-_TYPE_SPAN:]
     return None
 
 

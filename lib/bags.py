@@ -70,6 +70,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import collections
+import copy
 import hashlib
 import os
 import re
@@ -514,24 +515,53 @@ def _write_member(into, path, source, size):
         raise Refused(f"{_shown(path)} holds less than its archive says; nothing was unpacked")
 
 
+def _and_one(info):
+    """A zip member's entry with a size one byte past the one the zip
+    declares, to open it by, so that a member that holds more can be told.
+    zipfile ends a member at its size, and the checksum it then compares
+    is the zip's word too: a member whose size and checksum were given as
+    those of its first bytes was read as those alone, without a word,
+    where a reader that goes to the end of what's compressed (Pandoc's,
+    notes/PANDOC-NOTES.md) reads the rest."""
+    longer = copy.copy(info)
+    longer.file_size = info.file_size + 1
+    return longer
+
+
 def read_member(archive, info):
     """A member of a zip, read whole but never decompressed past the size
-    the zip declares for it; every reader of a zip's members reads
-    through it, whoever wrote the zip (tests/run-unit-tests.py's
-    check_zip_reads_bounded holds that). ZipFile.read decompresses a
+    the zip declares for it, but for the byte that says it goes on; every
+    reader of a zip's members reads
+    through it or member_pieces, whoever wrote the zip
+    (tests/run-unit-tests.py's check_zip_reads_bounded holds that).
+    ZipFile.read decompresses a
     member in one call, up to 2 GB, and only then holds the result to
     that size, so a member declaring little could cost far more memory
     than its zip says; read with a count, a member's stream decompresses
     no more than it's asked for. Raises zipfile.BadZipFile
-    where the member holds more (its CRC, then its length, says so). The
-    declared size itself is each reader's to bound."""
+    where the member holds more, whatever checksum the zip gives it
+    (_and_one). The declared size itself is each reader's to bound."""
     if not isinstance(info, zipfile.ZipInfo):
         info = archive.getinfo(info)
-    with archive.open(info) as fh:
+    with archive.open(_and_one(info)) as fh:
         data = fh.read(info.file_size + 1)
-        if len(data) > info.file_size or fh.read(1):
-            raise zipfile.BadZipFile(f"{_shown(info.filename)} holds more than its zip says")
+    if len(data) > info.file_size:
+        raise zipfile.BadZipFile(f"{_shown(info.filename)} holds more than its zip says")
     return data
+
+
+def member_pieces(archive, info):
+    """read_member's bytes in turn, no more than 64 KiB at a time, for a
+    reader that needn't hold a member whole. Raises zipfile.BadZipFile
+    as read_member does, once the pieces before the end are given."""
+    left = info.file_size
+    with archive.open(_and_one(info)) as fh:
+        for piece in iter(lambda: fh.read(65536), b""):
+            left -= len(piece)
+            if left < 0:
+                raise zipfile.BadZipFile(
+                    f"{_shown(info.filename)} holds more than its zip says")
+            yield piece
 
 
 def _unpack_zip(path, into, label):

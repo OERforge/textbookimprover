@@ -169,8 +169,7 @@ def ill_formed_part(zf, skip=()):
     one that holds more than the zip says raises zipfile.BadZipFile."""
     for info in zf.infolist():
         if info.filename.lower().endswith((".xml", ".rels")) and info.filename not in skip:
-            with zf.open(info) as fh:
-                wrong = xmltext.ill_formed(iter(lambda: fh.read(65536), b""))
+            wrong = xmltext.ill_formed(bags.member_pieces(zf, info))
             if wrong:
                 return info.filename, wrong
     return None
