@@ -19046,6 +19046,25 @@ def check_pages_depth_bounded():
             and [e.text for e in root.iter() if not isinstance(e.tag, str)] == [many] \
             and paragraph.get("title") == odd and paragraph.text == "a" + odd + "b"
 
+    def errors():
+        # html5lib keeps each error it finds, with the stream's place then,
+        # some 360 bytes an error: 800,000 U+0000, a page of 0.8 MB, took
+        # 202 MB to parse, and 24 with none kept. The run's parser keeps
+        # none, whether the tokenizer finds it, a character reference, or
+        # the tree's building, and builds the tree html5lib's own does.
+        if not importlib.util.find_spec("html5lib"):
+            return True
+        import html5lib
+        page = ("<p>a\x00b</x>c<table><td>d</table>&#1;&bogus;<b><i>e</b></i><!-- f --!>"
+                "<p title=g title=h>&#x110000;</p></q>")
+        own = html5lib.HTMLParser(tree=html5lib.getTreeBuilder("etree"),
+                                  namespaceHTMLElements=False)
+        theirs, parser = own.parse(page), hp.html5lib_parser()
+        ours = parser.parse(page)
+        return len(own.errors) > 8 and parser.errors == [] \
+            and hp.serialize(ours) == hp.serialize(theirs) \
+            and "<i>e</i>" in hp.serialize(ours)
+
     def slips():
         # Pages html5lib itself stops on, a few bytes each, refused as pages
         # that can't be read, where they stopped the reader with a traceback.
@@ -19133,6 +19152,8 @@ def check_pages_depth_bounded():
          "active-content check, in time" % hp.MAX_ATTRIBUTES, attributes),
         ("four hundred thousand characters HTML calls invalid read under html5lib in time, by "
          "the reader and the active-content check, each kept where it was", characters),
+        ("and none of the errors html5lib finds in a page kept by the run's parser, its tree "
+         "html5lib's own", errors),
         ("the deepest page read through the site reader's and the MathJax readers' walks, "
          "and a deeper one the MathJax reading can't read refused", walks),
         ("the active-content check's parse held to the same depth, in time, a script below "

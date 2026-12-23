@@ -191,9 +191,10 @@ _PARSER = None
 
 def _parser_class():
     """html5lib's HTMLParser, its tokenizer refusing a tag's attribute past
-    MAX_ATTRIBUTES (Unread), and its stream noting no error for a
-    character: the tokenizer is made anew for each parse, so it's given
-    its class, and its stream told, as the parse begins (reset)."""
+    MAX_ATTRIBUTES (Unread), its stream noting no error for a character,
+    and itself keeping none of the errors it finds: the tokenizer is made
+    anew for each parse, so it's given its class, and its stream told, as
+    the parse begins (reset)."""
     global _PARSER
     if _PARSER is None:
         try:
@@ -225,14 +226,22 @@ def _parser_class():
                     # stream for the parse, begun again or not.
                     tokenizer.stream.reportCharacterErrors = None
                 html5lib.HTMLParser.reset(self)
+
+            def parseError(self, errorcode="XXX-undefined-error", datavars=None):
+                """Nothing kept. html5lib keeps each error it finds with
+                the stream's place then, some 360 bytes an error: a
+                stranger's 3.2 MB of stray end tags took 314 MB and 4.5
+                seconds to parse, and 38 MB and 2.1 with none kept.
+                Nothing here reads them, and this parser is never the
+                strict one that raises at the first."""
         _PARSER = Parser
     return _PARSER
 
 
 def html5lib_parser():
     """html5lib's parser, its stack of open elements held to MAX_DEPTH and
-    a tag's attributes to MAX_ATTRIBUTES (Unread past either), and no
-    error noted for a character, for a reader that parses with html5lib
+    a tag's attributes to MAX_ATTRIBUTES (Unread past either), and none of
+    the errors html5lib finds kept, for a reader that parses with html5lib
     itself."""
     return _parser_class()(tree=_builder(), namespaceHTMLElements=False)
 
