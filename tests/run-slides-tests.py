@@ -5328,8 +5328,8 @@ def case_deck_size(work):
                        and name.startswith(("padded", "filmed", "plain", "talk"))})
     words = r"'s parts unpack to (4\d\d\.\d KB) \(ppt/media/padding\.bin alone to 400\.0 KB\) " \
         r"from a file of (\d\.\d KB), more than the 300\.0 KB read of a deck whose parts unpack " \
-        r"to more than twice its size\. --max-document-size SIZE raises that, for a file you " \
-        r"trust: (\d+K) reads this one, and 0 reads any\."
+        r"to more than twice its size\. If you trust the deck, run again with " \
+        r"--max-document-size (\d+K), or 0 for no limit\."
     held = folder_of("held")
     padded, filmed = place(held, "padded.pptx"), place(held, "filmed.pptx")
     result = convert(held, "--quick", "--max-document-size", "300K")
@@ -5396,6 +5396,69 @@ def case_deck_size(work):
     yield "and reads it at the default size, far above it", \
         tool.returncode == 0 and sorted(os.listdir(copies)) == ["filmed.pptx", "padded.pptx"], \
         tool.stderr[-600:]
+
+
+def case_out_of_memory(work):
+    """A deck whose copy, or whose reading, runs out of memory is named in
+    a line, the copy's with what the deck's parts unpack to, nothing of
+    its copy left, and the decks beside it read and copied, where the
+    copy ended the run in a traceback. Stand-ins raise as Python does,
+    for the suite's own decks."""
+    folder = os.path.join(work, "decks")
+    os.makedirs(folder)
+    decks = ["big.pptx", "other.pptx", "plain.pptx"]
+    for name in decks:
+        clean_deck(os.path.join(folder, name))
+    paths = {key: os.path.join(work, key + ".csv")
+             for key in ("slide_titles", "image_alt", "table_headers")}
+    reports = {key: os.path.join(work, key + "-report.csv")
+               for key in ("image_alt_missing", "table_headers_new", "slide_titles_new",
+                           "slides_check", "output_check")}
+    real_copy, real_read = rem.remediate, pptxparse.read
+
+    def copy(source, *arguments, **named):
+        if os.path.basename(source) == "big.pptx":
+            raise MemoryError("Unable to allocate output buffer.")
+        return real_copy(source, *arguments, **named)
+
+    def read(path, *arguments, **named):
+        if os.path.basename(path) == "big.pptx" and "most" in named:
+            raise MemoryError()
+        return real_read(path, *arguments, **named)
+
+    def run(name, stand_in):
+        """A run of the three with one stand-in: its status, what it said,
+        and the copies it left."""
+        target = CopyTarget(os.path.join(work, name))
+        said = []
+        rem.remediate, pptxparse.read = stand_in.get("copy", real_copy), \
+            stand_in.get("read", real_read)
+        try:
+            code = deckrun.run(folder, decks, [target], paths, reports, say=said.append,
+                               document_size=256 << 20)
+        finally:
+            rem.remediate, pptxparse.read = real_copy, real_read
+        copies = sorted(os.listdir(target.output_dir)) if os.path.isdir(target.output_dir) \
+            else []
+        return code, said, copies
+    code, said, copies = run("copying", {"copy": copy})
+    unpacked = "%.1f KB" % (sum(i.file_size for i in zipfile.ZipFile(
+        os.path.join(folder, "big.pptx")).infolist()) / 1024)
+    yield "a deck whose copy runs out of memory is named in a line, with what its parts " \
+        "unpack to, and the decks beside it are copied, nothing of its own copy left", \
+        code == 1 and copies == ["other.pptx", "plain.pptx"] and any(
+            line.startswith("ERROR: copies's copy of big.pptx wasn't written: the run ran out "
+                            "of memory reading the deck, whose parts unpack to %s and are all "
+                            "read for a copy" % unpacked)
+            and line.endswith(". Its video and pictures are what make a deck that large.")
+            for line in said), (code, copies, [line for line in said if "big" in line])
+    code, said, copies = run("reading", {"read": read})
+    yield "one whose reading runs out of memory is named in a line too, and the others are " \
+        "read and copied", \
+        code == 1 and copies == ["other.pptx", "plain.pptx"] and any(
+            line.startswith("ERROR: big.pptx wasn't read: the run ran out of memory reading it")
+            for line in said) and not any("couldn't be read" in line for line in said), \
+        (code, copies, [line for line in said if "big" in line])
 
 
 def pptx_pandoc_ok():
@@ -8037,6 +8100,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a deck or a template with a part that isn't well-formed XML", case_ill_formed_parts),
          ("a deck with a part that declares a document type", case_document_type),
          ("a deck whose parts unpack to more than a run reads", case_deck_size),
+         ("a deck whose copy or reading runs out of memory", case_out_of_memory),
          ("the round trip", case_round_trip),
          ("the title slide as LibreOffice saves one", case_saved_title),
          ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),

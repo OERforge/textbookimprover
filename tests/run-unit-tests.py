@@ -32692,10 +32692,11 @@ def check_deck_size():
     byte; the words naming both sizes, the largest part, and the value of
     the option that reads the deck (limits.enough), which reads back as
     no less; pptxparse.read, given the limit, raising for such a deck
-    before it reads a part; and a run stopped by one at the top of a
-    part's sources, whatever the case of its extension, PowerPoint's lock
-    file and a file that's no zip left for their readers. The padding is
-    zeros, in a zip of a few letters."""
+    before it reads a part; a run stopped by one at the top of a part's
+    sources, whatever the case of its extension, PowerPoint's lock file
+    and a file that's no zip left for their readers; and what a line on a
+    run out of memory says of the process's limit (limits.memory_said).
+    The padding is zeros, in a zip of a few letters."""
     import bags
     import limits
     import pptxparse
@@ -32791,6 +32792,20 @@ def check_deck_size():
     left = sources(50000)
     shutil.copy(padded, os.path.join(decks, "padded.PPTX"))
     stopped = sources(50000), sources(total), sources(None)
+
+    # What a line on a run out of memory says of the limit: this
+    # process's own, as it stands, in a process of its own.
+    asked = subprocess.run(
+        [sys.executable, "-c", "import resource, sys\n"
+         "sys.path.insert(0, sys.argv[1])\nimport limits\n"
+         "hard = resource.getrlimit(resource.RLIMIT_DATA)[1]\n"
+         "resource.setrlimit(resource.RLIMIT_DATA, (hard, hard))\n"
+         "print(hard == resource.RLIM_INFINITY)\nprint(limits.memory_said())\n"
+         "if hard == resource.RLIM_INFINITY or hard >= 3 << 29:\n"
+         "    resource.setrlimit(resource.RLIMIT_DATA, (3 << 29, hard))\n"
+         "    print(limits.memory_said())\n", os.path.join(ROOT, "lib")],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    memory = asked.stdout.split("\n")
     return [
         ("a deck whose parts unpack to more than the limit and to more than twice the file's "
          "size is refused, the words naming what it unpacks to, its largest part, the file's "
@@ -32798,8 +32813,8 @@ def check_deck_size():
          lambda: on_disk < 1000 and refused == (
              "unpack to 58.6 KB (ppt/media/padding.bin alone to 58.6 KB) from a file of "
              f"{on_disk} bytes, more than the 48.8 KB read of a deck whose parts unpack to more "
-             "than twice its size. --max-document-size SIZE raises that, for a file you trust: "
-             "59K reads this one, and 0 reads any.") or fail(repr((on_disk, refused)))),
+             "than twice its size. If you trust the deck, run again with --max-document-size "
+             "59K, or 0 for no limit.") or fail(repr((on_disk, refused)))),
         ("one that unpacks as far and is as large on disk is read, as a deck of video is; so "
          "is the padded one at a limit of what it unpacks to, and with no limit; and at a byte "
          "less it isn't",
@@ -32826,6 +32841,12 @@ def check_deck_size():
          "on disk, PowerPoint's lock file, and a file that's no zip are left for their readers",
          lambda: left == "" and stopped[0] == f"padded.PPTX's parts {refused} Nothing was "
          "converted. STOPPED" and stopped[1:] == ("", "") or fail(repr((left, stopped)))),
+        ("a line on a run out of memory names the memory the process may use, and nothing "
+         "where it has no limit",
+         lambda: asked.returncode == 0 and (memory[0] != "True" or memory[1] == "")
+         and (len(memory) < 4 or memory[2] == ", within the 1.5 GB a program may use "
+              "(--max-memory)") and (memory[0] == "True" or memory[1].startswith(", within "))
+         or fail(repr((memory, asked.stderr[-300:])))),
     ]
 
 

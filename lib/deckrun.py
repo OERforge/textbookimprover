@@ -75,6 +75,7 @@ import bags
 import alttext
 import pandocrun
 import findings as fl
+import limits
 import pptxcheck
 import pptxfonts
 import pptxorder
@@ -148,6 +149,13 @@ def unreadable(path, exc):
     if not zipfile.is_zipfile(path):
         return "it isn't a PowerPoint file (a .pptx is a zip, and this isn't one)"
     return str(exc)
+
+
+def unpacked_size(path):
+    """What a deck's parts unpack to, in words (12.3 MB), by its zip's
+    directory."""
+    with zipfile.ZipFile(path) as archive:
+        return bags.human_size(bags.declared(archive)[0])
 
 
 def clashing(decks):
@@ -640,8 +648,15 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
             say("ERROR: %s wasn't read: its parts %s" % (name, exc))
             failed += 1
             continue
+        except MemoryError:
+            deck = None         # said below, once what was read is let go
         except Exception as exc:
             say("ERROR: %s couldn't be read as a PowerPoint deck: %s" % (name, unreadable(path, exc)))
+            failed += 1
+            continue
+        if deck is None:
+            say("ERROR: %s wasn't read: the run ran out of memory reading it%s."
+                % (name, limits.memory_said()))
             failed += 1
             continue
         parsed.append((name, path, deck))
@@ -902,15 +917,30 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
                     for before, after in rows:
                         math_rows.setdefault(("minus", dname, before, after), None)
                     kept.update(minus_kept)
-            counts = pptxremediate.remediate(path, destination, alts, tables, titles,
-                                             own, deck=dname, orders=orders,
-                                             problems=problems, links=links,
-                                             equations=equations, fonts=plan, replaced=replaced,
-                                             keep_equations={row[2] for row in named},
-                                             repairs=repairs, replace_language=replacing,
-                                             describe=lambda omml, known=known: known.get(
-                                                 omml, pptxremediate.equation_text(omml)),
-                                             minus=minus)
+            try:
+                counts = pptxremediate.remediate(
+                    path, destination, alts, tables, titles, own, deck=dname, orders=orders,
+                    problems=problems, links=links, equations=equations, fonts=plan,
+                    replaced=replaced, keep_equations={row[2] for row in named},
+                    repairs=repairs, replace_language=replacing,
+                    describe=lambda omml, known=known: known.get(
+                        omml, pptxremediate.equation_text(omml)),
+                    minus=minus)
+            except MemoryError:
+                counts = None
+            if counts is None:
+                # A copy reads every part of its deck whole, and writes
+                # them: a deck of 3.1 MB holding 3 GB ended a run here in a
+                # traceback (measured, 2026-12-22, the 3 GB zeros). Said
+                # once the parts are let go, with the exception; nothing
+                # of the copy is left, its file being written beside its
+                # place and moved there, and the other decks go on.
+                say("ERROR: %s's copy of %s wasn't written: the run ran out of memory reading "
+                    "the deck, whose parts unpack to %s and are all read for a copy%s. Its "
+                    "video and pictures are what make a deck that large."
+                    % (target.name, name, unpacked_size(path), limits.memory_said()))
+                failed += 1
+                continue
             texts = set(known.values())
             for before, after, written_out in repairs:
                 if after is None:

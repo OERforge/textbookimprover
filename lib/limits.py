@@ -222,8 +222,23 @@ def deck_too_large(archive, most):
     return (f"unpack to {bags.human_size(total)} ({name} alone to "
             f"{bags.human_size(largest)}) from a file of {bags.human_size(packed)}, more than "
             f"the {bags.human_size(most)} read of a deck whose parts unpack to more than twice "
-            "its size. --max-document-size SIZE raises that, for a file you trust: "
-            f"{enough(total)} reads this one, and 0 reads any.")
+            "its size. If you trust the deck, run again with --max-document-size "
+            f"{enough(total)}, or 0 for no limit.")
+
+
+def memory_said():
+    """", within the 5.9 GB a program may use (--max-memory)", to end a
+    line that says this process ran out of memory, or "" where nothing
+    limits it (RLIMIT_DATA, which apply sets, and a run's own scripts
+    inherit)."""
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_DATA)[0]
+    except (ImportError, AttributeError, OSError, ValueError):
+        return ""
+    if soft == resource.RLIM_INFINITY:
+        return ""
+    return f", within the {shown(soft)} a program may use (--max-memory)"
 
 
 def parse_time(text):

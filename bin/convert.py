@@ -11378,6 +11378,12 @@ def main():
         return 0
     if args.src_status:
         return 0
+    # A part project.yaml names and src/ doesn't hold: said here, where
+    # the first step to list the part's sources ended in a traceback.
+    if not os.path.isdir(P(base).sources()):
+        die(f"The part {PART} has no folder: {PROJECT_NAME} names it (project.parts.{PART}), "
+            f"and src/{PART}/ isn't there. Make the folder and put the part's sources in it, "
+            f"or take the part out of {PROJECT_NAME}. Nothing was converted.")
     # A part reads only its own folders: a link among its sources or its
     # sidecars that leads out of them stops the run before anything is
     # read through it.

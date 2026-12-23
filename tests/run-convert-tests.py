@@ -7348,6 +7348,57 @@ def case_reads(work):
     ]
 
 
+def case_part_without_folder(work):
+    """A part project.yaml names whose folder isn't in src/ stops its own
+    run with a line naming the part and the folder, where the run ended
+    in a traceback, and the other part is built; and one that names an
+    upstream file gets its folder when the file is unpacked, and is
+    built."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build():
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], cwd=work,
+            capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return done.returncode, done.stdout + done.stderr
+    parts = "project:\n  identifier: org.example.nofolder\n  title: No Folder\n  parts:\n" \
+        "    book:\n      kind: book\n    slides:\n      kind: slides\n"
+    write("project.yaml", parts)
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n  handout:\n"
+          "    format: html\n    part: slides\n")
+    write("src/book/chapter.md", "# Chapter\n\nBook text.\n")
+    missing = build()
+    page = exists(work, "output", "html", "chapter.html")
+    os.makedirs(os.path.join(work, "upstream"))
+    with zipfile.ZipFile(os.path.join(work, "upstream", "decks.zip"), "w") as archive:
+        archive.writestr("deck-one.md", "---\ntitle: Deck One\n---\n\n# First slide\n\n"
+                         "- a point\n")
+    write("project.yaml", parts + "      from: upstream/decks.zip\n")
+    unpacked = build()
+    return [
+        ("a part the project names whose folder isn't there stops that part's run with a "
+         "line naming the part and the folder, and the other part is still built",
+         lambda: missing[0] != 0 and "Traceback" not in missing[1]
+         and "The part slides has no folder: project.yaml names it (project.parts.slides), "
+         "and src/slides/ isn't there. Make the folder and put the part's sources in it, or "
+         "take the part out of project.yaml. Nothing was converted." in missing[1]
+         and "Part book (src/book/)" in missing[1] and page
+         or fail(str(missing[0]) + missing[1][-600:])),
+        ("a part with no folder that names an upstream file is unpacked into one, and built",
+         lambda: unpacked[0] == 0 and "has no folder" not in unpacked[1]
+         and "upstream/decks.zip unpacked into src/slides/" in unpacked[1]
+         and exists(work, "output", "handout", "deck-one.html")
+         or fail(str(unpacked[0]) + unpacked[1][-600:])),
+    ]
+
+
 def case_two_parts(work):
     """A project whose src/ holds a book and decks builds each part in a
     run of its own: each target from its part, each part's reports and
@@ -20069,6 +20120,7 @@ CASES = [
     ("a Markdown source", case_markdown),
     ("a book laid out with src/book/ and sidecars/book/", case_tree_layout),
     ("a book and its decks in one project, each a part", case_two_parts),
+    ("a part the project names that has no folder", case_part_without_folder),
     ("a target built beside its folder and swapped in", case_built_beside),
     ("a target's archive and a cartridge the same bytes when built again",
      case_archive_dates),
