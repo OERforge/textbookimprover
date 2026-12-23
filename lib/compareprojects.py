@@ -160,16 +160,17 @@ class Opened:
             folder = archives.opened(path, self.work)
             checked = archives.check(folder)
         except archives.Stop as error:
-            raise Stop(f"{self.label} can't be read as a project archive: {error}")
+            raise Stop(f"{self.label} can't be read as a project archive: " + str(error))
         if checked.kind != "project":
             raise Stop(f"{self.label} is " + ("an RO-Crate" if checked.kind == "crate" else
                                               "a bag without TextbookImprover's manifest")
                        + ", not a project archive or a project's folder.")
         if checked.problems:
-            listed = checked.problems[:5]
-            raise Stop(f"{self.label} isn't a valid project archive:\n  " + "\n  ".join(listed)
-                       + (f"\n  and {len(checked.problems) - 5} more" if len(checked.problems)
-                          > 5 else ""))
+            more = len(checked.problems) - 5
+            raise Stop(projectpaths.lines(
+                f"{self.label} isn't a valid project archive:",
+                *("  " + p for p in checked.problems[:5]),
+                *([f"  and {more} more"] if more > 0 else [])))
         self.kind = "archive"
         self.folder = os.path.join(checked.root, "data")
         self.manifest = checked.manifest
@@ -199,7 +200,7 @@ class Opened:
         try:
             now = projectarchive.manifest(path)
         except oerconfig.ConfigError as error:
-            raise Stop(f"{self.label}'s settings can't be read: {error}")
+            raise Stop(f"{self.label}'s settings can't be read: " + str(error))
         try:
             kept = projectarchive.read(path)
         except projectarchive.Problem as error:

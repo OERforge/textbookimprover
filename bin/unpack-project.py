@@ -358,7 +358,7 @@ def replicate_build(path, label, dest, differences=None, refuse_active=False, fe
         try:
             checked, made_at = archives.extract(path, dest, fetch=fetch)
         except archives.Stop as error:
-            print(f"{label}: {error}", file=sys.stderr)
+            print(f"{label}: " + str(error), file=sys.stderr)
             return 2
         if checked.kind != "project":
             print(f"{label} isn't a project archive, so it has no build to replicate.",
@@ -694,7 +694,7 @@ def main():
                 trust_report(os.path.join(checked.root, "data"), checked.manifest,
                              sandboxed=not args.no_sandbox)
         except archives.Stop as error:
-            print(f"{label}: {error}", file=sys.stderr)
+            print(f"{label}: " + str(error), file=sys.stderr)
             return 2
         finally:
             shutil.rmtree(work, ignore_errors=True)
@@ -703,7 +703,7 @@ def main():
         checked, made = archives.extract(os.path.abspath(args.archive), args.output,
                                          fetch=fetcher(args))
     except archives.Stop as error:
-        print(f"{label}: {error}", file=sys.stderr)
+        print(f"{label}: " + str(error), file=sys.stderr)
         return 1
     report(checked, label)
     if checked.kind == "project" and checked.manifest:

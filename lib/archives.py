@@ -310,7 +310,7 @@ def _settings_or_stop(root):
     try:
         return projectarchive.settings(root)
     except oerconfig.ConfigError as error:
-        raise Stop(f"{error}\nNothing was packed.")
+        raise Stop(projectpaths.lines(error, "Nothing was packed."))
 
 
 SAMPLE = """# A project's settings, for TextbookImprover. Fill in what's yours,
@@ -406,7 +406,7 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     try:
         now = projectarchive.manifest(root)
     except oerconfig.ConfigError as error:
-        raise Stop(f"{error}\nNothing was packed.")
+        raise Stop(projectpaths.lines(error, "Nothing was packed."))
     said = projectarchive.check(kept, now, carries=False)
     if said.state == "changed":
         names_ = [projectarchive.shown(n) for n in
@@ -540,8 +540,9 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         problems.append(f"{_listed(clash)} has a name an archive gives a file of "
                         "TextbookImprover's own")
     if problems:
-        raise Stop("The project's files can't all be packed:\n  " + "\n  ".join(problems)
-                   + "\nRename them, and the settings that name them. Nothing was packed.")
+        raise Stop(projectpaths.lines(
+            "The project's files can't all be packed:", *("  " + p for p in problems),
+            "Rename them, and the settings that name them. Nothing was packed."))
     day = release_day(project, kept, environ)
     archived = collections.OrderedDict()
     for key, value in now.items():
@@ -736,7 +737,7 @@ def replication_warnings(made, files, read, sandboxed=True, unlisted=()):
             else ", ".join(names[:-1]) + ", and " + names[-1]
         if found:
             lines = latextrust.finding_lines(found, REFUSED_NAMED)
-            warnings.append(
+            warnings.append(projectpaths.lines(
                 f"The build its record describes ran at {latextrust.OPTION} {recorded}, and a "
                 f"replication builds at {latextrust.OPTION} {default} unless told otherwise, "
                 "since an archive may be anyone's. That level holds what a PDF, a latex "
@@ -744,7 +745,7 @@ def replication_warnings(made, files, read, sandboxed=True, unlisted=()):
                 f"them in {where}; it refuses {len(found)} thing(s) the archive holds there, "
                 "so the build may not be replicated as recorded at that level: "
                 f"unpack-project.py --replicate {latextrust.OPTION} {recorded} replicates it, "
-                f"for an archive you trust. What {default} refuses:\n" + "\n".join(lines))
+                f"for an archive you trust. What {default} refuses:", *lines))
         if why:
             notes.append(f"The {count} page(s) of {where} weren't read for what a replication "
                          f"at {latextrust.OPTION} {default} would refuse there, so the warnings "
@@ -873,10 +874,11 @@ def _record_to_pack(root, paths, archived, now, held, toc, include_all_html,
                          "--include-all-html; pack with --include-all-html, which says the "
                          "archive is of a build made so")
     if needs:
-        raise Stop(f"The build output/{buildrecord.NAME} records isn't one the project's "
-                   "settings describe:\n  " + "\n  ".join(needs) + "\nOr give contents the "
-                   "order the build wrote to project-sample.yaml in output/reports/ and build "
-                   "again. Nothing was packed.")
+        raise Stop(projectpaths.lines(
+            f"The build output/{buildrecord.NAME} records isn't one the project's "
+            "settings describe:", *("  " + n for n in needs), "Or give contents the "
+            "order the build wrote to project-sample.yaml in output/reports/ and build "
+            "again. Nothing was packed."))
     if (toc or toc_stub) and outline is None:
         raise Stop(f"{'--toc' if toc else '--toc-stub'} names an outline, and no package's "
                    "build ordered pages from one, or its outline is among the project's files "
@@ -943,8 +945,8 @@ def _outputs_to_pack(root, made):
         problems.append(f"{_listed(told)} has a name a coding assistant takes for its "
                         "instructions, so an archive that held it would be refused")
     if problems:
-        raise Stop("The build's outputs can't all be packed:\n  " + "\n  ".join(problems)
-                   + "\nNothing was packed.")
+        raise Stop(projectpaths.lines("The build's outputs can't all be packed:",
+                                      *("  " + p for p in problems), "Nothing was packed."))
     return entries
 
 
@@ -1442,11 +1444,12 @@ def extract(path, dest=None, cwd=None, fetch=None, outputs=True, as_sources=None
             raise Stop("It's an RO-Crate without a bag around it, which has no hashes to "
                        "check its files by; unzip it yourself to use it.")
         if checked.problems:
-            raise Stop("It isn't a valid " + ("project archive" if checked.kind == "project"
-                                                else "bag") + ":\n  "
-                       + "\n  ".join(checked.problems[:20])
-                       + (f"\n  and {len(checked.problems) - 20} more" if len(checked.problems)
-                          > 20 else "") + "\nNothing was extracted.")
+            more = len(checked.problems) - 20
+            raise Stop(projectpaths.lines(
+                "It isn't a valid " + ("project archive" if checked.kind == "project"
+                                       else "bag") + ":",
+                *("  " + p for p in checked.problems[:20]),
+                *([f"  and {more} more"] if more > 0 else []), "Nothing was extracted."))
         if checked.kind == "project" and (checked.fetchable or checked.incomplete):
             if fetch is None:
                 raise Stop(f"It's a thin archive: {len(checked.fetchable)} of its files are "
@@ -1456,9 +1459,10 @@ def extract(path, dest=None, cwd=None, fetch=None, outputs=True, as_sources=None
             fetch(os.path.join(checked.root, "data"), checked.manifest)
             checked = check(folder)
             if checked.problems or checked.incomplete or checked.fetchable:
-                raise Stop("Once fetched, it isn't a whole, valid project archive:\n  "
-                           + "\n  ".join((checked.problems or ["it still lacks files"])[:20])
-                           + "\nNothing was extracted.")
+                raise Stop(projectpaths.lines(
+                    "Once fetched, it isn't a whole, valid project archive:",
+                    *("  " + p for p in (checked.problems or ["it still lacks files"])[:20]),
+                    "Nothing was extracted."))
         if as_sources and checked.kind == "bag":
             data = os.path.join(checked.root, "data")
             if checked.incomplete:

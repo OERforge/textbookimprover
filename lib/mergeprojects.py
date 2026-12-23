@@ -100,6 +100,7 @@ import compareprojects
 import linematch
 import oerconfig
 import projectarchive
+import projectpaths
 import sidecars
 import yamlsplice
 
@@ -832,23 +833,22 @@ def merge(ours, theirs, base, dest, trust="onlysafe", active="allow", sandboxed=
     stopping = []
     if refused:
         import latextrust
-        stopping.append(f"{said['trust']} refuses what THEIRS brings, which a PDF's build "
-                        "would run as LaTeX, or a page holds that a build at that level "
-                        "refuses:\n" + "\n".join(latextrust.finding_lines(refused))
-                        + "\nTake each out of THEIRS, or give --trust-latex yes where THEIRS "
-                        "is a book you trust.")
+        stopping += [f"{said['trust']} refuses what THEIRS brings, which a PDF's build "
+                     "would run as LaTeX, or a page holds that a build at that level "
+                     "refuses:", *latextrust.finding_lines(refused),
+                     "Take each out of THEIRS, or give --trust-latex yes where THEIRS "
+                     "is a book you trust."]
     if running and active == "refuse":
-        stopping.append(f"{said['active']} refuses what THEIRS brings that can run in a "
-                        "reader's browser or a document's reader:\n"
-                        + "\n".join(_running_lines(running))
-                        + "\nTake each out of THEIRS, or give --active-content allow where "
-                        "THEIRS is a book you trust.")
+        stopping += [f"{said['active']} refuses what THEIRS brings that can run in a "
+                     "reader's browser or a document's reader:", *_running_lines(running),
+                     "Take each out of THEIRS, or give --active-content allow where "
+                     "THEIRS is a book you trust."]
     if untold:
         stopping.append(f"{said['active']}: {untold}, so what can run in it can't be told. "
                         "Take it out of THEIRS, or give --active-content allow where THEIRS "
                         "is a book you trust.")
     if stopping:
-        raise Stop("\n".join(stopping) + " Nothing was written.")
+        raise Stop(projectpaths.lines(*stopping) + " Nothing was written.")
     if running:
         notes.append("THEIRS brings what can run in a reader's browser or a document's reader, "
                      "taken at --active-content allow, as an import takes it: "

@@ -745,7 +745,7 @@ def main(argv=None):
         return 1
     work.report()
     if args.dry_run:
-        say(f"\n{nothing[:-1]} (--dry-run).")
+        say(projectpaths.lines("", f"{nothing[:-1]} (--dry-run)."))
         return 0
     try:
         work.execute()
@@ -753,8 +753,9 @@ def main(argv=None):
         say(f"{exc}. Stopped partway; originals/{work.part}/ keeps what was changed.")
         return 1
     if work.rows:
-        say(f"\nDone: {len(work.rows)} reference(s) changed, the originals in "
-            f"originals/{work.part}/ and each change in originals/{work.part}/{RECORD}.")
+        say(projectpaths.lines(
+            "", f"Done: {len(work.rows)} reference(s) changed, the originals in "
+            f"originals/{work.part}/ and each change in originals/{work.part}/{RECORD}."))
     return 1 if work.left else 0
 
 

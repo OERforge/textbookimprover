@@ -145,11 +145,12 @@ def census(items, verbose=False):
     layout = sum(n for k, n in tally.items() if k.startswith("layout"))
     data = total - layout
     if data:
-        print(f"\n  {covered}/{data} data tables ({100 * covered / data:.0f}%) "
-              f"have a header row or column by formatting alone.", file=sys.stderr)
+        print(projectpaths.lines(
+            "", f"  {covered}/{data} data tables ({100 * covered / data:.0f}%) "
+            "have a header row or column by formatting alone."), file=sys.stderr)
     total_guessed = sum(guesses.values())
     if total_guessed:
-        print("\nSidecar guess:", file=sys.stderr)
+        print(projectpaths.lines("", "Sidecar guess:"), file=sys.stderr)
         for value, n in guesses.most_common():
             print(f"  {n:5d}  ({100 * n / total_guessed:4.1f}%)  {value}",
                   file=sys.stderr)
@@ -160,11 +161,11 @@ def main():
     # standard output is the CSV, whose lines end in a carriage return too.
     projectpaths.name_from_project()
     if any(a in ("-h", "--help") for a in sys.argv[1:]):
-        print(__doc__)
+        print(projectpaths.passed_on(__doc__))
         sys.exit(0)
     args = [a for a in sys.argv[1:] if a != "--verbose"]
     if not args:
-        print(__doc__, file=sys.stderr)
+        print(projectpaths.passed_on(__doc__), file=sys.stderr)
         sys.exit(2)
     # The limits first: what this reads may come from anyone (lib/limits.py).
     limits.Limits.given().apply()

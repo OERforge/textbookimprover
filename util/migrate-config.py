@@ -157,7 +157,8 @@ def main():
         with open(legacy_path, encoding="utf-8") as handle:
             legacy = oc.safe_load(handle) or {}
     except yaml.YAMLError as exc:
-        sys.exit(f"{legacy_path} isn't valid YAML, so nothing was migrated:\n  {exc}")
+        sys.exit(projectpaths.lines(f"{legacy_path} isn't valid YAML, so nothing was migrated:",
+                                    projectpaths.passed_on(f"  {exc}")))
     if not isinstance(legacy, dict):
         sys.exit(f"{legacy_path} doesn't hold a mapping, so nothing was migrated.")
 
@@ -271,7 +272,7 @@ def main():
         oc.write_config(schema, project_schema, resolved, targets, path,
                         notes=[f"Migrated from {LEGACY_NAME}."],
                         include_project=False, omit=omit)
-        print(f"\nWrote {path}")
+        print(projectpaths.lines("", f"Wrote {path}"))
 
     # The project file repeats what the other two already carry inline, so
     # that either directory can be lifted out on its own. Writing it is

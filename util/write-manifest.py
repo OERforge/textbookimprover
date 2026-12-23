@@ -59,7 +59,7 @@ def main():
     try:
         now = projectarchive.manifest(root)
     except oerconfig.ConfigError as exc:
-        sys.exit(f"{exc}\nNo manifest was written.")
+        sys.exit(projectpaths.lines(exc, "No manifest was written."))
     project = now["project"]
     if project["identifier"] == projectarchive.DEFAULT_IDENTIFIER:
         sys.exit(f"The identifier is the default, {projectarchive.DEFAULT_IDENTIFIER}, which "

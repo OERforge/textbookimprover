@@ -369,8 +369,8 @@ def open_source(path, fetch=None):
             checked, top = archives.extract(path, os.path.join(work, "book"), fetch=fetch,
                                             outputs=False)
         except archives.Stop as error:
-            raise Stop(f"{label}: {error}".replace("Nothing was extracted.",
-                                                   "Nothing was imported."))
+            raise Stop((f"{label}: " + str(error)).replace("Nothing was extracted.",
+                                                           "Nothing was imported."))
         if checked.kind != "project":
             raise Stop(f"{label} isn't a project archive, so it has no pages to import.")
         return Source(top, checked.manifest, _settings(top, label), label, work)
@@ -383,7 +383,7 @@ def _settings(top, label):
     try:
         return projectarchive.settings(top)
     except oerconfig.ConfigError as error:
-        raise Stop(f"{label}'s settings can't be read: {error}")
+        raise Stop(f"{label}'s settings can't be read: " + str(error))
 
 
 def part_kind(project, part):
@@ -1544,13 +1544,13 @@ def rights(out, source, dest_project, chosen, pages, relicense="", permission=""
     elif lineage.no_derivatives(theirs):
         pairs = lineage.rights_match(source.project, dest_project)
         if not pairs:
-            raise Stop("\n  ".join([
+            raise Stop(projectpaths.lines(
                 f"{source.label} is under {theirs}, a NoDerivatives license, which doesn't "
                 "allow sharing an adaptation of it, and a book with its pages in is one; its "
                 "rights holders aren't this book's, as the two books' settings give them:",
-                lineage.rights_summary(source.label, source.project),
-                lineage.rights_summary("this book", dest_project)])
-                + f"\n{SAY_HOW} {NOT_ADVICE}")
+                "  " + lineage.rights_summary(source.label, source.project),
+                "  " + lineage.rights_summary("this book", dest_project),
+                f"{SAY_HOW} {NOT_ADVICE}"))
         out.permission = lineage.holder_statement([mine for _, mine in pairs])
         out.notes.append(f"{source.label} is under {theirs}, a NoDerivatives license, and its "
                          "rights holders are this book's ("

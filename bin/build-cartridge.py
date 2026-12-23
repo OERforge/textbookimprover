@@ -189,9 +189,9 @@ def pdf_outline(path):
     try:
         from pypdf import PdfReader
     except ImportError:
-        sys.exit("Reading a PDF outline needs pypdf. Install it with:\n"
-                 "    sudo apt install python3-pypdf\n"
-                 "or, on Ubuntu 22.04, pip3 install --user pypdf")
+        sys.exit(projectpaths.lines("Reading a PDF outline needs pypdf. Install it with:",
+                                    "    sudo apt install python3-pypdf",
+                                    "or, on Ubuntu 22.04, pip3 install --user pypdf"))
 
     reader = PdfReader(path)
     if not reader.outline:
@@ -1694,9 +1694,10 @@ def main():
     output_path = args.output or P(base).package_file("imsmanifest.xml", package)
 
     if args.emit_conversion_config:
-        sys.exit("--emit-conversion-config was retired in v0.2. Conversion "
-                 "reads its own configuration:\n"
-                 "    python3 bin/read-conversion-config.py -d . DIR")
+        sys.exit(projectpaths.lines(
+            "--emit-conversion-config was retired in v0.2. Conversion "
+            "reads its own configuration:",
+            "    python3 bin/read-conversion-config.py -d . DIR"))
 
     pages_dir = args.pages or P(base).target_place("html")
     # --init writes its samples before a first run has written any pages,
@@ -1729,14 +1730,12 @@ def main():
 
     legacy_path = P(base).top(LEGACY_NAME)
     if os.path.isfile(legacy_path) and not os.path.isfile(config_path):
-        sys.exit(
-            f"{legacy_path} is the v0.1 configuration and is no longer "
-            f"read.\n"
-            f"Split it into {PROJECT_NAME}, conversion.yaml, and "
-            f"{CONFIG_NAME} with:\n"
-            f"    python3 util/migrate-config.py -d {base}\n"
+        sys.exit(projectpaths.lines(
+            f"{legacy_path} is the v0.1 configuration and is no longer read.",
+            f"Split it into {PROJECT_NAME}, conversion.yaml, and {CONFIG_NAME} with:",
+            f"    python3 util/migrate-config.py -d {base}",
             "It reports what it will do first with --dry-run, and never "
-            "changes the original.")
+            "changes the original."))
 
     # Read for --init too, so that a sample keeps every value already
     # set, as a run's does, and renaming it loses nothing.
@@ -2265,9 +2264,10 @@ def main():
             used = project_sample(project_schema, settled, documents, hint,
                                   bool(declared_contents), args.toc,
                                   project_sample_path, notes)
-            print(f"\nWrote {project_sample_path}"
-                  + (f", with {', '.join(used)} from {hint.get('source')}"
-                     if used else "") + ".", file=sys.stderr)
+            print(projectpaths.lines(
+                "", f"Wrote {project_sample_path}"
+                + (f", with {', '.join(used)} from {hint.get('source')}"
+                   if used else "") + "."), file=sys.stderr)
             print(f"Edit it, {use_project}, and run again.", file=sys.stderr)
             print("Every project setting is in there with its description, so "
                   "nothing you had set is lost by "
@@ -2283,7 +2283,7 @@ def main():
                         include_project=inline_sample_block(
                             inline, sample["contents"], hint,
                             bool(declared_contents), args.toc))
-            print(f"\nWrote {sample_path}.", file=sys.stderr)
+            print(projectpaths.lines("", f"Wrote {sample_path}."), file=sys.stderr)
             print(f"Edit it, {use_packaging[0].lower() + use_packaging[1:]}, and run again.",
                   file=sys.stderr)
             print("Every setting is in there with its description, so nothing "
@@ -2415,7 +2415,7 @@ def main():
         print(f"Wrote {projectpaths.placed(cartridge)} ({size:.1f} MB, "
               f"{len(file_list)} entries).")
     else:
-        print("\nTo build the cartridge:")
+        print(projectpaths.lines("", "To build the cartridge:"))
         # The list is in the package's folder and the pages in their
         # target's, so zip -@ can't be run on it in either.
         print("  re-run this script with --zip")

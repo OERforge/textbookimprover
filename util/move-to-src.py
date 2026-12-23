@@ -451,7 +451,7 @@ def pandoc_names(path, reader):
                           capture_output=True, stdin=subprocess.DEVNULL)
     if done.returncode != 0:
         raise Stop(f"Pandoc couldn't read {path}: "
-                   + done.stderr.decode("utf-8", "replace").strip())
+                   + projectpaths.passed_on(done.stderr.decode("utf-8", "replace").strip()))
     found = []
     try:
         document = pandocrun.loads(done.stdout.decode("utf-8"))
@@ -563,8 +563,9 @@ class Move:
         try:
             self.config = Config(root)
         except oerconfig.ConfigError as exc:
-            raise Stop(f"{exc}\n\nThe configuration doesn't read with this version, so "
-                       "nothing was moved. Fix it first, as convert.py's message would say.")
+            raise Stop(projectpaths.lines(
+                exc, "", "The configuration doesn't read with this version, so "
+                "nothing was moved. Fix it first, as convert.py's message would say."))
         for link in RESERVED_TOP[1:]:
             path = os.path.join(root, link)
             if os.path.islink(path):
@@ -790,10 +791,11 @@ class Move:
             else:
                 unplaced.append(name)
         if unplaced:
-            raise Stop("These sources can't be placed in the book or the decks, so nothing "
-                       "was moved:\n  " + "\n  ".join(unplaced) + "\n\nName a page of the "
-                       "book in project.yaml's contents, or give --slides a pattern that "
-                       "matches the decks' files (--slides 'lecture-*.md').")
+            raise Stop(projectpaths.lines(
+                "These sources can't be placed in the book or the decks, so nothing "
+                "was moved:", *("  " + name for name in unplaced), "", "Name a page of the "
+                "book in project.yaml's contents, or give --slides a pattern that "
+                "matches the decks' files (--slides 'lecture-*.md')."))
         self.parts = {k: v for k, v in placed.items() if v}
         if len(self.parts) == 1:
             return "whole"
@@ -1204,15 +1206,16 @@ class Move:
         if isinstance(block, dict) and block.get("parts"):
             return
         kinds = {part: ("slides" if part == "slides" else "book") for part in sorted(self.parts)}
+        by_hand = ["", "project:", "  parts:"] + [
+            line for p, k in kinds.items() for line in (f"    {p}:", f"      kind: {k}")]
         lines = text.split("\n")
         at = next((i for i, line in enumerate(lines) if re.match(r"project:\s*(#.*)?$", line)),
                   None)
         if at is None:
             if isinstance(data, dict) and "project" in data:
-                raise Stop(f"{name} couldn't be edited to name the parts, so nothing was "
-                           "moved. Add them by hand and run this again:\n\nproject:\n"
-                           "  parts:\n" + "".join(f"    {p}:\n      kind: {k}\n"
-                                                    for p, k in kinds.items()))
+                raise Stop(projectpaths.lines(
+                    f"{name} couldn't be edited to name the parts, so nothing was "
+                    "moved. Add them by hand and run this again:", *by_hand))
             indent = "  "
             if text and not text.endswith("\n"):
                 lines.append("")
@@ -1235,9 +1238,9 @@ class Move:
         expected = dict(data) if isinstance(data, dict) else {}
         expected["project"] = dict(block or {}, parts={p: {"kind": k} for p, k in kinds.items()})
         if (oerconfig.safe_load(edited) or {}) != expected:
-            raise Stop(f"{name} couldn't be edited cleanly to name the parts, so nothing was "
-                       "moved. Add them by hand and run this again:\n\nproject:\n  parts:\n"
-                       + "".join(f"    {p}:\n      kind: {k}\n" for p, k in kinds.items()))
+            raise Stop(projectpaths.lines(
+                f"{name} couldn't be edited cleanly to name the parts, so nothing was "
+                "moved. Add them by hand and run this again:", *by_hand))
         self.config_text[name] = edited
         self.said.append(f"{name} now names the parts (project.parts): "
                          + ", ".join(f"{p}, kind {k}" for p, k in kinds.items()) + ".")
@@ -1249,34 +1252,39 @@ class Move:
         for line in self.said:
             say(("Would: " if dry else "") + line)
         if self.renames:
-            say("\nWhat " + ("would move:" if dry else "moved:"))
+            say(projectpaths.lines("", "What " + ("would move:" if dry else "moved:")))
             for source, target in self.renames:
                 say(f"  {source} -> {target}")
         if self.copied_from:
-            say(f"\n{len(self.copied_from)} file(s) the sources name "
+            say(projectpaths.lines(
+                "", f"{len(self.copied_from)} file(s) the sources name "
                 + ("would be" if dry else "were") + " copied into "
                 "their part(s), the originals left at the top, where nothing reads them "
-                "after the move:")
+                "after the move:"))
             for name in self.copied_from:
                 say("  " + name)
         if self.unnamed:
-            say(f"\n{len(self.unnamed)} file(s) no source names, left where they are:")
+            say(projectpaths.lines(
+                "", f"{len(self.unnamed)} file(s) no source names, left where they are:"))
             for name in self.unnamed:
                 say("  " + name)
         if self.outside:
-            say("\nThe sources name these outside the book's folder, which a run "
-                "won't read; copy each in and name it there:")
+            say(projectpaths.lines(
+                "", "The sources name these outside the book's folder, which a run "
+                "won't read; copy each in and name it there:"))
             for name in sorted(set(self.outside)):
                 say("  " + name)
         if self.unmatched:
-            say(f"\n{len(self.unmatched)} sidecar row(s) {would}go to both parts, since "
+            say(projectpaths.lines(
+                "", f"{len(self.unmatched)} sidecar row(s) {would}go to both parts, since "
                 "their keys don't say which; the first run reports a row that matches "
-                "nothing in its part:")
+                "nothing in its part:"))
             for row in self.unmatched:
                 say("  " + row)
         if self.leftovers:
-            say("\nWhat earlier runs wrote, left here for you to delete once you're "
-                "satisfied:")
+            say(projectpaths.lines(
+                "", "What earlier runs wrote, left here for you to delete once you're "
+                "satisfied:"))
             for name in self.leftovers:
                 say("  " + name + ("/" if os.path.isdir(os.path.join(self.root, name)) else ""))
 
@@ -1373,10 +1381,10 @@ def main(argv=None):
         return 1
     move.report(args.dry_run)
     if args.dry_run:
-        say("\nNothing was moved (--dry-run).")
+        say(projectpaths.lines("", "Nothing was moved (--dry-run)."))
         return 0
     move.execute()
-    say("\nMoved. The folder is a project now, which convert.py builds.")
+    say(projectpaths.lines("", "Moved. The folder is a project now, which convert.py builds."))
     return 0
 
 

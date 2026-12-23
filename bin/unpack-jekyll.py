@@ -91,7 +91,7 @@ def pandoc(arguments, text):
     result = subprocess.run(pandocrun.PANDOC + arguments, input=text,
                             capture_output=True, text=True)
     if result.returncode != 0:
-        sys.exit("pandoc failed: " + result.stderr.strip())
+        sys.exit("pandoc failed: " + projectpaths.passed_on(result.stderr.strip()))
     return result.stdout
 
 

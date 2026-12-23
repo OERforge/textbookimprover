@@ -1534,7 +1534,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         result = subprocess.run(command, cwd=paths.run_dir(), capture_output=True,
                                 text=True, env=environment)
         if result.stderr.strip():
-            print(result.stderr.rstrip(), file=sys.stderr)
+            print(projectpaths.passed_on(result.stderr.rstrip()), file=sys.stderr)
         if result.returncode != 0:
             sys.exit(f"pandoc failed building {projectpaths.placed(out_path)}.")
         retitle_chapters(out_path, assembly.formula_texts)
@@ -1662,7 +1662,8 @@ def main():
             return 0
         print("No target with format: epub3 in conversion.yaml. Declare "
               "one to build an EPUB:", file=sys.stderr)
-        print("  targets:\n    epub:\n      format: epub3", file=sys.stderr)
+        print(projectpaths.lines("  targets:", "    epub:", "      format: epub3"),
+              file=sys.stderr)
         return 1
 
     if not args.beside:

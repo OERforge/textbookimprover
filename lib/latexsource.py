@@ -7149,10 +7149,11 @@ def render(base, work, preamble, items, say, counter=None):
                 f"`{latexbuild.tlmgr_command('install preview')}` on TeX Live or "
                 f"TinyTeX, or MiKTeX's package manager, so {fate}.")
         elif failed:
-            say(f"WARNING: {engine} couldn't render {len(failed)} of the "
+            say(projectpaths.lines(
+                f"WARNING: {engine} couldn't render {len(failed)} of the "
                 f"book's {len(items)} drawing(s) with its own preamble, so {fate}: "
                 + ", ".join(failed[:5]) + (", ..." if len(failed) > 5 else "")
-                + ". The end of its output for the last:\n" + log)
+                + ". The end of its output for the last:", projectpaths.passed_on(log)))
     keep_svgs()
     write_text(record_path, json.dumps(record, indent=1, sort_keys=True))
     return finish()

@@ -663,7 +663,7 @@ def render_html(markdown_path, html_path, css_path=None):
         subprocess.run(command, check=True, capture_output=True, text=True)
     except (OSError, subprocess.CalledProcessError) as exc:
         detail = getattr(exc, "stderr", "") or str(exc)
-        print(f"audit.html not written: {detail.strip()[:200]}",
+        print(f"audit.html not written: {' '.join(detail.split())[:200]}",
               file=sys.stderr)
     finally:
         if header:
@@ -688,7 +688,7 @@ def render_docx(markdown_path, docx_path, compat_tool=None):
                            capture_output=True, text=True)
     except (OSError, subprocess.CalledProcessError) as exc:
         detail = getattr(exc, "stderr", "") or str(exc)
-        print(f"audit.docx not written: {detail.strip()[:200]}",
+        print(f"audit.docx not written: {' '.join(detail.split())[:200]}",
               file=sys.stderr)
 
 

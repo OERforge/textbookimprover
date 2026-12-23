@@ -800,25 +800,24 @@ def check(kept, now, draft=False, carries=True):
     except ValueError:
         yours = ("run again with --new-version and the version to make it, which writes "
                  "the settings for it to project-revised.yaml for you to copy in")
-    adapting = ("run again with your name as its "
-                "adapter:\n    --new-adapter \"Your Name\" [--publisher \"Your Institution\"]\n"
+    adapting = ['    --new-adapter "Your Name" [--publisher "Your Institution"]',
                 "or, if your changes make it a new work of your own, with --new-author "
                 "instead; either writes project-adapted.yaml, with an identifier of its own "
-                "and the original in project.based_on.\n")
+                "and the original in project.based_on."]
     credits = credits_changed(theirs, mine)
     if credits:
         # Another publisher or other authors under the recorded identifier
         # are most often an adapter's: say that first.
-        advice = (f"Its {'; and its '.join(credits)}. That's most often someone adapting "
-                  f"another's book. If you're adapting it, {adapting}"
-                  f"If this is your own book, {yours}.\n")
+        advice = [f"Its {'; and its '.join(credits)}. That's most often someone adapting "
+                  "another's book. If you're adapting it, run again with your name as its "
+                  "adapter:", *adapting, f"If this is your own book, {yours}."]
     else:
-        advice = (f"If this is your book, {yours}.\n"
-                  f"If you're adapting someone else's book, {adapting}")
-    return Said("changed", (
+        advice = [f"If this is your book, {yours}.",
+                  "If you're adapting someone else's book, run again with your name as its "
+                  "adapter:", *adapting]
+    return Said("changed", projectpaths.lines(
         f"The book's inputs have changed since {released} was recorded in {NAME} "
-        f"({len(names)} file(s): {listed}; all of them in output/reports/{CHANGES}).\n"
-        + advice +
+        f"({len(names)} file(s): {listed}; all of them in output/reports/{CHANGES}).", *advice,
         "To build it anyway, not as a release, run again with --draft. Nothing was built."),
         None, changes)
 

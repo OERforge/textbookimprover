@@ -304,7 +304,7 @@ def main():
         try:
             dest_project = importpages._settings(top, shown(top))
         except importpages.Stop as error:
-            print(f"{error}. Nothing was imported.", file=sys.stderr)
+            print(str(error) + ". Nothing was imported.", file=sys.stderr)
             return 2
         for project, part, whose in ((source.project, args.from_part, source.label),
                                      (dest_project, args.part, "this project")):

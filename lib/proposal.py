@@ -204,7 +204,7 @@ def _settings(base):
         return oerconfig.resolve(schema, project_schema, documents,
                                  allow_unknown=True).project
     except oerconfig.ConfigError as exc:
-        raise Refused(f"the settings can't be read: {exc}")
+        raise Refused("the settings can't be read: " + str(exc))
 
 
 def _manifest(base):
@@ -453,7 +453,6 @@ def adapt(base, adapters=(), authors=(), editors=(), publisher="", title="", ver
         lines.append(f"  permission  {entry['permission']}")
     if title:
         lines.append(f"  title       {title}")
-    said = "\n".join(lines)
     more = []
     if gone:
         more.append("Taken out, since they name the original: project."
@@ -475,7 +474,7 @@ def adapt(base, adapters=(), authors=(), editors=(), publisher="", title="", ver
     more.append("Say what you changed in based_on's changes, for the verso. "
                 + _check_them(written) + " Nothing was built." + from_where
                 + _comments(written) + _empties(written))
-    return written, said + "\n" + " ".join(more)
+    return written, projectpaths.lines(*lines, " ".join(more))
 
 
 def _plain(value):

@@ -54,7 +54,7 @@ def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
     if len(sys.argv) not in (2, 3) or sys.argv[1] in ("-h", "--help"):
-        print(__doc__)
+        print(projectpaths.passed_on(__doc__))
         return 2
     # The limits first: what this reads may come from anyone (lib/limits.py).
     limits.Limits.given().apply()

@@ -91,7 +91,7 @@ def _pandoc(path, reader):
     result = subprocess.run([*pandocrun.PANDOC, "-f", reader, "-t", "json", "--sandbox",
                              projectpaths.argument(path)], capture_output=True, text=True)
     if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip()[:300])
+        raise RuntimeError(" ".join(result.stderr.split())[:300])
     try:
         return pandocrun.loads(result.stdout)
     except pandocrun.TooDeep:

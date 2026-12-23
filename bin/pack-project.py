@@ -99,10 +99,10 @@ def thin_options(root, args):
     try:
         project = projectarchive.settings(root)
     except oerconfig.ConfigError as error:
-        raise archives.Stop(f"{error}\nNothing was packed.")
+        raise archives.Stop(projectpaths.lines(error, "Nothing was packed."))
     entries, problems = fetchsettings.entries(project)
     if problems:
-        raise archives.Stop("\n".join(problems) + "\nNothing was packed.")
+        raise archives.Stop(projectpaths.lines(*problems, "Nothing was packed."))
     if not entries:
         raise archives.Stop("--thin leaves out what project.fetch says where to fetch from, "
                             "and the project has no project.fetch (docs/archives.md, \"A thin "
@@ -260,7 +260,7 @@ def main():
         sys.exit("The archive would be larger than the largest file this program may write "
                  "(--max-file-size, by default 8G). Nothing was packed.")
     for warning in packed.warnings:
-        print(f"WARNING: {warning}")
+        print("WARNING: " + warning)     # one gives lines of its own
     for note in packed.notes:
         print(f"NOTE: {note}")
     shown = os.path.relpath(packed.path) if not os.path.relpath(packed.path).startswith("..") \

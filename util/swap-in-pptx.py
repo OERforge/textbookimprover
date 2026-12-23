@@ -295,16 +295,17 @@ def main(argv=None):
         return 1
     work.report()
     if args.dry_run:
-        say(f"\n{nothing[:-1]} (--dry-run).")
+        say(projectpaths.lines("", f"{nothing[:-1]} (--dry-run)."))
         return 0
     try:
         work.execute()
     except (Stop, OSError) as exc:
         say(f"{exc}. Stopped partway; upstream/{work.part}/{RECORD} lists each deck swapped.")
         return 1
-    say(f"\nDone: {len(work.work)} deck(s) swapped, each original in upstream/{work.part}/ "
+    say(projectpaths.lines(
+        "", f"Done: {len(work.work)} deck(s) swapped, each original in upstream/{work.part}/ "
         f"and each swap in upstream/{work.part}/{RECORD}. Edit the PowerPoint file in "
-        f"src/{work.part}/ from now on: it's the deck.")
+        f"src/{work.part}/ from now on: it's the deck."))
     if args.given:
         say("The PowerPoint file came from --from, so check the sidecars' rows that name a "
             "slide or a shape by its number, or shapes by their ids: they may name others.")

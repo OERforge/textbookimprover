@@ -17396,6 +17396,193 @@ def check_named_from_project():
     ]
 
 
+# A name with a line break in it, and what would be a line of its own.
+BROKEN_NAME = "a\nDUMMY LINE.xml"
+
+
+def check_messages_one_line():
+    """A message is one line, whatever it holds: projectpaths' streams show
+    a line break in it as its escape, unless it's the program's own, given
+    to lines, or another program's words, given to passed_on. A file's
+    name, and the name of a part inside one, can hold a line break, and
+    what came after it was a line of its own in what a run said. Each way
+    a program says something is run: print, a write, sys.exit, an
+    exception that stops it and one it catches, argparse, a traceback, and
+    a warning."""
+    work = scratch()
+    lib = os.path.join(ROOT, "lib")
+    path = os.path.join(work, "says.py")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(
+            "import argparse, sys, warnings\n"
+            "sys.path.insert(0, %r)\n"
+            "import projectpaths\n"
+            "from projectpaths import lines, passed_on\n"
+            "projectpaths.name_from_project(stdout=True)\n"
+            "NAME, how = %r, sys.argv[1]\n"
+            "class Stop(Exception):\n    pass\n"
+            "def caught(error):\n"
+            "    try:\n        raise Stop(error)\n"
+            "    except Stop as stop:\n        return stop\n"
+            "if how == 'print':\n"
+            "    print('said: ' + NAME)\n    print(NAME, 'and', NAME, file=sys.stderr)\n"
+            "elif how == 'write':\n    sys.stderr.write('wrote: ' + NAME + '\\n')\n"
+            "elif how == 'ends':\n    print('no file ' + NAME + '\\n')\n"
+            "elif how == 'lines':\n    print(lines('These:', '  ' + NAME, '', 'Nothing.'))\n"
+            "elif how == 'nested':\n"
+            "    print(lines(caught(lines('One:', NAME)), 'Two.'))\n"
+            "elif how == 'caught':\n"
+            "    print(caught(lines('One:', NAME, 'Nothing was packed.')))\n"
+            "    print(str(caught('one: ' + NAME)))\n"
+            "elif how == 'joined':\n"
+            "    print(('x ' + NAME + ': ' + str(caught(lines('One:', 'Nothing was packed.')))\n"
+            "           + ' ' + NAME).replace('packed', 'made of ' + NAME))\n"
+            "elif how == 'formatted':\n    print(f\"x: {caught(lines('One:', 'Two.'))}\")\n"
+            "elif how == 'exit':\n    sys.exit('stopped: ' + NAME)\n"
+            "elif how == 'exits':\n    sys.exit(lines('stopped:', NAME, 'Nothing.'))\n"
+            "elif how == 'refused':\n    raise projectpaths.Refused(lines('refused:', NAME))\n"
+            "elif how == 'passed':\n    sys.stderr.write(passed_on('one\\ntwo\\n'))\n"
+            "elif how == 'usage':\n"
+            "    parser = argparse.ArgumentParser(prog='says')\n"
+            "    parser.add_argument('--one')\n    parser.parse_args(['--two'])\n"
+            "elif how == 'warning':\n    warnings.warn('dummy')\n"
+            "elif how == 'traceback':\n    raise ValueError('dummy')\n" % (lib, BROKEN_NAME))
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("TEXTBOOKIMPROVER_NAMED_FROM", "PYTHON_COLORS")}
+    ways = ("print", "write", "ends", "lines", "nested", "caught", "joined", "formatted",
+            "exit", "exits", "refused", "passed", "usage", "warning", "traceback")
+    said = {}
+    for how in ways:
+        done = subprocess.run([sys.executable, path, how], capture_output=True, text=True,
+                              env=env, stdin=subprocess.DEVNULL)
+        said[how] = done.stdout + done.stderr
+    # On a terminal, where Python 3.13 on colors a traceback, by characters
+    # these streams show as their escapes.
+    on_terminal = None
+    try:
+        import pty
+        master, child_end = pty.openpty()
+    except (ImportError, OSError):
+        master = None
+    if master is not None:
+        subprocess.run([sys.executable, path, "traceback"], stdout=child_end, stderr=child_end,
+                       stdin=subprocess.DEVNULL, env=dict(env, TERM="xterm"))
+        os.close(child_end)
+        got = b""
+        while True:
+            try:
+                piece = os.read(master, 4096)
+            except OSError:     # the far end closed, as Linux says it
+                break
+            if not piece:
+                break
+            got += piece
+        os.close(master)
+        on_terminal = got.decode("utf-8", "replace")
+    shown = BROKEN_NAME.replace("\n", "\\x0a")
+
+    def is_said(how, *expected):
+        want = "".join(line + "\n" for line in expected)
+        return said[how] == want or fail(repr(said[how]))
+    return [
+        ("a line break in a message is shown as its escape, printed, written, and in what "
+         "stops the program",
+         lambda: is_said("print", "said: " + shown, shown + " and " + shown)
+         and is_said("write", "wrote: " + shown) and is_said("exit", "stopped: " + shown)),
+        ("and one that ends a name begins no line that says anything",
+         lambda: is_said("ends", "no file " + shown, "")),
+        ("a message of several lines has the ones it was given, a line break in one shown",
+         lambda: is_said("lines", "These:", "  " + shown, "", "Nothing.")
+         and is_said("exits", "stopped:", shown, "Nothing.")
+         and is_said("refused", "refused:", shown)),
+        ("as an exception carries it, and in a message of more lines",
+         lambda: is_said("caught", "One:", shown, "Nothing was packed.", "one: " + shown)
+         and is_said("nested", "One:", shown, "Two.")),
+        ("and with more text put before it, after it, and in place of a word of it, whose "
+         "own line breaks aren't the program's",
+         lambda: is_said("joined", "x " + shown + ": One:",
+                         "Nothing was made of " + shown + ". " + shown)),
+        ("in an f-string it's text as any other",
+         lambda: is_said("formatted", "x: One:\\x0aTwo.")),
+        ("another program's words keep their lines",
+         lambda: is_said("passed", "one", "two")),
+        ("and so do a usage message, a warning, and a traceback, which Python writes",
+         lambda: said["usage"].startswith("usage: says") and "\\x0a" not in said["usage"]
+         and "\nsays: error: unrecognized arguments: --two\n" in said["usage"]
+         and re.search(r"UserWarning: dummy\n", said["warning"]) is not None
+         and "\\x0a" not in said["warning"]
+         and said["traceback"].startswith("Traceback (most recent call last):\n  File ")
+         and said["traceback"].endswith("\nValueError: dummy\n")
+         and "\\x0a" not in said["traceback"]
+         or fail(repr((said["usage"], said["warning"], said["traceback"])))),
+        ("a traceback on a terminal has no color, whose characters would be shown as their "
+         "escapes (where Python has pty)",
+         lambda: on_terminal is None
+         or ("ValueError: dummy" in on_terminal and "\\x1b" not in on_terminal
+             and "\x1b" not in on_terminal or fail(repr(on_terminal)))),
+    ]
+
+
+def check_message_lines_given():
+    """Every program follows the rule check_messages_one_line checks: a
+    message with a line break of its own gives its lines to
+    projectpaths.lines, where a break written into one would be shown as
+    its escape. What a program says as it's loaded, that PyYAML isn't
+    there, comes before the streams are the messages'."""
+    import ast
+    says = {"print", "say", "die", "exit", "stop", "Stop", "Refused", "ConfigError",
+            "SystemExit", "Unread"}
+    given = {"lines", "passed_on"}
+    # A line break in what one of these is given is looked for, or taken out.
+    reads = {"split", "rsplit", "splitlines", "count", "replace", "strip", "rstrip",
+             "partition", "find", "sub"}
+    wrong = []
+
+    def name_of(call):
+        return call.func.attr if isinstance(call.func, ast.Attribute) \
+            else getattr(call.func, "id", "")
+
+    def look(node, inside, where):
+        """Each constant with a line break in a call that says it, in
+        wrong, by where and its line: inside, whether node is in one."""
+        if isinstance(node, ast.Call):
+            name = name_of(node)
+            if name in given:
+                return
+            if name in says:
+                # What's printed into a file isn't a message.
+                inside = all(ast.unparse(k.value) in ("sys.stderr", "sys.stdout")
+                             for k in node.keywords if k.arg == "file")
+            elif name in reads:
+                inside = False
+        if inside and isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and "\n" in node.value:
+            wrong.append(f"{where}:{node.lineno}")
+        for child in ast.iter_child_nodes(node):
+            look(child, inside, where)
+    seen = 0
+    for folder in ("bin", "lib", "util"):
+        for top, dirs, names in os.walk(os.path.join(ROOT, folder)):
+            dirs.sort()
+            for name in sorted(names):
+                if not name.endswith(".py"):
+                    continue
+                full = os.path.join(top, name)
+                with open(full, encoding="utf-8") as fh:
+                    tree = ast.parse(fh.read())
+                seen += 1
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        for child in node.body:
+                            look(child, False, os.path.relpath(full, ROOT))
+    return [
+        ("no message has a line break written into it: each of its lines is given to "
+         "projectpaths.lines",
+         lambda: seen >= 150 and not wrong or fail(f"{seen} files: " + ", ".join(
+             sorted(set(wrong))))),
+    ]
+
+
 def check_pages_written():
     """The pages of the PDF LaTeX wrote, as its last lines say, which a
     book's build counts in its last line beside the book's pages, and a
@@ -33396,6 +33583,8 @@ GROUPS = [
     ("the suites' own laying out, held to a book's folder", check_suites_lay_out_only_books),
     ("a folder that isn't a project, and what a tool says of it", check_not_a_project),
     ("a project's files named from its folder in what a tool says", check_named_from_project),
+    ("a message is one line, whatever a name in it holds", check_messages_one_line),
+    ("each message of several lines gives them one by one", check_message_lines_given),
     ("a PDF's lines too wide, and its fitted blanks", check_fitted_blanks),
     ("the pages of the PDF LaTeX wrote, as it says", check_pages_written),
     ("Pandoc's LaTeX template, the font setting before its fonts", check_book_template),
@@ -33668,7 +33857,11 @@ GROUPS = [
 
 def main():
     failed = 0
+    streams = sys.stdout, sys.stderr
     for label, group in GROUPS:
+        # A check that ran a program's main here left them its messages',
+        # which take a line break in a line of this suite's for a name's.
+        sys.stdout, sys.stderr = streams
         print(f"{label}:")
         try:
             checks = group()
@@ -33683,6 +33876,7 @@ def main():
                 passed, name = False, f"{name}  ({exc})"
             print(("  ok    " if passed else "  FAIL  ") + name)
             failed += not passed
+    sys.stdout, sys.stderr = streams
     if failed:
         extra = undescribed()
         if extra:

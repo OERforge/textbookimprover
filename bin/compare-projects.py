@@ -177,7 +177,7 @@ def main():
                 elif not said:
                     print(f"--diff {projectarchive.shown(path)}: its lines are the same.")
                 else:
-                    print("\n".join(said))
+                    print(projectpaths.lines(*said))
             if args.report:
                 written = compareprojects.write_report(found, args.report)
                 print(f"Every difference is in {written}.")

@@ -661,14 +661,81 @@ def shown(text):
     as \\udc9b), so that a file's name, a page's words, or a program's
     output can't move the cursor, color the screen, set a terminal's
     title, reach a terminal that lets a sequence fill the clipboard, or
-    show its letters in another order than they're in."""
+    show its letters in another order than they're in. A message's stream
+    writes a line break so too, unless it's the program's own (lines)."""
     return _CONTROLS.sub(_escape, text)
 
 
+class _Lines(str):
+    """A message of several lines, whose line breaks are the program's own
+    (lines, passed_on). print, sys.exit, and an exception that carries it
+    hand it on as it is, and so does + with more text, whose own line
+    breaks are not the program's; in an f-string it's text as any other."""
+    __slots__ = ()
+
+    def __str__(self):
+        return self
+
+    def __add__(self, more):
+        return _Lines(str.__add__(self, _one_line(more)))
+
+    def __radd__(self, before):
+        return _Lines(str.__add__(_one_line(before), self))
+
+    def replace(self, old, new, count=-1):
+        return _Lines(super().replace(old, _one_line(new), count))
+
+
+def _one_line(text):
+    """text with each line break in it as its escape, unless they're a
+    program's own (_Lines)."""
+    return text if isinstance(text, _Lines) else text.replace("\n", "\\x0a")
+
+
+def lines(*parts):
+    """A message of several lines, a line for each of parts (text, or an
+    exception, which is what it says), as a program says it:
+
+        die(lines("These can't be packed:", *names, "Nothing was packed."))
+
+    A file's name can hold a line break, and so can the name of a part
+    inside a file and a setting's. What came after it was a line of its
+    own in what a run said, so a file from elsewhere could have the run
+    say an error it didn't find, or a command to type (measured,
+    2026-12-23). So a message is one line, whatever it holds: a line
+    break in it is shown as its escape, \\x0a (_Messages), and a message
+    of more lines gives each to this, where one in a part is shown so too.
+    A part that is lines itself keeps its own."""
+    return _Lines("\n".join(_one_line(str(part)) for part in parts))
+
+
+def passed_on(text):
+    """What another program said, its lines kept, for a message or a part
+    of one (lines). What it says of a name is its own: this can't tell a
+    line break in one from the program's."""
+    return _Lines(text)
+
+
+# The library's modules that write several lines of their own at once: a
+# usage message, a traceback, a warning and the code it's about.
+_OWN_LINES = {"argparse", "traceback", "warnings"}
+
+
+def _library_wrote():
+    """Whether what's being written comes from one of them: the caller of
+    the stream's write is one, print being no frame of its own."""
+    try:
+        caller = sys._getframe(2)
+    except ValueError:      # the interpreter's own, a piece of a line at a time
+        return False
+    return caller.f_globals.get("__name__") in _OWN_LINES
+
+
 class _Messages:
-    """A stream of messages: a control character as its escape (shown),
-    and, once named, a file of the project's by its path from the
-    project's folder (name_from_project)."""
+    """A stream of messages: a control character as its escape (shown), a
+    line break inside a message too, unless it's the program's own
+    (lines), and, once named, a file of the project's by its path from
+    the project's folder (name_from_project)."""
 
     def __init__(self, stream, line_ends=False):
         self._stream = stream
@@ -686,6 +753,11 @@ class _Messages:
             "(?:" + "|".join(re.escape(root + os.sep) for root in roots) + r")(?=\.?\w)")
 
     def write(self, text):
+        # Standard output that holds no messages, on a terminal: a list, a
+        # table, or a document, whose lines are its own.
+        if not self._line_ends and "\n" in text[:-1] and not isinstance(text, _Lines) \
+                and not _library_wrote():
+            text = _one_line(text[:-1]) + text[-1]
         # A command a run echoes ("+ pandoc ...") is run in another
         # folder, and is printed as it was run.
         if self._inside is not None and not text.startswith("+ "):
@@ -726,9 +798,14 @@ def name_from_project(root=None, stdout=False):
     names reach those lines, and its tables' labels table-census.py's CSV.
 
     Every message, with a project's folder or without one, shows a
-    control character as its escape (shown): a book's file names and
-    words reach the messages, and a terminal acts on such characters, so
-    every program a person or a front end runs calls this first."""
+    control character as its escape (shown), and is one line, unless the
+    program gives it several (lines): a book's file names and words reach
+    the messages, a terminal acts on such characters, and a reader takes
+    a line for the program's, so every program a person or a front end
+    runs calls this first."""
+    # Python 3.13 on colors a traceback on a terminal, and 3.14 a usage
+    # message, by the characters that are shown as their escapes here.
+    os.environ.setdefault("PYTHON_COLORS", "0")
     streams = []
     for name in ("stderr",) + (("stdout",) if stdout else ()):
         stream = getattr(sys, name)

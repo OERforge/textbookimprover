@@ -1158,7 +1158,8 @@ def metadata_of(path, folder):
     result = subprocess.run(command, input=stdin, capture_output=True,
                             text=True, cwd=folder)
     if result.returncode != 0:
-        sys.exit(f"pandoc could not read {path}:\n{result.stderr}")
+        sys.exit(projectpaths.lines(f"pandoc could not read {path}:",
+                                    projectpaths.passed_on(result.stderr)))
     try:
         return pandocrun.loads(result.stdout).get("meta", {})
     except pandocrun.TooDeep:
@@ -2347,10 +2348,11 @@ def trusted(base, resolved, pages_dir, stems, trust, as_latex=False):
             lines.append(f"  {exc}")
     if lines:
         what = "The LaTeX" if as_latex else "The PDF"
-        sys.exit(f"--trust-latex {trust} refuses what the book supplies:\n" + "\n".join(lines)
-                 + f"\n{what} wasn't built, and an earlier one is as it was. Take out what's "
-                 "refused, or give a level that takes it (yes runs the book's LaTeX: for a "
-                 "book you trust).")
+        sys.exit(projectpaths.lines(
+            f"--trust-latex {trust} refuses what the book supplies:", *lines,
+            f"{what} wasn't built, and an earlier one is as it was. Take out what's "
+            "refused, or give a level that takes it (yes runs the book's LaTeX: for a "
+            "book you trust)."))
     return loads
 
 
@@ -2709,14 +2711,15 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
             lines.append(f"LaTeX's log is kept as {os.path.join(there, 'book.log')}, and the "
                          f"LaTeX it read, whose lines the log names, as "
                          f"{os.path.join(there, 'book.tex')}.")
-        return subprocess.CompletedProcess(command, code or 43, "",
-                                           stderr + "\n".join(lines) + "\n"), said, source
+        return subprocess.CompletedProcess(
+            command, code or 43, "",
+            "".join((stderr, projectpaths.lines(*lines), "\n"))), said, source
     outside = runs.outside(texreads.rule(P(base), also=[work] + [d for d in searched if d]))
     if outside:
         return subprocess.CompletedProcess(
-            command, 44, "", stderr + texreads.recorder_stop(
+            command, 44, "", "".join((stderr, texreads.recorder_stop(
                 outside, lambda path: texreads.shown(P(base).top(), path),
-                part=texreads.part_of(P(base))) + "\n"), said, source
+                part=texreads.part_of(P(base))), "\n"))), said, source
     record_tex(base, environment.get("TARGET_NAME") or "pdf",
                runs.write(os.path.join(work, LATEX_JOB + "-runs.fls")), made, log)
     shutil.copyfile(made, out_path)
@@ -2915,7 +2918,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
             if latex_only:
                 said, note = bookmark_said(kept.stderr, record_path,
                                            "the bookmarks of a PDF made from the LaTeX")
-                sys.stderr.write(said)
+                sys.stderr.write(projectpaths.passed_on(said))
                 if note:
                     print(note, file=sys.stderr)
             shutil.copy(book_json, os.path.join(out_dir, "book.json"))
@@ -3028,7 +3031,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         said, note = bookmark_said(result.stderr, record_path)
         missing, others = latexbuild.missing_characters(said.splitlines())
         if others:
-            print("\n".join(others), file=sys.stderr)
+            print(projectpaths.passed_on("\n".join(others)), file=sys.stderr)
         if note:
             print(note, file=sys.stderr)
         if missing:
@@ -3124,7 +3127,7 @@ def write_latex(base, name, resolved, project, document, out_dir, token="", file
                               capture_output=True, text=True)
         said, note = bookmark_said(done.stderr, record_path,
                                    "the bookmarks of a PDF made from the LaTeX")
-        sys.stderr.write(said)
+        sys.stderr.write(projectpaths.passed_on(said))
         if note:
             print(note, file=sys.stderr)
         if done.returncode:
@@ -3304,7 +3307,8 @@ def main():
             return 0
         print("No target with format: pdf in conversion.yaml. Declare one "
               "to build a PDF:", file=sys.stderr)
-        print("  targets:\n    pdf:\n      format: pdf", file=sys.stderr)
+        print(projectpaths.lines("  targets:", "    pdf:", "      format: pdf"),
+              file=sys.stderr)
         return 1
 
     if not args.beside:

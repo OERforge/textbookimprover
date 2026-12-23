@@ -71,6 +71,8 @@ import os
 import re
 import subprocess
 
+import projectpaths
+
 # TextbookImprover's own folder, whose files its LaTeX may read.
 OWN = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -549,17 +551,18 @@ def recorder_stop(outside, shown_from, what="the PDF", then=None, part=None):
     may not; then, what's said last, by default that what was being built
     wasn't; part, the part's name, or None for a plain folder."""
     own = f"src/{part}/" if part else "the folder"
-    return ("Stopping: LaTeX read " + (f"{len(outside)} file(s)" if outside[0][0] else
-                                       "something")
-            + f" that {what} may not be built from, by LaTeX's own list of what it "
-            "opened (its -recorder file):\n" + "\n".join(recorded_lines(outside, shown_from))
-            + f"\nA part's LaTeX reads only its own sources ({own}), TeX's own files, "
-            f"and the system's fonts. Copy each file into {own}, keeping no link to where "
-            "it was, and name the copy there; "
-            "a package, class, bibliography, or other file of LaTeX's that's yours and kept "
-            "elsewhere can be read for one run with --allow-read FOLDER, which a build to be "
-            "packed can't use. " + (then or f"{what[0].upper() + what[1:]} wasn't built, and "
-                                    "an earlier one is as it was."))
+    return projectpaths.lines(
+        "Stopping: LaTeX read " + (f"{len(outside)} file(s)" if outside[0][0] else
+                                   "something")
+        + f" that {what} may not be built from, by LaTeX's own list of what it "
+        "opened (its -recorder file):", *recorded_lines(outside, shown_from),
+        f"A part's LaTeX reads only its own sources ({own}), TeX's own files, "
+        f"and the system's fonts. Copy each file into {own}, keeping no link to where "
+        "it was, and name the copy there; "
+        "a package, class, bibliography, or other file of LaTeX's that's yours and kept "
+        "elsewhere can be read for one run with --allow-read FOLDER, which a build to be "
+        "packed can't use. " + (then or f"{what[0].upper() + what[1:]} wasn't built, and "
+                                "an earlier one is as it was."))
 
 
 # -- the scan ---------------------------------------------------------------
@@ -1510,13 +1513,14 @@ def stop_message(stops, part, nothing):
     """The message that stops a run whose LaTeX names files outside; part
     None for a plain folder."""
     own = f"src/{part}/" if part else "the folder"
-    return (f"Stopping: the book's LaTeX names {len(stops)} file(s) outside what the part "
-            f"reads, its own sources ({own}):\n" + "\n".join(stop_lines(stops))
-            + f"\nCopy each file into {own}, keeping no link to where it was, and name "
-            "the copy there. A package, class, bibliography, or other file of LaTeX's that's "
-            "yours and kept elsewhere can be read for one run with --allow-read FOLDER, which "
-            "a build to be packed can't use; a picture can't." + (" " + nothing if nothing
-                                                                  else ""))
+    return projectpaths.lines(
+        f"Stopping: the book's LaTeX names {len(stops)} file(s) outside what the part "
+        f"reads, its own sources ({own}):", *stop_lines(stops),
+        f"Copy each file into {own}, keeping no link to where it was, and name "
+        "the copy there. A package, class, bibliography, or other file of LaTeX's that's "
+        "yours and kept elsewhere can be read for one run with --allow-read FOLDER, which "
+        "a build to be packed can't use; a picture can't."
+        + (" " + nothing if nothing else ""))
 
 
 def note_lines(notes, most=3):

@@ -439,8 +439,9 @@ def current(lenient=False):
             described = describe(folder, file_name)
         except Unread as why:
             if not (lenient and os.path.exists(path)):
-                sys.exit("man-pages.py: couldn't read %s/%s's parser:\n%s"
-                         % (folder, file_name, why))
+                sys.exit(projectpaths.lines(
+                    "man-pages.py: couldn't read %s/%s's parser:" % (folder, file_name),
+                    projectpaths.passed_on(str(why))))
             unread.append(("%s/%s" % (folder, file_name), str(why).splitlines()[-1]))
             described = None
         if os.path.exists(path):
@@ -601,8 +602,9 @@ def pandoc(arguments, given):
     done = subprocess.run(pandocrun.PANDOC + ["--sandbox"] + arguments, input=given,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if done.returncode != 0:
-        sys.exit("man-pages.py: pandoc %s failed:\n%s"
-                 % (" ".join(arguments), done.stderr.decode("utf-8", "replace").strip()))
+        sys.exit(projectpaths.lines(
+            "man-pages.py: pandoc %s failed:" % " ".join(arguments),
+            projectpaths.passed_on(done.stderr.decode("utf-8", "replace").strip())))
     return done.stdout
 
 

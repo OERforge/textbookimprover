@@ -73,13 +73,14 @@ import os
 import re
 import sys
 
+import projectpaths
+
 try:
     import yaml
 except ImportError:
-    sys.exit("Reading configuration needs PyYAML. Install it with:\n"
-             "    sudo apt install python3-yaml\n"
-             "  or\n"
-             "    pip3 install pyyaml")
+    sys.exit(projectpaths.lines("Reading configuration needs PyYAML. Install it with:",
+                                "    sudo apt install python3-yaml", "  or",
+                                "    pip3 install pyyaml"))
 
 # A BCP 47 tag, loosely: a primary subtag and any number of subtags. Not a
 # registry check -- the point is to catch en_US, "English", and the
@@ -410,7 +411,8 @@ def load_document(path, schema=None):
         try:
             data = yaml.load(handle, Loader=StrictLoader)
         except yaml.YAMLError as exc:
-            raise ConfigError(f"{path} is not valid YAML:\n  {exc}")
+            raise ConfigError(projectpaths.lines(f"{path} is not valid YAML:",
+                                                 projectpaths.passed_on(f"  {exc}")))
     if data is None:
         data = {}
     if not isinstance(data, dict):
@@ -422,23 +424,22 @@ def load_document(path, schema=None):
         # Saying where it belongs is more use than saying it is unexpected.
         misplaced = [k for k in unknown
                      if schema is not None and k in schema.keys]
-        detail = (f"{path} has unexpected top-level key(s): "
+        detail = [f"{path} has unexpected top-level key(s): "
                   f"{', '.join(unknown)}. A configuration file holds "
-                  "project, defaults, and targets.")
+                  "project, defaults, and targets."]
         if misplaced:
-            detail += ("\n  " + ", ".join(misplaced) + " "
-                       + ("is a setting" if len(misplaced) == 1
-                          else "are settings")
-                       + ", so "
-                       + ("it belongs" if len(misplaced) == 1
-                          else "they belong")
-                       + " under defaults: (or inside a target). In v0.1 "
-                         "everything sat at the top level; from v0.2 it "
-                         "does not.")
-        for key in unknown:
-            if key not in misplaced and _elsewhere(key):
-                detail += "\n  " + _elsewhere(key) + "."
-        raise ConfigError(detail)
+            detail.append("  " + ", ".join(misplaced) + " "
+                          + ("is a setting" if len(misplaced) == 1
+                             else "are settings")
+                          + ", so "
+                          + ("it belongs" if len(misplaced) == 1
+                             else "they belong")
+                          + " under defaults: (or inside a target). In v0.1 "
+                            "everything sat at the top level; from v0.2 it "
+                            "does not.")
+        detail += ["  " + _elsewhere(key) + "." for key in unknown
+                   if key not in misplaced and _elsewhere(key)]
+        raise ConfigError(projectpaths.lines(*detail))
     # Each of the three is a block of names, and each target a block under
     # its name. Written with a dash, or as one word, it is a list or a
     # text, which has no names to look up: say so here, before anything
@@ -463,18 +464,17 @@ def _not_a_block(path, key, value):
     if key == "targets":
         shape = ("a block that names each target, each with its settings "
                  "indented under its name.")
-        example = "\n  targets:\n    name:\n      setting: value"
+        example = ["  targets:", "    name:", "      setting: value"]
     elif key.startswith("targets."):
         shape = ("the target's settings, each on a line of its own "
                  "indented under the target's name.")
-        example = (f"\n  targets:\n    {key[len('targets.'):]}:\n"
-                   "      setting: value")
+        example = ["  targets:", f"    {key[len('targets.'):]}:", "      setting: value"]
     else:
         shape = ("a block of settings, each on a line of its own indented "
                  "under it.")
-        example = ""
-    return (f"{path}: {key} is {kind}. It should be {shape}{cure}"
-            + (" For example:" + example if example else ""))
+        example = []
+    return projectpaths.lines(f"{path}: {key} is {kind}. It should be {shape}{cure}"
+                              + (" For example:" if example else ""), *example)
 
 
 # --------------------------------------------------------------------------
@@ -1029,7 +1029,7 @@ def resolve(schema, project_schema, documents, target=None,
                         f"target {target!r}, because the whole book shares it")
 
     if problems:
-        raise ConfigError("\n".join(problems))
+        raise ConfigError(projectpaths.lines(*problems))
 
     # A deprecated setting is read and does nothing, so a file that gives
     # one is said to, wherever it's given: under defaults, and in the
@@ -1053,7 +1053,7 @@ def resolve(schema, project_schema, documents, target=None,
         [(doc.source, doc.defaults) for doc in documents]
         + ([(target_source, target_block)] if target_block is not None else []), where))
     if problems:
-        raise ConfigError("\n".join(problems))
+        raise ConfigError(projectpaths.lines(*problems))
 
     # A setting marked default_from_target names where this target's work
     # goes, and defaults to the target's own name so that two targets in
@@ -1125,14 +1125,13 @@ def resolve(schema, project_schema, documents, target=None,
     problems.extend(more)
     warnings.extend(warned)
     if problems:
-        raise ConfigError("\n".join(problems))
+        raise ConfigError(projectpaths.lines(*problems))
 
     # A run of one part takes what the part says of its own (PART_OWN) in
     # place of the project's, and the project's where it says nothing.
     # The one exception: the project's contents order a book's pages and
     # its numbering numbers them, so a part that isn't a book (the decks)
     # and sets neither is given neither.
-    import projectpaths
     part = projectpaths.run_part()
     declared = project.get("parts") if isinstance(project.get("parts"), dict) else {}
     own = declared.get(part) if part and isinstance(declared.get(part), dict) else {}
@@ -1253,7 +1252,6 @@ def suggest_name(text):
 def _laid_out(where):
     """Whether the settings file named is a project's: its folder holds
     a src/ of folders and no file."""
-    import projectpaths
     path = str(where).split(":", 1)[0] if os.path.exists(str(where).split(":", 1)[0]) \
         else str(where)
     if not os.path.isfile(path):

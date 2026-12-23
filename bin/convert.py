@@ -1310,13 +1310,15 @@ def project_parts(base):
                     (".pptx", ".ppt", ".odp", ".key"))]
                 return "slides" if name == "slides" or (decks and len(decks) == len(files)) \
                     else "book"
-            die(f"src/ holds {len(found)} folders ({', '.join(found)}) and {PROJECT_NAME} "
+            named = [line for name in found
+                     for line in (f"    {name}:", f"      kind: {looks(name)}")]
+            die(projectpaths.lines(
+                f"src/ holds {len(found)} folders ({', '.join(found)}) and {PROJECT_NAME} "
                 "doesn't say what each is. A project of more than one part names them, in "
-                f"{PROJECT_NAME}:\n\nproject:\n  parts:\n"
-                + "".join(f"    {name}:\n      kind: {looks(name)}\n" for name in found)
-                + "\nEach kind above is a guess from the folder's name and files: book, "
+                f"{PROJECT_NAME}:", "", "project:", "  parts:", *named, "",
+                "Each kind above is a guess from the folder's name and files: book, "
                 "slides, or files for a folder no target is made from. Nothing was "
-                "converted.")
+                "converted."))
         parts = {name: None for name in found}
     built = {name: kind for name, kind in parts.items() if kind != "files"}
     default = projectpaths.BOOK if projectpaths.BOOK in built or len(built) != 1 \
@@ -1734,7 +1736,7 @@ def part_upstream(base, part):
     # unpacking comes before the settings are loaded, and the sandbox.
     problems = oerconfig.from_problems(named, what)
     if problems:
-        die("\n".join(problems) + "\nNothing was unpacked or converted.")
+        die(projectpaths.lines(*problems, "Nothing was unpacked or converted."))
     if not os.path.exists(real):
         # A project archive packed without --with-upstream records the
         # file and holds the part's sources, which are then the part's.
@@ -1758,9 +1760,11 @@ def part_upstream(base, part):
         elif low.endswith((".zip",) + TAR_ENDINGS):
             unpacker = "archive"
         if unpacker is None:
-            die(f"{what} names {name}, and what unpacks it can't be told from the file. Say "
-                f"which, as a block:\n\n      from:\n        file: {name}\n        unpacker: "
-                "cartridge    # or cnx, epub, jekyll, site, archive\n\nNothing was converted.")
+            die(projectpaths.lines(
+                f"{what} names {name}, and what unpacks it can't be told from the file. Say "
+                "which, as a block:", "", "      from:", f"        file: {name}",
+                "        unpacker: cartridge    # or cnx, epub, jekyll, site, archive", "",
+                "Nothing was converted."))
     return name, real, str(unpacker), options
 
 
@@ -1773,7 +1777,7 @@ def fetched_upstream(base, part, named, what):
     import fetchsettings
     problems = oerconfig.from_problems(named, what)
     if problems:
-        die("\n".join(problems) + "\nNothing was unpacked or converted.")
+        die(projectpaths.lines(*problems, "Nothing was unpacked or converted."))
     top = os.path.realpath(P(base).top())
     real = fetchsettings.fetched_folder(top, part)
     name = os.path.relpath(real, top).replace(os.sep, "/")
@@ -1824,8 +1828,10 @@ def run_unpacker(base, part, upstream, into=None):
             finally:
                 shutil.rmtree(held, ignore_errors=True)
             if done.returncode != 0:
-                die(f"Unpacking the pages saved in {name} for the part {part} failed:\n"
-                    + (done.stderr.strip() or done.stdout.strip()) + "\nNothing was converted.")
+                die(projectpaths.lines(
+                    f"Unpacking the pages saved in {name} for the part {part} failed:",
+                    projectpaths.passed_on(done.stderr.strip() or done.stdout.strip()),
+                    "Nothing was converted."))
             pass_on(done)
             if not into:
                 unpacking.write_record(base, part, unpacker, options, name)
@@ -1859,8 +1865,10 @@ def run_unpacker(base, part, upstream, into=None):
         command = [c for c in command if c != "--update-exercises"] + ["--offline"]
     done = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if done.returncode != 0:
-        die(f"Unpacking {name} for the part {part} failed:\n"
-            + (done.stderr.strip() or done.stdout.strip()) + "\nNothing was converted.")
+        die(projectpaths.lines(
+            f"Unpacking {name} for the part {part} failed:",
+            projectpaths.passed_on(done.stderr.strip() or done.stdout.strip()),
+            "Nothing was converted."))
     pass_on(done)
     return None
 
@@ -2099,7 +2107,7 @@ def propose(base, args):
         else:
             written, said = proposal.revise(base, args.new_version)
     except proposal.Refused as exc:
-        die(f"Nothing was proposed: {exc}. Nothing was converted.")
+        die("Nothing was proposed: " + str(exc) + ". Nothing was converted.")
     except OSError as exc:
         die(f"Nothing was proposed: a proposal couldn't be written ({exc}). Nothing was "
             "converted.")
@@ -2130,9 +2138,13 @@ def unpacked_elsewhere(base):
         except OSError:
             return []
 
-    def block(name):
-        return (f"\n\nproject:\n  parts:\n    {PART}:\n      kind: book\n      from: "
-                f"upstream/{name}\n\n")
+    def named(said, name, then):
+        """said, the lines of project.yaml that name upstream/'s name as
+        the part's from, and then."""
+        return projectpaths.lines(
+            said + f" in {PROJECT_NAME}:", "", "project:", "  parts:", f"    {PART}:",
+            "      kind: book", f"      from: upstream/{name}", "",
+            f"The next run unpacks it into {where}{then}.")
 
     def listed(names):
         return ", ".join(names[:4]) + (", ..." if len(names) > 4 else "")
@@ -2142,15 +2154,13 @@ def unpacked_elsewhere(base):
     where = os.path.join("src", PART) + os.sep
     among = held(P(base).sources())
     if among:
-        return (f" {where} holds {len(among)} file(s) a run unpacks ({listed(among)}), but "
-                "not from among the sources: move the file to the project's upstream/ and "
-                f"name it in {PROJECT_NAME}:" + block(among[0])
-                + f"The next run unpacks it into {where}, which is empty by then.")
+        return named(f" {where} holds {len(among)} file(s) a run unpacks ({listed(among)}), but "
+                     "not from among the sources: move the file to the project's upstream/ and "
+                     "name it", among[0], ", which is empty by then")
     kept = held(P(base).top("upstream"))
     if kept:
-        return (f" upstream/ holds {len(kept)} file(s) a run unpacks ({listed(kept)}), and "
-                f"the part {PART} names none. Name it in {PROJECT_NAME}:" + block(kept[0])
-                + f"The next run unpacks it into {where}.")
+        return named(f" upstream/ holds {len(kept)} file(s) a run unpacks ({listed(kept)}), and "
+                     f"the part {PART} names none. Name it", kept[0], "")
     return ""
 
 
@@ -2210,11 +2220,12 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
     legacy = P(base).top(LEGACY_NAME)
     config_path = P(base).config_file()
     if os.path.isfile(legacy) and not os.path.isfile(config_path):
-        die(f"{LEGACY_NAME} is the v0.1 configuration and is no longer read.\n"
-            "  Split it into project.yaml, conversion.yaml and packaging.yaml:\n"
-            f"    python3 {os.path.dirname(HERE)}/util/migrate-config.py -d .\n"
-            "  It reports what it will do first with --dry-run, and never\n"
-            "  changes the original.")
+        die(projectpaths.lines(
+            f"{LEGACY_NAME} is the v0.1 configuration and is no longer read.",
+            "  Split it into project.yaml, conversion.yaml and packaging.yaml:",
+            f"    python3 {os.path.dirname(HERE)}/util/migrate-config.py -d .",
+            "  It reports what it will do first with --dry-run, and never",
+            "  changes the original."))
 
     documents = []
     project_path = P(base).project_file()
@@ -2232,9 +2243,10 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
         # like success and is not. v0.2.0 tolerated both cases alike, so a
         # footer written at the top level -- where v0.1 put it -- was
         # reported and then ignored.
-        die(f"{exc}\n\nStopping: the configuration could not be read.\n"
-            "  Nothing was converted. Fix the problem above and re-run,\n"
-            "  or move the file aside to convert with the defaults.")
+        die(projectpaths.lines(
+            exc, "", "Stopping: the configuration could not be read.",
+            "  Nothing was converted. Fix the problem above and re-run,",
+            "  or move the file aside to convert with the defaults."))
 
     declared = oerconfig.target_names(documents)
     # Whether the book declares its language: a source target writes it
@@ -2292,11 +2304,12 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
         conflicts = oerconfig.project_conflicts(
             documents + [oerconfig.Document({"project": packaged}, packaging_path)])
         if conflicts:
-            die("\n".join(f"project.{key} is {a!r} in {first} and {b!r} in "
-                          f"{second}." for key, (first, second), a, b in conflicts)
-                + "\n\nStopping: a book is described once. Give each setting "
-                "the same value in every file, or set it in one file only.\n"
-                "  Nothing was converted.")
+            die(projectpaths.lines(
+                *(f"project.{key} is {a!r} in {first} and {b!r} in {second}."
+                  for key, (first, second), a, b in conflicts), "",
+                "Stopping: a book is described once. Give each setting "
+                "the same value in every file, or set it in one file only.",
+                "  Nothing was converted."))
         if own:
             say(f"NOTE: {CONFIG_NAME} and {PACKAGING_NAME} each describe the "
                 f"book in a project: block. They agree; {PROJECT_NAME}, which "
@@ -2637,17 +2650,18 @@ def refuse_large_zips(base, part):
     folder = os.path.relpath(sources, top)
     where = "the book's folder" if folder == os.curdir else f"{folder}/"
     value = limits.enough(max(found[0] for _name, found in large))
-    die(f"Stopping: {len(large)} file(s) among the part's sources hold more than the "
+    die(projectpaths.lines(
+        f"Stopping: {len(large)} file(s) among the part's sources hold more than the "
         f"{bags.human_size(LIMITS.document_size)} a run reads of one, and more than twice the "
         "file's own size. A run reads a file's pictures, PDFs, and properties whole, for the "
         "metadata it keeps out of what it builds, so a small file that unpacks so far can use "
-        "up the machine's memory. Nothing was converted. To go on, do one of these:\n"
-        f"  - If you don't know the file, or the book doesn't need it, take it out of {where}.\n"
+        "up the machine's memory. Nothing was converted. To go on, do one of these:",
+        f"  - If you don't know the file, or the book doesn't need it, take it out of {where}.",
         "  - If the pictures in it are TIFF, put PNG or JPEG ones in their place, which a zip "
-        "hardly packs.\n"
+        "hardly packs.",
         "  - If you trust it as it is, run again with "
         f"--max-document-size {value}, which reads each file found, or with 0, which "
-        "reads any.")
+        "reads any."))
 
 
 def checked_reference(target, setting, path, name, work=None, after=""):
@@ -2752,8 +2766,9 @@ def check_sidecar(path, setting, default, base):
     the run saying so either way. One naming a folder stops it, saying
     so."""
     if os.path.isdir(path):
-        die(f"ERROR: {setting} is set to {path}, which is a folder, not a file.\n"
-            f"       Name the sidecar's file, or remove the setting to use ./{default}.")
+        die(projectpaths.lines(
+            f"ERROR: {setting} is set to {path}, which is a folder, not a file.",
+            f"       Name the sidecar's file, or remove the setting to use ./{default}."))
     named = os.path.abspath(path) != os.path.abspath(P(base).sidecar(default))
     # A link to nothing at the default name is gone without, said to be;
     # a setting naming one stops the run, as one naming nothing does.
@@ -2769,9 +2784,10 @@ def check_sidecar(path, setting, default, base):
     if not named:
         return
     gone = f", a link to {os.readlink(path)}, which isn't there" if os.path.islink(path) else ""
-    die(f"ERROR: {setting} is set to {path}, which does not exist{gone}.\n"
-        f"       A relative name resolves against {os.path.abspath(P(base).settings_folder())}.\n"
-        f"       Create the file, or remove the setting to use ./{default}.")
+    die(projectpaths.lines(
+        f"ERROR: {setting} is set to {path}, which does not exist{gone}.",
+        f"       A relative name resolves against {os.path.abspath(P(base).settings_folder())}.",
+        f"       Create the file, or remove the setting to use ./{default}."))
 
 
 # --------------------------------------------------------------------------
@@ -3492,13 +3508,13 @@ def check_page_names(groups):
     clashes = sorted((page, sorted(set(names))) for page, names in seen.items()
                      if len(set(names)) > 1)
     if clashes:
-        lines = "\n".join(f"  {page}: " + ", ".join(names)
-                          for page, names in clashes)
-        die("These files would each be the same page:\n" + lines + "\n\n"
+        die(projectpaths.lines(
+            "These files would each be the same page:",
+            *(f"  {page}: " + ", ".join(names) for page, names in clashes), "",
             "A page is named after its file, without the extension and made "
             "safe for a link, so two files can't both be one page. Rename "
             "one, or move the one that isn't a source out of the "
-            "directory. Nothing was converted.")
+            "directory. Nothing was converted."))
 
 
 def latex_master(base, quiet=False):
@@ -3538,21 +3554,23 @@ def latex_masters(base, quiet=False, skip=()):
             "book, or list them all when each is a part of it.")
     _, master, pdfs = problem
     sources, without = latexsource.binder_sources(base, pdfs, skip)
-    die(f"{master} gathers {len(pdfs)} PDF(s) with \\includepdf and holds no "
-        "LaTeX of its own to convert: each PDF is a document built on its "
-        "own. "
-        + (f"{len(sources)} of them have the LaTeX they're built from here, a "
-           "whole document of the same name. To convert those, in the order "
-           f"{master} gives them, name them in conversion.yaml:\n\n"
-           "defaults:\n  latex:\n    main:\n"
-           + "".join(f'      - "{s}"\n' for s in sources) + "\n"
-           if sources else "None of them has a whole LaTeX document of the "
-           "same name here; latex.main can name the documents to convert. ")
-        + (f"{len(without)} have no LaTeX here: "
-           + ", ".join(os.path.basename(p) for p in without[:6])
-           + (", ..." if len(without) > 6 else "") + ". "
-           if without and sources else "")
-        + "Nothing was converted.")
+    gathers = (f"{master} gathers {len(pdfs)} PDF(s) with \\includepdf and holds no "
+               "LaTeX of its own to convert: each PDF is a document built on its "
+               "own. ")
+    if not sources:
+        die(gathers + "None of them has a whole LaTeX document of the "
+            "same name here; latex.main can name the documents to convert. "
+            "Nothing was converted.")
+    die(projectpaths.lines(
+        gathers + f"{len(sources)} of them have the LaTeX they're built from here, a "
+        "whole document of the same name. To convert those, in the order "
+        f"{master} gives them, name them in conversion.yaml:", "",
+        "defaults:", "  latex:", "    main:", *(f'      - "{s}"' for s in sources), "",
+        (f"{len(without)} have no LaTeX here: "
+         + ", ".join(os.path.basename(p) for p in without[:6])
+         + (", ..." if len(without) > 6 else "") + ". "
+         if without else "")
+        + "Nothing was converted."))
 
 
 LATEXMATH = re.compile(r"latexmath:\[((?:\\.|[^\]\\])*)\]")
@@ -3972,8 +3990,8 @@ def read_latex_to_json(base, masters, env, work, titles=None):
                     "--lua-filter=" + LATEX_FILTER], env=env, cwd=prep["copy"], check=False,
                    capture=True)
         # What Pandoc says, as it says it: its warnings, and where it stops.
-        sys.stdout.write(done.stdout)
-        sys.stderr.write(done.stderr)
+        sys.stdout.write(projectpaths.passed_on(done.stdout))
+        sys.stderr.write(projectpaths.passed_on(done.stderr))
         if done.returncode:
             # A brace the book never closes reads to the end of the book:
             # Pandoc says only "unexpected end of input".
@@ -4421,7 +4439,7 @@ def read_asciidoc_to_json(base, docs, env, imagesdir=""):
                  "--lua-filter=" + MEDIA_FILTER],
                 input=fixed, text=True, env=env, cwd=folder,
                 capture_output=True)
-            sys.stderr.write(done.stderr)
+            sys.stderr.write(projectpaths.passed_on(done.stderr))
             if done.returncode:
                 die(f"pandoc couldn't read {name}.")
             stop_if_deep(P(base).raw(stem), name)
@@ -4884,7 +4902,7 @@ def raw_figures(path, base, env):
                               input=text, text=True, capture_output=True, env=env,
                               cwd=P(base).run_dir())
         if done.returncode:
-            sys.stderr.write(done.stderr)
+            sys.stderr.write(projectpaths.passed_on(done.stderr))
             die("pandoc couldn't read the pictures written as raw LaTeX.")
         try:
             blocks = pandocrun.loads(done.stdout)["blocks"]
@@ -6864,7 +6882,7 @@ def split_pages(target, pages, paths, reports, splitting=False):
                   "--new", reports["page_names_new"],
                   "--report", reports["page_names_report"]] + pages,
                  capture=True)
-    sys.stderr.write(result.stderr)
+    sys.stderr.write(projectpaths.passed_on(result.stderr))
     return [line for line in result.stdout.split("\n") if line.strip()]
 
 
@@ -8327,10 +8345,11 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         for error in errors:
             say(error)
         if not errors and master in stopped:
-            status, lines = stopped[master]
-            say(f"LaTeX's log has no error for {master}; latexmk ended with status {status}"
-                + (", saying:\n" + "\n".join("  " + line for line in lines) if lines
-                   else " and said nothing."))
+            status, last = stopped[master]
+            say(projectpaths.lines(
+                f"LaTeX's log has no error for {master}; latexmk ended with status {status}"
+                + (", saying:" if last else " and said nothing."),
+                *("  " + line for line in last)))
         for advice in latexbuild.failure_advice(log):
             say(advice)
 
@@ -10851,8 +10870,8 @@ def from_archive(path, args):
         checked, folder = archives.extract(path, args.into, fetch=fetch, outputs=False,
                                            as_sources="book")
     except archives.Stop as error:
-        die(f"{shown}: {error}".replace("Nothing was extracted.",
-                                        "Nothing was extracted or converted."))
+        die((f"{shown}: " + str(error)).replace("Nothing was extracted.",
+                                                "Nothing was extracted or converted."))
     for warning in checked.warnings:
         say(f"WARNING: {warning}")
     where = os.path.relpath(folder) if not os.path.relpath(folder).startswith("..") \
@@ -11231,10 +11250,11 @@ def main():
             f"this from the project's folder, or give it with -d {above}. Nothing was "
             "converted.")
     if args.linked_documents:
-        die("--linked-documents is unpack-cartridge.py's option, and a run takes it from "
-            "the part's from in project.yaml:\n\n      from:\n        file: "
-            "upstream/course.imscc\n        options: [--linked-documents]\n\nNothing was "
-            "converted.")
+        die(projectpaths.lines(
+            "--linked-documents is unpack-cartridge.py's option, and a run takes it from "
+            "the part's from in project.yaml:", "", "      from:",
+            "        file: upstream/course.imscc", "        options: [--linked-documents]", "",
+            "Nothing was converted."))
     part_folders(base)
     why = projectpaths.not_a_project(base)
     if why:
@@ -11335,14 +11355,15 @@ def main():
     elif len(wanted) > 1 or untargeted:
         worst = 0
         for name in part_order(base, wanted):
-            say(f"\nPart {name} (src/{name}/):")
+            say(projectpaths.lines("", f"Part {name} (src/{name}/):"))
             done = subprocess.run([sys.executable, os.path.abspath(__file__),
                                    "--part", name, "--locked"]
                                   + without_dir(sys.argv[1:]))
             worst = max(worst, done.returncode)
         for name in untargeted:
-            say(f"\nPart {name} (src/{name}/), which no target names: checked, its reports "
-                f"written, nothing built. A target with part: {name} builds it.")
+            say(projectpaths.lines(
+                "", f"Part {name} (src/{name}/), which no target names: checked, its reports "
+                f"written, nothing built. A target with part: {name} builds it."))
             done = subprocess.run([sys.executable, os.path.abspath(__file__),
                                    "--part", name, "--locked", "--untargeted"]
                                   + without_dir(sys.argv[1:]))
@@ -12107,7 +12128,7 @@ def main():
                                   DOWNSAMPLED=DOWNSAMPLED.get(target.name, "")),
                          capture=True, check=False)
             # Its own messages first: a failure's reason is in them.
-            sys.stderr.write(result.stderr)
+            sys.stderr.write(projectpaths.passed_on(result.stderr))
             if result.returncode:
                 die(f"The EPUB for target {target.name} wasn't built.")
             epubs += target.put_in_place([line for line in result.stdout.split("\n")
@@ -12145,7 +12166,7 @@ def main():
                          env=dict(pdf_env(),
                                   DOWNSAMPLED=DOWNSAMPLED.get(target.name, "")),
                          capture=True, check=False)
-            sys.stderr.write(result.stderr)
+            sys.stderr.write(projectpaths.passed_on(result.stderr))
             if result.returncode:
                 die(f"The PDF for target {target.name} wasn't built.")
             pdfs += target.put_in_place([line for line in result.stdout.split("\n")
@@ -12190,7 +12211,7 @@ def main():
                           "--intermediates", target.pages_dir]
                          + (["--title", title] if title else []),
                          env=pdf_env(), capture=True, check=False)
-            sys.stderr.write(result.stderr)
+            sys.stderr.write(projectpaths.passed_on(result.stderr))
             if result.returncode:
                 die(f"The LaTeX for target {target.name} wasn't written.")
             target.put_in_place()
@@ -12583,10 +12604,10 @@ def stoppable():
             signal.signal(signum, signal.SIG_IGN)
             os.killpg(os.getpgrp(), signum)
         if "--locked" not in sys.argv[1:]:
-            say("\nStopped at your request. " + (
+            say(projectpaths.lines("", "Stopped at your request. " + (
                 "What was being built is discarded; each target's folder is as its last "
                 "finished build left it." if projectpaths.builds_beside() else
-                "What was being written may be incomplete."))
+                "What was being written may be incomplete.")))
         return 128 + int(signum)
 
 

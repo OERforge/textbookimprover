@@ -163,7 +163,7 @@ def main():
     try:
         made, failed = trip(source, work)
         if failed:
-            print(failed.rstrip(), file=sys.stderr)
+            print(projectpaths.passed_on(failed.rstrip()), file=sys.stderr)
         alts = pptxremediate.alt_rows(given.sidecar("image-alt.csv"))
         tables = pptxremediate.header_rows(given.sidecar("table-headers.csv"))
         titles = pptxremediate.title_rows(given.sidecar("slide-titles.csv"))
@@ -185,8 +185,9 @@ def main():
             for difference in found:
                 first, second = deckcompare.first_difference(difference.first,
                                                              difference.second)
-                print("  %s, %s:\n    %r\n    %r" % (difference.where, difference.what,
-                                                     first, second))
+                print(projectpaths.lines(
+                    "  %s, %s:" % (difference.where, difference.what),
+                    "    %r" % (first,), "    %r" % (second,)))
             differing += bool(found)
         print("%d of %d deck(s) came back the same." % (len(decks) - differing, len(decks)))
         return 1 if differing or failed else 0

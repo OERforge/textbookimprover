@@ -5333,7 +5333,7 @@ def first_errors(log, limit=3):
                 piece.append(follow)
                 if re.match(r"^l\.\d+", follow):
                     break
-            found.append("\n".join(piece))
+            found.append(projectpaths.passed_on("\n".join(piece)))
             if len(found) == limit:
                 break
     return found

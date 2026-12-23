@@ -914,6 +914,8 @@ def case_replication_trust(work):
          "and --trust-latex yes, and that its latexmk settings ran, and packs it",
          lambda: tex_built.returncode == 0 and tex_packed.returncode == 0
          and "WARNING: The build its record describes ran at --trust-latex yes" in tex_said
+         # Each thing on a line of its own (projectpaths.lines).
+         and re.search(r"for an archive you trust\. What onlysafe refuses:\n  \S", tex_said)
          and "unpack-project.py --replicate --trust-latex yes replicates it" in tex_said
          and "  src/book/book.tex: " in tex_said
          and "--trust-latexmkrc (src/book/latexmkrc, latexmk's settings" in tex_said

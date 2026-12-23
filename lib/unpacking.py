@@ -616,8 +616,9 @@ class Placed:
             else:
                 print(f"{name} is there already and is left as it is.")
         if any(name == projectpaths.PROJECT_NAME for name, _ in self.kept):
-            print(f"Add the part to {projectpaths.PROJECT_NAME}, under project:\n"
-                  + "\n".join(self.from_lines()))
+            print(projectpaths.lines(
+                f"Add the part to {projectpaths.PROJECT_NAME}, under project:",
+                *self.from_lines()))
 
 
 def xml_name(text):

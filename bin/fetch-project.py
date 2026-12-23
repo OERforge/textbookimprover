@@ -114,7 +114,7 @@ def plan(top, project, manifest, store):
         if isinstance(named, dict) and "address" in named:
             problems.extend(oerconfig.from_problems(named, f"project.parts.{name}.from"))
     if problems:
-        raise SystemExit("\n".join(problems) + "\nNothing was fetched.")
+        raise SystemExit(projectpaths.lines(*problems, "Nothing was fetched."))
     wanted, wholes, unpinned, notes = [], [], [], []
     by_entry = collections.defaultdict(list)
     for one in (manifest or {}).get("files", []):
@@ -203,10 +203,11 @@ def _propose(top, entries_hashes):
     data = oerconfig.safe_load(text) or {}
     listed = (data.get("project") or {}).get("fetch") if isinstance(data, dict) else None
     if not isinstance(listed, list):
-        raise SystemExit("project.fetch isn't in project.yaml, so no proposal could be written "
-                         "beside it; add these to its entries yourself:\n" + "\n".join(
-                             f"  entry {n}: {k}: {v}" for n, (k, v) in entries_hashes.items())
-                         + "\nNothing was laid out.")
+        raise SystemExit(projectpaths.lines(
+            "project.fetch isn't in project.yaml, so no proposal could be written "
+            "beside it; add these to its entries yourself:",
+            *(f"  entry {n}: {k}: {v}" for n, (k, v) in entries_hashes.items()),
+            "Nothing was laid out."))
     for number, (key, value) in entries_hashes.items():
         listed[number - 1][key] = value
     out = yamlsplice.edit(text, [(("project", "fetch"), listed)])
@@ -422,7 +423,7 @@ def main():
         project = projectarchive.settings(top)
         manifest = projectarchive.read(top)
     except (oerconfig.ConfigError, projectarchive.Problem) as error:
-        print(f"{error}\nNothing was fetched.", file=sys.stderr)
+        print(projectpaths.lines(error, "Nothing was fetched."), file=sys.stderr)
         return 2
     try:
         found = plan(top, project, manifest, store)

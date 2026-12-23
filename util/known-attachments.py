@@ -102,9 +102,10 @@ def build(folder):
     pdf = os.path.join(folder, "probe.pdf")
     if done.returncode != 0 or not os.path.exists(pdf):
         said = [line for line in log.splitlines() if line.startswith("!")][:5]
-        stop("LuaLaTeX didn't build a tagged PDF/A-4f document of one line"
-                 + (":\n  " + "\n  ".join(said) if said else "")
-                 + "\nLaTeX's tagging needs TeX Live 2025 or later; nothing was changed.")
+        stop(projectpaths.lines(
+            "LuaLaTeX didn't build a tagged PDF/A-4f document of one line" + (":" if said else ""),
+            *("  " + line for line in said),
+            "LaTeX's tagging needs TeX Live 2025 or later; nothing was changed."))
     return pdf, log
 
 
@@ -210,8 +211,8 @@ def main():
         else:
             print(f"  {name} ({place}): listed, {digest}")
     if clash:
-        stop("Some files can't be added as they are; nothing was changed:\n  "
-                 + "\n  ".join(clash))
+        stop(projectpaths.lines("Some files can't be added as they are; nothing was changed:",
+                                *("  " + name for name in clash)))
     if not new:
         print("Nothing to add.")
         return 0

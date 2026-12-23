@@ -703,16 +703,18 @@ def report(before, after, args):
     print("  %d identical, %d differing" % (same, shared - same))
 
     if only_before:
-        print("\nOnly in baseline (%d): %s"
-              % (len(only_before), ", ".join(only_before[:8])
-                 + (" ..." if len(only_before) > 8 else "")))
+        print(projectpaths.lines(
+            "", "Only in baseline (%d): %s"
+            % (len(only_before), ", ".join(only_before[:8])
+               + (" ..." if len(only_before) > 8 else ""))))
     if only_after:
-        print("\nOnly in candidate (%d): %s"
-              % (len(only_after), ", ".join(only_after[:8])
-                 + (" ..." if len(only_after) > 8 else "")))
+        print(projectpaths.lines(
+            "", "Only in candidate (%d): %s"
+            % (len(only_after), ", ".join(only_after[:8])
+               + (" ..." if len(only_after) > 8 else ""))))
 
     if fields:
-        print("\nDifferences by field:")
+        print(projectpaths.lines("", "Differences by field:"))
         # Collapse per-table fields so one changed table does not print as
         # a dozen unrelated-looking rows.
         grouped = Counter()
@@ -725,8 +727,9 @@ def report(before, after, args):
 
         for key in sorted(examples, key=lambda k: (-fields[k], k)):
             rows = examples[key][:args.examples]
-            print("\n-- %s (%d page%s)"
-                  % (key, fields[key], "" if fields[key] == 1 else "s"))
+            print(projectpaths.lines(
+                "", "-- %s (%d page%s)"
+                % (key, fields[key], "" if fields[key] == 1 else "s")))
             for stem, old, new in rows:
                 print("   %s" % stem[:70])
                 print("       baseline:  %s" % _show(old))
@@ -737,7 +740,7 @@ def report(before, after, args):
 
     if before.get("files") or after.get("files"):
         differences |= _report_files(before, after, args)
-        print("\nReferences:")
+        print(projectpaths.lines("", "References:"))
         old_bad = _report_references(before, "baseline", args)
         new_bad = _report_references(after, "candidate", args)
         if new_bad != old_bad:
@@ -756,7 +759,8 @@ def _report_files(before, after, args):
     if not old and not new:
         return False
 
-    print("\nFiles (media and anything else that is not a page or report):")
+    print(projectpaths.lines(
+        "", "Files (media and anything else that is not a page or report):"))
     only_old = sorted(set(old) - set(new))
     only_new = sorted(set(new) - set(old))
     renamed, changed, identical = [], [], 0
@@ -877,7 +881,7 @@ def _report_csvs(before, after, args):
     names = sorted(set(before) | set(after))
     if not names:
         return False
-    print("\nReports:")
+    print(projectpaths.lines("", "Reports:"))
     differences = False
     for name in names:
         old = before.get(name)

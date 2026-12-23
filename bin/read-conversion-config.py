@@ -99,10 +99,9 @@ def main():
 
     legacy = P(base).top(LEGACY_NAME)
     if os.path.isfile(legacy) and not os.path.isfile(config_path):
-        sys.exit(
-            f"{legacy} is the v0.1 configuration and is no longer read.\n"
-            f"Split it with:\n"
-            f"    python3 util/migrate-config.py -d {base}")
+        sys.exit(projectpaths.lines(
+            f"{legacy} is the v0.1 configuration and is no longer read.",
+            "Split it with:", f"    python3 util/migrate-config.py -d {base}"))
 
     schema = oerconfig.load_schema(
         os.path.join(HERE, "schema-conversion.yaml"))

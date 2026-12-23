@@ -1340,8 +1340,9 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
             except ValueError as exc:
                 lines.append(f"  {exc}")
         if lines:
-            result["refused"] = (f"--trust-latex {trust} refuses what the deck supplies:\n"
-                                 + "\n".join(lines) + "\nThe deck's PDF wasn't built.")
+            result["refused"] = projectpaths.lines(
+                f"--trust-latex {trust} refuses what the deck supplies:", *lines,
+                "The deck's PDF wasn't built.")
             return result
     work = projectpaths.mkdtemp(prefix="deck-pdf-")
     try:

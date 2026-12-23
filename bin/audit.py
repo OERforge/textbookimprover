@@ -505,7 +505,7 @@ def main():
     if args.report_docx:
         fl.render_docx(report_md, os.path.join(out_dir, "audit.docx"),
                        os.path.join(HERE, "..", "util", "docx-compat.py"))
-    print("\n".join(fl.summary_lines(all_found)), file=sys.stderr)
+    print(projectpaths.lines(*fl.summary_lines(all_found)), file=sys.stderr)
     print(f"Written to {os.path.join(out_dir, 'audit.csv')} and audit.md.",
           file=sys.stderr)
     return 1 if any(fl.upgrade(f).severity == "error" for f in all_found) \
