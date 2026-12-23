@@ -167,11 +167,14 @@ project:
 
   # Pages with a license of their own, or adapted from another work, an
   # entry for each work. pages names the pages, as a run names them or by
-  # pattern. Then either the work's parts, as in the first entry, from
-  # which the credit's sentence is written, or a statement in your own
-  # words, as in the second. each_page puts the sentence at the end of
-  # every page named and not only the last; permission is the right to
-  # use the work where its license doesn't give it.
+  # pattern: a1-math-review* is that page and each page that
+  # pages.split_level, in conversion.yaml, cuts from it, where the name
+  # alone is its opening page. Then either the work's parts, as in the
+  # first entry, from which the credit's sentence is written, or a
+  # statement in your own words, as in the second. each_page puts the
+  # sentence at the end of every page named and not only the last;
+  # permission is the right to use the work where its license doesn't
+  # give it.
   licenses:
     - pages: [02-*]
       title: Sampling in Practice
@@ -180,7 +183,7 @@ project:
       license: CC-BY-SA-4.0
       changes: Shortened, with new exercises.
       each_page: true
-    - pages: a1-math-review
+    - pages: a1-math-review*
       statement: The figures in this appendix are from the Example Atlas of Data.
       license: CC-BY-NC-4.0
       permission: Used in this book with the permission of the Example Atlas's publisher.

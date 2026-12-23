@@ -122,9 +122,9 @@ defaults:
 
   pages:
     # Cut each source into a page per heading of this level or
-    # shallower: 2 gives a page per section of a book that arrived a
-    # file per chapter. 0, as here, leaves each file one page.
-    split_level: 0
+    # shallower: 2, as here, gives a page per section. 0, the default,
+    # leaves each file one page. Of a deck, only its web page is cut.
+    split_level: 2
 
   links:
     # Make a link to one of the book's own pages on the publisher's site
